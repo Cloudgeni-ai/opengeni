@@ -178,7 +178,7 @@ async function printStatus(
     );
     if (waiting) {
       const laggards = processes.filter(
-        (process) => !orchestratorProcessAcknowledged(process, row.requestedAtMs),
+        (process) => !orchestratorProcessAcknowledged(process, row.moveKey),
       );
       print(
         `  waiting for ${laggards.length} of ${count(processes.length, "live process", "live processes")} to run the Postgres engine and read the move:`,

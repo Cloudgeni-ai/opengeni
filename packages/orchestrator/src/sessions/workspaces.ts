@@ -4,6 +4,7 @@ import { describeOrchestratorError, type OrchestratorBackend } from "../sql/sess
 import {
   acknowledgeOrchestratorWorkspaceMoves,
   listOrchestratorWorkspaceEngines,
+  orchestratorWorkspaceMoveWaiting,
   registerOrchestratorProcess,
   type OrchestratorProcess,
   type OrchestratorWorkspaceEngineRow,
@@ -89,9 +90,13 @@ export async function createOrchestratorWorkspaceRouting(input: {
     });
   };
   let registeredAtMs = 0;
-  const register = async (listReadAtMs: number | "now") => {
+  const register = async (listReadAtMs: number | "now", movesSeen: readonly string[] = []) => {
     if (!process) return;
-    await registerOrchestratorProcess(db, process, { engineRunning: true, listReadAtMs });
+    await registerOrchestratorProcess(db, process, {
+      engineRunning: true,
+      listReadAtMs,
+      movesSeen,
+    });
     registeredAtMs = Date.now();
   };
   const registerDue = () => Date.now() - registeredAtMs >= ORCHESTRATOR_PROCESS_REGISTER_MS;
@@ -123,11 +128,12 @@ export async function createOrchestratorWorkspaceRouting(input: {
   const refresh = async () => {
     try {
       await read();
-      const waiting = rows.some(
-        (row) => row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs),
-      );
-      if (waiting || registerDue()) await register(dbNowMs);
-      if (waiting && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) await read();
+      // Acknowledge exactly the waiting moves this read saw.
+      const waiting = rows.filter(orchestratorWorkspaceMoveWaiting).map((row) => row.moveKey);
+      if (waiting.length > 0 || registerDue()) await register(dbNowMs, waiting);
+      if (waiting.length > 0 && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) {
+        await read();
+      }
       recovered();
     } catch (error) {
       report(error);

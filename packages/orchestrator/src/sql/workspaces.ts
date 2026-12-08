@@ -39,6 +39,8 @@ export type OrchestratorWorkspaceEngineRow = {
    */
   effectiveAtMs: number;
   settledAtMs: number | null;
+  /** The move's identity in orchestrator_processes.moves_seen (workspace and request time). */
+  moveKey: string;
 };
 
 /**
@@ -55,12 +57,20 @@ type WorkspaceSqlRow = {
   requested_ms: number;
   effective_ms: number;
   settled_ms: number | null;
+  move_key: string;
 };
+
+/** A move's key: workspace and request time in microseconds (exact, unlike float ms). */
+const moveKey = (alias = "") =>
+  sql.raw(
+    `(${alias}workspace_id::text || '@' || (extract(epoch from ${alias}requested_at) * 1000000)::bigint::text)`,
+  );
 
 const COLUMNS = sql`workspace_id::text as workspace_id, engine, state,
   (extract(epoch from requested_at) * 1000)::float8 as requested_ms,
   (extract(epoch from effective_at) * 1000)::float8 as effective_ms,
-  (extract(epoch from settled_at) * 1000)::float8 as settled_ms`;
+  (extract(epoch from settled_at) * 1000)::float8 as settled_ms,
+  ${moveKey()} as move_key`;
 
 function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
   return {
@@ -70,8 +80,13 @@ function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
     requestedAtMs: Number(row.requested_ms),
     effectiveAtMs: Number(row.effective_ms),
     settledAtMs: row.settled_ms === null ? null : Number(row.settled_ms),
+    moveKey: row.move_key,
   };
 }
+
+/** Whether a move to Postgres still waits for every live process to read it. */
+export const orchestratorWorkspaceMoveWaiting = (row: OrchestratorWorkspaceEngineRow) =>
+  row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs);
 
 /**
  * Move a workspace to `engine`. Requesting the engine it already targets
@@ -158,8 +173,16 @@ export function orchestratorProcess(
 /** How long a process counts as live after its last registration. */
 export const ORCHESTRATOR_PROCESS_LIVE_MS = 90_000;
 
-/** `listReadAtMs` "now": a Postgres-primary process, which routes every workspace to Postgres. */
-type ProcessState = { engineRunning: boolean; listReadAtMs: number | null | "now" };
+/**
+ * `listReadAtMs` "now": a Postgres-primary process, which routes every
+ * workspace to Postgres (it acknowledges every move). `movesSeen`: the
+ * waiting moves (moveKey) in the list read at `listReadAtMs`.
+ */
+type ProcessState = {
+  engineRunning: boolean;
+  listReadAtMs: number | null | "now";
+  movesSeen?: readonly string[];
+};
 
 function registration(process: OrchestratorProcess, state: ProcessState) {
   const listReadAt =
@@ -168,13 +191,20 @@ function registration(process: OrchestratorProcess, state: ProcessState) {
       : state.listReadAtMs === "now"
         ? sql`now()`
         : sql`to_timestamp(${state.listReadAtMs}::float8 / 1000)`;
+  const seen = state.listReadAtMs === "now" ? ["*"] : (state.movesSeen ?? []);
+  const movesSeen = seen.length
+    ? sql`array[${sql.join(
+        seen.map((key) => sql`${key}`),
+        sql`, `,
+      )}]::text[]`
+    : sql`'{}'::text[]`;
   return sql`insert into orchestrator_processes as p
-      (process_id, role, release, drain, engine_running, list_read_at, seen_at)
+      (process_id, role, release, drain, engine_running, list_read_at, moves_seen, seen_at)
     values (${process.processId}, ${process.role}, ${process.release}, ${process.drain},
-      ${state.engineRunning}, ${listReadAt}, now())
+      ${state.engineRunning}, ${listReadAt}, ${movesSeen}, now())
     on conflict (process_id) do update set role = excluded.role, release = excluded.release,
       drain = excluded.drain, engine_running = excluded.engine_running,
-      list_read_at = excluded.list_read_at, seen_at = now()`;
+      list_read_at = excluded.list_read_at, moves_seen = excluded.moves_seen, seen_at = now()`;
 }
 
 /** Rows unseen for a day (a process that died without deregistering). */
@@ -238,6 +268,8 @@ export async function orchestratorProcessLeads(
 export type OrchestratorProcessRow = OrchestratorProcess & {
   engineRunning: boolean;
   listReadAtMs: number | null;
+  /** The waiting moves its last list read contained ('*': all). */
+  movesSeen: string[];
   seenAgeMs: number;
 };
 
@@ -252,10 +284,11 @@ export async function listLiveOrchestratorProcesses(
     drain: string;
     engine_running: boolean;
     list_read_ms: number | null;
+    moves_seen: string[];
     seen_age_ms: number;
   }>(
     db,
-    sql`select process_id, role, release, drain, engine_running,
+    sql`select process_id, role, release, drain, engine_running, moves_seen,
         (extract(epoch from list_read_at) * 1000)::float8 as list_read_ms,
         (extract(epoch from now() - seen_at) * 1000)::float8 as seen_age_ms
       from orchestrator_processes
@@ -269,24 +302,21 @@ export async function listLiveOrchestratorProcesses(
     drain: row.drain,
     engineRunning: row.engine_running,
     listReadAtMs: row.list_read_ms === null ? null : Number(row.list_read_ms),
+    movesSeen: row.moves_seen,
     seenAgeMs: Number(row.seen_age_ms),
   }));
 }
 
 /**
- * Whether a live process acknowledged a move to Postgres requested at
- * `requestedAtMs`: its engine runs (peek fence and routing) and it read the
- * workspace list at least a second after the request (a read that started
- * while the request committed could miss it). The same rule as
- * acknowledgeOrchestratorWorkspaceMoves.
+ * Whether a live process acknowledged a waiting move to Postgres: its engine
+ * runs (peek fence and routing) and the last list it read contained the move
+ * (its `moveKey`). The same rule as acknowledgeOrchestratorWorkspaceMoves.
  */
 export function orchestratorProcessAcknowledged(
-  row: Pick<OrchestratorProcessRow, "engineRunning" | "listReadAtMs">,
-  requestedAtMs: number,
+  row: Pick<OrchestratorProcessRow, "engineRunning" | "movesSeen">,
+  key: string,
 ): boolean {
-  return (
-    row.engineRunning && row.listReadAtMs !== null && row.listReadAtMs >= requestedAtMs + 1_000
-  );
+  return row.engineRunning && (row.movesSeen.includes("*") || row.movesSeen.includes(key));
 }
 
 /**
@@ -302,8 +332,8 @@ export async function acknowledgeOrchestratorWorkspaceMoves(db: Database): Promi
       where o.engine = 'postgres' and o.effective_at = 'infinity'
         and not exists (select 1 from orchestrator_processes p
           where p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
-            and (not p.engine_running or p.list_read_at is null
-              or p.list_read_at < o.requested_at + interval '1 second'))
+            and not (p.engine_running
+              and ('*' = any(p.moves_seen) or ${moveKey("o.")} = any(p.moves_seen))))
       returning workspace_id::text as workspace_id`,
   );
   return rows.map((row) => row.workspace_id);

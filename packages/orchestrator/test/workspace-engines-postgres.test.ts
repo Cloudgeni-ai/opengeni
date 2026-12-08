@@ -6,6 +6,7 @@ import {
 import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient } from "@opengeni/db";
 import {
+  acknowledgeOrchestratorWorkspaceMoves,
   createOrchestratorWorkspaceRouting,
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,
@@ -96,8 +97,6 @@ describe("orchestrator workspace engines", () => {
       workspaceIds: [workspaceId],
     });
 
-    // A read within a second of the request does not count as an acknowledgement.
-    await Bun.sleep(1_100);
     const api = proc("api");
     const routing = await createOrchestratorWorkspaceRouting({
       db,
@@ -114,7 +113,7 @@ describe("orchestrator workspace engines", () => {
       const live = await listLiveOrchestratorProcesses(db);
       expect(
         live
-          .filter((row) => !orchestratorProcessAcknowledged(row, first.requestedAtMs))
+          .filter((row) => !orchestratorProcessAcknowledged(row, first.moveKey))
           .map((row) => row.processId),
       ).toEqual([dormant.processId]);
       expect(live.find((row) => row.processId === api.processId)).toMatchObject({
@@ -172,6 +171,40 @@ describe("orchestrator workspace engines", () => {
     } finally {
       routing.close();
     }
+  });
+
+  test("a process acknowledges a move only by having read it, not by the time of its read", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const workspaceId = crypto.randomUUID();
+    const move = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "postgres",
+    });
+    // A read later than the request that did not contain the move (the
+    // insert was not visible to it yet) does not count.
+    const blind = proc("api");
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now() + 60_000,
+      movesSeen: [],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([]);
+    // Nor does a read of an earlier move of the same workspace.
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now(),
+      movesSeen: [`${workspaceId}@1`],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([]);
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now(),
+      movesSeen: [move.moveKey],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([workspaceId]);
+    await clear();
   });
 
   test("the activation check falls back while the runtime role lacks grants (42501), with a warning, except for the marker", async () => {
