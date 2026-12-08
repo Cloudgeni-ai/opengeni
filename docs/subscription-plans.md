@@ -329,7 +329,7 @@ it never invents a signup bonus while waiting. Future configured credit amounts
 come from the plan catalog rather than hardcoded welcome copy.
 
 Seats count active/provisioning `user:` subjects plus pending, unexpired
-invitations. A bound invitation reserves the same seat as its matching member,
+invitations, except people at a [seat-exempt email domain](#seat-exempt-email-domains-1895). A bound invitation reserves the same seat as its matching member,
 not a second seat during acceptance. `external_user:` and service subjects do
 not count. Triggers cover inserts, reactivations and invitation creation/renewal
 under the existing `organization-membership:<account>` advisory lock. Existing
@@ -343,6 +343,42 @@ any reason, its invitations stay pending and unbound (the next sign-in retries),
 the database logs the WARNING "organization invitation binding skipped" with
 the organization and SQLSTATE, and the person keeps every other organization.
 Unlimited and no-row organizations are uncapped.
+
+### Seat-exempt email domains (1923)
+
+The operator of a deployment can name email domains whose people use no seat in
+any organization, for example its own support staff who join a customer's
+organization. The list is empty by default, and then nothing changes.
+
+A person is exempt while their own sign-in email is verified and its domain is
+on the list (the exact domain; subdomains are separate entries). A pending
+invitation is exempt when the person it is bound to is exempt or, while it is
+unbound, when its address is at a listed domain. Binding an exempt invitation to
+someone who is not exempt needs a free seat like any new invitation. Exempt
+people are left out of `seatsUsed` everywhere: the billing snapshot, the people
+page and the `P0S01` DETAIL. They still appear in the member list.
+
+Exemption is read live. Taking a domain off the list, or a person changing their
+email, makes them count again; as after a downgrade, nobody loses access and new
+people are refused until the organization is under its limit. List only domains
+whose mailboxes you control: anyone who can verify an address at a listed domain
+is free in every organization.
+
+```sh
+bun run plans:catalog -- --seat-exempt-domains-history
+bun run plans:catalog -- --seat-exempt-domains example.com,example.org \
+  --revision 0 --operator <operator-id> --reason 'Support staff do not use customer seats'
+bun run plans:catalog -- --seat-exempt-domains none \
+  --revision <current-revision> --operator <operator-id> --reason 'Remove the seat exemption'
+```
+
+`opengeni_private.set_seat_exempt_email_domains(text[], text, text, bigint)`
+compares the expected revision with the current one (0 before the first write)
+and fails with `40001` when it changed. Every write appends a row to
+`opengeni_private.seat_exempt_email_domain_revisions` with the normalized list,
+operator, reason (6-1000 bytes) and database role. It takes effect at once, with
+no process cache or redeploy. Runtime roles can neither read the table nor call
+the setter; use the migration-owner URL as for the catalog.
 
 SQLSTATE `P0S01` maps through `rethrowMembershipError` and the common error
 middleware to HTTP 402 using `ErrorEnvelope`:
