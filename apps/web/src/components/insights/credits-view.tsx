@@ -71,6 +71,8 @@ function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
+    // A new read of the same key answers afresh: an earlier failure doesn't outlive it.
+    setError((current) => (current?.key === key ? null : current));
     load(controller.signal)
       .then((value) => {
         if (!controller.signal.aborted) setState({ key, value });

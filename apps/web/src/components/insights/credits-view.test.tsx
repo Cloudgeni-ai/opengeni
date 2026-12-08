@@ -189,27 +189,31 @@ async function render(search: CreditsSearch) {
   const changes: CreditsSearch[] = [];
   const opened: Array<[string, string]> = [];
   const details: Array<{ from: string; to: string; group?: string }> = [];
-  await act(async () => {
-    root.render(
-      <CreditsView
-        accountId={ACCOUNT}
-        search={search}
-        onSearchChange={(next) => changes.push(next)}
-        onOpenSession={(sessionId, workspaceId) => opened.push([sessionId, workspaceId])}
-        onOpenDetails={(window) => details.push(window)}
-        deniedMessage="Only owners can see usage."
-        now={NOW}
-      />,
-    );
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  const show = async (shown: CreditsSearch) => {
+    await act(async () => {
+      root.render(
+        <CreditsView
+          accountId={ACCOUNT}
+          search={shown}
+          onSearchChange={(next) => changes.push(next)}
+          onOpenSession={(sessionId, workspaceId) => opened.push([sessionId, workspaceId])}
+          onOpenDetails={(window) => details.push(window)}
+          deniedMessage="Only owners can see usage."
+          now={NOW}
+        />,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  await show(search);
   return {
     container,
     changes,
     opened,
     details,
+    show,
     unmount: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -458,6 +462,13 @@ test("a failed chats read keeps the switch, so source still answers", async () =
   const view = await render({ at: AT, group: "rootSession", filters: {} });
   expect(view.container.textContent).toContain("Usage couldn't load");
   expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  // Source and back: the chats read runs again, and its answer replaces the failure.
+  await view.show({ at: AT, group: "source", filters: {} });
+  expect(view.container.querySelector('[aria-label="Credits by source"]')).not.toBeNull();
+  usageFails = false;
+  await view.show({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.textContent).not.toContain("Usage couldn't load");
+  expect(view.container.textContent).toContain("Translate the help center");
   await view.unmount();
 });
 
