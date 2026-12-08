@@ -127,10 +127,11 @@ describe("company domain and Microsoft-only sign-up", () => {
     );
 
     // Without Microsoft-only, email sign-up at the domain still needs proof
-    // of the address, which this install (no email) can't give.
+    // of the address, which this install (no email) can't give, so the
+    // person is told to use Microsoft.
     const domainOnly = appFor(false);
     expect(await refusalCode(await signUp(domainOnly, `b@${DOMAIN}`))).toBe(
-      MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+      MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
     );
     expect(await refusalCode(await signUp(domainOnly, `c@team.${DOMAIN}`))).toBe(
       MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,

@@ -231,6 +231,16 @@ run "refuses_a_wildcard_domain" {
   expect_failures = [var.allowed_email_domains]
 }
 
+run "refuses_a_domain_without_microsoft_sign_in" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
+}
+
 run "a_shell_without_a_public_ssh_port" {
   command = apply
 

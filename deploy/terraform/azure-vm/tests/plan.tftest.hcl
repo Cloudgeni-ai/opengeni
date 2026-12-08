@@ -377,3 +377,13 @@ run "refuses_an_opengeni_vm_without_admin_email" {
 
   expect_failures = [var.admin_email]
 }
+
+run "refuses_a_domain_without_microsoft_sign_in" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
+}

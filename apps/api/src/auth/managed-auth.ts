@@ -213,9 +213,12 @@ export class ManagedAuthSignupMicrosoftOnlyError extends APIError {
  *   email sign-up), is the person who installed it: the rules below don't
  *   apply to it.
  * - With Microsoft-only sign-up, any other method is refused.
- * - An address admitted only by its domain needs proof that whoever signs up
- *   owns it: a verified email (Microsoft vouches for it, or email
- *   verification is on for email sign-up). While no account exists, only the
+ * - An address admitted only by its domain needs proof from the domain's own
+ *   identity provider that whoever signs up owns it: Microsoft or Google with
+ *   a verified email, or email sign-up with email verification on. GitHub,
+ *   Apple and passkey never admit a domain match: an address verified there
+ *   once stays verified after its owner leaves the company. Where Microsoft
+ *   is set up, the refusal says to use it. While no account exists, only the
  *   setup code or a listed address can make the first one.
  */
 export function managedAuthSignupRuleRefusal(
@@ -226,9 +229,15 @@ export function managedAuthSignupRuleRefusal(
         | "allowedUserEmailDomains"
         | "managedAuthSignUpMicrosoftOnly"
         | "managedAuthRequireEmailVerification"
+        | "managedAuthMicrosoftClientId"
       >
     >,
-  input: { email: unknown; providerId: string; firstAccountSetup: boolean },
+  input: {
+    email: unknown;
+    providerId: string;
+    firstAccountSetup: boolean;
+    emailVerified?: boolean;
+  },
 ): "email_not_allowed" | "microsoft_only" | undefined {
   const admission = managedUserEmailAdmission(settings, input.email);
   if (admission === false) return "email_not_allowed";
@@ -237,15 +246,15 @@ export function managedAuthSignupRuleRefusal(
   if (settings.managedAuthSignUpMicrosoftOnly && input.providerId !== "microsoft") {
     return "microsoft_only";
   }
-  if (
-    admission === "domain" &&
-    (input.firstAccountSetup ||
-      input.providerId === "passkey" ||
-      (input.providerId === "credential" && !managedAuthRequiresEmailVerification(settings)))
-  ) {
-    return "email_not_allowed";
+  if (admission !== "domain") return undefined;
+  if (input.firstAccountSetup) return "email_not_allowed";
+  if (input.providerId === "microsoft" || input.providerId === "google") {
+    return input.emailVerified === false ? "email_not_allowed" : undefined;
   }
-  return undefined;
+  if (input.providerId === "credential" && managedAuthRequiresEmailVerification(settings)) {
+    return undefined;
+  }
+  return settings.managedAuthMicrosoftClientId ? "microsoft_only" : "email_not_allowed";
 }
 
 /**
@@ -325,6 +334,7 @@ export function managedAuthUserCreateAdmission(
         | "managedAuthRequireEmailVerification"
         | "allowedUserEmailDomains"
         | "managedAuthSignUpMicrosoftOnly"
+        | "managedAuthMicrosoftClientId"
       >
     >,
   user: { emailVerified: boolean } & Record<string, unknown>,
@@ -341,15 +351,12 @@ export function managedAuthUserCreateAdmission(
     return false;
   }
   if (
-    managedAuthSignupRuleRefusal(settings, { email: user.email, providerId, firstAccountSetup })
-  ) {
-    return false;
-  }
-  // A domain match is admitted only for an address its provider verified.
-  if (
-    providerId !== "credential" &&
-    !user.emailVerified &&
-    managedUserEmailAdmission(settings, user.email) === "domain"
+    managedAuthSignupRuleRefusal(settings, {
+      email: user.email,
+      providerId,
+      firstAccountSetup,
+      emailVerified: user.emailVerified,
+    })
   ) {
     return false;
   }
@@ -1230,6 +1237,7 @@ export function createManagedAuth(
                     email: user.email,
                     providerId,
                     firstAccountSetup,
+                    emailVerified: user.emailVerified,
                   });
                   if (refusal === "email_not_allowed") {
                     throw new ManagedAuthSignupEmailNotAllowedError();

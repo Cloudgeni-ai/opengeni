@@ -349,6 +349,36 @@ describe("company domain and Microsoft-only sign-up", () => {
     expect(managedAuthSignInEmailNotAllowed(domain, "colleague@example.com")).toBe(false);
   });
 
+  test("GitHub, Apple and passkey never admit an address by its domain", () => {
+    const withMicrosoft = { ...noEmail, managedAuthMicrosoftClientId: "client" };
+    for (const providerId of ["github", "apple", "passkey"]) {
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "colleague@example.com", emailVerified: true },
+          providerId,
+        ),
+      ).toBe(false);
+      const input = { email: "colleague@example.com", providerId, firstAccountSetup: false };
+      expect(managedAuthSignupRuleRefusal(domain, input)).toBe("email_not_allowed");
+      // Where Microsoft is set up, the refusal points there.
+      expect(managedAuthSignupRuleRefusal(withMicrosoft, input)).toBe("microsoft_only");
+      // A listed address is unaffected.
+      expect(
+        managedAuthSignupRuleRefusal(domain, { ...input, email: "admin@example.com" }),
+      ).toBeUndefined();
+    }
+    // Microsoft or Google with an unverified address gets the typed refusal.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: "colleague@example.com",
+        providerId: "microsoft",
+        firstAccountSetup: false,
+        emailVerified: false,
+      }),
+    ).toBe("email_not_allowed");
+  });
+
   test("email sign-up at the domain needs email verification", () => {
     const input = { email: "colleague@example.com", providerId: "credential" };
     expect(managedAuthSignupRuleRefusal(domain, { ...input, firstAccountSetup: false })).toBe(
@@ -357,6 +387,13 @@ describe("company domain and Microsoft-only sign-up", () => {
     expect(managedAuthSignupRuleRefusal(noEmail, { ...input, firstAccountSetup: false })).toBe(
       "email_not_allowed",
     );
+    // With Microsoft set up, the person is told to use it.
+    expect(
+      managedAuthSignupRuleRefusal(
+        { ...noEmail, managedAuthMicrosoftClientId: "client" },
+        { ...input, firstAccountSetup: false },
+      ),
+    ).toBe("microsoft_only");
     expect(
       managedAuthUserCreateAdmission(
         noEmail,

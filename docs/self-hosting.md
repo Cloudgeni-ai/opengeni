@@ -360,8 +360,10 @@ can connect its Entra ID tenant for single sign-on.
    The sign-in page then offers **Sign in with Microsoft**. New accounts still
    need an address in `OPENGENI_ALLOWED_USER_EMAILS`. To let everyone at your
    company sign up instead, list its domain (an exact match); Microsoft proves
-   they own the address. You can also make Microsoft the only way to create an
-   account:
+   they own the address. For only your company's work accounts, register the
+   app for **Accounts in this organizational directory only**: a personal
+   Microsoft account made with a work address keeps working after its owner
+   leaves. You can also make Microsoft the only way to create an account:
 
    ```yaml
    config:

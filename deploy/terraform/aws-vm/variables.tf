@@ -45,13 +45,18 @@ variable "admin_email" {
 }
 
 variable "allowed_email_domains" {
-  description = "Company domains, such as example.com (an exact match, no subdomains), whose people may also sign up once their address is proven, for example by microsoft_sign_in. Empty: only admin_email."
+  description = "Company domains, such as example.com (an exact match, no subdomains), whose people may also sign up with Sign in with Microsoft. Needs microsoft_sign_in: the stack sends no email, so Microsoft is what proves the address. Empty: only admin_email."
   type        = list(string)
   default     = []
 
   validation {
     condition     = alltrue([for d in var.allowed_email_domains : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", d))])
     error_message = "allowed_email_domains lists lowercase domains such as example.com (no @ and no wildcards)."
+  }
+
+  validation {
+    condition     = length(var.allowed_email_domains) == 0 || nonsensitive(var.microsoft_sign_in != null)
+    error_message = "allowed_email_domains needs microsoft_sign_in: the stack sends no email, so only Microsoft can prove an address at the domain."
   }
 }
 

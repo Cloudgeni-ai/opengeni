@@ -5408,8 +5408,12 @@ need no code. The Helm self-host profile generates it in the runtime Secret.
 also admits addresses at those domains, an exact match (`example.com` does not
 admit `team.example.com`). A domain match needs proof that the person owns the
 address: Microsoft or Google sign-up with a verified email, or email sign-up
-with email verification on. While no account exists, only email sign-up with
-the setup code creates the first one. With domains set,
+with email verification on. GitHub, Apple and passkey sign-up never admit a
+domain match, since an address verified there stays verified after its owner
+leaves the company; where Microsoft is configured, a refused domain sign-up
+answers `SIGNUP_MICROSOFT_ONLY` so the person is told to use it. While no
+account exists, only email sign-up with the setup code creates the first one.
+With domains set,
 `OPENGENI_ALLOWED_USER_EMAILS` may be empty.
 
 `OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true` creates new accounts only with
