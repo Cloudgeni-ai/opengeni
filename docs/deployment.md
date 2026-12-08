@@ -1188,13 +1188,17 @@ Temporal remains the default everywhere; nothing changes until you set:
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | (environment) | 1–10000 | 512 |
 
-With the defaults, the only new work a worker or API process does is to read
-the one-row `orchestrator_cutover_marker` table at startup and every 30 s
-while it is empty; until a row appears everything runs exactly as before. If
-the row appears (another process ran the Postgres engine on this database),
-the process starts the Postgres engine in place to fence and drain it: its
-session engine, and on workers its job lanes and the user schedule tick. A
-failed start is retried every 30 s, and each failure is logged with its cause.
+With the defaults, the only new work a worker or API process does is one
+statement at startup and every 30 s that checks the one-row
+`orchestrator_cutover_marker` table and the per-workspace list
+`orchestrator_workspace_engines`; while both are empty everything runs
+exactly as before. If the marker appears (another process ran the Postgres
+engine on this database), the process starts the Postgres engine in place to
+fence and drain it: its session engine, and on workers its job lanes and the
+user schedule tick. A workspace on the list starts the same engine for that
+workspace only, and it stops again once the list is empty
+([per-workspace selection](postgres-orchestrator.md#31-per-workspace-selection)).
+A failed start is retried every 30 s, and each failure is logged with its cause.
 `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a turn on the Postgres
 engine may go without a lease renewal (every 10 s) before it is declared lost
 and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops

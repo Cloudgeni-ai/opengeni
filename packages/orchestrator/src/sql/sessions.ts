@@ -1308,7 +1308,7 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
  * name migration 1887 creates: opengeni_jobs for public, otherwise
  * `<schema>_jobs`; orchestratorJobsSchema computes the same).
  */
-async function orchestratorJobTableCount(
+export async function orchestratorJobTableCount(
   db: Database,
   where: ReturnType<typeof sql>,
   options: { oldestColumn?: "start_after" } = {},
@@ -1497,13 +1497,26 @@ export async function removeIdleOrchestratorSessions(
  * (transitional processes refresh this on a cadence). Postgres-only processes
  * use it to tell whether a Temporal turn could still be running anywhere.
  */
-export async function recordOrchestratorTemporalEngineSeen(db: Database): Promise<void> {
+export async function recordOrchestratorTemporalEngineSeen(
+  db: Database,
+  options: {
+    /**
+     * Create the marker when it does not exist (default). A process running
+     * the Postgres engine only for listed workspaces (§3.1) passes false: the
+     * marker would start the engine in every process, for good.
+     */
+    createMarker?: boolean;
+  } = {},
+): Promise<void> {
   await rawRows(
     db,
-    sql`insert into orchestrator_cutover_marker as m (singleton, temporal_engine_seen_at)
-      values (true, now())
-      on conflict (singleton) do update set temporal_engine_seen_at = now()
-      returning singleton`,
+    options.createMarker === false
+      ? sql`update orchestrator_cutover_marker set temporal_engine_seen_at = now()
+          returning singleton`
+      : sql`insert into orchestrator_cutover_marker as m (singleton, temporal_engine_seen_at)
+          values (true, now())
+          on conflict (singleton) do update set temporal_engine_seen_at = now()
+          returning singleton`,
   );
 }
 
@@ -1834,13 +1847,25 @@ export async function listOrchestratorHandovers(
 /** Postgres-owned sessions, oldest first (the rollback migration sweep). */
 export async function listPostgresOwnedOrchestratorSessions(
   db: Database,
-  input: { taskQueue: string; limit: number; afterSessionId?: string },
+  input: {
+    taskQueue: string;
+    limit: number;
+    afterSessionId?: string;
+    /** Workspaces to leave on Postgres (per-workspace selection, §3.1). */
+    excludeWorkspaceIds?: readonly string[];
+  },
 ): Promise<OrchestratorSessionRow[]> {
+  const excluded = input.excludeWorkspaceIds ?? [];
   const rows = await rawRows<SessionSqlRow>(
     db,
     sql`select ${SESSION_COLUMNS} from orchestrator_sessions s
       where s.backend = 'postgres' and s.task_queue = ${input.taskQueue}
         and s.session_id > ${input.afterSessionId ?? "00000000-0000-0000-0000-000000000000"}::uuid
+        ${
+          excluded.length > 0
+            ? sql`and not (s.workspace_id = any(string_to_array(${excluded.join(",")}, ',')::uuid[]))`
+            : sql``
+        }
       order by s.session_id limit ${input.limit}`,
   );
   return rows.map(sessionRow);

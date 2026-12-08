@@ -9,6 +9,7 @@ import {
 import {
   createApiNonSessionWorkflowStarts,
   type ApiNonSessionWorkflowStarts,
+  type ApiWorkflowStarter,
 } from "./workflow-starts";
 
 /**
@@ -20,6 +21,8 @@ import {
 export async function openApiPostgresJobs(input: { settings: Settings; db: Database }): Promise<{
   jobs: OrchestratorJobs;
   starts: ApiNonSessionWorkflowStarts;
+  /** The Temporal-shaped job starter the starts use (per-workspace routing, §3.1). */
+  workflow: ApiWorkflowStarter;
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -42,6 +45,7 @@ export async function openApiPostgresJobs(input: { settings: Settings; db: Datab
   });
   return {
     jobs,
+    workflow: workflow as never,
     starts: createApiNonSessionWorkflowStarts({
       settings: input.settings,
       db: input.db,

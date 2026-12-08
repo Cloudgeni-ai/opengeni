@@ -16,6 +16,7 @@ import {
   databaseClockMs,
   deleteScheduledTaskOrchestration,
   listScheduledTaskHandoverCandidates,
+  listWorkspaceScheduledTasksNotOnPostgres,
   lockScheduledTaskOrchestration,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
@@ -64,6 +65,9 @@ export type ScheduledTaskHandoverContext = {
   /** Defaults to POSTGRES_PRIMARY_PRECEDENCE_MS (tests shorten it). */
   postgresPrecedenceMs?: number;
 };
+
+/** Workspaces that run on Postgres while the deployment's primary is Temporal (§3.1). */
+export type ScheduledTaskWorkspaceEngines = { postgresWorkspaces(): string[] };
 
 export type ScheduledTaskHandoverTask = Pick<
   ScheduledTask,
@@ -498,10 +502,15 @@ export async function postgresPrimaryHasPrecedence(
  * Either way the task itself is read inside its workspace scope.
  * A Temporal-primary sweep stops at the first move that yields to a
  * Postgres-primary API (each move checks precedence under its lock).
+ *
+ * With a Temporal primary and `workspaces` (§3.1), the schedules of
+ * workspaces on Postgres are left there and their remaining Temporal-owned
+ * tasks are moved to Postgres.
  */
 export async function runScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
+    workspaces?: ScheduledTaskWorkspaceEngines;
     pageSize?: number;
     maxPages?: number;
   },
@@ -521,8 +530,14 @@ export async function runScheduledTaskHandoverSweep(
   const logger = context.logger ?? console;
   const pageSize = context.pageSize ?? 100;
   const maxPages = context.maxPages ?? 20;
+  const onPostgres =
+    context.primary === "temporal" ? (context.workspaces?.postgresWorkspaces() ?? []) : [];
   const visited = new Set<string>();
-  const move = async (ref: ScheduledTaskRef, temporalScheduleId: string | null) => {
+  const move = async (
+    ref: ScheduledTaskRef,
+    temporalScheduleId: string | null,
+    target: ScheduledTaskOrchestrationBackend = context.primary,
+  ) => {
     visited.add(ref.taskId);
     try {
       const task = await getScheduledTaskIncludingDeleted(context.db, ref.workspaceId, ref.taskId);
@@ -541,7 +556,7 @@ export async function runScheduledTaskHandoverSweep(
       ) {
         return;
       }
-      const moved = await moveScheduledTaskSchedule(context, task, context.primary);
+      const moved = await moveScheduledTaskSchedule(context, task, target);
       if (moved.state === "yielded") {
         result.yieldedToPostgresPrimary = true;
         return;
@@ -563,6 +578,7 @@ export async function runScheduledTaskHandoverSweep(
       backend: context.primary,
       after,
       limit: pageSize,
+      excludeWorkspaceIds: onPostgres,
     });
     if (refs.length === 0) break;
     result.listed += refs.length;
@@ -589,6 +605,20 @@ export async function runScheduledTaskHandoverSweep(
       if (visited.has(schedule.taskId)) continue;
       result.listed += 1;
       await move(schedule, schedule.scheduleId);
+    }
+  }
+  for (const workspaceId of onPostgres) {
+    let afterTask: string | null = null;
+    for (let page = 0; page < maxPages; page += 1) {
+      const refs = await listWorkspaceScheduledTasksNotOnPostgres(context.db, {
+        workspaceId,
+        after: afterTask,
+        limit: pageSize,
+      });
+      result.listed += refs.length;
+      for (const ref of refs) await move(ref, null, "postgres");
+      if (refs.length < pageSize) break;
+      afterTask = refs[refs.length - 1]!.taskId;
     }
   }
   return result;
@@ -623,6 +653,7 @@ export type ScheduledTaskHandoverSweepHandle = { close(): Promise<void> };
 export function startScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
+    workspaces?: ScheduledTaskWorkspaceEngines;
     intervalMs?: number;
     primaryHeartbeatMs?: number;
   },

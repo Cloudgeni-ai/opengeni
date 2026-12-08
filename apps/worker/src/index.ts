@@ -931,6 +931,22 @@ export async function createOpenGeniWorkerService(
       : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
     const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
+    // Temporal primary with the Postgres engine running (now or once it starts
+    // in place): jobs of workspaces listed to run on Postgres start there
+    // (docs/postgres-orchestrator.md §3.1); everything else on Temporal.
+    let workspaceJobStarts =
+      postgresJobs && !postgresJobs.primary ? postgresJobs.starts : undefined;
+    const routedOrchestrator = jobStarts ? undefined : orchestrator;
+    const byWorkspace = <I extends { workspaceId: string }, R>(
+      pick: (starts: NonNullable<typeof workspaceJobStarts>) => (input: I) => Promise<R>,
+      temporalStart: ((input: I) => Promise<R>) | undefined,
+    ): ((input: I) => Promise<R>) | undefined =>
+      routedOrchestrator && temporalStart
+        ? async (input) =>
+            workspaceJobStarts && routedOrchestrator.primaryFor(input.workspaceId) === "postgres"
+              ? await pick(workspaceJobStarts)(input)
+              : await temporalStart(input)
+        : temporalStart;
     // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =
       options.activityDependencies.wakeSessionWorkflow ?? signaler?.wakeSessionWorkflow;
@@ -950,15 +966,21 @@ export async function createOpenGeniWorkerService(
     const startVideoGenerationWorkflow =
       options.activityDependencies.startVideoGenerationWorkflow ??
       jobStarts?.startVideoGenerationWorkflow ??
-      signaler?.startVideoGenerationWorkflow;
+      byWorkspace(
+        (starts) => starts.startVideoGenerationWorkflow,
+        signaler?.startVideoGenerationWorkflow,
+      );
     const startSessionTitleWorkflow =
       options.activityDependencies.startSessionTitleWorkflow ??
       jobStarts?.startSessionTitleWorkflow ??
-      signaler?.startSessionTitleWorkflow;
+      byWorkspace(
+        (starts) => starts.startSessionTitleWorkflow,
+        signaler?.startSessionTitleWorkflow,
+      );
     const startRecordingWorkflow =
       options.activityDependencies.startRecordingWorkflow ??
       jobStarts?.startRecordingWorkflow ??
-      signaler?.startRecordingWorkflow;
+      byWorkspace((starts) => starts.startRecordingWorkflow, signaler?.startRecordingWorkflow);
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
@@ -1037,8 +1059,10 @@ export async function createOpenGeniWorkerService(
           observability.info("Postgres orchestrator job lanes and schedules started in place", {
             role: options.role,
           });
+          if (!jobs.primary) workspaceJobStarts = jobs.starts;
           return {
             close: async () => {
+              if (workspaceJobStarts === jobs.starts) workspaceJobStarts = undefined;
               await internal?.close();
               await jobs.close();
             },

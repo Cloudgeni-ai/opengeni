@@ -36,17 +36,21 @@ target.
 - **Temporal primary.** The Postgres engine also runs with `DRAIN=true`, or
   `auto` and the durable cutover marker exists (Postgres was used on this
   database before), so rollback is one setting flip.
-- **Default (`temporal`, `auto`).** A process reads
-  `orchestrator_cutover_marker` (a singleton row) at startup and every 30 s
-  while it is absent. Until it appears nothing else is new: no ownership
+- **Default (`temporal`, `auto`).** A process runs one statement at startup
+  and every 30 s: does `orchestrator_cutover_marker` (a singleton row)
+  exist, and is any workspace listed in `orchestrator_workspace_engines`
+  (§3.1)? Until one of them is true nothing else is new: no ownership
   reads, pollers, LISTEN connection, pg-boss or extra Temporal connection. A
-  missing table reads as "no marker". When the marker appears (for example an
+  missing table reads as "no". When the marker appears (for example an
   API with `OPENGENI_ORCHESTRATOR=postgres` wrote it), the process starts the
-  Postgres engine in place: the Temporal peek fence, ownership routing of
-  signals, the coordinator or turn runner, the pg-boss lanes and the
-  schedule tick. A failed start is retried at the next check, and a failed
-  check is logged with its cause (one expected SQLSTATE 42501 right after
-  migration 1886, before role provisioning grants the table).
+  Postgres engine in place for good: the Temporal peek fence, ownership
+  routing of signals, the coordinator or turn runner, the pg-boss lanes and
+  the schedule tick. A listed workspace starts the same engine without
+  writing the marker, and the process stops it again once the list is empty
+  and Postgres owns nothing (§3.1). A failed start is retried at the next
+  check, and a failed check is logged with its cause (one expected SQLSTATE
+  42501 right after migration 1886, before role provisioning grants the
+  table).
 - **`DRAIN=false` with Temporal primary** never runs the Postgres engine. It
   checks every 30 s whether Postgres still owns open work (the Postgres-owned
   drain check, §3); while it does it logs an error and a worker fails
@@ -371,9 +375,76 @@ wait for the Postgres-owned drain check to read 0. The older
 rolling forward, readiness answers 503 until this release's
 `db:provision-roles` re-grants them (it runs with the migrations).
 
-Migrations 1886–1888 only add tables and the pg-boss schema, with no
+Migrations 1886–1889 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
+
+### 3.1 Per-workspace selection
+
+With the deployment default `OPENGENI_ORCHESTRATOR=temporal`, single
+workspaces can run on the Postgres engine, both engines side by side in the
+same processes. The list is the table `orchestrator_workspace_engines`
+(migration 1889): per workspace the target `engine`, the move `state`
+(`moving`, `settled`) and `effective_at`. It changes without a deploy, only
+through the operator script (no public API or UI):
+
+```sh
+OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> postgres
+OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts status [workspaceId]
+OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
+```
+
+`status` prints the row and what the workspace still has on each engine
+(Postgres-owned sessions, unprocessed turns, schedules and unfinished jobs;
+Temporal sessions and schedules still to hand over).
+
+**Preconditions.** Every API and worker runs this release with
+`OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default). `DRAIN=false` disables
+the feature: those processes never start the Postgres engine. With a global
+Postgres primary the list is ignored (every workspace already runs on
+Postgres), so there is no per-workspace rollback under it.
+
+**Routing.** Each process re-reads the list every 5 s and keeps its last
+view if a read fails. New work of a workspace whose row has engine
+`postgres` and `effective_at` in the past goes to Postgres: session starts
+and wakes, turns, background jobs (by the job input's `workspaceId`) and
+user schedules. Everything else goes to Temporal, including deployment-wide
+work tied to no workspace: reapers, crons, the wake dispatcher, account
+deletion and workspace-less starts such as the agent publish move. Work
+already running stays with its recorded owner (§3), so the move reuses the
+cutover's fences and handovers, scoped to the workspace.
+
+**Moving in.** `move … postgres` sets `effective_at` 75 s ahead: two of the
+dormant processes' 30 s checks plus margin, so every process runs its
+Postgres engine (peek fence and ownership routing) before the workspace's
+first session moves. The migration sweep then hands over the workspace's
+idle Temporal sessions and the schedule handover sweep its Temporal
+schedules. The move settles after a full Temporal listing pass that started
+after `effective_at` found none of the workspace's loops, and no session
+handover or schedule is left on Temporal.
+
+**Moving out (rollback).** `move … temporal` takes effect at once. The
+sweeps hand over Postgres-owned sessions and schedules as they go idle,
+while Postgres keeps running its queued jobs and their next steps; the
+move settles when the workspace has no Postgres-owned session, unprocessed
+turn, schedule or job. A settled `temporal` row is deleted two minutes
+later (longer than the routing refresh). Once the list is empty and the
+Postgres-owned drain check (§3) is 0, every process stops its Postgres
+engine again.
+
+**Edges.** An in-flight Temporal job finishes on Temporal. A job started
+right at a move boundary can start on both engines only if two processes
+route it at different sides of the boundary within one 5 s refresh; jobs
+are idempotent by workflow id on each engine, not across them. Without the
+marker `opengeni_orchestrator_coordinator_seen_seconds` reads -1. The
+per-workspace work count scans the session and dispatch tables by
+workspace and runs only while a move is unsettled.
+
+**Cost in the default mode.** The check stays one statement per process
+every 30 s; it reads both tables in one round trip instead of only the
+marker. On PostgreSQL 17 its mean execution time was 3.7 µs with both
+tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
+50 listed workspaces (one buffer hit), over 2,000 calls each.
 
 ## 4. Interface and code map
 
@@ -399,6 +470,11 @@ when the Postgres engine runs.
   session).
 - Cutover: the marker functions, `fenceTemporalSessionActivities`,
   `startOrchestratorMigrationSweep`.
+- Per-workspace selection (§3.1): `createOrchestratorWorkspaceRouting`
+  (`primaryFor(workspaceId)`, refreshed every 5 s; `fixedOrchestratorRouting`
+  for a Postgres primary), `requestOrchestratorWorkspaceEngine`,
+  `listOrchestratorWorkspaceEngines`, `orchestratorWorkspaceWork` and
+  `orchestratorEngineActivation` (the dormant check).
 - Status and drain checks: `orchestratorCoordinatorStatus`,
   `orchestratorTemporalDrainCounts`, `orchestratorPostgresOwnedWork`,
   `orchestratorPostgresOverdueWork`, `orchestratorTurnBacklog`.
@@ -422,7 +498,8 @@ jobs.
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/` |
 | Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/1886_*` (sessions), `1887_*` (pg-boss), `1888_*` (schedules) |
+| Migrations | `packages/db/drizzle/1886_*` (sessions), `1887_*` (pg-boss), `1888_*` (schedules), `1889_*` (per-workspace list) |
+| Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
 ## 5. Operations
@@ -464,6 +541,7 @@ the existing pools; pg-boss shares the pool.
 | `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
+| A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle |
 
 **Benchmark.** `scripts/operator/bench-postgres-orchestrator.ts` runs a
 control and a turn process with production defaults against a PostgreSQL

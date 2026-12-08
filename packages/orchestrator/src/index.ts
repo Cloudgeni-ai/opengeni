@@ -34,6 +34,7 @@ export type {
   WaitOptions,
 } from "./sessions/host";
 export type {
+  OrchestratorBackend,
   OrchestratorQuiescenceProof,
   OrchestratorSessionCounters,
   OrchestratorSessionIdentity,
@@ -70,6 +71,22 @@ export {
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
 } from "./sql/sessions";
+
+// Per-workspace engine selection: workspaces listed to run on Postgres while
+// the deployment's primary is Temporal.
+export {
+  createOrchestratorWorkspaceRouting,
+  fixedOrchestratorRouting,
+  type OrchestratorWorkspaceRouting,
+} from "./sessions/workspaces";
+export {
+  listOrchestratorWorkspaceEngines,
+  orchestratorEngineActivation,
+  orchestratorWorkspaceWork,
+  requestOrchestratorWorkspaceEngine,
+  type OrchestratorWorkspaceEngineRow,
+  type OrchestratorWorkspaceWork,
+} from "./sql/workspaces";
 
 // Status, drain checks and backlog for readiness, gauges and operators.
 export {

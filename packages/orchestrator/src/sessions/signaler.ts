@@ -11,6 +11,7 @@ import {
 } from "@opengeni/db";
 import {
   orchestratorTemporalEngineQuiet,
+  type OrchestratorBackend,
   readOrchestratorTurnDispatch,
   type OrchestratorQuiescenceProof,
   type OrchestratorSessionIdentity,
@@ -70,6 +71,8 @@ export function createOrchestratorSessionSignals(input: {
   /** Control task queue (the Temporal base queue name). */
   taskQueue: string;
   engines: OrchestratorEnginesForRouting;
+  /** The primary for one workspace (§3.1); defaults to `engines.primary`. */
+  primaryFor?: (workspaceId: string) => OrchestratorBackend;
   /** Present when this process runs the Temporal engine. */
   temporal?: {
     port: TemporalSessionSignalPort;
@@ -88,6 +91,7 @@ export function createOrchestratorSessionSignals(input: {
   const router = createOrchestratorSessionRouter({
     db,
     engines: input.engines,
+    ...(input.primaryFor ? { primaryFor: input.primaryFor } : {}),
     ...(input.temporal ? { temporal: input.temporal.port } : {}),
   });
   const target = (value: {

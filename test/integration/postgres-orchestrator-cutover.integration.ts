@@ -3,9 +3,17 @@ import { Client, Connection } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import {
   createOrchestratorSessionRouter,
+  createOrchestratorWorkspaceRouting,
+  listOrchestratorWorkspaceEngines,
+  requestOrchestratorWorkspaceEngine,
   type OrchestratorSessionIdentity,
 } from "@opengeni/orchestrator";
-import { readOrchestratorSession, type OrchestratorBackend } from "@opengeni/orchestrator/testing";
+import {
+  forgetSettledOrchestratorWorkspaces,
+  readOrchestratorSession,
+  type OrchestratorBackend,
+  type OrchestratorMigrationSweepCursor,
+} from "@opengeni/orchestrator/testing";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { waitFor } from "@opengeni/testing/process";
 import {
@@ -236,11 +244,15 @@ describe("Postgres orchestrator cutover", () => {
     });
     const runs = [temporalControl.run(), temporalTurns.run(), postgres.run()];
     const port = createTemporalSessionSignalPort(temporal);
-    const router = (primary: OrchestratorBackend) =>
+    const router = (
+      primary: OrchestratorBackend,
+      primaryFor?: (workspaceId: string) => OrchestratorBackend,
+    ) =>
       createOrchestratorSessionRouter({
         db: database.db,
         engines: { primary, temporal: true, postgres: true },
         temporal: port,
+        ...(primaryFor ? { primaryFor } : {}),
       });
     return {
       port,
@@ -686,6 +698,144 @@ describe("Postgres orchestrator cutover", () => {
         );
         expect(shared.overlap).toBe(0);
       } finally {
+        await env.stop();
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
+    "per workspace with a Temporal primary: a listed workspace moves to Postgres and back while another stays on Temporal, every turn once",
+    async () => {
+      const taskQueue = `pg-cutover-${crypto.randomUUID()}`;
+      const shared = sharedSessions();
+      const env = await engines(taskQueue, shared);
+      const routing = await createOrchestratorWorkspaceRouting({
+        db: database.db,
+        primary: "temporal",
+        refreshMs: 100,
+      });
+      try {
+        const moved = session(taskQueue);
+        const stays = session(taskQueue);
+        const router = env.router("temporal", routing.primaryFor);
+        const cursor: OrchestratorMigrationSweepCursor = {};
+        const sweep = () =>
+          runOrchestratorMigrationSweep({
+            db: database.db,
+            primary: "temporal",
+            temporal,
+            port: env.port,
+            taskQueue,
+            limit: 50,
+            workspaces: routing,
+            cursor,
+          });
+        const listed = async () =>
+          (await listOrchestratorWorkspaceEngines(database.db)).rows.find(
+            (row) => row.workspaceId === moved.workspaceId,
+          );
+        // Both sessions wait for an approval on Temporal: no wake would move them.
+        shared.setApproval(moved.sessionId, "waiting");
+        shared.setApproval(stays.sessionId, "waiting");
+        const movedRun = await startTemporal(moved);
+        await startTemporal(stays);
+        for (const target of [moved, stays]) {
+          await waitFor(
+            async () =>
+              (await readOrchestratorSession(database.db, target.sessionId))?.temporalSeenAtMs !=
+              null,
+          );
+        }
+
+        // Move the first workspace to Postgres (effective at once here).
+        await requestOrchestratorWorkspaceEngine(database.db, {
+          workspaceId: moved.workspaceId,
+          engine: "postgres",
+          activationMs: 0,
+        });
+        await routing.refresh();
+        expect(routing.primaryFor(moved.workspaceId)).toBe("postgres");
+        expect(routing.primaryFor(stays.workspaceId)).toBe("temporal");
+        // The sweep asks the listed workspace's waiting Temporal loop to hand over.
+        await waitFor(
+          async () =>
+            (await sweep()).handoversRequested > 0 ||
+            (await readOrchestratorSession(database.db, moved.sessionId))?.handoverRequested ===
+              true,
+        );
+        await movedRun.result();
+        await waitFor(async () => {
+          await sweep();
+          return (
+            (await readOrchestratorSession(database.db, moved.sessionId))?.backend === "postgres"
+          );
+        });
+        // The other workspace's loop was left alone.
+        expect(await temporalRunning(stays.workflowId)).toBe(true);
+        expect(
+          (await readOrchestratorSession(database.db, stays.sessionId))?.handoverRequested,
+        ).toBe(false);
+
+        // New work follows each workspace's engine.
+        shared.setApproval(moved.sessionId, "approval-moved");
+        expect(
+          await router.deliver(moved, { kind: "approvalDecision", eventId: "approval-moved" }),
+        ).toBe("postgres");
+        shared.setApproval(stays.sessionId, "approval-stays");
+        expect(
+          await router.deliver(stays, { kind: "approvalDecision", eventId: "approval-stays" }),
+        ).toBe("temporal");
+        await waitFor(() => shared.ran.length === 2);
+        shared.queue(moved.sessionId).push("m1");
+        expect(await router.deliver(moved, { kind: "queueChanged" })).toBe("postgres");
+        shared.queue(stays.sessionId).push("s1");
+        expect(await router.deliver(stays, { kind: "queueChanged" })).toBe("temporal");
+        await waitFor(() => shared.ran.length === 4);
+        // Nothing of the workspace is left on Temporal: the move settles.
+        await waitFor(async () => {
+          await sweep();
+          return (await listed())?.state === "settled";
+        });
+
+        // Per-workspace rollback: back to Temporal once its loop is idle.
+        await waitFor(() => postgresIdle(moved.sessionId));
+        await requestOrchestratorWorkspaceEngine(database.db, {
+          workspaceId: moved.workspaceId,
+          engine: "temporal",
+        });
+        await routing.refresh();
+        expect(routing.primaryFor(moved.workspaceId)).toBe("temporal");
+        await waitFor(async () => {
+          await sweep();
+          return (
+            (await readOrchestratorSession(database.db, moved.sessionId))?.backend === "temporal"
+          );
+        });
+        shared.queue(moved.sessionId).push("m2");
+        expect(await router.deliver(moved, { kind: "queueChanged" })).toBe("temporal");
+        await waitFor(() => shared.ran.length === 5);
+        await waitFor(async () => {
+          await sweep();
+          return (await listed())?.state === "settled";
+        });
+        // A settled move back to Temporal is forgotten: the list empties.
+        expect(await forgetSettledOrchestratorWorkspaces(database.db, 0)).toBe(1);
+        expect(await listed()).toBeUndefined();
+
+        expect(shared.ran.map((entry) => [entry.sessionId, entry.item, entry.engine])).toEqual(
+          expect.arrayContaining([
+            [moved.sessionId, "approval", "postgres"],
+            [stays.sessionId, "approval", "temporal"],
+            [moved.sessionId, "m1", "postgres"],
+            [stays.sessionId, "s1", "temporal"],
+            [moved.sessionId, "m2", "temporal"],
+          ]),
+        );
+        expect(shared.ran).toHaveLength(5);
+        expect(shared.overlap).toBe(0);
+      } finally {
+        routing.close();
         await env.stop();
       }
     },

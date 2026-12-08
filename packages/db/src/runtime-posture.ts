@@ -2386,6 +2386,7 @@ export const FORCE_RLS_TABLES = [
   "orchestrator_cutover_marker",
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
+  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -2915,6 +2916,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   // 1886: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
+  // 1889: workspaces on the Postgres orchestrator while the default is Temporal.
+  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",

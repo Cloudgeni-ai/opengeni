@@ -66,6 +66,8 @@ export function createOrchestratedScheduleSynchronizer(input: {
   db: Database;
   jobs: ScheduledFireJobs;
   primary: ScheduledTaskOrchestrationBackend;
+  /** The primary for one workspace (per-workspace selection, §3.1); defaults to `primary`. */
+  primaryFor?: (workspaceId: string) => ScheduledTaskOrchestrationBackend;
   /** Null when this process runs no Temporal engine (Postgres-only). */
   temporal: ScheduledTaskTemporalPort | null;
   logger?: ScheduledTaskHandoverContext["logger"];
@@ -91,7 +93,11 @@ export function createOrchestratedScheduleSynchronizer(input: {
     async sync(task, onFailure) {
       let moveError: unknown = null;
       try {
-        await moveScheduledTaskSchedule(context, task, input.primary);
+        await moveScheduledTaskSchedule(
+          context,
+          task,
+          input.primaryFor?.(task.workspaceId) ?? input.primary,
+        );
       } catch (error) {
         moveError = error;
       }
@@ -210,6 +216,8 @@ export function createScheduledTaskSynchronizer<T extends ScheduledTaskSynchroni
   jobs?: ScheduledFireJobs;
   /** Required when engines.temporal and engines.postgres. */
   temporal?: ScheduledTaskTemporalPort | null;
+  /** The primary for one workspace (§3.1); defaults to `engines.primary`. */
+  primaryFor?: (workspaceId: string) => ScheduledTaskOrchestrationBackend;
   logger?: ScheduledTaskHandoverContext["logger"];
   schedulerError?: (error: unknown) => unknown;
 }): T | ScheduledTaskSynchronizer {
@@ -224,6 +232,7 @@ export function createScheduledTaskSynchronizer<T extends ScheduledTaskSynchroni
     db: input.db,
     jobs: input.jobs,
     primary: input.engines.primary,
+    ...(input.primaryFor ? { primaryFor: input.primaryFor } : {}),
     temporal,
     ...(input.logger ? { logger: input.logger } : {}),
     ...(input.schedulerError ? { schedulerError: input.schedulerError } : {}),

@@ -1,6 +1,11 @@
 import type { ScheduledTaskScheduleSpec } from "@opengeni/contracts";
 import { sql, type SQL } from "drizzle-orm";
-import { withRlsContext, type Database } from "@opengeni/db";
+import {
+  withRlsContext,
+  withWorkspaceRls,
+  WorkspaceNotFoundError,
+  type Database,
+} from "@opengeni/db";
 
 /**
  * SQL for the Postgres orchestrator's user schedules
@@ -463,8 +468,15 @@ export async function claimDueScheduledTaskFiresWithNextDue(
  */
 export async function listScheduledTaskHandoverCandidates(
   db: Database,
-  input: { backend: ScheduledTaskOrchestrationBackend; after: string | null; limit: number },
+  input: {
+    backend: ScheduledTaskOrchestrationBackend;
+    after: string | null;
+    limit: number;
+    /** Workspaces whose schedules stay where they are (per-workspace selection, §3.1). */
+    excludeWorkspaceIds?: readonly string[];
+  },
 ): Promise<ScheduledTaskRef[]> {
+  const excluded = input.excludeWorkspaceIds ?? [];
   const listed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
     await db.execute(sql`
       select account_id::text as account_id, workspace_id::text as workspace_id,
@@ -472,6 +484,11 @@ export async function listScheduledTaskHandoverCandidates(
       from scheduled_task_orchestration_claims
       where (backend <> ${input.backend} or handover_pending)
         and (${input.after}::uuid is null or task_id > ${input.after}::uuid)
+        ${
+          excluded.length > 0
+            ? sql`and not (workspace_id = any(string_to_array(${excluded.join(",")}, ',')::uuid[]))`
+            : sql``
+        }
       order by task_id
       limit ${input.limit}
     `),
@@ -479,6 +496,41 @@ export async function listScheduledTaskHandoverCandidates(
   return listed.map((row) => ({
     accountId: row.account_id,
     workspaceId: row.workspace_id,
+    taskId: row.task_id,
+  }));
+}
+
+/**
+ * One workspace's live (not deleted, not manual) tasks that Postgres does not
+ * own yet or that are mid-handover: what a move of the workspace to Postgres
+ * (§3.1) still has to hand over. Read inside the workspace's RLS scope.
+ */
+export async function listWorkspaceScheduledTasksNotOnPostgres(
+  db: Database,
+  input: { workspaceId: string; after: string | null; limit: number },
+): Promise<ScheduledTaskRef[]> {
+  // A listed workspace that does not exist (or no longer) has no tasks.
+  const listed = await withWorkspaceRls(db, input.workspaceId, async (tx) =>
+    rows<{ account_id: string; task_id: string }>(
+      await tx.execute(sql`
+        select t.account_id::text as account_id, t.id::text as task_id
+        from scheduled_tasks t
+        left join scheduled_task_orchestration_claims c on c.task_id = t.id
+        where t.workspace_id = ${input.workspaceId}::uuid and t.deleted_at is null
+          and t.schedule->>'type' <> 'manual'
+          and (c.task_id is null or c.backend <> 'postgres' or c.handover_pending)
+          and (${input.after}::uuid is null or t.id > ${input.after}::uuid)
+        order by t.id
+        limit ${input.limit}
+      `),
+    ),
+  ).catch((error: unknown) => {
+    if (error instanceof WorkspaceNotFoundError) return [];
+    throw error;
+  });
+  return listed.map((row) => ({
+    accountId: row.account_id,
+    workspaceId: input.workspaceId,
     taskId: row.task_id,
   }));
 }

@@ -80,6 +80,11 @@ export function createOrchestratorSessionRouter(input: {
   db: Database;
   engines: OrchestratorEnginesForRouting;
   temporal?: TemporalSessionSignalPort;
+  /**
+   * The primary for one workspace (per-workspace engine selection, §3.1);
+   * defaults to `engines.primary`.
+   */
+  primaryFor?: (workspaceId: string) => OrchestratorBackend;
 }): OrchestratorSessionRouter {
   const { db, engines } = input;
   const temporal = input.temporal;
@@ -98,6 +103,7 @@ export function createOrchestratorSessionRouter(input: {
 
   return {
     async deliver(target, signal) {
+      const primary = input.primaryFor?.(target.workspaceId) ?? engines.primary;
       if (!engines.postgres) {
         await temporal!.signalWithStart(target, signal);
         return "temporal";
@@ -126,8 +132,8 @@ export function createOrchestratorSessionRouter(input: {
               row.nextWakeAtMs !== null ||
               row.pendingQuiescenceProofs.length > 0 ||
               (await orchestratorSessionHasUnprocessedDispatch(db, target.sessionId)));
-          if (engines.primary === "postgres" || loopOpen) {
-            if (engines.primary === "postgres" && row?.handoverRequested) {
+          if (primary === "postgres" || loopOpen) {
+            if (primary === "postgres" && row?.handoverRequested) {
               await withdrawOrchestratorSessionHandover(db, {
                 sessionId: target.sessionId,
                 backend: "postgres",
@@ -144,7 +150,7 @@ export function createOrchestratorSessionRouter(input: {
           }
           continue;
         }
-        if (engines.primary === "temporal") {
+        if (primary === "temporal") {
           if (row?.handoverRequested) {
             await withdrawOrchestratorSessionHandover(db, {
               sessionId: target.sessionId,

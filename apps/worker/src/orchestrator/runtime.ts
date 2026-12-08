@@ -9,9 +9,11 @@ import {
 } from "@opengeni/config";
 import {
   bindOrchestratorHintCounters,
+  createOrchestratorWorkspaceRouting,
   createOrchestratorNotificationSource,
   orchestratorCutoverMarkerExists,
   describeOrchestratorError,
+  orchestratorEngineActivation,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedTotal,
   orchestratorPostgresOwnedWork,
@@ -20,6 +22,7 @@ import {
   orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
+  type OrchestratorBackend,
   type OrchestratorPostgresOwnedWork,
   type OrchestratorNotificationSource,
 } from "@opengeni/orchestrator";
@@ -153,6 +156,12 @@ export type OrchestratorWorkerRuntime = {
   /** Readiness: the coordinator or turn runner is running and healthy. */
   check(): Promise<void>;
   /**
+   * The engine new work of a workspace starts on: the deployment's primary,
+   * or Postgres for a workspace listed to run there (docs/postgres-orchestrator.md
+   * §3.1). Work tied to no workspace goes to the primary.
+   */
+  primaryFor(workspaceId: string | null | undefined): OrchestratorBackend;
+  /**
    * Dormant runtimes only: run `start` once the Postgres engine starts in
    * place (the cutover marker appeared), for the parts the worker opens
    * itself (its pg-boss job lanes, crons and the schedule tick). A failed
@@ -231,25 +240,38 @@ type OrchestratorWorkerRuntimeInput = {
 export async function createOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
 ): Promise<OrchestratorWorkerRuntime | undefined> {
-  const engines = await resolveOrchestratorEnginesForProcess(input.settings, input.db);
+  const engines = resolveOrchestratorEngines(input.settings);
   if (engines.postgres) return await createActiveOrchestratorWorkerRuntime(input, engines);
-  return await createDormantOrchestratorWorkerRuntime(
-    input,
-    engines,
-    engines.postgresDrainNeedsMarker ? "marker" : "drain_disabled",
-  );
+  if (!engines.postgresDrainNeedsMarker) {
+    return await createDormantOrchestratorWorkerRuntime(input, engines, "drain_disabled");
+  }
+  // One statement, as the marker read was: the marker, or a listed workspace.
+  const activation = await orchestratorEngineActivation(input.db);
+  if (activation.marker) {
+    return await createActiveOrchestratorWorkerRuntime(input, { ...engines, postgres: true });
+  }
+  return await createDormantOrchestratorWorkerRuntime(input, engines, "marker", {
+    activateNow: activation.workspaces,
+  });
 }
 
 async function createActiveOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput & {
     /** The Temporal worker connection is already up (an engine started in place). */
     temporalWorkerConnected?: boolean;
+    /**
+     * Started only because workspaces are listed to run on Postgres (§3.1):
+     * the process never writes the cutover marker, which would start the
+     * engine in every process for good.
+     */
+    workspacesOnly?: boolean;
   },
   engines: OrchestratorEngines,
 ): Promise<OrchestratorWorkerRuntime> {
   const { role, settings, db, observability } = input;
   const transitional = engines.temporal;
-  if (role === "control") {
+  const workspacesOnly = input.workspacesOnly === true;
+  if (role === "control" && !workspacesOnly) {
     const marker = await recordOrchestratorCutoverMarker(db);
     if (engines.primary === "postgres" && (!marker.existed || !marker.temporalEngineSeen)) {
       await reportMissingDrainPhase({ settings, db, marker, observability });
@@ -271,12 +293,14 @@ async function createActiveOrchestratorWorkerRuntime(
     if (!transitional || seenTimer || runtimeClosed) return;
     if (!temporalClientConnected || !temporalWorkerConnected) return;
     const seen = () =>
-      void recordOrchestratorTemporalEngineSeen(db).catch((error: unknown) => {
-        observability?.warn?.(
-          `Postgres orchestrator could not record that the Temporal engine runs: ${describeOrchestratorError(error)}`,
-          { surface: "postgres_orchestrator" },
-        );
-      });
+      void recordOrchestratorTemporalEngineSeen(db, { createMarker: !workspacesOnly }).catch(
+        (error: unknown) => {
+          observability?.warn?.(
+            `Postgres orchestrator could not record that the Temporal engine runs: ${describeOrchestratorError(error)}`,
+            { surface: "postgres_orchestrator" },
+          );
+        },
+      );
     seen();
     seenTimer = setInterval(seen, TEMPORAL_ENGINE_SEEN_EVERY_MS);
     seenTimer.unref?.();
@@ -324,10 +348,18 @@ async function createActiveOrchestratorWorkerRuntime(
     startRecordingTemporalEngine();
   }
   const port = temporalClient ? createTemporalSessionSignalPort(temporalClient) : undefined;
+  // Which engine each workspace's new work goes to (§3.1): with a Temporal
+  // primary, re-read from orchestrator_workspace_engines every few seconds.
+  const routing = await createOrchestratorWorkspaceRouting({
+    db,
+    primary: engines.primary,
+    ...(observability ? { observability } : {}),
+  });
 
   // The drain check's gauge (docs/postgres-orchestrator.md §3): Temporal is
-  // removable once every state reads 0.
-  if (role === "control" && temporalClient && observability?.setGauge) {
+  // removable once every state reads 0. Not while only listed workspaces run
+  // on Postgres: Temporal stays the primary.
+  if (role === "control" && temporalClient && observability?.setGauge && !workspacesOnly) {
     const client = temporalClient;
     const setGauge = observability.setGauge.bind(observability);
     const emit = (state: string, value: number) =>
@@ -437,6 +469,7 @@ async function createActiveOrchestratorWorkerRuntime(
                     temporal: temporalClient,
                     port,
                     taskQueue: baseQueue,
+                    workspaces: routing,
                     ...(observability ? { observability } : {}),
                   })
                 : undefined;
@@ -487,6 +520,7 @@ async function createActiveOrchestratorWorkerRuntime(
         db,
         taskQueue: baseQueue,
         engines,
+        primaryFor: routing.primaryFor,
         temporalQuietMs:
           Math.max(
             TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS,
@@ -551,10 +585,12 @@ async function createActiveOrchestratorWorkerRuntime(
       const state = health();
       if (!state.ok) throw new Error(state.lastError ?? "the Postgres orchestrator is not running");
     },
+    primaryFor: routing.primaryFor,
     close: async () => {
       runtimeClosed = true;
       for (const timer of background) clearInterval(timer);
       if (seenTimer) clearInterval(seenTimer);
+      routing.close();
       unbindHintCounters();
       await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
     },
@@ -717,25 +753,37 @@ export function ownedWorkText(owned: OrchestratorPostgresOwnedWork): string {
 
 /**
  * Temporal only for now. Every hook passes the Temporal path through
- * unchanged until the cutover marker appears (mode `marker`), then delegates
- * to a full runtime started in place. Mode `drain_disabled` never starts the
- * engine and reports Postgres-owned work instead.
+ * unchanged until the cutover marker appears or a workspace is listed to run
+ * on Postgres (mode `marker`, one statement every 30 s), then delegates to a
+ * full runtime started in place. Started for listed workspaces only, it stops
+ * again once the list is empty and Postgres owns nothing (§3.1). Mode
+ * `drain_disabled` never starts the engine and reports Postgres-owned work
+ * instead.
  */
 async function createDormantOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
+  options: { activateNow?: boolean } = {},
 ): Promise<OrchestratorWorkerRuntime> {
   const { settings, db, observability } = input;
   const recheckMs = input.markerRecheckMs ?? ORCHESTRATOR_MARKER_RECHECK_MS;
   let active: OrchestratorWorkerRuntime | undefined;
+  // Why the engine runs: the marker (for good), or listed workspaces only.
+  let activatedBy: "marker" | "workspaces" | undefined;
   let activating: Promise<void> | null = null;
   let closed = false;
   let temporalWorkerConnected = false;
   let resolveActivated: (runtime: OrchestratorWorkerRuntime) => void = () => undefined;
-  const activated = new Promise<OrchestratorWorkerRuntime>((resolve) => {
-    resolveActivated = resolve;
-  });
+  let activated!: Promise<OrchestratorWorkerRuntime>;
+  const resetActivated = () => {
+    activated = new Promise<OrchestratorWorkerRuntime>((resolve) => {
+      resolveActivated = resolve;
+    });
+  };
+  resetActivated();
+  // Run targets started by the worker: stopped and restarted with the engine.
+  const runTargets = new Set<{ stopInner(): Promise<void> }>();
   let ownedWork: OrchestratorPostgresOwnedWork | null = null;
   // What the worker opens itself once the engine starts in place (its job
   // lanes, crons and schedule tick); retried on the next check until it starts.
@@ -772,15 +820,17 @@ async function createDormantOrchestratorWorkerRuntime(
     }
   };
 
-  const activate = () => {
+  const activate = (by: "marker" | "workspaces") => {
     activating ??= (async () => {
       try {
         observability?.warn?.(
-          "Postgres orchestrator cutover marker appeared: starting it in this process (peek fence, signal routing, session loops or turns, and its job lanes and schedules)",
+          by === "marker"
+            ? "Postgres orchestrator cutover marker appeared: starting it in this process (peek fence, signal routing, session loops or turns, and its job lanes and schedules)"
+            : "Workspaces are listed to run on the Postgres orchestrator: starting it in this process (peek fence, signal routing, session loops or turns, and its job lanes and schedules)",
           { surface: "postgres_orchestrator", role: input.role },
         );
         const runtime = await createActiveOrchestratorWorkerRuntime(
-          { ...input, temporalWorkerConnected },
+          { ...input, temporalWorkerConnected, workspacesOnly: by === "workspaces" },
           { ...engines, postgres: true },
         );
         if (closed) {
@@ -788,6 +838,7 @@ async function createDormantOrchestratorWorkerRuntime(
           return;
         }
         active = runtime;
+        activatedBy = by;
         consecutiveFailures = 0;
         resolveActivated(runtime);
         await runActivationStarts();
@@ -801,6 +852,34 @@ async function createDormantOrchestratorWorkerRuntime(
       }
     })();
     return activating;
+  };
+
+  // Started for listed workspaces only, and the list is empty with nothing
+  // left on Postgres: stop the engine again (run targets wait for the next start).
+  const deactivate = async () => {
+    const runtime = active;
+    if (!runtime) return;
+    observability?.warn?.(
+      "No workspace is listed to run on the Postgres orchestrator and it owns no work: stopping it in this process",
+      { surface: "postgres_orchestrator", role: input.role },
+    );
+    resetActivated();
+    for (const target of runTargets) await target.stopInner();
+    for (const entry of activationStarts) {
+      const started = entry.started;
+      delete entry.started;
+      await started
+        ?.close()
+        .catch((error: unknown) =>
+          observability?.warn?.(
+            `Postgres orchestrator job lanes did not close cleanly: ${describeOrchestratorError(error)}`,
+            { surface: "postgres_orchestrator", role: input.role },
+          ),
+        );
+    }
+    active = undefined;
+    activatedBy = undefined;
+    await runtime.close();
   };
 
   const checkOwnedWork = async () => {
@@ -827,6 +906,27 @@ async function createDormantOrchestratorWorkerRuntime(
   const recheck = async () => {
     if (closed || activating) return;
     if (active) {
+      if (activatedBy === "workspaces") {
+        activating = (async () => {
+          try {
+            const activation = await orchestratorEngineActivation(db);
+            consecutiveFailures = 0;
+            if (activation.marker) activatedBy = "marker";
+            else if (
+              !activation.workspaces &&
+              orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
+            ) {
+              await deactivate();
+            }
+          } catch (error) {
+            reportFailure("workspace list check", error);
+          }
+        })().finally(() => {
+          activating = null;
+        });
+        await activating;
+        if (!active) return;
+      }
       if (activationStarts.some((entry) => !entry.started)) {
         activating = runActivationStarts().finally(() => {
           activating = null;
@@ -835,10 +935,10 @@ async function createDormantOrchestratorWorkerRuntime(
       }
       return;
     }
-    let markerExists = false;
+    let activation = { marker: false, workspaces: false };
     try {
       if (mode === "marker") {
-        markerExists = await orchestratorCutoverMarkerExists(db);
+        activation = await orchestratorEngineActivation(db);
       } else {
         await checkOwnedWork();
       }
@@ -850,9 +950,11 @@ async function createDormantOrchestratorWorkerRuntime(
       );
       return;
     }
-    if (markerExists) await activate();
+    if (activation.marker) await activate("marker");
+    else if (activation.workspaces) await activate("workspaces");
   };
   if (mode === "drain_disabled") await recheck();
+  else if (options.activateNow) await activate("workspaces");
   const timer = setInterval(() => void recheck(), recheckMs);
   timer.unref?.();
 
@@ -870,10 +972,18 @@ async function createDormantOrchestratorWorkerRuntime(
     },
     fenceTemporalActivities: (activities) => {
       if (mode !== "marker") return activities;
-      let fenced: typeof activities | undefined;
-      return lazilyFencedTemporalSessionActivities(activities, () =>
-        active ? (fenced ??= active.worker.fenceTemporalActivities(activities)) : undefined,
-      );
+      // Fenced by the engine running now (it can stop and start again).
+      const fenced = new WeakMap<OrchestratorWorkerRuntime, typeof activities>();
+      return lazilyFencedTemporalSessionActivities(activities, () => {
+        const runtime = active;
+        if (!runtime) return undefined;
+        let current = fenced.get(runtime);
+        if (!current) {
+          current = runtime.worker.fenceTemporalActivities(activities);
+          fenced.set(runtime, current);
+        }
+        return current;
+      });
     },
     runTarget: (targetInput) => {
       let stopping = false;
@@ -882,6 +992,13 @@ async function createDormantOrchestratorWorkerRuntime(
         release = resolve;
       });
       let inner: ReturnType<OrchestratorWorkerHook["runTarget"]> | undefined;
+      let innerRun: Promise<void> | undefined;
+      const target = {
+        stopInner: async () => {
+          inner?.shutdown();
+          await innerRun?.catch(() => undefined);
+        },
+      };
       const stop = () => {
         stopping = true;
         release();
@@ -889,10 +1006,22 @@ async function createDormantOrchestratorWorkerRuntime(
       };
       return {
         run: async () => {
-          const runtime = await Promise.race([activated, stopped.then(() => undefined)]);
-          if (!runtime || stopping) return;
-          inner = runtime.worker.runTarget(targetInput);
-          await inner.run();
+          runTargets.add(target);
+          try {
+            // Runs the engine's run target while the engine runs; waits for
+            // the next start when it stops (listed workspaces only, §3.1).
+            for (;;) {
+              const runtime = await Promise.race([activated, stopped.then(() => undefined)]);
+              if (!runtime || stopping) return;
+              inner = runtime.worker.runTarget(targetInput);
+              innerRun = inner.run();
+              await innerRun;
+              inner = undefined;
+              innerRun = undefined;
+            }
+          } finally {
+            runTargets.delete(target);
+          }
         },
         shutdown: stop,
         requestDrain: stop,
@@ -909,17 +1038,24 @@ async function createDormantOrchestratorWorkerRuntime(
     createSignaler: async (temporalFactory) => {
       const temporal = await temporalFactory();
       if (mode !== "marker") return temporal;
-      let routed: Promise<WorkerWorkflowSignaler> | undefined;
+      // The routed signaler of the engine running now (it can stop and start again).
+      let routed:
+        | { runtime: OrchestratorWorkerRuntime; signaler: Promise<WorkerWorkflowSignaler> }
+        | undefined;
       // `temporal` stays this signaler's: the routed one borrows it and never
       // closes it, and a failed start is retried on the next signal.
       const lent: WorkerWorkflowSignaler = { ...temporal, close: async () => undefined };
       const current = async () => {
-        if (!active) return temporal;
-        routed ??= active.createSignaler(async () => lent);
+        const runtime = active;
+        if (!runtime) return temporal;
+        if (routed?.runtime !== runtime) {
+          routed = { runtime, signaler: runtime.createSignaler(async () => lent) };
+        }
+        const attempt = routed;
         try {
-          return await routed;
+          return await attempt.signaler;
         } catch (error) {
-          routed = undefined;
+          if (routed === attempt) routed = undefined;
           throw error;
         }
       };
@@ -947,6 +1083,7 @@ async function createDormantOrchestratorWorkerRuntime(
         );
       }
     },
+    primaryFor: (workspaceId) => active?.primaryFor(workspaceId) ?? engines.primary,
     ...(mode === "marker"
       ? {
           onActivated: (start: () => Promise<{ close: () => Promise<void> }>) => {
