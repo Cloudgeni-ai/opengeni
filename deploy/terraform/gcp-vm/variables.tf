@@ -46,12 +46,11 @@ variable "allowed_cidrs" {
 }
 
 variable "admin_email" {
-  description = "Your email address. People then sign in with their own accounts, and you create the first one with the setup code (setup_code_command). Empty: everyone shares one access key instead (access_key_command), as installs made before this setting do; switching an existing install over starts with no accounts and its chats are not carried over."
+  description = "Your email address: the one account that may sign up, created with the setup code (setup_code_command)."
   type        = string
-  default     = ""
 
   validation {
-    condition     = var.admin_email == "" || can(regex("^[^@\\s,'\"]+@[^@\\s,'\"]+\\.[^@\\s,'\"]+$", var.admin_email))
+    condition     = can(regex("^[^@\\s,'\"]+@[^@\\s,'\"]+\\.[^@\\s,'\"]+$", var.admin_email))
     error_message = "admin_email must be one email address, for example you@example.com."
   }
 }

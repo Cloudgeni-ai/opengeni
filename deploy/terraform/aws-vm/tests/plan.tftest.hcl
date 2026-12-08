@@ -27,6 +27,7 @@ mock_provider "aws" {
 variables {
   region        = "eu-west-1"
   allowed_cidrs = ["203.0.113.10/32"]
+  admin_email   = "admin@example.com"
   host_count    = 2
   host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
   opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
@@ -105,33 +106,16 @@ run "stack_takes_config_from_the_bucket_and_is_never_replaced" {
     error_message = "changing settings must not replace the stack machine"
   }
   assert {
-    condition     = aws_s3_object.stack_env[0].key == "stack/opengeni-vm.env" && strcontains(aws_s3_object.stack_env[0].content, "export ACCESS_SECRET=") && aws_s3_object.opengeni_vm_script[0].key == "bootstrap/opengeni-vm.sh"
+    condition     = aws_s3_object.stack_env[0].key == "stack/opengeni-vm.env" && strcontains(aws_s3_object.stack_env[0].content, "export SETUP_CODE_SECRET=") && aws_s3_object.opengeni_vm_script[0].key == "bootstrap/opengeni-vm.sh"
     error_message = "the stack's configuration and install script are delivered through the bucket"
   }
   assert {
-    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if contains(["StackConfig", "AccessKey"], try(s.Sid, ""))]) == 2
-    error_message = "the stack role reads its configuration and keeps the access key"
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if contains(["StackConfig", "SetupCode"], try(s.Sid, ""))]) == 2
+    error_message = "the stack role reads its configuration and keeps the setup code"
   }
   assert {
-    condition     = output.access_key_command != null
-    error_message = "the operator can read the access key"
-  }
-  assert {
-    condition     = output.setup_code_command == null && strcontains(aws_s3_object.stack_env[0].content, "export ADMIN_EMAIL=''")
-    error_message = "without admin_email the stack keeps the access key"
-  }
-}
-
-run "admin_email_signs_in_with_accounts" {
-  command = apply
-
-  variables {
-    admin_email = "admin@example.com"
-  }
-
-  assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export ADMIN_EMAIL='admin@example.com'") && output.access_key_command == null && output.setup_code_command != null
-    error_message = "with admin_email the stack sets up accounts, and the operator reads the setup code instead of an access key"
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export ADMIN_EMAIL='admin@example.com'") && output.setup_code_command != null
+    error_message = "admin_email creates the first account with the setup code the operator can read"
   }
 }
 
@@ -140,6 +124,16 @@ run "refuses_more_than_one_admin_email" {
 
   variables {
     admin_email = "a@example.com,b@example.com"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+run "refuses_a_stack_without_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = ""
   }
 
   expect_failures = [var.admin_email]

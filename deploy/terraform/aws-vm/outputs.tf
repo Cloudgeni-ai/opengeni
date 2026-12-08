@@ -12,14 +12,9 @@ output "stack_role_arn" {
   value       = local.stack ? aws_iam_role.stack[0].arn : null
 }
 
-output "access_key_command" {
-  description = "Without admin_email: prints the access key the web app and API ask for (x-opengeni-access-key)."
-  value       = local.stack && var.admin_email == "" ? "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${aws_secretsmanager_secret.access_key[0].arn} --query SecretString --output text" : null
-}
-
 output "setup_code_command" {
-  description = "With admin_email: prints the setup code that creating the first account (for admin_email) asks for."
-  value       = local.stack && var.admin_email != "" ? "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${aws_secretsmanager_secret.access_key[0].arn} --query SecretString --output text" : null
+  description = "Prints the setup code that creating the first account (for admin_email) asks for."
+  value       = local.stack ? "aws secretsmanager get-secret-value --region ${var.region} --secret-id ${aws_secretsmanager_secret.setup_code[0].arn} --query SecretString --output text" : null
 }
 
 output "host_names" {

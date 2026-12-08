@@ -37,7 +37,7 @@ blob_get() {
     "https://storage.googleapis.com/storage/v1/b/$BUCKET/o/$(jq -rn --arg k "$1" '$k|@uri')?alt=media"
 }
 
-# secret_get NAME: print a hand-off secret (the access key, the model key, a
+# secret_get NAME: print a hand-off secret (the setup code, the model key, a
 # host's first certificate); nothing while it has no version yet, and fail
 # on any other error, a missing secret included (Secret Manager answers 404
 # for both, so its versions are listed: that needs no more than the

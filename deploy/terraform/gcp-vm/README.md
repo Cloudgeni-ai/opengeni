@@ -115,8 +115,8 @@ one.
 Each machine has its own service account with only what it needs. A host
 can read its own bundle, configuration and certificate secret, and write
 archives under `fleet/` in the bucket. The stack can read and write the
-hosts' certificate secrets and the setup code (or access key). No service
-account keys are created. On a machine that runs sandboxes, the host agent drops guest
+hosts' certificate secrets and the setup code. No service account keys
+are created. On a machine that runs sandboxes, the host agent drops guest
 traffic to the metadata server (IPv4 and IPv6), so no sandbox can use a
 machine's service account. Machines boot with Shielded VM (secure boot,
 vTPM, integrity monitoring). Guest attributes are on: the host agent
@@ -136,16 +136,14 @@ certificate with an instance identity token, so nothing is issued by hand.
 
 ## Limits
 
-- Sign-in: with `admin_email`, only that address can sign up and sign in,
-  because the stack sends no email, so nothing would prove a colleague owns
-  the address they sign up with (`docs/self-hosting.md#email`). This module
-  does not set up email yet. `allowed_cidrs` limits who reaches the URL at
-  all. Without `admin_email` (installs made before it), everyone shares one
-  access key (`access_key_command`; API clients send it as
-  `x-opengeni-access-key`). To change the setup code or rotate the key, add
-  a new version to its secret; within 5 minutes the machine applies it and
-  restarts the app. Setting `admin_email` on an existing install starts it
-  with no accounts, and its chats are not carried over.
+- Sign-in: only `admin_email` can sign up and sign in, because the stack
+  sends no email, so nothing would prove a colleague owns the address they
+  sign up with (`docs/self-hosting.md#email`); this module does not set up
+  email yet. `allowed_cidrs` limits who reaches the URL at all. To change
+  the setup code before the first account exists, add a new version to its
+  secret; within 5 minutes the machine applies it. Installs made with the
+  earlier access key start again with no accounts after this upgrade, and
+  their chats are not carried over.
 - Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
   reboots, its sandboxes are back in under a minute, but compute-control
   accepts the host again only about 2 minutes later. For autoscaled hosts

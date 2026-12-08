@@ -77,32 +77,22 @@ sync || fail "a missing runner in the bucket keeps the machine's"
 [ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles still run without the bucket's runner"
 
 # The stack's chart values, rendered with the chart as opengeni-vm.sh
-# installs it, in both sign-in modes.
+# installs it.
 if command -v helm >/dev/null && command -v jq >/dev/null; then
   eval "$(sed -n '/^stack_values() {/,/^}/p' "$here/opengeni-vm.sh")"
   cloud_env() { echo '{}'; }
   app=opengeni.example.com relay=relay.example.com files=files.example.com nats=nats.example.com
   OG_TAG=canary CC_TAG=sha-test ARCHIVE=gs://bucket/fleet STACK_IP=10.0.0.2 HOSTS_PORT=30843
   SANDBOX_IMAGE=ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa DESKTOP_IMAGE=ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa MODEL_URL="" MODEL_NAME="" BEDROCK_REGION=""
-  BEDROCK_MODEL="" BEDROCK_MODELS="" AGENT_ROLES="" runtime_sum=0
+  BEDROCK_MODEL="" BEDROCK_MODELS="" AGENT_ROLES="" runtime_sum=0 ADMIN_EMAIL=admin@example.com
   chart=$here/../helm/opengeni
-  render() {
-    stack_values >"$w/values.json" || fail "stack_values ($1)"
-    shift
-    helm template og "$chart" -n opengeni -f "$chart/values.single-node.example.yaml" "$@" \
-      -f "$w/values.json" >"$w/rendered.yaml" || fail "the chart renders with the stack's values"
-  }
+  stack_values >"$w/values.json" || fail "stack_values"
+  helm template og "$chart" -n opengeni -f "$chart/values.single-node.example.yaml" \
+    -f "$chart/values.self-host.yaml" -f "$w/values.json" >"$w/rendered.yaml" ||
+    fail "the chart renders with the stack's values"
   has() { grep -qF -- "$1" "$w/rendered.yaml"; }
-
-  ADMIN_EMAIL=""
-  render "access key"
-  has 'OPENGENI_AUTH_REQUIRED: "true"' || fail "without ADMIN_EMAIL the access key is required"
-  has 'OPENGENI_PRODUCT_ACCESS_MODE: "local"' || fail "without ADMIN_EMAIL there are no accounts"
-
-  ADMIN_EMAIL=admin@example.com
-  render accounts -f "$chart/values.self-host.yaml"
-  has 'OPENGENI_PRODUCT_ACCESS_MODE: "managed"' || fail "with ADMIN_EMAIL people have accounts"
-  has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "with ADMIN_EMAIL only that address may sign up"
+  has 'OPENGENI_PRODUCT_ACCESS_MODE: "managed"' || fail "people have accounts"
+  has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "only ADMIN_EMAIL may sign up"
   has 'OPENGENI_PUBLIC_BASE_URL: "https://opengeni.example.com"' || fail "the stack's address is the public one"
   has 'OPENGENI_API_TRUSTED_PROXY_HOPS: "1"' || fail "the API trusts Caddy's X-Forwarded-For"
   has 'OPENGENI_AUTH_REQUIRED: "true"' && fail "accounts need no access key"

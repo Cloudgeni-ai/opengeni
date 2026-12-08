@@ -136,7 +136,7 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    `computeControl.extraEnv: [{name: AWS_REGION, value: <region>}]`.
 3. Admit the hosts' addresses (`terraform output host_public_ips`) at
    Opengeni's ingress: sandboxes and the agent link reach Opengeni's public
-   names from them. Keep Opengeni's own sign-in or access key on: anything
+   names from them. Keep Opengeni's own sign-in on: anything
    in a sandbox comes from these addresses.
 4. Issue each host's first certificate from the hosts' authority
    (`ca.crt` and `ca.key` in compute-control's `hostsTls` secret, in a
@@ -163,16 +163,14 @@ in the cluster's VPC instead is not supported by this module yet.
 
 ## Limits
 
-- Sign-in: with `admin_email`, only that address can sign up and sign in,
-  because the stack sends no email, so nothing would prove a colleague owns
-  the address they sign up with (`docs/self-hosting.md#email`). This module
-  does not set up email yet. `allowed_cidrs` limits who reaches the URL at
-  all. Without `admin_email` (installs made before it), everyone shares one
-  access key (`access_key_command`; API clients send it as
-  `x-opengeni-access-key`). To change the setup code or rotate the key, put
-  a new value in its secret; within 5 minutes the machine applies it and
-  restarts the app. Setting `admin_email` on an existing install starts it
-  with no accounts, and its chats are not carried over.
+- Sign-in: only `admin_email` can sign up and sign in, because the stack
+  sends no email, so nothing would prove a colleague owns the address they
+  sign up with (`docs/self-hosting.md#email`); this module does not set up
+  email yet. `allowed_cidrs` limits who reaches the URL at all. To change
+  the setup code before the first account exists, put a new value in its
+  secret; within 5 minutes the machine applies it. Installs made with the
+  earlier access key start again with no accounts after this upgrade, and
+  their chats are not carried over.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

@@ -14,6 +14,7 @@ variables {
   region        = "europe-west4"
   zone          = "europe-west4-a"
   allowed_cidrs = ["203.0.113.10/32"]
+  admin_email   = "admin@example.com"
   host_count    = 2
   host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
   opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
@@ -65,7 +66,7 @@ run "stack_takes_config_from_the_bucket" {
     error_message = "a stack that runs no sandboxes has no state disk and no nested virtualization"
   }
   assert {
-    condition     = google_storage_bucket_object.stack_env.name == "stack/opengeni-vm.env" && strcontains(google_storage_bucket_object.stack_env.content, "export ACCESS_SECRET='${google_secret_manager_secret.access_key.id}'") && google_storage_bucket_object.opengeni_vm_script.name == "bootstrap/opengeni-vm.sh"
+    condition     = google_storage_bucket_object.stack_env.name == "stack/opengeni-vm.env" && strcontains(google_storage_bucket_object.stack_env.content, "export SETUP_CODE_SECRET='${google_secret_manager_secret.setup_code.id}'") && google_storage_bucket_object.opengeni_vm_script.name == "bootstrap/opengeni-vm.sh"
     error_message = "the stack's configuration and install script are delivered through the bucket"
   }
   assert {
@@ -73,32 +74,15 @@ run "stack_takes_config_from_the_bucket" {
     error_message = "the stack archives to the bucket and serves under its address's sslip.io name"
   }
   assert {
-    condition     = length(google_secret_manager_secret_iam_member.stack) == 6 && alltrue([for m in google_secret_manager_secret_iam_member.stack : contains(concat(google_secret_manager_secret.host[*].id, google_secret_manager_secret.access_key[*].id), m.secret_id)])
-    error_message = "the stack reads and replaces exactly the hosts' certificates and the access key"
+    condition     = length(google_secret_manager_secret_iam_member.stack) == 6 && alltrue([for m in google_secret_manager_secret_iam_member.stack : contains(concat(google_secret_manager_secret.host[*].id, google_secret_manager_secret.setup_code[*].id), m.secret_id)])
+    error_message = "the stack reads and replaces exactly the hosts' certificates and the setup code"
   }
   assert {
-    condition     = output.access_key_command == "gcloud secrets versions access latest --project my-project --secret opengeni-access-key"
-    error_message = "the operator can read the access key"
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL='admin@example.com'")
+    error_message = "the stack lets admin_email create the first account"
   }
   assert {
-    condition     = output.setup_code_command == null && strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL=''")
-    error_message = "without admin_email the stack keeps the access key"
-  }
-}
-
-run "admin_email_signs_in_with_accounts" {
-  command = apply
-
-  variables {
-    admin_email = "admin@example.com"
-  }
-
-  assert {
-    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL='admin@example.com'") && output.access_key_command == null
-    error_message = "with admin_email the stack sets up accounts and there is no access key"
-  }
-  assert {
-    condition     = output.setup_code_command == "gcloud secrets versions access latest --project my-project --secret opengeni-access-key"
+    condition     = output.setup_code_command == "gcloud secrets versions access latest --project my-project --secret opengeni-setup-code"
     error_message = "the operator can read the setup code"
   }
 }
@@ -108,6 +92,16 @@ run "refuses_more_than_one_admin_email" {
 
   variables {
     admin_email = "a@example.com,b@example.com"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+run "refuses_no_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = ""
   }
 
   expect_failures = [var.admin_email]

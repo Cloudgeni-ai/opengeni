@@ -11,8 +11,8 @@ locals {
   domain       = var.domain != "" ? var.domain : "${replace(google_compute_address.stack.address, ".", "-")}.sslip.io"
   admin_cidrs  = concat(var.allowed_cidrs, [var.vpc_cidr, "${google_compute_address.stack.address}/32"], [for a in google_compute_address.host : "${a.address}/32"])
   # Secrets the stack reads and writes: the hosts' certificates and the
-  # access key.
-  stack_secrets = merge(local.host_secrets, { access = google_secret_manager_secret.access_key.id })
+  # setup code.
+  stack_secrets = merge(local.host_secrets, { setup_code = google_secret_manager_secret.setup_code.id })
 }
 
 resource "google_compute_address" "stack" {
@@ -101,13 +101,13 @@ resource "google_secret_manager_secret_version" "model" {
   secret_data_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
-# The first account's setup code (with admin_email) or the deployment access
-# key (OPENGENI_ACCESS_KEY, without): the stack generates it on first install
-# and keeps it here, so the operator can read it and a re-run keeps it.
-# Without it, code in a sandbox (whose traffic leaves from a host address the
-# stack admits) could sign up first, or reach the API as the local admin.
-resource "google_secret_manager_secret" "access_key" {
-  secret_id = "${var.name_prefix}-access-key"
+# The setup code that creating the first account (for admin_email) asks for:
+# the stack generates it on first install and keeps it here, so the operator
+# can read it and a re-run keeps it. Without it, code in a sandbox (whose
+# traffic leaves from a host address the stack admits) could create the first
+# account before the operator.
+resource "google_secret_manager_secret" "setup_code" {
+  secret_id = "${var.name_prefix}-setup-code"
   replication {
     auto {}
   }
@@ -118,7 +118,7 @@ resource "google_service_account" "stack" {
   display_name = "Opengeni stack"
 }
 
-# The stack reads and replaces the hosts' certificates and the access key
+# The stack reads and replaces the hosts' certificates and the setup code
 # (adding a version and destroying the ones before it), and reads the model
 # key.
 resource "google_secret_manager_secret_iam_member" "stack" {
@@ -142,17 +142,17 @@ resource "google_storage_bucket_object" "stack_env" {
   bucket = google_storage_bucket.main.name
   name   = "stack/opengeni-vm.env"
   content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
-    archive       = local.archive
-    domain        = local.domain
-    stack_ip      = local.stack_ip
-    hosts_port    = local.hosts_port
-    admin_cidrs   = join(" ", local.admin_cidrs)
-    opengeni_ref  = var.opengeni_ref
-    images        = var.images
-    host_secrets  = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
-    access_secret = google_secret_manager_secret.access_key.id
-    admin_email   = var.admin_email
-    model_secret  = var.model == null ? "" : google_secret_manager_secret.model[0].id
+    archive           = local.archive
+    domain            = local.domain
+    stack_ip          = local.stack_ip
+    hosts_port        = local.hosts_port
+    admin_cidrs       = join(" ", local.admin_cidrs)
+    opengeni_ref      = var.opengeni_ref
+    images            = var.images
+    host_secrets      = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
+    setup_code_secret = google_secret_manager_secret.setup_code.id
+    admin_email       = var.admin_email
+    model_secret      = var.model == null ? "" : google_secret_manager_secret.model[0].id
     # A new key version changes this file, so the stack applies it.
     model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
