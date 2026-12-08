@@ -22,6 +22,7 @@ use std::net::{IpAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use compute_core::SandboxId;
@@ -1113,12 +1114,9 @@ impl Drop for LocalService {
 
 /// Asks the guest's name server about each name given, over UDP and over
 /// TCP, and the guest's own resolver too, printing `name udp=A tcp=A
-/// libc=A`: the first IPv4 address each found, or `none`. A name is asked
-/// over UDP up to three times a second apart, as a resolver would, and each
-/// try's answer code, truncation and time go on a `tries` line after it, so
-/// a failure says what the name server answered.
+/// libc=A`: the first IPv4 address each found, or `none`.
 const RESOLVE: &str = r#"
-import socket, struct, sys, time
+import socket, struct, sys
 def query(name):
     q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
     for label in name.split("."):
@@ -1146,25 +1144,10 @@ def first_a(answer):
         at += length
     return "none"
 for name in sys.argv[1:]:
-    tries = []
-    for attempt in range(3):
-        if attempt:
-            time.sleep(1)
-        began = time.monotonic()
-        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        u.settimeout(5)
-        u.sendto(query(name), ("169.254.0.22", 53))
-        try:
-            answer = u.recv(4096)
-        except OSError as error:
-            answer = b""
-            tries.append("error=" + type(error).__name__)
-        else:
-            tries.append("rcode=%d tc=%d len=%d" % (answer[3] & 15 if len(answer) > 3 else -1, answer[2] >> 1 & 1 if len(answer) > 2 else -1, len(answer)))
-        tries[-1] += " ms=%d" % ((time.monotonic() - began) * 1000)
-        udp = first_a(answer)
-        if udp != "none":
-            break
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.settimeout(5)
+    u.sendto(query(name), ("169.254.0.22", 53))
+    udp = first_a(u.recv(4096))
     t = socket.create_connection(("169.254.0.22", 53), 5)
     q = query(name)
     t.sendall(struct.pack(">H", len(q)) + q)
@@ -1180,21 +1163,152 @@ for name in sys.argv[1:]:
     except OSError:
         libc = "none"
     print(name, "udp=" + udp, "tcp=" + tcp, "libc=" + libc, flush=True)
-    print("tries", name, "; ".join(tries), flush=True)
 "#;
 
+/// The host's upstream name server in [`PublicNames`], on a loopback
+/// address of the host, so only the host's agent reaches it.
+const PUBLIC_NAME_SERVER: &str = "127.0.0.77";
+/// The one name [`PublicNames`] knows, and its address.
+const PUBLIC_NAME: &str = "public.compute-test.invalid";
+const PUBLIC_ADDRESS: [u8; 4] = [192, 0, 2, 53];
+
+/// The upstream name server a host is given with `--dns`, standing in for
+/// the public ones: it knows [`PUBLIC_NAME`], and of every other name says
+/// there is no such name, over UDP and TCP. Guests' public names then
+/// resolve the same way every run, whatever name servers out on the
+/// internet answer at the time; that guests reach the real internet is
+/// `restored_guests_reach_the_internet_at_once_and_nothing_else`'s check.
+/// Stops when dropped.
+struct PublicNames {
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl PublicNames {
+    fn start() -> Self {
+        let address = (
+            PUBLIC_NAME_SERVER.parse::<std::net::Ipv4Addr>().unwrap(),
+            53,
+        );
+        let udp = std::net::UdpSocket::bind(address)
+            .unwrap_or_else(|error| panic!("the stand-in name server's UDP port: {error}"));
+        udp.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let tcp = TcpListener::bind(address)
+            .unwrap_or_else(|error| panic!("the stand-in name server's TCP port: {error}"));
+        tcp.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let serving_udp = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut buffer = [0; 512];
+                while !stop.load(Ordering::Relaxed) {
+                    if let Ok((length, from)) = udp.recv_from(&mut buffer)
+                        && let Some(answer) = public_answer(&buffer[..length])
+                    {
+                        let _ = udp.send_to(&answer, from);
+                    }
+                }
+            })
+        };
+        let serving_tcp = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match tcp.accept() {
+                        Ok((stream, _)) => answer_over_tcp(stream),
+                        Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                }
+            })
+        };
+        Self {
+            stop,
+            threads: vec![serving_udp, serving_tcp],
+        }
+    }
+}
+
+impl Drop for PublicNames {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Answers each query on `stream` until it closes or goes quiet.
+fn answer_over_tcp(mut stream: std::net::TcpStream) {
+    use std::io::{Read as _, Write as _};
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    loop {
+        let mut length = [0; 2];
+        if stream.read_exact(&mut length).is_err() {
+            return;
+        }
+        let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
+        if stream.read_exact(&mut query).is_err() {
+            return;
+        }
+        let Some(answer) = public_answer(&query) else {
+            return;
+        };
+        let mut message = u16::try_from(answer.len()).unwrap().to_be_bytes().to_vec();
+        message.extend_from_slice(&answer);
+        if stream.write_all(&message).is_err() {
+            return;
+        }
+    }
+}
+
+/// [`PublicNames`]' answer to `query`: [`PUBLIC_ADDRESS`] for an address
+/// question about [`PUBLIC_NAME`], no records for any other question about
+/// it, and no such name for any other name; `None` for what is not a query
+/// with one question.
+fn public_answer(query: &[u8]) -> Option<Vec<u8>> {
+    if query.len() < 12 || query[2] & 0x80 != 0 || query[4..6] != [0, 1] {
+        return None;
+    }
+    let mut at = 12;
+    let mut labels = Vec::new();
+    loop {
+        let length = usize::from(*query.get(at)?);
+        at += 1;
+        if length == 0 {
+            break;
+        }
+        labels.push(String::from_utf8_lossy(query.get(at..at + length)?).to_ascii_lowercase());
+        at += length;
+    }
+    let end = at + 4;
+    let kind = query.get(at..end)?;
+    let known = labels.join(".") == PUBLIC_NAME;
+    let address = known && kind == [0, 1, 0, 1];
+    let mut answer = query[..2].to_vec();
+    // A response, recursion asked for as the query did and available, and
+    // no error or no such name.
+    answer.extend_from_slice(&[0x80 | (query[2] & 0x01), if known { 0x80 } else { 0x83 }]);
+    answer.extend_from_slice(&[0, 1, 0, u8::from(address), 0, 0, 0, 0]);
+    answer.extend_from_slice(&query[12..end]);
+    if address {
+        answer.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        answer.extend_from_slice(&PUBLIC_ADDRESS);
+    }
+    Some(answer)
+}
+
 /// The first sandbox's names: its resolver uses its gateway; a public
-/// name resolves through the public name servers; the name only the host
-/// knows never does; and the listed name resolves to the service, by every
-/// path, exactly when `listed`.
+/// name resolves through the host's upstream name server ([`PublicNames`])
+/// to its address; the name only the host knows never resolves; and the
+/// listed name resolves to the service, by every path, exactly when
+/// `listed`.
 async fn check_names(client: &Client, service: &LocalService, listed: bool) {
     let [name, hidden] = &service.names;
     let script =
-        format!("cat /etc/resolv.conf\npython3 -c '{RESOLVE}' {name} {hidden} example.com");
+        format!("cat /etc/resolv.conf\npython3 -c '{RESOLVE}' {name} {hidden} {PUBLIC_NAME}");
     let (output, _) = exec(client, id(0), &script).await;
-    for line in output.lines().filter(|line| line.starts_with("tries ")) {
-        eprintln!("DIAG listed={listed} {line}");
-    }
     assert!(
         output
             .lines()
@@ -1214,26 +1328,28 @@ async fn check_names(client: &Client, service: &LocalService, listed: bool) {
         format!("{name} udp={found} tcp={found} libc={found}")
     );
     assert_eq!(row(hidden), format!("{hidden} udp=none tcp=none libc=none"));
-    let public = row("example.com");
-    assert!(
-        !public.contains("=none"),
-        "a public name: {public}\n{output}"
+    let public = std::net::Ipv4Addr::from(PUBLIC_ADDRESS);
+    assert_eq!(
+        row(PUBLIC_NAME),
+        format!("{PUBLIC_NAME} udp={public} tcp={public} libc={public}"),
+        "a public name"
     );
 }
 
 /// Guests reach the host's local network only where its `--reach` entries
 /// say, on exactly the ports listed, and learn only the names listed: the
 /// sandbox's name server answers a listed name with its address, passes
-/// public names to public name servers, and never asks the host's own, so
-/// a name only the host knows stays unknown. Either way the host, the
-/// metadata service and other sandboxes stay out of reach, and forged
-/// packets get nowhere.
+/// other names to the host's upstream name servers (`--dns`), and never
+/// asks the host's own, so a name only the host knows stays unknown.
+/// Either way the host, the metadata service and other sandboxes stay out
+/// of reach, and forged packets get nowhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn guests_reach_only_the_listed_ports_and_names_of_the_local_network() {
     let Some(lab) = lab() else { return };
     let (listener, port) = listen_everywhere();
     std::thread::spawn(move || for _ in listener.incoming() {});
     let service = LocalService::start();
+    let _public_names = PublicNames::start();
     let lan = [
         format!("{SERVICE}:{LISTED}"),
         format!("{SERVICE}:{UNLISTED}"),
@@ -1251,7 +1367,7 @@ async fn guests_reach_only_the_listed_ports_and_names_of_the_local_network() {
         ("range", Some(by_range.as_str()), vec![lan[1].as_str()]),
     ];
     for (case, reach, open) in cases {
-        let mut flags = vec!["--network"];
+        let mut flags = vec!["--network", "--dns", PUBLIC_NAME_SERVER];
         flags.extend(reach);
         let host = Host::new(&lab, &format!("reach-{case}"), &flags);
         let agent = host.start().await;
