@@ -69,6 +69,7 @@ DECLARE
   v_thread_run_at timestamptz;
   v_thread text;
   v_newer uuid;
+  v_newer_run_at timestamptz;
   v_late boolean;
   v_item record;
   v_repeat boolean;
@@ -500,7 +501,9 @@ BEGIN
         sender_label = v_sender_label,
         thread_key = v_thread,
         posted_turn_id = NEW.turn_id,
-        thread_run_at = v_thread_run_at,
+        -- Never earlier than a newer run whose note it took over (below).
+        thread_run_at = CASE WHEN v_thread IS NOT NULL
+          THEN greatest(item.thread_run_at, v_thread_run_at) END,
         superseded_by_item_id = NULL,
         thread_aware = true
       FROM opengeni_private.inbox_items prior
@@ -522,20 +525,49 @@ BEGIN
       v_snooze := NULL;
       v_replaced := 0;
       v_late := false;
+      v_newer := NULL;
+      v_newer_run_at := NULL;
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         -- A note from an older run posted after a newer run's note (runs may
         -- overlap) is history under the newer note: it replaces nothing and
         -- alerts no phone. A time-sensitive one still replaces it and alerts.
-        SELECT item.id INTO v_newer
-        FROM opengeni_private.inbox_items item
-        WHERE item.account_id = NEW.account_id
-          AND item.recipient_subject_id = v_target
-          AND item.status = 'open'
-          AND item.kind = 'notification'
-          AND item.id <> v_item.id
-          AND item.thread_key = v_thread
-          AND item.thread_run_at > v_thread_run_at
-        ORDER BY item.thread_run_at DESC, item.created_at DESC
+        -- A note from before 1936 has no run time: its chat's run gives it.
+        SELECT candidate.id, candidate.run_at INTO v_newer, v_newer_run_at
+        FROM (
+          SELECT item.id, item.thread_run_at AS run_at, item.created_at
+          FROM opengeni_private.inbox_items item
+          WHERE item.account_id = NEW.account_id
+            AND item.recipient_subject_id = v_target
+            AND item.status = 'open'
+            AND item.kind = 'notification'
+            AND item.id <> v_item.id
+            AND item.thread_key = v_thread
+            AND item.thread_run_at > v_thread_run_at
+          UNION ALL
+          SELECT item.id, legacy_run.run_at, item.created_at
+          FROM opengeni_private.inbox_items item
+          CROSS JOIN LATERAL (
+            SELECT max(run.created_at) AS run_at
+            FROM scheduled_task_runs run
+            WHERE run.workspace_id = item.workspace_id
+              AND run.session_id = item.session_id
+              AND run.task_id = v_thread_task
+              AND run.trigger_type IN ('scheduled', 'manual', 'initial')) legacy_run
+          WHERE v_thread_mode = 'new_session_per_run'
+            AND item.account_id = NEW.account_id
+            AND item.recipient_subject_id = v_target
+            AND item.status = 'open'
+            AND item.kind = 'notification'
+            AND item.sender_subject_id IS NULL
+            AND NOT starts_with(item.source_key, 'connection-card:')
+            AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
+            AND item.thread_aware IS NULL
+            AND item.source_key <> 'schedule-' || v_thread_task::text
+            AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
+            AND item.workspace_id = NEW.workspace_id
+            AND legacy_run.run_at > v_thread_run_at
+        ) candidate
+        ORDER BY candidate.run_at DESC, candidate.created_at DESC
         LIMIT 1;
         v_late := v_newer IS NOT NULL AND NOT v_urgent;
       END IF;
@@ -546,11 +578,13 @@ BEGIN
         WHERE item.id = v_item.id
         RETURNING coalesce(item.thread_earlier_count, 0) INTO v_replaced;
         -- A reopened note was counted when it was first replaced.
-        IF NOT v_item.reopened THEN
-          UPDATE opengeni_private.inbox_items item
-          SET thread_earlier_count = coalesce(item.thread_earlier_count, 0) + 1 + v_replaced
-          WHERE item.id = v_newer;
-        END IF;
+        -- A newer note from before 1936 joins the thread, with its run time.
+        UPDATE opengeni_private.inbox_items item
+        SET thread_earlier_count = CASE WHEN v_item.reopened THEN item.thread_earlier_count
+            ELSE coalesce(item.thread_earlier_count, 0) + 1 + v_replaced END,
+          thread_key = v_thread,
+          thread_run_at = greatest(item.thread_run_at, v_newer_run_at)
+        WHERE item.id = v_newer;
       ELSIF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         WITH replaced AS (
           UPDATE opengeni_private.inbox_items item
@@ -598,6 +632,14 @@ BEGIN
         -- time-sensitive note breaks through.
         IF v_urgent THEN
           v_snooze := NULL;
+        END IF;
+        -- A time-sensitive note from an older run that replaced a newer
+        -- run's note takes that run's time, so a run between the two that
+        -- reports later is still late and can't bury the alert.
+        IF v_newer_run_at IS NOT NULL THEN
+          UPDATE opengeni_private.inbox_items item
+          SET thread_run_at = greatest(item.thread_run_at, v_newer_run_at)
+          WHERE item.id = v_item.id;
         END IF;
         -- How many notes the thread has replaced, carried on the current
         -- note so the inbox list never counts the thread: each replaced note

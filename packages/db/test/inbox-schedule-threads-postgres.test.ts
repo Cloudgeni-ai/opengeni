@@ -483,6 +483,53 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
+  test("a run between a late time-sensitive note and the newer run it replaced can't bury it", async () => {
+    if (!client) return;
+    const owner = await person("late-between");
+    const task = await schedule(owner, "new_session_per_run");
+    // Three overlapping runs report in reverse order.
+    const first = await run(owner, task.id, "first");
+    const second = await run(owner, task.id, "second");
+    const third = await run(owner, task.id, "third");
+    await note(owner, third.chat.id, third.turnId, { key: "r", title: "Deploy OK" });
+    await note(owner, first.chat.id, first.turnId, {
+      key: "r",
+      title: "Outage",
+      urgency: "time_sensitive",
+    });
+    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy OK, slow" });
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title)).toEqual(["Outage"]);
+    expect(open[0]!.thread!.earlierCount).toBe(2);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploy OK", "Outage"]);
+
+    // A run after all of them replaces it as usual.
+    const fourth = await run(owner, task.id, "fourth");
+    await note(owner, fourth.chat.id, fourth.turnId, { key: "r", title: "Recovered" });
+    expect((await openNotes(owner)).map((entry) => entry.title)).toEqual(["Recovered"]);
+  });
+
+  test("a late note doesn't replace a newer run's note from before threads began", async () => {
+    if (!client) return;
+    const owner = await person("late-legacy");
+    const task = await schedule(owner, "new_session_per_run");
+    const older = await run(owner, task.id, "older");
+    const newer = await run(owner, task.id, "newer");
+    await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
+    const [legacy] = await openNotes(owner);
+    // The newer run posted before 1938 was live: no thread or run time recorded.
+    await owned!.admin`
+      update opengeni_private.inbox_items
+      set thread_key = null, posted_turn_id = null, thread_aware = null, thread_run_at = null
+      where id = ${legacy!.id}`;
+    await note(owner, older.chat.id, older.turnId, { key: "r", title: "Deploy failed" });
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title)).toEqual(["Deploy OK"]);
+    expect(open[0]!.thread!.earlierCount).toBe(1);
+    expect(open[0]!.thread!.earlier.map((earlier) => earlier.title)).toEqual(["Deploy failed"]);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploy OK"]);
+  });
+
   test("an event-triggered run's notes stay separate alerts", async () => {
     if (!client) return;
     const owner = await person("events");

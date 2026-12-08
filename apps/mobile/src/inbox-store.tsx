@@ -1,11 +1,13 @@
 import { useNativeInbox } from "@opengeni/react-native/timeline";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { useAccount } from "@/account";
+import { syncInboxBadge } from "@/notifications";
 
 /*
  * One inbox for the whole app: the bar's Inbox badge and the Inbox screen read
  * the same list, so answering or dismissing a row updates the count at once,
- * and only one poller runs however many screens show the bar.
+ * and only one poller runs however many screens show the bar. The app-icon
+ * badge follows the same list, whichever screen is open.
  */
 
 type AppInbox = ReturnType<typeof useNativeInbox>;
@@ -20,6 +22,12 @@ export function AppInboxProvider({ children }: { children: ReactNode }) {
     enabled: status === "ready",
     liveWorkspaceId: workspaceId,
   });
+  // Every read moves the app-icon badge and clears delivered notifications
+  // that are no longer open, including reads a live hint triggers.
+  const data = inbox.data;
+  useEffect(() => {
+    if (status === "ready" && data) void syncInboxBadge(data);
+  }, [data, status]);
   return <InboxContext.Provider value={inbox}>{children}</InboxContext.Provider>;
 }
 
