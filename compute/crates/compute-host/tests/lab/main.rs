@@ -1113,12 +1113,12 @@ impl Drop for LocalService {
 
 /// Asks the guest's name server about each name given, over UDP and over
 /// TCP, and the guest's own resolver too, printing `name udp=A tcp=A
-/// libc=A`: the first IPv4 address each found, or `none`. A public name is
-/// asked over UDP up to three times, as a resolver would: the host's name
-/// server gives each upstream one try, and a datagram to a public name
-/// server is sometimes lost on the way.
+/// libc=A`: the first IPv4 address each found, or `none`. A name is asked
+/// over UDP up to three times a second apart, as a resolver would, and each
+/// try's answer code, truncation and time go on a `tries` line after it, so
+/// a failure says what the name server answered.
 const RESOLVE: &str = r#"
-import socket, struct, sys
+import socket, struct, sys, time
 def query(name):
     q = struct.pack(">HHHHHH", 0x1234, 0x0100, 1, 0, 0, 0)
     for label in name.split("."):
@@ -1146,11 +1146,23 @@ def first_a(answer):
         at += length
     return "none"
 for name in sys.argv[1:]:
-    for _ in range(3):
+    tries = []
+    for attempt in range(3):
+        if attempt:
+            time.sleep(1)
+        began = time.monotonic()
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         u.settimeout(5)
         u.sendto(query(name), ("169.254.0.22", 53))
-        udp = first_a(u.recv(4096))
+        try:
+            answer = u.recv(4096)
+        except OSError as error:
+            answer = b""
+            tries.append("error=" + type(error).__name__)
+        else:
+            tries.append("rcode=%d tc=%d len=%d" % (answer[3] & 15 if len(answer) > 3 else -1, answer[2] >> 1 & 1 if len(answer) > 2 else -1, len(answer)))
+        tries[-1] += " ms=%d" % ((time.monotonic() - began) * 1000)
+        udp = first_a(answer)
         if udp != "none":
             break
     t = socket.create_connection(("169.254.0.22", 53), 5)
@@ -1168,6 +1180,7 @@ for name in sys.argv[1:]:
     except OSError:
         libc = "none"
     print(name, "udp=" + udp, "tcp=" + tcp, "libc=" + libc, flush=True)
+    print("tries", name, "; ".join(tries), flush=True)
 "#;
 
 /// The first sandbox's names: its resolver uses its gateway; a public
@@ -1199,7 +1212,10 @@ async fn check_names(client: &Client, service: &LocalService, listed: bool) {
     );
     assert_eq!(row(hidden), format!("{hidden} udp=none tcp=none libc=none"));
     let public = row("example.com");
-    assert!(!public.contains("=none"), "a public name: {public}");
+    assert!(
+        !public.contains("=none"),
+        "a public name: {public}\n{output}"
+    );
 }
 
 /// Guests reach the host's local network only where its `--reach` entries
