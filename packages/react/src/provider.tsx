@@ -18,7 +18,7 @@ import { OpenGeniContext } from "./session-context";
 import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
-import { createLiveReconnectTracker } from "./live-reconnect";
+import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
 import {
   OpenGeniMessagesProvider,
   useOpenGeniText,
@@ -239,12 +239,19 @@ export function OpenGeniProvider({
     }
     const controller = new AbortController();
     const liveAgain = createLiveReconnectTracker();
+    let rereadTimer: ReturnType<typeof setTimeout> | undefined;
     const setConnectionState = (state: StreamConnectionState) => {
       setWorkspaceControlConnectionState(state);
       setWorkspaceInteractionConnectionState(state);
       if (state !== "live") setWorkspaceSessionListEvent(null);
-      // A new stream gets no inbox hint; re-read what changed while it was down.
-      if (liveAgain(state)) setInboxRevision((revision) => revision + 1);
+      // A new stream gets no inbox hint; re-read what changed while it was
+      // down, spread out as every app reconnects at once after a deploy.
+      if (liveAgain(state) && rereadTimer === undefined) {
+        rereadTimer = setTimeout(() => {
+          rereadTimer = undefined;
+          if (!controller.signal.aborted) setInboxRevision((revision) => revision + 1);
+        }, Math.random() * LIVE_RECONNECT_REREAD_JITTER_MS);
+      }
     };
     setConnectionState("connecting");
     void (async () => {
@@ -322,7 +329,10 @@ export function OpenGeniProvider({
         }
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(rereadTimer);
+    };
   }, [
     client,
     pageLive,
