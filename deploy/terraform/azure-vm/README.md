@@ -291,13 +291,14 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    ```bash
    name=<host name> secret=<terraform output host_certificate_secrets[name]> ns=<namespace>
    # In a private directory, with this attempt's own pod and secret; all are
-   # removed on exit, so a failed attempt can simply be run again.
-   ( set -eo pipefail; umask 077; work=$(mktemp -d); run=issue-$(date +%s)
-   trap 'kubectl -n "$ns" delete pod/$run secret/$run --ignore-not-found >/dev/null; rm -rf "$work"' EXIT
+   # removed on exit (the key first), so a failed attempt can be run again.
+   ( set -eo pipefail; umask 077; work=$(mktemp -d); run=issue-$(openssl rand -hex 8); made=
+   trap 'rm -rf "$work"; [ -z "$made" ] || kubectl -n "$ns" delete pod/$run secret/$run --ignore-not-found --request-timeout=30s >/dev/null' EXIT
    cd "$work"
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
      -keyout host.key -subj "/CN=$name" -out host.csr
    kubectl -n "$ns" create secret generic "$run" --from-file=host.csr
+   made=1
    kubectl -n "$ns" apply -f - <<EOF
    apiVersion: v1
    kind: Pod
