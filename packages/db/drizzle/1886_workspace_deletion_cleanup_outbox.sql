@@ -40,7 +40,7 @@ CREATE TABLE workspace_deletion_cleanup_outbox (
   CONSTRAINT workspace_deletion_cleanup_outbox_pkey PRIMARY KEY (id),
   CONSTRAINT workspace_deletion_cleanup_outbox_kind_chk CHECK (
     (kind = 'site_sql' AND bucket IS NULL)
-    OR (kind = 'object' AND bucket IS NOT NULL AND octet_length(bucket) BETWEEN 1 AND 255)
+    OR (kind = 'object' AND (bucket IS NULL OR octet_length(bucket) BETWEEN 1 AND 255))
   ),
   CONSTRAINT workspace_deletion_cleanup_outbox_target_chk CHECK (
     octet_length(target_key) BETWEEN 1 AND 4096

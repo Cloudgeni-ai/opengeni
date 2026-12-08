@@ -13,7 +13,10 @@ import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { siteSqlTransport } from "../src/site-sql/service";
-import { drainWorkspaceDeletionCleanups } from "../src/workspace-deletion-cleanup";
+import {
+  drainWorkspaceDeletionCleanups,
+  startWorkspaceDeletionCleanupPump,
+} from "../src/workspace-deletion-cleanup";
 import { deleteWorkspaceForRequest } from "../src/workspace-deletion";
 
 /**
@@ -66,9 +69,10 @@ async function outbox(workspaceId: string): Promise<OutboxRow[]> {
     order by kind, target_key`;
 }
 
-async function makeDue(workspaceId: string): Promise<void> {
+async function makeDue(workspaceId: string, kind?: "site_sql" | "object"): Promise<void> {
   await shared!.admin`update workspace_deletion_cleanup_outbox
-    set next_attempt_at = now() - interval '1 second' where workspace_id = ${workspaceId}`;
+    set next_attempt_at = now() - interval '1 second'
+    where workspace_id = ${workspaceId} and (${kind ?? null}::text is null or kind = ${kind ?? null})`;
 }
 
 /** A workspace with one Site SQL database, one app package file and one Site Data file. */
@@ -183,7 +187,10 @@ describe("workspace deletion cleanup outbox", () => {
     const realFetch = siteSqlTransport.fetch;
     siteSqlTransport.fetch = async (input) => {
       resets.push(String(input));
-      return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      return new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json", "x-og-site-db-legacy-erase": "erased" },
+      });
     };
     try {
       await drainWorkspaceDeletionCleanups({
@@ -209,7 +216,8 @@ describe("workspace deletion cleanup outbox", () => {
     if (!client) return;
     const stuck = await fixture();
     const healthy = await fixture();
-    for (const f of [stuck, healthy]) {
+    const unconfirmed = await fixture();
+    for (const f of [stuck, healthy, unconfirmed]) {
       await deleteWorkspaceForRequest(
         deps({
           bucket: BUCKET,
@@ -223,20 +231,27 @@ describe("workspace deletion cleanup outbox", () => {
     }
 
     // The stuck workspace's stored files never answer, and its Site database
-    // resets but its legacy (pre-EU) copy cannot be erased yet.
+    // resets but its legacy (pre-EU) copy cannot be erased yet. An earlier
+    // gateway release answers a reset without saying whether every copy is gone.
     const stuckKeys = new Set([stuck.objects.exportKey, stuck.objects.fileKey]);
     const removed: string[] = [];
     const realFetch = siteSqlTransport.fetch;
-    siteSqlTransport.fetch = async (input) =>
-      new Response("{}", {
+    siteSqlTransport.fetch = async (input) => {
+      const url = String(input);
+      return new Response("{}", {
         status: 200,
         headers: {
           "content-type": "application/json",
-          ...(String(input).includes(stuck.objects.siteId)
-            ? { "x-og-site-db-legacy-erase": "pending" }
-            : {}),
+          ...(url.includes(unconfirmed.objects.siteId)
+            ? {}
+            : {
+                "x-og-site-db-legacy-erase": url.includes(stuck.objects.siteId)
+                  ? "pending"
+                  : "erased",
+              }),
         },
       });
+    };
     const started = Date.now();
     try {
       await drainWorkspaceDeletionCleanups({
@@ -280,6 +295,14 @@ describe("workspace deletion cleanup outbox", () => {
           : /Site SQL reset failed: The legacy copy of the app database is not erased yet/,
       );
     }
+    // A reset an earlier gateway release did not confirm keeps its record too.
+    const unconfirmedRows = await outbox(unconfirmed.doomed.id);
+    expect(unconfirmedRows.map((row) => [row.kind, row.last_error])).toEqual([
+      [
+        "site_sql",
+        "Site SQL reset failed: The Site gateway did not confirm that every copy is erased (an earlier release?)",
+      ],
+    ]);
   }, 180_000);
 
   test("a held claim is not taken again or settled by anyone else", async () => {
@@ -293,11 +316,19 @@ describe("workspace deletion cleanup outbox", () => {
       } as unknown as ApiRouteDeps,
       { accountId: f.accountId, workspaceId: f.doomed.id },
     );
-    // Without object storage only the Site SQL database is recorded.
+    // Without object storage its files are still recorded, with no bucket.
     const recorded = await outbox(f.doomed.id);
-    expect(recorded.map((row) => row.kind)).toEqual(["site_sql"]);
-    expect(recorded[0]!.last_error).toBe("Site SQL gateway is not configured");
-    await makeDue(f.doomed.id);
+    expect(recorded.map((row) => [row.kind, row.bucket])).toEqual([
+      ["object", null],
+      ["object", null],
+      ["site_sql", null],
+    ]);
+    expect(recorded.map((row) => row.last_error)).toEqual([
+      "object storage is not configured",
+      "object storage is not configured",
+      "Site SQL gateway is not configured",
+    ]);
+    await makeDue(f.doomed.id, "site_sql");
 
     const [due] = (await listDueWorkspaceDeletionCleanups(client!.db, 200)).filter(
       (row) => row.workspaceId === f.doomed.id,
@@ -357,9 +388,110 @@ describe("workspace deletion cleanup outbox", () => {
       }),
     ).toBe(1);
     // Released untried: due at once, and the attempt is not counted.
-    const [released] = await outbox(f.doomed.id);
+    const released = (await outbox(f.doomed.id)).find((row) => row.kind === "site_sql");
     expect(released!.claim_id).toBeNull();
     expect(released!.attempt_count).toBe(1);
     expect(released!.due).toBe(true);
+  }, 180_000);
+
+  test("files recorded while object storage was not configured are removed once it is", async () => {
+    if (!client) return;
+    const f = await fixture();
+    await deleteWorkspaceForRequest(
+      {
+        ...deps({ bucket: BUCKET, deleteObject: async () => undefined }),
+        objectStorage: null,
+      } as unknown as ApiRouteDeps,
+      { accountId: f.accountId, workspaceId: f.doomed.id },
+    );
+    expect((await outbox(f.doomed.id)).map((row) => [row.kind, row.target_key])).toEqual(
+      [
+        ["object", f.objects.exportKey],
+        ["object", f.objects.fileKey],
+        ["site_sql", f.objects.siteId],
+      ].toSorted((a, b) => `${a[0]}${a[1]}`.localeCompare(`${b[0]}${b[1]}`)),
+    );
+    await makeDue(f.doomed.id);
+    const removed: string[] = [];
+    const realFetch = siteSqlTransport.fetch;
+    siteSqlTransport.fetch = async () =>
+      new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json", "x-og-site-db-legacy-erase": "erased" },
+      });
+    try {
+      await drainWorkspaceDeletionCleanups({
+        db: client!.db,
+        settings: testSettings({ sandboxBackend: "none", ...GATEWAY }),
+        objectStorage: {
+          bucket: BUCKET,
+          deleteObject: async (key) => {
+            removed.push(key);
+          },
+        },
+      });
+    } finally {
+      siteSqlTransport.fetch = realFetch;
+    }
+    expect(removed).toEqual(expect.arrayContaining([f.objects.exportKey, f.objects.fileKey]));
+    expect(await outbox(f.doomed.id)).toEqual([]);
+  }, 180_000);
+
+  test("stopping the pump abandons removals in flight and releases every held record", async () => {
+    if (!client) return;
+    const first = await fixture();
+    const second = await fixture();
+    for (const f of [first, second]) {
+      await deleteWorkspaceForRequest(
+        deps({
+          bucket: BUCKET,
+          deleteObject: async () => {
+            throw new Error("object storage is down");
+          },
+        }),
+        { accountId: f.accountId, workspaceId: f.doomed.id },
+      );
+      await makeDue(f.doomed.id);
+    }
+    // Nothing answers: object storage and the Site gateway hang until abandoned.
+    let deletesStarted = 0;
+    const anyDeleteStarted = () => deletesStarted > 0;
+    const realFetch = siteSqlTransport.fetch;
+    siteSqlTransport.fetch = async (_input, init) =>
+      await new Promise<Response>((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      });
+    try {
+      const stop = startWorkspaceDeletionCleanupPump({
+        db: client!.db,
+        settings: testSettings({ sandboxBackend: "none", ...GATEWAY }),
+        objectDeleteTimeoutMs: 60_000,
+        objectStorage: {
+          bucket: BUCKET,
+          deleteObject: async () => {
+            deletesStarted += 1;
+            return await new Promise<void>(() => undefined);
+          },
+        },
+      });
+      for (let waited = 0; waited < 1_500 && !anyDeleteStarted(); waited += 1) await Bun.sleep(20);
+      expect(deletesStarted).toBeGreaterThan(0);
+      const stopping = Date.now();
+      await stop();
+      expect(Date.now() - stopping).toBeLessThan(3_000);
+    } finally {
+      siteSqlTransport.fetch = realFetch;
+    }
+    // The workspace in flight and the one not reached are both released,
+    // untried: due again at once, with the attempt not counted.
+    for (const f of [first, second]) {
+      const rows = await outbox(f.doomed.id);
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        expect(row.claim_id).toBeNull();
+        expect(row.attempt_count).toBe(1);
+        expect(row.due).toBe(true);
+      }
+    }
   }, 180_000);
 });

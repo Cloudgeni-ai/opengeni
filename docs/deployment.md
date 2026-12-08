@@ -4356,6 +4356,12 @@ the deletion transaction and retry until they are gone
 Workspaces deleted before the upgrade are not backfilled: their rows had
 already cascaded, so there is nothing left to record.
 
+Deploy the Site gateway with or before this API release. The API now counts
+a Site SQL database of a deleted workspace (and of a closed account or
+organization) as removed only when the gateway confirms that no copy of it is
+left, which earlier gateway releases do not say; until the gateway is
+updated, those records stay and are retried, and nothing is lost.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP

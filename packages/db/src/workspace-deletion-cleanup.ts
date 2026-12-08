@@ -22,7 +22,11 @@ export type WorkspaceDeletionCleanupClaim = {
   kind: WorkspaceDeletionCleanupKind;
   /** The Site id of a Site SQL database, or the object key of a stored file. */
   targetKey: string;
-  /** The object storage bucket of a stored file; null for Site SQL. */
+  /**
+   * The object storage bucket of a stored file, or null when object storage
+   * was not configured when the workspace was deleted (the file is in the
+   * deployment's bucket, as its row addressed it); null for Site SQL.
+   */
   bucket: string | null;
   claimId: string;
   attemptCount: number;
@@ -61,8 +65,8 @@ function claimFrom(row: CleanupRow, claimId: string): WorkspaceDeletionCleanupCl
  * Inside the workspace deletion transaction, after the workspace row is
  * locked against new children and before the cascade: record every external
  * object of the workspace, claimed by `claimId`. Stored files are recorded
- * only when object storage is configured (`objectBucket`); without it none
- * can exist.
+ * even while object storage is not configured (`objectBucket` null): their
+ * rows are the only record of them, and the cascade deletes those.
  */
 export async function recordWorkspaceDeletionCleanups(
   tx: Database,
@@ -83,12 +87,10 @@ export async function recordWorkspaceDeletionCleanups(
         select 'object', object_key, ${input.objectBucket}::text
         from app_package_exports
         where account_id = ${input.accountId}::uuid and workspace_id = ${input.workspaceId}::uuid
-          and ${input.objectBucket}::text is not null
         union all
         select 'object', object_key, ${input.objectBucket}::text
         from site_data_files
         where account_id = ${input.accountId}::uuid and workspace_id = ${input.workspaceId}::uuid
-          and ${input.objectBucket}::text is not null
       ) source
       where octet_length(source.target_key) between 1 and 4096
       on conflict (workspace_id, kind, target_key) do nothing

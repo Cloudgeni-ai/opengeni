@@ -609,24 +609,32 @@ The Postgres rows cascade with their workspace. The Durable Objects do not,
 and neither do stored files (Site Data files and app package files in object
 storage). The deletion transaction therefore records each of them in
 `workspace_deletion_cleanup_outbox` (migration 1886) before the cascade, in
-the same commit, claimed for the request deleting the workspace. Right after
-the commit that request drops each Site SQL database through the gateway
-(`reset`; four at a time, each call bounded to 5 seconds, none started after
-20 seconds) and deletes each stored file (eight at a time, each removal
-bounded to 15 seconds, none started after 20 seconds), so a large workspace
-or an object store that does not answer cannot hold the request or the pump.
-A record is deleted once its object is gone. A reset counts only when no copy
-is left: when the gateway answers that the database's frozen legacy (pre-EU)
-copy could not be erased yet (`x-og-site-db-legacy-erase: pending`), the
-record stays and the next attempt erases it. A failure, or a removal that
-timed out, releases it with a backoff (30
-seconds, doubling, at most an hour) and its error; what was not tried is
-released at once. Each API replica runs a retry pump
+the same commit, claimed for the request deleting the workspace. Stored files
+are recorded even while object storage is not configured (with no bucket:
+they are in the deployment's bucket once it is configured again), since the
+cascade deletes their only addresses. Right after the commit that request
+drops each Site SQL database through the gateway (`reset`; four at a time,
+each call bounded to 5 seconds) and deletes each stored file (eight at a
+time, each removal bounded to 15 seconds). No removal starts more than 20
+seconds into the request or into a retry pass, across all the workspaces in
+it, so a large workspace or an object store that does not answer cannot hold
+the request or the pump; what was not started is released at once.
+
+A record is deleted once its object is gone. A reset counts only when the
+gateway confirms that no copy is left (`x-og-site-db-legacy-erase: erased`):
+when the database's frozen legacy (pre-EU) copy could not be erased yet
+(`pending`), or an earlier gateway release does not say, the record stays and
+a later attempt erases it. A failure, or a removal that timed out, releases
+the record with a backoff (30 seconds, doubling, at most an hour) and its
+error. Each API replica runs a retry pump
 (`apps/api/src/workspace-deletion-cleanup.ts`) that claims due records, so
 the data is removed even when the request, the gateway or object storage
-fails. Records carry only the deleted workspace's object addresses; inside a
-workspace context a query sees only that workspace's records. An account
-closure keeps its own inventory of these objects and does not use the outbox.
+fails. Stopping the API stops the pump at once: removals in flight are
+abandoned (each is idempotent) and every record the pass holds is released,
+so shutdown waits only for that settlement. Records carry only the deleted
+workspace's object addresses; inside a workspace context a query sees only
+that workspace's records. An account closure keeps its own inventory of these
+objects and does not use the outbox.
 
 ### Statements
 

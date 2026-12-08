@@ -468,7 +468,12 @@ export class SiteDatabase {
         console.error("site-gateway: app database location check failed", error);
         return unavailable("The app database is temporarily unavailable");
       }
-      if (home.location === "legacy") return this.relayToLegacy(site, operation, body, home.reason);
+      if (home.location === "legacy") {
+        // Served by the legacy object, the only copy: an erase there leaves nothing.
+        const relayed = await this.relayToLegacy(site, operation, body, home.reason);
+        if (erasing && relayed.ok) relayed.headers.set(SITE_DB_LEGACY_ERASE_HEADER, "erased");
+        return relayed;
+      }
       const response = await this.serve(operation, body);
       let erasePending = false;
       if (erasing && response.ok) {
@@ -484,7 +489,9 @@ export class SiteDatabase {
         });
       }
       const served = located(response, "eu");
-      if (erasePending) served.headers.set(SITE_DB_LEGACY_ERASE_HEADER, "pending");
+      // Callers that must know the data is gone (workspace deletion) wait for `erased`.
+      if (erasing && response.ok)
+        served.headers.set(SITE_DB_LEGACY_ERASE_HEADER, erasePending ? "pending" : "erased");
       return served;
     }
     // A legacy object: relayed by the Site's EU object, or called by an

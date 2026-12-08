@@ -48,8 +48,12 @@ const OBJECT_CONCURRENCY = 8;
  * the other workspaces, the pump or shutdown.
  */
 const OBJECT_DELETE_TIMEOUT_MS = 15_000;
-/** No object removal starts after this long; the rest wait for the pump. */
-const OBJECT_DEADLINE_MS = 20_000;
+/**
+ * No removal starts after this long into a pass (or a deletion request), for
+ * every workspace in it together; the rest are released untried. With the
+ * per-call bounds, a pass ends within about 35 seconds.
+ */
+const PASS_START_BY_MS = 20_000;
 const BATCH_SIZE = 64;
 const POLL_INTERVAL_MS = 1_000;
 
@@ -67,17 +71,38 @@ function errorText(error: unknown): string {
 
 type Outcome = { removed: string[]; failed: { id: string; error: string }[]; released: string[] };
 
+/**
+ * When removals stop: none starts after `startBy` or once `signal` aborts
+ * (API shutdown), and an abort abandons the removals in flight as untried.
+ */
+type PassLimits = { startBy: number; signal?: AbortSignal | undefined };
+
+export type WorkspaceDeletionCleanupPassOptions = {
+  signal?: AbortSignal | undefined;
+  /** Epoch milliseconds after which no removal starts (default: 20 s from now). */
+  startBy?: number | undefined;
+};
+
+function passLimits(options: WorkspaceDeletionCleanupPassOptions): PassLimits {
+  return { startBy: options.startBy ?? Date.now() + PASS_START_BY_MS, signal: options.signal };
+}
+
+function stopped(limits: PassLimits): boolean {
+  return limits.signal?.aborted === true || Date.now() >= limits.startBy;
+}
+
 class ObjectDeleteTimeout extends Error {
   override name = "ObjectDeleteTimeout";
 }
 
 /**
- * Settle within `ms`. The storage client takes no abort signal, so a removal
- * that times out may still finish later; removals are idempotent, and its row
- * is kept and retried either way.
+ * Settle within `ms`, or when `signal` aborts. The storage client takes no
+ * abort signal, so a removal given up on may still finish later; removals are
+ * idempotent, and its row is kept and retried either way.
  */
-async function within(work: Promise<void>, ms: number): Promise<void> {
+async function within(work: Promise<void>, ms: number, signal?: AbortSignal): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   try {
     await Promise.race([
       work,
@@ -86,10 +111,15 @@ async function within(work: Promise<void>, ms: number): Promise<void> {
           () => reject(new ObjectDeleteTimeout(`the object store did not answer within ${ms} ms`)),
           ms,
         );
+        if (!signal) return;
+        onAbort = () => reject(new ObjectDeleteTimeout("the removal was abandoned at shutdown"));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
   } finally {
     clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 
@@ -97,12 +127,15 @@ async function removeSiteSqlDatabases(
   deps: WorkspaceDeletionCleanupDependencies,
   claims: readonly WorkspaceDeletionCleanupClaim[],
   outcome: Outcome,
+  limits: PassLimits,
 ): Promise<void> {
   if (claims.length === 0) return;
   const bySite = new Map(claims.map((claim) => [claim.targetKey, claim]));
-  // Bounded itself: a few at a time, each call bounded, none started late.
+  // A few at a time, each call bounded, none started after the pass's limit.
   const result = await dropSiteSqlDatabases(deps, [...bySite.keys()], {
     workspaceId: claims[0]!.workspaceId,
+    deadline: limits.startBy,
+    ...(limits.signal ? { signal: limits.signal } : {}),
   });
   if (result.status === "not_configured") {
     for (const claim of claims)
@@ -122,16 +155,18 @@ async function removeObjects(
   deps: WorkspaceDeletionCleanupDependencies,
   claims: readonly WorkspaceDeletionCleanupClaim[],
   outcome: Outcome,
+  limits: PassLimits,
 ): Promise<void> {
   const storage = deps.objectStorage;
   const timeoutMs = deps.objectDeleteTimeoutMs ?? OBJECT_DELETE_TIMEOUT_MS;
-  const deadline = Date.now() + OBJECT_DEADLINE_MS;
   let next = 0;
   const worker = async () => {
     while (next < claims.length) {
       const claim = claims[next]!;
       next += 1;
-      if (!storage || storage.bucket !== claim.bucket) {
+      // A file recorded without a bucket (object storage was not configured
+      // when its workspace was deleted) is in the deployment's bucket.
+      if (!storage || (claim.bucket !== null && storage.bucket !== claim.bucket)) {
         outcome.failed.push({
           id: claim.id,
           error: storage
@@ -140,17 +175,19 @@ async function removeObjects(
         });
         continue;
       }
-      if (Date.now() >= deadline) {
+      if (stopped(limits)) {
         outcome.released.push(claim.id);
         continue;
       }
       try {
         // Idempotent: a missing object counts as removed. A removal that does
         // not answer in time has failed: its row waits out a backoff.
-        await within(storage.deleteObject(claim.targetKey), timeoutMs);
+        await within(storage.deleteObject(claim.targetKey), timeoutMs, limits.signal);
         outcome.removed.push(claim.id);
       } catch (error) {
-        outcome.failed.push({ id: claim.id, error: errorText(error) });
+        // Abandoned at shutdown: untried as far as the row is concerned.
+        if (limits.signal?.aborted) outcome.released.push(claim.id);
+        else outcome.failed.push({ id: claim.id, error: errorText(error) });
       }
     }
   };
@@ -161,12 +198,15 @@ async function removeObjects(
  * Remove the claimed objects and settle their rows: removed rows are deleted,
  * failed ones wait out a backoff, untried ones are released at once. Every
  * removal is idempotent, so a claim that expired mid-way is safe to repeat.
+ * Workspaces not reached before the limits (`options`) are released whole.
  */
 export async function processWorkspaceDeletionCleanupClaims(
   deps: WorkspaceDeletionCleanupDependencies,
   claims: readonly WorkspaceDeletionCleanupClaim[],
   onRetryAt?: (at: number) => void,
+  options: WorkspaceDeletionCleanupPassOptions = {},
 ): Promise<WorkspaceDeletionCleanupResult> {
+  const limits = passLimits(options);
   const groups = new Map<string, WorkspaceDeletionCleanupClaim[]>();
   for (const claim of claims) {
     const key = `${claim.accountId}:${claim.workspaceId}:${claim.claimId}`;
@@ -180,18 +220,24 @@ export async function processWorkspaceDeletionCleanupClaims(
   };
   for (const group of groups.values()) {
     const outcome: Outcome = { removed: [], failed: [], released: [] };
-    await Promise.all([
-      removeSiteSqlDatabases(
-        deps,
-        group.filter((claim) => claim.kind === "site_sql"),
-        outcome,
-      ),
-      removeObjects(
-        deps,
-        group.filter((claim) => claim.kind === "object"),
-        outcome,
-      ),
-    ]);
+    if (stopped(limits)) {
+      outcome.released.push(...group.map((claim) => claim.id));
+    } else {
+      await Promise.all([
+        removeSiteSqlDatabases(
+          deps,
+          group.filter((claim) => claim.kind === "site_sql"),
+          outcome,
+          limits,
+        ),
+        removeObjects(
+          deps,
+          group.filter((claim) => claim.kind === "object"),
+          outcome,
+          limits,
+        ),
+      ]);
+    }
     const first = group[0]!;
     try {
       await settleWorkspaceDeletionCleanups(deps.db, {
@@ -224,11 +270,19 @@ export async function processWorkspaceDeletionCleanupClaims(
   return totals;
 }
 
-/** Claim and process one bounded batch of due cleanups across workspaces. */
+/**
+ * Claim and process one bounded batch of due cleanups across workspaces. The
+ * whole pass shares one start limit, and `signal` (API shutdown) stops it:
+ * nothing more is claimed or started, and what is held is released.
+ */
 export async function drainWorkspaceDeletionCleanups(
   deps: WorkspaceDeletionCleanupDependencies,
   onRetryAt?: (at: number) => void,
+  options: WorkspaceDeletionCleanupPassOptions = {},
 ): Promise<WorkspaceDeletionCleanupResult> {
+  const limits = passLimits(options);
+  const none = { claimed: 0, removed: 0, failed: 0, released: 0 };
+  if (stopped(limits)) return none;
   const due = await listDueWorkspaceDeletionCleanups(deps.db, BATCH_SIZE);
   const byWorkspace = new Map<string, { accountId: string; workspaceId: string; ids: string[] }>();
   for (const row of due) {
@@ -242,30 +296,36 @@ export async function drainWorkspaceDeletionCleanups(
   }
   const claims: WorkspaceDeletionCleanupClaim[] = [];
   for (const entry of byWorkspace.values()) {
+    if (stopped(limits)) break;
     claims.push(
       ...(await claimWorkspaceDeletionCleanups(deps.db, { ...entry, claimId: randomUUID() })),
     );
   }
-  return await processWorkspaceDeletionCleanupClaims(deps, claims, onRetryAt);
+  return await processWorkspaceDeletionCleanupClaims(deps, claims, onRetryAt, limits);
 }
 
 /**
  * One non-overlapping retry loop per API replica. Claims coordinate replicas;
  * a crash only delays a row until its claim expires. Idle, it waits for the
  * database's hint that a workspace was deleted (see `startWakeablePump`).
+ * Stopping it abandons the removals in flight and releases their rows, so
+ * shutdown waits only for the settlement.
  */
 export function startWorkspaceDeletionCleanupPump(
   deps: WorkspaceDeletionCleanupDependencies,
   options: { intervalMs?: number; idleMaxMs?: number } = {},
 ): () => Promise<void> {
-  return startWakeablePump({
+  const shutdown = new AbortController();
+  const stop = startWakeablePump({
     queues: ["workspace_deletion_cleanup"],
     source: sessionListChangesFor(deps.db),
     intervalMs: Math.max(100, options.intervalMs ?? POLL_INTERVAL_MS),
     ...(options.idleMaxMs === undefined ? {} : { idleMaxMs: options.idleMaxMs }),
     pass: async (context) => {
       try {
-        const result = await drainWorkspaceDeletionCleanups(deps, (at) => context.retryAt(at));
+        const result = await drainWorkspaceDeletionCleanups(deps, (at) => context.retryAt(at), {
+          signal: shutdown.signal,
+        });
         if (result.claimed > 0) {
           deps.observability?.info("Workspace deletion cleanup batch settled", result);
         }
@@ -278,4 +338,8 @@ export function startWorkspaceDeletionCleanupPump(
       }
     },
   });
+  return async () => {
+    shutdown.abort();
+    await stop();
+  };
 }

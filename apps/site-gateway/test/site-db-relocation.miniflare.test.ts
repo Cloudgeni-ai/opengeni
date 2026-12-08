@@ -331,8 +331,10 @@ describe("Site database location", () => {
     expect(names.rows.map((row) => row.name)).toEqual(["Ada", "Bob", "Cy", "Dee", "Old gateway"]);
     expect((await legacyStatus(site)).tables).toContainEqual({ name: "people", rows: 3 });
 
-    // A reset erases the frozen legacy copy too, and never brings it back.
-    await ok(await call(site, "reset", {}));
+    // A reset erases the frozen legacy copy too, says so, and never brings it back.
+    const reset = await call(site, "reset", {});
+    expect(reset.headers.get(LEGACY_ERASE)).toBe("erased");
+    await ok(reset);
     const empty = await call(site, "inspect", {});
     expect(empty.headers.get(LOCATION)).toBe("eu");
     expect(((await empty.json()) as SiteDbInspectResponse).tables).toEqual([]);
@@ -351,6 +353,7 @@ describe("Site database location", () => {
     const reset = await call(unmoved, "reset", {});
     expect(reset.status).toBe(200);
     expect(reset.headers.get(LOCATION)).toBe("eu");
+    expect(reset.headers.get(LEGACY_ERASE)).toBe("erased");
     expect(await legacyStatus(unmoved)).toMatchObject({
       moved: { site: unmoved, erased: true },
       empty: true,
@@ -395,7 +398,7 @@ describe("Site database location", () => {
     await ok(await legacy(site, "test/refuse-erase", { refuse: false }));
     const again = await call(site, "reset", {});
     expect(again.status).toBe(200);
-    expect(again.headers.get(LEGACY_ERASE)).toBeNull();
+    expect(again.headers.get(LEGACY_ERASE)).toBe("erased");
     expect(await legacyStatus(site)).toMatchObject({ moved: { erased: true }, empty: true });
   });
 
