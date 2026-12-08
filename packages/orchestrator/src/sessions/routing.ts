@@ -5,6 +5,7 @@ import {
   orchestratorDatabaseNowMs,
   orchestratorSessionHasUnprocessedDispatch,
   readOrchestratorSession,
+  requestOrchestratorSessionHandover,
   settleOrchestratorTemporalStart,
   signalOrchestratorSession,
   type OrchestratorBackend,
@@ -163,7 +164,20 @@ export function createOrchestratorSessionRouter(input: {
         // Temporal owns it and Postgres is primary: deliver to a live
         // Temporal run, otherwise move the session.
         const checkedAtMs = await orchestratorDatabaseNowMs(db);
-        if ((await temporal!.signal(target, signal)) === "delivered") return "temporal";
+        if ((await temporal!.signal(target, signal)) === "delivered") {
+          // A workspace moved to Postgres (§3.1): a live run its migration
+          // pass has not asked (one parked longer than the pass looks back)
+          // is asked now, so the session moves at the run's next peek. A
+          // Postgres primary's sweep lists every running loop instead.
+          if (
+            engines.primary === "temporal" &&
+            !row?.handoverRequested &&
+            (await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" }))
+          ) {
+            await temporal!.signal(target, { kind: "sessionControl" });
+          }
+          return "temporal";
+        }
         if (
           await flipOrchestratorSessionToPostgres(db, {
             ...target,
