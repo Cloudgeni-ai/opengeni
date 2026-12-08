@@ -107,7 +107,7 @@ async function warmGroup(
   for (const h of holders) {
     await withCreditDebitAttribution(attribution, () =>
       acquireLeaseUnscoped(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: ids.accountId,
         workspaceId: ids.workspaceId,
         sandboxGroupId: ids.groupId,
@@ -293,7 +293,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       } = paid,
     ) =>
       acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         ...ws,
         sandboxGroupId: ws.groupId,
         kind,
@@ -338,7 +338,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     await seedBalance(paidWs.accountId, -500);
     const paidAcquire = (kind: "turn" | "viewer" | "direct" | "interaction", holderId: string) =>
       acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         ...paidWs,
         sandboxGroupId: paidWs.groupId,
         kind,
@@ -353,7 +353,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       );
       await expect(
         acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           ...paidWs,
           sandboxGroupId: paidWs.groupId,
           kind,
@@ -486,7 +486,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(
       (
         await acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           ...ws,
           sandboxGroupId: ws.groupId,
           kind: "viewer",
@@ -548,7 +548,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(
       (
         await acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           ...ws,
           sandboxGroupId: ws.groupId,
           kind: "viewer",
@@ -923,7 +923,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
 
     // Re-warm a new box on the same group through the real cold->warming->warm path.
     await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sandboxGroupId: ws.groupId,
@@ -1081,7 +1081,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
 
     const acquireViewer = (holderId: string) =>
       acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: ws.accountId,
         workspaceId: ws.workspaceId,
         sandboxGroupId: ws.groupId,
@@ -1131,7 +1131,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     const groupT = crypto.randomUUID();
     const viewer = (sandboxGroupId: string, holderId: string) =>
       acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: ws.accountId,
         workspaceId: ws.workspaceId,
         sandboxGroupId,
@@ -1186,7 +1186,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
 
     // Without a limit, admission is unchanged.
     const unlimited = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sandboxGroupId: crypto.randomUUID(),
@@ -1247,7 +1247,11 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         viewerSubjectId: "user:denied",
         backend: "modal",
         leaseTtlMs: 90_000,
-        sandboxPlanLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+        computePolicy: {
+          planLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          subscriptionPlansEnabled: true,
+          fleetLimits: {},
+        },
       });
     } catch (error) {
       refused = error;
@@ -1266,7 +1270,11 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         holderId: "t1",
         backend: "modal",
         leaseTtlMs: 90_000,
-        sandboxPlanLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+        computePolicy: {
+          planLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          subscriptionPlansEnabled: true,
+          fleetLimits: {},
+        },
       });
     } catch (error) {
       turnRefused = error;
@@ -1298,7 +1306,11 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
           ...(viewerSubjectId ? { viewerSubjectId } : {}),
           backend: "modal",
           leaseTtlMs: 90_000,
-          sandboxPlanLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          computePolicy: {
+            planLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+            subscriptionPlansEnabled: true,
+            fleetLimits: {},
+          },
         });
       } catch (error) {
         refused = error;
@@ -1338,7 +1350,11 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         ...(viewerSubjectId ? { viewerSubjectId } : {}),
         backend: "modal",
         leaseTtlMs: 90_000,
-        sandboxPlanLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+        computePolicy: {
+          planLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+          subscriptionPlansEnabled: true,
+          fleetLimits: {},
+        },
       });
     await grantOrganizationCounts();
     expect((await viewer("first", "user:new-owner")).role).toBe("spawner");
@@ -1390,7 +1406,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         viewerSubjectId: subject,
         backend: "modal",
         leaseTtlMs: 90_000,
-        sandboxPlanLimits: limits,
+        computePolicy: { planLimits: limits, subscriptionPlansEnabled: true, fleetLimits: {} },
       });
     const refusal = async (attempt: Promise<unknown>) => {
       try {
@@ -1426,7 +1442,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       viewerSubjectId: "user:one",
       backend: "modal",
       leaseTtlMs: 90_000,
-      sandboxPlanLimits: limits,
+      computePolicy: { planLimits: limits, subscriptionPlansEnabled: true, fleetLimits: {} },
     });
     expect(otherViewer.role).toBe("spawner");
   }, 60_000);
@@ -1454,7 +1470,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         holderId,
         backend,
         leaseTtlMs: 90_000,
-        sandboxPlanLimits: limits,
+        computePolicy: { planLimits: limits, subscriptionPlansEnabled: true, fleetLimits: {} },
       });
 
     // The first box (a turn's, in workspace 1) fits.

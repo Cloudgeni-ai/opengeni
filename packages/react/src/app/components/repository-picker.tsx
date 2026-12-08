@@ -99,7 +99,7 @@ export function repositoryBindingPresentation(
     setupDescription:
       setupMode === "platform"
         ? "GitHub is temporarily unavailable for this Opengeni deployment."
-        : "Create a prefilled app, add the generated values to your .env, then restart the API and worker.",
+        : "Create a prefilled GitHub App, add the settings it then shows, and restart Opengeni.",
     emptyDescription:
       setupMode === "platform"
         ? "GitHub connected tool is unavailable for this Opengeni deployment."

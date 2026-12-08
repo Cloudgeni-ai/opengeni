@@ -9,11 +9,10 @@ import {
 import { logStalledBrowserFrames } from "../browser-frame-health";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  sandboxComputePolicy,
   environmentsEncryptionKeyBytes,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
 import {
@@ -6079,9 +6078,7 @@ async function ensureInteractionHolder(
     expectedEpoch: placement.lease.leaseEpoch,
     // The plan's compute bounds apply to a browser session's box like any
     // other holder's (a held or denied organization, a spent daily budget).
-    sandboxPlanLimits: sandboxPlanLimits(deps.settings),
-    subscriptionPlansEnabled: deps.settings.subscriptionPlansEnabled,
-    sandboxFleetLimits: sandboxFleetLimits(deps.settings),
+    computePolicy: sandboxComputePolicy(deps.settings),
     actingSubjectId: sandboxActingPerson(grant.subjectId),
     onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
     waitSignal,
