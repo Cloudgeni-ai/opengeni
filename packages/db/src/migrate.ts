@@ -55,7 +55,7 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1891_session_opening_search_backfill.sql": {
     "opengeni.session_opening_search_backfill": "1",
   },
-  // sessions' owner-only sessions_scheduled_task_id_backfill policy (1910-1913).
+  // sessions' owner-only sessions_scheduled_task_id_backfill policy (1924-1927).
   "1926_sessions_scheduled_task_id_backfill.sql": {
     "opengeni.sessions_scheduled_task_id_backfill": "1",
   },

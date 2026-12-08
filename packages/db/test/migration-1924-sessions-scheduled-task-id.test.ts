@@ -42,7 +42,7 @@ afterAll(async () => {
   if (prefix) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
-describe.skipIf(!realDatabase)("1910-1915 sessions.scheduled_task_id", () => {
+describe.skipIf(!realDatabase)("1924-1929 sessions.scheduled_task_id", () => {
   test("fills the scheduler's runs in batches despite FORCE RLS, then derives the column on every write", async () => {
     const admin = owned!.admin;
     const access = await bootstrapWorkspace(client!.db, {

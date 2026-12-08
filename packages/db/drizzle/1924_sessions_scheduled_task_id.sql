@@ -46,7 +46,7 @@ ALTER TABLE session_event_cursors ADD COLUMN IF NOT EXISTS scheduled_task_id tex
 COMMENT ON COLUMN session_event_cursors.scheduled_task_id IS 'sessions.scheduled_task_id of this session, copied by trigger; never written directly.';
 
 CREATE FUNCTION derive_session_scheduled_task_id() RETURNS trigger
-LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
   NEW.scheduled_task_id := CASE
     WHEN NEW.created_by_kind = 'service'
