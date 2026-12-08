@@ -130,7 +130,7 @@ describe.skipIf(!realDatabase)("1931 backfill of live turns without subscription
       where tgrelid = 'public.session_turns'::regclass
         and tgname in ('session_tenancy_workspace_fence', 'scheduled_turn_execution_immutable')
       order by tgname`;
-    expect(fences).toEqual([
+    expect([...fences]).toEqual([
       { name: "scheduled_turn_execution_immutable", enabled: "O" },
       { name: "session_tenancy_workspace_fence", enabled: "O" },
     ]);
