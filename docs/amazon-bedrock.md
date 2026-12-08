@@ -233,7 +233,9 @@ with the role name and STS error; it does not fall back to the pod role.
   usage. Filter on the principal instead; there is one line per usage type
   (input, output, cache read, cache write) per person per day. Match the
   attribution role's ARN, not just `og-user-`, so a pod-role session name that
-  happens to contain it isn't counted as a person:
+  happens to contain it isn't counted as a person. In Athena (on Redshift, use
+  `LEFT(line_item_iam_principal, <prefix length>) = '<prefix>'` instead of
+  `starts_with`):
 
   ```sql
   SELECT line_item_iam_principal, line_item_usage_type,
