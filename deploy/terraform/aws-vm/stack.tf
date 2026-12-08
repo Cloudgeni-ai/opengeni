@@ -190,7 +190,7 @@ resource "aws_s3_object" "stack_env" {
     microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
     microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
     microsoft_secret      = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret.microsoft[0].arn
-    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].version_id
+    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version
   })
 }
 

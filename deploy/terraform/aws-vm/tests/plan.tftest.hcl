@@ -257,12 +257,25 @@ run "company_domain_and_microsoft_sign_up_reach_the_stack" {
     error_message = "the domains and Microsoft settings are in the stack's settings"
   }
   assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${aws_secretsmanager_secret_version.microsoft[0].version_id}'") && !strcontains(aws_s3_object.stack_env[0].content, "'s'")
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version}'") && !strcontains(aws_s3_object.stack_env[0].content, "'s'")
     error_message = "the client secret stays in its secret; its version is in the settings, so a new one is applied"
   }
   assert {
     condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "Microsoft"]) == 1
     error_message = "the stack reads the Microsoft client secret"
+  }
+}
+
+run "a_changed_microsoft_secret_is_known_at_plan" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${parseint(substr(sha256("s2"), 0, 8), 16)}'")
+    error_message = "a new client secret's settings are known at plan, so one apply converges"
   }
 }
 
