@@ -1,5 +1,19 @@
 import type { InboxEntry } from "@opengeni/sdk";
 
+/**
+ * One tap on one delivered notification. A schedule's alerts share their
+ * identifier on Android (its thread is the notification's tag, so each run's
+ * alert replaces the last in the tray), so the delivery time tells a later
+ * run's alert from a replay of an earlier tap.
+ */
+export function notificationTapKey(tap: {
+  identifier: string;
+  date: number;
+  action: string;
+}): string {
+  return `${tap.identifier}:${tap.date}:${tap.action}`;
+}
+
 /** What a delivered notification says about where it came from. */
 export type DeliveredNotification = {
   identifier: string;

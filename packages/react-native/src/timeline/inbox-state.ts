@@ -135,7 +135,11 @@ export function useNativeInbox(
     let controller: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reread = (delayMs: number) => {
-      if (timer !== undefined) return;
+      if (timer !== undefined) {
+        // A hint reads now; that read also covers a pending reconnect re-read.
+        if (delayMs > 0) return;
+        clearTimeout(timer);
+      }
       timer = setTimeout(() => {
         timer = undefined;
         void refresh();

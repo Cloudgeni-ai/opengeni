@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
-import { closedNotifications } from "@/inbox-badge";
+import { closedNotifications, notificationTapKey } from "@/inbox-badge";
 import type { SettingsSection } from "@/settings-model";
 import {
   useFullScreenRings,
@@ -559,7 +559,7 @@ export function NotificationRouting() {
   const respond = useCallback((response: Notifications.NotificationResponse) => {
     const id = response.notification.request.identifier;
     const action = response.actionIdentifier;
-    const key = `${id}:${action}`;
+    const key = notificationTapKey({ identifier: id, date: response.notification.date, action });
     if (handledResponses.has(key)) return;
     handledResponses.add(key);
     // Nothing should open this tap again: not a later launch, not a remount.

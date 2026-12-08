@@ -229,3 +229,33 @@ test("without a workspace no live stream opens", async () => {
   expect(live.reads()).toBe(1);
   await hook.unmount();
 });
+
+test("a hint during a pending reconnect re-read reads at once", async () => {
+  // The longest spread: the reconnect re-read waits almost 5 s.
+  const random = spyOn(Math, "random").mockReturnValue(0.99);
+  try {
+    const live = liveInboxClient();
+    const hook = await renderHook(
+      () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+      undefined,
+    );
+    await act(async () => {
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(1);
+    await act(async () => {
+      live.setState("reconnecting");
+      live.setState("live");
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(1);
+    await act(async () => {
+      live.hint();
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(2);
+    await hook.unmount();
+  } finally {
+    random.mockRestore();
+  }
+});

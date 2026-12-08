@@ -1,9 +1,24 @@
 import { expect, test } from "bun:test";
 import type { InboxEntry } from "@opengeni/sdk";
-import { closedNotifications } from "./inbox-badge";
+import { closedNotifications, notificationTapKey } from "./inbox-badge";
 
 const item = (sessionId: string, kind: InboxEntry["kind"]) =>
   ({ id: `${sessionId}:${kind}`, sessionId, kind }) as InboxEntry;
+
+test("a schedule's later alert under the same Android tag opens; a replayed tap does not", () => {
+  const handled = new Set<string>();
+  const tap = (date: number) => {
+    const key = notificationTapKey({ identifier: "schedule:t", date, action: "default" });
+    if (handled.has(key)) return false;
+    handled.add(key);
+    return true;
+  };
+  expect(tap(1_000)).toBe(true);
+  // The same response again, as a remount or a new subscription replays it.
+  expect(tap(1_000)).toBe(false);
+  // The next run's alert, which replaced it in the tray under the same tag.
+  expect(tap(2_000)).toBe(true);
+});
 
 test("only the active account's notifications whose item closed leave Notification Center", () => {
   const delivered = [
