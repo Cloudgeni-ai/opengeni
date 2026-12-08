@@ -58,6 +58,12 @@
 -- binding in the state the resolution starts from, or nothing changes and it
 -- raises. A provider-object re-registration, which revives a failed
 -- artifact, is refused for a fenced or reserved one.
+-- Reserve, deleted and release also require a reservation id the operator
+-- picks (a fresh uuid per job), kept in delete_reservation: reserve stores
+-- it, and deleted and release only act on artifacts reserved under that id.
+-- So a retried release or deleted whose first call committed cannot touch a
+-- newer reservation of the same artifact. Repeating a call with the same
+-- reservation id is a no-op for artifacts it already moved.
 --
 -- Existing delete_failed artifacts whose last error is that refusal and that
 -- had at least 5 attempts become delete_fenced here, inside the owner-visible
@@ -70,6 +76,8 @@
 --   * The new column has a constant default, so adding it rewrites nothing
 --     and the previous release's inserts fill it. No release reads it outside
 --     these routines.
+--   * delete_reservation is a new nullable column with no default; only the
+--     resolve routine writes it.
 --   * The state check is replaced in place NOT VALID (every existing row and
 --     every write of the previous release still passes it) and validated in
 --     1935 under SHARE UPDATE EXCLUSIVE.
@@ -105,6 +113,7 @@ SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE sandbox_checkpoint_artifacts
   ADD COLUMN delete_fence_refusals integer DEFAULT 0 NOT NULL,
+  ADD COLUMN delete_reservation uuid,
   DROP CONSTRAINT sandbox_checkpoint_artifacts_state_check,
   ADD CONSTRAINT sandbox_checkpoint_artifacts_state_check CHECK (
     state IN (
@@ -180,7 +189,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintenance_claim_checkpoint_settle_
   $create$, data_schema);
 
   EXECUTE pg_catalog.format($create$
-CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(p_provider_binding_key text, p_resolution text, p_note text, p_artifact_ids uuid[]) RETURNS integer
+CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(p_provider_binding_key text, p_resolution text, p_note text, p_artifact_ids uuid[], p_reservation uuid) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
     AS $body$
@@ -188,6 +197,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       maintenance_claim uuid;
       changed integer;
       named integer;
+      already integer := 0;
       from_state text;
       to_state text;
     BEGIN
@@ -213,6 +223,10 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         RAISE EXCEPTION '%% needs the ids of the artifacts it applies to', p_resolution
           USING ERRCODE = '22023';
       END IF;
+      IF p_resolution IN ('reserve', 'deleted', 'release') AND p_reservation IS NULL THEN
+        RAISE EXCEPTION '%% needs the reservation id', p_resolution
+          USING ERRCODE = '22023';
+      END IF;
       from_state := CASE WHEN p_resolution IN ('requeue', 'reserve')
         THEN 'delete_fenced' ELSE 'delete_reserved' END;
       to_state := CASE p_resolution
@@ -226,6 +240,16 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
 
       maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
       PERFORM pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);
+      -- Artifacts an earlier call under the same reservation already moved
+      -- count as done, so the operator can repeat a call whose answer was lost.
+      IF p_resolution <> 'requeue' THEN
+        SELECT pg_catalog.count(*)::integer INTO already
+        FROM %1$I.sandbox_checkpoint_artifacts artifact
+        WHERE artifact.state = to_state
+          AND artifact.provider_binding_key = p_provider_binding_key
+          AND artifact.delete_reservation = p_reservation
+          AND artifact.id = ANY (p_artifact_ids);
+      END IF;
       UPDATE %1$I.sandbox_checkpoint_artifacts artifact SET
         state = to_state,
         delete_after = CASE p_resolution WHEN 'requeue' THEN pg_catalog.now() ELSE null END,
@@ -233,6 +257,11 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         delete_attempts = CASE p_resolution WHEN 'requeue' THEN 0 ELSE artifact.delete_attempts END,
         delete_fence_refusals = CASE p_resolution
           WHEN 'requeue' THEN 0 ELSE artifact.delete_fence_refusals
+        END,
+        delete_reservation = CASE p_resolution
+          WHEN 'requeue' THEN null
+          WHEN 'reserve' THEN p_reservation
+          ELSE artifact.delete_reservation
         END,
         last_delete_error = pg_catalog.left(
           CASE p_resolution
@@ -246,11 +275,12 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         updated_at = pg_catalog.now()
       WHERE artifact.state = from_state
         AND artifact.provider_binding_key = p_provider_binding_key
-        AND (p_artifact_ids IS NULL OR artifact.id = ANY (p_artifact_ids));
+        AND (p_artifact_ids IS NULL OR artifact.id = ANY (p_artifact_ids))
+        AND (p_resolution IN ('requeue', 'reserve') OR artifact.delete_reservation = p_reservation);
       GET DIAGNOSTICS changed = ROW_COUNT;
-      IF p_artifact_ids IS NOT NULL AND changed <> named THEN
-        RAISE EXCEPTION '%% of the %% named artifacts are not %% artifacts of that binding; nothing changed',
-          named - changed, named, from_state
+      IF p_artifact_ids IS NOT NULL AND changed + already <> named THEN
+        RAISE EXCEPTION '%% of the %% named artifacts are not %% artifacts of that binding and reservation; nothing changed',
+          named - changed - already, named, from_state
           USING ERRCODE = '22023';
       END IF;
       IF maintenance_claim IS NOT NULL THEN
@@ -263,7 +293,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
   $create$, data_schema);
 
   EXECUTE pg_catalog.format($create$
-CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(p_after_id uuid, p_limit integer) RETURNS TABLE(artifact_id uuid, provider_binding_key text, object_kind text, object_id text, workspace_id uuid, state text, state_since timestamp with time zone, last_delete_error text)
+CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(p_after_id uuid, p_limit integer) RETURNS TABLE(artifact_id uuid, provider_binding_key text, object_kind text, object_id text, workspace_id uuid, state text, state_since timestamp with time zone, last_delete_error text, reservation uuid)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
     AS $body$
@@ -277,7 +307,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artif
       RETURN QUERY
         SELECT artifact.id, artifact.provider_binding_key, artifact.object_kind,
           artifact.object_id, artifact.workspace_id, artifact.state,
-          artifact.updated_at, artifact.last_delete_error
+          artifact.updated_at, artifact.last_delete_error,
+          CASE WHEN artifact.state = 'delete_reserved' THEN artifact.delete_reservation END
         FROM %1$I.sandbox_checkpoint_artifacts artifact
         WHERE artifact.state IN ('delete_fenced', 'delete_reserved')
           AND (p_after_id IS NULL OR artifact.id > p_after_id)
@@ -292,7 +323,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artif
   $create$, data_schema);
 END $install$;
 
-REVOKE ALL ON FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[], uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(uuid, integer) FROM PUBLIC;
 
 SELECT pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);

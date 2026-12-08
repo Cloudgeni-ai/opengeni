@@ -130,11 +130,11 @@ describe.skipIf(!realDatabase)("1934 retires checkpoints stuck behind the deleti
     expect(table).toEqual({ forced: true, validated: true });
     const [routine] = await owned!.admin<{ public_execute: boolean; owned: boolean }[]>`
       SELECT has_function_privilege('public',
-          'opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text,text,text,uuid[])',
+          'opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text,text,text,uuid[],uuid)',
           'EXECUTE') AS public_execute,
         pg_get_userbyid(proowner) = ${owned!.ownerRole} AS owned
       FROM pg_catalog.pg_proc
-      WHERE oid = 'opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text,text,text,uuid[])'::regprocedure`;
+      WHERE oid = 'opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text,text,text,uuid[],uuid)'::regprocedure`;
     expect(routine).toEqual({ public_execute: false, owned: true });
   });
 });

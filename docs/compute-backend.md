@@ -230,7 +230,7 @@ skips sandbox enrollments, and machine routes list machines only.
   limit)` (paged by id; call it from a read-write session, since it opens a
   maintenance claim), and resolves them with
   `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
-  resolution, note, artifact_ids)`; only the owner can run either:
+  resolution, note, artifact_ids, reservation)`; only the owner can run either:
   `'requeue'` hands them back to GC once this deployment's credential owns
   the binding again. To delete the objects instead, with the credential that
   owns them: `'reserve'` the named checkpoints first (state
@@ -238,8 +238,11 @@ skips sandbox enrollments, and machine routes list machines only.
   its object is deleted), delete the objects, then record `'deleted'` for
   those ids so the ledger prunes them like other deleted checkpoints, or
   `'release'` them back to `delete_fenced` if the delete did not happen.
-  Reserve, deleted and release require the ids. Never delete them with another
-  credential.
+  Reserve, deleted and release require the ids and a reservation id the job
+  picks (a fresh uuid): deleted and release act only on checkpoints reserved
+  under it, so a retried call never touches a newer reservation, and
+  repeating a call is a no-op for checkpoints it already moved. Never delete
+  them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,

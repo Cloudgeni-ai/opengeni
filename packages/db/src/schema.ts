@@ -11082,6 +11082,8 @@ export const sandboxCheckpointArtifacts = pgTable(
     deleteAttempts: integer("delete_attempts").notNull().default(0),
     /** Consecutive deletions the credential fence refused (migration 1934). */
     deleteFenceRefusals: integer("delete_fence_refusals").notNull().default(0),
+    /** The operator's reservation of a delete_reserved artifact (migration 1934). */
+    deleteReservation: uuid("delete_reservation"),
     deleteClaimId: uuid("delete_claim_id"),
     deleteClaimedAt: timestamp("delete_claimed_at", { withTimezone: true }),
     lastDeleteError: text("last_delete_error"),
