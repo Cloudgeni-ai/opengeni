@@ -11,7 +11,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   DropdownMenu,
@@ -40,8 +40,9 @@ export function KindIcon({ item }: { item: InboxEntry }) {
 /*
  * Inbox rows are messages, not resources: the question or the agent's note is
  * the content, so the title wraps to two lines and the note to two more instead
- * of truncating to one. Otherwise they match the flush resource list: the same
- * tile, hairlines inset to the text, 10px hover wash and one row target.
+ * of truncating to one; the whole note is one "More" away. Otherwise they
+ * match the flush resource list: the same tile, hairlines inset to the text,
+ * 10px hover wash and one row target.
  */
 export function InboxList({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -63,9 +64,16 @@ export function InboxRow(props: {
   unread: boolean;
   title: string;
   subtitle?: string;
+  /** Two lines at most. */
   body?: ReactNode;
   /** Rich content shown in full (a notification's message and facts). */
   content?: ReactNode;
+  /**
+   * The whole note in place of `body`, behind a quiet "More" at the end of
+   * the meta line. Offered when `body` is cut, or always when `full` adds
+   * something `body` can't show (an agent's facts).
+   */
+  full?: { content: ReactNode; addsMore: boolean };
   meta: string[];
   when: string;
   actions?: ReactNode;
@@ -79,6 +87,22 @@ export function InboxRow(props: {
   /** False when the row opens nothing (another member's private session). */
   canOpen?: boolean;
 }) {
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  const full = props.full;
+  const hasFull = Boolean(full);
+  useLayoutEffect(() => {
+    const node = bodyRef.current;
+    if (!hasFull || !node || open) return;
+    const measure = () => setCut(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasFull, open, props.body]);
+  const offerMore = hasFull && (open || cut || Boolean(full?.addsMore));
   return (
     <li className="relative min-w-0">
       <div
@@ -120,8 +144,14 @@ export function InboxRow(props: {
               {props.subtitle}
             </p>
           ) : null}
-          {props.body ? (
-            <div className="line-clamp-2 min-w-0 text-sm leading-5 text-fg-muted break-words">
+          {open && full ? (
+            full.content
+          ) : props.body ? (
+            <div
+              ref={bodyRef}
+              data-inbox-clamp="2"
+              className="line-clamp-2 min-w-0 text-sm leading-5 text-fg-muted break-words"
+            >
               {props.body}
             </div>
           ) : null}
@@ -138,6 +168,22 @@ export function InboxRow(props: {
             <span className="pointer-events-auto relative z-10 shrink-0 tabular-nums">
               <RelativeTime date={props.when} />
             </span>
+            {offerMore ? (
+              <>
+                <span aria-hidden="true" className="shrink-0 px-1">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  aria-expanded={open}
+                  aria-label={open ? `Show less of ${props.title}` : `Show all of ${props.title}`}
+                  onClick={() => setOpen((value) => !value)}
+                  className="pointer-events-auto relative z-10 shrink-0 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
+                >
+                  {open ? "Less" : "More"}
+                </button>
+              </>
+            ) : null}
           </p>
           {props.actions ? (
             <div className="pointer-events-auto relative z-10 mt-3 flex flex-wrap items-center gap-2">

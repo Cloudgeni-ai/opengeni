@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test";
+import type { InboxEntry, InboxItem } from "@opengeni/sdk";
+
+import { groupInboxNotes, inboxNoteGroupKey } from "./inbox-groups";
+
+const DAY = 86_400_000;
+const base = Date.parse("2026-12-09T08:00:00Z");
+
+function note(index: number, fields: Partial<InboxItem> = {}): InboxItem {
+  const at = new Date(base - index * DAY).toISOString();
+  return {
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    workspaceId: "w1",
+    // Each run of the schedule posts from a chat of its own.
+    sessionId: `run-${index}`,
+    sessionTitle: "Daily abuse check",
+    kind: "notification",
+    sourceKey: `abuse-${index}`,
+    title: "No abuse found",
+    subtitle: "",
+    body: "Checked 412 new accounts.",
+    facts: [],
+    link: null,
+    eventSequence: null,
+    choices: [],
+    urgency: "normal",
+    status: "open",
+    unread: false,
+    snoozedUntil: null,
+    createdAt: at,
+    updatedAt: at,
+    resolvedAt: null,
+    ...fields,
+  };
+}
+
+describe("groupInboxNotes", () => {
+  test("a schedule's daily notes from fourteen run chats are one row, newest first", () => {
+    const daily = Array.from({ length: 14 }, (_, index) => note(index + 1));
+    const other = note(0, { sessionId: "research", sessionTitle: "Research", title: "Ready" });
+    const groups = groupInboxNotes([...[...daily].reverse(), other]);
+    expect(groups.map((group) => group.notes.length)).toEqual([1, 14]);
+    expect(groups[0]!.latest.id).toBe(other.id);
+    expect(groups[1]!.latest.id).toBe(daily[0]!.id);
+    expect(groups[1]!.notes.map((each) => each.id)).toEqual(daily.map((each) => each.id));
+  });
+
+  test("several notes from one untitled chat join; another untitled chat stays apart", () => {
+    const groups = groupInboxNotes([
+      note(1, { sessionId: "a", sessionTitle: null }),
+      note(2, { sessionId: "a", sessionTitle: "  " }),
+      note(3, { sessionId: "b", sessionTitle: null }),
+    ]);
+    expect(groups.map((group) => group.notes.map((each) => each.sessionId))).toEqual([
+      ["a", "a"],
+      ["b"],
+    ]);
+  });
+
+  test("workspace, sender, urgency and private chats keep rows apart", () => {
+    const groups = groupInboxNotes([
+      note(1),
+      note(2, { workspaceId: "w2" }),
+      note(3, { sender: { subjectId: "user:kari", label: "Kari" } }),
+      note(4, { urgency: "time_sensitive" }),
+      note(5, { sessionAvailable: false }),
+      note(6),
+    ]);
+    expect(groups.map((group) => group.notes.length)).toEqual([2, 1, 1, 1, 1]);
+  });
+
+  test("only agents' notes group: other kinds, notices and connection cards stand alone", () => {
+    const items: InboxEntry[] = [
+      note(1, { kind: "question", sourceKey: "q1" }),
+      note(2, { kind: "question", sourceKey: "q2" }),
+      note(3, { kind: "reply" }),
+      note(4, { kind: "reply" }),
+      note(5, { sourceKey: "connection-card:abc" }),
+      note(6, { sourceKey: "connection-card:def" }),
+      {
+        ...note(7),
+        kind: "notification",
+        sessionId: null,
+        link: { url: "/settings", label: "Open" },
+      },
+      {
+        ...note(8),
+        kind: "notification",
+        sessionId: null,
+        link: { url: "/settings", label: "Open" },
+      },
+    ];
+    expect(groupInboxNotes(items).every((group) => group.notes.length === 1)).toBe(true);
+    expect(new Set(items.map(inboxNoteGroupKey)).size).toBe(items.length);
+  });
+});

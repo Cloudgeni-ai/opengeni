@@ -6,8 +6,6 @@ import {
   openGeniConsolePath,
   type BillingCreditNotification,
   type InboxEntry,
-  type InboxSettings,
-  type InboxTidyPolicy,
   type SessionHumanInputRequest,
   type SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
@@ -18,7 +16,14 @@ import {
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowRightIcon, ArrowUpRightIcon, CheckIcon, InboxIcon, XIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  InboxIcon,
+  SettingsIcon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -33,16 +38,13 @@ import {
 } from "@opengeni/react/ui/dialog";
 import { Disclosure } from "@opengeni/react/ui/disclosure";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@opengeni/react/ui/dropdown-menu";
-import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { Notice } from "@opengeni/react/ui/notice";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
-import { Switch } from "@opengeni/react/ui/switch";
 import { Toolbar } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
@@ -54,6 +56,7 @@ import {
   isNeedsYouKind,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
   billingGroupNeedsYou,
   groupBillingNotices,
@@ -62,6 +65,7 @@ import {
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { BillingInboxRow, BillingInboxSection } from "../components/billing-inbox";
 import { InboxList, InboxRow, KindIcon } from "../components/inbox-row";
+import { INBOX_SETTINGS_ANCHOR } from "../components/settings/inbox-settings-sections";
 
 const KIND_WORD: Record<InboxEntry["kind"], string> = {
   question: "Question",
@@ -114,8 +118,9 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
 }
 
 /**
- * An agent's notification: its message (short paragraphs and bullets) and the
- * facts it chose to show, as a quiet two-column list.
+ * An agent's whole note: its message (short paragraphs and bullets) and the
+ * facts it chose to show, as a quiet two-column list. The row shows two lines
+ * of it until the person asks for the rest.
  */
 function NotificationContent({ item }: { item: InboxEntry }) {
   const blocks = parseNotificationText(item.body);
@@ -229,7 +234,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   // Most important first: what waits on the person, then what agents wanted
   // them to know, then replies.
   const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
-  const fromAgents = awake.filter((item) => item.kind === "notification");
+  // Repeats from the same chat (a schedule that reports every day) are one
+  // row: the newest note, with how many there are.
+  const fromAgents = groupInboxNotes(awake.filter((item) => item.kind === "notification"));
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
   const billingNotifications = useMemo(
@@ -377,6 +384,43 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       await context.client.updateInboxItem(item.id, { dismissed: true });
     });
 
+  // A row of repeated notes leaves at once and is dismissed together. Any
+  // note the server refused comes back with the next read.
+  const dismissNotes = (notes: InboxEntry[]) => {
+    const [latest] = notes;
+    if (!latest) return;
+    if (notes.length === 1) return dismiss(latest);
+    const ids = new Set(notes.map((note) => note.id));
+    void run(latest, "dismiss", async () => {
+      inbox.patchItems((current) => current.filter((candidate) => !ids.has(candidate.id)));
+      const results = await Promise.allSettled(
+        notes.map((note) => context.client.updateInboxItem(note.id, { dismissed: true })),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    });
+  };
+
+  const snoozeNotes = (notes: InboxEntry[], until: Date | null) => {
+    const [latest] = notes;
+    if (!latest) return;
+    if (notes.length === 1) return snooze(latest, until);
+    const ids = new Set(notes.map((note) => note.id));
+    const snoozedUntil = until ? until.toISOString() : null;
+    void run(latest, "snooze", async () => {
+      inbox.patchItems((current) =>
+        current.map((candidate) =>
+          ids.has(candidate.id) ? { ...candidate, snoozedUntil } : candidate,
+        ),
+      );
+      const results = await Promise.allSettled(
+        notes.map((note) => context.client.updateInboxItem(note.id, { snoozedUntil })),
+      );
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    });
+  };
+
   // One tap on an offered option answers the question, exactly as the form would.
   const choose = (item: InboxEntry, choice: { id: string; label: string }) =>
     void run(item, `choice:${choice.id}`, async () => {
@@ -403,10 +447,12 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       toast.success(`Answered: ${choice.label}`, { description: item.sessionTitle ?? undefined });
     });
 
-  // Under the title: what exactly is asked for, or the agent's note.
+  // Under the title: the agent's note or the reply, two lines at most.
   const description = (item: InboxEntry): ReactNode => {
     if (!item.body) return undefined;
-    if (item.kind === "reply") return notificationPlainText(item.body) || undefined;
+    if (item.kind === "reply" || item.kind === "notification") {
+      return notificationPlainText(item.body) || undefined;
+    }
     return undefined;
   };
 
@@ -516,8 +562,13 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     return null;
   };
 
-  const row = (item: InboxEntry) => {
-    const unread = item.unread || unreadThisVisit.current.has(item.id);
+  /** One row: an item, or the newest of a chat's repeated notes standing for all of them. */
+  const row = (item: InboxEntry, notes: InboxEntry[] = [item]) => {
+    const grouped = notes.length > 1;
+    const unread = notes.some((each) => each.unread || unreadThisVisit.current.has(each.id));
+    const rowMeta = meta(item);
+    if (grouped) rowMeta.unshift(`${notes.length} notes`);
+    const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
       <InboxRow
         key={item.id}
@@ -526,8 +577,12 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         title={item.title}
         subtitle={item.subtitle || undefined}
         body={description(item)}
-        content={item.kind === "notification" ? <NotificationContent item={item} /> : undefined}
-        meta={meta(item)}
+        full={
+          item.kind === "notification"
+            ? { content: <NotificationContent item={item} />, addsMore: item.facts.length > 0 }
+            : undefined
+        }
+        meta={rowMeta}
         when={item.updatedAt}
         actions={control(item)}
         onOpen={() => openSession(item)}
@@ -535,9 +590,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
-                label: "Dismiss",
-                pending: Boolean(busy[item.id]),
-                onDismiss: () => dismiss(item),
+                label: grouped ? `Dismiss all ${notes.length}` : "Dismiss",
+                pending,
+                onDismiss: () => dismissNotes(notes),
               }
             : undefined
         }
@@ -550,20 +605,26 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               </>
             ) : null}
             {isSnoozed(item, now) ? (
-              <DropdownMenuItem onSelect={() => snooze(item, null)}>Unsnooze</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => snoozeNotes(notes, null)}>
+                Unsnooze
+              </DropdownMenuItem>
             ) : (
               <>
-                <DropdownMenuItem onSelect={() => snooze(item, new Date(Date.now() + 3_600_000))}>
+                <DropdownMenuItem
+                  onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
+                >
                   Snooze for 1 hour
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => snooze(item, tomorrowMorning())}>
+                <DropdownMenuItem onSelect={() => snoozeNotes(notes, tomorrowMorning())}>
                   Snooze until tomorrow
                 </DropdownMenuItem>
               </>
             )}
-            <DropdownMenuItem onSelect={() => dismiss(item)}>
+            <DropdownMenuItem onSelect={() => dismissNotes(notes)}>
               {item.kind === "notification" || item.kind === "reply"
-                ? "Dismiss"
+                ? grouped
+                  ? `Dismiss all ${notes.length}`
+                  : "Dismiss"
                 : "Remove from inbox"}
             </DropdownMenuItem>
           </>
@@ -619,18 +680,20 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           <Section title="Needs you">
             <InboxList label="Needs you">
               {blockingBilling.map(billingRow)}
-              {needsYou.map(row)}
+              {needsYou.map((item) => row(item))}
             </InboxList>
           </Section>
         ) : null}
         {fromAgents.length > 0 ? (
           <Section title="From your agents">
-            <InboxList label="From your agents">{fromAgents.map(row)}</InboxList>
+            <InboxList label="From your agents">
+              {fromAgents.map((group) => row(group.latest, group.notes))}
+            </InboxList>
           </Section>
         ) : null}
         {replies.length > 0 ? (
           <Section title="Replies">
-            <InboxList label="Replies">{replies.map(row)}</InboxList>
+            <InboxList label="Replies">{replies.map((item) => row(item))}</InboxList>
           </Section>
         ) : null}
         <BillingInboxSection
@@ -648,7 +711,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         {snoozed.length > 0 ? (
           <div>
             <Disclosure title="Snoozed" summary={String(snoozed.length)}>
-              <InboxList label="Snoozed">{snoozed.map(row)}</InboxList>
+              <InboxList label="Snoozed">{snoozed.map((item) => row(item))}</InboxList>
             </Disclosure>
           </div>
         ) : null}
@@ -662,7 +725,28 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         <PageHeader
           icon={<InboxIcon />}
           title="Inbox"
-          description="Questions, updates and billing notices for you."
+          actionsInline
+          actions={
+            personal ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Inbox settings"
+                title="Inbox settings"
+                onClick={() =>
+                  void navigate({
+                    to: "/workspaces/$workspaceId/settings",
+                    params: { workspaceId },
+                    search: { section: "preferences" },
+                    hash: INBOX_SETTINGS_ANCHOR,
+                  })
+                }
+              >
+                <SettingsIcon />
+              </Button>
+            ) : null
+          }
         />
         <div className="flex min-w-0 flex-col gap-4 pt-6">
           {showScope ? (
@@ -681,15 +765,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               />
             </Toolbar>
           ) : null}
-          <SectionStack>
-            {body}
-            {personal ? (
-              <InboxSettingsSections
-                workspaceId={workspaceId}
-                workspaceName={workspaceNames.get(workspaceId) ?? "this workspace"}
-              />
-            ) : null}
-          </SectionStack>
+          {body}
         </div>
       </div>
       <AnswerDialog
@@ -702,227 +778,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       />
     </ContentPage>
   );
-}
-
-/**
- * The person's inbox settings. Paused goals are off by default: a goal the
- * agent paused usually reads like its reply, and the reply is already in the
- * session. The tidy policy decides which agents may remove items; answering
- * and approving stay with the person either way.
- */
-function InboxSettingsSections({
-  workspaceId,
-  workspaceName,
-}: {
-  workspaceId: string;
-  workspaceName: string;
-}) {
-  const context = useAppContext();
-  const [settings, setSettings] = useState<InboxSettings | null>(null);
-  const [saving, setSaving] = useState(false);
-  const members = useMemberNotifications(workspaceId);
-  useEffect(() => {
-    let current = true;
-    void context.client
-      .getInboxSettings()
-      .then((loaded) => {
-        if (current) setSettings(loaded);
-      })
-      .catch(() => {
-        if (current)
-          setSettings({
-            tidyPolicy: "own_sessions",
-            pausedGoals: false,
-            replies: false,
-            timeSensitiveNeedsYou: false,
-          });
-      });
-    return () => {
-      current = false;
-    };
-  }, [context.client]);
-
-  const change = async (next: Partial<InboxSettings>) => {
-    const previous = settings;
-    if (!previous) return;
-    const wanted = { ...previous, ...next };
-    setSettings(wanted);
-    setSaving(true);
-    try {
-      setSettings(await context.client.updateInboxSettings(wanted));
-    } catch (error) {
-      setSettings(previous);
-      toast.error(userErrorText(error, "Couldn't save that. Try again."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <>
-      <Section title="What reaches your inbox">
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <SettingRowGroup>
-            <SettingRow
-              label="Paused goals"
-              description="When an agent pauses a goal it's working on for you. Off keeps them in their sessions only."
-              control={
-                <Switch
-                  checked={settings.pausedGoals ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ pausedGoals: checked })}
-                />
-              }
-            />
-            <SettingRow
-              label="Replies"
-              description="Each session's latest reply, below what needs you. It stays, read or not, until you dismiss it."
-              control={
-                <Switch
-                  checked={settings.replies ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ replies: checked })}
-                />
-              }
-            />
-            {members.shared ? (
-              <SettingRow
-                label="From teammates' agents"
-                description={`Let agents working for other members of ${workspaceName} notify you. You'll see who each one is from.`}
-                control={
-                  <Switch
-                    checked={members.allowOthers ?? false}
-                    pending={members.saving || members.allowOthers === null}
-                    onCheckedChange={(checked) => void members.change(checked)}
-                  />
-                }
-              />
-            ) : null}
-          </SettingRowGroup>
-        )}
-      </Section>
-      <Section
-        title="Phone alerts"
-        description="For the Opengeni app on your phone. Choose which alerts it sends in the app's settings."
-      >
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <SettingRowGroup>
-            <SettingRow
-              label="Questions and approvals are time-sensitive"
-              description="They break through Focus on iPhone, since the agent waits until you answer."
-              control={
-                <Switch
-                  checked={settings.timeSensitiveNeedsYou ?? false}
-                  pending={saving}
-                  onCheckedChange={(checked) => void change({ timeSensitiveNeedsYou: checked })}
-                />
-              }
-            />
-          </SettingRowGroup>
-        )}
-      </Section>
-      <Section
-        title="What agents can do here"
-        description="Agents never answer or approve for you. This decides what they may see, snooze and clear."
-      >
-        {settings === null ? (
-          <div className="grid gap-3 pt-1" aria-busy="true">
-            <Skeleton className="h-5 w-1/2" />
-            <Skeleton className="h-5 w-1/2" />
-          </div>
-        ) : (
-          <ChoiceCards
-            variant="list"
-            aria-label="What agents can do here"
-            value={settings.tidyPolicy}
-            disabled={saving}
-            onValueChange={(value) => void change({ tidyPolicy: value as InboxTidyPolicy })}
-          >
-            <ChoiceCard
-              value="own_sessions"
-              title="Clear their own notes"
-              description="An agent's notes can be cleared by it or the sessions that started it."
-            />
-            <ChoiceCard
-              value="any_agent"
-              title="Tidy any agent's notes"
-              description="Any agent working for you can clear notes that are done."
-            />
-            <ChoiceCard
-              value="full_access"
-              title="Full access"
-              description="Any agent working for you can see all chat items here, including questions and replies, and snooze or clear them. Ask one to catch you up."
-            />
-          </ChoiceCards>
-        )}
-      </Section>
-    </>
-  );
-}
-
-/**
- * The person's own choice, per workspace, to let other members' agents notify
- * them (off by default). Only offered where there are other members to hear from.
- */
-function useMemberNotifications(workspaceId: string) {
-  const context = useAppContext();
-  const [state, setState] = useState<{
-    workspaceId: string;
-    shared: boolean;
-    allowOthers: boolean | null;
-  } | null>(null);
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    let current = true;
-    void Promise.all([
-      context.client
-        .listWorkspaceMembers(workspaceId)
-        // People only: a product's end users and services aren't someone to notify.
-        .then(
-          (members) => members.filter((member) => member.subjectId.startsWith("user:")).length > 1,
-        )
-        // Unknown membership: still offer the setting.
-        .catch(() => true),
-      context.client
-        .getMemberNotifications(workspaceId)
-        .then((setting) => setting.allowOthers)
-        .catch(() => null),
-    ]).then(([shared, allowOthers]) => {
-      if (current) setState({ workspaceId, shared: shared && allowOthers !== null, allowOthers });
-    });
-    return () => {
-      current = false;
-    };
-  }, [context.client, workspaceId]);
-  const loaded = state?.workspaceId === workspaceId ? state : null;
-  const change = async (allowOthers: boolean) => {
-    if (!loaded) return;
-    setState({ ...loaded, allowOthers });
-    setSaving(true);
-    try {
-      const saved = await context.client.updateMemberNotifications(workspaceId, { allowOthers });
-      setState({ ...loaded, allowOthers: saved.allowOthers });
-    } catch (error) {
-      setState(loaded);
-      toast.error(userErrorText(error, "Couldn't save that. Try again."));
-    } finally {
-      setSaving(false);
-    }
-  };
-  return {
-    shared: loaded?.shared ?? false,
-    allowOthers: loaded?.allowOthers ?? null,
-    saving,
-    change,
-  };
 }
 
 /** Answer a question without leaving the inbox: the same form as in the session. */

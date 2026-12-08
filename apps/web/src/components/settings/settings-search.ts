@@ -323,6 +323,20 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     },
     { label: "Simplified interface", keywords: ["geni", "shorter menus", "show all features"] },
     {
+      label: "Inbox",
+      keywords: [
+        "inbox settings",
+        "notifications",
+        "paused goals",
+        "replies",
+        "phone alerts",
+        "time-sensitive",
+        "focus",
+        "teammates",
+        "tidy",
+      ],
+    },
+    {
       label: "Agent learning in your private chats",
       keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
     },

@@ -1,0 +1,62 @@
+// Repeated notes are one row: a schedule that reports every day, or a chat
+// that posts note after note, shows its newest note with how many there are.
+// Counts are untouched: the rail still counts items, not rows.
+import { CONNECTION_CARD_NOTICE_PREFIX } from "@opengeni/contracts";
+import type { InboxEntry } from "@opengeni/sdk";
+
+/** Open notes that read as one: the newest first, then the earlier ones. */
+export type InboxNoteGroup = {
+  key: string;
+  latest: InboxEntry;
+  /** Every note of the row, newest first; `latest` is the first. */
+  notes: InboxEntry[];
+};
+
+/**
+ * Which row a note joins. Notes from the same chat as the person sees it (the
+ * same title in the same workspace, from the same sender, as urgent as each
+ * other) are one row. Each run of a schedule that starts a new chat per run
+ * carries the schedule's name, so its runs join too. An untitled chat only
+ * joins its own notes. Questions, approvals, paused goals, replies, notices
+ * and connection cards stay on their own: each asks or says something else.
+ */
+export function inboxNoteGroupKey(item: InboxEntry): string {
+  if (
+    item.kind !== "notification" ||
+    item.sessionId === null ||
+    item.sourceKey.startsWith(CONNECTION_CARD_NOTICE_PREFIX)
+  ) {
+    return `item:${item.id}`;
+  }
+  const title = item.sessionTitle?.trim();
+  const chat = title ? `title:${title}` : `session:${item.sessionId}`;
+  return [
+    "notes",
+    item.workspaceId,
+    item.sender?.subjectId ?? "",
+    item.urgency,
+    item.sessionAvailable === false ? "private" : "open",
+    chat,
+  ].join("\u0000");
+}
+
+function newestFirst(a: InboxEntry, b: InboxEntry): number {
+  return b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
+}
+
+/** `items` as rows, newest row first; a row of one note is a group of one. */
+export function groupInboxNotes(items: readonly InboxEntry[]): InboxNoteGroup[] {
+  const groups = new Map<string, InboxEntry[]>();
+  for (const item of items) {
+    const key = inboxNoteGroupKey(item);
+    const notes = groups.get(key);
+    if (notes) notes.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups]
+    .map(([key, notes]) => {
+      notes.sort(newestFirst);
+      return { key, latest: notes[0]!, notes };
+    })
+    .sort((a, b) => newestFirst(a.latest, b.latest));
+}
