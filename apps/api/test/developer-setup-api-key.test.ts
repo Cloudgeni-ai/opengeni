@@ -86,6 +86,10 @@ function fixture(overrides: Partial<ApiKey> = {}, credentialKind = "organization
     } as never),
   );
   track(spyOn(db, "getWorkspaceGrant").mockResolvedValue(null));
+  // Agent tokens here name no live turn, so their initiator holds nothing.
+  track(
+    spyOn(db, "getSessionAuthorizationFacts").mockResolvedValue({ target: null, caller: null }),
+  );
   const workspace = track(spyOn(db, "requireWorkspace").mockResolvedValue(workspaceRecord));
   track(spyOn(db, "getWorkspace").mockImplementation(async (...args) => workspace(...args)));
   const deps = {
@@ -437,7 +441,7 @@ describe("Developer setup organization API keys", () => {
     },
   );
 
-  test("authorized non-setup attempts retain organization and workspace key control", async () => {
+  test("non-setup attempts keep workspace key control; organization key control follows their turn's initiator", async () => {
     const { app } = fixture();
     const orgList = track(spyOn(db, "listOrganizationApiKeys").mockResolvedValue([]));
     const orgCreate = minting();
@@ -500,40 +504,52 @@ describe("Developer setup organization API keys", () => {
         )
       ).status,
     ).toBe(403);
-    for (const base of [organizationPath, `${workspacePath}/api-keys`]) {
-      expect((await request(app, base, "GET", undefined, headers)).status).toBe(200);
-      expect(
-        (
-          await request(
-            app,
-            base,
-            "POST",
-            base === organizationPath
-              ? {
-                  name: "Authorized",
-                  policy: {
-                    preset: "custom",
-                    permissions: ["workspace:read", "sessions:read"],
-                    workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
-                  },
-                }
-              : { name: "Authorized", permissions: ["sessions:read"] },
-            headers,
-          )
-        ).status,
-      ).toBe(201);
-      expect((await request(app, `${base}/${keyId}`, "DELETE", undefined, headers)).status).toBe(
-        200,
-      );
+    // This token's turn isn't live, so no one who holds organization key
+    // administration started it: it gets none (agent-token-organization-powers
+    // covers an owner's turn keeping it).
+    expect((await request(app, organizationPath, "GET", undefined, headers)).status).toBe(403);
+    expect(
+      (
+        await request(
+          app,
+          organizationPath,
+          "POST",
+          {
+            name: "Authorized",
+            policy: {
+              preset: "custom",
+              permissions: ["workspace:read", "sessions:read"],
+              workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+            },
+          },
+          headers,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await request(app, `${organizationPath}/${keyId}`, "DELETE", undefined, headers)).status,
+    ).toBe(403);
+    for (const spy of [orgList, orgCreate, orgRevoke]) {
+      expect(spy).not.toHaveBeenCalled();
     }
-    for (const spy of [
-      orgList,
-      orgCreate,
-      orgRevoke,
-      workspaceList,
-      workspaceCreate,
-      workspaceRevoke,
-    ]) {
+    // Its own workspace's keys are a workspace power, which it keeps.
+    const workspaceKeys = `${workspacePath}/api-keys`;
+    expect((await request(app, workspaceKeys, "GET", undefined, headers)).status).toBe(200);
+    expect(
+      (
+        await request(
+          app,
+          workspaceKeys,
+          "POST",
+          { name: "Authorized", permissions: ["sessions:read"] },
+          headers,
+        )
+      ).status,
+    ).toBe(201);
+    expect(
+      (await request(app, `${workspaceKeys}/${keyId}`, "DELETE", undefined, headers)).status,
+    ).toBe(200);
+    for (const spy of [workspaceList, workspaceCreate, workspaceRevoke]) {
       expect(spy).toHaveBeenCalledTimes(1);
     }
   });
@@ -587,6 +603,30 @@ describe("Developer setup organization API keys", () => {
         accountId,
         workspaceId,
         subjectId: "worker:first-party-mcp",
+        principalKind: "service",
+        permissions: [permission],
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      });
+      expect(
+        (
+          await request(app, "/v1/billing", "GET", undefined, {
+            authorization: `Bearer ${token}`,
+          })
+        ).status,
+      ).toBe(200);
+      expect(balance).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each(["billing:read", "account:admin"] as const)(
+    "an agent token signed %s without a live turn exercises no organization power",
+    async (permission) => {
+      const { app } = fixture();
+      const balance = track(spyOn(db, "getBillingBalance").mockResolvedValue({} as never));
+      const token = await signDelegatedAccessToken(delegationSecret, {
+        accountId,
+        workspaceId,
+        subjectId: "worker:first-party-mcp",
         principalKind: "agent_attempt",
         sessionId: crypto.randomUUID(),
         turnId: crypto.randomUUID(),
@@ -601,8 +641,8 @@ describe("Developer setup organization API keys", () => {
             authorization: `Bearer ${token}`,
           })
         ).status,
-      ).toBe(200);
-      expect(balance).toHaveBeenCalledTimes(1);
+      ).toBe(403);
+      expect(balance).not.toHaveBeenCalled();
     },
   );
 

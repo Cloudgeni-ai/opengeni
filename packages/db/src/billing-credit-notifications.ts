@@ -415,8 +415,23 @@ export async function evaluateBillingCreditAlerts(
 
 export async function listBillingCreditNotifications(
   db: Database,
-  input: { accountId: string; subjectId: string },
+  input: {
+    accountId: string;
+    subjectId: string;
+    /**
+     * Leave out notices whose state is over. Used-up and low credits show
+     * only for the current incident: while the organization's latest balance
+     * check still finds it so (a purchase, plan refill or grant creates no
+     * notice of its own), and only the newest crossing, unless a later notice
+     * ended it (credits added after low ones; used-up credits after low ones,
+     * a low balance after used-up ones). A failed top-up stops showing once a
+     * later credit purchase went through. The inbox reads this; the billing
+     * listing reads every undismissed notice.
+     */
+    currentOnly?: boolean;
+  },
 ): Promise<BillingCreditNotification[]> {
+  const currentOnly = input.currentOnly ?? false;
   return withAccountRls(db, input.accountId, async (tx) => {
     const rows = await rawRows<{
       id: string;
@@ -431,7 +446,18 @@ export async function listBillingCreditNotifications(
       select n.id,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
       from billing_credit_notifications n join billing_credit_notification_deliveries d on d.notification_id=n.id
       join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
-      where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId}
+      left join billing_credit_alert_settings s on s.account_id=n.account_id
+      where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.dismissed_at is null
+      and (not ${currentOnly}::boolean or (
+        not (n.kind='exhausted' and (s.exhausted_active is false
+          or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
+            and l.kind in ('exhausted','low_balance') and (l.created_at,l.id)>(n.created_at,n.id))))
+        and not (n.kind='low_balance' and (s.low_active is false
+          or exists(select 1 from billing_credit_notifications l where l.account_id=n.account_id
+            and l.kind in ('low_balance','exhausted','topup_success') and (l.created_at,l.id)>(n.created_at,n.id))))
+        and not (n.kind='topup_failed' and exists(select 1 from credit_ledger_entries e
+          where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0
+          and e.eligible_model_ids is null and e.created_at>n.created_at))))
       order by n.created_at desc,n.id desc limit 100`,
     );
     return rows.map((row) => ({
@@ -454,6 +480,37 @@ export async function markBillingCreditNotificationRead(
   await withAccountRls(db, input.accountId, async (tx) => {
     await tx.execute(sql`update billing_credit_notification_deliveries d set read_at=coalesce(read_at,clock_timestamp())
       where d.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.notification_id=${input.notificationId}::uuid
+      and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
+  });
+}
+
+/**
+ * Dismisses a notice for its recipient, with every earlier notice of the same
+ * kind: the inbox shows repeats as one row, so dismissing the row clears the
+ * repeats it stood for. Dismissing a notice that resolves earlier ones
+ * (credits added after a failed top-up or low credits; a low, non-zero
+ * balance after used-up credits; used-up credits after low credits)
+ * also dismisses the earlier notices it resolved, so they never return; this
+ * mirrors RESOLVED_BY in @opengeni/react's inbox-billing. A later repeat still
+ * arrives. Dismissed notices are read.
+ */
+export async function dismissBillingCreditNotification(
+  db: Database,
+  input: { accountId: string; subjectId: string; notificationId: string },
+): Promise<void> {
+  await withAccountRls(db, input.accountId, async (tx) => {
+    await tx.execute(sql`update billing_credit_notification_deliveries d
+      set dismissed_at=coalesce(d.dismissed_at,clock_timestamp()),read_at=coalesce(d.read_at,clock_timestamp())
+      from billing_credit_notifications n,billing_credit_notifications target
+      where target.account_id=${input.accountId}::uuid and target.id=${input.notificationId}::uuid
+      and exists(select 1 from billing_credit_notification_deliveries t
+        where t.account_id=target.account_id and t.notification_id=target.id and t.subject_id=${input.subjectId})
+      and n.account_id=target.account_id and (n.created_at,n.id)<=(target.created_at,target.id)
+      and (n.kind=target.kind
+        or (target.kind='topup_success' and n.kind in ('topup_failed','low_balance'))
+        or (target.kind='low_balance' and n.kind='exhausted')
+        or (target.kind='exhausted' and n.kind='low_balance'))
+      and d.account_id=n.account_id and d.notification_id=n.id and d.subject_id=${input.subjectId} and d.dismissed_at is null
       and exists(select 1 from billing_credit_notification_recipients r where r.account_id=d.account_id and r.subject_id=d.subject_id)`);
   });
 }

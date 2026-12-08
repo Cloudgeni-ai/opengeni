@@ -13754,6 +13754,19 @@ export class OpenGeniClient {
     );
   }
 
+  /** Dismisses the notice for the signed-in person, with earlier notices of its kind and the earlier blocking notices it resolved. */
+  async dismissBillingCreditNotification(
+    notificationId: string,
+    options: { accountId?: string } = {},
+  ): Promise<{ ok: boolean }> {
+    return this.requestJson(
+      "POST",
+      `/v1/billing/notifications/${encodeURIComponent(notificationId)}/dismiss`,
+      undefined,
+      options,
+    );
+  }
+
   async getBilling(options: { accountId?: string } = {}): Promise<BillingSummary> {
     return await this.requestJson<BillingSummary>("GET", "/v1/billing", undefined, {
       ...(options.accountId !== undefined ? { accountId: options.accountId } : {}),
