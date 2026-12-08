@@ -3,6 +3,7 @@
 // rules as the web Inbox page: rows are messages, approvals decide in place, a
 // single short choice answers in one tap, everything else opens its session.
 import {
+  formatRelativeTime as formatShortAge,
   notificationPlainText,
   parseNotificationText,
   type NotificationSpan,
@@ -374,10 +375,12 @@ function tomorrowMorning(): Date {
 }
 
 /** How long ago, or until when a snoozed item stays hidden. */
-function when(t: OpenGeniText, item: InboxEntry): string {
+function when(t: OpenGeniText, item: InboxEntry, short = false): string {
   if (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= Date.now()) {
     const updatedAt = Date.parse(item.updatedAt);
     if (Number.isNaN(updatedAt)) return "";
+    // The row shows "9m" like Mail; screen readers hear "9 min ago".
+    if (short) return formatShortAge(t, item.updatedAt);
     // An item stamped a little ahead of this clock was just now.
     const now = Date.now();
     return formatRelativeTime(Math.min(updatedAt, now), { now, text: t });
@@ -627,15 +630,13 @@ export function NativeInboxList({
     if (item.kind === "notification" && item.urgency === "time_sensitive") {
       parts.push(t("native.timeline.inbox.timeSensitive"));
     }
-    if (item.kind === "question") parts.push(t("native.timeline.inbox.question"));
     if (item.kind === "goal_paused") parts.push(t("native.timeline.inbox.goalPaused"));
-    if (item.kind === "reply") parts.push(t("native.timeline.inbox.reply"));
     // An approval's title says what it does; its body says where ("Gmail").
     // A server question's meta already says who asks.
-    if (item.kind === "approval" && !item.serverQuestion) {
-      parts.push(item.body || t("native.timeline.inbox.approval"));
-    }
-    if (item.sessionAvailable !== false)
+    // The icon and the section already say what kind of item it is.
+    if (item.kind === "approval" && !item.serverQuestion && item.body) parts.push(item.body);
+    // A reply's title is usually the chat's own title; don't say it twice.
+    if (item.sessionAvailable !== false && item.sessionTitle !== item.title)
       parts.push(item.sessionTitle ?? t("native.timeline.inbox.untitledSession"));
     const workspace = spansWorkspaces ? workspaceNames?.get(item.workspaceId) : undefined;
     if (workspace) parts.push(workspace);
@@ -763,7 +764,20 @@ export function NativeInboxList({
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={`${item.title}. ${meta(item)}, ${when(t, item)}`}
+            accessibilityLabel={[
+              item.title,
+              item.kind === "question"
+                ? t("native.timeline.inbox.question")
+                : item.kind === "reply"
+                  ? t("native.timeline.inbox.reply")
+                  : item.kind === "approval"
+                    ? t("native.timeline.inbox.approval")
+                    : "",
+              meta(item),
+              when(t, item),
+            ]
+              .filter(Boolean)
+              .join(", ")}
             accessibilityHint={t("native.timeline.inbox.opensTheSession")}
             accessibilityActions={[
               {
@@ -836,12 +850,33 @@ export function NativeInboxList({
               ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <LabelText
-                lines={2}
-                style={{ ...fontStyle(theme, 500), fontSize: 15, lineHeight: 20, color: c.fg }}
-              >
-                {item.title}
-              </LabelText>
+              {/* The time sits beside the title, like Mail, so it never truncates. */}
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
+                <LabelText
+                  lines={2}
+                  style={{
+                    ...fontStyle(theme, 500),
+                    flex: 1,
+                    fontSize: 15,
+                    lineHeight: 20,
+                    color: c.fg,
+                  }}
+                >
+                  {item.title}
+                </LabelText>
+                <LabelText
+                  style={{
+                    ...fontStyle(theme),
+                    flexShrink: 0,
+                    fontSize: 12,
+                    lineHeight: 20,
+                    fontVariant: ["tabular-nums"],
+                    color: c["fg-subtle"],
+                  }}
+                >
+                  {when(t, item, true)}
+                </LabelText>
+              </View>
               {item.kind === "notification" ? (
                 <NotificationContent item={item} />
               ) : item.kind === "reply" && item.body ? (
@@ -857,11 +892,11 @@ export function NativeInboxList({
                   {notificationPlainText(item.body)}
                 </Text>
               ) : null}
-              <View style={{ flexDirection: "row", marginTop: 2 }}>
+              {meta(item) ? (
                 <LabelText
                   style={{
                     ...fontStyle(theme),
-                    flexShrink: 1,
+                    marginTop: 2,
                     fontSize: 12,
                     lineHeight: 18,
                     color: c["fg-subtle"],
@@ -869,43 +904,13 @@ export function NativeInboxList({
                 >
                   {meta(item)}
                 </LabelText>
-                <LabelText
-                  style={{
-                    ...fontStyle(theme),
-                    fontSize: 12,
-                    lineHeight: 18,
-                    color: c["fg-subtle"],
-                  }}
-                >
-                  {` · ${when(t, item)}`}
-                </LabelText>
-              </View>
+              ) : null}
               {rowActions ? (
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
                   {rowActions}
                 </View>
               ) : null}
             </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("native.timeline.inbox.moreActionsForTitle", {
-                title: item.title,
-              })}
-              hitSlop={8}
-              onPress={() => openMenu(item)}
-              style={({ pressed }) => ({
-                width: 32,
-                height: 32,
-                marginTop: -4,
-                marginRight: -4,
-                alignItems: "center",
-                justifyContent: "center",
-                borderRadius: 10,
-                backgroundColor: pressed ? c["surface-3"] : "transparent",
-              })}
-            >
-              <Icon name="ellipsis" size={16} color={c["fg-subtle"]} />
-            </Pressable>
           </Pressable>
         </SwipeRow>
       </View>
