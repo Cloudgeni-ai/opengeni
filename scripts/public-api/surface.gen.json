@@ -14804,7 +14804,8 @@
       "shape": {
         "$": "object",
         "$.accountId": "string!",
-        "$.lowBalanceThresholdMicros": "integer!"
+        "$.lowBalanceThresholdMicros": "integer!",
+        "$.unusualSpendAlertsEnabled": "boolean?"
       }
     },
     "BillingAutoTopUpSettings": {
@@ -36194,7 +36195,8 @@
       "shape": {
         "$": "object",
         "$.accountId": "string!",
-        "$.lowBalanceThresholdMicros": "integer!"
+        "$.lowBalanceThresholdMicros": "integer?",
+        "$.unusualSpendAlertsEnabled": "boolean?"
       }
     },
     "UpdateBillingAutoTopUpRequest": {
