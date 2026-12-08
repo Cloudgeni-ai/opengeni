@@ -130,8 +130,9 @@ const DEFAULT_BASE_REWRITES: Record<string, (base: string) => DefaultRewrite[]> 
 // double-quoted sh string and the single-quoted PowerShell string the markers
 // use. The WHATWG URL parser accepts `$`, quotes and backticks in a host, so the
 // request's host is checked against this before it is written into a script.
+// One trailing root dot is kept: `example.test.` is a valid absolute DNS name.
 const SCRIPT_SAFE_HOST =
-  /^(?:[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?$/u;
+  /^(?:[a-z0-9](?:[a-z0-9._-]{0,251}[a-z0-9])?\.?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?$/u;
 
 function firstHeaderValue(value: string | null): string | undefined {
   return value?.split(",")[0]?.trim().toLowerCase() || undefined;

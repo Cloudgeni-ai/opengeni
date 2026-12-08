@@ -142,6 +142,27 @@ describe("get.<domain> install routes", () => {
       expect(body).toContain('OPENGENI_API_DEFAULT_URL="https://opengeni.example.com"');
     });
 
+    test("a fully qualified name with a trailing dot is kept, directly and forwarded", async () => {
+      const direct = await appFor(settings).request("http://install.example.test./install.sh");
+      expect(direct.status).toBe(200);
+      expect(await direct.text()).toContain(
+        'OPENGENI_API_DEFAULT_URL="http://install.example.test."',
+      );
+
+      const forwarded = await appFor(settings).request("http://opengeni-api:8000/install.ps1", {
+        headers: {
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "install.example.test.:8443",
+        },
+      });
+      expect(forwarded.status).toBe(200);
+      const forwardedBody = await forwarded.text();
+      expect(forwardedBody).toContain(
+        "$OpengeniApiDefaultUrl = 'https://install.example.test.:8443'",
+      );
+      expect(forwardedBody).not.toContain("opengeni-api");
+    });
+
     test("a host that is not a plain hostname is never written into a script", async () => {
       // A forwarded host with shell syntax is ignored for the request's own host.
       const forwarded = await appFor(settings).request("http://127.0.0.1:8000/install.sh", {

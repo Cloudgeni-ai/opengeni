@@ -4259,7 +4259,11 @@ and the served script defaults enrollment to that same public origin. A configur
 external CDN. See [the deployment's own address](#the-deployments-own-address)
 for which origin that is. A public release archive is the fallback for other OS/arch assets
 and the self-update channel. Route these paths (and an optional `get.<domain>`
-host) to the `api` service in the ingress.
+host) to the `api` service in the ingress. Without `OPENGENI_PUBLIC_BASE_URL`, a
+script fetched from `get.<domain>` also enrolls the machine there, so that host
+must route the whole API (enrollment included), not only the install and
+`/agent/*` paths; otherwise set `OPENGENI_PUBLIC_BASE_URL` to the API origin
+machines can reach.
 
 `/agent/latest/<asset>` is a compatibility route backed by the immutable
 versioned release selected by `OPENGENI_AGENT_STABLE_VERSION`. Unset, it is the
@@ -4370,6 +4374,9 @@ uses instead depends on who builds the command:
   `OPENGENI_PUBLIC_BASE_URL` set, the served scripts default to it. Without it
   they default to the address the request itself reached: the request's host,
   or `X-Forwarded-Host` and `X-Forwarded-Proto` from a TLS-terminating proxy.
+  That address then serves both the agent download and enrollment, so a
+  download-only host (one that routes only the install and `/agent/*` paths)
+  needs `OPENGENI_PUBLIC_BASE_URL`.
   A script addressed that way is sent with `Cache-Control: no-store`. A host
   that is not a plain `hostname[:port]` is refused with `400` and a message
   naming the setting. Only the copies of the scripts in the repository
