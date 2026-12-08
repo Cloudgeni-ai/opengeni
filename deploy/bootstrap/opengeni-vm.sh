@@ -29,7 +29,7 @@ ns=opengeni release=og full=og-opengeni
 app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
 ha=/root/stack/ha sec=/root/stack/secrets
 [ -n "${ADMIN_EMAIL:-}" ] && [ -n "${SETUP_CODE_SECRET:-}" ] || {
-  log "the settings have no ADMIN_EMAIL or SETUP_CODE_SECRET: apply the Terraform root again"
+  log "the settings have no ADMIN_EMAIL or SETUP_CODE_SECRET: apply the Terraform root again (or wait for the next sync)"
   exit 1
 }
 
@@ -349,7 +349,9 @@ $app {
 	@link path /v1/compute/agent-link /v1/compute/agent-link/*
 	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/.well-known/oauth-authorization-server /v1/organizations/*/identity/jwks.json /.well-known/oauth-authorization-server/v1/organizations/*/identity
 	@outside not remote_ip $ADMIN_CIDRS
-	@api path /v1/* /healthz /install.sh /agent/* /.well-known/*
+	# The API's paths: keep in step with ingress.hosts in the chart's values.yaml
+	# and the MCP OAuth paths in templates/ingress.yaml.
+	@api path /v1/* /healthz /install.sh /install.ps1 /uninstall.sh /opengeni-agent-minisign.pub /agent /agent/* /desktop /desktop/* /.well-known/* /oauth/register /oauth/authorize /oauth/token
 	route {
 		reverse_proxy @link $(ip "$full-api"):$(port "$full-api" http)
 		reverse_proxy @identity $(ip "$full-api"):$(port "$full-api" http)
