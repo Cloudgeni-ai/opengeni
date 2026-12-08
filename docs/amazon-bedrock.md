@@ -78,9 +78,10 @@ Bedrock's error.
 - **IRSA:** create an IAM role trusted by the cluster's OIDC provider for
   `system:serviceaccount:<namespace>:<service account>` and set
   `serviceAccount.annotations."eks.amazonaws.com/role-arn"` to its ARN.
-  The chart sets `AWS_ROLE_SESSION_NAME` to the release's full name (for
-  example `opengeni`), so the pod role's calls show in CloudTrail and CUR as
-  one principal, `assumed-role/<pod role>/opengeni`. Without it the AWS SDK
+  The chart sets `AWS_ROLE_SESSION_NAME` to the release's full name
+  (`opengeni` for a release called `opengeni`, `prod-opengeni` for one called
+  `prod`), so the pod role's calls show in CloudTrail and CUR as one
+  principal, `assumed-role/<pod role>/<release full name>`. Without it the AWS SDK
   names each session `aws-sdk-js-session-<time>` and picks a new name at every
   credential refresh. Set `config.AWS_ROLE_SESSION_NAME` to choose another
   name, or to `""` to leave it unset. Per-user attribution (below) names its
@@ -242,7 +243,7 @@ with the role name and STS error; it does not fall back to the pod role.
   principal.
 - **Usage nobody started** (scheduled runs without an initiating person, API
   keys, service accounts) shows under the pod role. On EKS with IRSA that is
-  `assumed-role/<pod role>/<release name>` (see
+  `assumed-role/<pod role>/<release full name>` (see
   [AWS identity on EKS](#aws-identity-on-eks)); group by role to include it
   whatever its session name.
 

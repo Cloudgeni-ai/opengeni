@@ -254,7 +254,7 @@ aws ec2 modify-instance-metadata-options --instance-id <instance id> \
 
 On EKS, use IRSA or EKS Pod Identity as in [Amazon Bedrock](amazon-bedrock.md).
 With IRSA the chart gives the pod role one stable STS session name (the
-release's name; `config.AWS_ROLE_SESSION_NAME` changes it). To see each
+release's full name; `config.AWS_ROLE_SESSION_NAME` changes it). To see each
 person's Bedrock costs in AWS billing, see
 [per-user cost attribution](amazon-bedrock.md#per-user-cost-attribution).
 

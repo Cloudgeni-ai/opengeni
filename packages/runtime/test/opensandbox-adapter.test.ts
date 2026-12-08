@@ -24,6 +24,7 @@ import {
   runWithToolCallCorrelation,
 } from "../src/sandbox";
 import { archiveRestoreScript } from "../src/sandbox/providers/opensandbox-adapter";
+import { RESTORE_SCRIPT_FAILURE_MESSAGES } from "../src/sandbox/workspace-archive";
 import {
   executeSynchronousCommand,
   synchronousCommandPage,
@@ -2266,6 +2267,14 @@ exec(compile(os.environ["RESTORE_SCRIPT"], "<string>", "exec"))
 `;
 
 describe("archive restore over overlayfs image layers", () => {
+  test("every message the script raises is one the failure log may show", () => {
+    const raised = [
+      ...archiveRestoreScript().matchAll(/raise \w+\((?:errno\.\w+, )?"([^"]*)"/gu),
+    ].map((match) => match[1]!.replace(/: $/u, ""));
+    expect(raised.length).toBeGreaterThan(10);
+    for (const message of raised) expect(RESTORE_SCRIPT_FAILURE_MESSAGES).toContain(message);
+  });
+
   async function restoreWith(env: Record<string, string>) {
     const temporary = await mkdtemp(join(tmpdir(), "opengeni-restore-exdev-"));
     const workspace = join(temporary, "workspace");

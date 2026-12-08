@@ -458,14 +458,14 @@ def remove(path):
     elif exists(path):
         os.unlink(path)
 
-class IncompleteMove(Exception):
+class IncompleteMoveError(Exception):
     pass
 
 def move(src, dst):
     # Overlayfs refuses to rename a directory that comes from a lower image
     # layer (EXDEV), so such an entry is copied and then removed. A failed
     # copy removes what it wrote and leaves src as it was. A failed removal
-    # raises IncompleteMove: dst holds the full copy, src what is left of it.
+    # raises IncompleteMoveError: dst holds the full copy, src what is left of it.
     try:
         os.replace(src, dst)
         return
@@ -488,12 +488,12 @@ def move(src, dst):
     try:
         remove(src)
     except Exception as error:
-        raise IncompleteMove("could not remove the source of a copied entry: " + str(error)) from error
+        raise IncompleteMoveError("could not remove the source of a copied entry: " + str(error)) from error
 
 def swap(src, dst, name, moved, incomplete):
     try:
         move(src, dst)
-    except IncompleteMove:
+    except IncompleteMoveError:
         moved.append(name)
         incomplete.add(name)
         raise
