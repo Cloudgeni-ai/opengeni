@@ -2155,6 +2155,8 @@ export const FORCE_RLS_TABLES = [
   "app_package_exports",
   "app_package_installs",
   "app_package_snapshots",
+  // 1896_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "app_server_runs",
   "app_sync_keys",
   "app_sync_queue",
@@ -3230,6 +3232,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   "agent_revisions",
   // 1543_app_webhooks_and_notifications: app notifications, delivered by an owner trigger.
   "app_notifications",
+  // 1896_app_data_audience_and_server_grants: server code granted to the app's principal.
+  "app_server_grants",
   "billing_auto_top_up_mutations",
   "browser_revision_components",
   "browser_revisions",

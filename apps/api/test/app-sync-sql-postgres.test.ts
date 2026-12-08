@@ -216,7 +216,9 @@ const tool = { serverId: "orders-server", toolName: "list_orders" };
 test("a shared sync upserts rows into an SQL table by key, and removeMissing deletes its rows", async () => {
   const f = await fixture();
   const base = `/${f.siteId}`;
-  expect((await f.call("PUT", `${base}/sql/settings`, { enabled: true })).status).toBe(200);
+  expect(
+    (await f.call("PUT", `${base}/sql/settings`, { enabled: true, audience: "members" })).status,
+  ).toBe(200);
   const migrated = await f.call("POST", `${base}/sql/migrations`, {
     name: "create_orders",
     sql: "CREATE TABLE orders (id TEXT PRIMARY KEY, customer TEXT, total REAL, tags TEXT, note TEXT);",
@@ -309,10 +311,63 @@ test("a shared sync upserts rows into an SQL table by key, and removeMissing del
   ]);
 });
 
+test("a table sync needs a members-only database, checked when it writes", async () => {
+  const f = await fixture();
+  const base = `/${f.siteId}`;
+  const settings = (body: Record<string, unknown>) => f.call("PUT", `${base}/sql/settings`, body);
+  expect((await settings({ enabled: true })).json.audience).toBe("app");
+  await f.call("POST", `${base}/sql/migrations`, {
+    name: "create_orders",
+    sql: "CREATE TABLE orders (id TEXT PRIMARY KEY, total REAL);",
+  });
+  const body = {
+    name: "Orders",
+    target: { table: "orders", keyColumn: "id", columns: { total: "total" } },
+    tool,
+    key: "id",
+    schedule: { type: "manual" },
+  };
+  // Saving a shared sync into a database for everyone the app reaches is refused.
+  const refused = await f.call("POST", `${base}/syncs`, body);
+  expect(refused.status, refused.text).toBe(422);
+  expect(refused.text).toContain("members");
+
+  const members = await settings({ enabled: true, audience: "members" });
+  expect(members.status, members.text).toBe(200);
+  expect(members.json).toMatchObject({ enabled: true, audience: "members" });
+  const created = await f.call("POST", `${base}/syncs`, body);
+  expect(created.status, created.text).toBe(201);
+  const syncId = String(created.json.id);
+
+  // Widened while it holds no rows (allowed), the run itself refuses to write.
+  expect((await settings({ enabled: true, audience: "app" })).status).toBe(200);
+  const fake = fakeTool(() => [{ id: "o-1", total: 3 }]);
+  const blocked = await runAppSyncNow(f.deps, f.grant, f.siteId, syncId, fake.callTool);
+  expect(blocked.lastRun.status, JSON.stringify(blocked.lastRun)).toBe("failed");
+  expect(JSON.stringify(blocked.lastRun)).toContain("members");
+
+  expect((await settings({ enabled: true, audience: "members" })).status).toBe(200);
+  const run = await runAppSyncNow(f.deps, f.grant, f.siteId, syncId, fake.callTool);
+  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  // The release before audiences restricts it by its own mark during a rollout.
+  const marks = await shared.admin<{ target: string }[]>`
+    select target from site_tool_data_sources where site_id = ${f.siteId}`;
+  expect(marks.map((row) => row.target)).toEqual(["sql"]);
+
+  // A database whose tables hold rows doesn't widen.
+  const widened = await settings({ enabled: true, audience: "app" });
+  expect(widened.status, widened.text).toBe(409);
+  expect(widened.text).toContain("audience_locked");
+  // The route keeps enabled required.
+  expect((await settings({ audience: "members" })).status).toBe(422);
+});
+
 test("a table sync must be shared and needs a key column the table has", async () => {
   const f = await fixture();
   const base = `/${f.siteId}`;
-  expect((await f.call("PUT", `${base}/sql/settings`, { enabled: true })).status).toBe(200);
+  expect(
+    (await f.call("PUT", `${base}/sql/settings`, { enabled: true, audience: "members" })).status,
+  ).toBe(200);
   await f.call("POST", `${base}/sql/migrations`, {
     name: "create_orders",
     sql: "CREATE TABLE orders (id TEXT PRIMARY KEY, total REAL);",

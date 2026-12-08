@@ -134,6 +134,8 @@ type Prepared = {
   migrations: AppPackage["sql"]["migrations"];
   queries: AppPackage["sql"]["queries"];
   sqlEnabled: boolean;
+  /** The package limits the app's database to workspace members and it isn't yet. */
+  sqlMembersOnly: boolean;
   /** The package's asset files, checked; null without any (or when they're invalid). */
   assets: DecodedSiteAssets | null;
   /** What came with the app from its package, or null when it wasn't installed from one. */
@@ -311,13 +313,22 @@ async function prepare(
     const after = collectionShape(collection);
     const guestChanged =
       collection.guestAccess !== undefined && collection.guestAccess !== existing.guestAccess;
+    // Like guest access, a package without an audience keeps the app's own.
+    const existingAudience = existing.audience ?? "app";
+    const audienceChanged =
+      collection.audience !== undefined && collection.audience !== existingAudience;
     // A package without a badge rule keeps the app's own, like guest access;
     // a rule is compared as it would be stored.
     const badgeChanged =
       collection.badge !== undefined &&
       stableJson(normalizedSiteDataBadge(collection.badge) ?? collection.badge) !==
         stableJson(existing.badge ?? null);
-    if (stableJson(before) === stableJson(after) && !guestChanged && !badgeChanged) {
+    if (
+      stableJson(before) === stableJson(after) &&
+      !guestChanged &&
+      !audienceChanged &&
+      !badgeChanged
+    ) {
       plan.collections.unchanged.push(collection.name);
       continue;
     }
@@ -348,7 +359,24 @@ async function prepare(
         name: collection.name,
         reason: `Changes what guests of a public app can do (${existing.guestAccess} to ${collection.guestAccess})`,
       });
+    if (audienceChanged && collection.audience === "members")
+      destructive.push({
+        part: "collection",
+        name: collection.name,
+        reason: "Limits its records to workspace members",
+      });
+    // Members-only records may be data from shared accounts; the store widens
+    // the audience only while the collection is empty.
+    else if (audienceChanged && existing.recordCount > 0)
+      conflicts.push({
+        part: "collection",
+        name: collection.name,
+        reason: `Opens its ${existing.recordCount} members-only records to everyone the app reaches, which works only while it is empty`,
+      });
   }
+  const sqlMembersOnly = pkg.sql.audience === "members" && (sql.audience ?? "app") !== "members";
+  if (sqlMembersOnly)
+    destructive.push({ part: "sql", reason: "Limits the app's database to workspace members" });
   const packagedCollections = new Set(pkg.data.collections.map((entry) => entry.name));
   for (const entry of data.collections)
     if (!packagedCollections.has(entry.name)) plan.collections.kept.push(entry.name);
@@ -491,6 +519,7 @@ async function prepare(
     migrations,
     queries,
     sqlEnabled: sql.enabled,
+    sqlMembersOnly,
     assets: decodedAssets,
     install,
     skills,
@@ -679,7 +708,17 @@ export async function upgradeAppFromPackage(
 
   // 2. The database: only new migrations, in order, then new and changed queries.
   let stopped: string | null = null;
-  if (prepared.migrations.length > 0 || prepared.queries.length > 0) {
+  // Limiting the database to members first keeps no shared-account write
+  // waiting on it; the database is turned on for it when it isn't yet.
+  if (prepared.sqlMembersOnly)
+    try {
+      await setSiteSqlSettings(deps, grant, appId, { enabled: true, audience: "members" });
+      prepared.sqlEnabled = true;
+    } catch (error) {
+      stopped = "the database";
+      notUpgraded.push({ part: "sql", reason: reason(error, "limiting the database to members") });
+    }
+  if (!stopped && (prepared.migrations.length > 0 || prepared.queries.length > 0)) {
     if (!prepared.sqlEnabled)
       try {
         await setSiteSqlSettings(deps, grant, appId, { enabled: true });

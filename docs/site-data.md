@@ -281,6 +281,13 @@ store applies the per-collection matrix (`packages/db/src/site-data-policy.ts`).
   (`outside_agent_viewer`), and reach only members-only or unpublished Sites
   (`outside_agent_members_only`): text from outside visitors must not reach an
   agent that picks up work. Describe answers them with `access: "viewer"`.
+- A collection's `audience` (`app` by default, or `members`) narrows all of
+  this: a `members` collection is read only by signed-in, live members of the
+  workspace, whatever the sharing setting or guest access say. Data from the
+  workspace's shared accounts is written only into `members` collections, and
+  `members` widens to `app` only while the collection is empty
+  ([Data from shared accounts](app-server-code.md#data-from-shared-accounts)).
+  The app's SQL database has the same `audience` (`app_sql_enable`).
 - Requests from Site HTML always get **viewer** reach, whoever is viewing:
   Site HTML is untrusted (any member with `artifacts:publish` can publish a
   new version of a Site), so the owner's own Site page reads only their own
@@ -802,7 +809,7 @@ PUT `/settings`, POST|PUT|DELETE `/queries/:name`, POST `/migrations`, `/query`,
 | Tool                    | Does                                                                  |
 | ----------------------- | --------------------------------------------------------------------- |
 | `app_sql_inspect`      | settings, limits, usage, tables, migrations, pending migrations, queries |
-| `app_sql_enable`       | turn the Site's database on or off                                     |
+| `app_sql_enable`       | turn the Site's database on or off, or set its `audience`               |
 | `app_sql_migrate`      | append a named schema migration and apply every missing one            |
 | `app_sql_define_query` | create, replace or delete a named query                                |
 | `app_sql_query`        | one read-only statement (also read-only PRAGMA and EXPLAIN)            |

@@ -25,7 +25,6 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { readPersonalGitHubToolsAuthority } from "../src/personal-github-tools";
-import { markToolData, requireToolDataReader, siteToolDataTarget } from "../src/site-tool-data";
 import { readSiteToolAccountInventory } from "../src/site-tool-routing";
 import {
   describeWorkspaceSiteToolReadiness,
@@ -454,30 +453,6 @@ describe("Your GitHub tools in an app", () => {
     expect(inventory.accounts.some((account) => account.connector === "Your GitHub")).toBe(false);
     await failure(f.invoke(f.owner));
     expect(f.github).toEqual([]);
-  });
-
-  test("only viewers who have Your GitHub may read the app's stored GitHub data", async () => {
-    if (!shared) return;
-    const f = await fixture();
-    await f.connectYourGitHub(f.owner, "benyhh", "owner-token", "write");
-    const scope = { accountId: f.accountId, workspaceId: f.workspaceId };
-    const target = siteToolDataTarget("collection", "runs");
-    // A former sync stored github_personal data in "runs".
-    await markToolData(f.deps, scope, f.site.siteArtifactId, [
-      { target, connector: "github_personal", route: "github_personal", shared: false },
-    ]);
-    const read = (subjectId: string) =>
-      requireToolDataReader(f.deps, {
-        scope,
-        siteId: f.site.siteArtifactId,
-        target,
-        reader: { subjectId },
-      });
-    await read(f.owner.subjectId);
-    const refused = await failure(read(f.colleague.subjectId));
-    expect(refused).toBeDefined();
-    expect(JSON.stringify(refused)).toContain("restricted_tool_data");
-    expect(refused?.message).toContain("Your GitHub");
   });
 
   test("only a person's own grant gets it, and only where the deployment offers it", async () => {

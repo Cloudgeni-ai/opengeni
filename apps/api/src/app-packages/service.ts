@@ -23,6 +23,7 @@ import {
   type AppPackageInstallResponse,
   type AppPackageProblem,
   type SiteDataAccessMode,
+  type SiteDataAudience,
   type SiteSqlValue,
   type SiteDataWriteOperation,
   type ToolGatewayIdentity,
@@ -71,7 +72,6 @@ import {
 } from "../site-sql/service";
 import { connectorToolIdentities, readSiteToolAccountInventory } from "../site-tool-routing";
 import { readSiteAssetBundle, storeSiteAssetFiles } from "../site-assets";
-import { siteToolDataSources, siteToolDataTarget } from "../site-tool-data";
 import { prepareWorkspaceArtifactPublication } from "../site-uploads";
 import { siteSqlInsertStatements } from "../site-sql/format";
 import { readWorkspaceArtifactContent } from "../workspace-artifact-content";
@@ -220,6 +220,7 @@ export async function exportAppPackage(
         accessMode: collection.accessMode,
         privateRecords: collection.privateRecords,
         guestAccess: collection.guestAccess,
+        ...(collection.audience === "members" ? { audience: collection.audience } : {}),
         jsonSchema: collection.jsonSchema,
         indexedFields: collection.indexedFields,
         uniqueFields: collection.uniqueFields,
@@ -236,6 +237,7 @@ export async function exportAppPackage(
         description: query.description,
         maxRows: query.maxRows,
       })),
+      ...(sql.audience === "members" ? { audience: sql.audience } : {}),
     },
     syncs,
     ...(sidebar.length > 0 ? { sidebar } : {}),
@@ -260,8 +262,10 @@ export async function exportAppPackage(
     collections: data.collections.map((collection) => ({
       name: collection.name,
       accessMode: collection.accessMode,
+      audience: collection.audience ?? "app",
     })),
     sqlExists: sql.enabled || sql.migrations.length > 0,
+    sqlAudience: sql.audience ?? "app",
     notExported,
     budget: Math.min(APP_PACKAGE_DEMO_MAX_BYTES, APP_PACKAGE_MAX_BYTES - jsonBytes(pkg)),
   });
@@ -362,8 +366,13 @@ async function exportDemoData(
   appId: string,
   demo: AppPackageExportRequest["demoData"],
   context: {
-    collections: ReadonlyArray<{ name: string; accessMode: SiteDataAccessMode }>;
+    collections: ReadonlyArray<{
+      name: string;
+      accessMode: SiteDataAccessMode;
+      audience: SiteDataAudience;
+    }>;
     sqlExists: boolean;
+    sqlAudience: SiteDataAudience;
     notExported: AppPackageProblem[];
     budget: number;
   },
@@ -371,17 +380,9 @@ async function exportDemoData(
   if (demo === undefined || demo === false) return undefined;
   const { notExported } = context;
   let budget = Math.max(0, context.budget);
-  // Tool data from a connected account stays in its workspace (site-tool-data.ts).
-  const toolData = new Set(
-    (
-      await siteToolDataSources(
-        deps,
-        { accountId: grant.accountId, workspaceId: grant.workspaceId },
-        appId,
-      )
-    ).map((source) => source.target),
-  );
-  const HOLDS_TOOL_DATA = "It holds data from a connected account, so it stays in this workspace";
+  // Members-only data may come from the workspace's shared accounts, so it
+  // stays in the workspace (docs/app-server-code.md, "Data from shared accounts").
+  const MEMBERS_ONLY = "It is for workspace members only, so it stays in this workspace";
   const records: Record<string, AppPackageDemoRecord[]> = {};
   const names = context.collections.map((collection) => collection.name);
   for (const name of selected(demo, "collections", names)) {
@@ -400,8 +401,8 @@ async function exportDemoData(
       });
       continue;
     }
-    if (toolData.has(siteToolDataTarget("collection", name))) {
-      notExported.push({ part: "demo_data", name, reason: HOLDS_TOOL_DATA });
+    if (collection.audience === "members") {
+      notExported.push({ part: "demo_data", name, reason: MEMBERS_ONLY });
       continue;
     }
     try {
@@ -453,8 +454,8 @@ async function exportDemoData(
         notExported.push({ part: "demo_data", name, reason: "No table with this name" });
         continue;
       }
-      if (toolData.has(siteToolDataTarget("sql"))) {
-        notExported.push({ part: "demo_data", name, reason: HOLDS_TOOL_DATA });
+      if (context.sqlAudience === "members") {
+        notExported.push({ part: "demo_data", name, reason: MEMBERS_ONLY });
         continue;
       }
       try {
@@ -791,7 +792,10 @@ export async function installAppPackage(
       });
     } else {
       try {
-        await setSiteSqlSettings(deps, grant, app.id, { enabled: true });
+        await setSiteSqlSettings(deps, grant, app.id, {
+          enabled: true,
+          ...(pkg.sql.audience ? { audience: pkg.sql.audience } : {}),
+        });
         sqlReady = true;
       } catch (error) {
         notInstalled.push({ part: "sql", reason: reason(error, "turning on the database") });

@@ -62,6 +62,19 @@ export function siteDataModifyReach(rules: SiteDataModeRules, role: SiteDataRole
 export const SITE_DATA_GUEST_ACCESS = ["none", "read", "append", "own"] as const;
 export type SiteDataGuestAccess = (typeof SITE_DATA_GUEST_ACCESS)[number];
 
+/**
+ * Who a collection (or an app's SQL database) is for, declared in the app's
+ * schema (docs/app-server-code.md, "Data from shared accounts"):
+ * - app (default): everyone the app reaches, by its sharing setting and the
+ *   collection's access mode and guest access.
+ * - members: only signed-in, live members of the app's workspace, whatever
+ *   the sharing setting or guest access say. Data from the workspace's shared
+ *   accounts (a shared sync, server code with tools or secrets) may be
+ *   written only here.
+ */
+export const SITE_DATA_AUDIENCES = ["app", "members"] as const;
+export type SiteDataAudience = (typeof SITE_DATA_AUDIENCES)[number];
+
 function narrower(a: SiteDataReach, b: SiteDataReach): SiteDataReach {
   const order: SiteDataReach[] = ["none", "own", "all"];
   return order[Math.min(order.indexOf(a), order.indexOf(b))]!;

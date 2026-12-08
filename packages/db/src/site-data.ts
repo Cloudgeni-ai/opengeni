@@ -16,6 +16,7 @@ import {
   siteDataScopedPerViewer,
   writeSiteDataPath,
   SITE_DATA_ACCESS_MODES,
+  SITE_DATA_AUDIENCES,
   SITE_DATA_COLLECTION_NAME,
   SITE_DATA_GUEST_ACCESS,
   SITE_DATA_DEFAULT_PAGE,
@@ -32,6 +33,7 @@ import {
   SITE_DATA_MAX_UNIQUE_SETS,
   SITE_DATA_RECORD_OVERHEAD_BYTES,
   type SiteDataAccessMode,
+  type SiteDataAudience,
   type SiteDataGuestAccess,
   type SiteDataReach,
   type SiteDataRole,
@@ -80,6 +82,12 @@ export type SiteDataCaller = SiteDataScope & {
    * no files.
    */
   guest?: boolean;
+  /**
+   * Writes data from the workspace's shared accounts (a shared sync, or
+   * server code with tools or secrets): only into collections whose audience
+   * is members, checked in the write's transaction.
+   */
+  sharedAccount?: boolean;
   /**
    * How many automation hops led to this write (0 for people, a scheduled
    * run's chain depth for its agents), recorded on change events so
@@ -178,6 +186,8 @@ export type SiteDataCollectionDefinition = {
   privateRecords?: boolean;
   /** Omitted keeps the current rule (none for a new collection). */
   guestAccess?: SiteDataGuestAccess;
+  /** Omitted keeps the current audience (app for a new collection). */
+  audience?: SiteDataAudience;
   jsonSchema?: Record<string, unknown> | null;
   indexedFields?: string[];
   uniqueFields?: string[][];
@@ -208,6 +218,7 @@ export type SiteDataCollection = {
   accessMode: SiteDataAccessMode;
   privateRecords: boolean;
   guestAccess: SiteDataGuestAccess;
+  audience: SiteDataAudience;
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];
@@ -441,6 +452,7 @@ type CollectionRow = {
   access_mode: SiteDataAccessMode;
   private_records: boolean;
   guest_access?: SiteDataGuestAccess | null;
+  audience?: SiteDataAudience | null;
   json_schema: Record<string, unknown> | null;
   indexed_fields: string[];
   unique_fields: string[][];
@@ -504,6 +516,7 @@ function toCollection(row: CollectionRow): SiteDataCollection {
     accessMode: row.access_mode,
     privateRecords: row.private_records,
     guestAccess: row.guest_access ?? "none",
+    audience: row.audience ?? "app",
     jsonSchema: row.json_schema ?? null,
     indexedFields: Array.isArray(row.indexed_fields) ? row.indexed_fields : [],
     uniqueFields: Array.isArray(row.unique_fields) ? row.unique_fields : [],
@@ -581,8 +594,9 @@ function validationError(message: string, details: Record<string, unknown> = {})
 /** Validate and normalize a collection definition. */
 export function normalizeSiteDataCollectionDefinition(
   definition: SiteDataCollectionDefinition,
-): Required<Omit<SiteDataCollectionDefinition, "guestAccess" | "badge">> & {
+): Required<Omit<SiteDataCollectionDefinition, "guestAccess" | "audience" | "badge">> & {
   guestAccess?: SiteDataGuestAccess;
+  audience?: SiteDataAudience;
   badge?: SiteDataBadgeRule | null;
 } {
   if (!SITE_DATA_COLLECTION_NAME.test(definition.name ?? ""))
@@ -599,6 +613,8 @@ export function normalizeSiteDataCollectionDefinition(
     !SITE_DATA_GUEST_ACCESS.includes(definition.guestAccess)
   )
     throw validationError(`Guest access must be one of ${SITE_DATA_GUEST_ACCESS.join(", ")}`);
+  if (definition.audience !== undefined && !SITE_DATA_AUDIENCES.includes(definition.audience))
+    throw validationError(`Audience must be one of ${SITE_DATA_AUDIENCES.join(", ")}`);
   const jsonSchema = definition.jsonSchema ?? null;
   if (jsonSchema !== null) {
     if (!isPlainJsonObject(jsonSchema)) throw validationError("jsonSchema must be an object");
@@ -627,6 +643,7 @@ export function normalizeSiteDataCollectionDefinition(
     accessMode: definition.accessMode,
     privateRecords,
     ...(definition.guestAccess === undefined ? {} : { guestAccess: definition.guestAccess }),
+    ...(definition.audience === undefined ? {} : { audience: definition.audience }),
     jsonSchema,
     indexedFields,
     uniqueFields,
@@ -1868,10 +1885,10 @@ export function createPostgresSiteDataStore(
             tx,
             sql`insert into site_data_collections
                 (account_id, workspace_id, site_id, name, access_mode, private_records, guest_access,
-                 json_schema, indexed_fields, unique_fields, badge, created_by, updated_by)
+                 audience, json_schema, indexed_fields, unique_fields, badge, created_by, updated_by)
               values (${caller.accountId}, ${caller.workspaceId}, ${caller.siteId}, ${definition.name},
                 ${definition.accessMode}, ${definition.privateRecords},
-                ${definition.guestAccess ?? "none"},
+                ${definition.guestAccess ?? "none"}, ${definition.audience ?? "app"},
                 ${definition.jsonSchema === null ? null : JSON.stringify(definition.jsonSchema)}::jsonb,
                 ${JSON.stringify(definition.indexedFields)}::jsonb,
                 ${JSON.stringify(definition.uniqueFields)}::jsonb,
@@ -1899,6 +1916,16 @@ export function createPostgresSiteDataStore(
             "Change who can read and write a collection only while it is empty",
             { reason: "access_mode_locked" },
           );
+        // Widening is refused while it holds records: they may be data from
+        // the workspace's shared accounts. Writes take the same usage lock,
+        // so none lands between this check and the update.
+        const audience = definition.audience ?? existing.audience;
+        if (existing.audience === "members" && audience !== "members" && existing.recordCount > 0)
+          throw new SiteDataError(
+            "conflict",
+            `${existing.name} is for workspace members only and holds records, so its audience can't be widened. Reset it first, or keep it members-only.`,
+            { reason: "audience_locked" },
+          );
         const badge = definition.badge === undefined ? existing.badge : definition.badge;
         const [row] = await rawRows<CollectionRow>(
           tx,
@@ -1906,6 +1933,7 @@ export function createPostgresSiteDataStore(
               access_mode = ${definition.accessMode},
               private_records = ${definition.privateRecords},
               guest_access = ${definition.guestAccess ?? existing.guestAccess},
+              audience = ${audience},
               json_schema = ${definition.jsonSchema === null ? null : JSON.stringify(definition.jsonSchema)}::jsonb,
               indexed_fields = ${JSON.stringify(definition.indexedFields)}::jsonb,
               unique_fields = ${JSON.stringify(definition.uniqueFields)}::jsonb,
@@ -2216,6 +2244,13 @@ export function createPostgresSiteDataStore(
           const cached = collections.get(name);
           if (cached) return cached;
           const loaded = await requireCollection(tx, caller, name);
+          // Checked under the usage lock, so a definition can't widen it meanwhile.
+          if (caller.sharedAccount === true && loaded.audience !== "members")
+            throw new SiteDataError(
+              "forbidden",
+              `${name} isn't for workspace members only, so data from the workspace's shared accounts can't be stored in it. Set its audience to members, then try again.`,
+              { reason: "audience_too_broad", collection: name },
+            );
           collections.set(name, loaded);
           return loaded;
         };

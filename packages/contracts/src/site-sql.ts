@@ -1,6 +1,7 @@
 import * as primitives from "./primitives";
 import { defineSchema } from "./define-schema";
 import { z } from "zod";
+import { SiteDataAudience } from "./site-data";
 
 /**
  * Site SQL: optional per-Site SQLite storage on Cloudflare (one SQLite-backed
@@ -857,7 +858,12 @@ export type SiteSqlImportRequest = z.infer<typeof SiteSqlImportRequest>;
 
 /** PUT .../sql/settings: the owner turns Site SQL on or off for one Site. */
 export const SiteSqlSettingsRequest = /* @__PURE__ */ defineSchema(() =>
-  z.object({ enabled: primitives.boolean }),
+  z.object({
+    enabled: primitives.boolean,
+    audience: SiteDataAudience.optional().describe(
+      "Who the database is for; omitted keeps the current one (app for a new database).",
+    ),
+  }),
 );
 export type SiteSqlSettingsRequest = z.infer<typeof SiteSqlSettingsRequest>;
 
@@ -932,6 +938,8 @@ export type SiteSqlDescribeResponse = {
   available: boolean;
   /** The owner turned Site SQL on for this Site. */
   enabled: boolean;
+  /** Who the database is for; absent from servers without audiences (treat as app). */
+  audience?: SiteDataAudience;
   migrations: SiteSqlMigrationResponse[];
   queries: SiteSqlQueryResponse[];
   usage: SiteSqlUsageResponse;

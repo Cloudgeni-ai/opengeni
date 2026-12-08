@@ -489,6 +489,31 @@ describe("readiness", () => {
     expect(siteReadinessWarnings({ ...base, access: "members" })).toEqual([]);
   });
 
+  test("a members-only collection or database gets one line instead of guest fixes", () => {
+    const membersOnly = siteReadinessWarnings({
+      ...base,
+      collections: base.collections.map((collection) =>
+        collection.name === "prices" ? { ...collection, audience: "members" as const } : collection,
+      ),
+      databaseAudience: "members",
+    });
+    const codes = membersOnly.map((warning) => warning.code);
+    expect(codes).toContain("site_data_members_only");
+    expect(membersOnly.filter((warning) => warning.code === "site_data_members_only").length).toBe(
+      2,
+    );
+    // No fix opens members-only data to guests.
+    expect(
+      membersOnly.some(
+        (warning) =>
+          warning.fix?.kind === "site_data_guest_access" && warning.fix.collection === "prices",
+      ),
+    ).toBe(false);
+    expect(
+      siteReadinessWarnings({ ...base, access: "members", databaseAudience: "members" }),
+    ).toEqual([]);
+  });
+
   test("a public app on a login-only deployment says visitors sign in first", () => {
     const plain = { ...base, page: null, agent: { enabled: false, tools: null } };
     const loginOnly = siteReadinessWarnings({ ...plain, guestsAllowed: false });

@@ -11,7 +11,7 @@ import {
   WorkspaceArtifactVisibility,
 } from "./artifacts";
 import { SiteAssetBundle } from "./app-assets";
-import { SiteDataCollectionDefinitionRequest } from "./site-data";
+import { SiteDataAudience, SiteDataCollectionDefinitionRequest } from "./site-data";
 import {
   SITE_SQL_IDENTIFIER,
   SITE_SQL_NAME,
@@ -214,7 +214,12 @@ export type AppPackage = {
   /** The tools the app declares; installers connect their own accounts. */
   tools: ToolGatewayIdentity[];
   data: { collections: AppPackageCollection[] };
-  sql: { migrations: AppPackageMigration[]; queries: AppPackageQuery[] };
+  sql: {
+    migrations: AppPackageMigration[];
+    queries: AppPackageQuery[];
+    /** Who the app's database is for; absent in older packages (app). */
+    audience?: SiteDataAudience | undefined;
+  };
   syncs: AppPackageSync[];
   /** The app's links in the exporting workspace's default sidebar. */
   sidebar?: AppPackageSidebarItem[] | undefined;
@@ -620,6 +625,9 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
   const sql = record(root.sql);
   const migrations = list(sql?.migrations, AppPackageMigration, "migration", "sql.migrations");
   const queries = list(sql?.queries, AppPackageQuery, "query", "sql.queries");
+  const sqlAudience = SiteDataAudience.safeParse(sql?.audience);
+  if (sql?.audience !== undefined && !sqlAudience.success)
+    problems.push({ part: "sql", reason: "The database audience was invalid and left out" });
   const syncs = list(root.syncs, AppPackageSync, "sync", "syncs");
   if (syncs.length > APP_PACKAGE_SYNCS_MAX) {
     problems.push({
@@ -756,7 +764,11 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       },
       tools,
       data: { collections },
-      sql: { migrations, queries },
+      sql: {
+        migrations,
+        queries,
+        ...(sqlAudience.success ? { audience: sqlAudience.data } : {}),
+      },
       syncs,
       ...(sidebar.length > 0 ? { sidebar } : {}),
       ...(skills.length > 0 ? { skills } : {}),
