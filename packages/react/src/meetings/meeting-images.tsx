@@ -277,7 +277,7 @@ export function MeetingImageLine({
         type="button"
         onClick={open}
         aria-label={msg("meetings.images.openLabel", { label })}
-        className="w-fit max-w-full overflow-hidden rounded-[12px] border border-border bg-surface-2 transition-[border-color,box-shadow] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="w-fit max-w-full overflow-hidden rounded-[12px] border border-border bg-surface-2 transition-[border-color,box-shadow] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden"
       >
         {image.url ? (
           <img
@@ -363,7 +363,7 @@ function MeetingImageThumb({
         type="button"
         onClick={open}
         aria-label={msg("meetings.images.openLabel", { label })}
-        className="aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-border bg-surface-2 transition-[border-color] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className="aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-border bg-surface-2 transition-[border-color] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden"
       >
         {image.url ? (
           <img
