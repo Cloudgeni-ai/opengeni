@@ -54,6 +54,7 @@ import { isArtifactRuntimeConfigured } from "@opengeni/artifact-tool/runtime/dev
 import {
   installComputeAgentPlane,
   resolveCatalogSettings,
+  scheduledTaskSpringForwardFires,
   SESSION_WORKFLOW_WAKE_DISPATCH_REQUESTED_SIGNAL,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_ID,
   SESSION_WORKFLOW_WAKE_DISPATCHER_WORKFLOW_TYPE,
@@ -1103,7 +1104,17 @@ export function shouldCreateScheduleAfterUpdateError(error: unknown): boolean {
   return error instanceof ScheduleNotFoundError;
 }
 
-export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): ScheduleSpec {
+/**
+ * How far ahead a calendar schedule's spring-forward fires are written. A fire
+ * of a schedule whose spec is a year old asks for it to be written again
+ * (`SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS`), so it never runs out.
+ */
+export const SCHEDULED_TASK_SPEC_HORIZON_MS = 3 * 365 * 24 * 60 * 60 * 1000;
+
+export function temporalScheduleSpec(
+  schedule: ScheduledTaskScheduleSpec,
+  now: Date = new Date(),
+): ScheduleSpec {
   if (schedule.type === "manual") {
     throw new Error("manual scheduled tasks do not have a Temporal Schedule spec");
   }
@@ -1115,6 +1126,14 @@ export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): Sched
     };
   }
   if (schedule.type === "calendar") {
+    // Temporal matches the local time literally, so a time the clocks skip
+    // never fires. Those days run at the first minute after the skip instead
+    // (docs/scheduled-task-access.md, "Missed and repeated fires").
+    const springForward = scheduledTaskSpringForwardFires(
+      schedule,
+      now,
+      new Date(now.getTime() + SCHEDULED_TASK_SPEC_HORIZON_MS),
+    ).map((fire) => ({ ...fire, second: 0 }));
     return {
       calendars: [
         {
@@ -1123,6 +1142,7 @@ export function temporalScheduleSpec(schedule: ScheduledTaskScheduleSpec): Sched
           second: 0,
           ...(schedule.daysOfWeek ? { dayOfWeek: schedule.daysOfWeek } : {}),
         },
+        ...springForward,
       ],
       timezone: schedule.timeZone,
     };
