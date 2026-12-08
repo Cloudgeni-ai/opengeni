@@ -335,7 +335,10 @@ describe("downtime", () => {
     test(`six missed hourly fires give one catch-up run (${overlap})`, async () => {
       const task = await syncTask({ type: "interval", everySeconds: 3600 }, overlap);
       const { jobs, started } = recordingJobs();
-      const nowMs = Date.now();
+      // Hourly fires fall on the hour: at a quarter to, six and a half hours
+      // span six of them (from half past, seven). The last one has passed and
+      // the next is still ahead.
+      const nowMs = Math.floor(Date.now() / HOUR_MS) * HOUR_MS + 45 * 60_000;
       // Down for six and a half hours: six fires were missed.
       let row = await tick(task, jobs, nowMs, ownedRow(task, nowMs - 6.5 * HOUR_MS, overlap));
       const results: FireResult[] = [];
