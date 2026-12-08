@@ -34,6 +34,7 @@ import {
   createSession,
   recordSlackBotDirectMessage,
   recordSlackBotDirectMessageThread,
+  setOrganizationSlackBotAccess,
   setWorkspaceDefaultRig,
   bindAuthorizedGitHubInstallationRepositories,
   enableCapabilityInstallation,
@@ -2029,13 +2030,216 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
 
     // An Only-me chat takes messages only from its owner.
     const onlyMeBefore = (await userMessages(onlyMe.id)).length;
+    const refusedPostsBefore = value.slack.posts.length;
     await reply(recipient, "1730000000.000200", "Into someone's private chat");
     expect(await userMessages(onlyMe.id)).toHaveLength(onlyMeBefore);
-    const [failed] = await shared!.admin<{ error_code: string | null }[]>`
-      select last_error_code as error_code from slack_interaction_inbox
-      where workspace_id = ${value.owner.workspaceId} and status = 'failed'
-      order by created_at desc limit 1`;
-    expect(failed?.error_code).toBe("session_owner_mismatch");
+    const lastFailure = async () =>
+      (
+        await shared!.admin<{ error_code: string | null }[]>`
+          select last_error_code as error_code from slack_interaction_inbox
+          where workspace_id = ${value.owner.workspaceId} and status = 'failed'
+          order by created_at desc limit 1`
+      )[0]?.error_code;
+    expect(await lastFailure()).toBe("session_owner_mismatch");
+    // The person hears that their reply didn't get through, in the thread.
+    const refusal = (threadTimestamp: string) => ({
+      channel: "D0SENTDM01",
+      threadTimestamp,
+      text: "This reply couldn't be added to the chat that messaged you.",
+    });
+    expect(value.slack.posts.slice(refusedPostsBefore)).toEqual([
+      expect.objectContaining(refusal("1730000000.000200")),
+    ]);
+
+    // A chat in another workspace hears back only while the bot is shared
+    // with that workspace.
+    const elsewhere = await createWorkspace(client.db, {
+      accountId: value.owner.accountId,
+      name: "Elsewhere",
+    });
+    await grantWorkspaceAccess(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: elsewhere.id,
+      subjectId: value.otherSubjectId,
+      permissions: ["sessions:create", "sessions:read", "sessions:control"],
+    });
+    const elsewhereChat = await createSession(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: elsewhere.id,
+      createdBy: { kind: "subject", subjectId: value.otherSubjectId },
+      subjectId: value.otherSubjectId,
+      initialMessage: "Ask Ada from elsewhere",
+      resources: [],
+      metadata: {},
+      model: "gpt-5.6-terra",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const elsewhereIdentity = {
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      connectionId: value.connectionId,
+      messageId: crypto.randomUUID(),
+      sessionWorkspaceId: elsewhere.id,
+      sessionId: elsewhereChat.id,
+      slackUserId: recipient,
+    };
+    await recordSlackBotDirectMessage(client.db, { ...elsewhereIdentity, slackUserName: null });
+    await recordSlackBotDirectMessageThread(client.db, {
+      ...elsewhereIdentity,
+      slackChannelId: "D0SENTDM01",
+      slackThreadTs: "1730000000.000400",
+    });
+    const elsewhereMessages = async () =>
+      await shared!.admin<{ text: string }[]>`
+        select event.payload ->> 'text' as text from session_events event
+        where event.workspace_id = ${elsewhere.id} and event.session_id = ${elsewhereChat.id}
+          and event.type = 'user.message'`;
+    const elsewhereBefore = (await elsewhereMessages()).length;
+    const unsharedPostsBefore = value.slack.posts.length;
+    await reply(recipient, "1730000000.000400", "Before the bot is shared");
+    expect(await elsewhereMessages()).toHaveLength(elsewhereBefore);
+    expect(await lastFailure()).toBe("slack_bot_share_revoked");
+    expect(value.slack.posts.slice(unsharedPostsBefore)).toEqual([
+      expect.objectContaining(refusal("1730000000.000400")),
+    ]);
+    await shared!.admin`
+      update organization_memberships set role = 'admin'
+      where account_id = ${value.owner.accountId} and subject_id = ${value.owner.subjectId}`;
+    await setOrganizationSlackBotAccess(
+      client.db,
+      {
+        accountId: value.owner.accountId,
+        workspaceId: value.owner.workspaceId,
+        connectionId: value.connectionId,
+        enabled: true,
+      },
+      async () => ({ accountId: value.owner.accountId, subjectId: value.owner.subjectId }),
+    );
+    await reply(recipient, "1730000000.000400", "Once the bot is shared");
+    expect((await elsewhereMessages()).map((message) => message.text)).toContain(
+      "Once the bot is shared",
+    );
+
+    // An image the person attaches joins the chat with the chat's audience:
+    // a shared chat's files are the workspace's.
+    const objectStore = reactionObjectStorage();
+    Reflect.set(value.deps, "objectStorage", objectStore.storage);
+    const imageReplyTs = "1730000200.000001";
+    const imageFile = { id: "F_DM_REPLY_IMAGE", name: "import-chart.png", title: "Import chart" };
+    value.slack.privateFiles.set(imageFile.id, {
+      channelId: "D0SENTDM01",
+      filename: imageFile.name,
+      contentType: "image/png",
+      bytes: fixturePng(),
+    });
+    value.slack.reactionContexts.set("D0SENTDM01:1730000000.000100", {
+      messages: [
+        { ts: "1730000000.000100", user: value.botUserId, text: "Can the import wait?" },
+        {
+          ts: imageReplyTs,
+          thread_ts: "1730000000.000100",
+          user: recipient,
+          text: "Here is the chart.",
+          files: [imageFile],
+        },
+      ],
+    });
+    expect(
+      (
+        await postEvent(value.app, {
+          teamId: value.teamId,
+          eventId: `E_DM_REPLY_${crypto.randomUUID()}`,
+          event: {
+            type: "message",
+            channel_type: "im",
+            user: recipient,
+            channel: "D0SENTDM01",
+            ts: imageReplyTs,
+            thread_ts: "1730000000.000100",
+            text: "Here is the chart.",
+            files: [imageFile],
+          },
+        })
+      ).status,
+    ).toBe(200);
+    await drainAll(value.deps);
+    const [withImage] = await shared!.admin<{ payload: Record<string, unknown> }[]>`
+      select payload from session_events
+      where workspace_id = ${value.owner.workspaceId} and session_id = ${sharedChat.id}
+        and type = 'user.message'
+      order by sequence desc limit 1`;
+    expect(withImage!.payload.text).toBe("Here is the chart.");
+    expect(
+      (withImage!.payload.resources as Array<{ mountPath: string }>).map(
+        (resource) => resource.mountPath,
+      ),
+    ).toEqual(["attachments/slack/01-import-chart.png"]);
+    expect(withImage!.payload.modelContext).toContain("attachments/slack/01-import-chart.png");
+    expect(
+      (
+        await shared!.admin<{ owners: string[] | null }[]>`
+          select private_owner_subject_ids as owners from files
+          where workspace_id = ${value.owner.workspaceId}
+            and object_key like '%/slack-reactions/%'`
+      ).map((row) => row.owners),
+    ).toEqual([null]);
+
+    // The person's own Only-me chat takes the reply, but not the image: the
+    // chat is told it was left out rather than the image being shared.
+    await activeOrganizationMember(value.owner.accountId, value.otherSubjectId);
+    const theirOnlyMe = await createSession(client.db, {
+      accountId: value.owner.accountId,
+      workspaceId: value.owner.workspaceId,
+      createdBy: { kind: "subject", subjectId: value.otherSubjectId },
+      subjectId: value.otherSubjectId,
+      visibility: "user_private",
+      initialMessage: "Remind me about the import",
+      resources: [],
+      metadata: {},
+      model: "gpt-5.6-terra",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await sent(theirOnlyMe.id, "D0SENTDM01", "1730000000.000500");
+    const ownImageTs = "1730000200.000002";
+    value.slack.reactionContexts.set("D0SENTDM01:1730000000.000500", {
+      messages: [
+        { ts: "1730000000.000500", user: value.botUserId, text: "Your reminder" },
+        {
+          ts: ownImageTs,
+          thread_ts: "1730000000.000500",
+          user: recipient,
+          text: "Noted, see the chart.",
+          files: [imageFile],
+        },
+      ],
+    });
+    await postEvent(value.app, {
+      teamId: value.teamId,
+      eventId: `E_DM_REPLY_${crypto.randomUUID()}`,
+      event: {
+        type: "message",
+        channel_type: "im",
+        user: recipient,
+        channel: "D0SENTDM01",
+        ts: ownImageTs,
+        thread_ts: "1730000000.000500",
+        text: "Noted, see the chart.",
+        files: [imageFile],
+      },
+    });
+    await drainAll(value.deps);
+    const [ownReply] = await shared!.admin<{ payload: Record<string, unknown> }[]>`
+      select payload from session_events
+      where workspace_id = ${value.owner.workspaceId} and session_id = ${theirOnlyMe.id}
+        and type = 'user.message'
+      order by sequence desc limit 1`;
+    expect(ownReply!.payload.text).toBe("Noted, see the chart.");
+    expect(ownReply!.payload.resources ?? []).toEqual([]);
+    expect(ownReply!.payload.modelContext).toContain("attachment_unavailable");
 
     // A person whose Slack account is not linked is asked to link it.
     await sent(sharedChat.id, "D0SENTDM02", "1730000000.000300", "U0UNLINKD1");
@@ -2055,9 +2259,16 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
     await drainAll(value.deps);
     expect(value.slack.posts.slice(linkPostsBefore)).toEqual([
-      expect.objectContaining({ text: expect.stringContaining("Link your Slack identity") }),
+      expect.objectContaining({
+        channel: "D0SENTDM02",
+        threadTimestamp: "1730000000.000300",
+        text: expect.stringContaining(
+          "Link your Slack identity to Opengeni so your reply reaches the chat that messaged you: ",
+        ),
+      }),
     ]);
-    expect(await userMessages(sharedChat.id)).toHaveLength(before + 1);
+    expect(value.slack.posts.at(-1)!.text).not.toContain("No session was created");
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 2);
   });
 
   test("App Home publishes only currently authorized tasks from the linked workspace", async () => {
