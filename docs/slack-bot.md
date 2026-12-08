@@ -787,7 +787,7 @@ existing thread do not. The link is part of the prepared text, so a retry sends 
 same bytes. Scheduled, event-triggered and API-started chats can send direct
 messages under the same bot authority as channel posts; no person needs to be
 behind the turn. The bot already requires `im:write` and `users:read`, so no
-reinstall is needed. Migrations `1886`/`1887` widen the stored channel shape to
+reinstall is needed. Migrations `1895`/`1896` widen the stored channel shape to
 person IDs. During a rolling deploy a server on the previous release refuses a
 person's ID, both when preparing and when sending a message prepared by the new
 release, and the new release posts a direct message under an operation ID derived

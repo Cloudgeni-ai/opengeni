@@ -8,7 +8,7 @@
 -- Rolling:
 --   * The new check accepts everything the old one did, so every existing row
 --     and every write from the previous release still passes. It is added NOT
---     VALID and validated in 1887, outside this file's lock.
+--     VALID and validated in 1896, outside this file's lock.
 --   * A previous-release API asked to send such a message checks the saved
 --     destination as a channel; Slack names no conversation by a user id, so
 --     it refuses without posting. The new release posts a person's message
