@@ -273,7 +273,11 @@ Products do not need to implement the capture contract by hand.
   can share it (Chromium on desktop), a tab's or the system's audio, each as
   its own track, with `MediaRecorder` chunks every 5 seconds, input levels for
   a meter, pause and resume, a screen wake lock on phones and an extra flush
-  when the page is hidden.
+  when the page is hidden. A microphone whose device goes away is opened
+  again and records on in the same track. So is one whose `MediaRecorder`
+  fails (`error`) or hands over no audio for six timeslices (30 seconds by
+  default) without any event saying so: its input is let go first, and a
+  recorder that does not report stopped within 5 seconds is given up on.
 
 `@opengeni/react/recordings` builds on it with hooks: `useRecorder` (capture
 plus background upload; recovers leftovers on mount), `useRecordings` (list
