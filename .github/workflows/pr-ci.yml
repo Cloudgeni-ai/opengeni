@@ -41,6 +41,8 @@ jobs:
       e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
       browser_lane_count: ${{ steps.plan.outputs.browser_lane_count }}
       browser_lane_matrix: ${{ steps.plan.outputs.browser_lane_matrix }}
+      integration_count: ${{ steps.plan.outputs.integration_count }}
+      integration_matrix: ${{ steps.plan.outputs.integration_matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +79,11 @@ jobs:
           # A skipped reusable call still needs a syntactically valid matrix.
           echo "e2e_matrix=$(jq -c 'if (.prE2eMatrix | length) == 0 then [{index:0,number:1,total:1}] else .prE2eMatrix end' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           echo "browser_lane_matrix=$(jq -c 'if (.prBrowserLaneMatrix | length) == 0 then [{lane:"none",engine:"chromium"}] else .prBrowserLaneMatrix end' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          # The impacted real-service tests, sharded as Batch shards them (at
+          # most six), run on the Postgres orchestrator. A skipped reusable
+          # call still needs a syntactically valid matrix.
+          echo "integration_count=$(jq '.integrationTests | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          echo "integration_matrix=$(jq -c '[.integrationTests | length | if . > 6 then 6 elif . == 0 then 1 else . end | range(0; .) as $index | {index: $index, number: ($index + 1), total: .}]' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/pr-lane-plan"
           cp "$RUNNER_TEMP/pr-plan.json" "$RUNNER_TEMP/pr-lane-plan/impact-plan.json"
           {
@@ -181,6 +188,19 @@ jobs:
       ref: ${{ needs.plan.outputs.head }}
       matrix: ${{ needs.plan.outputs.browser_lane_matrix }}
 
+  # Batch CI's real-service shards on the Postgres orchestrator
+  # (docs/postgres-orchestrator.md) for the PR's impacted real-service tests,
+  # so a PR that breaks the Postgres engine fails here instead of a batch.
+  postgres-orchestrator:
+    name: PR real-service shards (Postgres orchestrator)
+    needs: plan
+    if: ${{ needs.plan.outputs.integration_count != '0' }}
+    uses: ./.github/workflows/ci-integration-shards-postgres-orchestrator.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      plan_artifact: pr-lane-plan
+      matrix: ${{ needs.plan.outputs.integration_matrix }}
+
   # Agent CI's PR subset (fmt + clippy, Rust 1.82, Linux and Windows test +
   # build) whenever the PR changes a path that triggers Agent CI on main.
   agent:
@@ -194,7 +214,7 @@ jobs:
 
   ready:
     name: PR CI
-    needs: [plan, fast, e2e, browser, agent]
+    needs: [plan, fast, e2e, browser, postgres-orchestrator, agent]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -207,6 +227,8 @@ jobs:
           E2E_COUNT: ${{ needs.plan.outputs.e2e_count }}
           BROWSER: ${{ needs.browser.result }}
           BROWSER_LANE_COUNT: ${{ needs.plan.outputs.browser_lane_count }}
+          POSTGRES_ORCHESTRATOR: ${{ needs.postgres-orchestrator.result }}
+          INTEGRATION_COUNT: ${{ needs.plan.outputs.integration_count }}
           AGENT: ${{ needs.agent.result }}
           AGENT_SELECTED: ${{ needs.plan.outputs.agent }}
         run: |
@@ -215,4 +237,5 @@ jobs:
           test "$FAST" = success
           if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi
           if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi
+          if [ "$INTEGRATION_COUNT" = 0 ]; then test "$POSTGRES_ORCHESTRATOR" = skipped; else test "$POSTGRES_ORCHESTRATOR" = success; fi
           if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi
