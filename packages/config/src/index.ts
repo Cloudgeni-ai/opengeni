@@ -14353,14 +14353,22 @@ export function findIntegrationsOauthClient(
   configured: Readonly<Record<string, IntegrationOAuthClientConfig>>,
   candidates: readonly string[],
 ): IntegrationOAuthClientConfig | null {
+  return findIntegrationsOauthClientEntry(configured, candidates)?.entry ?? null;
+}
+
+/** `findIntegrationsOauthClient`, with the configured key it matched. */
+export function findIntegrationsOauthClientEntry(
+  configured: Readonly<Record<string, IntegrationOAuthClientConfig>>,
+  candidates: readonly string[],
+): { key: string; entry: IntegrationOAuthClientConfig } | null {
   const normalize = (value: string) => value.replace(/\/+$/, "");
   for (const key of new Set(candidates.flatMap((candidate) => [candidate, normalize(candidate)]))) {
     const entry = configured[key];
-    if (entry) return entry;
+    if (entry) return { key, entry };
   }
   const normalizedCandidates = new Set(candidates.map(normalize));
   for (const [key, entry] of Object.entries(configured)) {
-    if (normalizedCandidates.has(normalize(key))) return entry;
+    if (normalizedCandidates.has(normalize(key))) return { key, entry };
   }
   return null;
 }
