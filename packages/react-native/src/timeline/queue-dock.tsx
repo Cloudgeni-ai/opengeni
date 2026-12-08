@@ -1,7 +1,8 @@
-import type { ComposerDraft, ResourceRef, SessionTurn } from "@opengeni/sdk";
+import type { ResourceRef, SessionTurn } from "@opengeni/sdk";
 import {
   isStoredImage,
   useStoredFiles,
+  type ComposerState,
   type StoredFileSource,
   type useTurnQueue,
 } from "@opengeni/react/session";
@@ -37,12 +38,10 @@ import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-ta
 type TurnQueue = ReturnType<typeof useTurnQueue>;
 
 /** The composer surface the dock checks prompts out into. */
-export interface QueueDockComposer {
-  draftRevision: number;
-  hasDraftContent: () => boolean;
-  applyDraft: (draft: ComposerDraft) => void;
-  draftPersistence?: "durable" | "disabled" | undefined;
-}
+export type QueueDockComposer = Pick<
+  ComposerState,
+  "draftRevision" | "hasDraftContent" | "applyDraft" | "draftPersistence"
+>;
 
 export function QueueDock({
   queue,
@@ -102,9 +101,12 @@ export function QueueDock({
   const first = turns[0]!;
   // The compact signal chip text (goal, agents and the queue share one row).
   const small = { ...fontStyle(theme, 500), fontSize: 13, color: c.fg };
-  const canEdit = composer !== undefined && composer.draftPersistence !== "disabled";
+  const canEdit =
+    composer !== undefined &&
+    composer.draftPersistence !== "disabled" &&
+    composer.draftPersistence !== "local";
   const checkout = async (turnId: string, replaceDraft: boolean) => {
-    if (!composer) return;
+    if (!canEdit) return;
     const draft = await queue.editTurn(turnId, {
       expectedDraftRevision: composer.draftRevision,
       replaceDraft,
@@ -115,7 +117,7 @@ export function QueueDock({
     }
   };
   const edit = (turn: SessionTurn) => {
-    if (!composer) return;
+    if (!canEdit) return;
     if (composer.hasDraftContent()) setReplaceDraftFor(turn.id);
     else void checkout(turn.id, false);
   };
@@ -310,7 +312,7 @@ export function QueueDock({
                 {fileSource && turn.resources.length > 0 ? (
                   <QueuedTurnFiles source={fileSource} resources={turn.resources} />
                 ) : null}
-                {replaceDraftFor === turn.id ? (
+                {canEdit && replaceDraftFor === turn.id ? (
                   <View
                     style={{
                       gap: 4,
