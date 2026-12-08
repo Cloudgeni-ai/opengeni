@@ -2757,7 +2757,19 @@ describe("SMTP managed email delivery", () => {
     OPENGENI_EMAIL_FROM: "Example <no-reply@example.test>",
   };
   const load = (env: NodeJS.ProcessEnv) => withEnv(env, () => getSettings());
-  const PEM = "-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n";
+  // A throwaway self-signed CA (public certificate only), so the bundle parses.
+  const PEM = `-----BEGIN CERTIFICATE-----
+MIIBmjCCAUGgAwIBAgIUB5SAC7Ts9ZGom11x1YmOoC8s4gUwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXb3BlbmdlbmktY29uZmlnLXRlc3QtY2EwIBcNMjYxMjA4MTgz
+MjM5WhgPMjEyNjExMTQxODMyMzlaMCIxIDAeBgNVBAMMF29wZW5nZW5pLWNvbmZp
+Zy10ZXN0LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa4nHzbaUXnNzXI+T
+im6dHDzLzwVxioWLzBCN7i5Oxx+OzoWxF6+FPLwSDrWeQ9llF1g/Wg7Pj0ZsmLlv
+xcic2qNTMFEwHQYDVR0OBBYEFIXdzj3Bg11bKbt6J3deCAn+Tlh1MB8GA1UdIwQY
+MBaAFIXdzj3Bg11bKbt6J3deCAn+Tlh1MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI
+zj0EAwIDRwAwRAIgBEP0OpCC+L59Hqe07aAtxV3ghsopseahF/o+RSoruX0CIHUb
+xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
+-----END CERTIFICATE-----
+`;
 
   test("boots in production without a Resend key, with safe defaults", () => {
     const settings = load(smtpEnv);
@@ -2895,6 +2907,20 @@ describe("SMTP managed email delivery", () => {
     expect(() =>
       load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: "not-a-certificate" }),
     ).toThrow("must be the base64 of a PEM CA certificate");
+    // Intact markers around contents that do not parse are refused at boot.
+    const corrupt = Buffer.from(
+      "-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n",
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: corrupt })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
+    // One bad certificate in an otherwise valid bundle is refused too.
+    const mixed = Buffer.from(
+      `${PEM}-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n`,
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: mixed })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
   });
 
   test("ports and timeouts are bounded, and a send stays below the delivery claim", () => {

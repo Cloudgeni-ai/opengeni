@@ -153,7 +153,7 @@ import {
   XAI_RESPONSE_STREAM_IDLE_TIMEOUT_MS,
 } from "@opengeni/xai-subscription";
 export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
@@ -249,6 +249,14 @@ export function managedEmailSenderAddress(sender: string): string | null {
   return EMAIL_ADDRESS_PATTERN.test(address) ? address : null;
 }
 
+function parsesAsX509Certificate(pem: string): boolean {
+  try {
+    return new X509Certificate(pem).raw.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolve and validate the SMTP relay settings. Throws a message naming the
  * offending variable; the password is never part of any message.
@@ -306,7 +314,11 @@ export function resolveSmtpDeliverySettings(
     const decoded = /^[A-Za-z0-9+/]+={0,2}$/.test(compact)
       ? Buffer.from(compact, "base64").toString("utf8")
       : "";
-    if (!/-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(decoded)) {
+    // Every certificate in the bundle must parse: a truncated or corrupted PEM
+    // that keeps its markers would otherwise boot and then fail every send.
+    const certificates =
+      decoded.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+    if (certificates.length === 0 || !certificates.every(parsesAsX509Certificate)) {
       throw new Error(
         "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 must be the base64 of a PEM CA certificate (base64 -w0 ca.pem)",
       );
