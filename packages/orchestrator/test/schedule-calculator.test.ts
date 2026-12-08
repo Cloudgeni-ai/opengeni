@@ -4,13 +4,17 @@ import {
   compileScheduledTaskSpec,
   nextScheduleTimeAfterMs,
   nextScheduleTimeMs,
+  repeatedLocalTime,
   scheduledActionWorkflowId,
   scheduleMatchingTimes,
 } from "../src/testing";
 
 // Unit cases for the Temporal schedule calculator port (the oracle fixture
 // test compares it with a real Temporal server; these pin the behaviour the
-// Postgres orchestrator's tick depends on, case by case).
+// Postgres orchestrator's tick depends on, case by case). Calendar schedules
+// fire across clock changes as docs/scheduled-task-access.md ("Missed and
+// repeated fires") says: a skipped local time at the first instant after the
+// skip, a repeated one at both copies (the fire claim merges the second).
 
 const at = (iso: string) => Date.parse(iso);
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -20,10 +24,41 @@ const daily = (timeZone: string, hour: number, minute: number): ScheduledTaskSch
   ({ type: "calendar", timeZone, hour, minute }) as ScheduledTaskScheduleSpec;
 
 describe("calendar schedules across daylight saving time", () => {
-  test("Europe/Oslo spring forward skips the missing 02:30", () => {
+  test("Europe/Oslo spring forward fires the missing 02:30 at 03:00", () => {
     expect(
       times(daily("Europe/Oslo", 2, 30), "2026-03-27T12:00:00Z", "2026-03-31T12:00:00Z"),
-    ).toEqual(["2026-03-28T01:30:00.000Z", "2026-03-30T00:30:00.000Z", "2026-03-31T00:30:00.000Z"]);
+    ).toEqual([
+      "2026-03-28T01:30:00.000Z",
+      "2026-03-29T01:00:00.000Z",
+      "2026-03-30T00:30:00.000Z",
+      "2026-03-31T00:30:00.000Z",
+    ]);
+  });
+
+  test("a skipped local time fires only on the days the schedule runs", () => {
+    const weekdays = (daysOfWeek: string[]) =>
+      ({
+        type: "calendar",
+        timeZone: "Europe/Oslo",
+        hour: 2,
+        minute: 30,
+        daysOfWeek,
+      }) as ScheduledTaskScheduleSpec;
+    // 2027-03-28 is a Sunday.
+    expect(times(weekdays(["SUNDAY"]), "2027-03-20T00:00:00Z", "2027-04-05T00:00:00Z")).toEqual([
+      "2027-03-21T01:30:00.000Z",
+      "2027-03-28T01:00:00.000Z",
+      "2027-04-04T00:30:00.000Z",
+    ]);
+    expect(times(weekdays(["SATURDAY"]), "2027-03-26T00:00:00Z", "2027-03-30T00:00:00Z")).toEqual([
+      "2027-03-27T01:30:00.000Z",
+    ]);
+  });
+
+  test("Lord Howe's half-hour skip fires 02:15 at 02:30, not 02:45", () => {
+    expect(
+      times(daily("Australia/Lord_Howe", 2, 15), "2026-10-03T12:00:00Z", "2026-10-04T12:00:00Z"),
+    ).toEqual(["2026-10-03T15:30:00.000Z"]);
   });
 
   test("Europe/Oslo fall back fires 02:30 once, on the second (CET) copy", () => {
@@ -32,16 +67,16 @@ describe("calendar schedules across daylight saving time", () => {
     ).toEqual(["2026-10-24T00:30:00.000Z", "2026-10-25T01:30:00.000Z", "2026-10-26T01:30:00.000Z"]);
   });
 
-  test("Europe/Oslo fall back fires 01:30 twice, as Temporal does", () => {
+  test("Europe/Oslo fall back fires 01:30 once (Temporal also fires it at 02:30 summer time)", () => {
     expect(
       times(daily("Europe/Oslo", 1, 30), "2026-10-24T12:00:00Z", "2026-10-25T12:00:00Z"),
-    ).toEqual(["2026-10-24T23:30:00.000Z", "2026-10-25T00:30:00.000Z"]);
+    ).toEqual(["2026-10-24T23:30:00.000Z"]);
   });
 
-  test("America/New_York spring forward skips the missing 02:30", () => {
+  test("America/New_York spring forward fires the missing 02:30 at 03:00", () => {
     expect(
       times(daily("America/New_York", 2, 30), "2026-03-07T00:00:00Z", "2026-03-09T12:00:00Z"),
-    ).toEqual(["2026-03-07T07:30:00.000Z", "2026-03-09T06:30:00.000Z"]);
+    ).toEqual(["2026-03-07T07:30:00.000Z", "2026-03-08T07:00:00.000Z", "2026-03-09T06:30:00.000Z"]);
   });
 
   test("America/New_York fall back fires 01:30 twice and 02:30 once", () => {
@@ -51,6 +86,44 @@ describe("calendar schedules across daylight saving time", () => {
     expect(
       times(daily("America/New_York", 2, 30), "2026-10-31T12:00:00Z", "2026-11-01T12:00:00Z"),
     ).toEqual(["2026-11-01T07:30:00.000Z"]);
+  });
+
+  test("the clocks show a local time twice only during the repeated hour", () => {
+    const repeated = (timeZone: string, when: string) => repeatedLocalTime(timeZone, at(when));
+    // Oslo repeats 02:00-03:00 on 31 October 2027 (00:00-02:00 UTC).
+    expect(repeated("Europe/Oslo", "2027-10-30T23:59:59Z")).toBe(false);
+    expect(repeated("Europe/Oslo", "2027-10-31T00:00:00Z")).toBe(true);
+    expect(repeated("Europe/Oslo", "2027-10-31T01:30:00Z")).toBe(true);
+    expect(repeated("Europe/Oslo", "2027-10-31T02:00:00Z")).toBe(false);
+    expect(repeated("Europe/Oslo", "2027-03-28T01:30:00Z")).toBe(false);
+    expect(repeated("America/New_York", "2027-11-07T06:59:00Z")).toBe(true);
+    expect(repeated("UTC", "2027-10-31T01:00:00Z")).toBe(false);
+  });
+
+  test("the next fire does not depend on where the search starts", () => {
+    // Temporal's search from inside a repeated hour can answer a later local
+    // time (Oslo's 02:30 at 03:30); the tick and a handover start anywhere.
+    for (const [schedule, fromIso, toIso] of [
+      [daily("Europe/Oslo", 2, 30), "2027-10-30T12:00:00Z", "2027-11-01T12:00:00Z"],
+      [daily("Europe/Oslo", 1, 30), "2027-10-30T12:00:00Z", "2027-11-01T12:00:00Z"],
+      [daily("America/New_York", 1, 30), "2027-11-06T12:00:00Z", "2027-11-08T12:00:00Z"],
+      [daily("Europe/Oslo", 2, 30), "2027-03-27T12:00:00Z", "2027-03-29T12:00:00Z"],
+      [daily("Australia/Lord_Howe", 1, 45), "2027-04-03T00:00:00Z", "2027-04-05T00:00:00Z"],
+    ] as const) {
+      const spec = compileScheduledTaskSpec(schedule)!;
+      const sequence = scheduleMatchingTimes(
+        schedule,
+        at(fromIso) - 86_400_000,
+        at(toIso) + 2 * 86_400_000,
+      );
+      for (let cursor = at(fromIso); cursor < at(toIso); cursor += 7 * 60_000 + 13_000) {
+        const expected = sequence.find((time) => time > cursor) ?? null;
+        expect({ cursor: iso(cursor), next: nextScheduleTimeMs(spec, cursor) }).toEqual({
+          cursor: iso(cursor),
+          next: expected,
+        });
+      }
+    }
   });
 });
 
@@ -88,24 +161,26 @@ describe("calendar schedules", () => {
     ]);
   });
 
-  test("a skipped calendar day still makes progress", () => {
-    // Pacific/Apia skipped 2011-12-30; Temporal's GetNextTime answers its
-    // own input there forever.
+  test("a skipped calendar day fires when the clocks moved and goes on", () => {
+    // Pacific/Apia skipped 2011-12-30 (Temporal's GetNextTime answers its
+    // own input there forever); its midnight fires at 31 December 00:00.
     const spec = compileScheduledTaskSpec(daily("Pacific/Apia", 0, 0))!;
     const first = nextScheduleTimeAfterMs(spec, at("2011-12-29T09:00:00Z"));
     expect(first).toBe(at("2011-12-29T10:00:00Z"));
-    const second = nextScheduleTimeAfterMs(spec, first!);
-    expect(second).not.toBeNull();
-    expect(second!).toBeGreaterThan(first!);
-    // Temporal itself never fires again here; the tick resumes at a later midnight.
-    expect(second!).toBeLessThanOrEqual(at("2012-01-01T10:00:00Z"));
+    expect(nextScheduleTimeAfterMs(spec, first!)).toBe(at("2011-12-30T10:00:00Z"));
+    expect(nextScheduleTimeMs(spec, at("2011-12-30T10:00:00Z"))).toBe(at("2011-12-31T10:00:00Z"));
     expect(
       scheduleMatchingTimes(
         daily("Pacific/Apia", 0, 0),
         at("2011-12-29T00:00:00Z"),
         at("2012-01-02T00:00:00Z"),
-      ).length,
-    ).toBe(1_000);
+      ).map(iso),
+    ).toEqual([
+      "2011-12-29T10:00:00.000Z",
+      "2011-12-30T10:00:00.000Z",
+      "2011-12-31T10:00:00.000Z",
+      "2012-01-01T10:00:00.000Z",
+    ]);
   });
 });
 
