@@ -15,7 +15,7 @@
 -- `superseded_by_item_id` set, so only the current note stays open, counts
 -- and alerts the phone. Notes posted by the same turn never replace each
 -- other, nor do connection cards (which wait on the person) or notes sent to
--- another member. The current note keeps a replaced note's snooze. A note
+-- another member. A repeat keeps the snooze of the note it repeats. A note
 -- that repeats the title and message of a replaced note the person has not
 -- read alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
@@ -547,11 +547,13 @@ BEGIN
         )
         SELECT coalesce(bool_or(replaced.unread
               AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
-            max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()),
+            max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()
+              AND replaced.title = v_item.title AND replaced.body = v_item.body),
             coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer
           INTO v_repeat, v_snooze, v_replaced
         FROM replaced;
-        -- A time-sensitive note breaks through a snooze; any other keeps it.
+        -- A repeat keeps the snooze of the note it repeats; a changed or
+        -- time-sensitive note breaks through.
         IF v_urgent THEN
           v_snooze := NULL;
         END IF;

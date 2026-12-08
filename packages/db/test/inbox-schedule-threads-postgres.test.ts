@@ -442,35 +442,46 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect(open.find((entry) => entry.title === "Answer to your question")!.thread).toBeNull();
   });
 
-  test("the current note keeps a replaced note's snooze, unless it is time-sensitive", async () => {
+  test("a repeat keeps the snooze of the note it repeats; a change or a time-sensitive note breaks through", async () => {
     if (!client) return;
     const owner = await person("snooze");
     const task = await schedule(owner, "new_session_per_run");
-    const first = await run(owner, task.id, "first");
-    await note(owner, first.chat.id, first.turnId, { key: "r", title: "Report 1" });
-    const [snoozed] = await openNotes(owner);
-    const [snooze] = await owned!.admin<Array<{ until: Date }>>`
-      update opengeni_private.inbox_items set snoozed_until = now() + interval '1 day'
-      where id = ${snoozed!.id} returning snoozed_until as until`;
-    const until = snooze!.until;
-    const second = await run(owner, task.id, "second");
-    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Report 2" });
-    const [kept] = await openNotes(owner);
-    expect(kept!.title).toBe("Report 2");
-    expect(Date.parse(kept!.snoozedUntil!)).toBe(until.getTime());
-    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Report 1"]);
+    const snooze = async () => {
+      const [open] = await openNotes(owner);
+      const [row] = await owned!.admin<Array<{ until: Date }>>`
+        update opengeni_private.inbox_items set snoozed_until = now() + interval '1 day'
+        where id = ${open!.id} returning snoozed_until as until`;
+      return row!.until;
+    };
+    const post = async (label: string, title: string, urgency?: "time_sensitive") => {
+      const posted = await run(owner, task.id, label);
+      await note(owner, posted.chat.id, posted.turnId, {
+        key: "r",
+        title,
+        ...(urgency ? { urgency } : {}),
+      });
+      const open = await openNotes(owner);
+      expect(open).toHaveLength(1);
+      return open[0]!;
+    };
 
-    const third = await run(owner, task.id, "third");
-    await note(owner, third.chat.id, third.turnId, {
-      key: "r",
-      title: "Report 3",
-      urgency: "time_sensitive",
-    });
-    const [urgent] = await openNotes(owner);
-    expect(urgent!.title).toBe("Report 3");
-    expect(urgent!.snoozedUntil).toBeNull();
-    expect(urgent!.thread!.earlierCount).toBe(2);
-    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Report 1", "Report 3"]);
+    await post("first", "Report");
+    const until = await snooze();
+    const repeat = await post("second", "Report");
+    expect(Date.parse(repeat.snoozedUntil!)).toBe(until.getTime());
+
+    const changed = await post("third", "Report: failed");
+    expect(changed.snoozedUntil).toBeNull();
+
+    await snooze();
+    const urgent = await post("fourth", "Report: failed", "time_sensitive");
+    expect(urgent.snoozedUntil).toBeNull();
+    expect(urgent.thread!.earlierCount).toBe(3);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Report",
+      "Report: failed",
+      "Report: failed",
+    ]);
   });
 
   test("a repeat alerts again once the last one was read, or when it is time-sensitive", async () => {

@@ -18,6 +18,7 @@ import { OpenGeniContext } from "./session-context";
 import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
+import { createLiveReconnectTracker } from "./live-reconnect";
 import {
   OpenGeniMessagesProvider,
   useOpenGeniText,
@@ -237,10 +238,13 @@ export function OpenGeniProvider({
       return;
     }
     const controller = new AbortController();
+    const liveAgain = createLiveReconnectTracker();
     const setConnectionState = (state: StreamConnectionState) => {
       setWorkspaceControlConnectionState(state);
       setWorkspaceInteractionConnectionState(state);
       if (state !== "live") setWorkspaceSessionListEvent(null);
+      // A new stream gets no inbox hint; re-read what changed while it was down.
+      if (liveAgain(state)) setInboxRevision((revision) => revision + 1);
     };
     setConnectionState("connecting");
     void (async () => {
