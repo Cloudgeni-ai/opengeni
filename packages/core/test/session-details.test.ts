@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { SessionDetailsResponse } from "@opengeni/contracts";
+import {
+  decodeContextParts,
+  encodeContextParts,
+  ModelContextUsageSummary,
+  SessionDetailsResponse,
+} from "@opengeni/contracts";
 import {
   scaleContextParts,
   SessionDetailsCache,
@@ -13,6 +18,37 @@ const sum = (parts: { tokens: number }[] | null) =>
   (parts ?? []).reduce((total, part) => total + part.tokens, 0);
 
 describe("session details", () => {
+  test("stored parts are a fixed-order array; later versions' extra parts are ignored", () => {
+    const encoded = encodeContextParts([
+      { id: "conversation", estimatedTokens: 120 },
+      { id: "tools", estimatedTokens: 40 },
+    ]);
+    expect(encoded).toEqual([0, 40, 0, 120, 0, 0, 0]);
+    expect(decodeContextParts(encoded).filter((part) => part.estimatedTokens > 0)).toEqual([
+      { id: "tools", estimatedTokens: 40 },
+      { id: "conversation", estimatedTokens: 120 },
+    ]);
+    expect(decodeContextParts([1, 2, 3, 4, 5, 6, 7, 99]).map((part) => part.id)).toEqual([
+      "instructions",
+      "tools",
+      "skills",
+      "conversation",
+      "tool_results",
+      "files",
+      "other",
+    ]);
+    expect(
+      ModelContextUsageSummary.safeParse({
+        v: 1,
+        inputTokens: 10,
+        windowTokens: null,
+        compactAtTokens: null,
+        parts: [1, 2, 3, 4, 5, 6, 7, 99],
+        later: true,
+      }).success,
+    ).toBe(true);
+  });
+
   test("parts scale to the provider's count exactly, largest first", () => {
     const parts = scaleContextParts(
       [
@@ -75,7 +111,7 @@ describe("session details", () => {
       inputTokens: 4_200,
       windowTokens: 400_000,
       compactAtTokens: 360_000,
-      parts: [{ id: "tools" as const, estimatedTokens: 10 }],
+      parts: [0, 10],
     };
     const context = sessionDetailsContext(4_200, {
       occurredAt: "2026-12-08T10:00:00.000Z",

@@ -6290,7 +6290,9 @@ the server cannot know honestly is null.
   from the one parse the snapshot already makes. Items the text estimate
   cannot measure get a nominal size (images and documents a typical size,
   encrypted reasoning by its length); tool definitions loaded by tool search
-  count as tools. The summary is recorded on that response's
+  count as tools. Parts are stored as a number array in a fixed id order
+  (`SESSION_CONTEXT_PART_IDS`); readers ignore trailing values they don't
+  know. The summary is recorded on that response's
   `model_call_facts.context_summary` together with the provider-reported input
   tokens that become `lastInputTokens`, in the same usage write.
 - The read takes the latest fact row with a summary, one small row by the

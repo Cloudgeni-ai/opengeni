@@ -45,7 +45,7 @@ describe("provider request context parts", () => {
     expect(parts.tool_results!.estimatedTokens).toBeGreaterThan(100);
     // The image and the encrypted reasoning get nominal sizes, not zero.
     // (The image's nominal size plus its message's "user" role.)
-    expect(parts.files!.estimatedTokens).toBe(1_000 + estimateTextTokens("user"));
+    expect(parts.files!.estimatedTokens).toBe(1_000 + 1);
     // Request settings are not context.
     expect(parts.other).toBeUndefined();
     // Every measured input item is accounted for exactly once, plus the nominal ones.
@@ -80,9 +80,8 @@ describe("provider request context parts", () => {
     const parts = byId(contextParts);
     expect(parts.conversation!.estimatedTokens).toBe(1_000);
     // The base64 image data is not counted as text.
-    expect(parts.files!.estimatedTokens).toBe(
-      1_000 + estimateTextTokens("look ".repeat(400)) + estimateTextTokens("user"),
-    );
+    // Text beside the image at characters / 4, plus the "user" role.
+    expect(parts.files!.estimatedTokens).toBe(1_000 + 500 + 1);
   });
 
   test("tool definitions loaded by tool search count as tools, not tool results", () => {

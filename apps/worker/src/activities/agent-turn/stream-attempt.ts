@@ -162,6 +162,7 @@ import {
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
+  encodeContextParts,
   resolveWorkspaceAgentHumanInputEnabled,
   withPublicApprovalFields,
   type RetainedArtifactMetadata,
@@ -1411,7 +1412,7 @@ export async function runTurnStreamAttempt(
                   ? requestSettings.contextWindowTokens
                   : null,
               compactAtTokens: compactionThresholdTokens(requestSettings) || null,
-              parts: capture?.contextParts ?? null,
+              parts: capture?.contextParts ? encodeContextParts(capture.contextParts) : null,
             };
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,

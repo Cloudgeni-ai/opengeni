@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { SessionDetailsResponse } from "@opengeni/contracts";
+import { encodeContextParts, SessionDetailsResponse } from "@opengeni/contracts";
 import type { SessionWorkflowClient } from "@opengeni/core";
 import {
   claimSessionWorkForAttempt,
@@ -244,7 +244,7 @@ test("a chat's details come from its latest captured request and the provider's 
       inputTokens: 9_123,
       windowTokens: 272_000,
       compactAtTokens: 244_800,
-      parts: capture.contextParts,
+      parts: capture.contextParts ? encodeContextParts(capture.contextParts) : null,
     },
     occurredAt: new Date("2026-12-08T10:00:00.000Z"),
   });

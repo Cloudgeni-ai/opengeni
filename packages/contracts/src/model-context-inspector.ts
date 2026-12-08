@@ -161,10 +161,40 @@ export const SessionModelContextResponse = /* @__PURE__ */ defineSchema(() =>
 export type SessionModelContextResponse = z.infer<typeof SessionModelContextResponse>;
 
 /** What a share of a chat's context is spent on, for the chat's Details panel. */
+export const SESSION_CONTEXT_PART_IDS = [
+  "instructions",
+  "tools",
+  "skills",
+  "conversation",
+  "tool_results",
+  "files",
+  "other",
+] as const;
 export const SessionContextPartId = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["instructions", "tools", "skills", "conversation", "tool_results", "files", "other"]),
+  z.enum(SESSION_CONTEXT_PART_IDS),
 );
 export type SessionContextPartId = z.infer<typeof SessionContextPartId>;
+
+/** One part's local estimate, before it is scaled to the provider's count. */
+export type EstimatedContextPart = { id: SessionContextPartId; estimatedTokens: number };
+
+/** Stored form of parts: estimates in `SESSION_CONTEXT_PART_IDS` order. */
+export function encodeContextParts(parts: readonly EstimatedContextPart[]): number[] {
+  const values = SESSION_CONTEXT_PART_IDS.map(() => 0);
+  for (const part of parts) {
+    const index = SESSION_CONTEXT_PART_IDS.indexOf(part.id);
+    if (index >= 0) values[index]! += part.estimatedTokens;
+  }
+  return values;
+}
+
+/** Reads stored parts; values past the known ids (a later version's parts) are ignored. */
+export function decodeContextParts(values: readonly number[]): EstimatedContextPart[] {
+  return SESSION_CONTEXT_PART_IDS.slice(0, values.length).map((id, index) => ({
+    id,
+    estimatedTokens: values[index]!,
+  }));
+}
 
 /**
  * Content-free summary of one model call's request, stored with the call's
@@ -172,8 +202,9 @@ export type SessionContextPartId = z.infer<typeof SessionContextPartId>;
  * provider's count for that same request, which pairs the summary with the
  * chat's latest input tokens. `parts` are local estimates of the request
  * (items whose size cannot be measured, such as images or encrypted
- * reasoning, at a nominal size), null when its body was unavailable. Readers
- * accept later versions' extra fields.
+ * reasoning, at a nominal size) in `SESSION_CONTEXT_PART_IDS` order (see
+ * `encodeContextParts`), null when its body was unavailable. Readers accept
+ * later versions' extra fields and extra trailing parts.
  */
 export const ModelContextUsageSummary = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -184,15 +215,7 @@ export const ModelContextUsageSummary = /* @__PURE__ */ defineSchema(() =>
     windowTokens: primitives.positiveInteger.nullable(),
     /** The effective auto-compaction threshold of the run. */
     compactAtTokens: primitives.positiveInteger.nullable(),
-    parts: z
-      .array(
-        z.object({
-          id: SessionContextPartId,
-          estimatedTokens: primitives.nonnegativeInteger,
-        }),
-      )
-      .max(7)
-      .nullable(),
+    parts: z.array(primitives.nonnegativeInteger).max(32).nullable(),
   }),
 );
 export type ModelContextUsageSummary = z.infer<typeof ModelContextUsageSummary>;

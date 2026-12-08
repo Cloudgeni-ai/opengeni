@@ -1,6 +1,8 @@
 import type { Settings } from "@opengeni/config";
 import {
+  decodeContextParts,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  type EstimatedContextPart,
   type ModelContextContributionSummary,
   type ModelContextUsageSummary,
   type Session,
@@ -47,7 +49,7 @@ const BUILT_IN_MCP_SERVER_IDS = new Set(["opengeni", "files", "docs"]);
  * first, zero parts omitted.
  */
 export function scaleContextParts(
-  parts: NonNullable<ModelContextUsageSummary["parts"]>,
+  parts: readonly EstimatedContextPart[],
   usedTokens: number,
 ): { id: SessionContextPartId; tokens: number }[] | null {
   if (!Number.isSafeInteger(usedTokens) || usedTokens <= 0 || parts.length === 0) return null;
@@ -85,7 +87,10 @@ export function sessionDetailsContext(
     return null;
   const summary = latest?.summary ?? null;
   const paired = summary !== null && summary.inputTokens === lastInputTokens;
-  const parts = paired && summary.parts ? scaleContextParts(summary.parts, lastInputTokens) : null;
+  const parts =
+    paired && summary.parts
+      ? scaleContextParts(decodeContextParts(summary.parts), lastInputTokens)
+      : null;
   return {
     usedTokens: lastInputTokens,
     windowTokens: summary?.windowTokens ?? null,

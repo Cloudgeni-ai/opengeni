@@ -52,10 +52,7 @@ const draft: ModelCallContextSummaryDraft = {
   v: 1,
   windowTokens: 272_000,
   compactAtTokens: 244_800,
-  parts: [
-    { id: "conversation", estimatedTokens: 120 },
-    { id: "tools", estimatedTokens: 40 },
-  ],
+  parts: [0, 40, 0, 120, 0, 0, 0],
 };
 
 async function respond(input: {
