@@ -75,9 +75,9 @@ if [ -n "${REFRESH:-}" ]; then
   issue_certificates
   # Any new value, a blank one included, runs the full bootstrap, which
   # applies it or, if the app would refuse it, puts the current code back in
-  # the secret.
+  # the secret. A rotation that failed part way runs again.
   code=$(secret_get "$SETUP_CODE_SECRET" | trim)
-  [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
+  [ -e "$sec/setup-code.pending" ] || [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
   log "the setup code changed in its secret"
 fi
 
@@ -167,10 +167,16 @@ if [ -n "$code" ] && ! valid_setup_code "$code"; then
   log "the setup code in its secret isn't 16 or more letters, digits or symbols without spaces: ignoring it"
   code=""
 fi
+# A new code reaches the app only once the pods restart; until then the
+# marker makes every run (refreshes included) finish the rotation.
 rotated=""
+[ -e "$sec/setup-code.pending" ] && rotated=1
 if [ -n "$code" ]; then
   if [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ]; then
-    [ -s "$sec/setup-code" ] && rotated=1
+    if [ -s "$sec/setup-code" ]; then
+      rotated=1
+      touch "$sec/setup-code.pending"
+    fi
     printf %s "$code" >"$sec/setup-code"
   fi
 else
@@ -349,6 +355,7 @@ esac
 helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
 [ -z "$rotated" ] || k rollout restart deploy
 for d in $(k get deploy -o name); do k rollout status "$d" --timeout 15m; done
+rm -f "$sec/setup-code.pending"
 mark chart
 
 log Caddy

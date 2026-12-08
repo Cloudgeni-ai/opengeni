@@ -212,8 +212,8 @@ Add or change a secret value, then restart Opengeni to pick it up:
 ```bash
 kubectl -n opengeni patch secret opengeni-runtime --type merge \
   -p '{"stringData":{"OPENGENI_OPENAI_API_KEY":"sk-..."}}'
-kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-  deploy/opengeni-worker-turns deploy/opengeni-worker-control
+kubectl -n opengeni rollout restart deployment \
+  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
 ```
 
 The chart never overwrites keys you add to this Secret.
@@ -314,7 +314,7 @@ endpoint.
 add `OPENGENI_RESEND_API_KEY` to the Secret.
 
 A failed email is logged by the API with the provider's error and what to
-change: `kubectl -n opengeni logs deploy/opengeni-api | grep ManagedEmail`.
+change: `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 | grep ManagedEmail`.
 
 ### Sign in with Microsoft / Entra ID
 
@@ -350,8 +350,8 @@ can connect its Entra ID tenant for single sign-on.
    the new Secret values:
 
    ```bash
-   kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-     deploy/opengeni-worker-turns deploy/opengeni-worker-control
+   kubectl -n opengeni rollout restart deployment \
+     -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
    ```
 
    The sign-in page then offers **Sign in with Microsoft**. New accounts still
@@ -406,8 +406,8 @@ kubectl -n opengeni patch secret opengeni-runtime --type merge -p "$(jq -n \
   '{stringData: {OPENGENI_GITHUB_APP_ID: $id, OPENGENI_GITHUB_CLIENT_ID: $client,
     OPENGENI_GITHUB_CLIENT_SECRET: $secret, OPENGENI_GITHUB_APP_SLUG: $slug,
     OPENGENI_GITHUB_WEBHOOK_SECRET: $hook, OPENGENI_GITHUB_APP_PRIVATE_KEY: $key}}')"
-kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-  deploy/opengeni-worker-turns deploy/opengeni-worker-control
+kubectl -n opengeni rollout restart deployment \
+  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
 ```
 
 Then open the repository picker in a chat's composer, expand **GitHub App**
@@ -533,7 +533,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |
-| Emails don't arrive | `kubectl -n opengeni logs deploy/opengeni-api \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
+| Emails don't arrive | `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
 | Bedrock chats fail with "could not get AWS credentials" | On EC2, set the metadata hop limit to 2 (see [Models](#models)) and check the instance role. |
 | A chat waits for a sandbox | Connect a machine under **Settings → Machines**, or set `OPENGENI_SANDBOX_BACKEND: none`. |
 | Right after an install with compute, chats fail with "no such image: opengeni" | The first sandbox image is still being built on the host. Wait a few minutes and try again. |
