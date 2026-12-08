@@ -105,7 +105,10 @@ describe("API GitHub browser pages", () => {
       OPENGENI_GITHUB_APP_PRIVATE_KEY: "-----BEGIN-----\nkey\n<end>",
     });
     expect(html).toContain("kubectl -n opengeni patch secret opengeni-runtime");
-    expect(html).toContain("deploy/opengeni-worker-control");
+    // Restarted by component label, whatever the release is called.
+    expect(html).toContain(
+      "rollout restart deployment \\\n  -l &#39;app.kubernetes.io/component in (api,web,worker-turns,worker-control)&#39;",
+    );
     // JSON keeps the key's line breaks escaped, and HTML escapes the rest.
     expect(html).toContain("&quot;-----BEGIN-----\\nkey\\n&lt;end&gt;&quot;");
     expect(html).not.toContain("Add these values to .env");
