@@ -18,11 +18,18 @@ import { RailProvider } from "@opengeni/react/app/components/rail/rail-context";
 import { RailSurface, ShellRail, RailBrandRow, RailBrandMark } from "@opengeni/react/app/components/rail/rail-surface";
 import { PrimaryNav, SessionShellSlotsProvider } from "@opengeni/react/app/components/rail/rail-sections";
 import { SessionHeader } from "@opengeni/react/app/components/rail/session-header";
+import { ChatDetailsPanel } from "@opengeni/react/app/components/session/chat-details-panel";
 import { Button } from "@opengeni/react/ui/button";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
 import { labScenarios } from "@opengeni/react/testing";
 import { cn } from "@opengeni/react/app/lib/utils";
 import {
+  GaugeIcon,
+  GitBranchIcon,
+  LibraryIcon,
+  ListIcon,
+  PlugIcon,
+  ScrollTextIcon,
   ChevronDownIcon,
   FilesIcon,
   GitCompareArrowsIcon,
@@ -240,8 +247,50 @@ function placeholderPanel(label: string) {
 }
 
 /** The session's dock tabs as the session route builds them (contents simplified). */
+function WorkbenchDetails() {
+  return (
+    <ChatDetailsPanel
+      environment={[
+        { id: "machine", icon: <MonitorIcon />, label: "Cloud sandbox", detail: "Running", onOpen: () => undefined },
+        { id: "repo", icon: <GitBranchIcon />, label: "Cloudgeni-ai/opengeni", detail: "fix/checkout-index" },
+        { id: "instructions", icon: <ScrollTextIcon />, label: "Instructions", detail: "2 active", onOpen: () => undefined },
+        { id: "knowledge", icon: <LibraryIcon />, label: "Knowledge", detail: "Automatic", onOpen: () => undefined },
+        {
+          id: "connections",
+          icon: <PlugIcon />,
+          label: "Connections",
+          detail: "1 to reconnect",
+          attention: true,
+          onOpen: () => undefined,
+        },
+      ]}
+      usage={{ id: "usage", icon: <GaugeIcon />, label: "Usage limit", detail: "$4.20 of $20", onOpen: () => undefined }}
+      context={{
+        usedTokens: 68_400,
+        windowTokens: 200_000,
+        parts: [
+          { id: "messages", label: "Messages", tokens: 31_200 },
+          { id: "tools", label: "Tools", tokens: 18_600 },
+          { id: "instructions", label: "Instructions", tokens: 9_800 },
+          { id: "skills", label: "Skills", tokens: 5_100 },
+          { id: "knowledge", label: "Knowledge", tokens: 3_700 },
+        ],
+        compactNote: "Compacts automatically near the limit",
+        onInspect: () => undefined,
+      }}
+    />
+  );
+}
+
 export function workbenchTabs(): WorkspaceTab[] {
   return [
+    {
+      id: "details",
+      label: "Details",
+      icon: <ListIcon />,
+      optional: true,
+      content: <WorkbenchDetails />,
+    },
     {
       id: "changes",
       label: "Changes",
