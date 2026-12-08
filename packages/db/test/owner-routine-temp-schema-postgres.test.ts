@@ -338,14 +338,17 @@ for (const schema of ["og_data", "public"]) {
         // One 1866 would have appended pg_temp to, and one of its probes.
         const swept = "opengeni_private.list_due_event_source_feeds_v1(integer)";
         const probe = "opengeni_private.maintenance_probe_sessions_sync()";
-        // Two of the 27 whose path is no longer what the migration expects.
+        // Two of the 27 whose path is no longer exactly `pg_catalog`.
         const tempFirst = "opengeni_private.session_workflow_wakes_due_v1()";
         const widened = "opengeni_private.sandbox_lease_reaper_due_v1()";
+        // One that names a session's own temporary schema outright.
+        const sessionTemp = "opengeni_private.list_due_workspace_pause_timers(integer)";
         const original = {
           swept: await pathOf(swept),
           probe: await pathOf(probe),
           tempFirst: await pathOf(tempFirst),
           widened: await pathOf(widened),
+          sessionTemp: await pathOf(sessionTemp),
         };
         expect(original.swept).toMatch(/, pg_temp$/);
         expect(original.probe).toBe(`pg_catalog, ${schema}, pg_temp`);
@@ -356,6 +359,7 @@ for (const schema of ["og_data", "public"]) {
           await setPath(tx, probe, "pg_catalog");
           await setPath(tx, tempFirst, "pg_temp, pg_catalog");
           await setPath(tx, widened, `pg_catalog, ${schema}`);
+          await setPath(tx, sessionTemp, "pg_catalog, pg_temp_3");
         });
         const warnings: string[] = [];
         const warned = postgres(database!.ownerUrl, {
@@ -368,10 +372,12 @@ for (const schema of ["og_data", "public"]) {
           expect(await pathOf(swept)).toBe(original.swept);
           expect(await pathOf(probe)).toBe(original.probe);
           expect(await pathOf(tempFirst)).toBe("pg_temp, pg_catalog");
-          expect(await pathOf(widened)).toBe(`pg_catalog, ${schema}`);
+          // A listed routine whose path drifted gets pg_temp appended too.
+          expect(await pathOf(widened)).toBe(`pg_catalog, ${schema}, pg_temp`);
+          expect(await pathOf(sessionTemp)).toBe("pg_catalog, pg_temp_3");
           expect(warnings.filter((message) => message.includes("left alone")).sort()).toEqual([
             expect.stringContaining(
-              "sandbox_lease_reaper_due_v1() no longer pins exactly pg_catalog",
+              "list_due_workspace_pause_timers(integer) lists pg_temp other than once and last",
             ),
             expect.stringContaining(
               "session_workflow_wakes_due_v1() lists pg_temp other than once and last",
@@ -385,8 +391,59 @@ for (const schema of ["og_data", "public"]) {
           await database!.admin.begin(async (tx) => {
             await setPath(tx, tempFirst, original.tempFirst);
             await setPath(tx, widened, original.widened);
+            await setPath(tx, sessionTemp, original.sessionTemp);
           });
         }
+        expect(await routineState()).toEqual(state);
+      },
+      120_000,
+    );
+
+    realTest(
+      "1895 leaves a missing, re-owned, unpinned or unparseable routine alone with a warning",
+      async () => {
+        const [missing, reowned, unpinned] = catalogOnlyRoutines(schema);
+        const unparseable = "opengeni_private.list_due_event_source_feeds_v1(integer)";
+        const state = await routineState();
+        const warnings: string[] = [];
+        const admin = postgres(database!.adminUrl, {
+          max: 1,
+          onnotice: (notice) => warnings.push(String(notice.message)),
+          connection: { search_path: schema },
+        });
+        const rollback = new Error("roll back");
+        try {
+          await admin
+            .begin(async (tx) => {
+              const name = missing!.split("(")[0]!.split(".").pop()!;
+              await tx.unsafe(`alter routine ${missing} rename to ${name}_renamed`);
+              await tx.unsafe(`alter routine ${reowned} owner to current_user`);
+              await tx.unsafe(`alter routine ${unpinned} reset search_path`);
+              // PostgreSQL accepts a quoted name with a comma; the migration
+              // cannot split it safely.
+              await tx.unsafe(
+                `alter routine ${unparseable} set search_path = pg_catalog, "odd,name"`,
+              );
+              await tx.unsafe(PIN_MIGRATION);
+              throw rollback;
+            })
+            .catch((error: unknown) => {
+              if (error !== rollback) throw error;
+            });
+        } finally {
+          await admin.end();
+        }
+        expect(warnings.filter((message) => message.includes("left alone")).sort()).toEqual(
+          [
+            `owner routine ${missing} is missing; left alone`,
+            `${reowned} is no longer owned by the migration owner; left alone`,
+            `${unpinned} no longer pins a search_path; left alone`,
+            `${unparseable} has a search_path this migration cannot parse: pg_catalog, "odd,name"; left alone`,
+          ].sort(),
+        );
+        expect(warnings).toContainEqual(
+          "4 owner routines were left without pg_temp last; see the warnings above",
+        );
         expect(await routineState()).toEqual(state);
       },
       120_000,

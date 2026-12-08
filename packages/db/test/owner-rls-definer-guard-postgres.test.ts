@@ -288,11 +288,60 @@ function searchPathEntries(setting: string): string[] {
 function listsTempLast(setting: string | null): boolean {
   if (setting === null) return false;
   const entries = searchPathEntries(setting);
-  return (
-    entries.length > 1 &&
-    entries.indexOf("pg_temp") === entries.length - 1 &&
-    entries.filter((entry) => entry === "pg_temp").length === 1
-  );
+  // A session's own temporary schema (pg_temp_N) named outright is searched
+  // where it stands, so it counts as pg_temp.
+  const temporary = entries.filter((entry) => entry === "pg_temp" || /^pg_temp_\d+$/.test(entry));
+  return entries.length > 1 && entries.at(-1) === "pg_temp" && temporary.length === 1;
+}
+
+// Where a body sets search_path itself (set_config('search_path', ...) or
+// SET [LOCAL] search_path), the path it sets, unless that ends in a literal
+// pg_temp. Later statements resolve names with that path.
+function pathChangesWithoutTempLast(source: string): string[] {
+  const list = tokens(source);
+  const found: string[] = [];
+  const endsInTemp = (path: Token[]) => {
+    const last = path.at(-1);
+    if (last?.kind === "string") return /(^|,)\s*"?pg_temp"?\s*$/.test(last.text);
+    return last?.kind === "word" && last.text === "pg_temp";
+  };
+  list.forEach((token, index) => {
+    if (
+      token.kind === "word" &&
+      token.text === "set_config" &&
+      list[index + 1]?.text === "(" &&
+      list[index + 2]?.kind === "string" &&
+      list[index + 2]!.text.toLowerCase() === "search_path"
+    ) {
+      // The second argument: everything up to the comma before the third.
+      const path: Token[] = [];
+      let depth = 0;
+      for (let at = index + 4; at < list.length; at++) {
+        const item = list[at]!;
+        if (item.text === "(") depth++;
+        if (item.text === ")") depth--;
+        if (depth === 0 && item.text === ",") break;
+        if (depth < 0) break;
+        path.push(item);
+      }
+      if (!endsInTemp(path)) found.push(path.map((item) => item.text).join(" "));
+      return;
+    }
+    if (
+      token.kind === "word" &&
+      token.text === "set" &&
+      (list[index + 1]?.text === "search_path" ||
+        (list[index + 1]?.text === "local" && list[index + 2]?.text === "search_path"))
+    ) {
+      const start = list[index + 1]?.text === "local" ? index + 4 : index + 3;
+      const path: Token[] = [];
+      for (let at = start; at < list.length && list[at]!.text !== ";"; at++) {
+        path.push(list[at]!);
+      }
+      if (!endsInTemp(path)) found.push(path.map((item) => item.text).join(" "));
+    }
+  });
+  return found;
 }
 
 type Token = { kind: "word" | "quoted" | "string" | "symbol"; text: string };
@@ -379,7 +428,8 @@ function namesThroughPath(source: string, names: ReadonlySet<string>): string[] 
         before?.text !== "." &&
         after?.text === "." &&
         ["word", "quoted"].includes(list[index + 2]?.kind ?? "") &&
-        list[index + 3]?.text === "%";
+        list[index + 3]?.text === "%" &&
+        nameAt(index + 4) === "type";
       if (relationColumnType) {
         hits.add(`${token.text}%TYPE`);
         return;
@@ -611,6 +661,108 @@ test("owner routines never resolve a name through the caller's temporary schema"
         .filter(([, hits]) => hits.length > 0),
     ),
   ).toEqual({});
+
+  // pg_temp last only protects names found earlier on the path. A name that
+  // exists only in a schema the path leaves out (a data table in a routine
+  // pinned to `pg_catalog, pg_temp`) is still looked up in the caller's
+  // temporary schema, so the body must name it with its schema.
+  const schemaNames = await shared.admin<{ schema: string; name: string }[]>`
+    select n.nspname::text as schema, t.typname::text as name
+    from pg_type t join pg_namespace n on n.oid = t.typnamespace
+    where n.nspname <> 'information_schema' and n.nspname !~ '^pg_toast'
+      and (n.nspname = 'pg_catalog' or n.nspname !~ '^pg_')
+    union select n.nspname::text, c.relname::text
+    from pg_class c join pg_namespace n on n.oid = c.relnamespace
+    where c.relkind in ('r', 'p', 'v', 'm', 'f') and n.nspname <> 'information_schema'
+      and (n.nspname = 'pg_catalog' or n.nspname !~ '^pg_')`;
+  const namesIn = new Map<string, Set<string>>();
+  for (const row of schemaNames) {
+    if (!namesIn.has(row.schema)) namesIn.set(row.schema, new Set());
+    namesIn.get(row.schema)!.add(row.name);
+  }
+  const offPathNames = new Map<string, Set<string>>();
+  const namesOffPath = (path: string): Set<string> => {
+    const cached = offPathNames.get(path);
+    if (cached) return cached;
+    const onPath = new Set(["pg_catalog", ...searchPathEntries(path)]);
+    const reachable = new Set([...onPath].flatMap((entry) => [...(namesIn.get(entry) ?? [])]));
+    const off = new Set(
+      [...namesIn.entries()]
+        .filter(([entry]) => !onPath.has(entry))
+        .flatMap(([, entries]) => [...entries])
+        .filter((name) => !reachable.has(name)),
+    );
+    offPathNames.set(path, off);
+    return off;
+  };
+  const pinnedBodies = await shared.admin<
+    { signature: string; source: string; searchPath: string; parameters: string[] }[]
+  >`
+    select format('%s.%s(%s)',
+        case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
+        array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
+        as signature,
+      p.prosrc as source,
+      (select substr(setting, 13) from unnest(p.proconfig) setting
+        where setting like 'search_path=%') as "searchPath",
+      coalesce(p.proargnames, '{}')::text[] as parameters
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_'
+      and p.prolang in (select oid from pg_language where lanname in ('sql', 'plpgsql'))
+      and exists (select from unnest(p.proconfig) setting where setting like 'search_path=%')
+      and (p.prosecdef
+        or p.proowner = (select relowner from pg_class where oid = ${`${schema}.sessions`}::regclass))
+      and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass
+        and d.objid = p.oid and d.deptype = 'e')`;
+  expect(pinnedBodies.length).toBeGreaterThan(1000);
+  // Names off the routine's path that its body leaves unqualified, other than
+  // its own parameters. Dynamic SQL is not read here; a body that sets its
+  // own path is checked against that path below instead.
+  const offPathLookups = (body: (typeof pinnedBodies)[number]): string[] => {
+    if (pathChangesWithoutTempLast(body.source).length > 0) return ["<sets search_path>"];
+    if (/set_config\s*\(\s*'search_path'/i.test(body.source)) return [];
+    const off = namesOffPath(body.searchPath);
+    const parameters = new Set(body.parameters.map((name) => name.toLowerCase()));
+    const lookups = new Set([...off].filter((name) => !parameters.has(name)));
+    return namesThroughPath(body.source, lookups).filter((hit) => {
+      if (hit === "<dynamic SQL>") return false;
+      const name = hit.replace(/^'(.*)'$/, "$1").replace(/%TYPE$/, "");
+      return lookups.has(name) || lookups.has(name.toLowerCase());
+    });
+  };
+  // The rule itself: a data table named bare under `pg_catalog, pg_temp` is
+  // found, under a path that lists the data schema it is not, and a body that
+  // sets a path without pg_temp last is flagged.
+  const probe = (source: string, searchPath: string, parameters: string[] = []) =>
+    offPathLookups({ signature: "probe()", source, searchPath, parameters });
+  expect(probe("BEGIN PERFORM 1 FROM sessions; END", "pg_catalog, pg_temp")).toEqual(["sessions"]);
+  expect(probe("SELECT 'sessions'::regclass", "pg_catalog, pg_temp")).toEqual(["'sessions'"]);
+  expect(probe("SELECT 'uuid'::regtype, x::uuid", "pg_catalog, pg_temp")).toEqual([]);
+  expect(probe("BEGIN PERFORM 1 FROM sessions; END", `pg_catalog, ${schema}, pg_temp`)).toEqual([]);
+  expect(probe("BEGIN RETURN sessions IS NULL; END", "pg_catalog, pg_temp", ["sessions"])).toEqual(
+    [],
+  );
+  expect(
+    probe(
+      `BEGIN PERFORM set_config('search_path', 'pg_catalog, ${schema}', true); END`,
+      "pg_catalog, pg_temp",
+    ),
+  ).toEqual(["<sets search_path>"]);
+  expect(
+    Object.fromEntries(
+      pinnedBodies
+        .map((body) => [body.signature, offPathLookups(body)] as const)
+        .filter(([, hits]) => hits.length > 0),
+    ),
+  ).toEqual({});
+  // A body that sets search_path itself must keep pg_temp last too.
+  expect(
+    Object.fromEntries(
+      [...bodies, ...pinnedBodies]
+        .map((body) => [body.signature, pathChangesWithoutTempLast(body.source)] as const)
+        .filter(([, changes]) => changes.length > 0),
+    ),
+  ).toEqual({});
 }, 60_000);
 
 test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
@@ -621,7 +773,24 @@ test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
   expect(listsTempLast("pg_temp")).toBe(false);
   expect(listsTempLast("pg_catalog,pg_temp,public")).toBe(false);
   expect(listsTempLast("pg_temp, pg_catalog, pg_temp")).toBe(false);
+  expect(listsTempLast("pg_temp_104, pg_catalog, pg_temp")).toBe(false);
+  expect(listsTempLast("pg_catalog, pg_temp_104")).toBe(false);
   expect(listsTempLast(null)).toBe(false);
+  expect(
+    pathChangesWithoutTempLast(
+      "PERFORM set_config('search_path', 'pg_catalog,' || quote_ident(TG_TABLE_SCHEMA) || ',pg_temp', true)",
+    ),
+  ).toEqual([]);
+  expect(pathChangesWithoutTempLast("SET LOCAL search_path = pg_catalog, pg_temp;")).toEqual([]);
+  expect(
+    pathChangesWithoutTempLast("PERFORM set_config('search_path', 'pg_catalog, data', true)"),
+  ).toEqual(["pg_catalog, data"]);
+  expect(pathChangesWithoutTempLast("SET search_path TO pg_catalog, data;")).toEqual([
+    "pg_catalog , data",
+  ]);
+  expect(
+    pathChangesWithoutTempLast("PERFORM set_config('search_path', original_path, true)"),
+  ).toEqual(["original_path"]);
 });
 
 test("the temporary-schema rule finds names a body leaves to the search path", () => {

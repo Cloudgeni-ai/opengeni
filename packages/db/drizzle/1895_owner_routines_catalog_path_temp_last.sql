@@ -8,10 +8,13 @@
 -- there today; listing pg_temp last makes that hold for any later body too.
 --
 -- 1866 left these 27 alone because readiness in releases before it compared
--- their path exactly to `pg_catalog`. Readiness since 1866 accepts
--- `pg_catalog, pg_temp` as well (pinsCatalogSearchPath), and both the runtime
--- posture baseline and production run such a release, so a rolling deploy
--- can change them now. This release's readiness still accepts both forms.
+-- their path exactly to `pg_catalog`. Readiness from the release that shipped
+-- 1866 (#8521, @opengeni/db 6.46.0) accepts `pg_catalog, pg_temp` as well
+-- (pinsCatalogSearchPath), and both the runtime posture baseline and
+-- production run such a release, so a rolling deploy can change them now. An
+-- install still on @opengeni/db 6.45.1 or older must apply this release in a
+-- maintenance window: its old pods would fail readiness once this commits.
+-- This release's readiness still accepts both forms.
 --
 -- Then every other routine the migration owner owns in the data schema or an
 -- opengeni_ schema that pins a path without pg_temp once and last gets the
@@ -30,10 +33,12 @@
 -- locks only the routine's catalog row; statements already planned keep
 -- running and later calls use the new setting. A routine whose path already
 -- lists pg_temp once and last is skipped, so rerunning changes nothing. A
--- listed routine that is missing, changed owner or no longer pins exactly
--- `pg_catalog`, and any routine whose path lists pg_temp anywhere but last or
--- cannot be parsed, is left alone with a WARNING rather than blocking the
--- release; the guard test keeps the migrated catalog in line.
+-- listed routine whose path is no longer exactly `pg_catalog` gets pg_temp
+-- appended like any other. A listed routine that is missing, changed owner or
+-- pins no path, a probe that no longer pins exactly `pg_catalog`, and any
+-- routine whose path lists pg_temp (or a session's own pg_temp_N) anywhere
+-- but last or cannot be parsed, is left alone with a WARNING rather than
+-- blocking the release; the guard test keeps the migrated catalog in line.
 DO $migration$
 DECLARE
   data_schema constant text := pg_catalog.current_schema();
@@ -192,18 +197,20 @@ BEGIN
     temp_at := ARRAY(
       SELECT parsed.ordinal::integer
       FROM pg_catalog.unnest(entries) WITH ORDINALITY parsed(entry, ordinal)
-      WHERE parsed.entry = 'pg_temp'
+      WHERE parsed.entry = 'pg_temp' OR parsed.entry ~ '^pg_temp_[0-9]+$'
     );
     CONTINUE WHEN pg_catalog.cardinality(temp_at) = 1
       AND temp_at[1] = pg_catalog.cardinality(entries)
+      AND entries[pg_catalog.cardinality(entries)] = 'pg_temp'
       AND pg_catalog.cardinality(entries) > 1;
     IF pg_catalog.cardinality(temp_at) > 0 THEN
-      RAISE WARNING '% lists pg_temp other than once and last: %; left alone',
+      RAISE WARNING
+        '% lists pg_temp other than once and last, or names a pg_temp_N schema: %; left alone',
         resolved, current_path;
       skipped := skipped + 1;
       CONTINUE;
     END IF;
-    IF kind <> 'pinned' AND entries <> ARRAY['pg_catalog'] THEN
+    IF kind = 'probe' AND entries <> ARRAY['pg_catalog'] THEN
       RAISE WARNING '% no longer pins exactly pg_catalog: %; left alone', resolved, current_path;
       skipped := skipped + 1;
       CONTINUE;
@@ -217,9 +224,9 @@ BEGIN
     );
     -- The paths readiness accepts: `pg_catalog, pg_temp` for the listed
     -- routines, `pg_catalog, <data schema>, pg_temp` for the probes.
-    paths := paths || CASE kind
-      WHEN 'listed' THEN 'pg_catalog, pg_temp'
-      WHEN 'probe' THEN pg_catalog.format('pg_catalog, %I, pg_temp', data_schema)
+    paths := paths || CASE
+      WHEN kind = 'listed' AND entries = ARRAY['pg_catalog'] THEN 'pg_catalog, pg_temp'
+      WHEN kind = 'probe' THEN pg_catalog.format('pg_catalog, %I, pg_temp', data_schema)
       ELSE current_path || ', pg_temp'
     END;
   END LOOP;
