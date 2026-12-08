@@ -40,7 +40,7 @@ test("unusual spend names the organization, non-production host and top spend gr
     "Spent in one hour: $17.25.\nBusiest hour in the previous 7 days: $8.10.",
   );
   expect(result.text).toContain(
-    "Top spending in the last hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
+    "Top spending in that hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
   );
   expect(result.html).not.toContain("<script>");
   expect(result.html).toContain(

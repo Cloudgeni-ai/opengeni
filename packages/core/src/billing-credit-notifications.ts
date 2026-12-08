@@ -104,7 +104,13 @@ export function billingCreditEmail(input: {
     );
   const workspaces = input.spend?.workspaces ?? [];
   const hours = input.spend?.windowHours ?? 1;
-  const window = hours === 1 ? "the last hour" : `the last ${hours} hours`;
+  // An unusual-spend notice is dated at the end of the hour it reports.
+  const window =
+    input.kind === "unusual_spend"
+      ? "that hour"
+      : hours === 1
+        ? "the last hour"
+        : `the last ${hours} hours`;
   const notes: string[] = [];
   if (input.kind === "topup_failed")
     notes.push(
