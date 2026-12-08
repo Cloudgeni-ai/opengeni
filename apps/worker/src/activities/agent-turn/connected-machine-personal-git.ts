@@ -178,10 +178,16 @@ function passHelper(index: number): string {
  * replaces the routes' origin: the worker mints them as a managed sandbox
  * reaches the broker, which in a local Docker setup is not an address the
  * machine can reach.
+ *
+ * `denied` repositories that no binding covers (a repository detached
+ * during the turn, or every one when the identity is unavailable) go to the
+ * unavailable route, whose helper prints `message` and stops Git, so they
+ * never fall through to the machine's own credentials.
  */
 export function personalGitBrokerExecEnvironment(
   bindings: readonly GitCredentialBindingSeed[],
   brokerOrigin: string | null = null,
+  denied?: { repositoryUris: readonly string[]; message: string },
 ): Record<string, string> {
   const passes: Record<string, string> = {};
   const helperEntries: GitConfigEntry[] = [];
@@ -224,6 +230,24 @@ export function personalGitBrokerExecEnvironment(
     }
     index += 1;
   }
+  const covered = new Set(
+    routes.flatMap((route) => gitRemoteUriAliases(route.repositoryUri, "github")),
+  );
+  const deniedUris = (denied?.repositoryUris ?? []).filter(
+    (uri) =>
+      !hasControlCharacter(uri) &&
+      !gitRemoteUriAliases(uri, "github").some((alias) => covered.has(alias)),
+  );
+  if (deniedUris.length > 0 && denied) {
+    const origin = new URL(brokerOrigin ?? routes[0]?.target ?? UNAVAILABLE_FALLBACK_ORIGIN).origin;
+    const target = `${origin}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
+    origins.add(origin);
+    helperEntries.push([
+      `credential.${target}.helper`,
+      `!f() { [ "$1" = get ] || return 0; printf '%s\\n' ${shellMessage(denied.message)} >&2; printf 'quit=1\\n'; }; f`,
+    ]);
+    for (const repositoryUri of deniedUris) routes.push({ repositoryUri, target });
+  }
   if (routes.length === 0) return {};
   const { rewrites, guards } = rewriteEntries(routes);
   return gitConfigEnvironment(
@@ -265,24 +289,10 @@ export function personalGitUnavailableExecEnvironment(input: {
   brokerOrigin: string | null;
   message: string;
 }): Record<string, string> {
-  const repositoryUris = input.repositoryUris.filter((uri) => !hasControlCharacter(uri));
-  if (repositoryUris.length === 0) return {};
-  const origin = new URL(input.brokerOrigin ?? UNAVAILABLE_FALLBACK_ORIGIN).origin;
-  const target = `${origin}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
-  const { rewrites, guards } = rewriteEntries(
-    repositoryUris.map((repositoryUri) => ({ repositoryUri, target })),
-  );
-  return gitConfigEnvironment(
-    [
-      [`credential.${origin}.helper`, ""],
-      [
-        `credential.${target}.helper`,
-        `!f() { [ "$1" = get ] || return 0; printf '%s\\n' ${shellMessage(input.message)} >&2; printf 'quit=1\\n'; }; f`,
-      ],
-      ...rewrites,
-    ],
-    guards,
-  );
+  return personalGitBrokerExecEnvironment([], input.brokerOrigin, {
+    repositoryUris: input.repositoryUris,
+    message: input.message,
+  });
 }
 
 /**
@@ -331,10 +341,12 @@ function classifyUnavailable(text: string): [reason: string, link: boolean] {
 export type PersonalGitExecEnvironmentDeps = {
   /** The person's broker bindings for this chat's repositories; throws when unavailable. */
   mint: () => Promise<GitCredentialBindingSeed[]>;
-  /** The chat's personal repositories, for the unavailable path; may throw. */
-  repositoryUris: () => Promise<string[]>;
-  /** The personal repositories known when the turn started, used when `repositoryUris` throws. */
-  fallbackRepositoryUris?: readonly string[];
+  /**
+   * The personal repositories the turn accepted. Each is always routed: to its
+   * broker route when minted, else to the unavailable route (never the
+   * machine's own credentials). A fixed list, so a failure path does no I/O.
+   */
+  repositoryUris: readonly string[];
   /** Origin of the personal Git broker; null when the deployment has none. */
   brokerOrigin: string | null;
   /** Console link where the person connects Your GitHub. */
@@ -366,17 +378,11 @@ export function createPersonalGitExecEnvironment(
   } | null = null;
   let inflight: Promise<Readonly<Record<string, string>>> | null = null;
 
-  const unavailable = async (error: unknown): Promise<Readonly<Record<string, string>>> => {
+  const unavailable = (error: unknown): Readonly<Record<string, string>> => {
     deps.onError?.(error);
-    let repositoryUris: readonly string[];
-    try {
-      repositoryUris = await deps.repositoryUris();
-    } catch {
-      repositoryUris = deps.fallbackRepositoryUris ?? [];
-    }
     try {
       return personalGitUnavailableExecEnvironment({
-        repositoryUris,
+        repositoryUris: deps.repositoryUris,
         brokerOrigin: deps.brokerOrigin,
         message: personalGitUnavailableMessage(error, deps.setupUrl),
       });
@@ -397,7 +403,15 @@ export function createPersonalGitExecEnvironment(
           );
         }),
       ]);
-      const environment = personalGitBrokerExecEnvironment(bindings, deps.brokerOrigin);
+      // A repository detached during the turn is no longer minted; it stops
+      // with the reason instead of reaching GitHub as the machine.
+      const environment = personalGitBrokerExecEnvironment(bindings, deps.brokerOrigin, {
+        repositoryUris: deps.repositoryUris,
+        message: personalGitUnavailableMessage(
+          new Error("personal GitHub repository authority changed"),
+          deps.setupUrl,
+        ),
+      });
       const expiries = bindings
         .map((binding) => (binding.expiresAt ? Date.parse(binding.expiresAt) : Number.NaN))
         .filter(Number.isFinite);
@@ -414,7 +428,7 @@ export function createPersonalGitExecEnvironment(
       cached = { environment, freshUntil, usableUntil };
       return environment;
     } catch (error) {
-      const environment = await unavailable(error);
+      const environment = unavailable(error);
       cached = {
         environment,
         freshUntil: now() + FAILURE_RECHECK_MS,

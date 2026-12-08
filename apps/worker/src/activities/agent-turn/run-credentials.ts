@@ -482,11 +482,7 @@ async function prepareRunCredentialsObserved(
                 authorizeGitHubTokenMint,
               },
             ),
-          repositoryUris: async () =>
-            personalGitHubRepositoryUris(
-              await attachedRepositoryResources(liveSession, platformGitResources),
-            ),
-          fallbackRepositoryUris: initialPersonalRepositoryUris,
+          repositoryUris: initialPersonalRepositoryUris,
           brokerOrigin: connectedMachinePersonalGitBrokerOrigin(runSettings),
           setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
           onError: (error) => {

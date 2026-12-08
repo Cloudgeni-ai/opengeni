@@ -314,7 +314,7 @@ describe("the per-command provider", () => {
         else await new Promise((resolve) => setTimeout(resolve, 5));
         return [binding(`pass-${mints}`, routes, new Date(clock + 5 * 60_000).toISOString())];
       },
-      repositoryUris: async () => ["https://github.com/octocat/private"],
+      repositoryUris: ["https://github.com/octocat/private"],
       brokerOrigin: ORIGIN,
       setupUrl: SETUP_URL,
       now: () => clock,
@@ -348,7 +348,7 @@ describe("the per-command provider", () => {
       mint: async () => {
         throw new Error("personal GitHub repository authority changed");
       },
-      repositoryUris: async () => ["https://github.com/octocat/private"],
+      repositoryUris: ["https://github.com/octocat/private"],
       brokerOrigin: ORIGIN,
       setupUrl: SETUP_URL,
       onError: (error) => errors.push(error),
@@ -362,16 +362,12 @@ describe("the per-command provider", () => {
     expect(Object.values(environment).join("\n")).toContain(
       "this repository is no longer one this chat may use as the person",
     );
-    // Without a broker origin Git still stops (on a host that never resolves),
-    // and a failed repository lookup uses the repositories the turn started with.
+    // Without a broker origin Git still stops, on a host that never resolves.
     const bare = createPersonalGitExecEnvironment({
       mint: async () => {
         throw new Error("boom");
       },
-      repositoryUris: async () => {
-        throw new Error("database unavailable");
-      },
-      fallbackRepositoryUris: ["https://github.com/octocat/private"],
+      repositoryUris: ["https://github.com/octocat/private"],
       brokerOrigin: null,
       setupUrl: null,
     });
@@ -380,10 +376,74 @@ describe("the per-command provider", () => {
     ).toContain(".invalid/v1/git/personal/");
   });
 
+  test("a repository detached during the turn stops Git instead of using the machine's credentials", async () => {
+    const accepted = ["https://github.com/octocat/private", "https://github.com/hubot/notes"];
+    const target = `${ORIGIN}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
+    // One of the two is still attached and minted.
+    const one = await createPersonalGitExecEnvironment({
+      mint: async () => [binding("pass-A", routes)],
+      repositoryUris: accepted,
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+    })();
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/octocat/private"], one).stdout.trim(),
+    ).toBe(ROUTE_A);
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/hubot/notes"], one).stdout.trim(),
+    ).toBe(target);
+    expect(pushUrl("https://github.com/hubot/notes", one)).toBe(target);
+    expect(git(["credential", "fill"], one, `url=${ROUTE_A}\n\n`).stdout).toContain(
+      "password=pass-A\n",
+    );
+    const denied = git(["credential", "fill"], one, `url=${target}\n\n`);
+    expect(denied.exitCode).not.toBe(0);
+    expect(denied.stderr).toContain("no longer one this chat may use as the person");
+    // None left: every accepted repository stops.
+    const none = await createPersonalGitExecEnvironment({
+      mint: async () => [],
+      repositoryUris: accepted,
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+    })();
+    for (const remote of accepted) {
+      expect(git(["ls-remote", "--get-url", remote], none).stdout.trim()).toBe(target);
+    }
+  });
+
+  test("following the prompt, commits in the clone are authored by the person", () => {
+    const environment = personalGitBrokerExecEnvironment([binding("pass-A", routes)]);
+    const repository = mkdtempSync(join(scratch, "commit-"));
+    expect(git(["init", "-q", repository], {}).exitCode).toBe(0);
+    const home = mkdtempSync(join(scratch, "owner-"));
+    writeFileSync(
+      join(home, ".gitconfig"),
+      "[user]\n\tname = Machine Owner\n\temail = owner@example.test\n",
+    );
+    const run = (script: string) =>
+      Bun.spawnSync(["sh", "-c", script], {
+        cwd: repository,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: home,
+          GIT_CONFIG_NOSYSTEM: "1",
+          ...environment,
+        },
+      });
+    expect(
+      run(
+        'git config user.name "$OPENGENI_PERSONAL_GIT_NAME" && git config user.email "$OPENGENI_PERSONAL_GIT_EMAIL" && git commit -q --allow-empty -m change',
+      ).exitCode,
+    ).toBe(0);
+    expect(run("git log -1 --format=%an/%ae/%cn/%ce").stdout.toString().trim()).toBe(
+      "octocat/1+octocat@users.noreply.github.com/octocat/1+octocat@users.noreply.github.com",
+    );
+  });
+
   test("a stalled mint times out to the unavailable environment", async () => {
     const provider = createPersonalGitExecEnvironment({
       mint: () => new Promise(() => undefined),
-      repositoryUris: async () => ["https://github.com/octocat/private"],
+      repositoryUris: ["https://github.com/octocat/private"],
       brokerOrigin: ORIGIN,
       setupUrl: null,
       timeoutMs: 10,
@@ -397,7 +457,7 @@ describe("the per-command provider", () => {
     const chat = (pass: string) =>
       createPersonalGitExecEnvironment({
         mint: async () => [binding(pass, routes)],
-        repositoryUris: async () => ["https://github.com/octocat/private"],
+        repositoryUris: ["https://github.com/octocat/private"],
         brokerOrigin: ORIGIN,
         setupUrl: null,
       });
