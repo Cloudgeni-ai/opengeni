@@ -9,6 +9,7 @@ import {
   type Recording,
   type RecordingSpeaker,
   type RecordingTrack,
+  type RecordingImageContext,
   type RecordingTranscriptSegment,
   type RecordingTranscriptionModel,
   type RecordingTranscriptVersion,
@@ -608,6 +609,17 @@ export function interleaveUnrecordedMarks(
   }
   for (; next < marks.length; next += 1) items.push({ kind: "unrecorded", mark: marks[next]! });
   return items;
+}
+
+/** What a screenshot shows, in one line: the app and its window's title. */
+export function meetingImageCaption(
+  context: RecordingImageContext | null | undefined,
+): string | null {
+  if (!context) return null;
+  const app = context.app?.trim();
+  const title = context.title?.trim();
+  if (app && title && title !== app) return `${app} · ${title}`;
+  return app || title || null;
 }
 
 /**

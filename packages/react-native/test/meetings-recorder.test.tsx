@@ -22,6 +22,20 @@ function setAppState(state: string) {
 }
 // Bun keeps one "react-native" module per test process: expose every export a
 // later test file's component graph links against, not only AppState.
+// Photos from the camera are not what these tests are about.
+mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
+  meetingPhotoQueue: () => ({
+    photos: () => [],
+    subscribe: () => () => undefined,
+    add: async () => {
+      throw new Error("no camera in tests");
+    },
+    send: async () => true,
+  }),
+  meetingPhotoSender: () => null,
+  forgetMeetingPhotos: () => undefined,
+  takeMeetingPhoto: async () => ({ kind: "cancelled" }),
+}));
 mock.module("react-native", () => ({
   AppState: {
     get currentState() {
@@ -98,6 +112,7 @@ mock.module("../src/recordings", () => ({
   }),
 }));
 mock.module("@opengeni/react/recordings", () => ({
+  useRecordingsClient: () => ({ client: {}, workspaceId: "ws" }),
   registerLiveRecordingCapture: (capture: { ownerId: string | null }) => {
     registeredCaptures.push(capture);
     return () => {

@@ -3904,8 +3904,6 @@ export const englishMessages = {
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
   /** Turns down, for now, remembering the voice of a speaker someone just named. */
   "native.meetings.meetingView.notNow": "Not now",
-  "native.meetings.meetingView.recordingNowTheTranscriptStarts":
-    "Recording. The transcript comes after you stop.",
   "native.meetings.meetingView.renameName": "Rename {name}",
   "native.meetings.meetingView.searchPeopleOrTypeAName": "Search people or type a name",
   "native.meetings.meetingView.shareWithWorkspace": "Share with workspace",
@@ -3968,6 +3966,18 @@ export const englishMessages = {
     "Turn on the microphone for this app in Settings, then start again.",
   "native.meetings.phoneText.updateTheAppToRecord":
     "Update the app to record meetings on this phone.",
+  "native.meetings.photos.addedAt": "Photo added at {time}",
+  "native.meetings.photos.cameraIsOff": "Camera access is off",
+  "native.meetings.photos.couldntAddThePhoto": "Couldn't add the photo",
+  "native.meetings.photos.notNow": "Not now",
+  "native.meetings.photos.photoAtTime": "Photo at {time}",
+  "native.meetings.photos.takePhoto": "Take a photo for the meeting",
+  "native.meetings.photos.thePhotoIsTooLarge": "The photo is too large to add.",
+  "native.meetings.photos.turnOnCameraAccess":
+    "Turn on camera access for this app in Settings to add photos to meetings.",
+  "native.meetings.photos.uploading": "Uploading…",
+  "native.meetings.photos.waiting_one": "A photo is waiting to upload.",
+  "native.meetings.photos.waiting_other": "{count} photos are waiting to upload.",
   "native.realtime.agentCall.callFailed": "Call failed",
   "native.realtime.agentCall.canTCallThisSession": "Can't call this session",
   "native.realtime.agentCall.connecting": "Connecting…",
