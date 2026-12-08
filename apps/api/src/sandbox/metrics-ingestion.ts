@@ -480,7 +480,6 @@ async function ingestAttachedBrowserInventory(
     workspaceId: input.workspaceId,
     enrollmentId: input.agentId,
     snapshot: wireAttachedBrowserInventoryToContract(input.inventory),
-    connectionLeaseMs: AGENT_CONNECTION_LEASE_MS,
   });
 }
 

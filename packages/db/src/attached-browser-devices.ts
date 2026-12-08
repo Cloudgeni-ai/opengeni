@@ -369,11 +369,6 @@ export async function reconcileAttachedBrowserInventory(
     workspaceId: string;
     enrollmentId: string;
     snapshot: AttachedBrowserInventorySnapshotValue;
-    /** The machine's connection lease. A snapshot that follows the previous
-     *  one by at least this long ends a stretch in which the machine's
-     *  profiles read disconnected (its lease had run out), so lists that
-     *  showed them so are told to refresh even when nothing else changed. */
-    connectionLeaseMs?: number;
   },
 ): Promise<ReconcileAttachedBrowserInventoryResult> {
   const snapshot = AttachedBrowserInventorySnapshot.parse(input.snapshot);
@@ -474,15 +469,7 @@ export async function reconcileAttachedBrowserInventory(
         const byId = new Map(rows.map((row) => [row.id, row]));
         const generationChangedDeviceIds = new Set<string>();
         const insertedDeviceIds = new Set<string>();
-        // The machine is back after its lease ran out: its profiles read
-        // connected again, though no row changes.
-        let changed =
-          input.connectionLeaseMs !== undefined &&
-          cursor !== undefined &&
-          now.getTime() - cursor.observedAt.getTime() >= input.connectionLeaseMs &&
-          rows.some(
-            (row) => row.enrollmentId === input.enrollmentId && row.disconnectedAt === null,
-          );
+        let changed = false;
         for (const device of snapshot.devices) {
           const existing = byId.get(device.id);
           let reclaiming = false;

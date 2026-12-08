@@ -407,38 +407,6 @@ describe("attached browsers follow their machine's audience", () => {
     ]);
   });
 
-  test("a machine back after its lease ran out tells browser lists to refresh", async () => {
-    const org = await organization();
-    const personal = await machine(org, "user");
-    const leaseMs = 90_000;
-    const snapshot = {
-      bridgeGeneration: "bridge-1",
-      revision: 1,
-      devices: [profile(personal.deviceId, "extension-1", 1)],
-    };
-    const reconcile = async () =>
-      await reconcileAttachedBrowserInventory(client.db, {
-        accountId: org.accountId,
-        workspaceId: org.workspaceId,
-        enrollmentId: personal.enrollmentId,
-        snapshot,
-        connectionLeaseMs: leaseMs,
-      });
-    // Steady heartbeats with the same profiles change nothing.
-    const steady = await reconcile();
-    expect(steady).toMatchObject({ accepted: true, changed: false });
-
-    // The same runner resumes after a gap longer than its lease: the profile
-    // read disconnected meanwhile, so the revision moves though no row does.
-    await shared.admin`
-      update attached_browser_inventories set observed_at = now() - interval '5 minutes'
-      where enrollment_id = ${personal.enrollmentId}`;
-    const back = await reconcile();
-    expect(back).toMatchObject({ accepted: true, changed: true });
-    expect(back.revision).toBeGreaterThan(steady.revision);
-    expect(await reconcile()).toMatchObject({ changed: false, revision: back.revision });
-  });
-
   test("a person's computer set up again takes over its Chrome profile once the old one is offline", async () => {
     const org = await organization();
     const asOwner = viewer(org, org.owner);
