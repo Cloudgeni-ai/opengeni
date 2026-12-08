@@ -51,14 +51,14 @@ describe("one count of what the inbox asks of the person", () => {
     });
   });
 
-  test("a listed inbox counts its notices and unread billing notices too; the badge is the sum", () => {
+  test("a listed inbox counts its notices too, never billing notices; the badge is the sum", () => {
     const attention = inboxResponseAttention({
       items: [entry("question", false), entry("reply", true)],
       notices: [entry("notification", true)],
       billingNotifications: [{ read: false }, { read: true }],
-    });
-    expect(attention).toEqual({ needsYou: 1, updates: 3 });
-    expect(inboxBadgeCount(attention)).toBe(4);
+    } as Parameters<typeof inboxResponseAttention>[0]);
+    expect(attention).toEqual({ needsYou: 1, updates: 2 });
+    expect(inboxBadgeCount(attention)).toBe(3);
     // An older server's response, without notices or billing.
     expect(inboxResponseAttention({ items: [entry("reply", true)] })).toEqual({
       needsYou: 0,

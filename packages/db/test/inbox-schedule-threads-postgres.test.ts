@@ -25,11 +25,13 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1925: a schedule's repeated notes collapse to one current note per
-// schedule, the replaced ones stay listed on it, a repeat alerts no phone,
-// and every inbox change hints its recipient's open apps.
+// 1936-1938: a schedule's repeated notes collapse to one current note per
+// schedule, the replaced ones stay listed on it, an unread repeat alerts no
+// phone, and every inbox change hints its recipient's open apps.
 
-const MIGRATION = "1925_inbox_schedule_threads_and_live_counts.sql";
+const COLUMNS = "1936_inbox_schedule_thread_columns.sql";
+const INDEX = "1937_inbox_items_thread_idx.sql";
+const MIGRATION = "1938_inbox_schedule_threads_and_live_counts.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -152,17 +154,18 @@ async function turn(
   owner: Person,
   sessionId: string,
   taskId: string | null,
-  options: { recordRunSession?: boolean } = {},
+  options: { recordRunSession?: boolean; runId?: string; triggerType?: string } = {},
 ) {
   const turnId = crypto.randomUUID();
-  const runId = taskId ? crypto.randomUUID() : null;
+  const runId = taskId ? (options.runId ?? crypto.randomUUID()) : null;
   await owned!.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;
     if (taskId) {
       await tx`
         insert into scheduled_task_runs (id, task_id, trigger_type, status, account_id, workspace_id,
           session_id)
-        values (${runId}, ${taskId}, 'scheduled', 'succeeded', ${owner.scope.accountId},
+        values (${runId}, ${taskId}, ${options.triggerType ?? "scheduled"}, 'succeeded',
+          ${owner.scope.accountId},
           ${owner.scope.workspaceId}, ${options.recordRunSession === false ? null : sessionId})`;
     }
     await tx`
@@ -178,11 +181,36 @@ async function turn(
   return turnId;
 }
 
+/** A run of a one-chat-per-run task in the chat the scheduler started for it, and its turn. */
+async function run(owner: Person, taskId: string, label: string, triggerType = "scheduled") {
+  const runId = crypto.randomUUID();
+  const session = await createSession(db(), {
+    ...owner.scope,
+    initialMessage: `run ${label}`,
+    resources: [],
+    metadata: { scheduledTaskId: taskId, scheduledTaskRunId: runId },
+    model: "scripted-model",
+    reasoningEffort: "medium" as const,
+    latencyMode: "standard" as const,
+    sandboxBackend: "none",
+    createdBy: { kind: "service", subjectId: "scheduler", label: "OpenGeni scheduler" },
+    createdByContext: { scheduledTaskId: taskId, scheduledTaskRunId: runId },
+  });
+  const turnId = await turn(owner, session.id, taskId, { runId, triggerType });
+  return { chat: session, turnId };
+}
+
 async function note(
   owner: Person,
   sessionId: string,
   turnId: string | null,
-  payload: { key: string; title: string; body?: string; recipientSubjectId?: string },
+  payload: {
+    key: string;
+    title: string;
+    body?: string;
+    recipientSubjectId?: string;
+    urgency?: "normal" | "time_sensitive";
+  },
 ) {
   await appendSessionEvents(db(), owner.scope.workspaceId, sessionId, [
     {
@@ -215,17 +243,26 @@ async function storedItem(id: string) {
   return row!;
 }
 
-describe("1925 a schedule's notes collapse to one current note", () => {
-  test("is a rolling migration that keeps signatures and adds the thread index concurrently", async () => {
+describe("1936-1938 a schedule's notes collapse to one current note", () => {
+  test("adds columns, then the thread index concurrently, then reads it, all rolling", async () => {
     if (!client) return;
+    const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
+    expect(columns).toStartWith("-- deployment-mode: rolling");
+    expect(columns).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER)|INDEX|\bDO\b/i);
+    // Existing rows keep a null `thread_aware`: the default comes after the column.
+    expect(columns).not.toMatch(/ADD COLUMN thread_aware boolean DEFAULT/i);
+    expect(columns).toMatch(/ALTER COLUMN thread_aware SET DEFAULT true/);
+    const index = await Bun.file(new URL(`../drizzle/${INDEX}`, import.meta.url)).text();
+    expect(index.split("\n").slice(0, 3)).toEqual([
+      "-- deployment-mode: rolling",
+      "-- opengeni:concurrent-index lock-timeout=5s",
+      "-- opengeni:pre-release",
+    ]);
+    expect(index).toMatch(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/);
     const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).not.toMatch(/\bDROP\s+(TABLE|COLUMN|FUNCTION|INDEX)\b/i);
-    expect(source).not.toMatch(/CREATE\s+(UNIQUE\s+)?INDEX/i);
-    const index = await Bun.file(
-      new URL("../drizzle/1926_inbox_items_thread_idx.sql", import.meta.url),
-    ).text();
-    expect(index).toMatch(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/);
+    expect(source).not.toMatch(/CREATE\s+(UNIQUE\s+)?INDEX|ADD\s+COLUMN/i);
   });
 
   test("each run's note replaces the last one, which stays listed on it; a repeat alerts no phone", async () => {
@@ -273,17 +310,22 @@ describe("1925 a schedule's notes collapse to one current note", () => {
     if (!client) return;
     const owner = await person("same-run");
     const perRun = await schedule(owner, "new_session_per_run");
-    const run = await chat(owner, "per run");
-    const first = await turn(owner, run.id, perRun.id);
-    await note(owner, run.id, first, { key: "a", title: "First finding" });
-    await note(owner, run.id, first, { key: "b", title: "Second finding" });
+    const { chat: runChat, turnId: first } = await run(owner, perRun.id, "per run");
+    await note(owner, runChat.id, first, { key: "a", title: "First finding" });
+    await note(owner, runChat.id, first, { key: "b", title: "Second finding" });
     // A later turn of the same run's chat (the person answered it) is the same run.
-    await note(owner, run.id, await turn(owner, run.id, null), { key: "c", title: "Follow-up" });
+    await note(owner, runChat.id, await turn(owner, runChat.id, null), {
+      key: "c",
+      title: "Follow-up",
+    });
     expect((await openNotes(owner)).map((open) => open.title).sort()).toEqual([
       "First finding",
       "Follow-up",
       "Second finding",
     ]);
+    expect(
+      (await openNotes(owner)).every((open) => open.thread?.key === `schedule:${perRun.id}`),
+    ).toBe(true);
 
     const reused = await chat(owner, "reused");
     const reusable = await schedule(owner, "reusable_session", reused.id);
@@ -339,7 +381,8 @@ describe("1925 a schedule's notes collapse to one current note", () => {
     const [legacy] = await openNotes(owner);
     // As the previous release left it: no thread recorded.
     await owned!.admin`
-      update opengeni_private.inbox_items set thread_key = null, posted_turn_id = null
+      update opengeni_private.inbox_items
+      set thread_key = null, posted_turn_id = null, thread_aware = null
       where id = ${legacy!.id}`;
     const next = await chat(owner, "next");
     await note(owner, next.id, await turn(owner, next.id, task.id), { key: "k", title: "New" });
@@ -349,6 +392,109 @@ describe("1925 a schedule's notes collapse to one current note", () => {
       status: "resolved",
       superseded_by_item_id: open[0]!.id,
     });
+  });
+
+  test("a note posted without a turn since threads began is never replaced", async () => {
+    if (!client) return;
+    const owner = await person("turnless");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "blocked");
+    // As the scheduler's blocker notices are posted: into the run's chat, with no turn.
+    await note(owner, first.chat.id, null, { key: "blocked", title: "Schedule is blocked" });
+    const second = await run(owner, task.id, "next");
+    await note(owner, second.chat.id, second.turnId, { key: "report", title: "Report" });
+    expect((await openNotes(owner)).map((open) => open.title).sort()).toEqual([
+      "Report",
+      "Schedule is blocked",
+    ]);
+  });
+
+  test("an event-triggered run's notes stay separate alerts", async () => {
+    if (!client) return;
+    const owner = await person("events");
+    const task = await schedule(owner, "new_session_per_run");
+    for (const number of [101, 102]) {
+      const pr = await run(owner, task.id, `pr ${number}`, "event");
+      await note(owner, pr.chat.id, pr.turnId, { key: "pr", title: `New PR #${number}` });
+    }
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title).sort()).toEqual(["New PR #101", "New PR #102"]);
+    expect(open.every((entry) => entry.thread === null)).toBe(true);
+    const pushes = await agentPushes(owner);
+    expect(pushes.map((push) => push.title)).toEqual(["New PR #101", "New PR #102"]);
+    expect(pushes.some((push) => "collapseKey" in push)).toBe(false);
+  });
+
+  test("a person's follow-up in yesterday's run chat leaves today's note alone", async () => {
+    if (!client) return;
+    const owner = await person("follow-up");
+    const task = await schedule(owner, "new_session_per_run");
+    const yesterday = await run(owner, task.id, "yesterday");
+    await note(owner, yesterday.chat.id, yesterday.turnId, { key: "r", title: "Yesterday" });
+    const today = await run(owner, task.id, "today");
+    await note(owner, today.chat.id, today.turnId, { key: "r", title: "Today" });
+    await note(owner, yesterday.chat.id, await turn(owner, yesterday.chat.id, null), {
+      key: "answer",
+      title: "Answer to your question",
+    });
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title).sort()).toEqual(["Answer to your question", "Today"]);
+    expect(open.find((entry) => entry.title === "Answer to your question")!.thread).toBeNull();
+  });
+
+  test("the current note keeps a replaced note's snooze, unless it is time-sensitive", async () => {
+    if (!client) return;
+    const owner = await person("snooze");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "first");
+    await note(owner, first.chat.id, first.turnId, { key: "r", title: "Report 1" });
+    const [snoozed] = await openNotes(owner);
+    const [snooze] = await owned!.admin<Array<{ until: Date }>>`
+      update opengeni_private.inbox_items set snoozed_until = now() + interval '1 day'
+      where id = ${snoozed!.id} returning snoozed_until as until`;
+    const until = snooze!.until;
+    const second = await run(owner, task.id, "second");
+    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Report 2" });
+    const [kept] = await openNotes(owner);
+    expect(kept!.title).toBe("Report 2");
+    expect(Date.parse(kept!.snoozedUntil!)).toBe(until.getTime());
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Report 1"]);
+
+    const third = await run(owner, task.id, "third");
+    await note(owner, third.chat.id, third.turnId, {
+      key: "r",
+      title: "Report 3",
+      urgency: "time_sensitive",
+    });
+    const [urgent] = await openNotes(owner);
+    expect(urgent!.title).toBe("Report 3");
+    expect(urgent!.snoozedUntil).toBeNull();
+    expect(urgent!.thread!.earlierCount).toBe(2);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Report 1", "Report 3"]);
+  });
+
+  test("a repeat alerts again once the last one was read, or when it is time-sensitive", async () => {
+    if (!client) return;
+    const owner = await person("repeat");
+    const task = await schedule(owner, "new_session_per_run");
+    const post = async (label: string, urgency?: "time_sensitive") => {
+      const next = await run(owner, task.id, label);
+      await note(owner, next.chat.id, next.turnId, {
+        key: "r",
+        title: "API down",
+        ...(urgency ? { urgency } : {}),
+      });
+      return (await openNotes(owner))[0]!;
+    };
+    const first = await post("09:00");
+    await owned!.admin`
+      update opengeni_private.inbox_items set seen_version = content_version
+      where id = ${first.id}`;
+    await post("10:00"); // the last one was read: alert
+    await post("11:00"); // repeats an unread one: silent
+    const last = await post("12:00", "time_sensitive"); // time-sensitive: alert
+    expect(last.thread!.earlierCount).toBe(3);
+    expect((await agentPushes(owner)).length).toBe(3);
   });
 
   test("runs posting at the same time still leave one open note", async () => {
@@ -369,6 +515,42 @@ describe("1925 a schedule's notes collapse to one current note", () => {
     const open = await openNotes(owner);
     expect(open).toHaveLength(1);
     expect(open[0]!.thread!.earlierCount).toBe(5);
+  });
+
+  test("a run updating its note while the next run replaces it keeps the update", async () => {
+    if (!client) return;
+    const owner = await person("lock-order");
+    const task = await schedule(owner, "new_session_per_run");
+    const run = await chat(owner, "lock-order");
+    const runTurn = await turn(owner, run.id, task.id);
+    await note(owner, run.id, runTurn, { key: "k", title: "Checking" });
+    const [current] = await openNotes(owner);
+    // The next run holds the thread and is about to replace this note.
+    const next = await owned!.admin.reserve();
+    try {
+      await next`begin`;
+      await next`select pg_advisory_xact_lock(hashtextextended(${`inbox-thread:${owner.scope.accountId}:${owner.subjectId}:schedule:${task.id}`}, 0))`;
+      // Meanwhile this run updates its own note in place.
+      const update = note(owner, run.id, runTurn, { key: "k", title: "Checked: all good" });
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const [waiting] = await owned!.admin<Array<{ count: number }>>`
+          select count(*)::int as count from pg_locks
+          where locktype = 'advisory' and not granted`;
+        if (waiting!.count > 0) break;
+        await Bun.sleep(25);
+      }
+      await next`
+        update opengeni_private.inbox_items set status = 'resolved', resolved_at = now()
+        where id = ${current!.id}`;
+      await next`rollback`;
+      await update;
+    } finally {
+      next.release();
+    }
+    // Neither waited on the other: the run's update was not lost to a deadlock.
+    const [after] = await openNotes(owner);
+    expect(after!.id).toBe(current!.id);
+    expect(after!.title).toBe("Checked: all good");
   });
 
   test("every change to a person's inbox hints only them, with no content", async () => {

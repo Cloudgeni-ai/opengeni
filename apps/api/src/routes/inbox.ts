@@ -270,11 +270,8 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
         billingNotifications,
         needsYouCount: awake.filter((item) => isNeedsYou(item.kind)).length,
         unreadCount: awake.filter((item) => item.unread).length,
-        // The one count the badges show, over exactly what is listed.
-        attention: inboxResponseAttention(
-          { items, notices: noticeEntries, billingNotifications },
-          now,
-        ),
+        // The one count of what the listed items and notices ask of the person.
+        attention: inboxResponseAttention({ items, notices: noticeEntries }, now),
       }),
     );
   });

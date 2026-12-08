@@ -291,7 +291,7 @@ describe("native push presentation", () => {
     expect(notice.data.opengeniCall).toBeUndefined();
   });
 
-  test("one schedule's notes replace each other on the phone across its chats (1925)", () => {
+  test("one schedule's notes replace each other on the phone across its chats (1938)", () => {
     const base = delivery().payload;
     const schedule = { ...base, rule: "agent" as const, collapseKey: "schedule:task-1" };
     // iOS: one group and one replaced alert per schedule, whichever chat posted.
@@ -302,10 +302,11 @@ describe("native push presentation", () => {
     expect(nativeApnsGrouping({ ...schedule, sessionId: crypto.randomUUID() })).toEqual(
       nativeApnsGrouping(schedule),
     );
-    // Android: the same.
-    expect(
-      nativeFcmMessage({ token: "fcm-token-123", payload: schedule }).android.collapse_key,
-    ).toBe("schedule:task-1");
+    // Android: the same, queued (collapse key) and shown (the app keys it by tag).
+    const android = nativeFcmMessage({ token: "fcm-token-123", payload: schedule });
+    expect(android.android.collapse_key).toBe("schedule:task-1");
+    expect(android.data.tag).toBe("schedule:task-1");
+    expect(nativeFcmMessage({ token: "fcm-token-123", payload: base }).data.tag).toBeUndefined();
     // Any other push keeps grouping by its chat, and a notice stays on its own.
     expect(nativeApnsGrouping({ ...base, rule: "agent" })).toEqual({
       threadId: base.sessionId,

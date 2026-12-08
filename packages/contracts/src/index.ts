@@ -19570,8 +19570,8 @@ export const ListInboxResponse = /* @__PURE__ */ defineSchema(() =>
     /**
      * What the listed inbox asks of the person, counted by
      * `inboxResponseAttention`: `needsYou` waits on them (read or not),
-     * `updates` are unread notes, replies, notices and billing notices; awake
-     * (unsnoozed) only. A badge shows their sum. Absent from older servers.
+     * `updates` are unread notes, replies and notices; awake (unsnoozed)
+     * only. Billing notices are not counted. Absent from older servers.
      */
     attention: z
       .object({

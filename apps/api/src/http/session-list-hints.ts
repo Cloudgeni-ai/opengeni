@@ -82,9 +82,12 @@ export function subscribeSessionListHints(options: {
   inboxFlushDelayMs?: number;
   /** The least time between two inbox hints to one stream. */
   inboxMinIntervalMs?: number;
+  /** Up to this much random delay on the hint after a (re)connect. */
+  inboxConnectJitterMs?: number;
 }): () => void {
   let stopped = false;
   let connected = false;
+  let connectedBefore = false;
   let generation = 0;
   let all = false;
   let flushing = false;
@@ -133,8 +136,14 @@ export function subscribeSessionListHints(options: {
       // LISTEN has committed: reconciliation now covers any missed history.
       // A disconnected source immediately restores the legacy polling path.
       enqueue(() => emit(available, null));
-      // The viewer's inbox may have changed while nothing was listening.
-      if (available) scheduleInbox();
+      // After a lost connection the viewer's inbox may have changed while
+      // nothing was listening; spread out, as every stream of every process
+      // reconnects at once. A new stream's app has just read its inbox.
+      if (available && connectedBefore)
+        scheduleInbox(
+          Math.random() * (options.inboxConnectJitterMs ?? INBOX_HINT_CONNECT_JITTER_MS),
+        );
+      if (available) connectedBefore = true;
       return;
     }
     const change = event.change;
@@ -189,12 +198,14 @@ export function subscribeSessionListHints(options: {
     if (all) ids.clear();
     else if (change.sessionId) ids.add(change.sessionId);
   });
-  function scheduleInbox() {
+  function scheduleInbox(jitterMs = 0) {
     if (inboxTimer) return;
-    const delay = Math.max(
-      options.inboxFlushDelayMs ?? INBOX_HINT_FLUSH_DELAY_MS,
-      lastInboxFlushAt + (options.inboxMinIntervalMs ?? INBOX_HINT_MIN_INTERVAL_MS) - Date.now(),
-    );
+    const delay =
+      jitterMs +
+      Math.max(
+        options.inboxFlushDelayMs ?? INBOX_HINT_FLUSH_DELAY_MS,
+        lastInboxFlushAt + (options.inboxMinIntervalMs ?? INBOX_HINT_MIN_INTERVAL_MS) - Date.now(),
+      );
     inboxTimer = setTimeout(() => {
       inboxTimer = null;
       if (stopped || !connected) return;
@@ -319,3 +330,8 @@ export const BADGE_HINT_MAX_APPS = 256;
  */
 export const INBOX_HINT_FLUSH_DELAY_MS = 250;
 export const INBOX_HINT_MIN_INTERVAL_MS = 1_000;
+/**
+ * Spreads the hint every stream sends when its listener (re)connects, so a
+ * database failover does not make every open app re-read its inbox at once.
+ */
+export const INBOX_HINT_CONNECT_JITTER_MS = 5_000;

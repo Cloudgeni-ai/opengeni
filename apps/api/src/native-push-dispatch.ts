@@ -204,7 +204,7 @@ export function nativePushInterruptionLevel(
 /**
  * How iOS groups and replaces an alert. A chat-less notice (1503) groups
  * with the other notices and shows on its own; one session's alerts of a
- * rule replace each other; one schedule's notes (1925) group and replace
+ * rule replace each other; one schedule's notes (1938) group and replace
  * each other across the chats its runs post from.
  */
 export function nativeApnsGrouping(payload: ClaimedNativePushDelivery["payload"]): {
@@ -281,7 +281,7 @@ function nativeCallRing(payload: ClaimedNativePushDelivery["payload"]) {
 export type NativeFcmMessage = {
   token: string;
   android: { priority: "HIGH"; collapse_key?: string | undefined; ttl?: string };
-  data: { title?: string; message?: string; body?: string; opengeniCall?: string };
+  data: { title?: string; message?: string; body?: string; tag?: string; opengeniCall?: string };
 };
 
 export function nativeFcmMessage(
@@ -324,6 +324,9 @@ export function nativeFcmMessage(
       title: alert.title,
       message: [alert.subtitle, alert.body].filter(Boolean).join("\n") || alert.title,
       body: JSON.stringify(nativePushData(delivery.payload)),
+      // The app shows data messages itself and keys each by `tag`: a thread's
+      // next note replaces its notification, as the collapse id does on iOS.
+      ...(!ring && delivery.payload.collapseKey ? { tag: delivery.payload.collapseKey } : {}),
       ...(ring
         ? { opengeniCall: JSON.stringify({ type: "ring", ...nativeCallRing(delivery.payload) }) }
         : {}),

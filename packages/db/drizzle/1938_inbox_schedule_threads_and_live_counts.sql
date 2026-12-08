@@ -5,14 +5,19 @@
 -- A daily schedule that notifies its owner left one inbox note per run (one
 -- left 14 near-identical notes): each run posts from a new chat, or under a
 -- new key, so nothing updated in place. Now a note the person's own schedule
--- posts carries `thread_key` = `schedule:<task id>` (the posting turn's
--- scheduled run, or any turn of a chat the schedule started for one run), and
--- when it opens it supersedes the thread's open notes from earlier turns:
--- they are resolved with `superseded_by_item_id` set, so only the current
--- note stays open, counts and alerts the phone. Notes posted by the same
--- turn never replace each other, nor do connection cards (which wait on the
--- person) or notes sent to another member. A superseding note whose title
--- and message repeat a replaced one alerts no phone; any other carries the
+-- posts carries `thread_key` = `schedule:<task id>` when its turn belongs to
+-- one of the schedule's timed, manual or first runs: the posting turn's own
+-- run, else the run the scheduler started this chat for, while no later run
+-- of the schedule exists (so a person's follow-up in yesterday's chat does
+-- not replace today's note). Event-triggered runs never thread: each event
+-- is its own alert. When a threaded note opens it supersedes the thread's
+-- open notes from earlier turns: they are resolved with
+-- `superseded_by_item_id` set, so only the current note stays open, counts
+-- and alerts the phone. Notes posted by the same turn never replace each
+-- other, nor do connection cards (which wait on the person) or notes sent to
+-- another member. The current note keeps a replaced note's snooze. A note
+-- that repeats the title and message of a replaced note the person has not
+-- read alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
 -- schedule. The replaced notes stay in their chats, and
 -- `list_inbox_items_v3` lists them on the current note as a `{thread}`
@@ -24,24 +29,13 @@
 -- parse it as a change of no session and do nothing.
 --
 -- Bodies are the latest definitions (inbox projection 1553, list 1113) plus
--- the 1925 hunks; same signatures, so owners and grants stay. Rolling: the
--- columns are nullable without defaults (catalog-only), the previous release
--- never reads them, and it ignores the new list element and hint. 1926 adds
--- the thread index concurrently; until then the thread's open notes are
--- found through the recipient's open-items index.
+-- the 1938 hunks; same signatures, so owners and grants stay. Rolling: the
+-- columns come from 1936 and the previous release never reads them; it
+-- ignores the new list element and hint. Superseding finds the thread's open
+-- notes through the recipient's open-items index; 1937's thread index, built
+-- before this migration, serves the list's earlier notes.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
-
-ALTER TABLE opengeni_private.inbox_items
-  ADD COLUMN thread_key text,
-  ADD COLUMN posted_turn_id uuid,
-  ADD COLUMN superseded_by_item_id uuid;
-COMMENT ON COLUMN opengeni_private.inbox_items.thread_key IS
-  'For a notification the recipient''s own schedule posted: schedule:<task id>. Its open notes from other turns are superseded when one opens (1925). Null otherwise.';
-COMMENT ON COLUMN opengeni_private.inbox_items.posted_turn_id IS
-  'The turn that last posted a notification (1925); null for other kinds and older items.';
-COMMENT ON COLUMN opengeni_private.inbox_items.superseded_by_item_id IS
-  'The later note of the same thread that resolved this one (1925); null otherwise.';
 
 CREATE OR REPLACE FUNCTION opengeni_private.project_inbox_for_session_event_v1() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
@@ -72,6 +66,9 @@ DECLARE
   v_thread text;
   v_item record;
   v_repeat boolean;
+  v_urgent boolean;
+  v_snooze timestamptz;
+  v_replaced integer;
 BEGIN
   -- 1553: a sub-agent's question goes first to the agent that started it
   -- (held_for_agent). It reaches the person (inbox item and phone push) when
@@ -429,14 +426,11 @@ BEGIN
         v_sender_label := left(coalesce(nullif(btrim(NEW.payload #>> '{sender,label}'), ''),
           'A teammate'), 200);
       END IF;
-      v_new := opengeni_private.open_inbox_item_v1(
-        NEW.account_id, NEW.workspace_id, NEW.session_id, v_target, 'notification',
-        NEW.payload ->> 'key', NEW.payload ->> 'title', NEW.payload ->> 'body',
-        coalesce(NEW.payload ->> 'urgency', 'normal'));
-      -- 1925: a note the person's own schedule posts belongs to the
-      -- schedule's thread: the posting turn's scheduled run, else the run
-      -- that started this chat for itself alone. A connection card waits on
-      -- the person and never joins one.
+      -- 1938: a note the person's own schedule posts belongs to the
+      -- schedule's thread: the posting turn's timed, manual or first run,
+      -- else the run the scheduler started this chat for, while it is the
+      -- schedule's latest. Event runs never thread (each event is its own
+      -- alert). A connection card waits on the person and never joins one.
       v_thread_task := NULL;
       v_thread_mode := NULL;
       IF v_target = v_recipient AND NEW.turn_id IS NOT NULL
@@ -447,18 +441,44 @@ BEGIN
           ON run.workspace_id = turn.workspace_id AND run.id = turn.scheduled_task_run_id
         JOIN scheduled_tasks task ON task.workspace_id = run.workspace_id AND task.id = run.task_id
         WHERE turn.id = NEW.turn_id AND turn.workspace_id = NEW.workspace_id
-          AND turn.session_id = NEW.session_id;
+          AND turn.session_id = NEW.session_id
+          AND run.trigger_type IN ('scheduled', 'manual', 'initial');
         IF v_thread_task IS NULL THEN
           SELECT run.task_id, task.run_mode INTO v_thread_task, v_thread_mode
-          FROM scheduled_task_runs run
+          FROM sessions session
+          JOIN scheduled_task_runs run
+            ON run.workspace_id = session.workspace_id
+            AND run.id = CASE WHEN session.created_by_context ->> 'scheduledTaskRunId'
+                ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+              THEN (session.created_by_context ->> 'scheduledTaskRunId')::uuid END
+            AND run.session_id = session.id
           JOIN scheduled_tasks task ON task.workspace_id = run.workspace_id AND task.id = run.task_id
-          WHERE run.workspace_id = NEW.workspace_id AND run.session_id = NEW.session_id
+          WHERE session.id = NEW.session_id AND session.workspace_id = NEW.workspace_id
+            AND session.created_by_kind = 'service'
+            AND session.created_by_subject_id = 'scheduler'
             AND task.run_mode = 'new_session_per_run'
-          ORDER BY run.created_at DESC
-          LIMIT 1;
+            AND run.trigger_type IN ('scheduled', 'manual', 'initial')
+            AND NOT EXISTS (
+              SELECT 1 FROM scheduled_task_runs later
+              WHERE later.workspace_id = run.workspace_id
+                AND later.task_id = run.task_id
+                AND later.created_at > run.created_at
+                AND later.trigger_type IN ('scheduled', 'manual', 'initial'));
         END IF;
       END IF;
       v_thread := CASE WHEN v_thread_task IS NOT NULL THEN 'schedule:' || v_thread_task::text END;
+      v_urgent := coalesce(NEW.payload ->> 'urgency', 'normal') = 'time_sensitive';
+      -- One note at a time per thread, taken before this note's row is
+      -- written or updated, so the thread lock always comes before any of
+      -- its rows' locks and concurrent runs cannot deadlock.
+      IF v_thread IS NOT NULL THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+          'inbox-thread:' || NEW.account_id::text || ':' || v_target || ':' || v_thread, 0));
+      END IF;
+      v_new := opengeni_private.open_inbox_item_v1(
+        NEW.account_id, NEW.workspace_id, NEW.session_id, v_target, 'notification',
+        NEW.payload ->> 'key', NEW.payload ->> 'title', NEW.payload ->> 'body',
+        coalesce(NEW.payload ->> 'urgency', 'normal'));
       UPDATE opengeni_private.inbox_items item SET
         subtitle = left(coalesce(btrim(NEW.payload ->> 'subtitle'), ''), 120),
         facts = CASE WHEN jsonb_typeof(NEW.payload -> 'facts') = 'array'
@@ -471,21 +491,27 @@ BEGIN
         sender_label = v_sender_label,
         thread_key = v_thread,
         posted_turn_id = NEW.turn_id,
-        superseded_by_item_id = NULL
-      WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+        superseded_by_item_id = NULL,
+        thread_aware = true
+      FROM opengeni_private.inbox_items prior
+      WHERE prior.id = item.id
+        AND item.session_id = NEW.session_id AND item.kind = 'notification'
         AND item.source_key = NEW.payload ->> 'key'
         AND item.recipient_subject_id = v_target
-      RETURNING item.id, item.status, item.title, item.body INTO v_item;
-      -- 1925: the thread's current note replaces its open notes from other
+      RETURNING item.id, item.status, item.title, item.body,
+        prior.superseded_by_item_id IS NOT NULL AS reopened
+        INTO v_item;
+      -- 1938: the thread's current note replaces its open notes from other
       -- turns (a run's own notes stay side by side). They are resolved, not
       -- removed: each stays in its chat and is listed on this note. Notes
-      -- from before 1925 have no thread; those in chats this schedule
-      -- started for one run each are replaced too. One note at a time per
-      -- thread, so concurrent runs cannot both stay open.
+      -- from before 1936 have no thread; those in chats this schedule
+      -- started for one of its timed, manual or first runs are replaced too.
+      -- The thread lock taken above keeps concurrent runs from both staying
+      -- open.
       v_repeat := false;
+      v_snooze := NULL;
+      v_replaced := 0;
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
-        PERFORM pg_advisory_xact_lock(hashtextextended(
-          'inbox-thread:' || NEW.account_id::text || ':' || v_target || ':' || v_thread, 0));
         WITH replaced AS (
           UPDATE opengeni_private.inbox_items item
           SET status = 'resolved', resolved_at = now(), updated_at = now(),
@@ -506,25 +532,51 @@ BEGIN
                   AND item.session_id = NEW.session_id))
               OR (v_thread_mode = 'new_session_per_run'
                 AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
+                AND item.thread_aware IS NULL
                 AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
                 AND item.workspace_id = NEW.workspace_id
                 AND EXISTS (
                   SELECT 1 FROM scheduled_task_runs run
                   WHERE run.workspace_id = item.workspace_id
                     AND run.session_id = item.session_id
-                    AND run.task_id = v_thread_task))
+                    AND run.task_id = v_thread_task
+                    AND run.trigger_type IN ('scheduled', 'manual', 'initial')))
             )
-          RETURNING item.title, item.body
+          RETURNING item.title, item.body, item.seen_version < item.content_version AS unread,
+            item.snoozed_until, item.thread_earlier_count
         )
-        SELECT coalesce(bool_or(replaced.title = v_item.title AND replaced.body = v_item.body),
-            false)
-          INTO v_repeat
+        SELECT coalesce(bool_or(replaced.unread
+              AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
+            max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()),
+            coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer
+          INTO v_repeat, v_snooze, v_replaced
         FROM replaced;
+        -- A time-sensitive note breaks through a snooze; any other keeps it.
+        IF v_urgent THEN
+          v_snooze := NULL;
+        END IF;
+        -- How many notes the thread has replaced, carried on the current
+        -- note so the inbox list never counts the thread: each replaced note
+        -- plus the ones it had replaced. A note that replaced this one and is
+        -- now replaced by it again already counts it once.
+        IF v_replaced > 0 OR v_snooze IS NOT NULL THEN
+          UPDATE opengeni_private.inbox_items item
+          SET thread_earlier_count = CASE
+              WHEN v_replaced = 0 THEN item.thread_earlier_count
+              WHEN v_item.reopened
+                THEN greatest(coalesce(item.thread_earlier_count, 0), v_replaced - 1)
+              ELSE coalesce(item.thread_earlier_count, 0) + v_replaced END,
+            snoozed_until = CASE WHEN v_snooze IS NOT NULL
+                AND (item.snoozed_until IS NULL OR item.snoozed_until < v_snooze)
+              THEN v_snooze ELSE item.snoozed_until END
+          WHERE item.id = v_item.id;
+        END IF;
       END IF;
       -- An update in place is silent; only a new notification alerts the phone.
-      -- 1925: so is a thread's note that only repeats the one it replaced;
+      -- 1938: so is a thread's note that only repeats an unread one it
+      -- replaced (unless time-sensitive) or keeps a replaced note's snooze;
       -- another replaces the thread's earlier notification on the phone.
-      IF v_new AND NOT v_repeat THEN
+      IF v_new AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL THEN
         PERFORM opengeni_private.enqueue_native_push_v3(
           NEW.session_id, 'agent',
           CASE WHEN v_target = v_recipient THEN NEW.id::text
@@ -590,30 +642,34 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
       || CASE WHEN item.thread_key IS NULL THEN '[]'::jsonb
         ELSE jsonb_build_array(jsonb_build_object('thread', jsonb_build_object(
           'key', item.thread_key,
-          'earlierCount', thread.earlier_count,
+          'earlierCount', greatest(coalesce(item.thread_earlier_count, 0), thread.listed),
           'earlier', thread.earlier))) END,
     item.urgency, item.status,
     item.seen_version < item.content_version, item.snoozed_until, item.created_at,
     item.updated_at, item.resolved_at, item.sender_subject_id, item.sender_label
   FROM opengeni_private.inbox_items item
   LEFT JOIN LATERAL (
-    SELECT count(*)::integer AS earlier_count,
-      coalesce(jsonb_agg(jsonb_build_object(
+    SELECT coalesce(jsonb_agg(jsonb_build_object(
           'id', earlier.id, 'title', earlier.title, 'subtitle', earlier.subtitle,
           'sessionId', earlier.session_id, 'eventSequence', earlier.event_sequence,
           'createdAt', earlier.created_at)
-        ORDER BY earlier.created_at DESC) FILTER (WHERE earlier.position <= 20),
-        '[]'::jsonb) AS earlier
+        ORDER BY earlier.created_at DESC), '[]'::jsonb) AS earlier,
+      count(*)::integer AS listed
     FROM (
-      SELECT replaced.*, row_number() OVER (ORDER BY replaced.created_at DESC) AS position
+      -- The newest 20 through the thread index, whatever the thread's length.
+      SELECT replaced.id, replaced.title, replaced.subtitle, replaced.session_id,
+        replaced.event_sequence, replaced.created_at
       FROM opengeni_private.inbox_items replaced
-      WHERE replaced.account_id = item.account_id
+      WHERE item.thread_key IS NOT NULL
+        AND replaced.account_id = item.account_id
         AND replaced.recipient_subject_id = item.recipient_subject_id
         AND replaced.thread_key = item.thread_key
         AND replaced.status = 'resolved'
         AND replaced.superseded_by_item_id IS NOT NULL
+      ORDER BY replaced.created_at DESC
+      LIMIT 20
     ) earlier
-  ) thread ON item.thread_key IS NOT NULL
+  ) thread ON true
   WHERE item.account_id = p_account_id
     AND item.recipient_subject_id = p_subject_id
     AND item.status = 'open'
@@ -636,7 +692,9 @@ BEGIN
   -- Every change to what the person's inbox shows or counts hints their
   -- open apps to read it again. It names only the recipient and carries no
   -- content. An invoker: pg_notify needs no privilege, and the inbox's
-  -- writers run as its owner.
+  -- writers run as its owner. Like the session-list triggers on this
+  -- channel it has no exception block: a ~200-byte notify cannot fail here,
+  -- and a full notify queue fails at commit, where no block could catch it.
   EXECUTE pg_catalog.format($definition$
     CREATE FUNCTION opengeni_private.inbox_items_live_hint_v1()
     RETURNS trigger
@@ -654,10 +712,6 @@ BEGIN
       PERFORM pg_notify('opengeni_session_lists', json_build_object(
         'schema', %1$L::text, 'workspaceId', v_item.workspace_id, 'sessionId', NULL,
         'subjectId', v_item.recipient_subject_id, 'all', false, 'inbox', true)::text);
-      RETURN NULL;
-    EXCEPTION WHEN OTHERS THEN
-      -- A hint never decides the write; apps still read the inbox on their own.
-      RAISE WARNING 'inbox live hint skipped: %%', SQLSTATE;
       RETURN NULL;
     END
     $body$

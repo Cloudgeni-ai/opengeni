@@ -110,4 +110,34 @@ describe("concurrent index snapshot waits", () => {
       await runner.end();
     }
   }, 180_000);
+
+  test("rebuilds an invalid index on a table in another schema", async () => {
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      await runner.unsafe(`CREATE SCHEMA other_private;
+        CREATE TABLE other_private.duplicate_target (id integer);
+        INSERT INTO other_private.duplicate_target VALUES (1), (1);`);
+      const statement =
+        header +
+        "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS other_probe ON other_private.duplicate_target (id);";
+      await expect(
+        executeMigrationFile(runner, "other_probe.sql", statement),
+      ).rejects.toMatchObject({ code: "23505" });
+      const valid = async () =>
+        (
+          await runner`
+            select indisvalid from pg_index
+            where indexrelid = 'other_private.other_probe'::regclass`
+        )[0]?.indisvalid;
+      expect(await valid()).toBe(false);
+      await runner`
+        delete from other_private.duplicate_target
+        where ctid in (select ctid from other_private.duplicate_target limit 1)`;
+      // The retry finds the failed index in the table's schema and rebuilds it.
+      await executeMigrationFile(runner, "other_probe.sql", statement);
+      expect(await valid()).toBe(true);
+    } finally {
+      await runner.end();
+    }
+  }, 180_000);
 });

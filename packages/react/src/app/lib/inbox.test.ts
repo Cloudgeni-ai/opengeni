@@ -97,7 +97,7 @@ describe("InboxStore", () => {
     expect(reads).toBe(4);
   });
 
-  test("the rail counts what the server's attention counts, billing notices included", async () => {
+  test("the rail counts what the server's attention counts, plus the billing notices it shows", async () => {
     const response = {
       items: [
         { kind: "question", sourceKey: "q", unread: false, snoozedUntil: null },
@@ -109,6 +109,54 @@ describe("InboxStore", () => {
       unreadCount: 1,
     } as unknown as ListInboxResponse;
     expect(inboxAttentionCount(response)).toBe(4);
+  });
+
+  test("an item marked read here stays read when a read lands before the server has it", async () => {
+    const item = {
+      id: "note",
+      workspaceId: "w",
+      sessionId: "s",
+      sessionTitle: null,
+      kind: "notification",
+      sourceKey: "daily",
+      title: "Daily",
+      subtitle: "",
+      body: "",
+      facts: [],
+      link: null,
+      eventSequence: null,
+      choices: [],
+      urgency: "normal",
+      status: "open",
+      unread: true,
+      snoozedUntil: null,
+      createdAt: "2026-12-08T00:00:00Z",
+      updatedAt: "2026-12-08T00:00:00Z",
+      resolvedAt: null,
+    };
+    let listed = [item];
+    const store = new InboxStore({
+      listInbox: async () =>
+        ({
+          items: listed,
+          needsYouCount: 0,
+          unreadCount: listed.filter((entry) => entry.unread).length,
+          attention: { needsYou: 0, updates: listed.filter((entry) => entry.unread).length },
+        }) as unknown as ListInboxResponse,
+    });
+    await store.refresh();
+    store.patchItems((items) => items.map((entry) => ({ ...entry, unread: false })));
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    // The server has not recorded the read yet: still read here, counts included.
+    await store.refresh();
+    expect(store.snapshot.data!.items[0]!.unread).toBe(false);
+    expect(store.snapshot.data!.unreadCount).toBe(0);
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    // The note changed since it was read: unread again.
+    listed = [{ ...item, updatedAt: "2026-12-08T01:00:00Z" }];
+    await store.refresh();
+    expect(store.snapshot.data!.items[0]!.unread).toBe(true);
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
   });
 });
 

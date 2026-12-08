@@ -93,6 +93,13 @@ export class InboxStore {
   private readsStarted = 0;
   private billingReads = new Map<string, Promise<void>>();
   private readBillingIds = new Set<string>();
+  /**
+   * Items this app marked read (id → the version it read and when), kept read
+   * when a read lands before the server has the change, so the count does not
+   * flicker back and the page does not mark them again. A server copy that
+   * is read, or changed since, ends the entry, as does a minute's wait.
+   */
+  private locallySeen = new Map<string, { updatedAt: string; at: number }>();
 
   constructor(private readonly client: InboxClient) {}
 
@@ -159,7 +166,11 @@ export class InboxStore {
           this.set({ error: new Error("The inbox response had no items."), loading: false });
           return null;
         }
-        this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
+        this.set({
+          data: this.withLocalSeen(this.withBillingReads(inboxView(data))),
+          error: null,
+          loading: false,
+        });
         this.loadedAt = Date.now();
         // Only the page load's first read, while no later read has started.
         if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
@@ -245,6 +256,23 @@ export class InboxStore {
     };
   }
 
+  private withLocalSeen(data: InboxView): InboxView {
+    if (this.locallySeen.size === 0) return data;
+    const now = Date.now();
+    let kept = false;
+    const items = data.items.map((item) => {
+      const seen = this.locallySeen.get(item.id);
+      if (!seen) return item;
+      if (!item.unread || item.updatedAt !== seen.updatedAt || now - seen.at > LOCAL_SEEN_MS) {
+        this.locallySeen.delete(item.id);
+        return item;
+      }
+      kept = true;
+      return { ...item, unread: false };
+    });
+    return kept ? withCounts(data, items, now) : data;
+  }
+
   /** A billing read is recipient/account scoped, never an inbox-item update. */
   markBillingRead = async (notice: BillingCreditNotification): Promise<void> => {
     if (!this.active || notice.read) return;
@@ -272,22 +300,35 @@ export class InboxStore {
     if (!this.active || !data) return;
     const items = update(data.items);
     const now = Date.now();
-    const awake = items.filter(
-      (item) =>
-        item.sessionId !== null &&
-        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now),
-    );
-    this.set({
-      data: {
-        ...data,
-        items,
-        needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
-        unreadCount: awake.filter((item) => item.unread).length,
-        // Kept current only where the server sent it (older servers don't).
-        ...(data.attention ? { attention: inboxResponseAttention({ ...data, items }, now) } : {}),
-      },
-    });
+    const before = new Map(data.items.map((item) => [item.id, item]));
+    for (const item of items) {
+      const previous = before.get(item.id);
+      if (previous?.unread && !item.unread) {
+        this.locallySeen.set(item.id, { updatedAt: previous.updatedAt, at: now });
+      }
+    }
+    this.set({ data: withCounts(data, items, now) });
   }
+}
+
+/** How long an item this app marked read stays read while the server catches up. */
+const LOCAL_SEEN_MS = 60_000;
+
+/** `data` with `items` and the counts over them. */
+function withCounts(data: InboxView, items: InboxEntry[], now: number): InboxView {
+  const awake = items.filter(
+    (item) =>
+      item.sessionId !== null &&
+      (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now),
+  );
+  return {
+    ...data,
+    items,
+    needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
+    unreadCount: awake.filter((item) => item.unread).length,
+    // Kept current only where the server sent it (older servers don't).
+    ...(data.attention ? { attention: inboxResponseAttention({ ...data, items }, now) } : {}),
+  };
 }
 
 const stores = new WeakMap<InboxClient, { identity: string; store: InboxStore }>();
@@ -410,13 +451,15 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
 }
 
 /**
- * The rail's number: `inboxBadgeCount` over the listed inbox, as the API's
- * `attention` and the desktop Dock count it (open items and notices, unread
- * billing notices). API chat counts keep their historical meaning.
+ * The rail's number, as before: `inboxBadgeCount` over the listed items and
+ * notices (the API's `attention`), plus the unread billing notices this view
+ * shows (the active organization's). API chat counts keep their historical
+ * meaning.
  */
 export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
   if (!data) return 0;
-  return inboxBadgeCount(inboxResponseAttention(data));
+  const billing = (data.billingNotifications ?? []).filter((notice) => !notice.read).length;
+  return inboxBadgeCount(inboxResponseAttention(data)) + billing;
 }
 
 /**

@@ -33,7 +33,7 @@ const entry = (id: string, kind: string, unread: boolean, sourceKey = "k") => ({
   sessionAvailable: true,
 });
 
-test("the Dock counts what the web rail counts: what needs the person plus unread updates", async () => {
+test("the Dock counts what needs the person with the shared rule, connection cards included", async () => {
   const inbox = {
     items: [
       entry("q", "question", false),
@@ -56,6 +56,53 @@ test("the Dock counts what the web rail counts: what needs the person plus unrea
     setBadge: (count) => badges.push(count),
   });
   await notifier.poll();
-  // Question, connection card, unread note, unread billing notice.
-  expect(badges.at(-1)).toBe(4);
+  // Question and connection card; unread updates stay off the Dock badge.
+  expect(badges.at(-1)).toBe(2);
+});
+
+test("a change during a read is read again, so the Dock never keeps the older count", async () => {
+  const before = {
+    items: [],
+    notices: [],
+    billingNotifications: [],
+    needsYouCount: 0,
+    unreadCount: 0,
+  } as unknown as ListInboxResponse;
+  const after = {
+    ...before,
+    items: [entry("q", "question", false)],
+    needsYouCount: 1,
+  } as unknown as ListInboxResponse;
+  let release: () => void = () => undefined;
+  const firstRead = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  const badges: number[] = [];
+  const notifier = new InboxNotifier({
+    accounts: () => [{ id: "a", label: null }],
+    client: async () =>
+      ({
+        listInbox: async () => {
+          reads += 1;
+          if (reads === 1) {
+            // This read started before the question arrived.
+            await firstRead;
+            return before;
+          }
+          return after;
+        },
+      }) as unknown as OpenGeniClient,
+    open: () => undefined,
+    unauthorized: () => undefined,
+    setBadge: (count) => badges.push(count),
+  });
+  const polling = notifier.poll();
+  await Bun.sleep(0);
+  // The inbox changed while the first read was in flight.
+  const hinted = notifier.poll();
+  release();
+  await Promise.all([polling, hinted]);
+  expect(reads).toBe(2);
+  expect(badges.at(-1)).toBe(1);
 });

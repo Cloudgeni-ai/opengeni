@@ -1736,20 +1736,27 @@ Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
 A schedule's notes to that person form one thread (`schedule:<task id>`,
-migration 1925): the thread is the posting turn's scheduled run, or any turn of
-a chat the schedule started for one run. When a note from another run opens, it
-resolves the thread's open notes from earlier runs with `superseded_by_item_id`
-set, so one current note stays open, counts and alerts. The replaced notes stay
-in their chats and the inbox lists them on the current note as `thread.earlier`.
-One run's own notes, connection cards and notes to other members never
-supersede each other. A note that repeats the title and message it replaced
-alerts no phone; any other carries the thread as its push collapse key, so the
-phone keeps one notification per schedule. Every inbox change hints only its
-recipient's open apps (`workspace.inbox.changed` on the workspace live
-stream), and `GET /v1/inbox` returns `attention: {needsYou, updates}`, which
-the web rail, the desktop Dock and the phone count with the same
-`inboxResponseAttention` rule (the phone leaves out billing notices, which it
-does not list).
+migrations 1936-1938): the thread is the posting turn's timed, manual or first
+run, or else the run the scheduler started the chat for, while no later run of
+the schedule exists. Event-triggered runs never thread; each event is its own
+alert. When a note from another run opens, it resolves the thread's open notes
+from earlier runs with `superseded_by_item_id` set, so one current note stays
+open, counts and alerts, and keeps a replaced note's snooze unless it is
+time-sensitive. The replaced notes stay in their chats and the inbox lists the
+newest 20 on the current note as `thread.earlier`, with `thread.earlierCount`
+kept on the note. One run's own notes, connection cards, notes to other
+members and notes posted without a turn never supersede each other. A note
+that repeats the title and message of an unread note it replaced alerts no
+phone unless it is time-sensitive; any other carries the thread as its push
+collapse key (and Android notification tag), so the phone keeps one
+notification per schedule. Every inbox change hints only its recipient's open
+apps (`workspace.inbox.changed` on the workspace live stream, and again after a
+lost connection), and `GET /v1/inbox` returns `attention: {needsYou, updates}`
+over its items and notices; billing notices are not counted. The web rail, the
+desktop Dock and the phone derive their badges from the same `inboxAttention`
+rule and keep their meaning: the rail shows needs-you plus updates plus the
+active organization's unread billing notices, the phone needs-you plus
+updates, and the Dock needs-you only.
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission, while account

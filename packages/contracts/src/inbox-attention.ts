@@ -51,22 +51,20 @@ export function inboxAttention(
 }
 
 /**
- * What a listed inbox asks of the person: its items and notices, and its
- * unread billing notices as updates. The API's `attention` is this over the
- * response it sends, and every app counts its copy the same way, so a count
- * read from the server and one kept after a local change agree.
+ * What a listed inbox asks of the person: its items and notices. Billing
+ * notices are not counted (they belong to an organization, and each app
+ * decides which organization's it shows). The API's `attention` is this over
+ * the response it sends, and every app counts its copy the same way, so a
+ * count read from the server and one kept after a local change agree.
  */
 export function inboxResponseAttention(
   inbox: {
     items: Iterable<AttentionEntry>;
     notices?: Iterable<AttentionEntry> | undefined;
-    billingNotifications?: ReadonlyArray<{ read: boolean }> | undefined;
   },
   now: number = Date.now(),
 ): InboxAttention {
-  const attention = inboxAttention([...inbox.items, ...(inbox.notices ?? [])], now);
-  const billing = (inbox.billingNotifications ?? []).filter((notice) => !notice.read).length;
-  return { needsYou: attention.needsYou, updates: attention.updates + billing };
+  return inboxAttention([...inbox.items, ...(inbox.notices ?? [])], now);
 }
 
 /**

@@ -1,6 +1,6 @@
 import { Notification, powerMonitor } from "electron";
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
-import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
+import { inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
@@ -21,7 +21,7 @@ export interface InboxNotifierDeps {
 
 interface AccountInbox {
   seen: Map<string, string> | null;
-  /** What its badge counts, as the web rail and the phone count it. */
+  /** What waits on the person: the shared needs-you count, without updates. */
   badge: number;
   banners: Map<string, Notification>;
 }
@@ -36,6 +36,7 @@ export class InboxNotifier {
   private readonly inboxes = new Map<string, AccountInbox>();
   private timer: NodeJS.Timeout | null = null;
   private polling: Promise<void> | null = null;
+  private pollAgain = false;
 
   constructor(private readonly deps: InboxNotifierDeps) {}
 
@@ -47,11 +48,23 @@ export class InboxNotifier {
     void this.poll();
   }
 
-  /** Read every account now, e.g. after sign-in or when the window gains focus. */
+  /** Read every account now, e.g. after sign-in, focus or an inbox change. */
   poll(): Promise<void> {
-    this.polling ??= this.readAll().finally(() => {
-      this.polling = null;
-    });
+    if (this.polling) {
+      // The read under way may have started before this change: read once more after it.
+      this.pollAgain = true;
+      return this.polling;
+    }
+    this.polling = (async () => {
+      try {
+        do {
+          this.pollAgain = false;
+          await this.readAll();
+        } while (this.pollAgain);
+      } finally {
+        this.polling = null;
+      }
+    })();
     return this.polling;
   }
 
@@ -85,8 +98,8 @@ export class InboxNotifier {
     this.inboxes.set(accountId, state);
     const diff = diffInbox(state.seen, inbox, Date.now());
     state.seen = diff.seen;
-    // The inbox the app shows, counted as the web rail counts it.
-    state.badge = inboxBadgeCount(inboxResponseAttention(inbox));
+    // What needs the person, counted with the shared rule (connection cards included).
+    state.badge = inboxResponseAttention(inbox).needsYou;
     for (const id of diff.retract) {
       state.banners.get(id)?.close();
       state.banners.delete(id);
