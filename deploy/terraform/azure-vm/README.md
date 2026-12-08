@@ -135,7 +135,8 @@ plan refuses it. To change one, set the old values back, `terraform
 destroy`, then apply with the new ones. A new VM size applies in place
 (Azure restarts the VM): drain a separate host first (below). Lowering
 `host_count` deletes the last hosts and their disks: drain them first,
-then declare them gone (`POST /v1/hosts/<name>/gone`, the same way).
+apply the scale-down, and once compute-control marks the removed hosts
+lost, declare them gone (`POST /v1/hosts/<name>/gone`, the same way).
 
 ## Stop, start and reboot
 
@@ -289,6 +290,8 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
 
    ```bash
    name=<host name> secret=<terraform output host_certificate_secrets[name]> ns=<namespace>
+   # In a private directory that is removed on exit: it holds the key.
+   ( set -e; umask 077; work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; cd "$work"
    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
      -keyout host.key -subj "/CN=$name" -out host.csr
    kubectl -n "$ns" create secret generic issue-csr --from-file=host.csr
@@ -314,8 +317,8 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
    kubectl -n "$ns" get secret <computeControl.hostsTls.secretName> -o jsonpath='{.data.ca\.crt}' | base64 -d >ca.crt
    jq -n --rawfile ca ca.crt --rawfile key host.key --rawfile cert host.pem \
      '{ca: $ca, key: $key, cert: $cert}' >handoff.json
-   az keyvault secret set --vault-name <terraform output key_vault> --name "$secret" --file handoff.json
-   rm host.key handoff.json
+   az keyvault secret set --vault-name <terraform output key_vault> --name "$secret" \
+     --file handoff.json --output none )
    ```
 
    It lasts 7 days: a host created or replaced later needs a new one.
