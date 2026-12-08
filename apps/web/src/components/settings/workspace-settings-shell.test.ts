@@ -799,4 +799,49 @@ describe("settings rail", () => {
       await usage.unmount();
     }
   });
+
+  test("settings search finds Usage (it opens Spend) and Your usage, each by its own name", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const view = await renderShell({ kind: "settings", section: "general" });
+    const search = async (value: string) => {
+      await act(async () => {
+        const input = view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="Search settings"]',
+        )!;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(
+          input,
+          value,
+        );
+        // React's change handler, as the sidebar tests drive it in this DOM.
+        const propsKey = Object.keys(input).find((name) => name.startsWith("__reactProps$"));
+        const props = propsKey
+          ? (input as unknown as Record<string, { onChange?: (event: unknown) => void }>)[propsKey]
+          : undefined;
+        props?.onChange?.({ target: input });
+        await Promise.resolve();
+      });
+      return Array.from(
+        view.container.querySelectorAll<HTMLAnchorElement>("[data-settings-search-result]"),
+      )
+        .filter((result) => result.textContent?.includes("Workspace"))
+        .map((result) => ({
+          label: result.querySelector("span.truncate")?.textContent,
+          href: result.getAttribute("href"),
+        }));
+    };
+    try {
+      expect(await search("your usage")).toEqual([
+        { label: "Your usage", href: `${base}/settings` },
+      ]);
+      // Spend is the Usage row; the budget words find Your usage.
+      expect((await search("spend"))[0]).toEqual({ label: "Usage", href: `${base}/insights` });
+      expect((await search("spend")).map((result) => result.label)).not.toContain("Your usage");
+      expect(await search("budget")).toContainEqual({
+        label: "Your usage",
+        href: `${base}/settings`,
+      });
+    } finally {
+      await view.unmount();
+    }
+  });
 });

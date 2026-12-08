@@ -17,7 +17,7 @@ import type { LucideIcon } from "lucide-react";
 import { LineTabsLink, LineTabsNav } from "@opengeni/react/ui/line-tabs";
 
 export interface SettingsPlaceTab {
-  /** The rail id of the page the tab opens: "workspace:usage". */
+  /** The rail id of the page the tab opens: "workspace:api-keys". */
   id: string;
   /** The tab's name: "Your usage". */
   label: string;

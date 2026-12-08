@@ -472,7 +472,8 @@ export function useSettingsRail(input: {
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
+            // A tab that isn't its place's row is found under the tab's own name.
+            searchLabel: label ?? WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -508,7 +509,7 @@ export function useSettingsRail(input: {
       ...placeRow(
         // Spend leads, so the Usage row opens it; Your usage (a person's limit
         // and the budget) stays a tab, and section=usage links still open it.
-        // Without Insights (members, Personal workspaces) Your usage leads.
+        // Members can't open Insights, so for them Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
           listsInsights && {
             id: `workspace:${insights}`,
