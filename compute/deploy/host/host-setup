@@ -131,7 +131,8 @@ else
     if [ ! -f "$swapfile" ]; then
       fallocate -l "$size" "$swapfile.part"
       chmod 600 "$swapfile.part"
-      mkswap -q "$swapfile.part"
+      # No -q: util-linux 2.37 (Amazon Linux 2023) doesn't know it.
+      mkswap "$swapfile.part" >/dev/null
       mv "$swapfile.part" "$swapfile"
     fi
     swapon "$swapfile"

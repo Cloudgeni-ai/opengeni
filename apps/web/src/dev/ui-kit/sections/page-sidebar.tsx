@@ -344,7 +344,7 @@ function SettingsSearchPreview() {
         groups: [
           {
             items: [
-              row("organization:people", "People", UsersIcon),
+              row("organization:people", "Members", UsersIcon),
               row("organization:billing", "Billing", KeyRoundIcon),
               row("organization:security", "Security & data", ShieldCheckIcon),
               row("organization:developer", "Developer", CodeIcon),

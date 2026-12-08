@@ -8,6 +8,11 @@ import {
 } from "../session-context";
 import { useInteractionInvalidation } from "./use-interaction-invalidation";
 
+/** How often an open list rereads its profiles' connection state: a profile
+ *  reads disconnected once its machine's connection lease (20 s) runs out,
+ *  and connected again when the machine is back, without a revision change. */
+export const ATTACHED_BROWSERS_LIVENESS_REFRESH_MS = 20_000;
+
 export type UseAttachedBrowsersOptions = EmbeddedBrowserInteractionClientOverride<ChatClient> & {
   enabled?: boolean | undefined;
   includeDisconnected?: boolean | undefined;
@@ -116,6 +121,7 @@ export function useAttachedBrowsers(
     knownRevision: visible.revision,
     refresh,
     fallbackPollIntervalMs: options.pollIntervalMs,
+    livenessRefreshIntervalMs: ATTACHED_BROWSERS_LIVENESS_REFRESH_MS,
   });
 
   return {

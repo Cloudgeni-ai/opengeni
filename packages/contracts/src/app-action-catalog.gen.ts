@@ -4385,6 +4385,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "getOpenGeniSlackAppSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/connections/slack-bot/app-setup",
+    "request": [],
+    "response": [
+      "OpenGeniSlackAppSetup"
+    ],
+    "permission": "connections:read"
+  },
+  {
     "id": "getOpenGeniSlackBotOrganizationAccess",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/connections/:connectionId/slack-bot/organization-access",
@@ -7420,8 +7430,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces",
     "request": [],
+    "query": [
+      "cursor",
+      "limit",
+      "view"
+    ],
     "response": [
-      "Workspace"
+      "Workspace",
+      "WorkspaceListPage"
     ]
   },
   {

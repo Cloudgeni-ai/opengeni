@@ -51,6 +51,32 @@ would be a duplicate key, and a changed selector label orphans the pods.
 {{- end -}}
 
 {{/*
+The STS session name the pods' AWS SDK uses with a web identity role (IRSA):
+config.AWS_ROLE_SESSION_NAME, or the release's full name. One stable name keeps
+the pod role's usage under one principal in CloudTrail and CUR, instead of a new
+aws-sdk-js-session-<time> at each credential refresh. "" leaves it unset (an
+empty name would reach STS as an invalid one). Only an explicit name is
+validated; the derived one is made STS-valid (a one-character full name gets an
+opengeni- prefix), so no existing release fails to render. Per-person Bedrock
+attribution names its own og-user-… sessions and is unaffected.
+*/}}
+{{- define "opengeni.awsRoleSessionName" -}}
+{{- if hasKey .Values.config "AWS_ROLE_SESSION_NAME" -}}
+{{- $name := toString (index .Values.config "AWS_ROLE_SESSION_NAME" | default "") -}}
+{{- if and $name (not (regexMatch "^[\\w+=,.@-]{2,64}$" $name)) -}}
+{{- fail "config.AWS_ROLE_SESSION_NAME must be 2 to 64 letters, digits or +=,.@_- (an STS role session name), or \"\" to leave it unset" -}}
+{{- end -}}
+{{- $name -}}
+{{- else -}}
+{{- $name := regexReplaceAll "[^\\w+=,.@-]" (include "opengeni.fullname" .) "-" -}}
+{{- if lt (len $name) 2 -}}
+{{- $name = printf "opengeni-%s" $name -}}
+{{- end -}}
+{{- $name | trunc 64 -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 publicUrl without a trailing slash, or "". Fails with the setting to fix when
 it is not an http(s) origin.
 */}}
@@ -543,5 +569,181 @@ replicas: {{ $live.spec.replicas }}
 {{- end -}}
 {{- else }}
 replicas: {{ .replicaCount }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+NATS least privilege (files/nats-permissions.json): every component signs in
+as its own NATS user, limited to its own subjects.
+
+The pod template annotations of the NATS clients. nats-component-users marks
+a workload whose pods sign in to NATS as their own component and sign
+Connected Machine control requests; nats-least-privilege marks one rendered
+after every client reached that point (the shared login dropped, xkey and
+signature enforcement on), so later upgrades keep it even mid-rollout.
+*/}}
+{{- define "opengeni.natsComponentUsersAnnotation" -}}
+opengeni.ai/nats-component-users: "true"
+{{- if eq (include "opengeni.natsLeastPrivilegeRunning" .) "true" }}
+opengeni.ai/nats-least-privilege: "true"
+{{- end }}
+{{- end -}}
+
+{{/*
+A nats-server publish or subscribe permission from a subject list. An empty
+list denies everything: nats-server reads an empty allow list as no limit.
+*/}}
+{{- define "opengeni.natsSubjectPermission" -}}
+{{- if . -}}
+{ allow: {{ . | toRawJson }} }
+{{- else -}}
+{ deny: [">"] }
+{{- end -}}
+{{- end -}}
+
+{{/*
+The live NATS client Deployments (API, workers, artifact outbox dispatcher) as
+a JSON list: "[]" on a fresh install and in offline renders (`helm template`,
+Argo CD), where lookup returns nothing. This is the only lookup of the NATS
+rollout phase, so chart tests can substitute it.
+*/}}
+{{- define "opengeni.natsLiveWorkloads" -}}
+{{- $root := . -}}
+{{- $found := list -}}
+{{- range $suffix := list "api" "worker-control" "worker-turns" "artifact-outbox-dispatcher" -}}
+{{- $live := lookup "apps/v1" "Deployment" $root.Release.Namespace (printf "%s-%s" (include "opengeni.fullname" $root) $suffix) -}}
+{{- if $live -}}
+{{- $found = append $found $live -}}
+{{- end -}}
+{{- end -}}
+{{- $found | toJson -}}
+{{- end -}}
+
+{{/*
+"true" when no pod of a release before per-component NATS users can still be
+running beside this one: a fresh install, or an upgrade where every live NATS
+client Deployment carries the component-users annotation and has either
+finished rolling out (no pod of an older template left) or was already
+rendered in this state (nats-least-privilege), so it never turns back off. Every such API pod opens
+sealed auth-callout requests, every API and worker pod signs control requests,
+and no pod signs in with the shared login, so turning xkey and signature
+enforcement on and dropping the shared login are safe.
+*/}}
+{{- define "opengeni.natsLeastPrivilegeRunning" -}}
+{{- if .Release.IsInstall -}}true
+{{- else -}}
+{{- $ready := true -}}
+{{- range $workload := include "opengeni.natsLiveWorkloads" . | fromJsonArray -}}
+{{- $annotations := (($workload.spec.template).metadata).annotations | default dict -}}
+{{- $status := $workload.status | default dict -}}
+{{- $generation := int (($workload.metadata).generation | default 0) -}}
+{{- $observed := int ($status.observedGeneration | default 0) -}}
+{{- $pods := int ($status.replicas | default 0) -}}
+{{- $updated := int ($status.updatedReplicas | default 0) -}}
+{{- $unavailable := int ($status.unavailableReplicas | default 0) -}}
+{{- $rolledOut := not (or (lt $observed $generation) (ne $updated $pods) (gt $unavailable 0)) -}}
+{{- $alreadyOn := eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- if or (ne (toString (index $annotations "opengeni.ai/nats-component-users")) "true") (not (or $rolledOut $alreadyOn)) -}}
+{{- $ready = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ready -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" while nats-server keeps the shared login of earlier releases (nats.authCallout.legacyControlUser). */}}
+{{- define "opengeni.natsLegacyControlUser" -}}
+{{- $setting := toString .Values.nats.authCallout.legacyControlUser -}}
+{{- if eq $setting "auto" -}}
+{{- if ne (include "opengeni.natsLeastPrivilegeRunning" .) "true" -}}true{{- end -}}
+{{- else if eq $setting "true" -}}true
+{{- else if ne $setting "false" -}}
+{{- fail (printf "nats.authCallout.legacyControlUser must be auto, true or false (got %s)" $setting) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when nats-server seals auth-callout requests (nats.authCallout.xkey). */}}
+{{- define "opengeni.natsXkeyEnabled" -}}
+{{- $setting := toString .Values.nats.authCallout.xkey -}}
+{{- if eq $setting "auto" -}}
+{{- include "opengeni.natsLeastPrivilegeRunning" . -}}
+{{- else if eq $setting "true" -}}true
+{{- else if ne $setting "false" -}}
+{{- fail (printf "nats.authCallout.xkey must be auto, true or false (got %s)" $setting) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when agents are handed the control verification key (selfhosted.controlSignatures). */}}
+{{- define "opengeni.controlSignaturesEnforced" -}}
+{{- $setting := toString .Values.selfhosted.controlSignatures -}}
+{{- if eq $setting "auto" -}}
+{{- include "opengeni.natsLeastPrivilegeRunning" . -}}
+{{- else if eq $setting "true" -}}true
+{{- else if ne $setting "false" -}}
+{{- fail (printf "selfhosted.controlSignatures must be auto, true or false (got %s)" $setting) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Blanks the NATS secrets one component must not hold. The API and workers read
+the whole runtime Secret through envFrom; an explicit env entry wins over it,
+so each sees only its own NATS login (and only the API the callout keys).
+Rendered only when the chart runs NATS with per-component users.
+Pass (dict "root" . "component" "api"|"worker").
+*/}}
+{{- define "opengeni.natsSecretMask" -}}
+{{- $root := .root -}}
+{{- if and $root.Values.nats.enabled $root.Values.nats.authCallout.enabled -}}
+{{- $names := list "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" -}}
+{{- if ne (include "opengeni.natsLegacyControlUser" $root) "true" -}}
+{{- $names = append $names "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD" -}}
+{{- end -}}
+{{- if eq .component "api" -}}
+{{- $names = append $names "OPENGENI_NATS_WORKER_PASSWORD" -}}
+{{- else -}}
+{{- $names = concat $names (list "OPENGENI_NATS_API_PASSWORD" "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD" "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED" "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED") -}}
+{{- end -}}
+{{- range $name := $names }}
+- name: {{ $name }}
+  value: ""
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The key names of the live runtime Secret as a JSON list: "[]" when it does not
+exist yet and in offline renders. The only lookup of the NATS key check, so
+chart tests can substitute it.
+*/}}
+{{- define "opengeni.runtimeSecretLiveKeys" -}}
+{{- $secret := lookup "v1" "Secret" .Release.Namespace (include "opengeni.secretName" .) -}}
+{{- keys (($secret | default dict).data | default dict) | sortAlpha | toJson -}}
+{{- end -}}
+
+{{/*
+Fails the render when an existing runtime Secret the chart does not fill in
+lacks a key the chart's NATS now reads, instead of leaving nats-server unable
+to start. generatedSecrets adds missing keys itself, before anything starts.
+*/}}
+{{- define "opengeni.natsRuntimeSecretCheck" -}}
+{{- $generated := and .Values.generatedSecrets.enabled (not (or .Values.secret.create .Values.externalSecret.enabled)) -}}
+{{- $present := include "opengeni.runtimeSecretLiveKeys" . | fromJsonArray -}}
+{{- if and (not $generated) $present -}}
+{{- $required := list "OPENGENI_NATS_API_PASSWORD" "OPENGENI_NATS_WORKER_PASSWORD" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" -}}
+{{- if eq (include "opengeni.natsXkeyEnabled" .) "true" -}}
+{{- $required = concat $required (list "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED" "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY") -}}
+{{- end -}}
+{{- if and .Values.selfhosted.enabled (eq (include "opengeni.controlSignaturesEnforced" .) "true") -}}
+{{- $required = append $required "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" -}}
+{{- end -}}
+{{- $missing := list -}}
+{{- range $key := $required -}}
+{{- if not (has $key $present) -}}
+{{- $missing = append $missing $key -}}
+{{- end -}}
+{{- end -}}
+{{- if $missing -}}
+{{- fail (printf "Secret %s has no %s. NATS now gives each component its own login (docs/deployment.md, NATS least privilege): add these keys first, or enable generatedSecrets to have them added." (include "opengeni.secretName" .) (join ", " $missing)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

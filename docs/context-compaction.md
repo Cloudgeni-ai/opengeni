@@ -347,49 +347,6 @@ classified or rewritten, and deleting or reordering an earlier
 `view_image` call/result pair is not. Only the fenced durable replacement below
 may remove active history.
 
-### Earlier turns' tool output (opt-in)
-
-A chat that keeps getting new turns, such as an API integration that sends
-every pull-request push to the same session, re-reads its earlier turns' tool
-output on every request: file reads, diffs and API listings that a later turn
-usually fetches again. With the workspace setting `earlierTurnToolOutput:
-"clear"` (PATCH `/v1/workspaces/:workspaceId/settings`; `null` follows the
-deployment default, `OPENGENI_EARLIER_TURN_TOOL_OUTPUT`, which is `keep`), the
-model's copy replaces each text-only output of 2,048 bytes or more from an
-earlier turn with a note:
-
-```text
-[Opengeni: the output of this earlier tool call (N bytes) is left out to save context. If you need it, read it with tool_result_read {"resultId":"<history row id>"}; for the current state, run the tool again.]
-```
-
-The tool call and its arguments stay. Never cleared: results of the current
-turn and of the turn that just ended (so a Steer, goal continuation or
-follow-up keeps what it just read), results with an image or a file, small
-results, `skill_read`, `repository_skill_read` and `tool_search` results
-(instructions rather than state), and hosted tool items such as
-`shell_call_output`. Clearing applies only in sessions whose every request
-carries `tool_result_read` (first-request tools revision 2 or later); older
-sessions keep every output. Stored history is never changed, and
-`tool_result_read` returns the cleared output from the session's own history
-row exactly as the model first saw it.
-
-The cleared set is decided from the stored rows (with the same turn starts as
-older history images, see "Prompt-cache stability"): it only grows at the
-start of a turn that follows an idle gap of 30 minutes
-(`EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS`), longer than the providers keep the
-prompt cache (a deployment that gives Claude the optional 1-hour cache
-lifetime may still clear a warm Claude cache after 30 to 60 idle minutes, once
-per such turn), so a clearing does not throw away a warm cache. Turns that follow
-more closely clear nothing; compaction bounds them as before. Every request of
-a turn, the turn's compaction request and every later turn reproduce the same
-set, so later turns read the cleared prefix from the cache. The summarizer sees
-the same cleared copy, so compaction reads the turn's cache; a summary rarely
-keeps the result ids, so after compaction a cleared output is in practice only
-recovered by running the tool again. Automatic compaction still decides on
-the previous request's reported size, so the turn that clears may compact as
-before; later turns start smaller and compact later. Clearing never adds a
-compaction.
-
 ## What the summarizer sees
 
 The compaction model receives:

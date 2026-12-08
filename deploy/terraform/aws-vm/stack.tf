@@ -129,13 +129,28 @@ resource "aws_secretsmanager_secret_version" "model" {
   secret_string_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
-# The deployment access key (OPENGENI_ACCESS_KEY): the stack generates it on
-# first install and keeps it here, so the operator can read it and a re-run
-# keeps it. Without it, code in a sandbox (whose traffic leaves from a host
-# address the stack admits) would reach the API as the local admin.
-resource "aws_secretsmanager_secret" "access_key" {
+resource "aws_secretsmanager_secret" "microsoft" {
+  count                   = local.stack && var.microsoft_sign_in != null ? 1 : 0
+  name_prefix             = "${var.name_prefix}-microsoft-"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "microsoft" {
+  count     = length(aws_secretsmanager_secret.microsoft)
+  secret_id = aws_secretsmanager_secret.microsoft[0].id
+  # Write-only: the client secret never lands in Terraform state.
+  secret_string_wo         = var.microsoft_sign_in.client_secret
+  secret_string_wo_version = parseint(substr(sha256(var.microsoft_sign_in.client_secret), 0, 8), 16)
+}
+
+# The setup code that creating the first account (for admin_email) asks for:
+# the stack generates it on first install and keeps it here, so the operator
+# can read it and a re-run keeps it. Without it, code in a sandbox (whose
+# traffic leaves from a host address the stack admits) could create the first
+# account before the operator.
+resource "aws_secretsmanager_secret" "setup_code" {
   count                   = local.stack_count
-  name_prefix             = "${var.name_prefix}-access-key-"
+  name_prefix             = "${var.name_prefix}-setup-code-"
   recovery_window_in_days = 0
 }
 
@@ -147,18 +162,21 @@ resource "aws_s3_object" "stack_env" {
   bucket = aws_s3_bucket.main.id
   key    = "stack/opengeni-vm.env"
   content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
-    archive       = local.archive
-    domain        = local.domain
-    stack_ip      = local.stack_ip
-    hosts_port    = local.hosts_port
-    admin_cidrs   = join(" ", local.admin_cidrs)
-    opengeni_ref  = var.opengeni_ref
-    images        = var.images
-    host_secrets  = join(" ", [for name, arn in local.host_secrets : "${name}=${arn}"])
-    access_secret = aws_secretsmanager_secret.access_key[0].arn
-    model_secret  = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
-    # A new key version changes this file, so the stack applies it.
-    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].version_id
+    archive           = local.archive
+    domain            = local.domain
+    stack_ip          = local.stack_ip
+    hosts_port        = local.hosts_port
+    admin_cidrs       = join(" ", local.admin_cidrs)
+    opengeni_ref      = var.opengeni_ref
+    images            = var.images
+    host_secrets      = join(" ", [for name, arn in local.host_secrets : "${name}=${arn}"])
+    setup_code_secret = aws_secretsmanager_secret.setup_code[0].arn
+    admin_email       = var.admin_email
+    model_secret      = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
+    # A new key changes this file, so the stack applies it. The write-only
+    # version number is known at plan time; the new version's id is not,
+    # which can fail the first apply after a key change (as on gcp-vm).
+    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].secret_string_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = local.bedrock_region
@@ -166,6 +184,13 @@ resource "aws_s3_object" "stack_env" {
     bedrock_models = var.bedrock == null ? "" : join(",", var.bedrock.models)
     app_config     = ""
     agent_roles    = length(var.agent_role_arns) > 0 ? "true" : ""
+    # Sign-up by company domain and Sign in with Microsoft.
+    allowed_email_domains = join(",", var.allowed_email_domains)
+    microsoft_client_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.client_id)
+    microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
+    microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
+    microsoft_secret      = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret.microsoft[0].arn
+    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version
   })
 }
 
@@ -182,7 +207,7 @@ resource "aws_s3_object" "vm_host_env" {
   count   = local.vm_host == null ? 0 : 1
   bucket  = aws_s3_bucket.main.id
   key     = "hosts/${local.vm_host}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))}${local.host_extra}"
 }
 
 resource "aws_iam_role" "stack" {
@@ -203,8 +228,9 @@ resource "aws_iam_role_policy" "stack" {
       [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = values(local.host_secrets) }],
       # Its own compute host: the bundle, its settings and script.
       local.vm_host == null ? [] : [{ Sid = "OwnHost", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}", "${aws_s3_bucket.main.arn}/hosts/${local.vm_host}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] }],
-      [{ Sid = "AccessKey", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.access_key[*].arn }],
+      [{ Sid = "SetupCode", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.setup_code[*].arn }],
       [for s in aws_secretsmanager_secret.model : { Sid = "Model", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
+      [for s in aws_secretsmanager_secret.microsoft : { Sid = "Microsoft", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
       # Claude on Bedrock with this role (the app's pods reach it through
       # IMDSv2, hop limit 2). Converse and ConverseStream use these two actions.
       var.bedrock == null ? [] : [

@@ -1,6 +1,7 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
+import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
   meaningfulAttentionIndexPredicateSql,
@@ -248,6 +249,11 @@ export const workspaces = pgTable(
   },
   (table) => ({
     account: index("workspaces_account_idx").on(table.accountId),
+    accountCreated: index("workspaces_account_created_idx").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
     accountSlug: uniqueIndex("workspaces_account_slug_idx")
       .on(table.accountId, table.slug)
       .where(sql`${table.slug} is not null`),
@@ -2091,6 +2097,10 @@ export const connections = pgTable(
     // unknown. Never part of `version`, so the model's id is unaffected.
     priceBasisModelId: text("price_basis_model_id"),
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    // OAuth connections only: the client their refresh authenticates with
+    // (connection-oauth-client.ts). Written only by the server's own connect
+    // flows and the backfill; null on rows saved before it existed.
+    oauthClient: jsonb("oauth_client").$type<ConnectionOAuthClient>(),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),
     // Explicit execution authority. Workspace rows have no member authority;
@@ -11561,6 +11571,11 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     }),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    // When nothing could settle this open turn request any more: its turn
+    // finished, or its attempt closed lease_lost_recoverable. The database sets
+    // it in that same transaction and refuses an open, unmarked request of a
+    // finished turn at commit (migration 1899).
+    orphanedAt: timestamp("orphaned_at", { withTimezone: true }),
   },
   (table) => ({
     workspaceAccount: foreignKey({

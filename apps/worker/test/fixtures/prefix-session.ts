@@ -67,10 +67,6 @@ import {
   omitOlderHistoryImages,
 } from "../../src/activities/retained-screenshots";
 import {
-  clearEarlierTurnToolOutputs,
-  earlierTurnToolOutputsToClear,
-} from "../../src/activities/earlier-turn-tool-output";
-import {
   prepareTurnToolPolicy,
   prepareTurnToolRuntime,
   type PrepareTurnToolRuntimeDeps,
@@ -412,8 +408,6 @@ export type SessionState = {
   humanInputEnabled: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
-  /** The workspace's setting for earlier turns' tool output. */
-  earlierTurnToolOutput: "keep" | "clear";
 };
 
 /** The optional server of `optionalEagerServer`. */
@@ -435,7 +429,6 @@ export const INITIAL_STATE: SessionState = {
   titled: true,
   humanInputEnabled: true,
   knowledgeLearning: "automatic",
-  earlierTurnToolOutput: "keep",
 };
 
 /** What starts a turn. */
@@ -512,19 +505,13 @@ export function prefixChat(wire: Wire) {
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
-  const rows = new WeakMap<object, { id: string; turnId: string; createdAt: Date }>();
-  let rowCount = 0;
+  const rows = new WeakMap<object, { turnId: string; createdAt: Date }>();
   let clock = Date.parse("2026-12-01T10:00:00.000Z");
   const turnIdOf = (turnNumber: number) =>
     `44444444-4444-4444-8444-${String(turnNumber).padStart(12, "0")}`;
   const store = (turnId: string, ...items: AgentInputItem[]) => {
     for (const item of items) {
-      rowCount += 1;
-      rows.set(item, {
-        id: `abababab-abab-4bab-8bab-${String(rowCount).padStart(12, "0")}`,
-        turnId,
-        createdAt: new Date(clock),
-      });
+      rows.set(item, { turnId, createdAt: new Date(clock) });
       clock += 1_000;
       history.push(item);
     }
@@ -915,27 +902,20 @@ export function prefixChat(wire: Wire) {
           : resolvedModel.provider.api === "chat"
             ? "chat"
             : "responses";
-      // Earlier turns' tool output and older tool-result images are left out
-      // as the worker's model history does, decided from the rows.
-      const storedRows = history.map((item) => ({
-        id: rows.get(item)?.id ?? "",
-        turnId: rows.get(item)?.turnId ?? null,
-        createdAt: rows.get(item)?.createdAt ?? null,
-        item: item as Record<string, unknown>,
-      }));
-      const omit = historyImagesToOmitForTurn(storedRows);
-      // As in the worker, outputs are cleared on the provider's projection.
-      const providerHistory = projectHistoryForProvider(
-        omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
-        api,
-      ) as Array<Record<string, unknown>>;
-      const modelHistory =
-        state.earlierTurnToolOutput === "clear"
-          ? clearEarlierTurnToolOutputs(providerHistory, earlierTurnToolOutputsToClear(storedRows))
-          : providerHistory;
+      // Older tool-result images are omitted as the worker does, from the rows.
+      const omit = historyImagesToOmitForTurn(
+        history.map((item) => ({
+          turnId: rows.get(item)?.turnId ?? null,
+          createdAt: rows.get(item)?.createdAt ?? null,
+          item: item as Record<string, unknown>,
+        })),
+      );
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: modelHistory as AgentInputItem[],
+        historyItems: projectHistoryForProvider(
+          omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
+          api,
+        ) as AgentInputItem[],
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;

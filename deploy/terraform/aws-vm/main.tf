@@ -108,6 +108,8 @@ locals {
     # the huge pages.
     shared = name == local.vm_host ? "1" : ""
   } }
+  # Further host agent flags (sandbox-host.sh appends HOST_ARGS).
+  host_extra = var.host_args == "" ? "" : "export HOST_ARGS='${var.host_args}'\n"
 }
 
 # Network: one public subnet; every machine has its own public address.
@@ -313,7 +315,7 @@ resource "aws_s3_object" "host_env" {
   count   = var.host_count
   bucket  = aws_s3_bucket.main.id
   key     = "hosts/${local.host_names[count.index]}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.host_names[count.index]], { secret = aws_secretsmanager_secret.host[count.index].arn }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.host_names[count.index]], { secret = aws_secretsmanager_secret.host[count.index].arn }))}${local.host_extra}"
 }
 
 resource "aws_s3_object" "sandbox_host_script" {
