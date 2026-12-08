@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
 import { attachedBrowserViewer } from "../attached-browser-viewer";
 import { HOST_SUPPORT_DEVICE_REFUSAL, readFrozenHostSupportOrigins } from "@opengeni/contracts";
+import { requireInteractionPlacementForCaller } from "../sandbox/agent-fleet-context";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
@@ -522,6 +523,11 @@ export function registerBrowserSessionRoutes(
           "BrowserSession create operation belongs to another source session",
         );
       }
+      await requireInteractionPlacementForCaller(
+        deps,
+        grant,
+        existing?.session.placement ?? request.placement,
+      );
       if (existing) assertCreateReplay(request, existing.session);
       stages.mark("replay_check");
       prepared = existing
@@ -3494,6 +3500,7 @@ export function registerBrowserSessionRoutes(
           browserSessionId,
         });
         await authorizeSourceSession(deps, grant, before.sourceSessionId, "session.control");
+        await requireInteractionPlacementForCaller(deps, grant, before.session.placement);
         // Still live on a machine its task has since moved away from: record
         // the move now, so the retirement below ends it there in this call.
         if (

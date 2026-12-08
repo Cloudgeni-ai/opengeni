@@ -2,6 +2,7 @@ import {
   HOST_SUPPORT_DEVICE_REFUSAL,
   readFrozenHostSupportOrigins,
   type AccessGrant,
+  type InteractionPlacement,
 } from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import {
@@ -93,6 +94,20 @@ export async function isHostSupportAttempt(
   if (!claims) return false;
   const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, claims.sessionId);
   return readFrozenHostSupportOrigins(actor.initiatorContext).length > 0;
+}
+
+/** Check before mutating a retained controller, not only before dialing it. */
+export async function requireInteractionPlacementForCaller(
+  deps: { db: Database },
+  grant: AccessGrant,
+  placement: InteractionPlacement | null | undefined,
+): Promise<void> {
+  if (
+    (placement?.kind === "connected_machine" || placement?.kind === "attached_device") &&
+    (await isHostSupportAttempt(deps, grant))
+  ) {
+    throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
+  }
 }
 
 /**

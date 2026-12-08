@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
 import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { requireInteractionPlacementForCaller } from "../sandbox/agent-fleet-context";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { computerCursorIdentity } from "./computer-cursor-identity";
@@ -1139,6 +1140,7 @@ export function registerComputerSessionRoutes(
           computerSessionId,
         });
         await authorizeSourceSession(deps, grant, before.sourceSessionId, "session.control");
+        await requireInteractionPlacementForCaller(deps, grant, before.session.placement);
         // Still live on a machine its task has since moved away from: record
         // the move now, so the retirement below ends it there in this call.
         if (
@@ -1795,6 +1797,7 @@ export function registerComputerSessionRoutes(
           : Promise.resolve(null),
       ]);
       if (authorized.status === "rejected") throw authorized.reason;
+      await requireInteractionPlacementForCaller(deps, grant, record.session.placement);
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {

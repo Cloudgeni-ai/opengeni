@@ -60,6 +60,7 @@ import {
 import { withChannelA } from "../src/sandbox/channel-a";
 import {
   machineSubjectForCaller,
+  requireInteractionPlacementForCaller,
   sessionFleetContextForCaller,
 } from "../src/sandbox/agent-fleet-context";
 import { listMachines } from "../src/sandbox/machines";
@@ -782,6 +783,12 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
       status: 403,
       message: HOST_SUPPORT_DEVICE_REFUSAL,
     });
+    await expect(
+      requireInteractionPlacementForCaller({ db }, agentGrant, {
+        kind: "connected_machine",
+        sandboxId: machine.sandboxId,
+      }),
+    ).rejects.toThrow(HOST_SUPPORT_DEVICE_REFUSAL);
     const supportFleet = await sessionFleetContextForCaller({ db }, agentGrant, session.id);
     expect((await listFleet(services, supportFleet)).sandboxes.map(({ id }) => id)).not.toContain(
       machine.sandboxId,
