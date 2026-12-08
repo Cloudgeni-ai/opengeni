@@ -13,6 +13,10 @@
 -- recording.images.updated is a new recording event, for workspace and
 -- organization webhooks and "This workspace" triggers.
 --
+-- Account and organization deletion erase image objects like audio pieces:
+-- the organization-closure inventory and the departing member's retention
+-- sweep both list recording_images.object_key.
+--
 -- Rolling: a new table the previous release never reads, and wider CHECKs
 -- the previous release's writes still pass.
 SET LOCAL lock_timeout = '5s';
@@ -139,3 +143,79 @@ ALTER TABLE organization_webhooks ADD CONSTRAINT organization_webhooks_event_typ
     'recording.deleted'
   ]::text[]
 ) NOT VALID;
+
+-- Erasers. Each patch replaces one exact anchor in the current definition and
+-- stops if that anchor has drifted, as 1595_account_deletion.sql does.
+ALTER TABLE organization_user_retention_object_obligations
+  DROP CONSTRAINT organization_user_retention_object_obligations_shape_check,
+  ADD CONSTRAINT organization_user_retention_object_obligations_shape_check CHECK (
+    object_kind IN ('file','session_recording','browser_state_artifact','browser_state_upload',
+      'transcription_recording_object','video_staging_reference','workspace_artifact_version',
+      'editable_artifact_blob','workspace_capture_manifest','workspace_capture_tree_index',
+      'workspace_capture_blob','site_file','site_sql','recording_chunk','app_package_export',
+      'recording_image')
+    AND octet_length(source_id) BETWEEN 1 AND 2048
+    AND octet_length(convert_to(object_bucket, 'UTF8')) BETWEEN 1 AND 1024
+    AND octet_length(convert_to(object_key, 'UTF8')) BETWEEN 1 AND 4096
+  ) NOT VALID;
+
+DO $patch$
+DECLARE
+  definition text;
+  anchor constant text := $a$
+      ) source WHERE nullif(source.key, '') IS NOT NULL$a$;
+BEGIN
+  definition := pg_get_functiondef('opengeni_private.account_deletion_work_v1(text,jsonb)'::regprocedure);
+  IF length(definition) - length(replace(definition, anchor, '')) <> length(anchor) THEN
+    RAISE EXCEPTION 'recording images account deletion anchor drift';
+  END IF;
+  definition := replace(definition, anchor, $body$
+        UNION ALL SELECT 'object', object_key, configured_bucket FROM recording_images WHERE workspace_id = workspace_value$body$ || anchor);
+  EXECUTE definition;
+END $patch$;
+
+DO $patch$
+DECLARE
+  definition text;
+  anchor constant text := $a$  ORDER BY 1, 2$a$;
+BEGIN
+  definition := pg_get_functiondef('opengeni_private.organization_retention_object_candidates(uuid,uuid)'::regprocedure);
+  IF length(definition) - length(replace(definition, anchor, '')) <> length(anchor) THEN
+    RAISE EXCEPTION 'recording images retention storage anchor drift';
+  END IF;
+  definition := replace(definition, anchor, $body$
+  UNION ALL
+  SELECT 'recording_image', i.recording_id::text || ':' || i.id, NULL::text, i.object_key
+  FROM recording_images i CROSS JOIN member WHERE i.account_id = p_account_id AND i.workspace_id = member.personal_workspace_id
+$body$ || anchor);
+  EXECUTE definition;
+END $patch$;
+
+DO $patch$
+DECLARE
+  definition text;
+  anchor constant text := $a$ ORDER BY recording_id, track_number, chunk_number FOR UPDATE;$a$;
+BEGIN
+  definition := pg_get_functiondef(format('%I.finalize_organization_retention_deletion(uuid,uuid,uuid,text)', current_schema())::regprocedure);
+  IF length(definition) - length(replace(definition, anchor, '')) <> length(anchor) THEN
+    RAISE EXCEPTION 'recording images retention finalize anchor drift';
+  END IF;
+  definition := replace(definition, anchor, anchor || $body$
+  PERFORM 1 FROM recording_images WHERE workspace_id = member.personal_workspace_id ORDER BY recording_id, id FOR UPDATE;$body$);
+  EXECUTE definition;
+END $patch$;
+
+DO $patch$
+DECLARE
+  definition text;
+  anchor constant text := $a$'recording_chunk', 'app_package_export'
+    )$a$;
+BEGIN
+  definition := pg_get_functiondef(format('%I.record_organization_retention_object_deleted(uuid,uuid,uuid,text,text,text,text)', current_schema())::regprocedure);
+  IF length(definition) - length(replace(definition, anchor, '')) <> length(anchor) THEN
+    RAISE EXCEPTION 'recording images retention object kinds anchor drift';
+  END IF;
+  definition := replace(definition, anchor, $r$'recording_chunk', 'app_package_export', 'recording_image'
+    )$r$);
+  EXECUTE definition;
+END $patch$;
