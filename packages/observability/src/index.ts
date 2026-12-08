@@ -964,13 +964,34 @@ export const FULL_HEAP_WALK_DEFAULT_METRICS = [
   "nodejs_heap_space_size_available_bytes",
 ] as const;
 
-export function dropFullHeapWalkMetrics(
+/**
+ * Default metrics Bun cannot measure. Bun implements
+ * `process._getActiveHandles()`, `process._getActiveRequests()` and
+ * `process.getActiveResourcesInfo()` as empty lists, so the handle, request
+ * and resource gauges read a constant 0 however many sockets, timers and
+ * requests are live, and `process.memoryUsage().heapTotal`, which the heap
+ * total gauge reads, is about a megabyte while the heap holds hundreds. A
+ * constant that looks like a measurement is worse than no series. The real
+ * heap stays available from `nodejs_heap_size_used_bytes`.
+ */
+export const BUN_UNMEASURED_DEFAULT_METRICS = [
+  "nodejs_active_handles",
+  "nodejs_active_handles_total",
+  "nodejs_active_requests",
+  "nodejs_active_requests_total",
+  "nodejs_active_resources",
+  "nodejs_active_resources_total",
+  "nodejs_heap_size_total_bytes",
+] as const;
+
+/** Remove the default metrics that are costly or meaningless on Bun. */
+export function dropBunUnsuitableDefaultMetrics(
   registry: Registry,
   prefix: string,
   runtime: { bun?: string | undefined } = process.versions,
 ): void {
   if (!runtime.bun) return;
-  for (const name of FULL_HEAP_WALK_DEFAULT_METRICS) {
+  for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
   }
 }
@@ -1040,7 +1061,7 @@ export class Observability {
     });
     if (settings.observabilityMetricsEnabled) {
       collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
-      dropFullHeapWalkMetrics(this.registry, "opengeni_");
+      dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",
         help: "Opengeni build information.",
