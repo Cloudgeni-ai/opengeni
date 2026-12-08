@@ -380,6 +380,12 @@ api:
       drop:
         - ALL
   podAnnotations: {}
+  # Labels added to the pods, for example `azure.workload.identity/use:
+  # "true"` for AKS workload identity. Each component here has its own (not
+  # the app runtime, which runs untrusted code). Keys the chart sets on its
+  # pods (app.kubernetes.io/name, instance and component, and
+  # opengeni.ai/worker-role) are refused.
+  podLabels: {}
   priorityClassName: ""
   # After SIGTERM the API drains: responses close their keep-alive connections, idle
   # ones close, live streams end and in-flight requests finish, all within the grace
@@ -550,6 +556,7 @@ worker:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # Worker shutdown stops polling at once. Turn workers then let in-flight
   # turns finish naturally (default 90s, worker.turns.shutdown) before the
@@ -661,6 +668,7 @@ artifactMaterializer:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 150
   nodeSelector: {}
@@ -734,6 +742,7 @@ artifactOutboxDispatcher:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 60
   nodeSelector: {}
@@ -796,6 +805,7 @@ web:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 30
   # Seconds a terminating pod keeps serving in-flight requests after it leaves the Service
@@ -935,6 +945,7 @@ relay:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # In-flight streams drain on SIGTERM (the relay's own handler stops the listener
   # then drains). Give the pod real room so resumable streams keep splicing through
@@ -1869,6 +1880,10 @@ computeControl:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # Labels added to compute-control's pods and its sweep's, for example
+  # `azure.workload.identity/use: "true"` for its archive identity on AKS.
+  # Never reuse a selector key such as app.kubernetes.io/component.
+  podLabels: {}
   serviceAccount:
     # A ServiceAccount of its own, for the cloud identity that reads the
     # archive and manages the host group; nothing else in the chart uses it.
