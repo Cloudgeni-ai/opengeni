@@ -38639,6 +38639,7 @@ async function sessionListTotalsInScope(
   workspaceId: string,
   options: ListSessionsForSubjectOptions,
   withSiteRows = false,
+  openingSearch?: SQL,
 ): Promise<SessionListTotals & { sites: SiteConversationGroup[]; sitesTruncated: boolean }> {
   const archiveStatus = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
   // A grouped rail counts Site conversations in its project totals and gets
@@ -38663,13 +38664,16 @@ async function sessionListTotalsInScope(
     !options.authorizationScope?.agentAccessViewer;
   const rootFilters = and(
     eq(schema.sessions.workspaceId, workspaceId),
-    ...sessionFilters({
-      ...options,
-      ...(siteConversations ? { siteConversations } : {}),
-      parentSessionId: null,
-      needsYouOnly: false,
-      archiveStatus: "all",
-    }),
+    ...sessionFilters(
+      {
+        ...options,
+        ...(siteConversations ? { siteConversations } : {}),
+        parentSessionId: null,
+        needsYouOnly: false,
+        archiveStatus: "all",
+      },
+      openingSearch,
+    ),
     ...(archiveStatus === "all"
       ? []
       : [
@@ -39111,6 +39115,7 @@ function sessionFilters(
     | "mineOnly"
     | "sessionIds"
   >,
+  openingSearch?: SQL,
 ): SQL[] {
   const filters: SQL[] = [
     sql`not exists (
@@ -39180,14 +39185,9 @@ function sessionFilters(
   // Every word must appear in the title or the first message, in any order, so
   // "deploy fix" finds "Fix the deploy script". Words are literal,
   // case-insensitive substrings rather than user-authored SQL globbing.
+  if (openingSearch) filters.push(openingSearch);
   for (const word of sessionSearchWords(options.search)) {
-    // PostgreSQL LIKE uses backslash as its default escape. Escape it first so
-    // a literal trailing slash cannot consume our surrounding wildcard; then
-    // escape the two wildcard metacharacters.
-    const pattern = `%${word
-      .replaceAll("\\", "\\\\")
-      .replaceAll("%", "\\%")
-      .replaceAll("_", "\\_")}%`;
+    const pattern = sessionSearchPattern(word);
     filters.push(
       or(ilike(schema.sessions.title, pattern), ilike(schema.sessions.initialMessage, pattern))!,
     );
@@ -39400,6 +39400,49 @@ function sessionParentFilter(parentSessionId: string | null | undefined): string
 /** The words of a chat title search; a long query keeps its first eight words. */
 function sessionSearchWords(search: string | undefined): string[] {
   return [...new Set((search ?? "").trim().split(/\s+/).filter(Boolean))].slice(0, 8);
+}
+
+function sessionSearchPattern(word: string): string {
+  // Backslash is PostgreSQL LIKE's escape character. Escape it first so a
+  // literal trailing backslash cannot consume the surrounding wildcard.
+  return `%${word.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
+}
+
+function sessionOpeningSearchCandidate(words: string[]): string | undefined {
+  // Native pg_trgm needs a usable trigram to avoid a whole-index scan.
+  // Prefer the word with the longest alphanumeric span; the live session
+  // predicates still check every word, including short or punctuation terms.
+  const candidates = words.flatMap((word) =>
+    [...word.matchAll(/[A-Za-z0-9]{3,}/g)].map((run) => ({ word, length: run[0].length })),
+  );
+  return candidates.sort((a, b) => b.length - a.length)[0]?.word;
+}
+
+async function sessionOpeningSearchInScope(
+  tx: Database,
+  workspaceId: string,
+  candidate: string | undefined,
+): Promise<SQL | undefined> {
+  if (!candidate) return;
+  const pattern = sessionSearchPattern(candidate);
+  const [state] = await tx.execute<{ ready: boolean }>(sql`
+    select case when exists (
+      select from pg_catalog.pg_index
+      where indexrelid = pg_catalog.to_regclass('session_opening_search_trgm_idx') and indisvalid
+        and indrelid = pg_catalog.to_regclass('session_opening_search')
+    ) then pg_catalog.set_config('opengeni.session_opening_search_pattern',
+      ${pattern}, true) is not null
+    else false end as ready`);
+  if (!state?.ready) return;
+  // Repeat the identical policy predicate with a bind parameter, so a custom
+  // plan can estimate its selectivity. OFFSET 0 keeps that tenant-scoped
+  // candidate scan independent of the outer session/activity join.
+  return sql`${schema.sessions.id} in (
+    select opening.session_id from session_opening_search opening
+    where opening.workspace_id = ${workspaceId}::uuid
+      and opening.document ilike ${pattern}
+    offset 0
+  )`;
 }
 
 function sessionSearchFilter(search: string | undefined): string | null {
@@ -39899,6 +39942,9 @@ async function readSessionListForSubject(
       options.subjectId,
       async (tx) => {
         await requireSessionListReadAuthorityInScope(tx, workspaceId, options);
+        const searchWords = sessionSearchWords(options.search);
+        const openingCandidate = sessionOpeningSearchCandidate(searchWords);
+        const openingSearch = await sessionOpeningSearchInScope(tx, workspaceId, openingCandidate);
 
         const archiveMode = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
         const sortBy = options.sortBy ?? (archiveMode === "archived" ? "archivedAt" : "updatedAt");
@@ -39928,6 +39974,7 @@ async function readSessionListForSubject(
                   ? { ...options, archiveStatus: "active", parentSessionId: null }
                   : options,
                 siteGroupsRequested,
+                openingSearch,
               )
             : undefined;
         const totals =
@@ -39936,12 +39983,15 @@ async function readSessionListForSubject(
             : undefined;
         const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
         const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;
-        const filters = [eq(schema.sessions.workspaceId, workspaceId), ...sessionFilters(options)];
+        const filters = [
+          eq(schema.sessions.workspaceId, workspaceId),
+          ...sessionFilters(options, openingSearch),
+        ];
         // A pinned Site conversation is a personal shortcut like any other pin.
         const pinnedFilters = groupSites
           ? [
               eq(schema.sessions.workspaceId, workspaceId),
-              ...sessionFilters({ ...options, siteConversations: "include" }),
+              ...sessionFilters({ ...options, siteConversations: "include" }, openingSearch),
             ]
           : filters;
         const ordinaryPinFilter =
@@ -39993,16 +40043,16 @@ async function readSessionListForSubject(
           eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
           eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
         );
-        // A specific session, branch, project or search can be much sparser
-        // than the workspace's activity; let those queries start with the
-        // selective session predicates rather than scan past unrelated cursors.
+        // A specific session, branch, project or indexed text search can be
+        // much sparser than the workspace's activity. A short literal with no
+        // usable trigram instead walks activity in order and stops at one page.
         const cursorFirst =
           sortBy === "updatedAt" &&
-          archiveMode === "active" &&
+          (archiveMode === "active" || (archiveMode === "all" && searchWords.length > 0)) &&
           !options.authorizationScope &&
           !options.parentSessionId &&
           options.channelId === undefined &&
-          !options.search?.trim() &&
+          !openingCandidate &&
           !options.sessionIds &&
           !options.originSiteId &&
           !options.siteAccessId &&

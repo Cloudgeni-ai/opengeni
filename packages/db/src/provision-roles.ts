@@ -1524,6 +1524,10 @@ BEGIN
     -- capabilities before opengeni_app may exist. Re-converge their exact
     -- EXECUTE grants for migrate-then-provision installs without granting
     -- blanket execution on target-schema routines.
+    IF to_regprocedure(format('%I.session_opening_search_document(text,text)', ${literal(schema)})) IS NOT NULL THEN
+      EXECUTE format('REVOKE ALL ON FUNCTION %I.session_opening_search_document(text, text) FROM PUBLIC', ${literal(schema)});
+      EXECUTE format('GRANT EXECUTE ON FUNCTION %I.session_opening_search_document(text, text) TO %I', ${literal(schema)}, ${literal(role)});
+    END IF;
     IF to_regprocedure(
       format(
         '%I.session_private_actor_visible(uuid,uuid,uuid,text)',
