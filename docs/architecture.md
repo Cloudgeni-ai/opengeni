@@ -1744,7 +1744,9 @@ from earlier runs with `superseded_by_item_id` set, so one current note stays
 open, counts and alerts; a repeat keeps the snooze of the note it repeats
 unless it is time-sensitive. A note from an older run that lands after a newer
 run's note (overlapping runs) is listed under the newer note and alerts
-nothing, unless it is time-sensitive. The replaced notes stay in their chats
+nothing, unless it is time-sensitive; a time-sensitive one that takes over
+keeps the newer run's place, so a run between the two can't bury it. A note
+from before 1938 is ordered by its chat's run. The replaced notes stay in their chats
 and the inbox lists the newest 20 on the current note as `thread.earlier`,
 with `thread.earlierCount` kept on the note. One run's own notes, connection
 cards, notes to other members and notes posted without a turn never supersede
