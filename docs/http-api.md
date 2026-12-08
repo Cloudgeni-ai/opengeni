@@ -86,12 +86,14 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId/links/:linkId/pull-request` (`?fresh=true`): a linked pull request's header, files, discussion, commits and checks for the PR tab
 
 `GET /v1/workspaces?view=page` returns `{ workspaces, nextCursor }`: at most
-`limit` (1 to 200, default 100) of the caller's workspaces, newest first. Pass
-`nextCursor` back as `cursor` until it is null. Only the page's workspaces are
-read, so the request costs the same however many workspaces the caller has.
-Without `view=page` the route returns the historical complete array for older
-clients. SDK: `listWorkspacesPage({ limit, cursor })` returns one page, and
-`listWorkspaces()` reads every page (and accepts an older API's array).
+`limit` (a positive integer, default 100; a larger limit than 200 returns 200)
+of the caller's workspaces, newest first. Pass `nextCursor` back as `cursor`
+until it is null. A `limit` or `cursor` alone also selects the page view. Only
+the page's workspaces are read, so the request costs the same however many
+workspaces the caller has. Without any of them the route returns the
+historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
+cursor })` returns one page, and `listWorkspaces()` reads every page (and
+accepts an older API's array, also part way through, as the whole list).
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,

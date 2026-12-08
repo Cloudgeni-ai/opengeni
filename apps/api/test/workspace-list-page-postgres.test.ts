@@ -133,6 +133,26 @@ async function followDb(source: WorkspacePageSource, limit: number) {
   throw new Error("the cursor never ended");
 }
 
+const PAGE_ROUTINE =
+  "opengeni_private.list_organization_workspace_page_v1(uuid, timestamptz, uuid, uuid[], integer)";
+
+async function runtimeMayRunPage() {
+  const [row] = await shared!.admin<{ granted: boolean }[]>`
+    select has_function_privilege('opengeni_app', to_regprocedure(${PAGE_ROUTINE}), 'EXECUTE')
+      as granted`;
+  return row!.granted;
+}
+
+/** Runs `body` as a later release will, with the page capability granted to the runtime. */
+async function withPageGranted<T>(body: () => Promise<T>): Promise<T> {
+  await shared!.admin.unsafe(`grant execute on function ${PAGE_ROUTINE} to opengeni_app`);
+  try {
+    return await body();
+  } finally {
+    await shared!.admin.unsafe(`revoke execute on function ${PAGE_ROUTINE} from opengeni_app`);
+  }
+}
+
 describe("workspace list pages", () => {
   test("an organization key pages through exactly the complete list", async () => {
     if (!app) return;
@@ -145,6 +165,9 @@ describe("workspace list pages", () => {
     const paged = await followRoute(headers, 3);
     expect(paged.ids).toEqual(org.newestFirst);
     expect(paged.sizes).toEqual([3, 3, 1]);
+    // The same pages once a later release grants the page capability.
+    const granted = await withPageGranted(() => followRoute(headers, 3));
+    expect(granted).toEqual(paged);
     // The default page holds them all.
     const whole = await get("/v1/workspaces?view=page", headers);
     expect(whole.body).toMatchObject({ nextCursor: null });
@@ -168,6 +191,9 @@ describe("workspace list pages", () => {
   test("every page source and the in-memory pager agree on order and cursors", async () => {
     if (!client) return;
     const org = await organization(5);
+    // 1894 creates the page capability withheld; organization pages read the
+    // inventory until a later migration grants it.
+    expect(await runtimeMayRunPage()).toBe(false);
     expect(await followDb({ kind: "subject", subjectId: org.subjectId }, 2)).toEqual(
       org.newestFirst,
     );
@@ -181,6 +207,15 @@ describe("workspace list pages", () => {
     expect(
       await followDb({ kind: "organization", accountId: org.accountId, workspaceIds: scoped }, 1),
     ).toEqual(scoped);
+    await withPageGranted(async () => {
+      expect(await runtimeMayRunPage()).toBe(true);
+      expect(await followDb({ kind: "organization", accountId: org.accountId }, 2)).toEqual(
+        org.newestFirst,
+      );
+      expect(
+        await followDb({ kind: "organization", accountId: org.accountId, workspaceIds: scoped }, 1),
+      ).toEqual(scoped);
+    });
 
     const all = (
       await listWorkspacePage(client!.db, {
@@ -207,31 +242,35 @@ describe("workspace list pages", () => {
         { accountId: org.accountId, workspaceId: null },
         async (tx) =>
           (await tx.execute(
-            sql`select workspace_id from list_organization_workspace_page(
+            sql`select workspace_id from opengeni_private.list_organization_workspace_page_v1(
               ${accountId}::uuid, ${after?.[0] ?? null}::timestamptz, ${after?.[1] ?? null}::uuid,
               null::uuid[], ${limit}::integer)`,
           )) as unknown as { workspace_id: string }[],
       );
-    const first = await page(null, 2);
-    expect(first.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(0, 2));
-    const [{ created_at: lastCreated } = { created_at: "" }] = await shared!.admin<
-      { created_at: string }[]
-    >`select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at
-      from workspaces where id = ${org.newestFirst[1]!}`;
-    const second = await page([lastCreated, org.newestFirst[1]!], 10);
-    // The rest, without the members' personal workspace.
-    expect(second.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(2));
     const refusal = async (attempt: Promise<unknown>) =>
       await attempt.then(
         () => "",
         (error: { cause?: { message?: string } }) => String(error.cause?.message ?? error),
       );
-    expect(await refusal(page(null, 2, crypto.randomUUID()))).toBe(
-      "organization workspace inventory authority required",
-    );
-    expect(await refusal(page(null, 1001))).toBe(
-      "organization workspace page limit must be from 1 to 1000",
-    );
+    // Withheld from the runtime until a later migration grants it.
+    expect(await refusal(page(null, 2))).toContain("permission denied");
+    await withPageGranted(async () => {
+      const first = await page(null, 2);
+      expect(first.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(0, 2));
+      const [{ created_at: lastCreated } = { created_at: "" }] = await shared!.admin<
+        { created_at: string }[]
+      >`select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at
+        from workspaces where id = ${org.newestFirst[1]!}`;
+      const second = await page([lastCreated, org.newestFirst[1]!], 10);
+      // The rest, without the members' personal workspace.
+      expect(second.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(2));
+      expect(await refusal(page(null, 2, crypto.randomUUID()))).toBe(
+        "organization workspace inventory authority required",
+      );
+      expect(await refusal(page(null, 1001))).toBe(
+        "organization workspace page limit must be from 1 to 1000",
+      );
+    });
   }, 180_000);
 
   test("a malformed limit or cursor is refused", async () => {

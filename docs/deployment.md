@@ -58,6 +58,20 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Workspace list pages (1893, 1894)
+
+Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
+`workspaces_account_created_idx` on `(account_id, created_at, id)`
+concurrently, so it takes no write lock. `1894_organization_workspace_page.sql`
+creates `opengeni_private.list_organization_workspace_page_v1`, which selects
+one page of an organization's shared workspaces on that index, and grants it
+to nobody: the previous release refuses a runtime grant on a definer it does
+not know. Until a later migration grants it, an organization key's
+`GET /v1/workspaces?view=page` reads the organization's workspace inventory
+for each page, as the complete list always has. Grant it in a rolling
+migration once a release containing 1894 is the pinned previous release
+([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+
 ## Owner routines and the caller's temporary schema (1866, 1867, 1868)
 
 Both migrations are rolling. Routines the migration owner owns run as the

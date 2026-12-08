@@ -84,7 +84,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * Slack answer pump's check whether any thread waits for an answer (1711),
  * and the idle pumps' read of when their work next comes due (1714), and
  * the control worker's content-free count of automations by trigger kind
- * and status (1746).
+ * and status (1746), and one keyset page of an organization's shared
+ * workspaces (1894).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -139,6 +140,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "slack_interaction_delivery_open_v1()",
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const;
 
 /**
@@ -211,6 +213,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -363,6 +366,10 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
+    "workspaces",
+    "organization_memberships",
+  ],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
@@ -814,7 +821,6 @@ const ORGANIZATION_MEMBERSHIP_LIFECYCLE_ROUTINES = [
   "resolve_workspace_codex_subscription_source(uuid, uuid)",
   "capture_legacy_codex_turn_sources(uuid, uuid)",
   "list_organization_workspace_ids(uuid)",
-  "list_organization_workspace_page(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "list_organization_codex_workspace_ids(uuid)",
   "list_organization_subscription_workspace_ids(uuid)",
   "organization_workspace_command(jsonb)",
