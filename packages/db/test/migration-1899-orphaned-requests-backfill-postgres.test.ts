@@ -1,4 +1,4 @@
-// Migration 1886 marks the open requests that nothing can settle any more:
+// Migration 1899 marks the open requests that nothing can settle any more:
 // requests of turns that already finished, and of attempts that lost their
 // worker. It runs as the production migration owner (NOSUPERUSER NOBYPASSRLS),
 // for whom FORCE ROW LEVEL SECURITY hides every row outside an owner window,
@@ -21,7 +21,7 @@ import {
 } from "../src/index";
 import { migrate } from "../src/migrate";
 
-const migration = "1886_orphaned_requests_of_finished_turns.sql";
+const migration = "1899_orphaned_requests_of_finished_turns.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: ReturnType<typeof createDb> | null = null;
@@ -30,7 +30,7 @@ const requests: Record<string, string> = {};
 
 /** One session whose running turn admitted one request on a warm box. The
  * caller then leaves the turn and attempt in the shape under test, as the
- * release before 1886 left them. */
+ * release before 1899 left them. */
 async function openRequest(label: string) {
   const admin = owned!.admin;
   const [account] = await admin<{ id: string }[]>`
@@ -124,7 +124,7 @@ async function leave(
 beforeAll(async () => {
   if (!realDatabase) return;
   owned = await acquireOwnerMigratedTestDatabase("orphaned-requests-backfill");
-  if (!owned) throw new Error("Real PostgreSQL is required for the 1886 backfill");
+  if (!owned) throw new Error("Real PostgreSQL is required for the 1899 backfill");
   prefix = await mkdtemp(join(tmpdir(), "opengeni-before-orphaned-requests-"));
   const source = join(import.meta.dir, "../drizzle");
   for (const name of await readdir(source)) {
@@ -158,7 +158,7 @@ afterAll(async () => {
   if (prefix) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
-describe.skipIf(!realDatabase)("1886 backfill of requests nothing can settle", () => {
+describe.skipIf(!realDatabase)("1899 backfill of requests nothing can settle", () => {
   test("marks exactly the open requests of finished turns and lost attempts", async () => {
     const rows = await owned!.admin<{ id: string; marked: boolean }[]>`
       select id, orphaned_at is not null as marked

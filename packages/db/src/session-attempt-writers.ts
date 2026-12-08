@@ -7,7 +7,7 @@ import { sql, type SQL } from "drizzle-orm";
  * shape:
  *
  * - a turn request the database marked orphaned (`orphaned_at`, migration
- *   1886). It is marked in the transaction that makes it unsettleable,
+ *   1899). It is marked in the transaction that makes it unsettleable,
  *   whatever the reason: its turn reached a final status (completed, failed,
  *   cancelled by Stop, superseded by Steer, withdrawn), since a finished turn
  *   has no attempt left to settle it; or its attempt closed

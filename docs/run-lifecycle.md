@@ -180,7 +180,7 @@ leave it: a turn request the database marked orphaned, and an API-direct request
 mid-operation. A live direct request heartbeats its holder throughout and
 settles before releasing it, so its admission outlives the holder only when the
 holder reaper removed a dead request's holder. A turn request is marked
-(`orphaned_at`, migration 1886) by the database itself, in the transaction that
+(`orphaned_at`, migration 1899) by the database itself, in the transaction that
 makes it unsettleable: when its turn reaches a final status (completed,
 failed, cancelled by Stop, superseded by Steer, withdrawn for an edit), since a
 finished turn has no attempt left to settle it, or when its attempt closes

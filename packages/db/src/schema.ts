@@ -11564,7 +11564,7 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     // When nothing could settle this open turn request any more: its turn
     // finished, or its attempt closed lease_lost_recoverable. The database sets
     // it in that same transaction and refuses an open, unmarked request of a
-    // finished turn at commit (migration 1886).
+    // finished turn at commit (migration 1899).
     orphanedAt: timestamp("orphaned_at", { withTimezone: true }),
   },
   (table) => ({
