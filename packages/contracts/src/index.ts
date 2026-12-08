@@ -23558,6 +23558,10 @@ export const EnrollmentCredentialsResponse = /* @__PURE__ */ defineSchema(() =>
     natsAccountCreds: primitives.string,
     // The minisign public key the agent pins for self-update verification.
     updatePublicKey: primitives.string,
+    // Ed25519 keys (base64url, raw 32 bytes) control requests are signed with.
+    // When present, the agent refuses control requests without a valid
+    // signature from one of them. Absent while the deployment does not sign.
+    controlVerificationKeys: z.array(primitives.string).optional(),
     consentedWholeMachine: primitives.boolean,
     consentedScreenControl: primitives.boolean,
   }),

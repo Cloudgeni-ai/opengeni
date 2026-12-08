@@ -36,6 +36,7 @@ spec:
         opengeni.ai/worker-role: turns
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "opengeni.natsComponentUsersAnnotation" . | nindent 8 }}
         {{- if .Values.secret.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
@@ -82,6 +83,7 @@ spec:
                 name: {{ include "opengeni.secretName" . }}
           env:
             {{- include "opengeni.deploymentRevisionEnv" . | nindent 12 }}
+            {{- with include "opengeni.natsSecretMask" (dict "root" . "component" "worker") }}{{ . | nindent 12 }}{{- end }}
             - name: OPENGENI_WORKER_HTTP_PORT
               value: {{ .Values.worker.containerPort | quote }}
             - name: OPENGENI_WORKER_ROLE

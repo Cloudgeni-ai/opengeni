@@ -131,6 +131,17 @@ data:
   {{- if .Values.selfhosted.natsCalloutUser }}
   OPENGENI_SELFHOSTED_NATS_CALLOUT_USER: {{ .Values.selfhosted.natsCalloutUser | quote }}
   {{- end }}
+  {{- if eq (include "opengeni.controlSignaturesEnforced" .) "true" }}
+  # Agents are handed the control verification key and refuse unsigned
+  # control requests (selfhosted.controlSignatures).
+  OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED: "true"
+  {{- end }}
+  {{- end }}
+  {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
+  # Each component signs in to the chart's NATS as its own user (passwords in
+  # the runtime Secret); see nats.authCallout.componentUsers.
+  OPENGENI_NATS_API_USER: {{ .Values.nats.authCallout.componentUsers.api | quote }}
+  OPENGENI_NATS_WORKER_USER: {{ .Values.nats.authCallout.componentUsers.worker | quote }}
   {{- end }}
   OPENGENI_OBSERVABILITY_STRUCTURED_LOGS: {{ .Values.observability.structuredLogs | quote }}
   OPENGENI_OBSERVABILITY_METRICS_ENABLED: {{ ((.Values.observability).metrics).enabled | quote }}
