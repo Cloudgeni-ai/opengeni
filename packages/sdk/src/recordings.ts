@@ -2302,7 +2302,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
   let pausedAt: number | null = null;
   let pausedTotal = 0;
   let ticker: ReturnType<typeof setInterval> | null = null;
-  const timeslice = options.timesliceMilliseconds ?? 5_000;
+  const timeslice = options.timesliceMilliseconds ?? DEFAULT_TIMESLICE_MILLISECONDS;
   const elapsed = () => Math.max(0, (pausedAt ?? performance.now()) - startedAt - pausedTotal);
   const onHidden = () => {
     if (globalThis.document?.visibilityState === "hidden") {
@@ -2576,14 +2576,19 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
   /**
    * A microphone recorder that hands over no audio for
-   * {@link STALLED_RECORDER_TIMESLICES} timeslices has stopped capturing
+   * {@link STALLED_RECORDER_TIMESLICES} timeslices (of at least the default
+   * 5 seconds) has stopped capturing
    * although nothing said so (no `ended`, no `error`). It is let go and opened
    * again like a microphone that went away, and records on in the same track.
    */
   const watchRecorders = (recordingId: string) => {
-    if (snapshot.state !== "recording") return;
+    // Without a timeslice a recorder hands over audio only when it stops.
+    if (snapshot.state !== "recording" || !(timeslice > 0)) return;
     const now = performance.now();
-    const stalledAfter = timeslice * STALLED_RECORDER_TIMESLICES;
+    // Short timeslices still get the default grace: a stall is long silence
+    // from the recorder, not one late chunk.
+    const stalledAfter =
+      Math.max(timeslice, DEFAULT_TIMESLICE_MILLISECONDS) * STALLED_RECORDER_TIMESLICES;
     for (const capture of captures) {
       if (
         capture.source === "microphone" &&
@@ -2996,6 +3001,8 @@ function analyserLevel(analyser: AnalyserNode): number {
 const MICROPHONE_RETRY_FIRST_MILLISECONDS = 500;
 const MICROPHONE_RETRY_MAX_MILLISECONDS = 8_000;
 
+/** How often a recorder cuts a chunk unless told otherwise. */
+const DEFAULT_TIMESLICE_MILLISECONDS = 5_000;
 /** A microphone recorder that hands over no audio for this many timeslices has stalled. */
 const STALLED_RECORDER_TIMESLICES = 6;
 /** How long a recorder that is let go may take to report that it stopped. */

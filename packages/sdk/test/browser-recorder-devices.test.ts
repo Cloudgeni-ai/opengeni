@@ -134,7 +134,11 @@ afterEach(() => {
 const tick = (milliseconds = 20) => new Promise((done) => setTimeout(done, milliseconds));
 
 async function recordMeeting(
-  options: { systemAudio?: SystemAudioSource; client?: RecordingTransport } = {},
+  options: {
+    systemAudio?: SystemAudioSource;
+    client?: RecordingTransport;
+    timesliceMilliseconds?: number;
+  } = {},
 ) {
   const { uploader, chunks } = fakeUploader();
   const snapshots: RecorderSnapshot[] = [];
@@ -143,6 +147,9 @@ async function recordMeeting(
     workspaceId: "workspace",
     uploader,
     keepAwake: false,
+    ...(options.timesliceMilliseconds !== undefined
+      ? { timesliceMilliseconds: options.timesliceMilliseconds }
+      : {}),
     ...(options.client ? { liveTranscript: true } : {}),
     ...(options.systemAudio ? { systemAudio: true, systemAudioSource: options.systemAudio } : {}),
     onChange: (snapshot) => snapshots.push(snapshot),
@@ -579,6 +586,25 @@ describe("a microphone recorder that stops handing over audio", () => {
     await pass(10_000);
     expect(opened).toHaveLength(2);
     await recorder.stop();
+  });
+
+  test("short or zero timeslices still get the default grace", async () => {
+    for (const timesliceMilliseconds of [10, 0]) {
+      const { recorder } = await recordMeeting({ timesliceMilliseconds });
+      const before = opened.length;
+      const current = FakeMediaRecorder.instances.at(-1)!;
+      for (let step = 0; step < 4; step += 1) {
+        current.slice();
+        await pass(1_000);
+      }
+      expect(opened.length).toBe(before);
+      // Without a timeslice nothing is handed over until Stop, which is no stall.
+      if (timesliceMilliseconds === 0) {
+        await pass(60_000);
+        expect(opened.length).toBe(before);
+      }
+      await recorder.stop();
+    }
   });
 
   test("that fails is opened again", async () => {
