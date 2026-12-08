@@ -158,7 +158,7 @@ variable "postgres" {
 }
 
 variable "temporal" {
-  description = "Temporal endpoint settings. Use external for an existing endpoint or officialChart for the stack-wrapper managed upstream Temporal chart."
+  description = "Temporal endpoint settings. Use external for an existing endpoint or officialChart for the stack-wrapper managed upstream Temporal chart. Use none with orchestrator.backend = postgres for an install without Temporal."
   type = object({
     mode          = string
     existing_host = optional(string)
@@ -170,13 +170,37 @@ variable "temporal" {
   }
 
   validation {
-    condition     = contains(["external", "officialChart"], var.temporal.mode)
-    error_message = "temporal.mode must be external or officialChart."
+    condition     = contains(["external", "officialChart", "none"], var.temporal.mode)
+    error_message = "temporal.mode must be external, officialChart, or none."
+  }
+
+  validation {
+    condition     = var.temporal.mode != "none" || var.orchestrator.backend == "postgres"
+    error_message = "temporal.mode none needs orchestrator.backend postgres; the default Temporal orchestrator needs a Temporal endpoint."
   }
 
   validation {
     condition     = var.deployment_phase != "complete" || var.temporal.mode != "external" || try(length(var.temporal.existing_host) > 0, false)
     error_message = "temporal.existing_host is required when temporal.mode is external and deployment_phase is complete."
+  }
+}
+
+variable "orchestrator" {
+  description = "Orchestration engine (docs/postgres-orchestrator.md). temporal keeps today's behaviour; postgres runs the Postgres-native orchestrator, which can run without Temporal (temporal.mode = none). drain is auto, true or false (OPENGENI_ORCHESTRATOR_DRAIN)."
+  type = object({
+    backend = optional(string, "temporal")
+    drain   = optional(string, "auto")
+  })
+  default = {}
+
+  validation {
+    condition     = contains(["temporal", "postgres"], var.orchestrator.backend)
+    error_message = "orchestrator.backend must be temporal or postgres."
+  }
+
+  validation {
+    condition     = contains(["auto", "true", "false"], var.orchestrator.drain)
+    error_message = "orchestrator.drain must be auto, true, or false."
   }
 }
 

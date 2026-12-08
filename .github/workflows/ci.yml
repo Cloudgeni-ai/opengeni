@@ -952,6 +952,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The same real-service shards on the Postgres orchestrator
+  # (docs/postgres-orchestrator.md): OPENGENI_ORCHESTRATOR=postgres, so the
+  # session scenarios run on the Postgres engine instead of Temporal. A
+  # reusable workflow, so PR CI (pr-ci.yml) runs the same job for a PR's
+  # impacted set; both aggregates (test, release-image-validation) require it.
+  integration-shards-postgres-orchestrator:
+    name: Real-service shards (Postgres orchestrator)
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.integration_count != '0' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
+    uses: ./.github/workflows/ci-integration-shards-postgres-orchestrator.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+      plan_artifact: ci-impact-plan
+      matrix: ${{ needs.plan.outputs.integration_matrix }}
+
   # The E2E and browser lanes live in reusable workflows so PR CI (pr-ci.yml)
   # runs exactly the same jobs for a PR's impacted subset.
   e2e-shards:
@@ -1455,7 +1470,7 @@ jobs:
     name: Typecheck and unit tests
     # An intermediate batch member runs no lanes and is never red; with no
     # result here canary admission refuses it (docs/merge-batcher.md).
-    needs: [plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, images, batch-receipt]
+    needs: [plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, images, batch-receipt]
     if: ${{ always() && !(needs.batch-receipt.result == 'success' && needs.batch-receipt.outputs.kind == 'intermediate') && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1789,7 +1804,7 @@ jobs:
     # skipped lane fails this job. A batch candidate has no approval to order,
     # so it skips this gate and builds the API image alongside the lanes; the
     # final aggregates still require every lane and image.
-    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
+    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

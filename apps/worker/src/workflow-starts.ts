@@ -1,0 +1,155 @@
+import type { Settings } from "@opengeni/config";
+import { type WorkflowClient, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
+import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
+import type {
+  StartRecordingWorkflow,
+  StartRigProviderImageRefresh,
+  StartSandboxReaperWorkflow,
+  StartSessionTitleWorkflow,
+  StartVideoGenerationWorkflow,
+} from "./activities/types";
+import {
+  BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
+  browserDeadlineCheckpointTaskQueue,
+} from "./browser-deadline-checkpoint-contract";
+import {
+  SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
+  SANDBOX_REAPER_V2_WORKFLOW_ID,
+  sandboxLifecycleTaskQueue,
+} from "./sandbox-reaper-contract";
+
+/** The `client.workflow` methods the worker's non-session starts use. */
+export type WorkerWorkflowStarter = Pick<WorkflowClient, "start">;
+
+/**
+ * The worker's non-session workflow starts. `workflow` is the Temporal
+ * client's `workflow` or the Postgres orchestrator's Temporal-shaped job
+ * starter (docs/postgres-orchestrator.md §2.3), which throws the same
+ * WorkflowExecutionAlreadyStartedError for a running workflow id.
+ */
+export function createWorkerWorkflowStarts(
+  settings: Pick<Settings, "temporalTaskQueue">,
+  workflow: WorkerWorkflowStarter,
+): {
+  startSandboxReaperWorkflow: StartSandboxReaperWorkflow;
+  startVideoGenerationWorkflow: StartVideoGenerationWorkflow;
+  startSessionTitleWorkflow: StartSessionTitleWorkflow;
+  startRecordingWorkflow: StartRecordingWorkflow;
+  startRigProviderImageRefresh: StartRigProviderImageRefresh;
+} {
+  // A start that finds the workflow id running reports "already_running".
+  const startOnce = async (start: Promise<unknown>): Promise<"started" | "already_running"> => {
+    try {
+      await start;
+      return "started";
+    } catch (error) {
+      if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
+      throw error;
+    }
+  };
+  return {
+    startSandboxReaperWorkflow: async () => {
+      // Same backend tick, no additional schedule. A bounded independent
+      // inventory cannot prevent the existing per-box drain from starting.
+      const starts = await Promise.allSettled([
+        workflow.start("sandboxReaperWorkflowV2", {
+          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
+          workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [],
+        }),
+        workflow.start("browserDeadlineCheckpointSweepWorkflow", {
+          taskQueue: browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
+          workflowId: BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [],
+        }),
+        // Its own workflow type, so the drain workflow's history is unchanged.
+        workflow.start("sandboxIdleCheckpointSweepWorkflow", {
+          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
+          workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE",
+          args: [],
+        }),
+      ]);
+      for (const start of starts) {
+        if (
+          start.status === "rejected" &&
+          !(start.reason instanceof WorkflowExecutionAlreadyStartedError)
+        ) {
+          // The other start already settled. Retry the router without losing
+          // ordinary draining or silently omitting the checkpoint sweep.
+          throw start.reason;
+        }
+      }
+      return starts[0].status === "fulfilled" ? "started" : "already_running";
+    },
+    startSessionTitleWorkflow: async ({ accountId, workspaceId, operationId }) => {
+      return await startOnce(
+        workflow.start("sessionTitleWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `session-title:${operationId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [
+            { accountId, workspaceId, operationId, baseTaskQueue: settings.temporalTaskQueue },
+          ],
+        }),
+      );
+    },
+    startRecordingWorkflow: async (work) => {
+      const transcript = work.kind === "transcript" && work.versionId !== null;
+      return await startOnce(
+        workflow.start(transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: transcript
+            ? `recording-transcript:${work.versionId}`
+            : `recording-deletion:${work.recordingId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [
+            {
+              accountId: work.accountId,
+              workspaceId: work.workspaceId,
+              recordingId: work.recordingId,
+              ownerSubjectId: work.ownerSubjectId,
+              ...(transcript ? { versionId: work.versionId } : {}),
+            },
+          ],
+        }),
+      );
+    },
+    startVideoGenerationWorkflow: async ({ accountId, workspaceId, operationId }) => {
+      return await startOnce(
+        workflow.start("videoGenerationWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: `video-generation:${operationId}`,
+          // Reject a concurrent or already-completed run, but allow the repair
+          // sweep to restart this exact operation if the workflow itself failed.
+          // Every provider/storage transition remains CAS/idempotency fenced in
+          // Postgres, so recovery never creates a second logical operation.
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [
+            {
+              accountId,
+              workspaceId,
+              operationId,
+              baseTaskQueue: settings.temporalTaskQueue,
+            },
+          ],
+        }),
+      );
+    },
+    startRigProviderImageRefresh: async ({ workspaceId, versionId, contentHash }) => {
+      return await startOnce(
+        workflow.start("rigVerificationWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: rigProviderImageRefreshWorkflowId({ versionId, contentHash }),
+          // One automatic attempt per version, content and day. A failed
+          // rebuild is not retried by every following turn; the next day or
+          // an explicit verify tries again.
+          workflowIdReusePolicy: "REJECT_DUPLICATE",
+          args: [{ workspaceId, versionId }],
+        }),
+      );
+    },
+  };
+}

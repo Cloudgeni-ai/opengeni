@@ -450,9 +450,32 @@ type DbBinding = {
   userProfileLookup?: UserProfileLookup;
   sessionListChanges?: SessionListChangeSource;
   cancellableTransactions?: boolean;
+  /** Connection options for a dedicated LISTEN connection, built on demand. */
+  listenConnection?: (databaseUrl: string) => DatabaseListenConnection;
 };
 
 const dbBindings = new WeakMap<object, DbBinding>();
+
+/** What a pinned LISTEN connection needs to log in as the handle's runtime user. */
+export type DatabaseListenConnection = {
+  databaseUrl: string;
+  searchPath?: string;
+  credential?: RotatingDatabasePassword;
+};
+
+/**
+ * LISTEN connection options for `databaseUrl` (default: the handle's own URL)
+ * with the handle's search path and, for the same login, its rotating password.
+ * Nothing is opened here. Absent for handles built outside `createDb`.
+ */
+export function databaseListenConnectionFor(
+  db: Database,
+  databaseUrl?: string,
+): DatabaseListenConnection | undefined {
+  const binding = dbBindings.get(db as object);
+  if (!binding?.listenConnection) return undefined;
+  return binding.listenConnection(databaseUrl ?? "");
+}
 
 /** Absent for externally constructed handles or transaction-only connections. */
 export function sessionListChangesFor(db: Database): SessionListChangeSource | undefined {
@@ -1112,6 +1135,22 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     ...(options.userLookup ? { userLookup: options.userLookup } : {}),
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
+    // A closure only: the orchestrator opens its LISTEN connection itself, and
+    // only when it runs.
+    listenConnection: (listenUrl: string) => {
+      const url = listenUrl || databaseUrl;
+      const listenCredential =
+        credential && databaseUrlUser(url) === databaseUrlUser(databaseUrl)
+          ? rotatingDatabasePasswordFor(url, options.passwordFiles, (event) =>
+              onCredentialEvent(event, "notifications"),
+            )
+          : undefined;
+      return {
+        databaseUrl: url,
+        ...(options.searchPath ? { searchPath: options.searchPath } : {}),
+        ...(listenCredential ? { credential: listenCredential } : {}),
+      };
+    },
   });
   return {
     db,

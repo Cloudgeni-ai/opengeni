@@ -252,6 +252,12 @@ describe("sandbox reaper per-box timeout contract", () => {
       fileURLToPath(new URL("../src/index.ts", import.meta.url)),
       "utf8",
     );
+    // The non-session starts live beside the worker entry, shared with the
+    // Postgres orchestrator's job starter.
+    const startsSource = readFileSync(
+      fileURLToPath(new URL("../src/workflow-starts.ts", import.meta.url)),
+      "utf8",
+    );
     const maintenanceSource = readFileSync(
       fileURLToPath(new URL("../src/internal-maintenance.ts", import.meta.url)),
       "utf8",
@@ -318,12 +324,17 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(workerFactoryValidation).toBeLessThan(temporalConnection);
     expect(workerSource).toContain("taskQueue: settings.temporalTaskQueue");
     expect(workerSource).toContain("sandboxLifecycleTaskQueue(settings.temporalTaskQueue)");
+    expect(startsSource).toContain("sandboxLifecycleTaskQueue(settings.temporalTaskQueue)");
     expect(workerSource).toContain("combineWorkerRunTargets(ownedWorkers)");
     expect(workerSource).toContain(
       "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
     );
-    expect(workerSource).toContain('temporal.workflow.start("sandboxReaperWorkflowV2"');
-    expect(workerSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");
+    expect(startsSource).toContain(
+      "browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue)",
+    );
+    expect(workerSource).toContain("...createWorkerWorkflowStarts(settings, temporal.workflow)");
+    expect(startsSource).toContain('temporal.workflow.start("sandboxReaperWorkflowV2"');
+    expect(startsSource).toContain("workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID");
     // The per-tick reaper Schedule is replaced by a work-checked cadence that
     // starts the same fixed-id router on the lifecycle queue and deletes the
     // legacy Schedule at startup.
@@ -376,7 +387,7 @@ describe("sandbox reaper per-box timeout contract", () => {
     expect(sweepSource).toContain("workflowId: sandboxIdleCheckpointWorkflowId(target)");
     expect(sweepSource).toContain("parentClosePolicy: ParentClosePolicy.ABANDON");
     expect(sweepSource).toContain("if (alreadyRunningChild(error)) return;");
-    expect(workerSource).toContain('temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow"');
-    expect(workerSource).toContain("workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID");
+    expect(startsSource).toContain('temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow"');
+    expect(startsSource).toContain("workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID");
   });
 });

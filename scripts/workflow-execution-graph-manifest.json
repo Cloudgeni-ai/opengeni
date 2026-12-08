@@ -41,8 +41,12 @@
       "sha256": "5ad1818a166b0a547f695b12c1b7c3e9e41fb158e53550372ad53555eb491df2"
     },
     {
+      "path": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "sha256": "5d81e7a6bcb11eadbe4cfc4909fdbed04f04085f238d1cc97a317034549c9c7a"
+    },
+    {
       "path": ".github/workflows/ci.yml",
-      "sha256": "372025c89b2381b293c687a57792e11f69612cd1788f8da41d6d8da9cb7fd90a"
+      "sha256": "28bb01aebd1a7f94b7ea0ed1ac3edd60c118e0bab766e2226315c3ce72094413"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -90,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
+      "sha256": "c4b32e208933426aa0c869e4a5eda3fbe7cf55fb7e5880a25bd408088a8268b7"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -760,6 +764,12 @@
       "job": "e2e-shards",
       "step": "Stabilize Ubuntu package downloads",
       "sha256": "f880bd06b2fb5833118fdd73f78bb2e7bce378946e9170b3404978b53a2de8b9"
+    },
+    {
+      "workflow": ".github/workflows/ci-integration-shards-postgres-orchestrator.yml",
+      "job": "integration-shards-postgres-orchestrator",
+      "step": "Install dependencies",
+      "sha256": "9486c868fb6f28bf42db2ac860f162f4e7a9d59673018c33bc4db50e590af47c"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1641,13 +1651,13 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "a6364e92b52f4316ff7c9ba4c11266f433b5c3c0e4544ba88a6eff1fe97bdcc5"
+      "sha256": "1c6ea60f258f0ae71d6187cca8f635057c95b0f1fcfd6ae50af9855da9e2a694"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
+      "sha256": "2ab7790f0d01787a134bc39f079773f96ebaf9b34f09d6cc90dadf3ffc5afab3"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

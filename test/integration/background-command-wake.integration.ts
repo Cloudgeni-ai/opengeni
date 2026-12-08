@@ -62,6 +62,8 @@ async function withWaitStack(
       // The sandbox reaper settles a command that outlives its turn.
       OPENGENI_TEST_SANDBOX_REAPER: "1",
       OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS: "2000",
+      // Fields (status, error class and code) on every log line, for a failure's tail.
+      OPENGENI_OBSERVABILITY_STRUCTURED_LOGS: "true",
     };
     api = await startProcess(["bun", "apps/api/src/index.ts"], {
       cwd: root,
@@ -76,7 +78,15 @@ async function withWaitStack(
     const topology = await startE2eWorkerTopology({ cwd: root, env });
     workers = topology;
     await waitFor(() => topology.ready(), { timeoutMs: 90000, describe: () => topology.logs() });
-    await run({ base, topology, databaseUrl: services.databaseUrl });
+    try {
+      await run({ base, topology, databaseUrl: services.databaseUrl });
+    } catch (error) {
+      // CI keeps no files from the run: print what explains the failure.
+      console.error(
+        `api log (tail):\n${tail(api.logs())}\nworker logs (tail):\n${tail(topology.logs())}`,
+      );
+      throw error;
+    }
   } finally {
     if (workers) {
       await Bun.write(`${receiptDir}/workers.log`, workers.logs());
@@ -96,8 +106,14 @@ async function startSession(base: string, initialMessage: string): Promise<strin
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ initialMessage, tools: [{ id: "opengeni", kind: "mcp" }] }),
   });
-  expect(create.status).toBe(202);
+  if (create.status !== 202) {
+    throw new Error(`session create returned ${create.status}: ${await create.text()}`);
+  }
   return ((await create.json()) as { id: string }).id;
+}
+
+function tail(logs: string, lines = 200): string {
+  return logs.split("\n").slice(-lines).join("\n");
 }
 
 async function sessionEvents(base: string, id: string): Promise<EventProjection[]> {

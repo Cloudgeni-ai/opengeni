@@ -4,6 +4,11 @@ import type {
   OrgAgentPublishMoveCursor,
   OrgAgentPublishMoveInput,
 } from "../activities/org-agent-publish-move";
+import {
+  DEFERRED_RETRY_INITIAL_MS,
+  DEFERRED_RETRY_LIMIT_MS,
+  DEFERRED_RETRY_MAX_MS,
+} from "./org-agent-publish-move-contract";
 
 const moveActivity = proxyActivities<
   Pick<
@@ -19,12 +24,6 @@ const moveActivity = proxyActivities<
     maximumAttempts: 10,
   },
 });
-
-/** First wait before scanning again for deferred chats, doubled up to the cap. */
-const DEFERRED_RETRY_INITIAL_MS = 30_000;
-const DEFERRED_RETRY_MAX_MS = 10 * 60_000;
-/** After this, chats still deferred count as failed. */
-const DEFERRED_RETRY_LIMIT_MS = 6 * 60 * 60_000;
 
 /**
  * A publish that moves running chats (started by the API with the publish

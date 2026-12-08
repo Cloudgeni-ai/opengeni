@@ -18,6 +18,7 @@ relay/NATS/secret wiring.
 - AWS Secrets Manager runtime secret placeholder.
 - Optional RDS PostgreSQL when `postgres.mode = "managed"`. Managed-VPC mode (`network.create_vpc = true`) allows PostgreSQL ingress from the VPC CIDR. Existing-VPC mode (`network.create_vpc = false`) allows it from the EKS cluster security group, which EKS attaches to the managed node group and so to the Opengeni pods; it never opens the shared network's address space. Add other clients with `postgres.allowed_client_cidrs` and/or `postgres.allowed_security_group_ids` (`0.0.0.0/0` is rejected).
 - `temporal.mode = "officialChart"` output wiring for the stack-wrapper managed upstream Temporal chart, or `external` for Temporal Cloud/customer endpoints.
+- `temporal.mode = "none"` with `orchestrator = { backend = "postgres" }` for an install without Temporal: no Temporal host or Temporal Helm values are emitted, and `helm_set_values` carries `orchestrator.backend`. The defaults keep the Temporal orchestrator and today's outputs. See the Postgres orchestrator section in `docs/deployment.md`.
 
 Keep Opengeni workloads in the provider-neutral Helm chart. This root should only create cloud substrate and emit non-secret Helm values.
 

@@ -38,9 +38,9 @@ import {
   Connection,
   isGrpcServiceError,
   ScheduleAlreadyRunning,
+  ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   Client as TemporalClient,
-  WorkflowExecutionAlreadyStartedError,
 } from "@temporalio/client";
 import {
   NativeConnection,
@@ -68,9 +68,18 @@ import type {
   WakeSessionWorkflowSignal,
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
-import { rigProviderImageRefreshWorkflowId } from "./activities/rig-provider-image-refresh";
+import { createWorkerWorkflowStarts } from "./workflow-starts";
 import { createTurnTaskQueueStatsClient } from "./turn-task-queue-reader";
 import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
+// ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
+import {
+  createOrchestratorWorkerRuntime,
+  createPostgresOnlyWorkerBundle,
+  orchestratorReadinessChecks,
+  withOrchestratorRunTarget,
+  type OrchestratorWorkerHook,
+} from "./orchestrator/runtime";
+// ---- end Postgres orchestrator ----
 import {
   closeWorkerHttpAfterActivityExecution,
   withTurnWorkerActivityTelemetry,
@@ -140,15 +149,8 @@ import {
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
-import {
-  SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
-  SANDBOX_REAPER_V2_WORKFLOW_ID,
-  sandboxLifecycleTaskQueue,
-} from "./sandbox-reaper-contract";
-import {
-  BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
-  browserDeadlineCheckpointTaskQueue,
-} from "./browser-deadline-checkpoint-contract";
+import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
+import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
 
 export {
   createHostExportPump,
@@ -183,6 +185,14 @@ export {
   type WorkerShutdownTiming,
 } from "./worker-shutdown";
 
+// ---- Postgres orchestrator: for hosts that compose createOpenGeniWorker themselves ----
+export {
+  createOrchestratorWorkerRuntime,
+  type OrchestratorWorkerHook,
+  type OrchestratorWorkerRuntime,
+} from "./orchestrator/runtime";
+// ---- end Postgres orchestrator ----
+
 export const FILE_UPLOAD_REAPER_SCHEDULE_ID = "opengeni-file-upload-reaper";
 export const FILE_UPLOAD_REAPER_PERIOD_MS = 15 * 60 * 1_000;
 export const SESSION_STORAGE_MAINTENANCE_SCHEDULE_ID = "opengeni-session-storage-maintenance";
@@ -196,6 +206,8 @@ export type WorkerOptions = {
   activityDependencies?: ActivityDependencies;
   /** Override the release-coherent workflow artifact. Most hosts should omit this. */
   workflowBundle?: WorkflowBundleOption;
+  /** The Postgres orchestrator engine (createOpenGeniWorkerService supplies it). */
+  orchestrator?: OrchestratorWorkerHook;
 };
 
 type TemporalActivityLease = {
@@ -338,6 +350,19 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
       },
     );
   }
+  // ---- Postgres orchestrator: no Temporal engine, no Temporal connection ----
+  if (options.orchestrator && !options.orchestrator.engines.temporal) {
+    return await createPostgresOnlyWorkerBundle(options.orchestrator, {
+      role: options.role,
+      settings,
+      observability,
+      shutdownTiming,
+      ...(options.activities ? { activities: options.activities } : {}),
+      activityDependencies: { ...options.activityDependencies },
+      createActivities: (dependencies) => createDefaultWorkerActivities(options.role, dependencies),
+    });
+  }
+  // ---- end Postgres orchestrator ----
   return constructWithOwnedConnection(
     () =>
       retryStartupDependency(
@@ -349,6 +374,9 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
         },
       ),
     async (connection) => {
+      // Postgres orchestrator: a process running both engines records that
+      // the Temporal engine runs only once its Temporal worker is connected.
+      options.orchestrator?.temporalWorkerConnected?.();
       let turnWorker: Worker | undefined;
       let cleanupDrainRequested = false;
       const activityDependencies = {
@@ -364,9 +392,13 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
             cleanupDrainRequested = true;
           }),
       };
-      const activities =
+      const unfencedActivities =
         options.activities ??
         (await createDefaultWorkerActivities(options.role, activityDependencies));
+      // Postgres orchestrator: both engines run, so Temporal peeks are fenced.
+      const activities = options.orchestrator
+        ? options.orchestrator.fenceTemporalActivities(unfencedActivities)
+        : unfencedActivities;
       const turnConcurrency =
         options.role === "turn"
           ? createTurnWorkerConcurrencyPlan(settings, { observability })
@@ -427,13 +459,17 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
           taskQueue: worker.options.taskQueue,
         };
         return {
-          ...withTurnWorkerActivityTelemetry(worker, {
-            observability,
-            identity: turnQueueIdentity,
-            // No invented identity when running outside Kubernetes. Scaler
-            // consumers must reject empty/missing UID coverage.
-            podUid: process.env.OPENGENI_POD_UID ?? "",
-          }),
+          ...withOrchestratorRunTarget(
+            options.orchestrator,
+            withTurnWorkerActivityTelemetry(worker, {
+              observability,
+              identity: turnQueueIdentity,
+              // No invented identity when running outside Kubernetes. Scaler
+              // consumers must reject empty/missing UID coverage.
+              podUid: process.env.OPENGENI_POD_UID ?? "",
+            }),
+            { activities, admission: turnConcurrency?.admission ?? null },
+          ),
           connection,
           turnQueueIdentity,
           shutdownTiming,
@@ -460,11 +496,11 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
           });
           ownedWorkers.push(lifecycleWorker);
         }
-        return {
-          worker: combineWorkerRunTargets(ownedWorkers),
-          connection,
-          shutdownTiming,
-        };
+        return withOrchestratorRunTarget(
+          options.orchestrator,
+          { worker: combineWorkerRunTargets(ownedWorkers), connection, shutdownTiming },
+          { activities },
+        );
       } catch (error) {
         for (const ownedWorker of ownedWorkers) {
           try {
@@ -609,130 +645,8 @@ export async function createWorkerWorkflowSignaler(
         taskQueue: turnTaskQueue(settings.temporalTaskQueue),
       },
     ) => statsClient.read(readOptions, identity),
-    startSandboxReaperWorkflow: async () => {
-      // Same backend tick, no additional schedule. A bounded independent
-      // inventory cannot prevent the existing per-box drain from starting.
-      const starts = await Promise.allSettled([
-        temporal.workflow.start("sandboxReaperWorkflowV2", {
-          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
-          workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-        temporal.workflow.start("browserDeadlineCheckpointSweepWorkflow", {
-          taskQueue: browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
-          workflowId: BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-        // Its own workflow type, so the drain workflow's history is unchanged.
-        temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow", {
-          taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
-          workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE",
-          args: [],
-        }),
-      ]);
-      for (const start of starts) {
-        if (
-          start.status === "rejected" &&
-          !(start.reason instanceof WorkflowExecutionAlreadyStartedError)
-        ) {
-          // The other start already settled. Retry the router without losing
-          // ordinary draining or silently omitting the checkpoint sweep.
-          throw start.reason;
-        }
-      }
-      return starts[0].status === "fulfilled" ? "started" : "already_running";
-    },
-    startSessionTitleWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("sessionTitleWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `session-title:${operationId}`,
-          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-          args: [
-            { accountId, workspaceId, operationId, baseTaskQueue: settings.temporalTaskQueue },
-          ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
-    startRecordingWorkflow: async (work) => {
-      const transcript = work.kind === "transcript" && work.versionId !== null;
-      try {
-        await temporal.workflow.start(
-          transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow",
-          {
-            taskQueue: settings.temporalTaskQueue,
-            workflowId: transcript
-              ? `recording-transcript:${work.versionId}`
-              : `recording-deletion:${work.recordingId}`,
-            workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-            args: [
-              {
-                accountId: work.accountId,
-                workspaceId: work.workspaceId,
-                recordingId: work.recordingId,
-                ownerSubjectId: work.ownerSubjectId,
-                ...(transcript ? { versionId: work.versionId } : {}),
-              },
-            ],
-          },
-        );
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
-    startVideoGenerationWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("videoGenerationWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: `video-generation:${operationId}`,
-          // Reject a concurrent or already-completed run, but allow the repair
-          // sweep to restart this exact operation if the workflow itself failed.
-          // Every provider/storage transition remains CAS/idempotency fenced in
-          // Postgres, so recovery never creates a second logical operation.
-          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-          args: [
-            {
-              accountId,
-              workspaceId,
-              operationId,
-              baseTaskQueue: settings.temporalTaskQueue,
-            },
-          ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) {
-          return "already_running";
-        }
-        throw error;
-      }
-    },
-    startRigProviderImageRefresh: async ({ workspaceId, versionId, contentHash }) => {
-      try {
-        await temporal.workflow.start("rigVerificationWorkflow", {
-          taskQueue: settings.temporalTaskQueue,
-          workflowId: rigProviderImageRefreshWorkflowId({ versionId, contentHash }),
-          // One automatic attempt per version, content and day. A failed
-          // rebuild is not retried by every following turn; the next day or
-          // an explicit verify tries again.
-          workflowIdReusePolicy: "REJECT_DUPLICATE",
-          args: [{ workspaceId, versionId }],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
-    },
+    // Non-session starts, shared with the Postgres orchestrator's job starter.
+    ...createWorkerWorkflowStarts(settings, temporal.workflow),
     check: async () => {
       await connection.workflowService.getSystemInfo({});
     },
@@ -831,6 +745,36 @@ export async function registerSessionStorageMaintenanceSchedule(
   }
 }
 
+/**
+ * Remove the internal Temporal Schedules once the Postgres orchestrator is
+ * the primary and runs them as crons. Absent is success; running scheduled
+ * workflows finish on the draining Temporal engine.
+ */
+export async function deleteInternalTemporalSchedules(
+  settings: Settings,
+  observability: Observability,
+): Promise<void> {
+  const connection = await Connection.connect(temporalConnectionOptions(settings));
+  try {
+    const temporal = new TemporalClient({ connection, namespace: settings.temporalNamespace });
+    for (const scheduleId of [
+      FILE_UPLOAD_REAPER_SCHEDULE_ID,
+      SESSION_STORAGE_MAINTENANCE_SCHEDULE_ID,
+    ]) {
+      try {
+        await temporal.schedule.getHandle(scheduleId).delete();
+        observability.info("Deleted a Temporal Schedule the Postgres orchestrator now runs", {
+          scheduleId,
+        });
+      } catch (error) {
+        if (!(error instanceof ScheduleNotFoundError)) throw error;
+      }
+    }
+  } finally {
+    await connection.close().catch(() => undefined);
+  }
+}
+
 export type OpenGeniWorkerServiceOptions = Omit<WorkerOptions, "activityDependencies"> & {
   /** Host-owned deadline hook, shared by signal and internal drain requests. */
   onDrainStarted?: () => void;
@@ -906,6 +850,7 @@ export async function createOpenGeniWorkerService(
   let lifecycle: WorkerServiceLifecycle | undefined;
   let cleanupContainment: ReturnType<typeof createWorkerCleanupContainment> | undefined;
   let signaler: Awaited<ReturnType<typeof createWorkerWorkflowSignaler>> | undefined;
+  let orchestrator: Awaited<ReturnType<typeof createOrchestratorWorkerRuntime>> = undefined;
   let workerBundle: Awaited<ReturnType<typeof createOpenGeniWorker>> | undefined;
   let turnCapacityMonitor: ReturnType<typeof startTurnCapacityMonitor> | undefined;
   let sessionRecoveryMonitor: ReturnType<typeof startSessionRecoveryMonitor> | undefined;
@@ -929,7 +874,23 @@ export async function createOpenGeniWorkerService(
       catalogSource: resolvedCatalog.source,
       catalogVersion: resolvedCatalog.version,
     });
+    // ---- Postgres orchestrator: with default settings a dormant runtime that
+    // passes everything through to Temporal and re-reads the cutover marker ----
+    orchestrator = await retryStartupDependency(
+      "Postgres orchestrator",
+      () =>
+        createOrchestratorWorkerRuntime({
+          role: options.role,
+          settings,
+          db: options.activityDependencies.db,
+          observability,
+          shutdownTiming: resolveWorkerShutdownTiming(options.role, settings),
+        }),
+      { ...retryOptions, onRetry },
+    );
+    // ---- end Postgres orchestrator ----
     const needsSignaler =
+      orchestrator?.engines.postgres === true ||
       options.role === "turn" ||
       !options.activityDependencies.wakeSessionWorkflow ||
       !options.activityDependencies.signalSessionAttemptQuiesced ||
@@ -940,12 +901,55 @@ export async function createOpenGeniWorkerService(
       !options.activityDependencies.startSessionTitleWorkflow ||
       !options.activityDependencies.startRecordingWorkflow;
     if (needsSignaler) {
+      const activeOrchestrator = orchestrator;
+      const temporalSignaler = () =>
+        createWorkerWorkflowSignaler(settings, options.activityDependencies.db);
       signaler = await retryStartupDependency(
         "Temporal client",
-        () => createWorkerWorkflowSignaler(settings, options.activityDependencies.db),
+        () =>
+          activeOrchestrator
+            ? activeOrchestrator.createSignaler(temporalSignaler)
+            : temporalSignaler(),
         { ...retryOptions, onRetry },
       );
     }
+    // ---- Postgres orchestrator jobs (docs/postgres-orchestrator.md §2.3) ----
+    // Loaded only when this process runs the Postgres engine; the default
+    // (Temporal-only) path opens and imports nothing here.
+    // The orchestrator runtime resolved the engines, including the cutover marker.
+    // (A process whose engine starts in place later opens them then: below.)
+    const orchestratorEngines = orchestrator?.engines;
+    const postgresJobs = orchestratorEngines?.postgres
+      ? await (
+          await import("./orchestrator/jobs/worker-jobs")
+        ).openPostgresWorkerJobs({
+          settings,
+          engines: orchestratorEngines,
+          db: options.activityDependencies.db,
+          role: options.role,
+          observability,
+          notifications: orchestrator?.notifications,
+        })
+      : undefined;
+    if (postgresJobs) schedules.push(postgresJobs);
+    const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
+    // Temporal primary with the Postgres engine running (now or once it starts
+    // in place): jobs of workspaces listed to run on Postgres start there
+    // (docs/postgres-orchestrator.md §3.1); everything else on Temporal.
+    let workspaceJobStarts =
+      postgresJobs && !postgresJobs.primary ? postgresJobs.starts : undefined;
+    const routedOrchestrator = jobStarts ? undefined : orchestrator;
+    const byWorkspace = <I extends { workspaceId: string }, R>(
+      pick: (starts: NonNullable<typeof workspaceJobStarts>) => (input: I) => Promise<R>,
+      temporalStart: ((input: I) => Promise<R>) | undefined,
+    ): ((input: I) => Promise<R>) | undefined =>
+      routedOrchestrator && temporalStart
+        ? async (input) =>
+            workspaceJobStarts && routedOrchestrator.primaryFor(input.workspaceId) === "postgres"
+              ? await pick(workspaceJobStarts)(input)
+              : await temporalStart(input)
+        : temporalStart;
+    // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =
       options.activityDependencies.wakeSessionWorkflow ?? signaler?.wakeSessionWorkflow;
     const signalSessionAttemptQuiesced =
@@ -959,17 +963,30 @@ export async function createOpenGeniWorkerService(
       signaler?.signalCodexCapacityWorkflow;
     const startSandboxReaperWorkflow =
       options.activityDependencies.startSandboxReaperWorkflow ??
+      jobStarts?.startSandboxReaperWorkflow ??
       signaler?.startSandboxReaperWorkflow;
     const startVideoGenerationWorkflow =
       options.activityDependencies.startVideoGenerationWorkflow ??
-      signaler?.startVideoGenerationWorkflow;
+      jobStarts?.startVideoGenerationWorkflow ??
+      byWorkspace(
+        (starts) => starts.startVideoGenerationWorkflow,
+        signaler?.startVideoGenerationWorkflow,
+      );
     const startSessionTitleWorkflow =
-      options.activityDependencies.startSessionTitleWorkflow ?? signaler?.startSessionTitleWorkflow;
+      options.activityDependencies.startSessionTitleWorkflow ??
+      jobStarts?.startSessionTitleWorkflow ??
+      byWorkspace(
+        (starts) => starts.startSessionTitleWorkflow,
+        signaler?.startSessionTitleWorkflow,
+      );
     const startRecordingWorkflow =
-      options.activityDependencies.startRecordingWorkflow ?? signaler?.startRecordingWorkflow;
+      options.activityDependencies.startRecordingWorkflow ??
+      jobStarts?.startRecordingWorkflow ??
+      byWorkspace((starts) => starts.startRecordingWorkflow, signaler?.startRecordingWorkflow);
     // Optional: hosts without a Temporal client simply skip automatic rebuilds.
     const startRigProviderImageRefresh =
       options.activityDependencies.startRigProviderImageRefresh ??
+      jobStarts?.startRigProviderImageRefresh ??
       signaler?.startRigProviderImageRefresh ??
       null;
     if (
@@ -984,30 +1001,82 @@ export async function createOpenGeniWorkerService(
     ) {
       throw new Error("Opengeni worker lifecycle could not resolve its workflow signalers");
     }
+    const workerActivityDependencies: ActivityDependencies = {
+      ...options.activityDependencies,
+      settings,
+      observability,
+      wakeSessionWorkflow,
+      signalSessionAttemptQuiesced,
+      inspectSessionAttemptActivity,
+      signalCodexCapacityWorkflow,
+      startSandboxReaperWorkflow,
+      startVideoGenerationWorkflow,
+      startSessionTitleWorkflow,
+      startRecordingWorkflow,
+      startRigProviderImageRefresh,
+      requestWorkerDrain: () => {
+        if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
+        return cleanupContainment.request();
+      },
+    };
     workerBundle = await createOpenGeniWorker({
       role: options.role,
       settings,
       ...(options.activities ? { activities: options.activities } : {}),
       ...(options.workflowBundle ? { workflowBundle: options.workflowBundle } : {}),
-      activityDependencies: {
-        ...options.activityDependencies,
-        settings,
-        observability,
-        wakeSessionWorkflow,
-        signalSessionAttemptQuiesced,
-        inspectSessionAttemptActivity,
-        signalCodexCapacityWorkflow,
-        startSandboxReaperWorkflow,
-        startVideoGenerationWorkflow,
-        startSessionTitleWorkflow,
-        startRecordingWorkflow,
-        startRigProviderImageRefresh,
-        requestWorkerDrain: () => {
-          if (!cleanupContainment) throw new Error("worker cleanup containment is not initialized");
-          return cleanupContainment.request();
-        },
-      },
+      ...(orchestrator ? { orchestrator: orchestrator.worker } : {}),
+      activityDependencies: workerActivityDependencies,
     });
+    // Postgres orchestrator jobs run the same activities.
+    const jobActivities = async () =>
+      (options.activities as Record<string, unknown> | undefined) ??
+      (await createDefaultWorkerActivities(options.role, workerActivityDependencies));
+    await postgresJobs?.run(await jobActivities());
+    // ---- Postgres orchestrator: when the cutover marker appears mid-run, the
+    // engine starts in place; its job lanes, the schedule tick and (on the
+    // worker that owns them) the internal crons start with it. ----
+    const dormantOrchestrator = orchestrator;
+    if (!postgresJobs && dormantOrchestrator?.onActivated) {
+      dormantOrchestrator.onActivated(async () => {
+        const jobs = await (
+          await import("./orchestrator/jobs/worker-jobs")
+        ).openPostgresWorkerJobs({
+          settings,
+          engines: dormantOrchestrator.engines,
+          db: options.activityDependencies.db,
+          role: options.role,
+          observability,
+          notifications: dormantOrchestrator.notifications,
+        });
+        if (!jobs) return { close: async () => undefined };
+        try {
+          await jobs.run(await jobActivities());
+          const internal = workerOwnsInternalSchedules(options.role, options.internalSchedules)
+            ? await jobs.startInternalSchedules({
+                observability,
+                ...(options.activityDependencies.documentServices
+                  ? { documentServices: options.activityDependencies.documentServices }
+                  : {}),
+              })
+            : undefined;
+          observability.info("Postgres orchestrator job lanes and schedules started in place", {
+            role: options.role,
+          });
+          if (!jobs.primary) workspaceJobStarts = jobs.starts;
+          return {
+            close: async () => {
+              if (workspaceJobStarts === jobs.starts) workspaceJobStarts = undefined;
+              await internal?.close();
+              await jobs.close();
+            },
+          };
+        } catch (error) {
+          await jobs.close().catch(() => undefined);
+          throw error;
+        }
+      });
+    }
+    // ---- end Postgres orchestrator ----
 
     if (options.role === "turn") {
       if (!signaler) {
@@ -1043,7 +1112,35 @@ export async function createOpenGeniWorkerService(
       });
     }
 
-    if (workerOwnsInternalSchedules(options.role, options.internalSchedules)) {
+    // ---- Postgres orchestrator: the Temporal cadences below start Temporal
+    // workflows, so they run only where Temporal runs and is the primary for
+    // new work (the coordinator pumps the session wake outbox itself). With the
+    // Postgres engine, its pg-boss crons and cadences start jobs when it is the
+    // primary (after removing the Temporal Schedules), or are removed so it
+    // only drains. ----
+    const temporalRuns = orchestrator?.engines.temporal !== false;
+    if (workerOwnsInternalSchedules(options.role, options.internalSchedules) && postgresJobs) {
+      if (postgresJobs.primary && temporalRuns) {
+        await retryStartupDependency(
+          "Temporal schedule removal (internal schedules)",
+          () => deleteInternalTemporalSchedules(settings, observability),
+          { ...retryOptions, onRetry },
+        );
+      }
+      schedules.push(
+        await postgresJobs.startInternalSchedules({
+          observability,
+          ...(options.activityDependencies.documentServices
+            ? { documentServices: options.activityDependencies.documentServices }
+            : {}),
+        }),
+      );
+    }
+    if (
+      temporalRuns &&
+      !postgresJobs?.primary &&
+      workerOwnsInternalSchedules(options.role, options.internalSchedules)
+    ) {
       schedules.push(
         await retryStartupDependency(
           "Temporal schedule (file upload reaper)",
@@ -1091,7 +1188,7 @@ export async function createOpenGeniWorkerService(
         checks: {
           db: databaseReady,
           nats: natsReadyCheck(options.activityDependencies.bus),
-          temporal: temporalReadyCheck(workerBundle.connection),
+          ...orchestratorReadinessChecks(orchestrator, workerBundle.connection, temporalReadyCheck),
         },
         ...(options.http?.readinessTimeoutMs ? { timeoutMs: options.http.readinessTimeoutMs } : {}),
         lifecycle: { role: options.role, state: () => lifecycle?.state() ?? "starting" },
@@ -1108,6 +1205,7 @@ export async function createOpenGeniWorkerService(
       contextCompactionPendingMonitor?.close(),
       workerBundle?.connection.close(),
       signaler?.close(),
+      orchestrator?.close(),
       ...schedules.map((schedule) => schedule.close()),
     ]);
     throw error;
@@ -1115,6 +1213,7 @@ export async function createOpenGeniWorkerService(
 
   const activeWorkerBundle = workerBundle;
   const activeSignaler = signaler;
+  const activeOrchestrator = orchestrator;
   if (!activeWorkerBundle) {
     throw new Error("Opengeni worker service initialization did not complete");
   }
@@ -1165,6 +1264,7 @@ export async function createOpenGeniWorkerService(
           () => contextCompactionPendingMonitor?.close(),
           () => activeWorkerBundle.connection.close(),
           () => activeSignaler?.close(),
+          () => activeOrchestrator?.close(),
           ...schedules.map((schedule) => () => schedule.close()),
         ].map((close) => closeWithinBudget(close)),
       );

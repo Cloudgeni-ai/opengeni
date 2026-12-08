@@ -2383,6 +2383,10 @@ export const FORCE_RLS_TABLES = [
   "nango_usage_events",
   "network_routes",
   "new_session_drafts",
+  "orchestrator_cutover_marker",
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
+  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -2509,6 +2513,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_settings",
   // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
   "scheduled_task_fire_state",
+  "scheduled_task_orchestration",
+  "scheduled_task_orchestration_claims",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2910,6 +2916,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
+  // 1895: Postgres orchestrator session leases and turn dispatches.
+  "orchestrator_sessions",
+  "orchestrator_turn_dispatches",
+  // 1898: workspaces on the Postgres orchestrator while the default is Temporal.
+  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -2977,6 +2988,10 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_settings",
   // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
   "scheduled_task_fire_state",
+  // 1897_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
+  // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
+  "scheduled_task_orchestration",
+  "scheduled_task_orchestration_claims",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",
@@ -3344,6 +3359,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
+  // 1895: set once the Postgres orchestrator ran on this database.
+  "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
   "scheduled_task_runs",

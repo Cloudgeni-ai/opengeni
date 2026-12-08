@@ -9,7 +9,10 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 
 import { dropSiteSqlDatabases, siteSqlSitesOfWorkspace } from "./site-sql/service";
-import { processTemporalScheduleCleanupClaims } from "./temporal-schedule-cleanup";
+import {
+  processTemporalScheduleCleanupClaims,
+  scheduleCleanupDeleteInput,
+} from "./temporal-schedule-cleanup";
 import { workspaceDeleteObserver } from "./workspace-delete-observability";
 
 export async function deleteWorkspaceForRequest(
@@ -85,8 +88,10 @@ export async function deleteWorkspaceForRequest(
   await processTemporalScheduleCleanupClaims(
     {
       db: deps.db,
-      deleteSchedule: async (temporalScheduleId) => {
-        await deps.workflowClient.deleteScheduledTaskSchedule({ temporalScheduleId });
+      deleteSchedule: async (temporalScheduleId, claim) => {
+        await deps.workflowClient.deleteScheduledTaskSchedule(
+          scheduleCleanupDeleteInput(temporalScheduleId, claim),
+        );
       },
       ...(deps.observability ? { observability: deps.observability } : {}),
     },

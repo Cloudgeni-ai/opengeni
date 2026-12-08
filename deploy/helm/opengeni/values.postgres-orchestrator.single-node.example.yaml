@@ -1,0 +1,46 @@
+# Postgres-only single-node install: the Postgres orchestrator runs sessions,
+# turns, background jobs and schedules (docs/postgres-orchestrator.md). The
+# release has no Temporal server and no Temporal settings. Layer it on the
+# single-node profile:
+#
+#   helm upgrade --install opengeni deploy/helm/opengeni --namespace opengeni \
+#     -f deploy/helm/opengeni/values.single-node.example.yaml \
+#     -f deploy/helm/opengeni/values.postgres-orchestrator.single-node.example.yaml
+#
+# This is the whole change for a new install. An existing single-node release
+# still has sessions and schedules owned by its embedded Temporal: follow
+# "Moving an existing release off Temporal" in docs/deployment.md, which turns
+# the drain on first, then switches the backend, and removes Temporal
+# (upgradeGuard.allowRemoval={temporal}) only after the drain check reads 0.
+
+orchestrator:
+  backend: postgres
+  # With no Temporal host configured, auto never connects to Temporal.
+  drain: auto
+
+temporal:
+  enabled: false
+
+priorityClasses:
+  tiers:
+    execution:
+      description: Restartable turn execution with durable Postgres recovery.
+
+config:
+  # Temporal names. The orchestrator and the turn-worker scaler fall back to the
+  # same built-in names (default / opengeni-runs-ts), so backlog metrics keep
+  # their labels.
+  OPENGENI_TEMPORAL_NAMESPACE: null
+  OPENGENI_TEMPORAL_TASK_QUEUE: null
+
+# The orchestrator keeps its coordination rows in the application database.
+# Measured (docs/deployment.md, "Postgres sizing and autovacuum"): about 17
+# statements and 6.4 KB of WAL per turn; API 2, control worker 10 and turn
+# worker 5 connections each after startup (pools grow to their maxima: API 32,
+# workers 10 per pool, plus one LISTEN connection per process); parked
+# sessions cost nothing; default autovacuum kept up at 500 active sessions.
+# Size max_connections for the pool maxima of every pod plus headroom (the
+# chart's Postgres otherwise keeps the image default of 100), for example:
+# postgres:
+#   parameters:
+#     max_connections: "200"

@@ -41,6 +41,19 @@ import {
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 import { submitTestHumanPrompt } from "./helpers/session-control";
+import { createOrchestratorSessionSignals } from "@opengeni/orchestrator";
+import {
+  orchestratorTestBackend,
+  orchestratorTestDatabaseAt,
+  postgresSessionClient,
+  postgresTestWorker,
+  type OrchestratorTestDatabase,
+} from "./helpers/orchestrator";
+
+// OPENGENI_ORCHESTRATOR=postgres runs these restarts against the Postgres
+// orchestrator (docs/postgres-orchestrator.md) instead of Temporal.
+const backend = orchestratorTestBackend();
+let orchestratorDatabase: OrchestratorTestDatabase | undefined;
 
 // Proves the campaign's robustness contract: a worker rollout restart
 // (graceful SIGTERM shutdown) mid-turn must not produce a failed session.
@@ -55,10 +68,14 @@ describe("worker restart resilience", () => {
   let nativeConnection: NativeConnection;
 
   beforeAll(async () => {
-    services = await startTestServices({ temporal: true });
+    services = await startTestServices({ temporal: backend === "temporal" });
     await services.migrate();
     dbClient = createDb(services.databaseUrl);
     bus = await createNatsEventBus(services.natsUrl);
+    if (backend === "postgres") {
+      orchestratorDatabase = orchestratorTestDatabaseAt(services.databaseUrl, dbClient.db);
+      return;
+    }
     connection = await Connection.connect({ address: services.temporalHost });
     nativeConnection = await NativeConnection.connect({
       address: services.temporalHost,
@@ -66,6 +83,7 @@ describe("worker restart resilience", () => {
   }, 300_000);
 
   afterAll(async () => {
+    await orchestratorDatabase?.close();
     await connection?.close();
     await nativeConnection?.close();
     await bus?.close();
@@ -189,7 +207,7 @@ describe("worker restart resilience", () => {
     };
     const firstWorker = await restartTestWorker(nativeConnection, taskQueue, selectedActivities);
     const firstRun = firstWorker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -355,7 +373,7 @@ describe("worker restart resilience", () => {
         },
       ],
     });
-    const signaler = await createWorkerWorkflowSignaler(settings, dbClient.db);
+    const signaler = await testWorkflowSignaler(settings, dbClient);
     const activities = createActivityTestHarness({
       settings,
       db: dbClient.db,
@@ -408,7 +426,7 @@ describe("worker restart resilience", () => {
         FOR EACH ROW EXECUTE FUNCTION ${functionName}();`);
       worker = await restartTestWorker(nativeConnection, taskQueue, activities);
       run = worker.run();
-      const handle = await new Client({ connection }).workflow.start("sessionWorkflow", {
+      const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
         taskQueue,
         workflowId: `session-${session.id}`,
         args: [
@@ -521,7 +539,7 @@ describe("worker restart resilience", () => {
     });
     const worker = await restartTestWorker(nativeConnection, taskQueue, activities, 90_000);
     const running = worker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId: `session-${session.id}`,
@@ -625,7 +643,7 @@ describe("worker restart resilience", () => {
 
     const firstWorker = await restartTestWorker(nativeConnection, taskQueue, gatedActivities);
     const firstRun = firstWorker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -801,7 +819,7 @@ describe("worker restart resilience", () => {
 
     const worker = await restartTestWorker(nativeConnection, taskQueue, activities);
     const workerRun = worker.run();
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     const handle = await client.workflow.start("sessionWorkflow", {
       taskQueue,
       workflowId,
@@ -920,7 +938,7 @@ describe("worker restart resilience", () => {
       delivery: "send",
       reasoningEffortFallback: settings.openaiReasoningEffort,
     });
-    const client = new Client({ connection });
+    const client = sessionClient(connection, dbClient);
     // Same signalWithStart wiring as the production API client: revival of a
     // failed session must start a fresh workflow run for the completed one.
     const workflowClient: SessionWorkflowClient = {
@@ -1053,12 +1071,39 @@ describe("worker restart resilience", () => {
   }
 });
 
+function sessionClient(connection: Connection, dbClient: ReturnType<typeof createDb>): Client {
+  if (backend === "postgres") return postgresSessionClient(dbClient.db) as unknown as Client;
+  return new Client({ connection });
+}
+
+/** The worker's workflow signaler for the backend under test. */
+async function testWorkflowSignaler(
+  settings: ReturnType<typeof testSettings>,
+  dbClient: ReturnType<typeof createDb>,
+) {
+  if (backend === "temporal") return await createWorkerWorkflowSignaler(settings, dbClient.db);
+  const signals = createOrchestratorSessionSignals({
+    db: dbClient.db,
+    taskQueue: settings.temporalTaskQueue,
+    engines: { primary: "postgres", temporal: false, postgres: true },
+  });
+  return { ...signals, close: async () => undefined };
+}
+
 async function restartTestWorker(
   nativeConnection: NativeConnection,
   taskQueue: string,
   activities: ReturnType<typeof createActivityTestHarness>,
   graceMs = 5_000,
 ): Promise<{ run: () => Promise<void>; shutdown: () => void }> {
+  if (backend === "postgres") {
+    if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+    // The same short natural-drain grace and checkpoint window as below.
+    return postgresTestWorker(orchestratorDatabase, taskQueue, activities as never, {
+      turnShutdownGraceMs: graceMs,
+      turnShutdownForceMs: graceMs + 15_000,
+    });
+  }
   const { runAgentTurn, ...controlActivities } = activities;
   const [control, turns] = await Promise.all([
     Worker.create({

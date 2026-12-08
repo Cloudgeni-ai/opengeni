@@ -136,6 +136,7 @@ import {
 export * from "./organization-agents";
 export * from "./organization-agent-compute";
 export { WorkspaceNotFoundError } from "./database";
+export { rawRows } from "./database";
 export * from "./slack-agent-proposals";
 export * from "./slack-agent-updates";
 export * from "./voice-transcription-settlement";
@@ -1697,6 +1698,8 @@ import {
 export {
   createDb,
   sessionListChangesFor,
+  databaseListenConnectionFor,
+  type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
   DEFAULT_DATABASE_POOL_IDLE_TIMEOUT_SECONDS,
@@ -88962,6 +88965,53 @@ export async function reconcileSessionAttemptQuiescence(
 }
 
 /**
+ * The decision an interruption settlement already applied for this exact
+ * attempt (its interruption rows are `settled`; only a settlement sets that),
+ * when no interruption for it is still live: `paused` or `continue` as the
+ * settlement answers, else null. Read-only. A Postgres session loop that
+ * re-attaches to a still-running turn after the loop that settled its
+ * interruption stopped before cancelling the turn reads this when its own
+ * settlement answers `stale`, and still cancels, as a Temporal run replays the
+ * settlement's result from history.
+ */
+export async function appliedSessionAttemptInterruptionDecision(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  attemptId: string,
+): Promise<"paused" | "continue" | null> {
+  return await withWorkspaceSessionActivityRls(db, workspaceId, async (scopedDb) =>
+    scopedDb.transaction(async (tx) => {
+      const rows = await tx
+        .select({ state: schema.sessionAttemptInterruptions.state })
+        .from(schema.sessionAttemptInterruptions)
+        .where(
+          and(
+            eq(schema.sessionAttemptInterruptions.workspaceId, workspaceId),
+            eq(schema.sessionAttemptInterruptions.sessionId, sessionId),
+            eq(schema.sessionAttemptInterruptions.attemptId, attemptId),
+            inArray(schema.sessionAttemptInterruptions.state, [
+              "pending",
+              "delivered",
+              "acknowledged",
+              "settled",
+            ]),
+          ),
+        );
+      if (!rows.some((row) => row.state === "settled")) return null;
+      // A live interruption is the settlement's to apply, not a replay.
+      if (rows.some((row) => row.state !== "settled")) return null;
+      const effectiveControl = await evaluateSessionControl(
+        tx as unknown as Database,
+        workspaceId,
+        sessionId,
+      );
+      return effectiveControl.state === "paused" ? "paused" : "continue";
+    }),
+  );
+}
+
+/**
  * Settle every durable interruption cause for one exact first-class attempt.
  * Steer wins the logical-turn fate when causes coexist; effective control after
  * settlement independently decides whether the workflow holds or continues.
@@ -89398,7 +89448,7 @@ export async function settleSessionAttemptInterruptions(
   );
 }
 
-export { isSessionDefinitivelyDeleted } from "./session-deletion";
+export { definitivelyDeletedSessions, isSessionDefinitivelyDeleted } from "./session-deletion";
 
 export type SessionWorkPeek =
   | { kind: "unavailable" }

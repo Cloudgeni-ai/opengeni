@@ -91,7 +91,7 @@ const LEGACY_SCHEDULE_IDS: Partial<Record<InternalMaintenanceJob, string>> = {
   "sandbox-lease-reaper": SANDBOX_REAPER_SCHEDULE_ID,
 };
 
-type WorkflowStarter = Pick<TemporalClient["workflow"], "start" | "signalWithStart">;
+export type WorkflowStarter = Pick<TemporalClient["workflow"], "start" | "signalWithStart">;
 type ScheduleDeleter = { getHandle(id: string): { delete(): Promise<void> } };
 
 /** Start a fixed-id maintenance workflow unless one is already running; the
@@ -410,7 +410,28 @@ export async function startInternalMaintenanceCadences(input: {
   documentServices?: DocumentServices;
   jobs?: readonly InternalMaintenanceJob[];
   scheduler?: TelemetryScheduler;
+  /**
+   * The Postgres orchestrator's Temporal-shaped job starter
+   * (docs/postgres-orchestrator.md §2.3). When given, the cadences start jobs
+   * and no Temporal connection is opened.
+   */
+  workflow?: WorkflowStarter;
 }): Promise<{ cadences: MaintenanceCadences; close: () => Promise<void> }> {
+  if (input.workflow) {
+    const jobs = input.jobs ?? INTERNAL_MAINTENANCE_JOBS;
+    const cadences = startMaintenanceCadences({
+      cadences: await internalMaintenanceCadences({ ...input, jobs, workflow: input.workflow }),
+      observability: input.observability,
+      ...(input.scheduler ? { scheduler: input.scheduler } : {}),
+    });
+    input.observability.info(
+      "Started work-checked maintenance cadences on the Postgres orchestrator",
+      {
+        jobs: jobs.join(","),
+      },
+    );
+    return { cadences, close: async () => await cadences.close() };
+  }
   const connection = await Connection.connect(temporalConnectionOptions(input.settings));
   try {
     const temporal = new TemporalClient({

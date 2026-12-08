@@ -40,7 +40,7 @@ output "postgres_host" {
 
 output "temporal_host" {
   description = "Temporal host to use for OPENGENI_TEMPORAL_HOST."
-  value       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host
+  value       = var.temporal.mode == "none" ? null : (var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : var.temporal.existing_host)
 }
 
 output "object_storage_backend" {
@@ -55,19 +55,29 @@ output "object_storage_bucket" {
 
 output "helm_set_values" {
   description = "Non-secret Helm values that connect Opengeni workloads to this AWS substrate."
-  value = {
-    "global.imageRegistry"                                      = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com"
-    "api.image.repository"                                      = local.repository_names.api
-    "worker.image.repository"                                   = local.repository_names.worker
-    "web.image.repository"                                      = local.repository_names.web
-    "migrations.image.repository"                               = local.repository_names.api
-    "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn" = aws_iam_role.runtime.arn
-    "config.OPENGENI_TEMPORAL_HOST"                             = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
-    "config.OPENGENI_TEMPORAL_NAMESPACE"                        = var.temporal.namespace
-    "config.OPENGENI_TEMPORAL_TASK_QUEUE"                       = var.temporal.task_queue
-    "config.OPENGENI_OBJECT_STORAGE_BACKEND"                    = "aws-s3"
-    "config.OPENGENI_OBJECT_STORAGE_BUCKET"                     = var.object_storage.mode == "managed" ? aws_s3_bucket.files[0].bucket : var.object_storage.bucket
-    "config.OPENGENI_OBJECT_STORAGE_REGION"                     = var.region
-    "config.OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE"           = "false"
-  }
+  value = merge(
+    {
+      "global.imageRegistry"                                      = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com"
+      "api.image.repository"                                      = local.repository_names.api
+      "worker.image.repository"                                   = local.repository_names.worker
+      "web.image.repository"                                      = local.repository_names.web
+      "migrations.image.repository"                               = local.repository_names.api
+      "serviceAccount.annotations.eks\\.amazonaws\\.com/role-arn" = aws_iam_role.runtime.arn
+      "config.OPENGENI_OBJECT_STORAGE_BACKEND"                    = "aws-s3"
+      "config.OPENGENI_OBJECT_STORAGE_BUCKET"                     = var.object_storage.mode == "managed" ? aws_s3_bucket.files[0].bucket : var.object_storage.bucket
+      "config.OPENGENI_OBJECT_STORAGE_REGION"                     = var.region
+      "config.OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE"           = "false"
+    },
+    # Postgres-only installs (temporal.mode = none) carry no Temporal settings.
+    { for key, value in {
+      "config.OPENGENI_TEMPORAL_HOST"       = var.temporal.mode == "officialChart" ? "opengeni-temporal-frontend.opengeni-platform.svc.cluster.local:7233" : try(var.temporal.existing_host, null)
+      "config.OPENGENI_TEMPORAL_NAMESPACE"  = var.temporal.namespace
+      "config.OPENGENI_TEMPORAL_TASK_QUEUE" = var.temporal.task_queue
+    } : key => value if var.temporal.mode != "none" },
+    # Only non-default engine settings, so default plans are unchanged.
+    { for key, value in {
+      "orchestrator.backend" = var.orchestrator.backend
+      "orchestrator.drain"   = var.orchestrator.drain
+    } : key => value if value != (key == "orchestrator.backend" ? "temporal" : "auto") },
+  )
 }

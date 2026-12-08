@@ -18,6 +18,17 @@ import {
   SESSION_READ_ONLY_FAILURE_MESSAGE,
   SESSION_READ_ONLY_FAILURE_TYPE,
 } from "../../apps/worker/src/activities/types";
+import {
+  acquireOrchestratorTestDatabase,
+  openPostgresJobClient,
+  orchestratorTestBackend,
+  postgresJobWorker,
+  postgresTestWorker,
+  postgresWorkflowClient,
+  type OrchestratorTestDatabase,
+  type PostgresJobClient,
+  type PostgresTestWorkerOptions,
+} from "./helpers/orchestrator";
 
 // An ungraceful worker death cannot be faked by throwing a TimeoutFailure
 // from the activity (the worker coerces thrown activity errors into
@@ -121,12 +132,47 @@ const goalContinuationTestTimeoutMs = 60_000;
 // does not change any runtime timeout or workflow assertion.
 const continueAsNewTestTimeoutMs = 240_000;
 
+// OPENGENI_ORCHESTRATOR=postgres runs these scenarios against the Postgres
+// orchestrator (docs/postgres-orchestrator.md) on a real database instead of
+// Temporal: session workflows on the coordinator and turn runner, every other
+// workflow type on the job engine. Assertions on Temporal history (timers,
+// patch markers, continue-as-new input, replay) run on Temporal only.
+// Cases that only test Temporal internals stay Temporal-only:
+// - "replays historical three-field document index workflow history": replays a
+//   recorded Temporal history; the job engine keeps no history to replay.
+// - "sandbox reaper schedule is replay-safe in both rolling-deploy directions":
+//   replays histories across two workflow bundles; jobs have no replay.
+// - "scheduled fires from before start pacing replay on the current workflow;
+//   paced fires pin the patch": Temporal patch markers and replay of a legacy
+//   bundle; pacing behaviour itself is ported (the paced start slot case).
+// - "workflow-wake dispatcher replays frozen pre-upgrade histories including the
+//   old completion boundary": replays histories recorded by a legacy bundle.
+const backend = orchestratorTestBackend();
+const temporalOnlyTest = backend === "postgres" ? test.skip : test;
+let orchestratorDatabase: OrchestratorTestDatabase | undefined;
+let orchestratorJobs: PostgresJobClient | undefined;
+
+function sessionClient(connection: Connection): Client {
+  if (backend === "postgres") {
+    if (!orchestratorDatabase || !orchestratorJobs) {
+      throw new Error("the orchestrator test database is not ready");
+    }
+    return postgresWorkflowClient(orchestratorDatabase.db, orchestratorJobs) as unknown as Client;
+  }
+  return new Client({ connection });
+}
+
 describe("Temporal workflow integration", () => {
   let services: TestServices;
   let connection: Connection;
   let nativeConnection: NativeConnection;
 
   beforeAll(async () => {
+    if (backend === "postgres") {
+      orchestratorDatabase = await acquireOrchestratorTestDatabase("temporal-workflow");
+      orchestratorJobs = await openPostgresJobClient(orchestratorDatabase);
+      return;
+    }
     const externalTemporalHost = process.env.OPENGENI_TEST_TEMPORAL_HOST?.trim();
     services = externalTemporalHost
       ? ({
@@ -141,6 +187,8 @@ describe("Temporal workflow integration", () => {
   }, 300_000);
 
   afterAll(async () => {
+    await orchestratorJobs?.close();
+    await orchestratorDatabase?.close();
     await connection?.close();
     await nativeConnection?.close();
     await services?.down();
@@ -169,7 +217,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const options = {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -219,7 +267,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -251,7 +299,7 @@ describe("Temporal workflow integration", () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const scope = workflowScope();
       const workflowId = `wf-${crypto.randomUUID()}`;
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       const calls: Array<{ trigger: unknown }> = [];
       const admission = createTurnAdmission([queuedTurn("event-1")], async (input) => {
         calls.push({ trigger: input.trigger });
@@ -303,37 +351,40 @@ describe("Temporal workflow integration", () => {
           { trigger: { kind: "next" } },
           { trigger: { kind: "approval", triggerEventId: "approval-event" } },
         ]);
-        const history = await handle.fetchHistory();
-        const events = history.events ?? [];
-        const eventId = (event: (typeof events)[number]) => Number(event.eventId);
-        const scheduled = events.filter((event) => event.activityTaskScheduledEventAttributes);
-        const firstTurn = scheduled.find(
-          (event) =>
-            event.activityTaskScheduledEventAttributes?.activityType?.name === "runAgentTurn",
-        );
-        // The peek that parked the turn is the first one scheduled after it.
-        const parkingPeek = scheduled.find(
-          (event) =>
-            eventId(event) > eventId(firstTurn!) &&
-            event.activityTaskScheduledEventAttributes?.activityType?.name === "peekSessionWork",
-        );
-        const parkingPeekCompleted = events.find(
-          (event) =>
-            Number(event.activityTaskCompletedEventAttributes?.scheduledEventId ?? -1) ===
-            eventId(parkingPeek!),
-        );
-        const signal = events.find(
-          (event) =>
-            event.workflowExecutionSignaledEventAttributes?.signalName === "approvalDecision",
-        );
-        // The signal really reached the workflow before the stale peek result.
-        expect(eventId(signal!)).toBeLessThan(eventId(parkingPeekCompleted!));
-        expect(patchIds(history)).toContain("session-approval-wait-pre-peek-baseline-v1");
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          const events = history.events ?? [];
+          const eventId = (event: (typeof events)[number]) => Number(event.eventId);
+          const scheduled = events.filter((event) => event.activityTaskScheduledEventAttributes);
+          const firstTurn = scheduled.find(
+            (event) =>
+              event.activityTaskScheduledEventAttributes?.activityType?.name === "runAgentTurn",
+          );
+          // The peek that parked the turn is the first one scheduled after it.
+          const parkingPeek = scheduled.find(
+            (event) =>
+              eventId(event) > eventId(firstTurn!) &&
+              event.activityTaskScheduledEventAttributes?.activityType?.name === "peekSessionWork",
+          );
+          const parkingPeekCompleted = events.find(
+            (event) =>
+              Number(event.activityTaskCompletedEventAttributes?.scheduledEventId ?? -1) ===
+              eventId(parkingPeek!),
+          );
+          const signal = events.find(
+            (event) =>
+              event.workflowExecutionSignaledEventAttributes?.signalName === "approvalDecision",
+          );
+          // The signal really reached the workflow before the stale peek result.
+          expect(eventId(signal!)).toBeLessThan(eventId(parkingPeekCompleted!));
+          expect(patchIds(history)).toContain("session-approval-wait-pre-peek-baseline-v1");
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            workflowId,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -349,7 +400,7 @@ describe("Temporal workflow integration", () => {
       const scope = workflowScope();
       const sessionId = crypto.randomUUID();
       const workflowId = `session-${sessionId}`;
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       const attemptId = crypto.randomUUID();
       // The provider's reset is far away: only the interruption can end it.
       const waiter = {
@@ -406,13 +457,16 @@ describe("Temporal workflow integration", () => {
         expect(racedPeeks).toBe(1);
         expect(settlements).toHaveLength(1);
         expect(reconciliations).toHaveLength(0);
-        const history = await handle.fetchHistory();
-        expect(patchIds(history)).toContain("session-capacity-wait-pre-peek-baseline-v1");
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          expect(patchIds(history)).toContain("session-capacity-wait-pre-peek-baseline-v1");
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            workflowId,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -427,7 +481,7 @@ describe("Temporal workflow integration", () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const scope = workflowScope();
       const workflowId = `wf-${crypto.randomUUID()}`;
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       let phase: "backoff" | "runnable" | "done" = "backoff";
       let racedPeeks = 0;
       const turns: string[] = [];
@@ -472,13 +526,16 @@ describe("Temporal workflow integration", () => {
         await resultWithin(handle, staleWaitFailFastMs);
         expect(racedPeeks).toBe(1);
         expect(turns).toHaveLength(1);
-        const history = await handle.fetchHistory();
-        expect(patchIds(history)).toContain("session-recovery-backoff-pre-peek-baseline-v1");
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          expect(patchIds(history)).toContain("session-recovery-backoff-pre-peek-baseline-v1");
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            workflowId,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -517,7 +574,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const startedAt = Date.now();
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -595,7 +652,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -604,10 +661,13 @@ describe("Temporal workflow integration", () => {
         await handle.result();
         expect(attempts).toBe(1);
         expect(idleSettlements).toBe(0);
-        const history = await handle.fetchHistory();
-        expect(history.events?.filter((event) => event.timerStartedEventAttributes)).toHaveLength(
-          0,
-        );
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          expect(history.events?.filter((event) => event.timerStartedEventAttributes)).toHaveLength(
+            0,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -641,23 +701,26 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
           args: [{ ...workflowScope(), sessionId: crypto.randomUUID() }],
         });
         await handle.result();
-        const history = await handle.fetchHistory();
         expect(peeks).toBe(1);
         expect(settlements).toBe(0);
-        expect(history.events?.some((event) => !!event.timerStartedEventAttributes)).toBe(false);
-        expect(patchIds(history)).toContain("session-close-deleted-v1");
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          expect(history.events?.some((event) => !!event.timerStartedEventAttributes)).toBe(false);
+          expect(patchIds(history)).toContain("session-close-deleted-v1");
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            workflowId,
+          );
+        }
       } finally {
         worker.shutdown();
         await run;
@@ -675,12 +738,14 @@ describe("Temporal workflow integration", () => {
         const workflowId = `wf-${crypto.randomUUID()}`;
         let restored = false;
         let peeks = 0;
+        const peekedAt: number[] = [];
         let dispatched = 0;
         let idle = 0;
         const worker = await testWorker(nativeConnection, taskQueue, {
           peekSessionWork: async (input: { observerAccountId?: string }) => {
             expect(input.observerAccountId).toBe(scope.accountId);
             peeks += 1;
+            peekedAt.push(Date.now());
             if (restored) return { kind: "admission-blocked" as const };
             return kind === "unavailable"
               ? { kind }
@@ -708,21 +773,28 @@ describe("Temporal workflow integration", () => {
         });
         const run = worker.run();
         try {
-          const client = new Client({ connection });
+          const client = sessionClient(connection);
           const handle = await client.workflow.start("sessionWorkflow", {
             taskQueue,
             workflowId,
             args: [{ ...scope, sessionId: crypto.randomUUID() }],
           });
-          await waitFor(async () => {
-            const history = await handle.fetchHistory();
-            return history.events?.some((event) => !!event.timerStartedEventAttributes) ?? false;
-          });
-          const waitingHistory = await handle.fetchHistory();
-          const timer = waitingHistory.events?.find(
-            (event) => event.timerStartedEventAttributes,
-          )?.timerStartedEventAttributes;
-          expect(Number(timer?.startToFireTimeout?.seconds)).toBe(30);
+          if (backend === "temporal") {
+            await waitFor(async () => {
+              const history = await handle.fetchHistory();
+              return history.events?.some((event) => !!event.timerStartedEventAttributes) ?? false;
+            });
+            const waitingHistory = await handle.fetchHistory();
+            const timer = waitingHistory.events?.find(
+              (event) => event.timerStartedEventAttributes,
+            )?.timerStartedEventAttributes;
+            expect(Number(timer?.startToFireTimeout?.seconds)).toBe(30);
+          } else {
+            // The loop is in its 30-second observer wait: nothing else may
+            // peek, dispatch or settle idle meanwhile.
+            await waitFor(() => peeks === 1);
+            await Bun.sleep(1_000);
+          }
           expect(peeks).toBe(1);
           expect(dispatched).toBe(0);
           expect(idle).toBe(0);
@@ -734,11 +806,17 @@ describe("Temporal workflow integration", () => {
           expect(peeks).toBe(2);
           expect(dispatched).toBe(0);
           expect(idle).toBe(0);
-          await Worker.runReplayHistory(
-            { workflowsPath: workflowDefinitionsPath },
-            await handle.fetchHistory(),
-            workflowId,
-          );
+          // Without a wake the observer re-reads only when its bounded wait ends.
+          if (kind === "unavailable") {
+            expect(peekedAt[1]! - peekedAt[0]!).toBeGreaterThanOrEqual(29_000);
+          }
+          if (backend === "temporal") {
+            await Worker.runReplayHistory(
+              { workflowsPath: workflowDefinitionsPath },
+              await handle.fetchHistory(),
+              workflowId,
+            );
+          }
         } finally {
           worker.shutdown();
           await run;
@@ -805,7 +883,10 @@ describe("Temporal workflow integration", () => {
             workflowRunId: ownerRunId,
             activityId: "original-activity",
           });
-          expect(currentActivityContext()?.info.workflowExecution.runId).not.toBe(ownerRunId);
+          // Temporal reconciles in the continued run; the Postgres loop has no runs.
+          if (backend === "temporal") {
+            expect(currentActivityContext()?.info.workflowExecution.runId).not.toBe(ownerRunId);
+          }
           phase = "recovering";
           return { action: "recovering" };
         },
@@ -817,7 +898,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -826,6 +907,8 @@ describe("Temporal workflow integration", () => {
         await handle.result();
         expect(attempts).toHaveLength(2);
         expect(reconciliations).toHaveLength(1);
+        // Temporal history: the continue-as-new chain and its patch markers.
+        if (backend !== "temporal") return;
         const first = await client.workflow.getHandle(workflowId, ownerRunId!).fetchHistory();
         const boundary = first.events?.find(
           (event) => !!event.workflowExecutionContinuedAsNewEventAttributes,
@@ -864,10 +947,12 @@ describe("Temporal workflow integration", () => {
         workflowId = `wf-${crypto.randomUUID()}`;
       let restored = false,
         closes = 0,
-        dispatches = 0;
+        dispatches = 0,
+        peeks = 0;
       const worker = await testWorker(nativeConnection, taskQueue, {
-        peekSessionWork: async () =>
-          restored
+        peekSessionWork: async () => {
+          peeks += 1;
+          return restored
             ? { kind: "admission-blocked" }
             : {
                 kind: "attempt-owned",
@@ -886,7 +971,8 @@ describe("Temporal workflow integration", () => {
                     : state === "pending-inspection"
                       ? "pending"
                       : "unknown",
-              },
+              };
+        },
         reconcileSettledSessionAttempt: async () => {
           closes += 1;
           return { action: "pending" };
@@ -898,28 +984,37 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
           args: [{ ...scope, sessionId: crypto.randomUUID() }],
         });
-        await waitFor(
-          async () =>
-            (await handle.fetchHistory()).events?.some(
-              (event) => !!event.timerStartedEventAttributes,
-            ) ?? false,
-        );
-        const history = await handle.fetchHistory();
-        const timer = history.events?.find(
-          (event) => event.timerStartedEventAttributes,
-        )?.timerStartedEventAttributes;
-        expect(Number(timer?.startToFireTimeout?.seconds)).toBe(30);
+        if (backend === "temporal") {
+          await waitFor(
+            async () =>
+              (await handle.fetchHistory()).events?.some(
+                (event) => !!event.timerStartedEventAttributes,
+              ) ?? false,
+          );
+          const history = await handle.fetchHistory();
+          const timer = history.events?.find(
+            (event) => event.timerStartedEventAttributes,
+          )?.timerStartedEventAttributes;
+          expect(Number(timer?.startToFireTimeout?.seconds)).toBe(30);
+        } else {
+          // The loop is in its 30-second hold after the one observation.
+          await waitFor(() => peeks === 1 && closes === (state === "pending-writers" ? 1 : 0));
+          await Bun.sleep(1_000);
+          expect(peeks).toBe(1);
+        }
         expect(dispatches).toBe(0);
         expect(closes).toBe(state === "pending-writers" ? 1 : 0);
         restored = true;
         await handle.signal("queueChanged");
         await handle.result();
+        expect(dispatches).toBe(0);
+        if (backend !== "temporal") return;
         await Worker.runReplayHistory(
           { workflowsPath: workflowDefinitionsPath },
           await handle.fetchHistory(),
@@ -982,7 +1077,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const startedAt = Date.now();
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -1050,7 +1145,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1113,7 +1208,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1176,7 +1271,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1227,7 +1322,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1307,7 +1402,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1381,7 +1476,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1433,7 +1528,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const sessionId = crypto.randomUUID();
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -1503,7 +1598,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1558,7 +1653,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         // EXACT production API-client wiring: no prior workflow.start — the only
         // call is signalWithStart, the start-or-signal path the fixed
         // signalSessionControl uses. Against a not-running workflow this must START it.
@@ -1629,7 +1724,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -1714,7 +1809,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -1781,7 +1876,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.signalWithStart("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -1849,7 +1944,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -1956,7 +2051,7 @@ describe("Temporal workflow integration", () => {
       let restartedRun: Promise<void> | undefined;
       let firstWorkerStopped = false;
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.signalWithStart("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -2039,7 +2134,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.signalWithStart("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -2089,7 +2184,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -2133,7 +2228,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -2190,7 +2285,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const workflowId = `wf-${crypto.randomUUID()}`;
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -2266,7 +2361,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const workflowId = `wf-${crypto.randomUUID()}`;
         const options = {
           taskQueue,
@@ -2362,7 +2457,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -2420,7 +2515,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const workflowId = `wf-${crypto.randomUUID()}`;
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -2497,7 +2592,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const workflowId = `wf-${crypto.randomUUID()}`;
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -2565,7 +2660,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -2628,7 +2723,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const workflowId = `wf-${crypto.randomUUID()}`;
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
@@ -2678,7 +2773,7 @@ describe("Temporal workflow integration", () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const scope = workflowScope();
       const calls: unknown[] = [];
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         indexDocument: async (input: unknown) => {
           calls.push(input);
           return {
@@ -2702,7 +2797,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("documentIndexWorkflow", {
           taskQueue,
           workflowId: `wf-${crypto.randomUUID()}`,
@@ -2737,7 +2832,7 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  test(
+  temporalOnlyTest(
     "replays historical three-field document index workflow history",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
@@ -2773,7 +2868,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("documentIndexWorkflow", {
           taskQueue,
           workflowId,
@@ -2794,7 +2889,7 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  test(
+  temporalOnlyTest(
     "sandbox reaper schedule is replay-safe in both rolling-deploy directions",
     async () => {
       const execute = async (workflowsPath: string, label: string) => {
@@ -2809,7 +2904,7 @@ describe("Temporal workflow integration", () => {
         });
         const run = worker.run();
         try {
-          const client = new Client({ connection });
+          const client = sessionClient(connection);
           const handle = await client.workflow.start("sandboxReaperWorkflow", {
             taskQueue,
             workflowId,
@@ -2866,22 +2961,27 @@ describe("Temporal workflow integration", () => {
       const execute = async (workflowsPath: string, expected: string[]) => {
         const taskQueue = `reaper-retirement-${crypto.randomUUID()}`;
         const calls: string[] = [];
-        const worker = await Worker.create({
-          connection: nativeConnection,
-          taskQueue,
-          workflowsPath,
-          activities: Object.fromEntries(
-            currentExpected.map((name) => [
-              name,
-              async () => {
-                calls.push(name);
-              },
-            ]),
-          ),
-        });
+        const activities = Object.fromEntries(
+          currentExpected.map((name) => [
+            name,
+            async () => {
+              calls.push(name);
+            },
+          ]),
+        );
+        // The job engine runs the current sweep order; it has no bundles.
+        const worker =
+          backend === "postgres"
+            ? await postgresJobWorker(orchestratorDatabase!, activities)
+            : await Worker.create({
+                connection: nativeConnection,
+                taskQueue,
+                workflowsPath,
+                activities,
+              });
         const run = worker.run();
         try {
-          const client = new Client({ connection });
+          const client = sessionClient(connection);
           const workflowId = `reaper-retirement-${crypto.randomUUID()}`;
           const handle = await client.workflow.start("fileUploadReaperWorkflow", {
             taskQueue,
@@ -2889,22 +2989,30 @@ describe("Temporal workflow integration", () => {
           });
           await handle.result();
           expect(calls).toEqual(expected);
-          return { history: await handle.fetchHistory(), workflowId };
+          return {
+            history: backend === "temporal" ? await handle.fetchHistory() : undefined,
+            workflowId,
+          };
         } finally {
           worker.shutdown();
           await run;
         }
       };
+      if (backend === "postgres") {
+        // Legacy-bundle histories and their replay are Temporal's.
+        await execute(workflowDefinitionsPath, currentExpected);
+        return;
+      }
       const legacy = await execute(legacyPath, legacyExpected);
       await Worker.runReplayHistory(
         { workflowsPath: workflowDefinitionsPath },
-        legacy.history,
+        legacy.history!,
         legacy.workflowId,
       );
       const current = await execute(workflowDefinitionsPath, currentExpected);
       await Worker.runReplayHistory(
         { workflowsPath: workflowDefinitionsPath },
-        current.history,
+        current.history!,
         current.workflowId,
       );
       // A run that reached the patched sweep needs a worker that has it; an
@@ -2923,7 +3031,7 @@ describe("Temporal workflow integration", () => {
       const sessionId = crypto.randomUUID();
       const triggerEventId = crypto.randomUUID();
       const childWorkflowId = `session-${sessionId}`;
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         dispatchScheduledTaskRun: async (input: unknown) => {
           dispatches.push(input);
@@ -2940,7 +3048,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
           taskQueue,
           workflowId: `scheduled-fire-${crypto.randomUUID()}`,
@@ -2974,7 +3082,7 @@ describe("Temporal workflow integration", () => {
       const reservations: unknown[] = [];
       const dispatchedAt = new Map<string, number>();
       let failReservation = false;
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         reserveScheduledTaskStartSlot: async (input: unknown) => {
           reservations.push(input);
@@ -2988,7 +3096,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const fire = async (args: Record<string, unknown>) => {
           const taskId = crypto.randomUUID();
           const startedAt = Date.now();
@@ -3031,7 +3139,7 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  test(
+  temporalOnlyTest(
     "scheduled fires from before start pacing replay on the current workflow; paced fires pin the patch",
     async () => {
       const legacyPath = new URL(
@@ -3055,7 +3163,7 @@ describe("Temporal workflow integration", () => {
         });
         const run = worker.run();
         try {
-          const client = new Client({ connection });
+          const client = sessionClient(connection);
           const handle = await client.workflow.start("scheduledTaskFireWorkflow", {
             taskQueue,
             workflowId,
@@ -3171,36 +3279,44 @@ describe("Temporal workflow integration", () => {
         create trigger fail_scheduled_dispatch_inbox_insert before insert on opengeni_private.inbox_items
         for each row execute function fail_scheduled_dispatch_inbox_insert()`;
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
-      const worker = await Worker.create({
-        connection: nativeConnection,
-        taskQueue,
-        workflowsPath: workflowDefinitionsPath,
-        activities: {
-          ...recording,
-          dispatchScheduledTaskRun: dispatch.dispatchScheduledTaskRun,
-          recordScheduledTaskDispatchFailure: async (
-            input: Parameters<typeof recording.recordScheduledTaskDispatchFailure>[0],
-          ) => {
-            const attempt = currentActivityContext()!.info.attempt;
-            receiptAttempts.push(attempt);
-            if (input.triggerType === "scheduled" && attempt === 1) {
-              try {
-                await recording.recordScheduledTaskDispatchFailure(input);
-              } finally {
-                await shared.admin`
-                  drop trigger fail_scheduled_dispatch_inbox_insert on opengeni_private.inbox_items`;
-              }
-              return;
+      const activities = {
+        ...recording,
+        dispatchScheduledTaskRun: dispatch.dispatchScheduledTaskRun,
+        recordScheduledTaskDispatchFailure: async (
+          input: Parameters<typeof recording.recordScheduledTaskDispatchFailure>[0],
+        ) => {
+          const attempt = currentActivityContext()!.info.attempt;
+          receiptAttempts.push(attempt);
+          if (input.triggerType === "scheduled" && attempt === 1) {
+            try {
+              await recording.recordScheduledTaskDispatchFailure(input);
+            } finally {
+              await shared.admin`
+                drop trigger fail_scheduled_dispatch_inbox_insert on opengeni_private.inbox_items`;
             }
-            await recording.recordScheduledTaskDispatchFailure(input);
-            if (attempt === (input.triggerType === "scheduled" ? 2 : 1)) {
-              throw new Error("synthetic receipt acknowledgement loss");
-            }
-          },
+            return;
+          }
+          await recording.recordScheduledTaskDispatchFailure(input);
+          if (attempt === (input.triggerType === "scheduled" ? 2 : 1)) {
+            throw new Error("synthetic receipt acknowledgement loss");
+          }
         },
-      });
-      await worker.runUntil(async () => {
-        const temporal = new Client({ connection });
+      };
+      const worker =
+        backend === "postgres"
+          ? await postgresJobWorker(
+              orchestratorDatabase!,
+              activities as unknown as Record<string, (...args: any[]) => Promise<unknown>>,
+            )
+          : await Worker.create({
+              connection: nativeConnection,
+              taskQueue,
+              workflowsPath: workflowDefinitionsPath,
+              activities,
+            });
+      const run = worker.run();
+      try {
+        const temporal = sessionClient(connection);
         for (const triggerType of ["scheduled", "event"] as const) {
           const workflowId =
             triggerType === "event"
@@ -3245,7 +3361,10 @@ describe("Temporal workflow integration", () => {
           await reviewScheduledTaskBlockerInventory({ db: db.db, bus });
           expect((await getScheduledTask(db.db, workspaceId, task.id))?.status).toBe("active");
         }
-      });
+      } finally {
+        worker.shutdown();
+        await run;
+      }
       const ownerless = await createScheduledTask(db.db, {
         ...schedule,
         temporalScheduleId: `schedule-${crypto.randomUUID()}`,
@@ -3282,7 +3401,7 @@ describe("Temporal workflow integration", () => {
         failed: 0,
         exhaustedBatchLimit: false,
       };
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         dispatchSessionWorkflowWakes: async () => {
           dispatches += 1;
@@ -3291,7 +3410,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflowWakeDispatcherWorkflow", {
           taskQueue,
           workflowId: `wake-dispatch-${crypto.randomUUID()}`,
@@ -3312,6 +3431,7 @@ describe("Temporal workflow integration", () => {
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       let dispatches = 0;
+      const dispatchAttempts: number[] = [];
       let releaseStalled!: () => void;
       const stalled = new Promise<void>((resolve) => {
         releaseStalled = resolve;
@@ -3326,17 +3446,18 @@ describe("Temporal workflow integration", () => {
         failed: 0,
         exhaustedBatchLimit: false,
       };
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         dispatchSessionWorkflowWakes: async () => {
           dispatches += 1;
+          dispatchAttempts.push(currentActivityContext()?.info.attempt ?? 0);
           if (dispatches === 1) await stalled;
           return expected;
         },
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflowWakeDispatcherWorkflow", {
           taskQueue,
           workflowId: `wake-dispatch-${crypto.randomUUID()}`,
@@ -3346,9 +3467,24 @@ describe("Temporal workflow integration", () => {
         // These signals must survive the activity timeout. No maintenance tick
         // or new producer is available to restart the workflow after failure.
         await Promise.all(Array.from({ length: 31 }, () => handle.signal("dispatchRequested")));
-        await resultWithin(handle, 45_000);
+        // Temporal retries the silent attempt on its heartbeat timeout; the
+        // Postgres job engine once pg-boss supervision (every 30 s) sees the
+        // missed 15-second heartbeat.
+        await resultWithin(handle, backend === "postgres" ? 75_000 : 45_000);
         expect(await handle.result()).toEqual(expected);
+        expect(dispatchAttempts).toContain(2); // the silent attempt was retried
+        if (backend === "postgres") {
+          // Requests that arrive while a run is active queue one more run and
+          // coalesce into it while it waits, so a burst that spans that run's
+          // start queues one more. Every run sweeps once, the silent one twice.
+          const runs = await orchestratorJobs!.runs(handle.workflowId);
+          expect(runs).toBeGreaterThanOrEqual(2);
+          expect(runs).toBeLessThan(1 + 31);
+          expect(dispatches).toBe(runs + 1);
+          return;
+        }
         expect(dispatches).toBe(3); // stalled attempt, retry, coalesced new requests
+        // Temporal history: no failed run, and the retry is attempt 2.
         const history = await handle.fetchHistory();
         expect(history.events?.some((event) => event.workflowExecutionFailedEventAttributes)).toBe(
           false,
@@ -3363,7 +3499,7 @@ describe("Temporal workflow integration", () => {
         await run;
       }
     },
-    temporalWorkflowTestTimeoutMs,
+    backend === "postgres" ? quiescenceReceiptTestTimeoutMs : temporalWorkflowTestTimeoutMs,
   );
 
   test(
@@ -3385,7 +3521,7 @@ describe("Temporal workflow integration", () => {
         failed: 0,
         exhaustedBatchLimit: false,
       };
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         maintainSessionWorkflowWakes: async () => {
           maintenanceStarted = true;
@@ -3395,7 +3531,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const maintenance = await client.workflow.start("sessionWorkflowWakeMaintenanceWorkflow", {
           taskQueue,
           workflowId: `wake-maintenance-${crypto.randomUUID()}`,
@@ -3426,7 +3562,7 @@ describe("Temporal workflow integration", () => {
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const workflowId = `wake-dispatch-${crypto.randomUUID()}`;
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       let dispatches = 0;
       const expected = {
         claimed: 0,
@@ -3438,7 +3574,7 @@ describe("Temporal workflow integration", () => {
         failed: 0,
         exhaustedBatchLimit: false,
       };
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         dispatchSessionWorkflowWakes: async () => {
           dispatches += 1;
@@ -3457,6 +3593,8 @@ describe("Temporal workflow integration", () => {
         await resultWithin(handle, 30_000);
         expect(await handle.result()).toEqual(expected);
         expect(dispatches).toBe(51);
+        // Temporal history: the bound is a continue-as-new.
+        if (backend !== "temporal") return;
         const history = await client.workflow
           .getHandle(workflowId, handle.firstExecutionRunId)
           .fetchHistory();
@@ -3471,14 +3609,14 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  test(
+  temporalOnlyTest(
     "workflow-wake dispatcher replays frozen pre-upgrade histories including the old completion boundary",
     async () => {
       const legacyPath = new URL(
         "../../apps/worker/test/fixtures/legacy-workflow-wake.ts",
         import.meta.url,
       ).pathname;
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       const expected = {
         claimed: 1,
         signaled: 1,
@@ -3585,7 +3723,7 @@ describe("Temporal workflow integration", () => {
       const triggerEventId = crypto.randomUUID();
       const agentRunUsageIdempotencyKey = `test:scheduled-manual:${crypto.randomUUID()}`;
       const initiator = { kind: "subject" as const, subjectId: crypto.randomUUID() };
-      const worker = await testWorker(nativeConnection, taskQueue, {
+      const worker = await jobWorker(nativeConnection, taskQueue, {
         runAgentTurn: async () => ({ status: "idle" }),
         dispatchScheduledTaskRun: async (input: unknown) => {
           dispatches.push(input);
@@ -3602,7 +3740,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const fire = await client.workflow.start("scheduledTaskFireWorkflow", {
           taskQueue,
           workflowId: `scheduled-fire-${crypto.randomUUID()}`,
@@ -3687,7 +3825,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -3748,26 +3886,33 @@ describe("Temporal workflow integration", () => {
           ? { status: "waiting_capacity", capacityWait: waiter }
           : { status: "idle" };
       });
-      const worker = await testWorker(nativeConnection, taskQueue, {
-        ...admission.activities,
-        peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
-        markSessionIdle: async () => undefined,
-        failSessionAttempt: async () => undefined,
-        settleSessionInterruptions: async () => ({
-          action: "continue" as const,
-        }),
-        getCodexCapacityWait: async () => (resumed ? null : waiter),
-        reconcileCodexCapacityWait: async () => {
-          reconciledAt.push(Date.now());
-          durableWake.observe();
-          resumed = true;
-          admission.resumeCapacity();
-          return { action: "resumed" };
+      // Temporal takes the ceiling from a test-only workflow input; the
+      // Postgres coordinator from its configuration (same jitter function).
+      const worker = await testWorker(
+        nativeConnection,
+        taskQueue,
+        {
+          ...admission.activities,
+          peekSessionWork: durableWake.peek(admission.activities.peekSessionWork),
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({
+            action: "continue" as const,
+          }),
+          getCodexCapacityWait: async () => (resumed ? null : waiter),
+          reconcileCodexCapacityWait: async () => {
+            reconciledAt.push(Date.now());
+            durableWake.observe();
+            resumed = true;
+            admission.resumeCapacity();
+            return { action: "resumed" };
+          },
         },
-      });
+        { capacityWakeJitterMaxMs: jitterCeilingMs },
+      );
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -3783,9 +3928,15 @@ describe("Temporal workflow integration", () => {
         await waitFor(() => attempts.length === 1);
         const firstSignalAt = Date.now();
         // Repeated wakes during the pause must neither cut it short nor
-        // produce a second reconciliation.
-        for (let attempt = 0; attempt < 10; attempt += 1) {
-          await durableWake.signal(handle, waiter.wakeRevision + attempt + 1);
+        // produce a second reconciliation. Once the pause has ended (a short
+        // draw) the session may finish and close before the next wake.
+        for (let attempt = 0; attempt < 10 && reconciledAt.length === 0; attempt += 1) {
+          try {
+            await durableWake.signal(handle, waiter.wakeRevision + attempt + 1);
+          } catch (error) {
+            if (reconciledAt.length === 0) throw error;
+            break;
+          }
           await Bun.sleep(25);
         }
         await handle.result();
@@ -3795,27 +3946,30 @@ describe("Temporal workflow integration", () => {
         expect(reconciledAt[0]! - firstSignalAt).toBeLessThan(jitterCeilingMs + 10_000);
         // The jitter path is patch-gated so pre-change histories replay with
         // their original commands; a live run records the marker.
-        const histories = await allRunHistories(client, workflowId);
-        const markerPayloadText = histories
-          .flatMap((history) => history.events ?? [])
-          .map((event) => event.markerRecordedEventAttributes)
-          .filter((marker) => marker != null)
-          .flatMap((marker) =>
-            Object.values(marker!.details ?? {}).flatMap((payloads) =>
-              (payloads.payloads ?? []).map((payload) =>
-                Buffer.from(payload.data ?? new Uint8Array()).toString("utf8"),
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const histories = await allRunHistories(client, workflowId);
+          const markerPayloadText = histories
+            .flatMap((history) => history.events ?? [])
+            .map((event) => event.markerRecordedEventAttributes)
+            .filter((marker) => marker != null)
+            .flatMap((marker) =>
+              Object.values(marker!.details ?? {}).flatMap((payloads) =>
+                (payloads.payloads ?? []).map((payload) =>
+                  Buffer.from(payload.data ?? new Uint8Array()).toString("utf8"),
+                ),
               ),
-            ),
-          );
-        expect(
-          markerPayloadText.some((text) => text.includes("session-capacity-wake-jitter-v1")),
-        ).toBe(true);
-        for (const [index, history] of histories.entries()) {
-          await Worker.runReplayHistory(
-            { workflowsPath: workflowDefinitionsPath },
-            history,
-            `${workflowId}-${index}`,
-          );
+            );
+          expect(
+            markerPayloadText.some((text) => text.includes("session-capacity-wake-jitter-v1")),
+          ).toBe(true);
+          for (const [index, history] of histories.entries()) {
+            await Worker.runReplayHistory(
+              { workflowsPath: workflowDefinitionsPath },
+              history,
+              `${workflowId}-${index}`,
+            );
+          }
         }
       } finally {
         worker.shutdown();
@@ -3880,7 +4034,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -3896,25 +4050,28 @@ describe("Temporal workflow integration", () => {
         await handle.result();
         expect(causes).toEqual(["timer", "timer"]);
         expect(attempts).toHaveLength(2);
-        const history = await handle.fetchHistory();
-        const timerMs = (history.events ?? [])
-          .map((event) => event.timerStartedEventAttributes?.startToFireTimeout)
-          .filter((timeout) => timeout != null)
-          .map((timeout) => Number(timeout!.seconds ?? 0) * 1_000 + (timeout!.nanos ?? 0) / 1e6);
-        // The reset timer keeps its own deadline and each spread is a separate
-        // bounded timer (a zero draw creates none), so bound them rather than
-        // count them. Normal idle completion must not add a grace timer.
-        expect(timerMs.length).toBeGreaterThanOrEqual(1);
-        expect(timerMs.length).toBeLessThanOrEqual(3);
-        for (const duration of timerMs) {
-          expect(duration).toBeLessThanOrEqual(Math.max(baseTimerMs, jitterCeilingMs));
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const history = await handle.fetchHistory();
+          const timerMs = (history.events ?? [])
+            .map((event) => event.timerStartedEventAttributes?.startToFireTimeout)
+            .filter((timeout) => timeout != null)
+            .map((timeout) => Number(timeout!.seconds ?? 0) * 1_000 + (timeout!.nanos ?? 0) / 1e6);
+          // The reset timer keeps its own deadline and each spread is a separate
+          // bounded timer (a zero draw creates none), so bound them rather than
+          // count them. Normal idle completion must not add a grace timer.
+          expect(timerMs.length).toBeGreaterThanOrEqual(1);
+          expect(timerMs.length).toBeLessThanOrEqual(3);
+          for (const duration of timerMs) {
+            expect(duration).toBeLessThanOrEqual(Math.max(baseTimerMs, jitterCeilingMs));
+          }
+          expect(patchIds(history)).toContain("session-capacity-wake-jitter-v1");
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            workflowId,
+          );
         }
-        expect(patchIds(history)).toContain("session-capacity-wake-jitter-v1");
-        await Worker.runReplayHistory(
-          { workflowsPath: workflowDefinitionsPath },
-          history,
-          workflowId,
-        );
       } finally {
         worker.shutdown();
         await run;
@@ -3968,7 +4125,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4046,7 +4203,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4115,7 +4272,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const firstHandle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4205,7 +4362,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4227,6 +4384,8 @@ describe("Temporal workflow integration", () => {
         expect(reconciliations).toBe(2);
         expect(goalChecksAtReconciliation).toEqual([2]);
 
+        // Temporal history: the timer is rebuilt from the continued input.
+        if (backend !== "temporal") return;
         const firstRun = client.workflow.getHandle(workflowId, handle.firstExecutionRunId);
         const history = await firstRun.fetchHistory();
         const continuedEvent = (history.events ?? []).find(
@@ -4303,7 +4462,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4317,34 +4476,39 @@ describe("Temporal workflow integration", () => {
         // of sleeping. Every later run sleeps at most once and checks at most
         // once; while the turn still waits it continues as new again, so no
         // run's history grows with the number of checks.
-        const histories = await allRunHistories(client, workflowId);
-        const count = (history: (typeof histories)[number], type: string) =>
-          (history.events ?? []).filter(
-            (event) =>
-              (type === "timer" && event.timerStartedEventAttributes != null) ||
-              (type === "check" &&
-                event.activityTaskScheduledEventAttributes?.activityType?.name ===
-                  "reconcileCodexCapacityWait") ||
-              (type === "continued" &&
-                event.workflowExecutionContinuedAsNewEventAttributes != null),
-          ).length;
-        const [parking, ...later] = histories;
-        expect(patchIds(parking!)).toContain("session-capacity-wait-fresh-run-v1");
-        expect(count(parking!, "timer")).toBe(0);
-        expect(count(parking!, "check")).toBe(0);
-        expect(count(parking!, "continued")).toBe(1);
-        expect(later).toHaveLength(waitingChecks + 1);
-        for (const history of later) {
-          expect(count(history, "timer")).toBeLessThanOrEqual(1);
-          expect(count(history, "check")).toBe(1);
-        }
-        expect(later.slice(0, -1).every((history) => count(history, "continued") === 1)).toBe(true);
-        for (const [index, history] of histories.entries()) {
-          await Worker.runReplayHistory(
-            { workflowsPath: workflowDefinitionsPath },
-            history,
-            `${workflowId}-${index}`,
+        // The Postgres orchestrator keeps no workflow history to inspect or replay.
+        if (backend === "temporal") {
+          const histories = await allRunHistories(client, workflowId);
+          const count = (history: (typeof histories)[number], type: string) =>
+            (history.events ?? []).filter(
+              (event) =>
+                (type === "timer" && event.timerStartedEventAttributes != null) ||
+                (type === "check" &&
+                  event.activityTaskScheduledEventAttributes?.activityType?.name ===
+                    "reconcileCodexCapacityWait") ||
+                (type === "continued" &&
+                  event.workflowExecutionContinuedAsNewEventAttributes != null),
+            ).length;
+          const [parking, ...later] = histories;
+          expect(patchIds(parking!)).toContain("session-capacity-wait-fresh-run-v1");
+          expect(count(parking!, "timer")).toBe(0);
+          expect(count(parking!, "check")).toBe(0);
+          expect(count(parking!, "continued")).toBe(1);
+          expect(later).toHaveLength(waitingChecks + 1);
+          for (const history of later) {
+            expect(count(history, "timer")).toBeLessThanOrEqual(1);
+            expect(count(history, "check")).toBe(1);
+          }
+          expect(later.slice(0, -1).every((history) => count(history, "continued") === 1)).toBe(
+            true,
           );
+          for (const [index, history] of histories.entries()) {
+            await Worker.runReplayHistory(
+              { workflowsPath: workflowDefinitionsPath },
+              history,
+              `${workflowId}-${index}`,
+            );
+          }
         }
       } finally {
         worker.shutdown();
@@ -4395,7 +4559,7 @@ describe("Temporal workflow integration", () => {
       };
       const firstWorker = await testWorker(nativeConnection, taskQueue, activities);
       const firstRun = firstWorker.run();
-      const client = new Client({ connection });
+      const client = sessionClient(connection);
       const handle = await client.workflow.start("sessionWorkflow", {
         taskQueue,
         workflowId,
@@ -4461,7 +4625,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4480,6 +4644,8 @@ describe("Temporal workflow integration", () => {
         // Both turns ran exactly once, in order, across the continueAsNew split.
         expect(runs).toEqual(["event-1", "event-2"]);
 
+        // Temporal history from here on; the Postgres loop has no runs to split.
+        if (backend !== "temporal") return;
         // The first run ended by continuing-as-new (history overflow guard), and
         // the continuation carried the self-contained input forward (same scope
         // and sessionId, and the propagated backstop) with NO initialEventId —
@@ -4538,7 +4704,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4552,6 +4718,8 @@ describe("Temporal workflow integration", () => {
         // it must not materialize another continuation.
         expect(goalChecks).toBe(2);
 
+        // Temporal history: the first run continued-as-new.
+        if (backend !== "temporal") return;
         const firstRun = client.workflow.getHandle(workflowId, handle.firstExecutionRunId);
         const history = await firstRun.fetchHistory();
         const continuedEvent = (history.events ?? []).find(
@@ -4595,7 +4763,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4613,7 +4781,20 @@ describe("Temporal workflow integration", () => {
         // signal. The signal lands while the first run is at (or racing toward)
         // its continueAsNew boundary.
         queuedTurns.push(queuedTurn("event-2"));
-        await client.workflow.getHandle(workflowId).signal("queueChanged");
+        if (backend === "temporal") {
+          await client.workflow.getHandle(workflowId).signal("queueChanged");
+        } else {
+          // The Postgres wake is a signal-with-start (createOrchestratorSessionRouter):
+          // it lands whether the loop is still finishing the first turn or
+          // has just closed.
+          await client.workflow.signalWithStart("sessionWorkflow", {
+            taskQueue,
+            workflowId,
+            args: [{ ...scope, sessionId }],
+            signal: "queueChanged",
+            signalArgs: [],
+          });
+        }
         await handle.result();
         // The follow-up turn was claimed by the continued run, not lost.
         expect(runs).toEqual(["event-1", "event-2"]);
@@ -4655,7 +4836,7 @@ describe("Temporal workflow integration", () => {
       });
       const run = worker.run();
       try {
-        const client = new Client({ connection });
+        const client = sessionClient(connection);
         const handle = await client.workflow.start("sessionWorkflow", {
           taskQueue,
           workflowId,
@@ -4681,6 +4862,8 @@ describe("Temporal workflow integration", () => {
         // continued run). The stale approval-2 never drives a dispatch.
         expect(runs).toEqual(["event-1", "approval-1", "event-2"]);
 
+        // Temporal history from here on; the Postgres loop has no runs to split.
+        if (backend !== "temporal") return;
         // The first run ended by continuing-as-new despite the stale approval, and
         // event-2 was claimed by the fresh continued run — not stranded.
         const firstRun = client.workflow.getHandle(workflowId, handle.firstExecutionRunId);
@@ -4958,7 +5141,12 @@ async function testWorker(
   nativeConnection: NativeConnection,
   taskQueue: string,
   activities: Record<string, (...args: any[]) => Promise<unknown>>,
+  postgresOptions: PostgresTestWorkerOptions = {},
 ): Promise<{ run: () => Promise<void>; shutdown: () => void }> {
+  if (backend === "postgres") {
+    if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+    return postgresTestWorker(orchestratorDatabase, taskQueue, activities, postgresOptions);
+  }
   const defaults = {
     enqueueGoalRetryWake: async () => undefined,
     maybeContinueGoal: async () => ({ action: "none" }),
@@ -4996,6 +5184,26 @@ async function testWorker(
       turns.shutdown();
     },
   };
+}
+
+/**
+ * A worker for the non-session workflows: the Temporal test worker, or the
+ * Postgres job engine's lanes (one set of queues per database, not per task
+ * queue) with the same defaults.
+ */
+async function jobWorker(
+  nativeConnection: NativeConnection,
+  taskQueue: string,
+  activities: Record<string, (...args: any[]) => Promise<unknown>>,
+): Promise<{ run: () => Promise<void>; shutdown: () => void }> {
+  if (backend === "postgres") {
+    if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+    return await postgresJobWorker(orchestratorDatabase, {
+      reserveScheduledTaskStartSlot: async () => ({ delayMs: 0 }),
+      ...activities,
+    });
+  }
+  return await testWorker(nativeConnection, taskQueue, activities);
 }
 
 function integrationTurnTuner() {

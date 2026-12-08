@@ -35,12 +35,16 @@ data:
   empty value, so it is left out. */}}
   {{- $omitAllowlist := and $selfHost.enabled (or $selfHost.openSignup $allowedDomains) (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
   {{- range $key, $value := .Values.config }}
-  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) }}
+  {{- /* null removes an entry set by an earlier values file */}}
+  {{- if and (not (kindIs "invalid" $value)) (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
   {{- end }}
   {{- if $desktopImageRef }}
   OPENGENI_MODAL_IMAGE_REF: {{ $desktopImageRef | quote }}
+  {{- end }}
+  {{- with include "opengeni.orchestratorConfig" . }}
+  {{- . | nindent 2 }}
   {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_MCP_INTERNAL_URL") }}
   OPENGENI_MCP_INTERNAL_URL: {{ printf "http://%s-api:%d/v1/workspaces/{workspaceId}/mcp" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}

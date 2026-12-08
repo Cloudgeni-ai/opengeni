@@ -1,4 +1,6 @@
 import { Connection, type ConnectionOptions } from "@temporalio/client";
+import { orchestratorTurnBacklog } from "@opengeni/orchestrator";
+import type { Database } from "@opengeni/db";
 import {
   normalizeTurnTaskQueueStats,
   type TurnTaskQueueIdentity,
@@ -106,5 +108,30 @@ export function createTurnTaskQueueStatsReader(
         return normalizeTurnTaskQueueStats(response.stats);
       }),
     );
+  };
+}
+
+/**
+ * The same stats for the Postgres orchestrator (OPENGENI_ORCHESTRATOR=postgres):
+ * the backlog is the queued rows of `orchestrator_turn_dispatches` for the
+ * turn queue, read with one indexed count, so the turn-capacity metrics keep
+ * their names. Add and dispatch rates are not tracked by this engine and read 0.
+ */
+export function createPostgresTurnTaskQueueStatsReader(
+  db: Database,
+): (
+  options: TurnTaskQueueReadOptions,
+  identity: TurnTaskQueueIdentity,
+) => Promise<TurnTaskQueueStats> {
+  return async ({ signal }, identity) => {
+    signal.throwIfAborted();
+    const backlog = await orchestratorTurnBacklog(db, identity.taskQueue);
+    signal.throwIfAborted();
+    return {
+      eligibleBacklog: backlog.queued,
+      oldestBacklogAgeSeconds: Math.max(0, (backlog.oldestQueuedAgeMs ?? 0) / 1000),
+      tasksAddRate: 0,
+      tasksDispatchRate: 0,
+    };
   };
 }

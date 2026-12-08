@@ -5,7 +5,9 @@ import { createObservability } from "@opengeni/observability";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
 import {
   createOpenGeniWorker,
+  createOrchestratorWorkerRuntime,
   createWorkerWorkflowSignaler,
+  resolveWorkerShutdownTiming,
   startInternalMaintenanceCadences,
 } from "@opengeni/worker-bundle";
 import type { Model, ModelRequest, ModelResponse, StreamEvent } from "@openai/agents";
@@ -35,7 +37,19 @@ const bus = await createNatsEventBus(settings.natsUrl);
 const model = scriptedModelForScenario(process.env.OPENGENI_TEST_SCENARIO ?? "default");
 const runtime = createProductionAgentRuntime({ model });
 const observability = createObservability(settings, { component: `e2e-worker-${role}` });
-const workflowSignaler = await createWorkerWorkflowSignaler(settings, dbClient.db);
+// OPENGENI_ORCHESTRATOR=postgres: the wiring createOpenGeniWorkerService uses
+// (undefined with default settings).
+const orchestrator = await createOrchestratorWorkerRuntime({
+  role,
+  settings,
+  db: dbClient.db,
+  observability,
+  shutdownTiming: resolveWorkerShutdownTiming(role, settings),
+});
+const temporalSignaler = () => createWorkerWorkflowSignaler(settings, dbClient.db);
+const workflowSignaler = orchestrator
+  ? await orchestrator.createSignaler(temporalSignaler)
+  : await temporalSignaler();
 // The browser acceptance must include the same durable wake-repair owner as a
 // production control worker. Starting only the raw Temporal pollers makes a
 // committed Pause/Resume look successful while a lost immediate trigger is
@@ -43,7 +57,7 @@ const workflowSignaler = await createWorkerWorkflowSignaler(settings, dbClient.d
 // OPENGENI_TEST_SANDBOX_REAPER=1 adds the sandbox reaper, the owner that
 // settles a background command still running when its turn ended.
 const wakeSchedule =
-  role === "control"
+  role === "control" && orchestrator?.engines.temporal !== false
     ? await startInternalMaintenanceCadences({
         settings,
         observability,
@@ -57,6 +71,7 @@ const wakeSchedule =
 const { worker, connection } = await createOpenGeniWorker({
   role,
   settings,
+  ...(orchestrator ? { orchestrator: orchestrator.worker } : {}),
   activityDependencies: {
     settings,
     db: dbClient.db,
@@ -83,6 +98,7 @@ try {
   await Promise.allSettled([
     wakeSchedule?.close(),
     workflowSignaler.close(),
+    orchestrator?.close(),
     bus.close(),
     dbClient.close(),
     connection.close(),
