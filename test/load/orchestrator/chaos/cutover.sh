@@ -109,7 +109,8 @@ if run_phase 0; then
   # Steady 1x load for the whole rehearsal; stopped with SIGTERM at the end.
   kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "BUN_CONFIG_MAX_HTTP_REQUESTS=4096 nohup bun /data/loadgen.ts run --name $name --run-id $run_id \
     --sessions ${BASE_SESSIONS:-90} --duration $DURATION --ramp 60 --ttfb-ms 1000 --stream-ms 26000 --chunks 27 --think-ms 3000 \
-    --timers 0.05 --human 0.02 --cancel 0.03 --schedules 0 --interval-tasks $INTERVAL_TASKS --tenants /secret/tenants.json --tenant-count $TENANTS \
+    --timers 0.05 --human 0.02 --cancel 0.03 --schedules ${ONCE_TASKS:-0} --schedule-window ${ONCE_WINDOW:-0} \
+    --interval-tasks $INTERVAL_TASKS --tenants /secret/tenants.json --tenant-count $TENANTS \
     > /data/$name.0.ndjson 2> /data/$name.0.log &"
   sleep "$SETTLE"
 fi

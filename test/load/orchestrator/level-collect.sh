@@ -34,6 +34,15 @@ for ((i = 0; i < procs; i++)); do
   kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- cat "/data/$name.$i.ndjson" > "$out/loadgen.$i.ndjson"
   kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- cat "/data/$name.$i.log" > "$out/loadgen.$i.log"
 done
+# Interval tasks (INTERVAL_TASKS) keep firing after the run: pause them through
+# the API, then report fire delays from the database.
+if grep -q '"interval_task"' "$out"/loadgen.*.ndjson 2>/dev/null; then
+  kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c "bun /data/loadgen.ts pause-tasks --tenants /secret/tenants.json /data/$name.0.ndjson" \
+    >> "$out/pause-tasks.log" 2>&1 || true
+fi
+if grep -q '"once_task"\|"interval_task"' "$out"/loadgen.*.ndjson 2>/dev/null; then
+  python3 "$HERE/metrics/schedule-fires.py" "$out" > "$out/schedule-fires.md" || log "schedule fire report failed"
+fi
 
 "$HERE/metrics/collect.sh" snapshot "$out" after
 "$HERE/metrics/collect.sh" accounting "$out" "${run_id:-$name}"

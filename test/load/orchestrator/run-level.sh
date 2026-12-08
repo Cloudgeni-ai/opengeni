@@ -10,7 +10,10 @@
 # SQL snapshots, Azure Monitor and Prometheus summaries, accounting).
 #
 # Env overrides: BASE_SESSIONS, TURN_SECONDS, THINK_MS, TIMERS, HUMAN, CANCEL,
-# SCHEDULES, TURN_REPLICAS (default: sized for the level), SESSIONS_PER_PROC,
+# SCHEDULES (once-schedules, spread over the organizations), SCHEDULE_WINDOW
+# (seconds their runAt times span; default the run), INTERVAL_TASKS (every
+# INTERVAL_SECONDS, default 60; paused at the end of the level),
+# TURN_REPLICAS (default: sized for the level), SESSIONS_PER_PROC,
 # STAGE_SAMPLES (Temporal stage breakdown sample size, 0 to skip),
 # TENANTS (N > 0: spread sessions over N organizations created by
 # deploy/tenants.sh; 0 = all sessions in the single configured organization).
@@ -52,6 +55,7 @@ run_id="$name-$from_epoch" # unique per run: client idempotency keys and the loa
 args=(--name "$name" --run-id "$run_id" --sessions "$sessions" --duration "$duration" --ramp "${RAMP:-60}"
   --ttfb-ms 1000 --stream-ms $(( TURN_SECONDS * 1000 - 1000 )) --chunks "$TURN_SECONDS" --think-ms "$THINK_MS"
   --timers "${TIMERS:-0.05}" --human "${HUMAN:-0.02}" --cancel "${CANCEL:-0.03}" --schedules "${SCHEDULES:-10}"
+  --schedule-window "${SCHEDULE_WINDOW:-0}" --interval-tasks "${INTERVAL_TASKS:-0}" --interval-seconds "${INTERVAL_SECONDS:-60}"
   --per-workspace "${PER_WORKSPACE:-25}" --seed "${SEED:-42}")
 if [ "${TENANTS:-0}" -gt 0 ]; then
   args+=(--tenants /secret/tenants.json --tenant-count "$TENANTS")

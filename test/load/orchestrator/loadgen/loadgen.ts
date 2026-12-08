@@ -201,6 +201,7 @@ type Cfg = {
   ttfbMs: number; streamMs: number; chunks: number; timerShare: number; humanShare: number; cancelShare: number;
   timerSeconds: number; turnTimeoutMs: number; seed: number; perWorkspace: number; schedules: number;
   shard: number; shards: number; tenants: string; tenantCount: number; intervalTasks: number; intervalSeconds: number;
+  scheduleWindowMs: number;
 };
 
 function directive(id: string, cfg: Cfg, kind: Kind): string {
@@ -404,12 +405,18 @@ async function sessionLoop(cfg: Cfg, ws: string, idx: number, endAt: number, ran
 }
 
 // ── scheduled tasks ──────────────────────────────────────────────────────────
-async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
-  if (cfg.intervalTasks > 0) await intervalSchedules(cfg, ws);
+// Once-schedules are spread over the organizations other than the first (which
+// holds the interval tasks), one per organization in turn, so the product's
+// per-organization start pacing never holds one back behind another fire.
+// Each is recorded at creation ("once_task"), so metrics/schedule-fires.py can
+// measure them from the database even when the run is stopped early.
+async function schedules(cfg: Cfg, wss: string[], startAt: number, endAt: number) {
+  if (cfg.intervalTasks > 0) await intervalSchedules(cfg, wss[0]!);
   if (cfg.schedules <= 0) return;
-  const window = Math.max(30_000, endAt - startAt - 120_000);
-  const tasks: Array<{ id: string; runAt: number }> = [];
+  const window = cfg.scheduleWindowMs > 0 ? cfg.scheduleWindowMs : Math.max(30_000, endAt - startAt - 120_000);
+  const tasks: Array<{ id: string; runAt: number; ws: string }> = [];
   for (let i = 0; i < cfg.schedules; i++) {
+    const ws = wss.length > 1 ? wss[1 + (i % (wss.length - 1))]! : wss[0]!;
     const runAt = Math.ceil((startAt + 60_000 + (window * i) / cfg.schedules) / 1000) * 1000;
     const r = await api("create_schedule", "POST", `/v1/workspaces/${ws}/scheduled-tasks`, {
       name: `lt-${cfg.runId}-${i}`, status: "active",
@@ -417,10 +424,14 @@ async function schedules(cfg: Cfg, ws: string, startAt: number, endAt: number) {
       runMode: "new_session_per_run", overlapPolicy: "allow_concurrent",
       agentConfig: { prompt: `Scheduled load test. [[fake ${JSON.stringify({ id: `${cfg.runId}-sched${i}`, ttfbMs: 200, streamMs: 500 })}]]`, resources: [], tools: [], sandboxBackend: "none" },
     });
-    if (r.json?.id) tasks.push({ id: r.json.id, runAt });
+    if (r.json?.id) {
+      tasks.push({ id: r.json.id, runAt, ws });
+      out({ k: "once_task", run: cfg.name, ws, taskId: r.json.id, runAt });
+    } else out({ k: "error", where: "create_once_task", status: r.status, detail: JSON.stringify(r.json).slice(0, 300), at: Date.now() });
   }
   await sleep(endAt - Date.now() + 30_000);
   for (const t of tasks) {
+    const ws = t.ws;
     const r = await api("schedule_runs", "GET", `/v1/workspaces/${ws}/scheduled-tasks/${t.id}/runs`);
     const run = Array.isArray(r.json) ? r.json[0] : null;
     const rec: Json = { k: "schedule", run: cfg.name, taskId: t.id, runAt: t.runAt, firedAt: ts(run?.firedAt), status: run?.status ?? "missing", runs: Array.isArray(r.json) ? r.json.length : 0, session: run?.sessionId ?? null };
@@ -504,7 +515,7 @@ async function run(opts: Json) {
   });
   const loops: Promise<void>[] = [];
   // --shard i/n: this process drives sessions with idx % n == i; shard 0 owns schedules.
-  if (cfg.shard === 0) loops.push(schedules(cfg, wss[0]!, startAt, endAt));
+  if (cfg.shard === 0) loops.push(schedules(cfg, wss, startAt, endAt));
   for (let i = 0; i < cfg.sessions; i++) {
     if (i % cfg.shards !== cfg.shard) continue;
     const rand = rng(cfg.seed * 100_003 + i);
@@ -586,6 +597,7 @@ function config(opts: Json): Cfg {
     tenantCount: num(opts["tenant-count"], 0),
     intervalTasks: num(opts["interval-tasks"], 0),
     intervalSeconds: num(opts["interval-seconds"], 60),
+    scheduleWindowMs: num(opts["schedule-window"], 0) * 1000,
   };
 }
 
@@ -682,6 +694,6 @@ else if (cmd === "pause-tasks") {
     }
   }
 } else {
-  console.error("usage: bun loadgen.ts run --name N --sessions N --duration S [--ramp S --think-ms --ttfb-ms --stream-ms --chunks --timers 0.05 --human 0.02 --cancel 0.03 --timer-seconds 30 --schedules 10 --per-workspace 25 --seed 42 --tenants f --tenant-count n --interval-tasks n --interval-seconds 60]\n       bun loadgen.ts analyze run.ndjson...\n       bun loadgen.ts pause-tasks [--tenants f] run.ndjson...");
+  console.error("usage: bun loadgen.ts run --name N --sessions N --duration S [--ramp S --think-ms --ttfb-ms --stream-ms --chunks --timers 0.05 --human 0.02 --cancel 0.03 --timer-seconds 30 --schedules 10 --schedule-window S --per-workspace 25 --seed 42 --tenants f --tenant-count n --interval-tasks n --interval-seconds 60]\n       bun loadgen.ts analyze run.ndjson...\n       bun loadgen.ts pause-tasks [--tenants f] run.ndjson...");
   process.exit(2);
 }
