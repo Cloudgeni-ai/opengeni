@@ -500,33 +500,45 @@ test("an identical resolve running while the first is in flight succeeds without
     onnotice: () => undefined,
     connection: { search_path: shared.schema },
   });
-  try {
-    let finishFirst!: () => void;
-    const firstHeld = new Promise<void>((resolve) => {
-      finishFirst = resolve;
-    });
-    let firstMoved!: () => void;
-    const moved = new Promise<void>((resolve) => {
-      firstMoved = resolve;
-    });
-    const first = owner.begin(async (tx) => {
-      const [result] = await tx<{ changed: number }[]>`
-        SELECT opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(
-          ${key}, 'deleted', 'removed by ops job 789', ${ids}::uuid[], ${job}::uuid) AS changed`;
-      firstMoved();
-      await firstHeld;
-      return result!.changed;
-    });
-    await moved;
-    // The retry waits on the first call's row locks, then finds its work done.
-    const retry = second<{ changed: number }[]>`
+  let finishFirst!: () => void;
+  const firstHeld = new Promise<void>((resolve) => {
+    finishFirst = resolve;
+  });
+  let firstMoved!: () => void;
+  const moved = new Promise<void>((resolve) => {
+    firstMoved = resolve;
+  });
+  const first = owner.begin(async (tx) => {
+    const [result] = await tx<{ changed: number }[]>`
       SELECT opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(
         ${key}, 'deleted', 'removed by ops job 789', ${ids}::uuid[], ${job}::uuid) AS changed`;
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    firstMoved();
+    await firstHeld;
+    return result!.changed;
+  });
+  try {
+    const [secondBackend] = await second<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    await moved;
+    // The retry is sent now, waits on the first call's row locks, then finds
+    // its work done.
+    const retry = second<{ changed: number }[]>`
+      SELECT opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(
+        ${key}, 'deleted', 'removed by ops job 789', ${ids}::uuid[], ${job}::uuid) AS changed`.execute();
+    // Commit the first call only once the retry is blocked on its row locks.
+    for (let waited = 0; ; waited += 1) {
+      const [blocked] = await shared.admin<{ waiting: boolean }[]>`
+        SELECT wait_event_type = 'Lock' AS waiting FROM pg_stat_activity
+        WHERE pid = ${secondBackend!.pid}`;
+      if (blocked?.waiting) break;
+      if (waited >= 200) throw new Error("the retry never waited on the first call's locks");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     finishFirst();
     expect(await first).toBe(2);
     expect((await retry)[0]!.changed).toBe(0);
   } finally {
+    finishFirst();
+    await first.catch(() => undefined);
     await second.end();
   }
   for (const deleted of fenced) expect((await row(deleted.id)).state).toBe("deleted");
