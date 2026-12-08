@@ -506,8 +506,10 @@ export function useSettingsRail(input: {
       ...row("general"),
       ...row("access"),
       ...placeRow(
+        // Spend leads, so the Usage row opens it; Your usage (a person's limit
+        // and the budget) stays a tab, and section=usage links still open it.
+        // Without Insights (members, Personal workspaces) Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
-          settingsTab("usage", "Your usage"),
           listsInsights && {
             id: `workspace:${insights}`,
             label: "Spend",
@@ -538,6 +540,7 @@ export function useSettingsRail(input: {
               />
             ),
           },
+          settingsTab("usage", "Your usage"),
         ]),
         "Workspace",
         searchOnly,

@@ -225,7 +225,7 @@ describe("settings rail", () => {
       const workspaceSection = view.section("workspace");
       expect(workspaceSection?.firstElementChild?.textContent).toBe("Workspace");
       expect(workspaceSection?.textContent).not.toContain("Design preview");
-      // Usage holds Your usage, Spend and Activity; Machines holds Sandbox
+      // Usage holds Spend, Activity and Your usage; Machines holds Sandbox
       // environments: each is one row whose pages open as tabs.
       expect(linkLabels(workspaceSection)).toEqual([
         "General",
@@ -234,6 +234,12 @@ describe("settings rail", () => {
         "Secrets",
         "Machines",
       ]);
+      // The Usage row opens Spend.
+      const usageRow = Array.from(workspaceSection?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/insights`);
+      expect(JSON.parse(usageRow?.getAttribute("data-search") ?? "null")).toEqual({});
       // The scope header is the only heading in a section: two unlabeled groups,
       // the workspace's settings and dashboards, then its runtime.
       for (const retired of ["Activity", "Runtime", "Workspace activity"]) {
@@ -350,6 +356,11 @@ describe("settings rail", () => {
       // Usage is open to a member: their own usage. Spend and Activity need workspace admin.
       expect(linkLabels(view.section("workspace"))).toContain("Usage");
       expect(view.rail().textContent).not.toContain("Spend");
+      // So the Usage row opens Your usage.
+      const usageRow = Array.from(view.section("workspace")?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/settings`);
     } finally {
       await view.unmount();
     }
@@ -689,7 +700,7 @@ describe("settings rail", () => {
       const tabs = view.container.querySelector<HTMLElement>(
         '[data-probe] nav[aria-label="Usage"]',
       );
-      expect(linkLabels(tabs)).toEqual(["Your usage", "Spend", "Activity"]);
+      expect(linkLabels(tabs)).toEqual(["Spend", "Activity", "Your usage"]);
       expect(tabs?.querySelector('[aria-current="page"]')?.textContent).toBe("Activity");
     } finally {
       await view.unmount();
@@ -700,6 +711,8 @@ describe("settings rail", () => {
     workspacePermissions = ["workspace:admin"];
     const cases: [WorkspaceManagementLocation, string, string][] = [
       [{ kind: "page", target: "/workspaces/$workspaceId/insights" }, "Usage", "Spend"],
+      // An explicit link to Your usage still opens it, under Usage.
+      [{ kind: "settings", section: "usage" }, "Usage", "Your usage"],
       [
         { kind: "page", target: "/workspaces/$workspaceId/rigs" },
         "Machines",

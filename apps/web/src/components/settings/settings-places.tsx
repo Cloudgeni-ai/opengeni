@@ -1,5 +1,5 @@
 // Places in settings: one rail row whose related pages open as tabs at the top
-// of the page. Usage holds Your usage, Spend and Activity; Machines holds
+// of the page. Usage holds Spend, Activity and Your usage; Machines holds
 // Sandbox environments; Developer holds API keys; What agents can use holds
 // the organization's shared view; Billing holds the organization's usage.
 // Each tab keeps its own URL, so old links still open the same page, and the
