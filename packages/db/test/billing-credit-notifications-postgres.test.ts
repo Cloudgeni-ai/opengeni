@@ -531,8 +531,12 @@ test("first claim names the organization and its window's top workspaces without
   await spend(a.accountId, null, -500_000, 0);
   const [id] = await evaluateBillingCreditAlerts(client.db, a.accountId);
   const [notice] = await fixture!
-    .admin`select kind,details from billing_credit_notifications where id=${id!}::uuid`;
+    .admin`select n.kind,n.details,n.created_at=s.checked_at as at_cutoff
+      from billing_credit_notifications n join billing_credit_alert_settings s on s.account_id=n.account_id
+      where n.id=${id!}::uuid`;
   expect(notice!.kind).toBe("unusual_spend");
+  // The notice's time is the detector's own cutoff, so its hour matches the count.
+  expect(notice!.at_cutoff).toBe(true);
   // Older servers parse stored details strictly; the breakdown never enters them.
   expect(Object.keys(notice!.details).sort()).toEqual([
     "availableBalanceMicros",
@@ -552,6 +556,12 @@ test("first claim names the organization and its window's top workspaces without
   });
   expect(context.workspacePath(dev)).toBe(
     `/workspaces/${personal}/organization?section=billing&workspace=${dev}`,
+  );
+  // A spending spike opens the usage view on the instant it was noticed.
+  expect(context.usagePath).toMatch(
+    new RegExp(
+      `^/workspaces/${personal}/organization\\?section=insights&view=credits&at=\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$`,
+    ),
   );
   expect(billingCreditWorkspacePath(null, dev)).toBeNull();
 

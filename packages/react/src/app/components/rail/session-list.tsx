@@ -59,6 +59,7 @@ import {
   Trash2Icon,
   UsersIcon,
   LinkIcon,
+  ChevronsDownUpIcon,
 } from "lucide-react";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
@@ -83,6 +84,7 @@ import {
   type ComponentPropsWithoutRef,
   type MouseEvent,
   type DragEvent,
+  type ReactElement,
   type ReactNode,
 } from "react";
 
@@ -144,10 +146,13 @@ import {
   type SessionPaginationGroup,
 } from "../../lib/session-group-pagination";
 import {
+  SESSION_GROUP_DISCLOSURE_SCAN_LIMIT,
+  SESSION_GROUP_FOLDED_PAGE_SIZE,
   SESSION_GROUP_VISIBLE_STEP,
   planSessionGroupFill,
   sameSessionGroupFill,
   sessionGroupDisclosurePlan,
+  sessionGroupRowCounter,
   sessionGroupWindowNodes,
   type SessionGroupFillCandidate,
 } from "../../lib/session-group-window";
@@ -720,6 +725,12 @@ export function SessionList() {
     counts: ReadonlyMap<string, number>;
   }>({ generation: -1, counts: new Map() });
   const archiveFillFreeze = useRef<{ generation: number; height: number } | null>(null);
+  // Show less holds that group's automatic fill where it was, so fill does
+  // not take the freed rows straight back. Its next Show more releases it.
+  const fillHolds = useRef<{ generation: number; counts: Map<string, number> }>({
+    generation: -1,
+    counts: new Map(),
+  });
   const archiveReduction = useCallback(
     (key: string) =>
       archiveWindowReductions.generation === pageGeneration
@@ -3125,7 +3136,7 @@ export function SessionList() {
     [announcePinResult, context, refreshSessionPages],
   );
 
-  const loadedSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const loadedSessionsRef = useRef<readonly Session[]>([]);
   const loadedGroupWindows = useRef(
     new Map<string, { generation: number; group: SessionPaginationGroup; rows: number }>(),
   );
@@ -3139,7 +3150,7 @@ export function SessionList() {
       : `poll:${rootReadRevision}`;
   const currentGroupReadRevision = useRef(groupReadRevision);
   currentGroupReadRevision.current = groupReadRevision;
-  loadedSessionIdsRef.current = new Set(allSessions.map((session) => session.id));
+  loadedSessionsRef.current = allSessions;
   const loadMoreInGroup = useCallback(
     async (
       group: SessionPaginationGroup,
@@ -3147,6 +3158,9 @@ export function SessionList() {
       minimumAdditional = 0,
       // Automatic fill loads are layout, not a reader action: keep them quiet.
       announce = true,
+      // Read past folded automation runs until the promised rows appear. Fill
+      // counts sessions instead, so layout alone never starts a deep scan.
+      deepScan = announce,
     ) => {
       const requestGeneration = pageGeneration;
       const current = activeSessionContinuation(
@@ -3308,19 +3322,48 @@ export function SessionList() {
         }
         if (!requestIsCurrent()) return;
         const reads = [pageRead];
-        const receivedIds = new Set(
-          filterPage(pageRead.page).sessions.map((session) => session.id),
+        const received = new Map(
+          filterPage(pageRead.page).sessions.map((session) => [session.id, session]),
         );
+        // A disclosure counts rows, not sessions: runs of one automation fold
+        // into a single row, so a page of new runs can add nothing visible.
+        const loadedIds = new Set(loadedSessionsRef.current.map((session) => session.id));
+        const countNewRows = sessionGroupRowCounter(loadedSessionsRef.current);
         const newlyLoadedCount = () =>
-          [...receivedIds].filter((id) => !loadedSessionIdsRef.current.has(id)).length;
-        // Client-only groups (running/creator discovery) and overlapping
-        // discovery pages can contain no new matches. One disclosure action
-        // continues until its small display step is filled or the cursor ends.
-        while (reads.at(-1)!.page.nextCursor && newlyLoadedCount() < minimumAdditional) {
-          const read = await listPage(reads.at(-1)!.page.nextCursor!, continuationLimit);
+          deepScan
+            ? countNewRows(received.values())
+            : [...received.keys()].filter((id) => !loadedIds.has(id)).length;
+        let scanned = pageRead.page.sessions.length;
+        let continuationFailed = false;
+        // Client-only groups (running/creator discovery), overlapping
+        // discovery pages and folded runs can add no new row. One disclosure
+        // action continues, in larger pages, until its display step is filled,
+        // the cursor ends or the scan bound is reached. Quiet refreshes re-read
+        // everything clicks loaded, so the bound is per click; folding runs on
+        // the server would remove that cost.
+        while (
+          reads.at(-1)!.page.nextCursor &&
+          newlyLoadedCount() < minimumAdditional &&
+          scanned < SESSION_GROUP_DISCLOSURE_SCAN_LIMIT
+        ) {
+          let read;
+          try {
+            read = await listPage(
+              reads.at(-1)!.page.nextCursor!,
+              deepScan
+                ? Math.max(continuationLimit, SESSION_GROUP_FOLDED_PAGE_SIZE)
+                : continuationLimit,
+            );
+          } catch {
+            if (!requestIsCurrent()) return;
+            // Keep the pages already read; Retry continues after them.
+            continuationFailed = true;
+            break;
+          }
           if (!requestIsCurrent()) return;
           reads.push(read);
-          for (const session of filterPage(read.page).sessions) receivedIds.add(session.id);
+          scanned += read.page.sessions.length;
+          for (const session of filterPage(read.page).sessions) received.set(session.id, session);
         }
         const page = filterPage(reads.at(-1)!.page);
         const pageReadGeneration = pageRead.readGeneration;
@@ -3376,11 +3419,17 @@ export function SessionList() {
           }
           return new Map(states).set(group.key, {
             ...next,
+            ...(continuationFailed ? { failed: true } : {}),
             sessions: next.sessions.filter(
               (session) => !deletedRootIds.current.has(session.rootSessionId ?? session.id),
             ),
           });
         });
+        if (continuationFailed) {
+          if (announce)
+            setAnnouncement(`Older sessions in ${group.label} did not load. Retry is available.`);
+          return { exhausted: false, added: newlyLoaded, failed: true };
+        }
         if (announce)
           setAnnouncement(
             newlyLoaded > 0
@@ -3594,13 +3643,48 @@ export function SessionList() {
     const visibleCount = visibleCountForGroup(group.key);
     const fillCount = fillCountForGroup(group.key);
     const hiddenLocally = !search && nodes !== undefined && nodes.length > visibleCount;
-    if (!hasMore && !hiddenLocally && !continuation.failed && !groupLoading) return undefined;
+    // Only a window the person opened collapses, and only when collapsing
+    // hides a row: automatic fill is layout and stays.
+    const expandedByPerson =
+      !search &&
+      nodes !== undefined &&
+      baseCountForGroup(group.key) > SESSION_GROUP_VISIBLE_STEP &&
+      Math.min(nodes.length, visibleCount) > SESSION_GROUP_VISIBLE_STEP + fillCount;
+    if (!hasMore && !hiddenLocally && !continuation.failed && !groupLoading && !expandedByPerson)
+      return undefined;
     return {
       group,
       hasMore: hasMore || hiddenLocally || continuation.failed,
       loading: groupLoading,
       failed: continuation.failed,
       isCurrent: () => paginationIdentity.current.generation === pageGeneration,
+      ...(expandedByPerson
+        ? {
+            onShowLess: () => {
+              const holds =
+                fillHolds.current.generation === pageGeneration
+                  ? fillHolds.current.counts
+                  : new Map<string, number>();
+              holds.set(group.key, fillCount);
+              fillHolds.current = { generation: pageGeneration, counts: holds };
+              setArchiveWindowReductions((current) => {
+                const counts = new Map(current.counts);
+                counts.delete(group.key);
+                return { ...current, counts };
+              });
+              setGroupWindows((current) => {
+                const counts = new Map(
+                  current.generation === pageGeneration && current.memoryId === groupWindowMemoryId
+                    ? current.counts
+                    : restoredGroupWindows,
+                );
+                counts.delete(group.key);
+                return { generation: pageGeneration, memoryId: groupWindowMemoryId, counts };
+              });
+              setAnnouncement(`Showing fewer sessions in ${group.label}.`);
+            },
+          }
+        : {}),
       ...(nodes && !search
         ? {
             revealCount:
@@ -3627,6 +3711,8 @@ export function SessionList() {
         // A current failure keeps its Retry control, but never advances the
         // disclosure window. Stale/no-op loads still return no focus outcome.
         if (result.failed) return false;
+        if (fillHolds.current.generation === pageGeneration)
+          fillHolds.current.counts.delete(group.key);
         setArchiveWindowReductions((current) => {
           const counts = new Map(current.counts);
           counts.delete(group.key);
@@ -3713,6 +3799,23 @@ export function SessionList() {
           };
           return showEmptyGroups ? [bucket] : [];
         });
+  // Ungrouped, the list has no visible heading to right-click, so the Session
+  // view menu offers its Show less instead.
+  const ungroupedBucket = browseGroupBy === "none" ? renderedGroupedBuckets[0] : undefined;
+  const ungroupedPaginationGroup = ungroupedBucket
+    ? paginationGroupForBucket(ungroupedBucket)
+    : null;
+  const ungroupedPagination =
+    ungroupedBucket && ungroupedPaginationGroup
+      ? paginationForGroup(ungroupedPaginationGroup, nextCursor, false, ungroupedBucket.sessions)
+      : undefined;
+  const ungroupedShowLess =
+    ungroupedBucket && ungroupedPagination?.onShowLess && !ungroupedPagination.loading
+      ? () => {
+          ungroupedPagination.onShowLess?.();
+          revealSessionGroupControl(sessionGroupSectionId(ungroupedBucket.label));
+        }
+      : undefined;
 
   // Expanded, windowed groups in rendered (top-down) order. Spare rail height
   // fills these before any "Show more" control is needed.
@@ -3821,7 +3924,14 @@ export function SessionList() {
     const generation = fillGenerationRef.current;
     setGroupFill((current) => {
       const counts = current.generation === generation ? current.counts : new Map<string, number>();
-      const next = planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink);
+      const holds = fillHolds.current.generation === generation ? fillHolds.current.counts : null;
+      // A held group keeps its fill; the spare rows go on to the next group.
+      const targets = holds?.size
+        ? fillTargetsRef.current.map((target) =>
+            holds.has(target.key) ? { ...target, maxFill: holds.get(target.key) } : target,
+          )
+        : fillTargetsRef.current;
+      const next = planSessionGroupFill(targets, counts, freeRows, shrink);
       return current.generation === generation && sameSessionGroupFill(counts, next)
         ? current
         : { generation, counts: next };
@@ -3897,7 +4007,10 @@ export function SessionList() {
       const request = `${pageGeneration}:${target.loaded}:${visible}`;
       if (fillRequests.current.get(target.key) === request) continue;
       fillRequests.current.set(target.key, request);
-      void loadMoreInGroup(target.group, false, visible - target.loaded, false);
+      // A restored window is one the person opened: until its rows are back
+      // it reads past folded runs. Later layout-only growth stays shallow.
+      const deepScan = restored && target.loaded < target.base;
+      void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);
     }
   }, [fillCountForGroup, fillSignature, loadMoreInGroup, pageGeneration]);
 
@@ -4230,6 +4343,12 @@ export function SessionList() {
                   onAppsPlacementChange={shellSlots.onAppsPlacementChange}
                 />
                 <DropdownMenuSeparator />
+                {ungroupedShowLess ? (
+                  <DropdownMenuItem onSelect={ungroupedShowLess}>
+                    <ChevronsDownUpIcon aria-hidden="true" />
+                    Show less
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem
                   onSelect={() =>
                     void navigate({
@@ -4469,14 +4588,16 @@ export function SessionList() {
                             bucket.sessions,
                           )}
                           pagination={
-                            paginationGroup
-                              ? paginationForGroup(
-                                  paginationGroup,
-                                  nextCursor,
-                                  browseGroupBy === "creator",
-                                  bucket.sessions,
-                                )
-                              : undefined
+                            bucket === ungroupedBucket
+                              ? ungroupedPagination
+                              : paginationGroup
+                                ? paginationForGroup(
+                                    paginationGroup,
+                                    nextCursor,
+                                    browseGroupBy === "creator",
+                                    bucket.sessions,
+                                  )
+                                : undefined
                           }
                           localDeliveryAttention={localDeliveryAttention}
                           flat={flat}
@@ -4657,6 +4778,8 @@ type SessionGroupPaginationProps = {
   isCurrent: () => boolean;
   revealCount?: number | undefined;
   onLoadMore: (group: SessionPaginationGroup) => Promise<boolean | void>;
+  /** Collapses a window the person expanded back to its first rows. */
+  onShowLess?: (() => void) | undefined;
 };
 
 function SessionGroupPaginationControl(
@@ -4665,8 +4788,17 @@ function SessionGroupPaginationControl(
     fallbackFocusId?: string | undefined;
   },
 ) {
-  const { failed, fallbackFocusId, group, hasMore, isCurrent, loading, onLoadMore, revealCount } =
-    props;
+  const {
+    failed,
+    fallbackFocusId,
+    group,
+    hasMore,
+    isCurrent,
+    loading,
+    onLoadMore,
+    onShowLess,
+    revealCount,
+  } = props;
   const buttonRef = useRef<HTMLButtonElement>(null);
   const groupRef = useRef(group);
   groupRef.current = group;
@@ -4768,44 +4900,49 @@ function SessionGroupPaginationControl(
   const isActiveGroup = group.kind === "activity" && group.group === "active";
 
   const action = loading ? "Loading" : failed ? "Retry" : "Load";
+  // A fully shown group has no control; its header still offers Show less.
+  if (!hasMore && !loading && !failed) return null;
   return (
     <div className={cn("px-2 py-1 text-center", props.className)}>
-      <button
-        ref={buttonRef}
-        type="button"
-        disabled={loading || !hasMore}
-        aria-label={
-          revealCount !== undefined
+      <ShowLessContextMenu onShowLess={onShowLess} disabled={loading}>
+        <button
+          ref={buttonRef}
+          type="button"
+          disabled={loading || !hasMore}
+          data-show-more-for={fallbackFocusId}
+          aria-label={
+            revealCount !== undefined
+              ? loading
+                ? `Loading sessions in ${group.label}`
+                : failed
+                  ? `Retry sessions in ${group.label}`
+                  : `Show ${revealCount} more sessions in ${group.label}`
+              : `${action} older sessions in ${group.label}`
+          }
+          onClick={() => void loadWithFocus()}
+          className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+        >
+          {revealCount !== undefined
             ? loading
-              ? `Loading sessions in ${group.label}`
+              ? "Loading…"
               : failed
-                ? `Retry sessions in ${group.label}`
-                : `Show ${revealCount} more sessions in ${group.label}`
-            : `${action} older sessions in ${group.label}`
-        }
-        onClick={() => void loadWithFocus()}
-        className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
-      >
-        {revealCount !== undefined
-          ? loading
-            ? "Loading…"
-            : failed
-              ? "Retry"
-              : `Show ${revealCount} more`
-          : isActiveGroup
-            ? loading
-              ? "Checking older active sessions…"
-              : `${action} older active sessions`
-            : loading
-              ? "Loading older…"
-              : failed
-                ? "Retry older"
-                : group.kind === "creatorDiscovery"
-                  ? "Show more creators"
-                  : group.kind === "results"
-                    ? "Load older sessions"
-                    : "Load older"}
-      </button>
+                ? "Retry"
+                : `Show ${revealCount} more`
+            : isActiveGroup
+              ? loading
+                ? "Checking older active sessions…"
+                : `${action} older active sessions`
+              : loading
+                ? "Loading older…"
+                : failed
+                  ? "Retry older"
+                  : group.kind === "creatorDiscovery"
+                    ? "Show more creators"
+                    : group.kind === "results"
+                      ? "Load older sessions"
+                      : "Load older"}
+        </button>
+      </ShowLessContextMenu>
       {failed ? (
         <p role="status" className="mt-1 text-2xs text-status-failed">
           Older sessions in this group didn&apos;t load.
@@ -4813,6 +4950,55 @@ function SessionGroupPaginationControl(
       ) : null}
     </div>
   );
+}
+
+/**
+ * Show less lives in a context menu (right-click, control-click or a touch
+ * long-press) on a group's Show more control and header, so the list keeps a
+ * single visible control. The menu is offered only when collapsing hides rows.
+ * Props and ref from an outer `asChild` trigger (a tooltip) reach the child.
+ */
+const ShowLessContextMenu = /* @__PURE__ */ forwardRef<
+  HTMLElement,
+  Omit<ComponentPropsWithoutRef<typeof ContextMenuTrigger>, "asChild" | "disabled" | "children"> & {
+    onShowLess?: (() => void) | undefined;
+    // A Show more still loading would reopen the window this collapses.
+    disabled?: boolean | undefined;
+    children: ReactElement;
+  }
+>(function ShowLessContextMenu({ onShowLess, disabled, children, ...triggerProps }, ref) {
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        {...triggerProps}
+        ref={ref}
+        asChild
+        disabled={!onShowLess || Boolean(disabled)}
+      >
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent>
+        <ContextMenuItem onSelect={() => onShowLess?.()}>
+          <ChevronsDownUpIcon aria-hidden="true" />
+          Show less
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
+  );
+});
+
+function sessionGroupSectionId(label: string, sectionId?: string) {
+  return `session-group-${sectionId ?? label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+}
+
+/** After Show less, keep the reader at the group whose rows just shrank. */
+function revealSessionGroupControl(sectionId: string) {
+  requestAnimationFrame(() => {
+    const target =
+      document.querySelector<HTMLElement>(`[data-show-more-for="${CSS.escape(sectionId)}"]`) ??
+      document.getElementById(sectionId);
+    target?.scrollIntoView?.({ block: "nearest" });
+  });
 }
 
 function SessionGroup(props: {
@@ -4871,9 +5057,7 @@ function SessionGroup(props: {
 }) {
   const [sessionDragOver, setSessionDragOver] = useState(false);
   const moveSite = useContext(SiteRowActionsContext)?.move;
-  const sectionId = `session-group-${
-    props.sectionId ?? props.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")
-  }`;
+  const sectionId = sessionGroupSectionId(props.label, props.sectionId);
   const sectionExpanded = props.channelHeader ? Boolean(props.sectionExpanded) : true;
   const loadedSummary = summarizeRailNodes(props.nodes, props.localDeliveryAttention);
   const summary = props.completeCounts
@@ -4893,42 +5077,54 @@ function SessionGroup(props: {
   const treeExpanded = sectionExpanded ? props.expanded : EMPTY_SESSION_IDS;
   const projectDescription = props.project?.description?.trim() || null;
   const projectDescriptionId = useId();
+  const paginationShowLess = props.pagination?.onShowLess;
+  const showLessDisabled = Boolean(props.pagination?.loading);
+  // A collapsed section shows none of its rows, so there is nothing to hide.
+  const showLess =
+    paginationShowLess && sectionExpanded
+      ? () => {
+          paginationShowLess();
+          revealSessionGroupControl(sectionId);
+        }
+      : undefined;
   const sectionToggle = (
-    <button
-      id={sectionId}
-      type="button"
-      aria-expanded={sectionExpanded}
-      aria-controls={renderedNodes.length > 0 ? `${sectionId}-sessions` : undefined}
-      onClick={props.onToggleSection}
-      // A described project explains itself in a tooltip instead.
-      title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
-      aria-describedby={projectDescription ? projectDescriptionId : undefined}
-      className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-fg"
-    >
-      <span className="flex w-4 shrink-0 items-center">
-        <ProjectGlyph project={props.project} open={sectionExpanded} />
-      </span>
-      <span className="min-w-0 flex-1 truncate">{props.label}</span>
-      {props.project?.visibility === "private" ? (
-        <>
-          <LockIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
-          <span className="sr-only">Only me</span>
-        </>
-      ) : null}
-      {props.showSummary !== false ? (
-        // The row's actions sit where the summary is, on the translucent
-        // hover wash, so the summary steps aside while they show.
-        <span
-          className={cn(
-            "inline-flex shrink-0",
-            (props.project || props.allowNewSession !== false) &&
-              "group-hover/section:invisible group-focus-within/section:invisible pointer-coarse:invisible",
-          )}
-        >
-          <RailTrailingMetadata summary={summary} />
+    <ShowLessContextMenu onShowLess={showLess} disabled={showLessDisabled}>
+      <button
+        id={sectionId}
+        type="button"
+        aria-expanded={sectionExpanded}
+        aria-controls={renderedNodes.length > 0 ? `${sectionId}-sessions` : undefined}
+        onClick={props.onToggleSection}
+        // A described project explains itself in a tooltip instead.
+        title={projectDescription ? undefined : `${summary.label} · ${summary.total} total`}
+        aria-describedby={projectDescription ? projectDescriptionId : undefined}
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 py-1 pl-1.5 text-left text-sm font-normal text-fg"
+      >
+        <span className="flex w-4 shrink-0 items-center">
+          <ProjectGlyph project={props.project} open={sectionExpanded} />
         </span>
-      ) : null}
-    </button>
+        <span className="min-w-0 flex-1 truncate">{props.label}</span>
+        {props.project?.visibility === "private" ? (
+          <>
+            <LockIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
+            <span className="sr-only">Only me</span>
+          </>
+        ) : null}
+        {props.showSummary !== false ? (
+          // The row's actions sit where the summary is, on the translucent
+          // hover wash, so the summary steps aside while they show.
+          <span
+            className={cn(
+              "inline-flex shrink-0",
+              (props.project || props.allowNewSession !== false) &&
+                "group-hover/section:invisible group-focus-within/section:invisible pointer-coarse:invisible",
+            )}
+          >
+            <RailTrailingMetadata summary={summary} />
+          </span>
+        ) : null}
+      </button>
+    </ShowLessContextMenu>
   );
   return (
     <div role="group" aria-label={props.label} className="mb-1.5 min-w-0">
@@ -5050,6 +5246,12 @@ function SessionGroup(props: {
                   />
                   {props.project.pinned ? "Unpin project" : "Pin project"}
                 </DropdownMenuItem>
+                {showLess && !showLessDisabled ? (
+                  <DropdownMenuItem onSelect={showLess}>
+                    <ChevronsDownUpIcon aria-hidden="true" />
+                    Show less
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem
                   variant="destructive"
@@ -5077,17 +5279,20 @@ function SessionGroup(props: {
           ) : null}
         </div>
       ) : (
-        <p
-          id={sectionId}
-          tabIndex={-1}
-          className={
-            props.hideHeading
-              ? "sr-only"
-              : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
-          }
-        >
-          {props.label}
-        </p>
+        <ShowLessContextMenu onShowLess={showLess} disabled={showLessDisabled}>
+          <p
+            id={sectionId}
+            // Reachable by Tab only while its menu has something to offer.
+            tabIndex={showLess && !showLessDisabled && !props.hideHeading ? 0 : -1}
+            className={
+              props.hideHeading
+                ? "sr-only"
+                : "px-1.5 pb-0.5 pt-2 text-2xs font-normal uppercase tracking-wider text-fg-muted"
+            }
+          >
+            {props.label}
+          </p>
+        </ShowLessContextMenu>
       )}
       {renderedNodes.length > 0 ? (
         <div
@@ -5125,7 +5330,11 @@ function SessionGroup(props: {
         <p className="px-6 py-2 text-xs text-fg-subtle">{props.emptyLabel}</p>
       ) : null}
       {sectionExpanded && props.pagination ? (
-        <SessionGroupPaginationControl {...props.pagination} fallbackFocusId={sectionId} />
+        <SessionGroupPaginationControl
+          {...props.pagination}
+          onShowLess={showLess}
+          fallbackFocusId={sectionId}
+        />
       ) : null}
     </div>
   );

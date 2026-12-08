@@ -1,5 +1,84 @@
 # @opengeni/browserd
 
+## 0.4.72
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/interaction@6.47.0
+
+## 0.4.71
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/interaction@6.46.1
+
+## 0.4.70
+
+### Patch Changes
+
+- e512907: A computer-use batch that fills a field and then presses a button or key now checks the field before that press. Before, a text, number or date field, a checkbox or a switch was only checked when nothing that could submit the form came after it in the batch, so "fill the email, press Continue" went ahead even when the app had thrown the value away. Safari does this on React sign-in forms. The batch now reads the window right before the first press or key that follows such a write. If the write did not take, the batch stops there with "Action N of the batch ran, but the text field … still reads …. The batch stopped there", and the press is never sent. If it took, the remaining steps continue on the same elements in the new reading. A checkbox or switch is now also checked when only other fields are filled after it.
+- d93ffd4: An accessibility state too long to keep whole now ends in "…". A state holds at most 128 characters, and a longer one, such as the `url=` of a page or link with a long address, was cut without any mark. It then looked like a complete value, and a cut address copied from it led to a page that does not exist. The page's exact address stays available from the tab's own metadata.
+- 84ffd17: A navigate to a URL the browser saves as a file now completes, with the tab kept on its page and the file among the session's downloads, instead of failing with net::ERR_ABORTED.
+- 0805334: A navigation that the browser cancels because the machine's network changed (`net::ERR_NETWORK_CHANGED`) now loads once more, as the browser's own error page would, instead of leaving the tab on the error page with an unknown outcome. On Linux, Chromium cancels loads that are still connecting whenever any interface gains or loses an address, which includes a container's bridge or veth starting or stopping on the machine. A second network change during the reload still fails the navigation as before.
+- b9f59f6: A browser opened on a first page whose server never answers (for example a sign-in redirect whose next hop hangs) now opens on the browser's timed-out error page, with the notice "initialUrl did not load (net::ERR_TIMED_OUT)", instead of failing to start after 20 seconds. The tab can be used, navigated or closed at once, as when the first page fails to load for any other reason.
+- 37b5b8c: A managed browser no longer runs until the machine reboots when no controller takes it over. A browser handed off at shutdown, or left behind by a controller that was killed, now exits on its own once its lease lapses: when its successor would have stopped it as idle, or about twelve minutes after its controller last renewed it. A successor that adopts the browser renews the lease and keeps its live tabs as before. Isolated Linux desktops and Lightpanda servers left by a killed controller now stop the same way, and on Windows a managed browser now exits with its controller.
+- 1073c25: Resuming a browser from its checkpoint no longer fails when a saved tab's website does not answer: the tab is kept on the browser's own timed-out error page with its URL, like a saved tab whose host is unreachable. Tabs the browser reopens from its last session are loaded on first use instead of being reported as crashed. Managed Chromium no longer reloads an error page by itself, which re-asked a silent website and held every read of the tab until the read timed out as "not responding".
+- e512907: Observing a computer window whose picture cannot be taken (for example while a dialog sticks out past it) now returns its elements with a note saying why there is no screenshot, instead of failing the whole observation. A window that cannot be read even when tried again is refused with its own explanation instead of a generic "workspace temporarily unavailable — retry".
+- e512907: A computer action's result now names the frame of the screenshot last shown, not the capture the action took to send its input. A click captures the window at full size and returns no image of it, while a screenshot is usually scaled down, so a second click sent on the frame named in the first click's result, with the pixels of the screenshot the agent was looking at, landed somewhere else (on a Simulator window shown at 360x768 but 444x948 natively, about 30 pixels off). Observations and results now name only frames an image was returned for. Pointer input still scales into the latest capture as before.
+- 6994940: A computer-use batch whose first action types right after a pointer click now types at that click's point when no field shows keyboard focus, as a single type action already did. This lets a batch type into screens with no accessibility text fields, such as virtual machine windows and device simulators.
+- 3732797: Computer use builds its CUA worker from the fork rebased on upstream CUA 0.68.0, and the SDK transport is 0.68.0. Windows gets upstream's recent work: running built-in UWP apps such as Calculator are recognised, agent-cursor labels are clearer, element targeting refuses a stale read, and startup errors are logged. Apps the Windows worker launches now get the account's default environment (USERPROFILE, PROGRAMFILES and the rest), so apps that look up their config directories, such as a browser's native messaging hosts, work. The fork's own macOS fixes, run_steps batching and caller names and avatars on agent cursors are kept. The bundled desktop tool catalogs are regenerated from the new worker. Upstream's escalate_session and get_session_state are gone; computer use never called them. On macOS, desktop-scope text typed into a frontmost app that forwards key codes to a guest (a virtual machine window, Screen Sharing, the iOS Simulator, iPhone Mirroring) now goes out as physical keys, instead of arriving as repeated "a".
+- e512907: A keyboard shortcut that opens a window on macOS, such as cmd+n, now returns that window's observation. CUA runs the shortcut as the menu command behind it, which confirms nothing and opens the window only after it returns, so the result used to show the old window unchanged and say the input may not have taken effect. When a key press comes back unconfirmed and its window reads as before, the backend now waits up to 600 ms for a new window of the same app. If exactly one appears, and it is not a sheet, the action reports that it opened that window. Two new windows, another app's window, or a press that changed its own window keep the original target.
+- e512907: A Mac window that macOS shows on screen but accessibility does not (some system prompts and panels) is now read from its screenshot, with no elements, instead of failing the observation as a stale target. Background input to it is still refused, since it could reach another window of the app, and the refusal now says the window is on screen and what to do instead, rather than claiming the window is no longer on screen.
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/interaction@6.46.0
+
+## 0.4.69
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/interaction@6.45.1
+
+## 0.4.68
+
+### Patch Changes
+
+- ec7ba6a: On macOS, the first reading of a Chromium-based app's window (Chrome, Edge, Electron apps) is now read again until two readings agree, for up to 5 seconds, before it is returned. Chromium builds its page accessibility only once something first reads the app and keeps rebuilding it for a few seconds; a page element pressed in that time reported the press delivered while the page never acted on it. Each app process pays this once; other apps and later readings are read once, as before.
+- 25f7924: Typing into a Tart virtual machine window now reaches the guest as the typed text. The CUA driver sent each character as a Unicode payload on the A key, which Tart passes to the guest as the key itself, so text arrived as a row of "a" while the receipt counted every character as sent. The pinned driver now types into Tart as physical US-keyboard keys, as it already did for Screen Sharing, the iOS Simulator and UTM, and every forwarded modifier carries its left key's device bit, which Tart reads instead of the general Shift or Control flag.
+- e425750: Typing with mode "keys" now sends key events at least 15 ms apart, Shift included. Remote-desktop viewers forward each key at once, and a remote side such as QEMU's VNC server takes one key event per 10 ms and drops events past its queue limit, so long typed lines arrived late and with characters missing.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/interaction@6.45.0
+
 ## 0.4.67
 
 ### Patch Changes

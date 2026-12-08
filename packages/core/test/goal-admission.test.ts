@@ -177,7 +177,8 @@ test("Resume preserves policy denials instead of choosing a fallback model", asy
 });
 
 test("Resume pauses a credit model when the workspace turned Opengeni credits off", async () => {
-  const value = fixture(testSettings().openaiModel);
+  const settings = testSettings({ usageLimitsMode: "managed" });
+  const value = fixture(settings.openaiModel, settings);
   value.policy.mockResolvedValue({
     allowedProviders: null,
     allowedModels: null,
@@ -185,6 +186,16 @@ test("Resume pauses a credit model when the workspace turned Opengeni credits of
   } as never);
   await expect(value.resume()).rejects.toThrow("Credits are turned off");
   expect(value.admission).not.toHaveBeenCalled();
+});
+
+test("Resume ignores the credit switch where the deployment bills no credits", async () => {
+  const value = fixture(testSettings({ billingMode: "disabled" }).openaiModel);
+  value.policy.mockResolvedValue({
+    allowedProviders: null,
+    allowedModels: null,
+    allowCreditModels: false,
+  } as never);
+  await expect(value.resume()).resolves.toBeUndefined();
 });
 
 test("Resume keeps a subscription model running when Opengeni credits are off", async () => {

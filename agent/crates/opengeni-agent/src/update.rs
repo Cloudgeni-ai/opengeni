@@ -722,6 +722,7 @@ mod tests {
                 relay_url: String::new(),
                 relay_token: String::new(),
                 update_pubkey: String::new(),
+                control_verification_keys: Vec::new(),
                 consented_whole_machine: true,
                 consented_screen_control: false,
                 update_channel: channel.to_string(),

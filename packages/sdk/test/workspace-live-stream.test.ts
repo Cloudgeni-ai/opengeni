@@ -66,6 +66,20 @@ describe("streamWorkspaceLiveEvents", () => {
     });
     expect(parseWorkspaceLiveEvent(JSON.stringify({ ...hint, siteSessionIds: [1] }))).toEqual(hint);
   });
+  test("app badge hints name only the workspace", () => {
+    expect(
+      parseWorkspaceLiveEvent(
+        JSON.stringify({
+          type: "workspace.apps.badges.changed",
+          workspaceId: WORKSPACE_ID,
+          appId: "x",
+        }),
+      ),
+    ).toEqual({ type: "workspace.apps.badges.changed", workspaceId: WORKSPACE_ID });
+    expect(
+      parseWorkspaceLiveEvent(JSON.stringify({ type: "workspace.apps.badges.changed" })),
+    ).toBeNull();
+  });
   test("transient list hints never advance either replay cursor", async () => {
     const opens: number[][] = [];
     const hints: WorkspaceLiveEvent[] = [];

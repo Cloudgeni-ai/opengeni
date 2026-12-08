@@ -29,6 +29,17 @@ function publicTablesCreatedBy(sql: string): string[] {
   return tables;
 }
 
+function privateTablesCreatedBy(sql: string): string[] {
+  const tables: string[] = [];
+  for (const match of withoutComments(sql).matchAll(createTablePattern)) {
+    const parts = match[1]!.split(/\s*\.\s*/).map(unquote);
+    if (parts.length === 2 && parts[0] === "opengeni_private") {
+      tables.push(`opengeni_private.${parts[1]!}`);
+    }
+  }
+  return tables;
+}
+
 function privateFunctionsCreatedBy(sql: string): string[] {
   return [...withoutComments(sql).matchAll(createPrivateFunctionPattern)].map((match) =>
     unquote(match[1]!),
@@ -79,6 +90,14 @@ export function publicTablesCreatedAfter(boundary: string, inclusive: boolean): 
 }
 
 /**
+ * `opengeni_private` tables (named `opengeni_private.<name>`) first created by migration files
+ * after `boundary` (or at it, when `inclusive`).
+ */
+export function privateTablesCreatedAfter(boundary: string, inclusive: boolean): string[] {
+  return createdAfter(boundary, inclusive, privateTablesCreatedBy);
+}
+
+/**
  * `opengeni_private` functions (names without arguments) first created by migration files after
  * `boundary` (or at it, when `inclusive`).
  */
@@ -105,7 +124,10 @@ export function postureBeforeMigration(
 ): RuntimeDatabasePostureOptions {
   return {
     ...options,
-    tablesCreatedByLaterMigrations: publicTablesCreatedAfter(migration, true),
+    tablesCreatedByLaterMigrations: [
+      ...publicTablesCreatedAfter(migration, true),
+      ...privateTablesCreatedAfter(migration, true),
+    ],
     routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(migration, true),
     targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(migration, true),
   };
@@ -118,7 +140,10 @@ export function postureThroughMigration(
 ): RuntimeDatabasePostureOptions {
   return {
     ...options,
-    tablesCreatedByLaterMigrations: publicTablesCreatedAfter(migration, false),
+    tablesCreatedByLaterMigrations: [
+      ...publicTablesCreatedAfter(migration, false),
+      ...privateTablesCreatedAfter(migration, false),
+    ],
     routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(migration, false),
     targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(migration, false),
   };

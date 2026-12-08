@@ -25,8 +25,13 @@ import * as schema from "./schema";
 
 /** Attempt-local read results, never a cross-turn credential or authority cache. */
 export type ModelProviderExecutionInputs = {
+  /** The scope these inputs were read for. */
+  accountId: string;
+  workspaceId: string;
   claudeSubscriptionEnabled: boolean;
   loadOrganizationCredentials: boolean;
+  /** Whether exhausted organization Anthropic API keys were offered again. */
+  recheckExhaustedAnthropicKeys?: boolean;
   workspaceModels: Record<WorkspaceCustomModelProviderKind, WorkspaceProviderCustomModel[]>;
   organizationModels: Record<
     OrganizationModelCatalogProviderKind,
@@ -57,7 +62,40 @@ export type ModelProviderExecutionInputs = {
  * Read the full execution catalog in one scoped transaction. Selected workspace
  * credentials still use the normal live broker and model-access check afterwards.
  * Keep organization model queries unchanged: their row order feeds the catalog.
+ *
+ * The reads are independent, so they are issued together and the connection
+ * pipelines them, one round trip instead of one per read. Every read settles
+ * before a failure is raised, and the first failure in read order is thrown.
  */
+/**
+ * Raise a failure among reads that were in flight together on one
+ * transaction. Once one statement fails, the transaction's other statements
+ * fail with "current transaction is aborted" (25P02), and one of those may
+ * belong to a read listed earlier; the first other failure, in read order, is
+ * the cause.
+ */
+function throwFirstCause(reads: readonly PromiseSettledResult<unknown>[]): void {
+  const failures = reads.filter(
+    (read): read is PromiseRejectedResult => read.status === "rejected",
+  );
+  if (failures.length === 0) return;
+  throw (failures.find((read) => !transactionAborted(read.reason)) ?? failures[0]!).reason;
+}
+
+/** A read that {@link throwFirstCause} found fulfilled. */
+function settledValue<T>(read: PromiseSettledResult<T>): T {
+  return (read as PromiseFulfilledResult<T>).value;
+}
+
+function transactionAborted(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current && typeof current === "object" && depth < 5; depth += 1) {
+    if ((current as { code?: unknown }).code === "25P02") return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export async function loadModelProviderExecutionInputs(
   db: Database,
   input: {
@@ -65,10 +103,10 @@ export async function loadModelProviderExecutionInputs(
     workspaceId: string;
     claudeSubscriptionEnabled: boolean;
     loadOrganizationCredentials: boolean;
+    recheckExhaustedAnthropicKeys?: boolean;
   },
 ): Promise<ModelProviderExecutionInputs> {
   return await withRlsContext(db, input, async (scopedDb) => {
-    const euOnly = await isWorkspaceEuOnlyInScope(scopedDb, input);
     const kinds: WorkspaceCustomModelProviderKind[] = [
       "vercel_gateway",
       "openrouter",
@@ -76,15 +114,87 @@ export async function loadModelProviderExecutionInputs(
       "anthropic",
       ...(input.claudeSubscriptionEnabled ? ["claude_subscription" as const] : []),
     ];
-    const workspaceModels = await listWorkspaceProviderCustomModelsByKindInScope(scopedDb, {
-      ...input,
-      providerKinds: kinds,
-    });
-    const workspaceConnections = await listConnectionsMetadataInScope(
-      scopedDb,
-      input.workspaceId,
-      null,
-    );
+    // Organization-only kinds: a workspace's own OpenAI or Azure key is a
+    // direct connection, not a custom-model provider.
+    const organizationKinds = [...kinds, "openai" as const, "azure_openai" as const];
+    const [
+      euOnlyRead,
+      workspaceModelsRead,
+      workspaceConnectionsRead,
+      organizationModelsRead,
+      credentialRowsRead,
+      compatibleEndpointsRead,
+    ] = await Promise.allSettled([
+      isWorkspaceEuOnlyInScope(scopedDb, input),
+      listWorkspaceProviderCustomModelsByKindInScope(scopedDb, {
+        ...input,
+        providerKinds: kinds,
+      }),
+      listConnectionsMetadataInScope(scopedDb, input.workspaceId, null),
+      Promise.allSettled(
+        organizationKinds.map(
+          async (providerKind) =>
+            await scopedDb
+              .select()
+              .from(schema.organizationModelProviderCustomModels)
+              .where(
+                and(
+                  eq(schema.organizationModelProviderCustomModels.accountId, input.accountId),
+                  eq(schema.organizationModelProviderCustomModels.providerKind, providerKind),
+                  isNull(schema.organizationModelProviderCustomModels.retiredAt),
+                ),
+              ),
+        ),
+      ).then((reads) => {
+        throwFirstCause(reads);
+        return reads.map(settledValue);
+      }),
+      (async () =>
+        input.loadOrganizationCredentials
+          ? await scopedDb
+              .select({
+                providerKind: schema.organizationModelProviderConnections.providerKind,
+                credentialEncrypted:
+                  schema.organizationModelProviderConnections.credentialEncrypted,
+                endpoint: schema.organizationModelProviderConnections.endpoint,
+                authMethod: schema.organizationModelProviderConnections.authMethod,
+                version: schema.organizationModelProviderConnections.version,
+                apiKeyMembers: schema.organizationModelProviderConnections.apiKeyMembers,
+                apiKeyCreditRefusals:
+                  schema.organizationModelProviderConnections.apiKeyCreditRefusals,
+              })
+              .from(schema.organizationModelProviderConnections)
+              .where(
+                and(
+                  eq(schema.organizationModelProviderConnections.accountId, input.accountId),
+                  eq(schema.organizationModelProviderConnections.status, "active"),
+                  inArray(schema.organizationModelProviderConnections.providerKind, [
+                    "vercel_gateway",
+                    "openrouter",
+                    "opper",
+                    "anthropic",
+                    "openai",
+                    "azure_openai",
+                  ]),
+                ),
+              )
+          : [])(),
+      listOrganizationCompatibleEndpointsInScope(scopedDb, {
+        accountId: input.accountId,
+        includeCredentials: input.loadOrganizationCredentials,
+      }),
+    ]);
+    throwFirstCause([
+      euOnlyRead,
+      workspaceModelsRead,
+      workspaceConnectionsRead,
+      organizationModelsRead,
+      credentialRowsRead,
+      compatibleEndpointsRead,
+    ]);
+    const euOnly = settledValue(euOnlyRead);
+    const workspaceModels = settledValue(workspaceModelsRead);
+    const workspaceConnections = settledValue(workspaceConnectionsRead);
     const organizationModels: ModelProviderExecutionInputs["organizationModels"] = {
       vercel_gateway: [],
       openrouter: [],
@@ -94,74 +204,40 @@ export async function loadModelProviderExecutionInputs(
       openai: [],
       azure_openai: [],
     };
-    // Organization-only kinds: a workspace's own OpenAI or Azure key is a
-    // direct connection, not a custom-model provider.
-    for (const providerKind of [...kinds, "openai" as const, "azure_openai" as const]) {
-      const rows = await scopedDb
-        .select()
-        .from(schema.organizationModelProviderCustomModels)
-        .where(
-          and(
-            eq(schema.organizationModelProviderCustomModels.accountId, input.accountId),
-            eq(schema.organizationModelProviderCustomModels.providerKind, providerKind),
-            isNull(schema.organizationModelProviderCustomModels.retiredAt),
-          ),
-        );
-      organizationModels[providerKind] = rows.map(mapOrganizationModelProviderCustomModel);
-    }
+    organizationKinds.forEach((providerKind, index) => {
+      organizationModels[providerKind] = settledValue(organizationModelsRead)[index]!.map(
+        mapOrganizationModelProviderCustomModel,
+      );
+    });
     const encryptedCredentials: ModelProviderExecutionInputs["encryptedCredentials"] = {};
     const organizationEndpoints: ModelProviderExecutionInputs["organizationEndpoints"] = {};
     const organizationAuthMethods: ModelProviderExecutionInputs["organizationAuthMethods"] = {};
     let organizationAnthropicApiKeys: ModelProviderExecutionInputs["organizationAnthropicApiKeys"] =
       null;
-    if (input.loadOrganizationCredentials) {
-      const rows = await scopedDb
-        .select({
-          providerKind: schema.organizationModelProviderConnections.providerKind,
-          credentialEncrypted: schema.organizationModelProviderConnections.credentialEncrypted,
-          endpoint: schema.organizationModelProviderConnections.endpoint,
-          authMethod: schema.organizationModelProviderConnections.authMethod,
-          version: schema.organizationModelProviderConnections.version,
-          apiKeyMembers: schema.organizationModelProviderConnections.apiKeyMembers,
-          apiKeyCreditRefusals: schema.organizationModelProviderConnections.apiKeyCreditRefusals,
-        })
-        .from(schema.organizationModelProviderConnections)
-        .where(
-          and(
-            eq(schema.organizationModelProviderConnections.accountId, input.accountId),
-            eq(schema.organizationModelProviderConnections.status, "active"),
-            inArray(schema.organizationModelProviderConnections.providerKind, [
-              "vercel_gateway",
-              "openrouter",
-              "opper",
-              "anthropic",
-              "openai",
-              "azure_openai",
-            ]),
-          ),
+    for (const row of settledValue(credentialRowsRead)) {
+      if (row.providerKind !== "elevenlabs" && row.providerKind !== "openai_compatible") {
+        encryptedCredentials[row.providerKind] = row.credentialEncrypted;
+      }
+      if (row.providerKind === "azure_openai" && row.endpoint) {
+        organizationEndpoints.azure_openai = row.endpoint;
+      }
+      if (row.providerKind === "azure_openai" && row.authMethod !== "api_key") {
+        organizationAuthMethods.azure_openai = row.authMethod;
+      }
+      if (row.providerKind === "anthropic") {
+        organizationAnthropicApiKeys = organizationAnthropicApiKeyPool(
+          row,
+          input.recheckExhaustedAnthropicKeys,
         );
-      for (const row of rows) {
-        if (row.providerKind !== "elevenlabs" && row.providerKind !== "openai_compatible") {
-          encryptedCredentials[row.providerKind] = row.credentialEncrypted;
-        }
-        if (row.providerKind === "azure_openai" && row.endpoint) {
-          organizationEndpoints.azure_openai = row.endpoint;
-        }
-        if (row.providerKind === "azure_openai" && row.authMethod !== "api_key") {
-          organizationAuthMethods.azure_openai = row.authMethod;
-        }
-        if (row.providerKind === "anthropic") {
-          organizationAnthropicApiKeys = organizationAnthropicApiKeyPool(row);
-        }
       }
     }
-    const organizationCompatibleEndpoints = await listOrganizationCompatibleEndpointsInScope(
-      scopedDb,
-      { accountId: input.accountId, includeCredentials: input.loadOrganizationCredentials },
-    );
+    const organizationCompatibleEndpoints = settledValue(compatibleEndpointsRead);
     return {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
       claudeSubscriptionEnabled: input.claudeSubscriptionEnabled,
       loadOrganizationCredentials: input.loadOrganizationCredentials,
+      ...(input.recheckExhaustedAnthropicKeys ? { recheckExhaustedAnthropicKeys: true } : {}),
       workspaceModels,
       workspaceConnections,
       organizationModels,

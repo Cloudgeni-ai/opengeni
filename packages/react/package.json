@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/react",
-  "version": "6.44.0",
+  "version": "6.47.0",
   "description": "React hooks and styled components for Opengeni: live session streaming, chat composer, message timeline, session status, and fleet views — token-themed (CSS variables), dark-first, built on Tailwind v4 + Radix + Motion.",
   "license": "Apache-2.0",
   "repository": {
@@ -257,6 +257,10 @@
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"
     },
+    "./chat-search": {
+      "types": "./src/chat-search.ts",
+      "default": "./src/chat-search.ts"
+    },
     "./automation-model": {
       "types": "./src/automation-model.ts",
       "default": "./src/automation-model.ts"
@@ -288,6 +292,10 @@
     "./in-chat-connect-model": {
       "types": "./src/in-chat-connect-model.ts",
       "default": "./src/in-chat-connect-model.ts"
+    },
+    "./appearance-theme": {
+      "types": "./src/appearance-theme.ts",
+      "default": "./src/appearance-theme.ts"
     },
     "./approval-review-model": {
       "types": "./src/approval-review-model.ts",

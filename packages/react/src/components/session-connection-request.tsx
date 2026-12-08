@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AuthNeededItem } from "../timeline/types";
 import { sessionAuthRecommendation } from "../session-auth-recommendation";
+import { capabilityReconnectConnectionId } from "../auth-needed-presentation";
 import {
   SessionMcpCapabilityCard,
   type SessionMcpCapabilityCardProps,
@@ -91,6 +92,11 @@ function ScopedRequest({ request, ...props }: SessionConnectionRequestProps) {
   return (
     <SessionMcpCapabilityCard
       {...props}
+      cardId={props.cardId ?? request.id}
+      // A bare notice for a lapsed account settles by that account.
+      reconnectConnectionId={
+        props.reconnectConnectionId ?? capabilityReconnectConnectionId(resolved)
+      }
       capabilityId={resolved.capability.id}
       name={resolved.capability.name}
       rationale={resolved.capability.rationale}

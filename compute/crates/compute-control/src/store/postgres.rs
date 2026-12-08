@@ -49,10 +49,11 @@ const SANDBOX_READ: &str = "id, team, spec, metadata, owner, epoch, taken, \
      class, created_ms, version, whole_epoch, lost";
 
 /// A host's row as read, with when the leader drained it while it does
-/// ([`HostRow::leader_drained_ms`]).
+/// ([`HostRow::leader_drained_ms`]), and when it took it back as too slow
+/// to drain ([`HostRow::taken_back_ms`]; `drains.rs` writes it).
 const HOST_COLUMNS: &str = "id, info, epoch, state, renewals, seq, capacity, run, restarts, \
      changed, case when state = 'draining' and drained_by = 'leader' then drained_at end \
-     as leader_drained";
+     as leader_drained, case when drained_by = 'taken_back' then drained_at end as taken_back";
 
 /// Whether the owner a sandbox write names, its parameter `param`, is
 /// lost: given up on, or not a host the store has (one given up on and
@@ -215,6 +216,7 @@ fn host_row(row: &Row) -> Result<HostRow> {
         restarts: small(row.try_get("restarts").map_err(corrupt)?)?,
         changed: small(row.try_get("changed").map_err(corrupt)?)?,
         leader_drained_ms: optional(row, "leader_drained")?,
+        taken_back_ms: optional(row, "taken_back")?,
     })
 }
 
@@ -501,8 +503,8 @@ impl PostgresStore {
         let mut rows = BTreeMap::new();
         for row in tx
             .query(
-                "select id, owner, epoch, taken, whole_epoch, lost from compute_sandboxes \
-                 where id = any($1) or owner = $2 order by id for update",
+                "select id, owner, epoch, taken, whole_epoch, lost, left_by, left_at \
+                 from compute_sandboxes where id = any($1) or owner = $2 order by id for update",
                 &[&ids, &id],
             )
             .await
@@ -515,7 +517,7 @@ impl PostgresStore {
                 taken: OwnerEpoch(small(row.get("taken"))?),
                 whole: optional(&row, "whole_epoch")?.map(OwnerEpoch),
             };
-            rows.insert(id, (ownership, lost_of(&row)?));
+            rows.insert(id, (ownership, lost_of(&row)?, lost::left_of(&row)?));
         }
         let sets_aside = register.capacity.sets_aside;
         let mut rulings: Vec<Ruling> = Vec::with_capacity(register.held.len());
@@ -523,18 +525,18 @@ impl PostgresStore {
             let row = rows.remove(name);
             let ruled = row
                 .as_ref()
-                .map(|(ownership, lost)| (*ownership, lost.as_ref()));
-            let (ruling, change) = rule(host, *held, ruled, sets_aside);
+                .map(|(ownership, lost, left)| (*ownership, lost.as_ref(), left.as_ref()));
+            let (ruling, change) = rule(host, &register.info.name, *held, ruled, sets_aside);
             match (change, row, ruling.verdict) {
                 // A reclaim: nobody took it since, so nothing was lost.
                 (Some(change), _, _) => lost::write(tx, name, change.set, None).await?,
-                (None, Some((ownership, Some(mut lost))), Wire::SetAside) => {
+                (None, Some((ownership, Some(mut lost), _)), Wire::SetAside) => {
                     lost.set_aside_ms.get_or_insert(crate::service::now_ms());
                     lost::write(tx, name, ownership, Some(&lost)).await?;
                 }
                 // Kept as it waited, under the same epoch: raised all the
                 // same, so a write read before this registration is refused.
-                (None, Some((ownership, lost)), _) if ownership.owner == Some(host) => {
+                (None, Some((ownership, lost, _)), _) if ownership.owner == Some(host) => {
                     lost::write(tx, name, ownership, lost.as_ref()).await?;
                 }
                 _ => {}
@@ -542,7 +544,7 @@ impl PostgresStore {
             rulings.push(ruling);
         }
         // What waited for it that it no longer has goes on from the store.
-        for (name, (ownership, lost)) in &rows {
+        for (name, (ownership, lost, _)) in &rows {
             if ownership.owner == Some(host) {
                 lost::write(tx, name, ownership.lose().set, lost.as_ref()).await?;
             }
@@ -717,6 +719,10 @@ impl Store for PostgresStore {
         self.drain_to_remove_now(host, at_ms).await
     }
 
+    async fn take_back_slow(&self, host: HostId, at_ms: u64) -> Result<bool> {
+        self.take_back_slow_now(host, at_ms).await
+    }
+
     async fn try_lead(&self) -> Result<Option<PostgresLead>> {
         let client = self.client().await?;
         let taken: bool = client
@@ -793,9 +799,10 @@ impl Store for PostgresStore {
                      update compute_sandboxes set metadata = $2, owner = $3, epoch = $4, \
                      taken = $5, unanswered_epoch = $6, unanswered_stamp = $7, \
                      landed_epoch = $8, landed_host_epoch = $9, landed_seq = $10, class = $11, \
-                     whole_epoch = $13, version = version + 1 where id = $1 and version = $12 \
+                     whole_epoch = $13, {}, version = version + 1 where id = $1 and version = $12 \
                      and not exists (select 1 from owner where lost) returning 1) {WRITTEN}",
-                    owner_lost(3, Some(1))
+                    owner_lost(3, Some(1)),
+                    lost::left(3, 4)
                 ),
                 &[
                     &fields.id,
@@ -1099,12 +1106,19 @@ impl Store for PostgresStore {
         self.collected_now(image, collector).await
     }
 
-    async fn registered(&self, epoch: u64, names: &[String]) -> Result<bool> {
+    async fn registered(&self, epoch: u64, names: &[String]) -> Result<Option<HostId>> {
         self.registered_now(epoch, names).await
     }
 
     async fn pointer(&self, name: &str) -> Result<Option<PointerRow>> {
         self.pointer_now(name).await
+    }
+
+    async fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>> {
+        self.sandbox_pointer_now(id).await
     }
 
     async fn write_pointer(
@@ -1114,7 +1128,19 @@ impl Store for PostgresStore {
         pointer: &[u8],
         on: Option<i64>,
     ) -> Result<Option<i64>> {
-        self.write_pointer_now(name, owner, pointer, on).await
+        self.write_pointer_now(name, None, owner, pointer, on).await
+    }
+
+    async fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: compute_fleet::Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Result<Option<i64>> {
+        self.write_pointer_now(name, Some(host), owner, pointer, on)
+            .await
     }
 
     async fn pointer_names(&self) -> Result<Vec<String>> {

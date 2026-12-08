@@ -265,7 +265,10 @@ describe("turn-capacity Prometheus alerts", () => {
       ["OpenGeniTurnFailureRatioHigh", ["opengeni_turns_total", 'outcome="failed"']],
       [
         "OpenGeniTurnRecoveryRatioHigh",
-        ["opengeni_turn_recoveries_total", 'cause!~"provider|route_change|organization_limit"'],
+        [
+          "opengeni_turn_recoveries_total",
+          'cause!~"provider|route_change|organization_limit|customer_tool_server"',
+        ],
       ],
       [
         "OpenGeniTurnWorkerDeathRecovered",
@@ -285,7 +288,30 @@ describe("turn-capacity Prometheus alerts", () => {
           "opengeni_mcp_lifecycle_operations_total",
           'policy="strict"',
           'outcome=~"failed|refused_by_policy|auth_needed"',
+          'origin!="customer"',
         ],
+      ],
+      [
+        "OpenGeniCustomerMcpStrictConnectFailed",
+        [
+          "opengeni_mcp_lifecycle_operations_total",
+          'origin="customer"',
+          'policy="strict"',
+          'outcome=~"failed|refused_by_policy|auth_needed"',
+        ],
+      ],
+      [
+        "OpenGeniCustomerMcpConnectFailureRatioHigh",
+        [
+          "opengeni_mcp_lifecycle_operations_total",
+          'origin="customer"',
+          'phase="connect"',
+          'outcome!~"refused_by_policy|auth_needed"',
+        ],
+      ],
+      [
+        "OpenGeniCustomerMcpToolFailureRatioHigh",
+        ["opengeni_mcp_tool_calls_total", 'origin="customer"', 'outcome!="rejected"'],
       ],
       [
         "OpenGeniMcpCloseFailed",
@@ -303,6 +329,7 @@ describe("turn-capacity Prometheus alerts", () => {
         ],
       ],
       ["OpenGeniMcpToolOutcomeUncertain", ["outcome_uncertain"]],
+      ["OpenGeniCustomerMcpToolOutcomeUncertain", ['origin="customer"', "outcome_uncertain"]],
       [
         "OpenGeniNatsSubscriptionTerminated",
         ["opengeni_nats_subscription_terminations_total", "sum by (kind, recovery)"],
@@ -331,6 +358,15 @@ describe("turn-capacity Prometheus alerts", () => {
     }
     const bestEffort = alertExpression(template, "OpenGeniMcpBestEffortConnectFailureRatio");
     expect(bestEffort.match(/outcome!~"refused_by_policy\|auth_needed"/g)).toHaveLength(2);
+    // Our MCP alerts count only servers we run. A series without an origin
+    // label (an older worker during a rollout) still counts as ours.
+    for (const alert of [
+      "OpenGeniMcpStrictConnectFailed",
+      "OpenGeniMcpBestEffortConnectFailureRatio",
+      "OpenGeniMcpToolFailureRatio",
+    ])
+      for (const selector of metricSelectors(alertExpression(template, alert)))
+        expect(selector, alert).toContain('origin!="customer"');
   });
 
   test("alerts on product-level failures users hit, with plain-language copy", async () => {
@@ -410,6 +446,18 @@ describe("turn-capacity Prometheus alerts", () => {
         /^ {12}(summary|headline|user_impact|next_step|description|action|value):.*\bOpenGeni\b/m,
       );
     }
+    // Email sign-in refusals are abuse protection: every rejection selector
+    // (both arms, numerators and baselines) leaves that one route out.
+    const routeRejections = [
+      ...alertExpression(template, "OpenGeniApiRouteRejectionsAbnormal").matchAll(
+        /opengeni_http_request_rejections_total\{(.*?)\}\[/g,
+      ),
+    ].map((match) => match[1] ?? "");
+    expect(routeRejections).toHaveLength(7);
+    for (const selector of routeRejections)
+      expect(selector).toEndWith(
+        'reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"',
+      );
   });
 
   test("alerts on release-owned turn-worker restarts and crash loops", async () => {
@@ -999,8 +1047,19 @@ test("platform reliability ratios exclude customer-provider and customer-plan fa
     const selectors = metricSelectors(alertExpression(template, name));
     expect(selectors.length).toBeGreaterThan(2);
     for (const selector of selectors)
-      expect(selector).toContain('failure_origin!~"customer_provider|customer_plan"');
+      expect(selector).toMatch(
+        /failure_origin!~"customer_provider\|customer_plan(\|customer_tool_server)?"/,
+      );
   }
+  // Turns a customer's own tool server failed are not ours either.
+  for (const name of [
+    "OpenGeniTurnFailureRatioHigh",
+    "OpenGeniTurnStartupFirstByteAvailabilityLow",
+  ])
+    for (const selector of metricSelectors(alertExpression(template, name)))
+      expect(selector).toContain(
+        'failure_origin!~"customer_provider|customer_plan|customer_tool_server"',
+      );
   // Recovery/exhaustion and other system signals are not suppressed by provider choice.
   expect(alertExpression(template, "OpenGeniTurnRecoveryRatioHigh")).not.toContain(
     "failure_origin",

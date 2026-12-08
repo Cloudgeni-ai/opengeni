@@ -455,8 +455,14 @@ async function prepareRunCredentialsObserved(
       })
     : undefined;
 
+  // This attempt's own file: it seeds and renews only this one, so a process
+  // an earlier attempt started keeps that attempt's (now refused) bearer and
+  // never reads this attempt's bearer.
   const sandboxCodemodeTokenFile = sandboxCodemodeToken
-    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, input.sessionId)
+    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, {
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+      })
     : undefined;
 
   const initialGitCredentials: MintedRunGitCredentials | undefined = sandboxGitCredentialBindings
@@ -869,10 +875,11 @@ async function prepareRunCredentialsObserved(
     if (renewals.runCredentialRenewalClosed) return softFailure;
     const controller = startRunCredentialRenewalLoop({
       initialExpiresAt: runCredentialRenewalExpiry(initialMaterial),
-      resolve: async () =>
+      resolve: async ({ scheduled }) =>
         await runCredentialResolver.resolve({
           purpose: "renewal",
           forceRefresh: true,
+          scheduled,
         }),
       write: async (material) => await write(material),
       onSuccess: ({ authNeeded }) => {

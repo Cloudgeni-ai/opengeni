@@ -1,14 +1,12 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
-import {
-  OPENGENI_CALLING_WORKSPACE_HEADER,
-  verifyCallingWorkspaceProof,
-} from "@opengeni/contracts";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
+import { OPENGENI_CALLING_WORKSPACE_HEADER, openCallingWorkspaceProof } from "@opengeni/contracts";
 import {
   assertOrganizationContentExchangeAllowed,
   assertOrganizationContentFlowAllowed,
   assertWorkspaceContentExchangeAllowed,
   assertWorkspaceContentFlowAllowed,
+  isWorkspaceOfAnotherDeployment,
   WORKSPACE_CONTENT_FLOW_REFUSED_MESSAGE,
   WorkspaceContentFlowRefusedError,
   workspaceContentFlowEnd,
@@ -21,6 +19,11 @@ import { normalizedUrlHost, opengeniOwnHosts } from "@opengeni/runtime/calling-w
 import { boundedMcpRequest } from "@opengeni/runtime/mcp-network";
 import type { MiddlewareHandler } from "hono";
 import { HTTPException } from "hono/http-exception";
+import {
+  ApiHttpError,
+  databaseContentionHttpError,
+  databaseUnavailableHttpError,
+} from "../http/api-error";
 
 /* ----------------------------------------------------------------------------
    EU-only content stays in EU-only workspaces (docs/organization-tenancy.md).
@@ -129,6 +132,41 @@ const UNCHECKED_ENDPOINT =
   "Nothing was shown: it couldn't be confirmed that content may go to the calling workspace. Retry.";
 const UNCHECKED_CALL =
   "Nothing was run: it couldn't be confirmed that content may move between these workspaces. Retry.";
+
+/**
+ * A retryable 503 whose message reaches the caller: it names what couldn't be
+ * checked and nothing about either workspace. The cause is logged only; a
+ * lost database connection or contention answers as it does everywhere else.
+ * `ran` says the call already ran, so its outcome is unknown to the caller.
+ */
+function uncheckedError(
+  message: string,
+  request: Request,
+  options: { cause?: unknown; ran?: boolean } = {},
+): ApiHttpError {
+  const { cause, ran = false } = options;
+  return (
+    databaseUnavailableHttpError(cause, request.method, { outcomeUnknown: ran }) ??
+    databaseContentionHttpError(cause, request.method, { outcomeUnknown: ran }) ??
+    new ApiHttpError(503, {
+      code: "upstream_unavailable",
+      message,
+      retryable: true,
+      outcomeUnknown: ran,
+      details: { code: "content_flow_unchecked" },
+      ...(cause === undefined ? {} : { cause }),
+    })
+  );
+}
+
+/**
+ * Count each caller treated as outside because of its proof. Its own agents
+ * would show here too if this deployment's API and workers ever held
+ * different secrets, so a rise is worth a look. Logs no ids.
+ */
+function logOutsideCaller(reason: "unopened_proof" | "other_deployment"): void {
+  console.info("[mcp] calling-workspace proof treated as an outside client", { reason });
+}
 /** MCP methods that only set up the connection or list what it offers. */
 const HANDSHAKE_METHODS = new Set([
   "initialize",
@@ -150,13 +188,24 @@ type CallingWorkspaceRequest = {
   /** What the endpoint authorized, recorded right after it did. */
   reached?: McpEndpointReach;
   exchangeChecked?: boolean;
+  /** The calling workspace turned out to be another deployment's: an outside client here. */
+  outside?: boolean;
 };
 const callingWorkspaceRequests = new WeakMap<Request, CallingWorkspaceRequest>();
+/**
+ * Requests whose calling-workspace proof this deployment can't open (another
+ * Opengeni deployment's agent, under another secret): outside clients.
+ */
+const outsideCallingRequests = new WeakSet<Request>();
 
 /**
  * The Opengeni workspace calling, from its signed header: null when the
- * request names none (it doesn't come from a workspace agent); 403 when the
- * proof isn't one Opengeni signed. Reveals nothing about what it reaches.
+ * request names none, or when this deployment can't open the proof (another
+ * Opengeni deployment's agent, for example staging calling production). The
+ * proof grants nothing and only lets the endpoint refuse, so a proof this
+ * deployment can't open means exactly what no header means. A proof that
+ * opens under its secret but has expired, or carries a payload this version
+ * doesn't accept, is its own agent's and is still refused (403).
  */
 export async function callingWorkspaceOf(
   settings: Settings,
@@ -164,13 +213,43 @@ export async function callingWorkspaceOf(
 ): Promise<WorkspaceContentFlowEnd | null> {
   const header = request.headers.get(OPENGENI_CALLING_WORKSPACE_HEADER);
   if (header === null) return null;
-  const secret = resolveFirstPartyDelegationSecret(settings);
-  const calling = secret ? await verifyCallingWorkspaceProof(secret, header) : null;
-  if (!calling)
-    throw new HTTPException(403, {
-      message: "Nothing was run: the calling workspace couldn't be confirmed.",
-    });
-  return calling;
+  const secrets = resolveFirstPartyDelegationVerificationSecrets(settings);
+  const opened = secrets.length > 0 ? await openCallingWorkspaceProof(secrets, header) : null;
+  if (opened?.status === "valid") return opened.proof;
+  if (opened?.status === "foreign") return null;
+  // No secret to check it with, or it opens under this secret but has expired
+  // or carries a payload this version doesn't accept: not from outside.
+  throw new HTTPException(403, {
+    message: "Nothing was run: the calling workspace couldn't be confirmed.",
+  });
+}
+
+/**
+ * Run a check for a calling workspace; false when the caller is another
+ * Opengeni deployment's agent. A deployment that shares this one's secret
+ * signs proofs this one opens, naming a workspace it doesn't have. Only a
+ * check that couldn't be made, for a workspace whose organization isn't here
+ * either, means that: such a caller is an outside client here, as if it sent
+ * no header. A refusal, or any other failure, throws.
+ */
+async function checkedUnlessAnotherDeployment(
+  db: Database,
+  calling: WorkspaceContentFlowEnd,
+  check: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    await check();
+    return true;
+  } catch (error) {
+    if (
+      error instanceof WorkspaceInferenceResidencyUnknownError &&
+      (await isWorkspaceOfAnotherDeployment(db, calling))
+    ) {
+      logOutsideCaller("other_deployment");
+      return false;
+    }
+    throw error;
+  }
 }
 
 /** Whether a JSON-RPC request asks for more than the handshake; unreadable counts as more. */
@@ -247,17 +326,22 @@ export async function requireCallingWorkspaceContentExchange(
   if (!state) {
     // A request naming a calling workspace that the guard never saw (an
     // endpoint mounted outside it, or a rebuilt request): nothing was checked.
-    if (request.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER))
-      throw new HTTPException(503, { message: UNCHECKED_CALL });
+    if (
+      request.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER) &&
+      !outsideCallingRequests.has(request)
+    )
+      throw uncheckedError(UNCHECKED_CALL, request);
     return;
   }
   state.reached = reached;
   if (!state.carriesContent) return;
   try {
-    await assertCallingWorkspaceExchangeAllowed(db, reached, state.calling);
+    state.outside = !(await checkedUnlessAnotherDeployment(db, state.calling, () =>
+      assertCallingWorkspaceExchangeAllowed(db, reached, state.calling),
+    ));
   } catch (error) {
     if (error instanceof WorkspaceContentFlowRefusedError) throw error;
-    throw new HTTPException(503, { message: UNCHECKED_CALL, cause: error });
+    throw uncheckedError(UNCHECKED_CALL, request, { cause: error });
   }
   state.exchangeChecked = true;
 }
@@ -268,7 +352,9 @@ export async function requireCallingWorkspaceContentExchange(
  * For a request naming the Opengeni workspace calling (the runtime adds the
  * header when a workspace agent calls Opengeni itself as a remote MCP server):
  *
- * - the proof is verified first (403, nothing runs);
+ * - a proof this deployment can't open, or one naming a workspace and
+ *   organization it doesn't have, comes from another Opengeni deployment's
+ *   agent: an outside client, as if it sent no header;
  * - the endpoint refuses a call beyond the handshake before it runs unless
  *   content may move both ways (`requireCallingWorkspaceContentExchange`);
  * - the answer is withheld unless content of what was reached may go to the
@@ -284,18 +370,26 @@ export function callingWorkspaceContentFlowGuard(deps: {
     if (!WORKSPACE_MCP_ENDPOINT.test(path) && !ORGANIZATION_MCP_ENDPOINT.test(path))
       return await next();
     const calling = await callingWorkspaceOf(deps.settings, c.req.raw);
-    if (!calling) return await next();
+    if (!calling) {
+      if (c.req.raw.headers.has(OPENGENI_CALLING_WORKSPACE_HEADER)) {
+        outsideCallingRequests.add(c.req.raw);
+        logOutsideCaller("unopened_proof");
+      }
+      return await next();
+    }
     const state: CallingWorkspaceRequest = {
       calling,
       carriesContent: await carriesContent(c.req.raw),
     };
     callingWorkspaceRequests.set(c.req.raw, state);
     await next();
-    if (c.res.status >= 400) return;
+    if (c.res.status >= 400 || state.outside) return;
     try {
-      if (!state.reached || (state.carriesContent && !state.exchangeChecked))
-        throw new WorkspaceInferenceResidencyUnknownError();
-      await assertCallingWorkspaceMayReceive(deps.db, state.reached, calling);
+      await checkedUnlessAnotherDeployment(deps.db, calling, async () => {
+        if (!state.reached || (state.carriesContent && !state.exchangeChecked))
+          throw new WorkspaceInferenceResidencyUnknownError();
+        await assertCallingWorkspaceMayReceive(deps.db, state.reached, calling);
+      });
     } catch (error) {
       // Drop the answer, and its own headers, before the error answers.
       await c.res.body?.cancel().catch(() => undefined);
@@ -307,7 +401,11 @@ export function callingWorkspaceContentFlowGuard(deps: {
       }
       c.res = new Response(null, { status: 500 });
       if (error instanceof WorkspaceContentFlowRefusedError) throw error;
-      throw new HTTPException(503, { message: UNCHECKED_ENDPOINT, cause: error });
+      // A call beyond the handshake already ran; its answer is withheld.
+      throw uncheckedError(UNCHECKED_ENDPOINT, c.req.raw, {
+        cause: error,
+        ran: state.carriesContent,
+      });
     }
   };
 }
@@ -371,5 +469,8 @@ export async function assertOAuthConsentContentFlowAllowed(
   const requesting = oauthRequestingWorkspace(deps.settings, input.request, input.requestUrl);
   if (!requesting) return;
   // The grant lets that workspace's agent read and change what it reaches.
-  await assertCallingWorkspaceExchangeAllowed(deps.db, input.reached, requesting);
+  // Another deployment's workspace is an outside client here.
+  await checkedUnlessAnotherDeployment(deps.db, requesting, () =>
+    assertCallingWorkspaceExchangeAllowed(deps.db, input.reached, requesting),
+  );
 }

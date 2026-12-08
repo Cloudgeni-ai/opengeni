@@ -116,6 +116,8 @@ describe("recording usage", () => {
         speakers: 3,
         ourDiarizerFailed: false,
         alignment: null,
+        segments: 42,
+        characters: 1_830,
         stages: usage.stages(),
       },
       { recordingId: "r1" },
@@ -172,8 +174,51 @@ describe("recording usage", () => {
         diarizeCpuSeconds: 4,
         transcribeWallSeconds: 12,
         sentAudioSeconds: 480,
+        transcriptSegments: 42,
+        transcriptCharacters: 1_830,
       },
     });
+    expect(
+      counters.find((item) => item.name === "opengeni_recording_empty_transcripts_total"),
+    ).toBeUndefined();
+  });
+
+  test("a completed version with no words is counted as empty", () => {
+    const { observability, counters, logs } = recordingObservability();
+    reportRecordingProcessing(
+      observability,
+      {
+        purpose: "dictation",
+        provider: "azure-speech",
+        model: "m",
+        funding: "deployment",
+        outcome: "complete",
+        errorCode: null,
+        audioSeconds: 18,
+        sentAudioSeconds: null,
+        wallSeconds: 1,
+        queueSeconds: null,
+        preparedBytes: 0,
+        providerCostUsd: null,
+        credits: null,
+        diarization: null,
+        speakers: null,
+        ourDiarizerFailed: false,
+        alignment: null,
+        segments: 0,
+        characters: 0,
+        stages: new RecordingUsage().stages(),
+      },
+      {},
+    );
+    expect(
+      counters.find((item) => item.name === "opengeni_recording_empty_transcripts_total"),
+    ).toEqual({
+      name: "opengeni_recording_empty_transcripts_total",
+      labels: { purpose: "dictation", provider: "azure-speech" },
+      amount: 1,
+    });
+    expect(logs[0]?.attributes).toMatchObject({ transcriptSegments: 0, transcriptCharacters: 0 });
   });
 
   test("a failed or retried version counts no audio", () => {
@@ -198,6 +243,8 @@ describe("recording usage", () => {
         speakers: null,
         ourDiarizerFailed: false,
         alignment: null,
+        segments: null,
+        characters: null,
         stages: new RecordingUsage().stages(),
       },
       {},

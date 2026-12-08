@@ -115,6 +115,27 @@ function isSubsequence(short: readonly string[], long: readonly string[]): boole
 }
 
 /**
+ * Whether written words keep the breaks of the name they near-spell: every
+ * word but one is written exactly as the name spells that piece, and the
+ * misspelled word still starts with the letter its piece starts with.
+ * "whisper flow" keeps "flow" of Whisprflow whole; "full history" adds its
+ * letters at the break ("hi" before "story" of Fullstory), so it is two
+ * ordinary words rather than a misspelled name.
+ */
+function keepsNameBreaks(window: readonly string[], name: string): boolean {
+  return window.some((word, index) => {
+    const before = window.slice(0, index).join("");
+    const after = window.slice(index + 1).join("");
+    return (
+      before.length + after.length < name.length &&
+      name.startsWith(before) &&
+      name.endsWith(after) &&
+      word.startsWith(Array.from(name.slice(before.length))[0]!)
+    );
+  });
+}
+
+/**
  * Whether a written word is a near spelling of a name (both lower case,
  * without spaces). It must start with the name's first letter. For a name of
  * eight or more letters it may add up to one letter (two from nine letters:
@@ -322,6 +343,12 @@ export function integrationMentionMatcher(
     if (!domainWord && !productWord && !firstLetters.has(nameFirstLetter)) return [];
     const mentions: IntegrationMention[] = [];
     const widest = Math.min(Math.max(nameWords.length, parts.split(" ").length) + 1, 4);
+    // A near spelling is a misspelled name, so it spans as many written words
+    // as the name has words or parts ("wipsr flow" for Wispr Flow), or more
+    // only where the words keep the name's breaks ("whisper flow" for
+    // Whisprflow): two ordinary words that only join into something close to
+    // a one-word name ("full history") are not Fullstory.
+    const nearSpellingWidths = new Set([1, nameWords.length, parts.split(" ").length]);
     for (let start = 0; start < words.length; start += 1) {
       const { word: first, capitalised } = words[start]!;
       if (first === domainWord) mentions.push({ kind: "domain", capitalised });
@@ -343,7 +370,10 @@ export function integrationMentionMatcher(
           if (width === 1) mentions.push({ kind: "unspaced", capitalised });
           else if (spaced === parts && !DETERMINERS.has(words[start - 1]?.word ?? ""))
             mentions.push({ kind: "joined", capitalised });
-        } else if (isIntegrationNearSpelling(joined, compact))
+        } else if (
+          (nearSpellingWidths.has(width) || keepsNameBreaks(window, compact)) &&
+          isIntegrationNearSpelling(joined, compact)
+        )
           mentions.push({ kind: "near_spelling", capitalised });
       }
     }

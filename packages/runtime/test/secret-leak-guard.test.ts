@@ -14,6 +14,7 @@ import {
   readGitLeakScan,
   secretLedgerEntriesFor,
   secretLedgerFile,
+  secretLedgerKeyFor,
 } from "../src/sandbox/secret-leak-guard";
 
 const TOKEN = "vck_live_8f2KqT0xN4sLm9Zr";
@@ -126,6 +127,42 @@ describe("ledger and matching", () => {
     expect(parseSecretLedger(key, text)).toEqual([]);
     // The stored hash is only a 16-bit hint.
     expect(parseSecretLedger(one, text)[0]!.hash).toBeLessThan(65_536);
+  });
+
+  test("after a server secret rotation, lines written under the retired key are still read", () => {
+    const reference = "{{secret:Token}}";
+    const retiredKey = secretLedgerKeyFor("retired-server-secret").scoped("workspace-1");
+    const written = secretLedgerFile(
+      retiredKey,
+      secretLedgerEntriesFor(retiredKey, [resolved(reference, TOKEN)]),
+    );
+    const output = [
+      "OPENGENI-LEAK-LEDGER",
+      new TextDecoder().decode(written.content).trimEnd(),
+      "OPENGENI-LEAK-CONTENT",
+      "OPENGENI-LEAK-REPO /work/repo",
+      "diff --git a/app.env b/app.env",
+      "+++ b/app.env",
+      "@@ -0,0 +1 @@",
+      `+TOKEN=${TOKEN}`,
+    ].join("\n");
+    // Without the retired secret the guard can't read the old line at all.
+    const currentOnly = secretLedgerKeyFor("current-server-secret").scoped("workspace-1");
+    expect(readGitLeakScan(output, currentOnly, [])).toEqual([]);
+    const rotating = secretLedgerKeyFor(["current-server-secret", "retired-server-secret"]).scoped(
+      "workspace-1",
+    );
+    expect(readGitLeakScan(output, rotating, [])).toEqual([
+      { repository: "/work/repo", commit: null, path: "app.env", line: 1, reference },
+    ]);
+    // New lines are written under the current key only.
+    expect(rotating.id).toBe(currentOnly.id);
+    const fresh = secretLedgerFile(
+      rotating,
+      secretLedgerEntriesFor(rotating, [resolved(reference, TOKEN)]),
+    );
+    expect(fresh.path).toContain(`/${currentOnly.id}-`);
+    expect(parseSecretLedger(retiredKey, new TextDecoder().decode(fresh.content))).toEqual([]);
   });
 });
 

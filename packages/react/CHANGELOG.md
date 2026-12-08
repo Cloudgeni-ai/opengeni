@@ -1,5 +1,172 @@
 # @opengeni/react
 
+## 6.47.0
+
+### Minor Changes
+
+- bb9580e: Spending notices open where the credits went.
+
+  - "Spending is higher than usual", "Credits are running low" and "General credits are used up" now open the organization's usage view, not billing. Their inbox action reads "See usage", with Manage billing as a quiet second action, and their emails list "See usage" before "Manage billing". Notices about payments and top-ups still open billing.
+  - The usage view (`?section=insights&view=credits`) shows credits per day for 14 days against a usual day (the median of earlier days). A spike's link carries the instant it was noticed, so the view states the hour before it in the notice's own figure and lists that hour's top chats, people, models or agents, with links to the chats. Images, video, voice and search count in the figures and are named as an amount. Other people's private chats stay amounts only.
+  - Billing's Usage row opens the same view.
+  - New `GET /v1/billing/credit-spend` (billing:read): credits spent per UTC day, up to 31 days, and optionally in one hour, counted like the notices count them. `@opengeni/sdk` adds `getBillingCreditDailySpend`; `@opengeni/contracts` adds `BillingCreditDailySpend` and `BillingCreditDailySpendQuery` (at `@opengeni/contracts/billing-credit-spend`), and `billingCreditUsagePath` and `isBillingCreditUsageKind`. `@opengeni/react` adds `billingInboxUsagePath`. The notice's public `action` (label "Manage billing") is unchanged.
+
+### Patch Changes
+
+- 91a6c38: A one-colour connector logo (a black or a white mark on a transparent background, like the Opengeni favicon) now takes the theme's ink, so it stays visible in both themes: black turns white in dark themes, white turns dark in light ones.
+
+  - Applies to connection logos, logo tiles, the setup card in chat, sign-in prompts and tool icons in the timeline.
+  - Coloured logos, app icons, solid images and logos the page can't read (images from another origin) are unchanged.
+  - Hosts can change the treatment with `--og-logo-dark-ink-filter` and `--og-logo-light-ink-filter`; without the theme tokens nothing changes.
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+  - @opengeni/connect@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- a33cfa9: Let chat cards connect a different account when a previous connection was revoked, without moving the old integration or changing another account's permissions. When repairing a particular account, prefill it at sign-in where possible and name it if the wrong account was selected.
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/sdk@6.46.1
+  - @opengeni/connect@6.46.1
+
+## 6.46.0
+
+### Minor Changes
+
+- 6e8b232: Apps can show a badge on their sidebar row. A collection's optional `badge` rule (`app_data_define_collection`, `defineSiteDataCollection` or an app package's `collections`) counts the records that need the person, with the query filter language, and `dot: true` marks changes others made since the person last opened the app. The server keeps the matches on write and counts only records each person can read, so badges stay current while the app is closed; `GET /v1/workspaces/:workspaceId/app-badges` (`listAppBadges` in the SDK) returns them and the workspace live stream sends `workspace.apps.badges.changed` when they may have changed. Each person can mute an app's badge (`badgeMuted` on the sidebar state; Mute badge in the row's menu). Badges use the Inbox count style on web, desktop and the phone app, and never reach the Inbox. All fields are optional; older clients and servers ignore them.
+- aa863a7: Documents and presentations also download as PDF where the deployment converts them. The materializer makes and verifies the DOCX or PPTX as before; a control worker then converts that exact file to PDF with the LibreOffice already in the worker image, one conversion at a time, in a fresh directory and profile, with no macros or network, kernel resource limits and a wall timeout. A failed source, a file that references anything outside its package, and a conversion that fails, runs too long or grows too large fail the export at once; only infrastructure errors retry, a bounded number of times. `pdf` appears in `exportFormats` only where `OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED` is set (Helm sets it with the materializer and workers), so older servers and deployments without the step are unchanged.
+
+  `exportEditableArtifact` accepts `format: "pdf"` (with a seven-minute default deadline, `EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS`). `EditableArtifactView` accepts `exportArtifact(opened, format, signal)`; with it, Download in a document or presentation opens a small menu with the Office format and PDF whenever the server lists PDF, and stays one click otherwise. `downloadArtifact` keeps working and offers only the Office format. The worker image now runs `tini` as PID 1, so exited LibreOffice helper processes are reaped.
+
+- 92a123a: People can choose their own look under Settings → Preferences → Appearance: light, dark or system mode, and a theme for each mode (a preset — Opengeni, Slate, Sand, Sage or High contrast — with their own accent, background and foreground colors from a color picker), the interface font (curated faces or a font installed on the device), and under Advanced the code font and text size. Themes can be copied and imported as a short string. Choices apply at once across the whole app through the design tokens; every combination keeps text, controls, status, error and link colors at readable contrast (custom colors are adjusted when needed and the page says so), and Reset returns to today's look, which stays the default. Signed-in people get the same look on every device: `GET` and `PUT /v1/me/appearance` (SDK `getAppearance` and `updateAppearance`) store it on their account. The React package adds `ColorPicker`, `ColorField` and the thumbnail `SwatchGroup`.
+- 61ee612: Event automations can start one run per subject and wait for a quiet period. `events.runPerSubject` splits pending events by their subject (a pull request, an issue, a thread) into separate runs and holds a subject's next run while its previous run's chat is still working; `events.quietSeconds` (0 to 900) waits until no new event about a run arrived for that long, and at most three times that after the first. Both are optional and off by default, so existing automations behave as before; the automation form offers them under Advanced ("One run per subject", "Wait for quiet"). The PR reviewer's ready-made trigger now also listens for new commits and reopened pull requests, with one run per pull request after 120 quiet seconds, so it re-reviews after pushes. A new bundled `code-review` Skill (`builtin:code-review`), adapted from OpenAI Codex's Apache-2.0 review rubric, gives every chat a review procedure: pin the head, review the whole merge-base diff, hunt for commonly missed defect classes, verify findings, and handle re-reviews.
+- 1cb7489: The organization identity and the workspace agent identity are retired. The Instructions page, workspace Agent defaults and organization settings no longer show their editors, and neither reaches a prompt: new chats take no identity from `settings.sessionAgentDefaults.identity`, and workspace governance no longer includes the company profile. A migration moves each workspace's existing identity text into its workspace instructions and clears the setting. A chat that started with an identity keeps its system prompt unchanged and gets a short note once. For chats with an agent configuration, the earlier-settings workspace `agentInstructions` persona now applies as it does for other chats: only while no workspace instructions are active. The agent tools `company_profile_propose` and `company_profile_confirm` are no longer offered. `sessionAgentDefaults.identity` stays accepted but is deprecated and ignored, and the company-profile REST routes and SDK methods are deprecated; set a distinct agent's identity per session or through Agents.
+- e18c080: One standard tool approval card on the web (`ApprovalSurface`) and React Native (`ApprovalStrip`), drawn from the review's existing fields. It reads top to bottom: a quiet status line, the action as its heading, up to three named records in one quiet box, each led by a small icon tile, and "and N more", one calm consequence line with an icon, then the details as label over value. Decline and Approve sit side by side, 44 px tall, with Approve on the trailing side; long consequences and values show six lines with "Show all". Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager in the status line, two card edges peeking out above the card, and Decline all / Approve all under it. Approve all is left out while any waiting action has a `consequenceKind`, so such actions are approved one card at a time. While a review loads, the card shows what the call itself says and holds Approve; approving shows a spinner in the button; a send that fails says so on the card with Try again. On React Native a decided card leaves at once and the next waiting action takes its place, and the English decline label reads "Decline" as on the web.
+
+  For hosts: `ToolActionReview.samples` may now come from the host's own review (`provenance: "host"`), and `ToolActionReview.consequenceKind` (`"irreversible"` or `"external"`) picks the consequence's warning icon. `ApprovalSurface`, `ApprovalStrip` and `NativeSessionScreen` take `allowApproveAll` (default `true`); `false` leaves Approve all out of a stack always, and it can never bring Approve all back where the default rule hides it. `approveAllOffered` (from `@opengeni/react/approval-review-model`) is that rule. `ApprovalStrip`'s `messages.status` words a single action's status line. New message keys: `approvalSurface.countWaiting`, `approvalSurface.couldntSendApproval`, `approvalSurface.couldntSendDecline`, `toolActionReview.showAll` and `toolActionReview.showLess`.
+
+### Patch Changes
+
+- f7f8bcb: Links to Opengeni's workspace pages and chats open where the person already is, in the web app and in the desktop and mobile apps that show it.
+
+  - In an app (Site), a plain click on such a link on the app's own origin, or on a `session:`/`meeting:` link, opens the page in place instead of a new browser tab.
+  - A plain click on such a link in a chat message does the same.
+  - The Site only asks. The page acts on a message from that frame alone, and only for a click in it: the frame has focus, or it is the page's only frame and the page itself saw no input.
+  - One click opens at most one page in place. A refused link opens in a new tab as before.
+  - Pages outside a workspace (sign-in, consent, passkey), other origins and `//host` paths are never opened this way.
+  - ⌘/Ctrl/Shift/middle clicks and every other link keep their browser handling, and `@opengeni/react` embeds keep today's behaviour.
+  - `@opengeni/sdk/app-links` adds `workspacePagePath`, the shared rule for which links open in place.
+
+- 2d9d20b: A turn that asks for approval before its first step (no tool call or text yet) no longer shows the "Approval needed" notice as a separate warning box above the approval card. Like any other waiting turn, it now opens its work row, which reads "Waiting for you", and the notice returns as the quiet recorded line once someone decides. The rule is in the shared timeline grouping, so web and React Native both follow it; approval notices now carry `approvalTurnId` to group with their turn.
+
+  On React Native, the approval card's six-line clamp with "Show all" now engages on iOS. It used to count lines once and key that count by the width from `onLayout`, which arrives after iOS has already reported the text's lines; iOS reports again only when the text is laid out again, so the count never matched and the text was never clamped. The visible text is now always clamped until opened, and a hidden, unclamped copy at the same width counts the lines on each of its own layout passes, so the clamp also follows rotation, resizing and text size changes.
+
+- 3b5a4e9: Documents and presentations download as DOCX and PPTX. The artifact materializer now exports every editable artifact type: documents through the DOCX codec and presentations through the PPTX writer, each re-imported and compared with the source before the file is kept (for presentations, every element's kind, position, turn, text and chart numbers, in paint order). Presentation images export as placeholder frames, since media bytes live outside the snapshot. A deck the PPTX writer would silently change (a table or chart turned or mirrored by its group, a chart with no series, a pie with several series, a bubble without a positive size, or a scatter or bubble chart whose series have their own X values) fails to export instead. Document and presentation export jobs, whose sources carry no CRDT versions, are now claimed and checked against the kernel's per-type versions (an additive `modalityVersions` in the materializer identity; older kernels still serve spreadsheets only). A claimed job a worker can't read is left for another worker instead of failing the rest of its batch. Materializer children keep the JIT on under their address-space limit, so large exports no longer run in the interpreter.
+
+  Editable artifact results and artifact catalog items gain an optional `exportFormats` list: the formats a download of that artifact can produce on this deployment. It is empty when the deployment has no materializer or the artifact is archived, and absent from older servers. The editor view and the mobile artifact menu offer Download only when the server lists the artifact's format.
+
+- ded07da: Question and secret cards in a chat are compact, so the conversation stays visible.
+
+  - A question's prompt and the agent's help text are one paragraph cut to two lines, with a quiet "more" to read the rest.
+  - A secret card names the site in the line under the prompt (beside "Question 1 of 2"), shows the format hint as the input's placeholder, and shows a field label like `access_key_id` as "Access key ID", or hides it when it only repeats the heading.
+  - Save to is one segmented control (Only me, This chat, Workspace) with one quiet line under it: "Suggested" when it is the agent's choice, who can use it, and the vault the agent named. Which target is preselected is unchanged. "Whole workspace" now reads "Workspace" on the web and native cards alike.
+  - The Save to radio inputs and their `data-secret-save-to-option` attribute, and the separate looks-like and vault hint elements, are gone; select the segmented control's `radio` items and `[data-secret-save-to-description]` instead.
+  - Tighter spacing on question cards; Skip, Back and Next stay on one row on phones, and narrow cards drop the question icon.
+  - `ClampedText` takes `inline` and `DecisionActions` takes `inline` for these layouts.
+
+- 6bd83aa: Dictation and meetings say when the microphone sends no sound. The browser recorder now watches each microphone for digital silence (exact zeros, which a working microphone never sends, even in a quiet room): after 2.5 seconds with nothing heard it opens the microphone again from scratch, once per recording, which usually brings back a Bluetooth headset whose microphone link didn't come up; if it is still silent, the track is marked `silent` in the recorder snapshot. `useVoiceInput` exposes `microphoneSilent` and `microphoneLabel`, and a dictation that comes back with no words now ends in an error (`no_sound` when the microphone sent nothing, `no_speech` otherwise) instead of silently inserting nothing. The composer shows the warning while recording and the error after; the desktop dictation pill shows the warning in place of its label and names the microphone in the failure. The meeting recorder panel reads the snapshot's `silent`. `SILENT_MICROPHONE_LEVEL`, `SILENT_MICROPHONE_AFTER_MS`, `SILENT_MICROPHONE_REOPENS`, `MicrophoneSilence` and `microphoneSilenceWatch` move to `@opengeni/sdk/recordings` and are still exported from `@opengeni/react`. Client timings take an optional `microphoneSilent`, logged as `recordingMicrophone`; the worker logs each completed transcript's segment and character counts (never its words) and counts empty ones in `opengeni_recording_empty_transcripts_total`, and audio refused for running past its declared length logs both lengths.
+- e3a3ed3: Documents with header or footer content open in the document viewer instead of failing with "Document body changed while it was opening". The summary's block count includes header and footer blocks, and the viewer now counts them too.
+- 163a701: A goal now follows each failed automatic turn's recovery hint instead of retrying every few minutes. Every `turn.failed` a turn settlement writes records `recoveryHint` (`user`, `reset`, `automatic` or `wait`, from `turnFailureRecoveryHint`) and `failureOrigin`. When an automatic continuation fails in a way that needs a person (the long-standing `recovery: "user_message"` marker, or a failure that stopped the chat), the goal pauses once with `pausedReason: "continuation_failed"` and the failure's own copy followed by how it continues. A continuation refused because no usable model account's plan includes its model is one such failure (`model_plan` stays a valid legacy reason). A failure with `resetsAt` keeps the goal active and wakes it at that time instead of polling. After 5 failed automatic continuations in a row, whatever the code, the goal pauses with `continuation_failure_limit`; turns that only waited for capacity or a lease (`wait`) do not count. The person's next message (or an Agent message or Steer) resumes either pause and the goal continues; Resume works too. Reads show an active goal in a chat a failure stopped as paused (`projectGoalStoppedBySessionFailure`) until the next message; resuming it answers 409 with "Send a message to continue", and the session header shows the chat's failure state instead of a Resume button. Capacity waits, lease-busy and transient retries, the failover bound, leased-account refusals and a person's own failed turns keep their behaviour. Migration 1748 adds `opengeni_host_export.host_export_claim_failure_sidecars` so payload-free analytics consumers can read the failure code, origin and hint. The session header shows "Paused · failed" and "Paused · repeated failures"; older clients show "Paused" with the rationale.
+- 03f8484: Inline HTML visuals in chat no longer turn into an empty white panel.
+
+  - When a turn finished, the chat moved the answer below its work summary. Moving an iframe makes the browser load it again in a new window, and the frame host's second `ready` went unanswered, so the frame stayed on the empty frame host page. The embedder now sends the HTML to each new window the frame gets, never twice to the same window, so a page the HTML navigated to still never receives it.
+  - The app tool bridge works again in such a re-created frame: each new window gets its own bridge and the old one's ports are closed. A page the frame navigated to in the same window still gets none.
+  - The frame host page takes either color scheme, so an empty frame shows the app's background instead of an opaque white sheet in dark mode.
+  - A visual whose script throws or whose script fails to load (for example a CDN library), and that shows nothing, now shows "Couldn't load this preview." with Retry as its one action instead of a blank frame. It clears if the visual draws something later. A re-created frame whose frame host no longer answers shows Retry too.
+
+- ab466be: A meeting's Summary tab now says where its notes are instead of "No notes yet." while they're on their way. While the transcript is being made it says the notes are written once it's ready. While the notes chat writes them, the tab shows a spinner and "Writing notes from the transcript…" with a link to the chat. A chat that failed or finished without saving notes says so, with Open the chat and Write notes. Every state ends. The notes response has a new optional `summary` field that reports this. "Ask about this meeting" now shows only once there is a transcript to ask about. The side card on detail pages is now a hairline card on the page background instead of a grey fill, so the inputs and buttons in it no longer look like dark holes in dark mode. The Ask field's send button is a quiet arrow until there's a question to send.
+- 2abbfc8: `EditableArtifactView` takes `presentationDisplay: "slides"` and `EditablePresentationArtifactSurface` takes `display: "slides"` to show a presentation as a read-only slide viewer instead of the editor: one slide at a time, fitted to the frame in portrait or landscape, swiped or stepped with the arrow keys, with a quiet "3 / 12" counter, and each slide's text available to screen readers. The default stays the editor.
+
+  `exportEditableArtifact` exports an editable artifact as its Office file (XLSX, and DOCX or PPTX where the deployment serves them): it pins the saved head, has the server make the file, waits for it and downloads it, and can be cancelled with an `AbortSignal`. `EDITABLE_ARTIFACT_OFFICE_FORMAT` lists the format for each kind.
+
+- 96bdf39: Approve all and Decline all on React Native now decide only the actions the person saw, as they saw them: an action whose arguments or question changed during the run is skipped and stays waiting for its own decision, and a run that is still going when the strip unmounts starts no further decisions. The web stack already behaved this way; both now share one rule, `unchangedApproval` from `@opengeni/react/approval-review-model`.
+- 92118df: Personal instructions: each person has their own short instruction text in a workspace, under Knowledge > Instructions > Personal. Only they can open or change it on the tab (row-level security on their own subject; admins can't read it there); people they share a chat with can see it in that chat. It reaches the turns they start, and the agents those chats start, as its own context item after the workspace's rules, which win on conflict (in a shared chat, each turn uses the instructions of the person who sent it). When the agent learns a lasting preference such as "write me shorter", it saves it there with `instruction_policy_save` and target `"personal"`, following the Instructions learning mode: Automatic applies it with an Undo card in chat, Review first leaves an Apply/Dismiss card, Off saves nothing. New SDK methods `getPersonalInstructions`, `savePersonalInstructions`, `listPersonalInstructionHistory`, `getPersonalInstructionChange` and `decidePersonalInstructionChange` back the tab and the card. Existing personal preference Skills are unchanged; a person can ask the agent to move one.
+
+  Instruction edits no longer rewrite a running chat's prompt. A chat now pins the workspace agent identity and earlier-settings workspace instructions its system prompt was built with; an edit reaches it as a short note appended before its next message, and new chats use the new text. Prompt caching of running chats survives instruction changes.
+
+- fe60567: A product's end users are no longer listed as organization members. The users an embedding product manages through the API (`external_user:` subjects from `asUser` or an external member add) keep their organization membership for their workspaces and lifecycle, but `GET /v1/organizations/:organizationId/members` now leaves them out (migration 1716), so the People and Console Members pages show only people and invitations, and its 1000-member bound no longer counts them. Seats, member names and people pickers already counted people only; the workspace access picker, the machine owner picker and the inbox's shared-workspace check now do too.
+
+  Owners and admins find them on a new Product users tab, shown once the organization has any: one page at a time from `GET /v1/organizations/:organizationId/product-users` (`listOrganizationProductUsers` in the SDK), ordered by the product's source and then name, with search over name, email, the product's id and source. Each row shows the name the product sent, else its email or id, the product's source and the user's shared workspaces, and can be suspended, restored or removed through the existing member update. A user whose label write failed is still named by their identity. Existing memberships need no backfill: the subject decides.
+
+- 140d90c: When a model provider reports exhausted API credits, the chat now waits on the existing provider-capacity path, tells its owner once, and keeps incoming work queued until credits return or the model changes.
+- 4182772: The sidebar no longer shows a "Show less" button next to "Show N more". "Show less" is now in the context menu of "Show N more" and of the group header (right-click or control-click, or long-press on touch), and in a project's "…" menu. It appears only when collapsing would hide rows.
+- ffc2079: The sidebar's "Show N more" now always shows the rows it promises. Repeat runs of one automation fold into a single row, so a project's next page could hold only runs of automations already listed and the click added nothing; disclosure now counts new rows rather than new sessions and keeps reading, in larger bounded pages, until the step is filled. A group the person expanded offers "Show less". The embeddable `SessionList` keeps its chats on screen while "Show more" loads and says "Loading chats…" on the control; if loading fails it keeps them and the control reads "Retry" (new optional `labels.retry`).
+- 9b610ba: An update's approval now shows what changes. When a chat asks to update an agent, bot template, scheduled task or another record whose current values Opengeni reads, the worker saves those values (only the fields the call sets, never a secret) with the approval as `ToolReviewContext.before`. The card lists each changed field with a short summary ("Instructions: +6 lines", "Memory: Off → On") instead of facts such as a lone "Created" date, and `ToolActionReview` gains `changes` (old and new per changed field), `changedSinceRequested` (the record moved past the version the call expects, read again while the approval waits) and `changeKind` (`create`, `update` or `delete` for app actions). `ToolActionReviewDetails` leads with a line diff per field using the shared `DiffView`, with unchanged lines folded and the sent values one tap away, and labels creates "New" and deletes "Removes". The pure line diff moved to `@opengeni/contracts/text-diff` (still exported from `DiffView`'s module), and schedule and date wording to `@opengeni/contracts/target-wording`. Knowledge > Review shows instruction and Skill changes as the same line diff. Older clients ignore the new optional fields and keep showing the card's facts.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/contracts@6.46.0
+  - @opengeni/connect@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/sdk@6.45.1
+  - @opengeni/connect@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- 9995fdc: Remove unused internal helpers. When Skills learning is off but workspace instructions can still be saved, the agent's standing-preference guidance now says "Review first saves the rule as pending" instead of "saves it". The worker and API images now check that their shared-library scan runs on every file, including a batch of one, and that it flags the Mesa GLX driver it is told to ignore.
+
+  `opengeni-agent uninstall --purge` no longer claims to be "fully uninstalled": it names the binary it leaves for you (or `uninstall.sh`) to delete, and it no longer prints `systemctl` errors on hosts without systemd. When a re-install finds a running agent too old to restart itself, `install.sh` now says to restart it instead of to connect again.
+
+  Adding a passkey to an account that already has the most it can hold (25) is now refused before the browser creates one, with the same "remove one before adding another" message the save step already gave, so the device no longer keeps a passkey the account refuses.
+
+- dfa26a7: A host-defined model level can now always run Ultrafast: `ModelLevel.ultrafast: "always"`. Such a level runs Ultrafast whenever the catalog says its model can, and runs at standard speed when it can't. It looks like any plain level, with no hold gesture, hint, «Turn on Ultrafast» action, cost or Ultrafast mark. Picking it sets Ultrafast on web and React Native, and so does a new chat that starts on it. A chat on its model and effort shows as that level at either speed. `ultrafast: true` keeps the press-and-hold behaviour. `ModelLevelState` gains `latencyMode`, the speed picking the level runs.
+- fa97b86: Secret ask cards now always say when the answer will be saved somewhere other than where the agent asked. When the person picks another Save to target, the web and native cards show "The agent suggested Only me. This will be saved to this workspace instead." (new message key `humanInputModel.agentSuggestedSaveTo`, web override `secretSaveToChanged`, native `saveToChanged`). The "You can't save to …" note now also shows when only one target is allowed (it was silent there on both cards, and missing entirely on native) and names the target the person actually picked. New `secretSaveToChange` and `secretSaveToChangeText` in `@opengeni/react/timeline-model` give both cards the same rule and wording.
+- dec699c: Re-negotiating the same chat's sandbox (each turn or provision edge, a retry) now re-attaches the page's viewer by its id, which refreshes that same holder, instead of deleting it and attaching a new one. That removes one `DELETE /viewers/:id` per re-negotiation, and the chat's viewer count no longer drops to zero under the people watching it. The holder is still released when the page leaves the chat, unmounts, is hidden, or no longer wants a live plane; an attach still in flight is released at once as before; and a refused re-attach releases the earlier holder.
+- Updated dependencies [e2a6007]
+- Updated dependencies [f62bc67]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/contracts@6.45.0
+  - @opengeni/connect@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

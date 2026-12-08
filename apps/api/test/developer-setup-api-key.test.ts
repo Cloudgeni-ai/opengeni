@@ -466,6 +466,40 @@ describe("Developer setup organization API keys", () => {
       exp: Math.floor(Date.now() / 1000) + 3600,
     });
     const headers = { authorization: `Bearer ${token}` };
+    // A key never gets more than its creator holds: this attempt works in one
+    // workspace, so its organization keys reach only that one, never every
+    // workspace (which includes ones created later).
+    expect(
+      (
+        await request(
+          app,
+          organizationPath,
+          "POST",
+          { name: "Everywhere", access: "read" },
+          headers,
+        )
+      ).status,
+    ).toBe(403);
+    // Its key administration came from a workspace, so no key it makes
+    // administers the organization's keys.
+    expect(
+      (
+        await request(
+          app,
+          organizationPath,
+          "POST",
+          {
+            name: "Key administrator",
+            policy: {
+              preset: "custom",
+              permissions: ["workspace:read", "api_keys:manage"],
+              workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+            },
+          },
+          headers,
+        )
+      ).status,
+    ).toBe(403);
     for (const base of [organizationPath, `${workspacePath}/api-keys`]) {
       expect((await request(app, base, "GET", undefined, headers)).status).toBe(200);
       expect(
@@ -475,7 +509,14 @@ describe("Developer setup organization API keys", () => {
             base,
             "POST",
             base === organizationPath
-              ? { name: "Authorized", access: "read" }
+              ? {
+                  name: "Authorized",
+                  policy: {
+                    preset: "custom",
+                    permissions: ["workspace:read", "sessions:read"],
+                    workspaceScope: { kind: "selected", workspaceIds: [workspaceId] },
+                  },
+                }
               : { name: "Authorized", permissions: ["sessions:read"] },
             headers,
           )

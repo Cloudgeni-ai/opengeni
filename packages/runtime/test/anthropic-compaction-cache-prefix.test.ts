@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
-import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { AnthropicMessagesModel, claudeReplayScope } from "../src/anthropic-messages";
 import {
   ANTHROPIC_COMPACTION_TEXT_ONLY_INSTRUCTION,
   ANTHROPIC_COMPACTION_THINKING_HEADROOM_TOKENS,
@@ -10,6 +10,7 @@ import {
 import { anthropicSearchAccountScope } from "../src/anthropic-web-search";
 import { buildCompactionPromptInput, EmptyCompactionSummaryError } from "../src/context-compaction";
 import { summarizeForCompaction } from "../src/index";
+import { ARTIFACT_ORIGIN_KEY } from "../src/provider-history-adapter";
 
 // Claude caches tools → system → messages, and the thinking mode, effort and
 // tool choice are part of the cache key. A checkpoint request that differs in
@@ -178,6 +179,100 @@ test("a Claude checkpoint request keeps the ordinary request's cached prefix", a
   ]);
   // The agent thinks at high effort, so its reasoning gets room beyond the summary.
   expect(compaction.max_tokens).toBe(4_000 + ANTHROPIC_COMPACTION_THINKING_HEADROOM_TOKENS);
+});
+
+test("a checkpoint and the next turn extend the request that sent thinking issued under an earlier system prompt", async () => {
+  // A reply that began before the system prompt changed (for example across a
+  // release) holds thinking signed under the earlier prompt. The ordinary
+  // request sends it natively (Claude drops it itself with drop_block); text
+  // appended after it, the checkpoint's or a new turn's, never leaves it out.
+  const earlier = "Agent instructions before an update";
+  const signed = (n: number, system: string) => ({
+    type: "reasoning",
+    content: [{ type: "input_text", text: `step ${n}` }],
+    providerData: {
+      anthropic: { block: { type: "thinking", thinking: `step ${n}`, signature: `sig-${n}` } },
+      [ARTIFACT_ORIGIN_KEY]: claudeReplayScope({ systemInstructions: system }, MODEL, provider),
+    },
+  });
+  const call = (n: number) => ({
+    type: "function_call",
+    callId: `toolu_${n}`,
+    name: "read_file",
+    arguments: JSON.stringify({ path: `file-${n}` }),
+    status: "completed",
+  });
+  const result = (n: number) => ({
+    type: "function_call_result",
+    callId: `toolu_${n}`,
+    name: "read_file",
+    output: `contents ${n}`,
+  });
+  const span = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "Fix the build" }] },
+    signed(1, earlier),
+    call(1),
+    result(1),
+    { type: "message", role: "system", content: "An update arrived while the agent worked." },
+    signed(2, prepared.systemInstructions!),
+    call(2),
+    result(2),
+  ];
+
+  let ordinary: any;
+  const model = new AnthropicMessagesModel(provider, MODEL, (async (_url, init) => {
+    ordinary = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify(message([{ type: "text", text: "ok" }])));
+  }) as typeof fetch);
+  await model.getResponse({ ...prepared, input: span as ModelRequest["input"] });
+  expect(JSON.stringify(ordinary.messages)).toContain("sig-1");
+
+  const bodies = captureCompaction([[{ type: "text", text: "Checkpoint summary" }]]);
+  const summary = await summarizeForCompaction(
+    testSettings(),
+    buildCompactionPromptInput(span as any),
+    {
+      provider,
+      api: "anthropic-messages",
+      model: MODEL,
+      maxOutputTokens: 4_000,
+      preparedRequest: prepared,
+    },
+  );
+  expect(summary).toBe("Checkpoint summary");
+  const compaction = bodies[0];
+  const last = ordinary.messages.length - 1;
+  expect(compaction.messages).toHaveLength(ordinary.messages.length);
+  expect(withoutCacheMarkers(compaction.messages.slice(0, last))).toEqual(
+    withoutCacheMarkers(ordinary.messages.slice(0, last)),
+  );
+  const sent = ordinary.messages[last].content;
+  expect(withoutCacheMarkers(compaction.messages[last].content.slice(0, sent.length))).toEqual(
+    withoutCacheMarkers(sent),
+  );
+  expect(compaction.messages[last].content.slice(sent.length)).toHaveLength(2);
+
+  // A new turn keeps it too: it extends the ordinary request.
+  const sentBefore = ordinary.messages;
+  await model.getResponse({
+    ...prepared,
+    input: [
+      ...span,
+      {
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Done." }],
+      },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "Thanks" }] },
+    ] as ModelRequest["input"],
+  });
+  expect(withoutCacheMarkers(ordinary.messages.slice(0, last))).toEqual(
+    withoutCacheMarkers(sentBefore.slice(0, last)),
+  );
+  expect(withoutCacheMarkers(ordinary.messages[last].content.slice(0, sent.length))).toEqual(
+    withoutCacheMarkers(sent),
+  );
 });
 
 test("a checkpoint reply that calls a tool is retried once with tools disabled", async () => {

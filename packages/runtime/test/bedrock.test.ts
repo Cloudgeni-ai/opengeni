@@ -297,6 +297,68 @@ describe("Amazon Bedrock Messages transport", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("refused models and rejected AWS credentials name Amazon Bedrock, not a Claude account", async () => {
+    // Bedrock's Messages route answers in Anthropic's shape (measured live).
+    const { fetch } = recorder(
+      () =>
+        json(
+          {
+            type: "error",
+            error: {
+              type: "permission_error",
+              message: "anthropic.claude-sonnet-5-5 is not available for this account.",
+            },
+          },
+          403,
+        ),
+      () =>
+        json(
+          {
+            type: "error",
+            error: {
+              type: "authentication_error",
+              message: "The security token included in the request is invalid",
+            },
+          },
+          401,
+        ),
+    );
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-opus-5-5",
+      fetch,
+    );
+    const denied: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(denied.code).toBe("anthropic_permission_denied");
+    expect(denied.message).toStartWith("Amazon Bedrock denied this request (HTTP 403).");
+    const unauthenticated: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.message).toStartWith(
+      "Amazon Bedrock rejected the deployment's AWS credentials",
+    );
+    for (const error of [denied, unauthenticated]) {
+      expect(error.message).not.toContain("Claude");
+      expect(error.message).not.toContain("not available for this account");
+    }
+  });
+
+  test("an expired AWS token reported as 403 gets the credentials wording", async () => {
+    const { fetch } = recorder(() =>
+      json({ message: "The security token included in the request is expired" }, 403, {
+        "x-amzn-errortype": "ExpiredTokenException:http://internal.amazon.com/coral/",
+      }),
+    );
+    const model = new AnthropicMessagesModel(
+      bedrockProvider(),
+      "eu.anthropic.claude-sonnet-4-6",
+      fetch,
+    );
+    const expired: any = await model.getResponse(request()).catch((caught) => caught);
+    expect(expired.code).toBe("anthropic_permission_denied");
+    expect(expired.message).toStartWith("Amazon Bedrock rejected the deployment's AWS credentials");
+    expect(expired.message).not.toContain("expired");
+  });
+
   test("missing AWS credentials fail the request with a Bedrock error and send nothing", async () => {
     const missing = new Error(
       "Could not load credentials from any providers (arn:aws:iam::123456789012:role/x)",

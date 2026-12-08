@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import type {
   BrowserActionCommand,
@@ -966,6 +966,222 @@ recoveryE2e(
   90_000,
 );
 
+// Lease timing for the tests below: a lease lasts 4 s and is renewed every
+// 500 ms; a guard polls every 250 ms and stops its browser after 4 expired
+// polls. Read when each runner and guard starts, so set before opening.
+const SHORT_LEASE_TIMING = "4000,500,250,4";
+const SHORT_IDLE_RELEASE_MS = 8_000;
+
+async function withShortLeases(run: () => Promise<void>): Promise<void> {
+  const previous = process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+  process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = SHORT_LEASE_TIMING;
+  try {
+    await run();
+  } finally {
+    if (previous === undefined) delete process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING;
+    else process.env.OPENGENI_BROWSERD_TEST_LEASE_TIMING = previous;
+  }
+}
+
+async function orphanFixture(name: string) {
+  const directory = await mkdtemp(`/tmp/ogb-${name}-e2e-`);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(`<!doctype html><title>Orphan</title><h1>Orphan</h1><button>Use</button>`, {
+        headers: { "content-type": "text/html" },
+      }),
+  });
+  const options = {
+    ...reference(),
+    headed: false,
+    initialUrl: `http://127.0.0.1:${server.port}/`,
+    browserExecutablePath: process.env.OPENGENI_BROWSER_EXECUTABLE ?? "/usr/bin/chromium",
+    workingRuntimeAuthority: {
+      tokenGeneration: 1,
+      placementDigest: "a".repeat(64),
+      controlDigest: "b".repeat(64),
+      viewDigest: "c".repeat(64),
+    },
+  };
+  const rootDirectory = join(directory, "state");
+  return {
+    rootDirectory,
+    options,
+    profile: join(rootDirectory, "sessions", options.browserSessionId, "profile"),
+    async cleanup(browserPid: number | undefined) {
+      if (browserPid) {
+        try {
+          process.kill(-browserPid, "SIGKILL");
+        } catch {}
+      }
+      server.stop(true);
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+recoveryE2e(
+  "a browser no controller takes over after a handoff stops on its own once its successor would have",
+  async () => {
+    await withShortLeases(async () => {
+      const { rootDirectory, options, profile, cleanup } = await orphanFixture("orphan-handoff");
+      const first = await openManagedRecoverySupervisor(rootDirectory, {
+        idleReleaseMs: SHORT_IDLE_RELEASE_MS,
+      });
+      let browserPid: number | undefined;
+      try {
+        await first.createSession(options);
+        browserPid = await chromiumProfilePid(profile);
+        const handedOffAt = Date.now();
+        await first.close();
+        // Handed off: it keeps running for the idle time, as for a successor.
+        await Bun.sleep(Math.max(0, handedOffAt + SHORT_IDLE_RELEASE_MS / 2 - Date.now()));
+        expect(processRunning(browserPid)).toBe(true);
+        // No controller ever starts again on this root: the browser, its
+        // helpers and its guard all exit.
+        await waitForProcessDeath(browserPid, 20_000);
+        await waitForEmptyProcessGroup(browserPid, 5_000);
+      } finally {
+        await first.close();
+        await cleanup(browserPid);
+      }
+    });
+  },
+  60_000,
+);
+
+recoveryE2e(
+  "a browser no controller takes over after its controller is killed stops on its own",
+  async () => {
+    await withShortLeases(async () => {
+      const { rootDirectory, options, profile, cleanup } = await orphanFixture("orphan-killed");
+      // The controller inherits the lease timing from this process.
+      const controller = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "fixtures", "managed-recovery-fixture.ts"),
+          JSON.stringify({ rootDirectory, options }),
+        ],
+        { stdout: "pipe", stderr: "inherit", env: { ...process.env } },
+      );
+      let browserPid: number | undefined;
+      try {
+        const line = await firstLine(controller.stdout as ReadableStream<Uint8Array>, 30_000);
+        expect((JSON.parse(line) as { state: string }).state).toBe("completed");
+        browserPid = await chromiumProfilePid(profile);
+        controller.kill("SIGKILL");
+        await controller.exited;
+        // The lease it renewed last is still current.
+        await Bun.sleep(2_000);
+        expect(processRunning(browserPid)).toBe(true);
+        await waitForProcessDeath(browserPid, 20_000);
+        await waitForEmptyProcessGroup(browserPid, 5_000);
+      } finally {
+        if (controller.exitCode === null) controller.kill("SIGKILL");
+        await cleanup(browserPid);
+      }
+    });
+  },
+  60_000,
+);
+
+recoveryE2e(
+  "a browser its successor adopts after its controller is killed during a wait keeps its page past the lease",
+  async () => {
+    await withShortLeases(async () => {
+      const { rootDirectory, options, profile, cleanup } = await orphanFixture("orphan-waiting");
+      const controller = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "fixtures", "managed-recovery-fixture.ts"),
+          JSON.stringify({ rootDirectory, options }),
+        ],
+        { stdout: "pipe", stderr: "inherit", env: { ...process.env } },
+      );
+      let second: BrowserSupervisor | undefined;
+      let browserPid: number | undefined;
+      try {
+        const line = await firstLine(controller.stdout as ReadableStream<Uint8Array>, 30_000);
+        expect((JSON.parse(line) as { state: string }).state).toBe("completed");
+        browserPid = await chromiumProfilePid(profile);
+        controller.kill("SIGKILL");
+        await controller.exited;
+        // The session waits; the control plane renews its short hold with
+        // the successor, which has no record of this browser.
+        second = await openManagedRecoverySupervisor(rootDirectory, {
+          idleReleaseMs: SHORT_IDLE_RELEASE_MS,
+        });
+        const waitEnds = Date.now() + 12_000;
+        while (Date.now() < waitEnds) {
+          await second.holdForWait(options, { until: Date.now() + 2_000 });
+          await Bun.sleep(1_000);
+        }
+        // Well past the killed controller's last lease and grace.
+        expect(processRunning(browserPid)).toBe(true);
+        const { initialUrl: _initialUrl, ...recoveryOptions } = options;
+        await second.createSession({ ...recoveryOptions, recoverExistingWorkingDirectory: true });
+        expect(await chromiumProfilePid(profile)).toBe(browserPid);
+        const targets = await second.listTargets(options);
+        expect(semanticNames(await second.observe(options, targets[0]!.id))).toContain("Orphan");
+      } finally {
+        if (controller.exitCode === null) controller.kill("SIGKILL");
+        await second?.close();
+        await cleanup(browserPid);
+      }
+    });
+  },
+  90_000,
+);
+
+recoveryE2e(
+  "a browser its successor adopts outlives the handoff deadline and stops on its own after the next handoff",
+  async () => {
+    await withShortLeases(async () => {
+      const { rootDirectory, options, profile, cleanup } = await orphanFixture("orphan-adopted");
+      const first = await openManagedRecoverySupervisor(rootDirectory, {
+        idleReleaseMs: SHORT_IDLE_RELEASE_MS,
+      });
+      let second: BrowserSupervisor | undefined;
+      let browserPid: number | undefined;
+      try {
+        await first.createSession(options);
+        browserPid = await chromiumProfilePid(profile);
+        await first.close();
+        // The successor's clock stands still, so it never releases the
+        // browser as idle itself while the test waits.
+        const clock = Date.now();
+        second = await openManagedRecoverySupervisor(rootDirectory, {
+          idleReleaseMs: SHORT_IDLE_RELEASE_MS,
+          now: () => clock,
+        });
+        const { initialUrl: _initialUrl, ...recoveryOptions } = options;
+        await second.createSession({ ...recoveryOptions, recoverExistingWorkingDirectory: true });
+        expect(await chromiumProfilePid(profile)).toBe(browserPid);
+        // Past the first handoff's deadline and several lease lifetimes.
+        await Bun.sleep(SHORT_IDLE_RELEASE_MS + 4_000);
+        expect(processRunning(browserPid)).toBe(true);
+        const targets = await second.listTargets(options);
+        expect(targets).toHaveLength(1);
+        expect(semanticNames(await second.observe(options, targets[0]!.id))).toContain("Orphan");
+        // Handed off again, and again nobody takes it over.
+        const handedOffAt = Date.now();
+        await second.close();
+        await Bun.sleep(Math.max(0, handedOffAt + SHORT_IDLE_RELEASE_MS / 2 - Date.now()));
+        expect(processRunning(browserPid)).toBe(true);
+        await waitForProcessDeath(browserPid, 20_000);
+        await waitForEmptyProcessGroup(browserPid, 5_000);
+      } finally {
+        await first.close();
+        await second?.close();
+        await cleanup(browserPid);
+      }
+    });
+  },
+  90_000,
+);
+
 recoveryE2e(
   "an idle browser still receiving a download keeps running and completes it",
   async () => {
@@ -1281,14 +1497,33 @@ async function waitForProcessExit(pid: number): Promise<void> {
 
 /** A killed process counts as dead once it is gone or a zombie its parent has
  * not reaped yet (Chrome does not reap its stderr drain). */
-async function waitForProcessDeath(pid: number): Promise<void> {
-  const deadline = Date.now() + 5_000;
+async function waitForProcessDeath(pid: number, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const procStat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => null);
     if (procStat === null || procStat.slice(procStat.lastIndexOf(")") + 2).startsWith("Z")) return;
     await Bun.sleep(25);
   }
-  throw new Error(`process ${pid} did not die after SIGKILL`);
+  throw new Error(`process ${pid} did not die within ${timeoutMs} ms`);
+}
+
+/** Wait until no live (non-zombie) process remains in a process group. */
+async function waitForEmptyProcessGroup(pgid: number, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let members: number[] = [];
+  while (Date.now() < deadline) {
+    members = [];
+    for (const name of await readdir("/proc")) {
+      if (!/^[0-9]+$/u.test(name)) continue;
+      const procStat = await readFile(`/proc/${name}/stat`, "utf8").catch(() => null);
+      if (procStat === null) continue;
+      const fields = procStat.slice(procStat.lastIndexOf(")") + 2).split(" ");
+      if (fields[0] !== "Z" && Number(fields[2]) === pgid) members.push(Number(name));
+    }
+    if (members.length === 0) return;
+    await Bun.sleep(100);
+  }
+  throw new Error(`process group ${pgid} still has ${members.join(", ")}`);
 }
 
 async function parentPid(pid: number): Promise<number> {

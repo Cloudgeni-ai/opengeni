@@ -529,6 +529,9 @@ struct Sim {
     /// For each sandbox whose owner was declared gone, the epoch the latest
     /// declaration raised it to, as its row notes it.
     declared: BTreeMap<SandboxId, OwnerEpoch>,
+    /// For each sandbox, the host that last left it without an owner and
+    /// the epoch it left it under, as the store notes them.
+    left: BTreeMap<SandboxId, (HostId, OwnerEpoch)>,
     /// Each sandbox and host it waited for until that host was declared
     /// gone: what that host wrote of it may be gone with it.
     forsaken: BTreeSet<(SandboxId, HostId)>,
@@ -640,6 +643,7 @@ impl Sim {
             confirmed: BTreeSet::new(),
             sends: BTreeMap::new(),
             declared: BTreeMap::new(),
+            left: BTreeMap::new(),
             forsaken: BTreeSet::new(),
             ghost: Ghost::default(),
             stats: Stats::default(),
@@ -1594,6 +1598,9 @@ impl Sim {
 
     fn set_row(&mut self, id: SandboxId, row: Ownership, why: &str) {
         self.note(id, &format!("row {row:?}: {why}"));
+        if let (Some(Some(owner)), None) = (self.rows.get(&id).map(|old| old.owner), row.owner) {
+            self.left.insert(id, (owner, row.epoch));
+        }
         self.rows.insert(id, row);
     }
 
@@ -1751,7 +1758,12 @@ impl Sim {
         for item in listed {
             let row = self.rows.get(&item.sandbox).copied();
             let declared = self.declared.get(&item.sandbox).copied();
-            let verdict = match reconcile(id, item.epoch, row, declared) {
+            let left = self
+                .left
+                .get(&item.sandbox)
+                .filter(|(host, _)| *host == id)
+                .map(|(_, epoch)| *epoch);
+            let verdict = match reconcile(id, item.epoch, row, declared, left) {
                 Verdict::Reclaim { change } => {
                     // The only writer in this store; a real one retries.
                     assert_eq!(row, Some(change.expect));

@@ -13,12 +13,16 @@ import { expect, test } from "bun:test";
 import type { SessionEvent, ToolActionReview } from "@opengeni/sdk";
 import { act, type ReactElement } from "react";
 import type { PendingApproval } from "../src/approvals";
+import { createOpenGeniText } from "../src/messages/runtime";
+import { buildTimeline } from "../src/timeline/projection";
+import type { TimelineItem, UserMessageItem } from "../src/timeline/types";
 import { flush, registerDom, renderComponent } from "./render-hook";
 
 registerDom();
 // Radix decides at import time whether a DOM exists; its portals stay empty
 // when imported before the DOM is registered.
 const { ApprovalSurface, MessageTimeline, SessionCapabilityFrame } = await import("../src");
+const t = createOpenGeniText();
 
 let sequence = 0;
 const START = Date.now() - 60_000;
@@ -434,6 +438,79 @@ test("the card's setup dialog is not reading the conversation", async () => {
     });
     await flush(20);
     expect(following(view.container)).toBe("true");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function sentByViewer(text: string, state: "sending" | "failed" = "sending"): UserMessageItem {
+  return {
+    kind: "user-message",
+    id: `optimistic:${text}`,
+    reconciliationKey: `user-message:${text}`,
+    text,
+    resources: [],
+    tools: [],
+    occurredAt: new Date().toISOString(),
+    delivery: { state },
+  };
+}
+
+function itemTimeline(items: TimelineItem[]): ReactElement {
+  return <MessageTimeline items={items} turnSummary={{ rolling: true }} />;
+}
+
+test("the viewer's own new message brings a reader who scrolled up back to the tip", async () => {
+  const history = buildTimeline(t, [...conversation(), ...continuation()]);
+  const view = await renderComponent(itemTimeline(history));
+  try {
+    await flush(50);
+    expect(following(view.container)).toBe("true");
+    await scrollUpWithWheel(view.container);
+    await flush(20);
+    expect(following(view.container)).toBe("false");
+
+    // Someone else's message, or more of the agent's work, leaves the reader where they are.
+    const otherPerson = buildTimeline(t, [
+      ...conversation(),
+      ...continuation(),
+      event("user.message", { text: "A colleague asks something." }, null),
+    ]);
+    await view.rerender(itemTimeline(otherPerson));
+    await flush(20);
+    expect(following(view.container)).toBe("false");
+
+    // A send that failed is not new work to follow.
+    await view.rerender(itemTimeline([...otherPerson, sentByViewer("Lost on the way", "failed")]));
+    await flush(20);
+    expect(following(view.container)).toBe("false");
+
+    // What the viewer sends (from the composer or a card's action) starts work they want to see.
+    await view.rerender(
+      itemTimeline([
+        ...otherPerson,
+        sentByViewer("Lost on the way", "failed"),
+        sentByViewer("It's ready, go ahead."),
+      ]),
+    );
+    await flush(20);
+    expect(following(view.container)).toBe("true");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a message already sending when the timeline mounts does not count as a new send", async () => {
+  const history = buildTimeline(t, conversation());
+  const view = await renderComponent(itemTimeline([...history, sentByViewer("Still sending")]));
+  try {
+    await flush(50);
+    await scrollUpWithWheel(view.container);
+    await flush(20);
+    expect(following(view.container)).toBe("false");
+    await view.rerender(itemTimeline([...history, sentByViewer("Still sending")]));
+    await flush(20);
+    expect(following(view.container)).toBe("false");
   } finally {
     await view.unmount();
   }

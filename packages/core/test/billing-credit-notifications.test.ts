@@ -45,6 +45,33 @@ test("unusual spend names the organization, non-production host and top spend gr
   expect(result.html).toContain("<li>Other usage: $0.02</li>");
 });
 
+test("usage notices link to the usage view first, billing second", () => {
+  const result = billingCreditEmail({
+    kind: "unusual_spend",
+    details: { availableBalanceMicros: 1_000_000, lastHourSpendMicros: 2_000_000 },
+    sender: "sender@example.test",
+    email: "owner@example.test",
+    billingUrl: "https://app.test/w/p/organization?section=billing",
+    usageUrl:
+      "https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z",
+  });
+  expect(result.text).toEndWith(
+    "\n\nSee usage: https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z\nManage billing: https://app.test/w/p/organization?section=billing",
+  );
+  expect(result.html).toEndWith(
+    '<p><a href="https://app.test/w/p/organization?section=insights&amp;view=credits&amp;at=2026-12-07T13:07:15Z">See usage</a></p><p><a href="https://app.test/w/p/organization?section=billing">Manage billing</a></p>',
+  );
+  const billingOnly = billingCreditEmail({
+    kind: "topup_success",
+    details: { availableBalanceMicros: 1_000_000, amountMicros: 1_000_000 },
+    sender: "sender@example.test",
+    email: "owner@example.test",
+    billingUrl: "https://app.test/billing",
+  });
+  expect(billingOnly.text).toEndWith("\n\nManage billing: https://app.test/billing");
+  expect(billingOnly.html).not.toContain("See usage");
+});
+
 test("names truncate on whole visible characters and keep joined emoji", () => {
   const family = "👩‍👩‍👧";
   const result = billingCreditEmail({

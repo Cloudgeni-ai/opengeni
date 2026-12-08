@@ -5,8 +5,9 @@ import { createRemoteJWKSet, decodeJwt, jwtVerify, type JWTPayload } from "jose"
 
 /**
  * Microsoft sign-in (Better Auth's built-in `microsoft` provider) through one
- * multi-tenant Entra app, plus the token helpers Entra ID single sign-on uses
- * (docs/entra-sso.md).
+ * Entra app, multi-tenant by default or single-tenant with
+ * OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID, plus the token helpers Entra ID
+ * single sign-on uses (docs/entra-sso.md).
  *
  * People are identified by Entra tenant and object ID (`tid:oid`), never by
  * email. An email is verified only when Entra says its domain is verified for
@@ -28,10 +29,16 @@ type MicrosoftCredentialSettings = Pick<
   | "managedAuthMicrosoftPrivateKey"
   | "managedAuthMicrosoftCertificateThumbprint"
   | "managedAuthMicrosoftClientSecret"
+  | "managedAuthMicrosoftTenantId"
 >;
 
 export type MicrosoftCredentials = {
   clientId: string;
+  /**
+   * The one tenant a single-tenant app registration signs in, lowercase.
+   * Unset for a multi-tenant app.
+   */
+  tenantId?: string;
   /** A certificate-signed client assertion (preferred) or a client secret. */
   auth:
     | { kind: "certificate"; privateKey: KeyObject; thumbprint: string }
@@ -50,11 +57,14 @@ export function microsoftCredentials(
     managedAuthMicrosoftPrivateKey: pem,
     managedAuthMicrosoftCertificateThumbprint: thumbprint,
     managedAuthMicrosoftClientSecret: clientSecret,
+    managedAuthMicrosoftTenantId: tenantId,
   } = settings;
+  const tenant = tenantId ? { tenantId: tenantId.toLowerCase() } : {};
   let credentials: MicrosoftCredentials | null = null;
   if (clientId && pem && thumbprint) {
     credentials = {
       clientId,
+      ...tenant,
       auth: {
         kind: "certificate",
         privateKey: microsoftPrivateKey(pem),
@@ -62,7 +72,7 @@ export function microsoftCredentials(
       },
     };
   } else if (clientId && clientSecret) {
-    credentials = { clientId, auth: { kind: "secret", clientSecret } };
+    credentials = { clientId, ...tenant, auth: { kind: "secret", clientSecret } };
   }
   credentialCache.set(settings, credentials);
   return credentials;
@@ -92,6 +102,24 @@ function sha256Thumbprint(value: string): string {
 
 export function microsoftTokenEndpoint(tenant: string): string {
   return `${MICROSOFT_AUTHORITY}/${tenant}/oauth2/v2.0/token`;
+}
+
+/**
+ * Where an organization admin grants the app consent: any work tenant, or
+ * only its own tenant for a single-tenant app registration.
+ */
+export function microsoftAdminConsentUrl(credentials: Pick<MicrosoftCredentials, "tenantId">): URL {
+  return new URL(
+    `${MICROSOFT_AUTHORITY}/${credentials.tenantId ?? "organizations"}/v2.0/adminconsent`,
+  );
+}
+
+/** Whether the app signs people in from this tenant. */
+export function microsoftTenantAllowed(
+  credentials: Pick<MicrosoftCredentials, "tenantId">,
+  tenant: string,
+): boolean {
+  return !credentials.tenantId || credentials.tenantId === tenant.toLowerCase();
 }
 
 /** An RFC 7523 client assertion signed with the app's certificate (Entra's certificate credential). */
@@ -251,6 +279,8 @@ export function microsoftAccountKey(claims: Pick<MicrosoftIdClaims, "tid" | "oid
 export type MicrosoftProviderDeps = {
   /** Whether an organization's Entra SSO lists this email's domain. */
   ssoDomain?: (email: string) => Promise<boolean>;
+  /** Whether the deployment admits this email only by its domain (`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS`). */
+  domainAdmissionOnly?: (email: string) => boolean;
   keys?: Parameters<typeof jwtVerify>[1];
 };
 
@@ -265,7 +295,7 @@ export function managedMicrosoftProviderOptions(
   return {
     ...signup,
     clientId: credentials.clientId,
-    tenantId: "common",
+    tenantId: credentials.tenantId ?? "common",
     prompt: "select_account" as const,
     disableProfilePhoto: true,
     ...(credentials.auth.kind === "certificate"
@@ -282,6 +312,8 @@ export function managedMicrosoftProviderOptions(
       try {
         claims = await verifyMicrosoftIdToken(token.idToken, {
           clientId: credentials.clientId,
+          // A single-tenant app accepts only its own tenant's tokens.
+          ...(credentials.tenantId ? { tenantId: credentials.tenantId } : {}),
           ...(deps.keys ? { keys: deps.keys } : {}),
         });
       } catch {
@@ -310,7 +342,9 @@ export function managedMicrosoftProviderOptions(
  *   for a member without a mail address, the sign-in name (a UPN, always in
  *   a tenant-verified domain). A guest (`acct` 1) never.
  * - Personal: Microsoft confirmed the address, except in a domain an
- *   organization's Entra SSO covers, which only that tenant vouches for.
+ *   organization's Entra SSO covers, which only that tenant vouches for, or
+ *   at an address the deployment admits only by its domain: a personal
+ *   account made with a company address keeps working after its owner leaves.
  */
 async function microsoftEmailVerified(
   claims: MicrosoftIdClaims,
@@ -319,6 +353,7 @@ async function microsoftEmailVerified(
 ): Promise<boolean> {
   if (email === undefined || claims.acct === 1 || claims.acct === "1") return false;
   if (claims.tid === MICROSOFT_CONSUMER_TENANT_ID) {
+    if (deps.domainAdmissionOnly?.(email)) return false;
     return !((await deps.ssoDomain?.(email).catch(() => true)) ?? false);
   }
   if (typeof claims.email === "string" && claims.email.trim()) return edovTrue(claims.xms_edov);

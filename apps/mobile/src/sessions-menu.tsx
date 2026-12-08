@@ -1,5 +1,11 @@
-import { groupSessionsByProject } from "@opengeni/react/session-list-model";
-import type { Channel, ChatSession as Session, Workspace } from "@opengeni/sdk";
+import { useServerChatSearch } from "@opengeni/react/chat-search";
+import { groupSessionsByProject, sessionDisplayTitle } from "@opengeni/react/session-list-model";
+import type {
+  Channel,
+  ChatSession as Session,
+  SessionListPageOptions,
+  Workspace,
+} from "@opengeni/sdk";
 import {
   fontStyle,
   Icon,
@@ -24,8 +30,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import { viewerPath } from "@/artifacts";
-import { rankChatSearch, workspacesToSearch } from "@/chat-search";
-import { useServerChatSearch } from "@/use-server-chat-search";
+import { chatParentTitle, rankChatSearch, workspacesToSearch } from "@/chat-search";
+import { useChatParentTitles } from "@/use-chat-parent-titles";
 import { cachedLists, rememberLists, subscribeLists } from "@/session-list-cache";
 import { EMPTY_SESSION_LISTS, useSessionPinToggle, type SessionLists } from "@/session-pins";
 import {
@@ -33,6 +39,7 @@ import {
   refreshSidebarLayout,
   sidebarLayoutKey,
   sidebarHiddenEntries,
+  loadAppBadges,
   sidebarMenuSections,
   subscribeSidebarLayout,
 } from "@/sidebar-layout";
@@ -47,7 +54,8 @@ import { WorkspaceSwitcherBlock } from "@/workspace-switcher";
    rules). A long press on a row pins or unpins it, as on the web. Typing
    searches chat titles in all of the person's workspaces, as ⌘K does on the
    web: matching workspaces to switch to, then the chats, this workspace's
-   first and the others labelled with their workspace. */
+   first and the others labelled with their workspace, then this workspace's
+   matching sub-agent chats, each saying which chat it is in. */
 export interface SessionsMenuProps {
   /** Changes when the menu is shown again: the lists refresh quietly. */
   refreshSignal: number;
@@ -113,8 +121,16 @@ export function SessionsMenu(props: SessionsMenuProps) {
     () => sidebarHiddenEntries(sidebar).includes("automations"),
     [sidebar],
   );
+  // App badges are read whenever the menu opens or is pulled, like the lists.
+  const [appBadges, setAppBadges] = useState<Awaited<ReturnType<typeof loadAppBadges>>>(
+    () => new Map(),
+  );
   const loadSidebar = useCallback(async () => {
-    if (sidebarKey && workspaceId) await refreshSidebarLayout(client, sidebarKey, workspaceId);
+    if (!sidebarKey || !workspaceId) return;
+    await Promise.all([
+      refreshSidebarLayout(client, sidebarKey, workspaceId),
+      loadAppBadges(client, workspaceId).then(setAppBadges),
+    ]);
   }, [client, sidebarKey, workspaceId]);
 
   const load = useCallback(async () => {
@@ -178,26 +194,53 @@ export function SessionsMenu(props: SessionsMenuProps) {
     () => workspacesToSearch(workspaceId, workspaces),
     [workspaceId, workspaces],
   );
-  const server = useServerChatSearch(client, searchedWorkspaces, query);
+  // The web command menu's searches (sub-agent chats included) through the full session list.
+  const loadPage = useCallback(
+    (id: string, options: SessionListPageOptions) => client.listSessionPage(id, options),
+    [client],
+  );
+  const server = useServerChatSearch(loadPage, searchedWorkspaces, query);
   const results = useMemo(
     () =>
       rankChatSearch({
         query,
         currentWorkspaceId: workspaceId,
         local: [...lists.pinned, ...lists.sessions],
-        remote: server.query === query.trim() ? server.hits : [],
+        remote: server.query === query.trim() ? server.matches : [],
         workspaces,
       }),
     [query, workspaceId, lists, server, workspaces],
   );
+  const listedHits = useMemo(
+    () => [...results.chats, ...results.subagentChats],
+    [results.chats, results.subagentChats],
+  );
+  // Titles of every chat the menu has, so a sub-agent chat can say which chat it is in.
+  const knownTitles = useMemo(() => {
+    const titles = new Map<string, string>();
+    for (const session of [...lists.pinned, ...lists.sessions])
+      titles.set(session.id, sessionDisplayTitle(session));
+    for (const match of server.matches) titles.set(match.row.id, sessionDisplayTitle(match.row));
+    return titles;
+  }, [lists, server.matches]);
+  const readParents = useChatParentTitles(client, listedHits, knownTitles);
+  const parentTitles = useMemo(
+    () => new Map([...readParents, ...knownTitles]),
+    [readParents, knownTitles],
+  );
+  const parentTitleOf = (session: Session) => chatParentTitle(session, parentTitles);
   const workspaceNames = useMemo(
     () => new Map(workspaces.map((workspace) => [workspace.id, workspace.name])),
     [workspaces],
   );
   const hitWorkspace = useMemo(
-    () => new Map(results.chats.map((hit) => [hit.session.id, hit.workspaceId])),
-    [results.chats],
+    () => new Map(listedHits.map((hit) => [hit.session.id, hit.workspaceId])),
+    [listedHits],
   );
+  const workspaceNameOf = (session: Session) => {
+    const where = hitWorkspace.get(session.id);
+    return where && where !== workspaceId ? workspaceNames.get(where) : undefined;
+  };
   const open = (sessionId: string) => go(`/session/${sessionId}`);
   const openResult = (sessionId: string) => {
     const target = hitWorkspace.get(sessionId) ?? workspaceId;
@@ -271,7 +314,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
             clearButtonMode="while-editing"
             returnKeyType="search"
             onSubmitEditing={() => {
-              const first = results.chats[0];
+              const first = results.chats[0] ?? results.subagentChats[0];
               if (first) openResult(first.session.id);
               else if (results.workspaces[0]) switchTo(results.workspaces[0]);
             }}
@@ -286,6 +329,7 @@ export function SessionsMenu(props: SessionsMenuProps) {
             sections={sidebarSections}
             workspaceId={workspaceId}
             client={client}
+            appBadges={appBadges}
             onOpenAgent={(row) => {
               if (account) openOnWeb(account.baseUrl, webPaths.agent(workspaceId, row.agentId));
             }}
@@ -325,14 +369,33 @@ export function SessionsMenu(props: SessionsMenuProps) {
                   models={models}
                   avatarClient={client}
                   onOpen={openResult}
-                  workspaceNameOf={(session) => {
-                    const where = hitWorkspace.get(session.id);
-                    return where && where !== workspaceId ? workspaceNames.get(where) : undefined;
-                  }}
+                  workspaceNameOf={workspaceNameOf}
+                  parentTitleOf={parentTitleOf}
                 />
               </View>
             ) : null}
-            {results.chats.length === 0 && results.workspaces.length === 0 ? (
+            {results.subagentChats.length > 0 ? (
+              <View
+                style={{
+                  marginTop: results.chats.length + results.workspaces.length > 0 ? 16 : 4,
+                }}
+              >
+                <SectionHeader
+                  icon="bot"
+                  name="Sub-agent chats"
+                  count={results.subagentChats.length}
+                />
+                <SessionRowList
+                  sessions={results.subagentChats.map((hit) => hit.session)}
+                  models={models}
+                  avatarClient={client}
+                  onOpen={openResult}
+                  workspaceNameOf={workspaceNameOf}
+                  parentTitleOf={parentTitleOf}
+                />
+              </View>
+            ) : null}
+            {listedHits.length === 0 && results.workspaces.length === 0 ? (
               server.loading || server.query !== query.trim() ? (
                 <ActivityIndicator style={{ marginTop: 32 }} color={c["fg-muted"]} />
               ) : (
@@ -489,7 +552,7 @@ function RailRow(props: { icon: "zap"; label: string; onPress: () => void }) {
 }
 
 function SectionHeader(props: {
-  icon: "pin" | "folder" | "message-square";
+  icon: "pin" | "folder" | "message-square" | "bot";
   name: string;
   count: number;
   /** A project shows its avatar, as in the web sidebar; the folder without one. */

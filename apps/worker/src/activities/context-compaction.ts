@@ -398,12 +398,12 @@ export async function maybeCompactContext(
       canonicalTurnIds.push(row.turnId ?? null);
     }
   }
+  // Computed once: projection runs again for every retained message and fit.
+  const historyImagesToOmit = historyImagesToOmitForTurn(active);
   const projectForWire = async (input: CompactionItem[]): Promise<CompactionItem[]> => {
     const materialized = options.materializeHistory
       ? // The turn's requests omit the same images, so this one reads their cache.
-        await options.materializeHistory(input, {
-          historyImagesToOmit: historyImagesToOmitForTurn(active),
-        })
+        await options.materializeHistory(input, { historyImagesToOmit })
       : input;
     return sanitizeHistoryItemsForModel(
       options.projectModelInput ? await options.projectModelInput(materialized) : materialized,

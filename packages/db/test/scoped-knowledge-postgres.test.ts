@@ -1192,7 +1192,7 @@ describe("scoped knowledge (real PostgreSQL + FORCE RLS)", () => {
       expect(routine.securityDefiner).toBe(true);
       expect(routine.appExecute).toBe(true);
       expect(routine.publicExecute).toBe(false);
-      expect(routine.searchPath).toContain("search_path=public, pg_catalog");
+      expect(routine.searchPath).toContain("search_path=public, pg_catalog, pg_temp");
     }
 
     const app = postgres(appUrl, { max: 1, prepare: false });

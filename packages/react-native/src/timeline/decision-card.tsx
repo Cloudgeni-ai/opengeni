@@ -1,5 +1,12 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, View, type ViewStyle } from "react-native";
+import {
+  ActivityIndicator,
+  Pressable,
+  Text,
+  View,
+  type TextStyle,
+  type ViewStyle,
+} from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
@@ -17,6 +24,8 @@ const WIDE_CARD = 448;
 
 /** Whether the surrounding actions row is on one line (buttons size to their label). */
 const ActionsWide = createContext(false);
+/** Whether the surrounding actions row is a side-by-side pair (buttons share the row). */
+const ActionsPair = createContext(false);
 
 export function DecisionCard({
   children,
@@ -86,14 +95,19 @@ export function DecisionMark({ icon }: { icon: NativeIconName }) {
 export function DecisionMeta({
   parts,
   waiting = false,
+  trailing,
+  numberOfLines,
 }: {
   parts: readonly (string | null | undefined | false)[];
   waiting?: boolean | undefined;
+  /** At the line's end, such as a stack's pager. */
+  trailing?: ReactNode;
+  numberOfLines?: number | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const text = parts.filter(Boolean).join(" · ");
-  if (!text) return null;
+  if (!text && !trailing) return null;
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
       {waiting ? (
@@ -107,9 +121,10 @@ export function DecisionMeta({
         />
       ) : null}
       <Text
+        numberOfLines={numberOfLines}
         style={{
           ...fontStyle(theme),
-          flexShrink: 1,
+          ...(trailing ? { flex: 1 } : { flexShrink: 1 }),
           fontSize: theme.size.sm,
           lineHeight: 18,
           color: c["fg-muted"],
@@ -117,6 +132,7 @@ export function DecisionMeta({
       >
         {text}
       </Text>
+      {trailing}
     </View>
   );
 }
@@ -141,6 +157,7 @@ export function DecisionButton({
   accessibilityLabel?: string | undefined;
 }) {
   const wide = useContext(ActionsWide);
+  const pair = useContext(ActionsPair);
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const palette =
@@ -160,7 +177,11 @@ export function DecisionButton({
       onPress={onPress}
       style={({ pressed }) => ({
         minHeight: 44,
-        alignSelf: wide ? "auto" : "stretch",
+        ...(pair
+          ? wide
+            ? { minWidth: 112 }
+            : { flex: 1, flexBasis: 0, minWidth: 0 }
+          : { alignSelf: wide ? "auto" : "stretch" }),
         paddingHorizontal: 16,
         borderRadius: theme.radius.md,
         borderWidth: 1,
@@ -203,14 +224,56 @@ export function DecisionActions({
   secondary,
   lead,
   style,
+  pair = false,
 }: {
   primary?: ReactNode;
   secondary?: ReactNode;
   lead?: ReactNode;
   style?: ViewStyle | undefined;
+  /**
+   * An approval's Decline and Approve: side by side at every width, equal
+   * and 44 pt tall, the primary on the trailing side; the `lead` gets its
+   * own line above them while the card is narrow.
+   */
+  pair?: boolean | undefined;
 }) {
   const [width, setWidth] = useState(0);
   const wide = width >= WIDE_CARD;
+  if (pair)
+    return (
+      <ActionsWide.Provider value={wide}>
+        <ActionsPair.Provider value>
+          <View
+            onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+            style={[
+              wide
+                ? { flexDirection: "row", alignItems: "center", gap: 8 }
+                : { flexDirection: "column", alignItems: "stretch", gap: 8 },
+              style,
+            ]}
+          >
+            {lead ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  flexShrink: 1,
+                  gap: 12,
+                }}
+              >
+                {lead}
+              </View>
+            ) : null}
+            {wide ? <View style={{ flex: 1 }} /> : null}
+            <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8 }}>
+              {secondary}
+              {primary}
+            </View>
+          </View>
+        </ActionsPair.Provider>
+      </ActionsWide.Provider>
+    );
   return (
     <ActionsWide.Provider value={wide}>
       <View
@@ -296,5 +359,59 @@ export function DecisionLink({
         {label}
       </Text>
     </Pressable>
+  );
+}
+
+/**
+ * Text cut to `lines` lines with a "Show all" toggle, shown only when the
+ * text is longer than that.
+ *
+ * The visible text is always clamped until opened (text that fits is
+ * unchanged by the clamp), and a hidden, unclamped copy at the same width
+ * counts the lines. iOS reports a text's lines only when it lays the text
+ * out again, so the count comes from that copy's own layout passes: every
+ * change of width (rotation, resize), text size or text lays it out again
+ * and reports, with no measurement to keep in step with `onLayout`.
+ */
+export function ClampedText({
+  text,
+  lines,
+  style,
+  showAll,
+  showLess,
+}: {
+  text: string;
+  lines: number;
+  style: TextStyle;
+  showAll: string;
+  showLess: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [overflows, setOverflows] = useState(false);
+  return (
+    <View style={{ alignItems: "flex-start" }}>
+      <Text
+        style={[style, { position: "absolute", top: 0, left: 0, right: 0, opacity: 0 }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        aria-hidden
+        pointerEvents="none"
+        onTextLayout={(event) => setOverflows(event.nativeEvent.lines.length > lines)}
+      >
+        {text}
+      </Text>
+      <Text
+        style={[style, { alignSelf: "stretch" }]}
+        numberOfLines={open && overflows ? undefined : lines}
+      >
+        {text}
+      </Text>
+      {overflows ? (
+        <DecisionLink
+          label={open ? showLess : showAll}
+          onPress={() => setOpen((value) => !value)}
+        />
+      ) : null}
+    </View>
   );
 }

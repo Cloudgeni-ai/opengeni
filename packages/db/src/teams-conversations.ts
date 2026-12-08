@@ -123,25 +123,28 @@ export async function getWorkspaceTeamsInstallation(
   );
 }
 /**
- * How long a welcomed personal chat isn't welcomed again: long enough to cover
- * every delivery of one install, short enough that reinstalling later welcomes
- * the person afresh.
+ * How long one install isn't welcomed again: long enough to cover every
+ * delivery of it. A reinstall is a new install event and is welcomed afresh.
  */
 export const TEAMS_WELCOME_WINDOW_MS = 10 * 60_000;
 export type TeamsWelcomeClaim = { scopeHash: string; claimId: string };
 /**
- * Claims the welcome for a personal chat, once across every API replica and
- * every delivery of the install. Null when the chat was claimed within
- * `windowMs`. Works before an organization has connected: the row holds only a
- * hash of the tenant and conversation, and grants nothing.
+ * Claims the welcome for one install of the bot in a personal chat, once
+ * across every API replica and every delivery of the install event
+ * (`activityId`). Without an event id, the chat itself is claimed. Null when
+ * it was claimed within `windowMs`. Works before an organization has
+ * connected: the row holds only a hash of the tenant, conversation and event,
+ * and grants nothing.
  */
 export async function claimTeamsWelcome(
   db: Database,
-  input: { tenantId: string; conversationId: string },
+  input: { tenantId: string; conversationId: string; activityId?: string | null },
   windowMs: number = TEAMS_WELCOME_WINDOW_MS,
 ): Promise<TeamsWelcomeClaim | null> {
   const scopeHash = createHash("sha256")
-    .update(`${input.tenantId.toLowerCase()}\n${input.conversationId.split(";")[0]}`)
+    .update(
+      `${input.tenantId.toLowerCase()}\n${input.conversationId.split(";")[0]}${input.activityId ? `\n${input.activityId}` : ""}`,
+    )
     .digest("hex");
   const claimId = randomUUID();
   const rows = await rawRows<{ claim_id: string }>(

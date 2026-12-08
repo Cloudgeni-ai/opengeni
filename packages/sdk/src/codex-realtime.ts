@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 import type {
   CodexRealtimeVoice,
   CodexRealtimeWebrtcRequest,
@@ -95,6 +96,12 @@ export type CodexRealtimeWebrtcSession = {
   retryAudibleOutput(): Promise<boolean>;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
+  /**
+   * Whether reply audio the transport buffered itself is still playing. Only
+   * transports that play buffered audio after the provider finished a turn
+   * implement it; a planned rotation waits until it is false.
+   */
+  outputPlaying?(): boolean;
   /** Idempotently close media, data channel, and peer transport. */
   stop(): void;
 };
@@ -387,9 +394,7 @@ function microphoneTracksHealthy(tracks: readonly MediaStreamTrack[]): boolean {
 
 function microphoneAcquisitionError(error: unknown, signal: AbortSignal | undefined): Error {
   if (signal?.aborted) {
-    return signal.reason instanceof Error
-      ? signal.reason
-      : new DOMException("Aborted", "AbortError");
+    return signal.reason instanceof Error ? signal.reason : domException("Aborted", "AbortError");
   }
   const name = mediaErrorName(error);
   if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
@@ -455,7 +460,7 @@ async function defaultGetUserMedia(constraints: MediaStreamConstraints): Promise
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    throw signal.reason ?? domException("Aborted", "AbortError");
   }
 }
 
@@ -470,7 +475,7 @@ async function abortableMedia(
     rejectAbort = reject;
   });
   const onAbort = (): void => {
-    rejectAbort?.(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    rejectAbort?.(signal.reason ?? domException("Aborted", "AbortError"));
   };
   signal.addEventListener("abort", onAbort, { once: true });
   // If permission resolves after cancellation won the race, stop the newly

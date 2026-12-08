@@ -5,17 +5,8 @@ import {
   type WorkspaceInstructionPolicyListResponse,
 } from "@opengeni/sdk";
 import { useNavigate } from "@tanstack/react-router";
-import { resolveWorkspaceDefaultAgentIdentity } from "@opengeni/contracts";
-import {
-  ArrowUpRightIcon,
-  BotIcon,
-  Building2Icon,
-  HistoryIcon,
-  PencilIcon,
-  ScrollTextIcon,
-  SparklesIcon,
-} from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { HistoryIcon, PencilIcon, ScrollTextIcon, SparklesIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@opengeni/react/ui/button";
@@ -35,24 +26,20 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { RevisionHistory, type Revision } from "@opengeni/react/ui/revision-history";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { canManageWorkspaceSettings } from "@opengeni/react/app/lib/permissions";
 import { createWorkspaceInstructionSave } from "@/lib/workspace-instruction-save";
 import { activeGlobalWorkspaceInstructionHead } from "@/lib/workspace-instructions";
 import { promptCopy, useAgentBrainPromptCatalog } from "@/routes/agent-brain-prompt";
 import { resolveAgentBrainPromptModel } from "@/lib/agent-brain-prompt-model";
-import {
-  useCompanyProfileInventory,
-  useWorkspaceStateInventory,
-} from "@/routes/workspace-state-loader";
+import { useWorkspaceStateInventory } from "@/routes/workspace-state-loader";
 
 import { errorText } from "./knowledge-data";
 import { Markdown } from "./knowledge-markdown";
 
 /* ----------------------------------------------------------------------------
    Instructions: what is always in every agent's prompt. The tab lists the
-   workspace instructions and the organization identity as rows; each opens
-   its own page where the text reads as it is, with Edit, Ask Opengeni and
-   History. Edit and History are their own pages too.
+   workspace instructions as a row that opens its own page, where the text
+   reads as it is, with Edit, Ask Opengeni and History. Edit and History are
+   their own pages too.
    -------------------------------------------------------------------------- */
 
 export { Markdown } from "./knowledge-markdown";
@@ -205,13 +192,14 @@ export interface InstructionsTabProps {
   personal: boolean;
   instructions: WorkspaceInstructions;
   onOpenInstructions: () => void;
-  onOpenIdentity: () => void;
   onGoToLibrary: () => void;
+  /** Above the list: the Workspace / Personal switch, where it applies. */
+  header?: ReactNode;
 }
 
 /**
- * What is always in every agent's prompt, as rows like every other list: the
- * workspace instructions and the organization identity. Each opens its page.
+ * What is always in every agent's prompt, as a row like every other list: the
+ * workspace instructions. It opens their page.
  */
 export function InstructionsTab({
   workspaceId,
@@ -219,19 +207,15 @@ export function InstructionsTab({
   personal,
   instructions,
   onOpenInstructions,
-  onOpenIdentity,
   onGoToLibrary,
+  header,
 }: InstructionsTabProps) {
-  const { client } = useAppContext();
-  const identity = useCompanyProfileInventory(client, workspaceId);
-  const profile = identity.response?.activeRevision?.profile ?? null;
   const { loading, error, content, configured, head } = instructions;
-  const identityText = profile ? firstLine(profile.identity || profile.mission || "") : "";
 
   return (
     <div className="flex min-w-0 flex-col gap-4 pt-6">
+      {header}
       <RowList label="Always applied to every agent" columns={INSTRUCTION_COLUMNS} flush>
-        <AgentIdentityRow workspaceId={workspaceId} />
         <ListRow
           leading={<LogoTile icon={<ScrollTextIcon />} />}
           title={personal ? "Instructions for your Personal workspace" : "Workspace instructions"}
@@ -250,28 +234,13 @@ export function InstructionsTab({
           indicator="open"
           onOpen={onOpenInstructions}
         />
-        <ListRow
-          leading={<LogoTile icon={<Building2Icon />} />}
-          title="Organization identity"
-          meta={[
-            identity.loading && !identity.response
-              ? "Loading…"
-              : identity.error && !identity.response
-                ? "Couldn't load it"
-                : identityText || "Not described yet",
-          ]}
-          indicator="open"
-          onOpen={onOpenIdentity}
-        />
       </RowList>
       <InlineHelp>
-        Every prompt in {workspaceName} starts with who the agent is, then your organization, then
-        these instructions, then anything set for one chat. Instructions take priority over
+        These are added to every chat and schedule in {workspaceName}. They take priority over
         Opengeni's default way of working, but never over its safety rules or how it runs tools.
       </InlineHelp>
       <InlineHelp>
-        These are added to every chat and schedule in {workspaceName}, before anything agents look
-        up. Facts go in the <HelpLink onClick={onGoToLibrary}>Library</HelpLink>, and step-by-step
+        Facts go in the <HelpLink onClick={onGoToLibrary}>Library</HelpLink>, and step-by-step
         procedures in Skills, in{" "}
         <InAppHelpLink href={`/workspaces/${workspaceId}/plugins?section=skills`}>
           Capabilities
@@ -405,136 +374,6 @@ export function InstructionsPage({
         />
       ) : null}
     </DetailPage>
-  );
-}
-
-/* ---------------------------------------------------------- identity page */
-
-export function IdentityPage({
-  workspaceId,
-  canManageOrganization,
-  onBack,
-}: {
-  workspaceId: string;
-  canManageOrganization: boolean;
-  onBack: () => void;
-}) {
-  const { client } = useAppContext();
-  const navigate = useNavigate();
-  const identity = useCompanyProfileInventory(client, workspaceId);
-  const profile = identity.response?.activeRevision?.profile ?? null;
-  const settings = `/workspaces/${workspaceId}/organization?section=identity`;
-  return (
-    <DetailPage back={{ label: "Instructions", onClick: onBack }}>
-      <DetailPageHeader
-        leading={<LogoTile icon={<Building2Icon />} />}
-        title="Organization identity"
-        meta={[
-          "Who your organization is and why it exists",
-          canManageOrganization ? null : "Managed by your organization's owners and admins",
-        ]}
-        actions={
-          canManageOrganization ? (
-            <RowButton onClick={() => void navigate({ href: settings })}>
-              Edit in organization settings
-              <ArrowUpRightIcon aria-hidden="true" />
-            </RowButton>
-          ) : null
-        }
-      />
-      <DetailPageBody>
-        {identity.loading && !identity.response ? (
-          <DetailSection>
-            <Skeleton className="h-10 w-full" />
-          </DetailSection>
-        ) : identity.error && !identity.response ? (
-          <DetailSection>
-            <Notice
-              tone="failed"
-              title="Couldn't load the organization identity"
-              action={
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void identity.reload()}
-                >
-                  Try again
-                </Button>
-              }
-              actionLayout="responsive"
-            />
-          </DetailSection>
-        ) : profile && (profile.identity || profile.mission) ? (
-          <>
-            {profile.identity ? (
-              <DetailSection title="Identity">
-                <p className="text-sm leading-6 text-fg">{profile.identity}</p>
-              </DetailSection>
-            ) : null}
-            {profile.mission ? (
-              <DetailSection title="Mission">
-                <p className="text-sm leading-6 text-fg">{profile.mission}</p>
-              </DetailSection>
-            ) : null}
-          </>
-        ) : (
-          <DetailSection>
-            <p className="text-sm leading-6 text-fg-muted">
-              {canManageOrganization
-                ? "Say who your organization is in organization settings, and every agent starts with it."
-                : "Your organization's owners and admins haven't described it yet."}
-            </p>
-          </DetailSection>
-        )}
-      </DetailPageBody>
-    </DetailPage>
-  );
-}
-
-/**
- * "Who the agent is": the workspace's default agent identity for new chats.
- * It is edited with the rest of the agent defaults, in workspace settings, so
- * the row opens that page for the admins who can change it.
- */
-function AgentIdentityRow({ workspaceId }: { workspaceId: string }) {
-  const context = useAppContext();
-  const navigate = useNavigate();
-  const workspace = context.workspaces.find((candidate) => candidate.id === workspaceId) ?? null;
-  const canManage = canManageWorkspaceSettings(
-    context.accessContext,
-    workspace,
-    context.managedSelfContext,
-  );
-  const resolved = resolveWorkspaceDefaultAgentIdentity(
-    workspace?.settings,
-    workspace?.agentInstructions,
-  );
-  return (
-    <ListRow
-      leading={<LogoTile icon={<BotIcon />} />}
-      title="Who the agent is"
-      meta={[
-        resolved.identity
-          ? firstLine(resolved.identity)
-          : "Opengeni's general assistant (the default)",
-        resolved.source === "legacy_agent_instructions"
-          ? "from this workspace's earlier custom persona"
-          : null,
-        canManage ? null : "Only workspace admins can change this",
-      ]}
-      {...(canManage
-        ? {
-            indicator: "open" as const,
-            onOpen: () =>
-              void navigate({
-                to: "/workspaces/$workspaceId/settings",
-                params: { workspaceId },
-                search: { section: "general", view: "agent-defaults" },
-              }),
-          }
-        : {})}
-    />
   );
 }
 

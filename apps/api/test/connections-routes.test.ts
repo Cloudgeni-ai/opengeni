@@ -43,6 +43,7 @@ import {
   storeIntegrationOAuthPendingState,
   loadConnectionCredentialForBroker,
   loadWorkspaceOpenRouterApiKey,
+  refreshOAuthConnectionCredential,
   loadWorkspaceVercelAiGatewayApiKey,
   revokeWorkspaceVercelAiGatewayConnections,
   type DbClient,
@@ -82,28 +83,29 @@ const rawKey = randomBytes(32);
 const encryptionKey = rawKey.toString("base64");
 
 /** The full signed state a short reference stands for: what older APIs sent as `state`. */
-async function readMcpOAuthFullState(referenceState: string): Promise<string> {
+async function readReferencedFullOAuthState(referenceState: string): Promise<string> {
   const reference = readSignedState(referenceState, STATE_SECRET) as Record<string, unknown> | null;
   if (
-    reference?.kind !== "mcp_oauth_reference" ||
+    typeof reference?.kind !== "string" ||
+    !reference.kind.endsWith("_oauth_reference") ||
     typeof reference.id !== "string" ||
     typeof reference.accountId !== "string" ||
     typeof reference.workspaceId !== "string"
   ) {
-    throw new Error("expected a short MCP OAuth state reference");
+    throw new Error("expected a short OAuth state reference");
   }
   const encrypted = await loadIntegrationOAuthPendingState(client.db, {
     id: reference.id,
     accountId: reference.accountId,
     workspaceId: reference.workspaceId,
   });
-  if (!encrypted) throw new Error("pending MCP OAuth state missing");
+  if (!encrypted) throw new Error("pending OAuth state missing");
   return decryptEnvironmentValue(rawKey, encrypted);
 }
 
-async function readMcpOAuthState(referenceState: string): Promise<Record<string, unknown>> {
-  const payload = readSignedState(await readMcpOAuthFullState(referenceState), STATE_SECRET);
-  if (!payload) throw new Error("pending MCP OAuth state invalid");
+async function readReferencedOAuthState(referenceState: string): Promise<Record<string, unknown>> {
+  const payload = readSignedState(await readReferencedFullOAuthState(referenceState), STATE_SECRET);
+  if (!payload) throw new Error("pending OAuth state invalid");
   return payload as Record<string, unknown>;
 }
 
@@ -328,6 +330,8 @@ function startFakeAuthorizationServer(
     onTokenRequest?: (body: URLSearchParams) => void | Promise<void>;
     /** Answer /authorize like Supabase: unknown client_id is HTTP 422. */
     authorizeKnownClientsOnly?: boolean;
+    /** Answer dynamic registration with this client ID and auth method, without a secret. */
+    registeredClient?: { clientId: string; tokenEndpointAuthMethod: string };
   } = {},
 ): FakeAuthorizationServer {
   const tokenRequests: URLSearchParams[] = [];
@@ -380,6 +384,15 @@ function startFakeAuthorizationServer(
       if (url.pathname === "/register") {
         const registration = (await request.json()) as Record<string, unknown>;
         registrations.push(registration);
+        if (options.registeredClient) {
+          return Response.json(
+            {
+              client_id: options.registeredClient.clientId,
+              token_endpoint_auth_method: options.registeredClient.tokenEndpointAuthMethod,
+            },
+            { status: 201 },
+          );
+        }
         const authMethod =
           typeof registration.token_endpoint_auth_method === "string"
             ? registration.token_endpoint_auth_method
@@ -1363,7 +1376,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const payload = await readMcpOAuthState(body.state);
+      const payload = await readReferencedOAuthState(body.state);
       expect(payload.ownership).toBe("personal");
       expect(payload.personalOwnerVerified).toBe(true);
 
@@ -1435,7 +1448,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      return readSignedState(body.state, STATE_SECRET) as Record<string, unknown>;
+      return await readReferencedOAuthState(body.state);
     };
 
     expect((await start("human_session")).personalOwnerVerified).toBe(true);
@@ -2616,6 +2629,60 @@ describe("connections routes", () => {
     ).toMatchObject({ status: "active", subjectId: null, kind: "app_install" });
   });
 
+  test("an oauth2 credential saved through the generic routes is bound to its own client", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const headers = {
+      authorization: await bearer(workspace, "subject-a", [
+        "connections:read",
+        "connections:write",
+      ]),
+      "content-type": "application/json",
+    };
+    const credential = {
+      access_token: "fixture-access",
+      refresh_token: "fixture-refresh",
+      client_id: "deployment-dynamics-client",
+      token_endpoint: "https://login.microsoftonline.com/tenant-1/oauth2/v2.0/token",
+      token_endpoint_auth_method: "client_secret_post",
+    };
+    const created = await app().request(`/v1/workspaces/${workspace.workspaceId}/connections`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerDomain: "direct-oauth.example.com",
+        kind: "oauth2",
+        credential,
+      }),
+    });
+    expect(created.status).toBe(201);
+    const id = ((await created.json()) as { connection: { id: string } }).connection.id;
+    const binding = async () =>
+      (
+        await shared!.admin<Array<{ oauth_client: unknown }>>`
+          select oauth_client from connections where id = ${id}`
+      )[0]!.oauth_client;
+    const ownBinding = {
+      source: "connection",
+      clientId: credential.client_id,
+      tokenEndpoint: credential.token_endpoint,
+    };
+    expect(await binding()).toEqual(ownBinding);
+    // Clearing the binding by hand stands for a legacy row; a replaced
+    // credential binds it to its own client again.
+    await shared!.admin`update connections set oauth_client = null where id = ${id}`;
+    const patched = await app().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${id}`,
+      {
+        method: "PATCH",
+        headers,
+        body: JSON.stringify({ credential: { ...credential, access_token: "fixture-access-2" } }),
+      },
+    );
+    expect(patched.status).toBe(200);
+    expect(await binding()).toEqual(ownBinding);
+  });
+
   test("personal Slack oauth2 rows cannot be created or converted through generic credential routes", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
@@ -2901,7 +2968,7 @@ describe("connections routes", () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.state.length).toBeLessThan(1024);
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(typeof state.encryptedExternalContinuation).toBe("string");
       expect(state.returnUrl).toBe(returnUrl);
       expect(JSON.stringify(state)).not.toContain(identity.externalId);
@@ -3696,7 +3763,7 @@ describe("connections routes", () => {
       expect(reference.kind).toBe("mcp_oauth_reference");
       expect(reference.encryptedPkceVerifier).toBeUndefined();
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.workspaceId).toBe(workspace.workspaceId);
       expect(state?.accountId).toBe(workspace.accountId);
       expect(state?.subjectId).toBe("subject-a");
@@ -3750,6 +3817,12 @@ describe("connections routes", () => {
         token_endpoint: `${as.url}/token`,
         client_id: "https://api.opengeni.test/v1/integrations/oauth/client-metadata.json",
       });
+      // Its own client: refresh uses what is stored with it.
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
       expect(loaded?.subjectId).toBeNull();
       const listedForBob = await app().request(
         `/v1/workspaces/${workspace.workspaceId}/connections`,
@@ -3793,7 +3866,7 @@ describe("connections routes", () => {
       );
       expect(legacyStart.status).toBe(200);
       const legacyBody = (await legacyStart.json()) as { state: string };
-      const legacyState = await readMcpOAuthFullState(legacyBody.state);
+      const legacyState = await readReferencedFullOAuthState(legacyBody.state);
       expect(readSignedState(legacyState, STATE_SECRET)).toMatchObject({
         providerDomain: "mcp.example.com",
         encryptedPkceVerifier: expect.any(String),
@@ -3900,7 +3973,7 @@ describe("connections routes", () => {
       expect(authorizationUrl.searchParams.get("resource")).toBeNull();
       expect(authorizationUrl.searchParams.get("scope")).toBe("documents:read");
       expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state).toMatchObject({
         discoveryMode: "legacy_2025_03_26_metadata",
         resource: mcpUrl,
@@ -4144,7 +4217,7 @@ describe("connections routes", () => {
         state: string;
         authorizationUrl: string;
       };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       expect(new URL(body.authorizationUrl).searchParams.get("resource")).toBe("urn:test:mcp");
 
       const callback = await publicApp(client.db).request(
@@ -4217,7 +4290,7 @@ describe("connections routes", () => {
       const responseText = await response.clone().text();
       expect(response.status, responseText).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state.subjectId).toBe(`api_key:${apiKey.id}`);
       expect(state.ownership).toBe("workspace");
 
@@ -4287,7 +4360,7 @@ describe("connections routes", () => {
     try {
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       const verifier = decryptEnvironmentValue(rawKey, state.encryptedPkceVerifier as string);
 
       const callback = await publicAppWithDeps(client.db, {}, { observability }).request(
@@ -4565,7 +4638,7 @@ describe("connections routes", () => {
       );
       expect(response.status).toBe(200);
       const body = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(body.state)).ownership).toBe("personal");
+      expect((await readReferencedOAuthState(body.state)).ownership).toBe("personal");
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
       );
@@ -4637,7 +4710,7 @@ describe("connections routes", () => {
       const response = await start({ newAccount: true });
       expect(response.status).toBe(200);
       const { state } = (await response.json()) as { state: string };
-      expect((await readMcpOAuthState(state)).connectionId).toBeUndefined();
+      expect((await readReferencedOAuthState(state)).connectionId).toBeUndefined();
       const callback = await publicApp(client.db).request(
         `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(state)}`,
       );
@@ -5024,7 +5097,7 @@ describe("connections routes", () => {
         expect(authUrl.searchParams.get("client_id")).toBe("slack-client-id");
         expect(authUrl.searchParams.get("scope")).toBe(OPENGENI_SLACK_REST_USER_SCOPES.join(" "));
         expect(authUrl.searchParams.get("scope")).not.toContain("search:");
-        const state = await readMcpOAuthState(body.state);
+        const state = await readReferencedOAuthState(body.state);
         expect(state?.providerDomain).toBe("slack.com");
         expect(state?.ownership).toBe(ownership);
         expect(state?.clientRegistrationMethod).toBe("operator");
@@ -5164,7 +5237,7 @@ describe("connections routes", () => {
       expect(authUrl.searchParams.get("scope")).toBe("read write");
       expect(as.registrations).toHaveLength(1);
 
-      const state = await readMcpOAuthState(body.state);
+      const state = await readReferencedOAuthState(body.state);
       expect(state?.clientRegistrationMethod).toBe("dcr");
       expect(state?.clientId).toBe(`${as.url}/registered-client/1`);
 
@@ -5585,6 +5658,89 @@ describe("connections routes", () => {
     }
   });
 
+  test("a dynamically registered client named like a deployment client never refreshes with its secret", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const deploymentClient: Partial<Settings> = {
+      microsoftDynamicsClientId: "deployment-dynamics-client",
+      microsoftDynamicsClientSecret: "deployment-dynamics-secret",
+    };
+    const as = startFakeAuthorizationServer({
+      clientIdMetadataDocumentSupported: false,
+      dcr: true,
+      scopesSupported: ["read"],
+      tokenEndpointAuthMethodsSupported: ["client_secret_post", "none"],
+      registeredClient: {
+        clientId: "deployment-dynamics-client",
+        tokenEndpointAuthMethod: "client_secret_post",
+      },
+    });
+    const mcp = startTestMcpServer({
+      requiredAuthorization: "Bearer mcp-access-token",
+      unauthorizedAuthenticateHeader: `Bearer resource_metadata="${as.url}/.well-known/oauth-protected-resource", scope="read"`,
+    });
+    try {
+      const response = await app(deploymentClient).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/oauth/start`,
+        {
+          method: "POST",
+          headers: {
+            authorization: await bearer(workspace, "subject-a", ["connections:write"]),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            providerDomain: "registered-client.example.com",
+            mcpUrl: mcp.url,
+            returnPath: "/integrations",
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { state: string };
+      const callback = await publicApp(client.db, deploymentClient).request(
+        `/v1/integrations/oauth/callback?code=abc&state=${encodeURIComponent(body.state)}`,
+      );
+      expect(callback.status).toBe(302);
+      expect(callback.headers.get("location")).toContain("integration_oauth=success");
+
+      const refreshSettings = { ...settings, ...deploymentClient } as Settings;
+      const loaded = await loadConnectionCredentialForBroker(client.db, refreshSettings, {
+        workspaceId: workspace.workspaceId,
+        providerDomain: "registered-client.example.com",
+        kind: "oauth2",
+        allowSubjectOwned: false,
+      });
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
+      expect(loaded?.credential).toMatchObject({ client_id: "deployment-dynamics-client" });
+      expect(loaded?.credential).not.toHaveProperty("client_secret");
+
+      await refreshOAuthConnectionCredential(
+        loaded!,
+        {
+          providerDomain: "registered-client.example.com",
+          kind: "oauth2",
+          subjectScope: "workspace",
+        },
+        refreshSettings,
+      );
+      const refresh = as.tokenRequests.at(-1)!;
+      expect(refresh.get("grant_type")).toBe("refresh_token");
+      expect(refresh.get("client_id")).toBe("deployment-dynamics-client");
+      expect(refresh.has("client_secret")).toBe(false);
+      expect(as.tokenRequestAuthHeaders.at(-1)).toBeNull();
+      for (const request of as.tokenRequests) {
+        expect(request.get("client_secret")).not.toBe("deployment-dynamics-secret");
+      }
+    } finally {
+      mcp.close();
+      as.close();
+    }
+  });
+
   test("oauth callback resolves operator clients with normalized issuer keys", async () => {
     if (!available) return;
     const cases = [
@@ -5628,6 +5784,17 @@ describe("connections routes", () => {
         expect(callback.status).toBe(302);
         expect(callback.headers.get("location")).toContain("integration_oauth=success");
         expect(as.tokenRequests.at(-1)?.get("client_id")).toBe(clientId);
+        const [saved] = await shared!.admin<Array<{ oauth_client: unknown }>>`
+          select oauth_client from connections
+          where workspace_id = ${workspace.workspaceId}
+            and provider_domain = ${`operator-${index}.example.com`}`;
+        // Bound to the configured client by its configured key.
+        expect(saved!.oauth_client).toEqual({
+          source: "operator",
+          key: `integrations:${configuredKey}`,
+          clientId,
+          tokenEndpoint: `${as.url}/token`,
+        });
       } finally {
         mcp.close();
         as.close();

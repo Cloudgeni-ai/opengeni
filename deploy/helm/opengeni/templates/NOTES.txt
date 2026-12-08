@@ -1,0 +1,7 @@
+{{- if and .Release.IsInstall .Values.generatedSecrets.enabled (not (or .Values.secret.create .Values.externalSecret.enabled)) (eq (toString .Values.config.OPENGENI_PRODUCT_ACCESS_MODE) "managed") }}
+The first account needs this install's setup code when you sign up:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ .Values.secret.existingSecret }} -o jsonpath='{.data.OPENGENI_FIRST_ACCOUNT_SETUP_CODE}' | base64 -d; echo
+
+Once an account exists, the code is no longer asked for.
+{{- end }}

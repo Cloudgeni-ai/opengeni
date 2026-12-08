@@ -84,8 +84,8 @@ in your context lists that format), so do not load artifact tools just to check:
 6. Share the result as the live artifact's `artifactReference` link:
    `[Title](artifact:<artifactId>)`, using the exact returned ID. Export
    only formats the `opengeni__editable_artifact_export` tool description lists
-   (current deployments serve spreadsheet XLSX only, so no presentation PPTX/
-   PDF/image export); never attempt or promise an unlisted format. When a format
+   (such as PPTX); never attempt or
+   promise an unlisted format. When a format
    is listed, `opengeni__editable_artifact_export_status` returns a durable
    workspace `fileId`; it does not write into the sandbox. Download only when
    local bytes are actually needed.

@@ -1,5 +1,146 @@
 # @opengeni/sdk
 
+## 6.47.0
+
+### Minor Changes
+
+- bb9580e: Spending notices open where the credits went.
+
+  - "Spending is higher than usual", "Credits are running low" and "General credits are used up" now open the organization's usage view, not billing. Their inbox action reads "See usage", with Manage billing as a quiet second action, and their emails list "See usage" before "Manage billing". Notices about payments and top-ups still open billing.
+  - The usage view (`?section=insights&view=credits`) shows credits per day for 14 days against a usual day (the median of earlier days). A spike's link carries the instant it was noticed, so the view states the hour before it in the notice's own figure and lists that hour's top chats, people, models or agents, with links to the chats. Images, video, voice and search count in the figures and are named as an amount. Other people's private chats stay amounts only.
+  - Billing's Usage row opens the same view.
+  - New `GET /v1/billing/credit-spend` (billing:read): credits spent per UTC day, up to 31 days, and optionally in one hour, counted like the notices count them. `@opengeni/sdk` adds `getBillingCreditDailySpend`; `@opengeni/contracts` adds `BillingCreditDailySpend` and `BillingCreditDailySpendQuery` (at `@opengeni/contracts/billing-credit-spend`), and `billingCreditUsagePath` and `isBillingCreditUsageKind`. `@opengeni/react` adds `billingInboxUsagePath`. The notice's public `action` (label "Manage billing") is unchanged.
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/connect@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- a33cfa9: Let chat cards connect a different account when a previous connection was revoked, without moving the old integration or changing another account's permissions. When repairing a particular account, prefill it at sign-in where possible and name it if the wrong account was selected.
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/connect@6.46.1
+
+## 6.46.0
+
+### Minor Changes
+
+- 6e8b232: Apps can show a badge on their sidebar row. A collection's optional `badge` rule (`app_data_define_collection`, `defineSiteDataCollection` or an app package's `collections`) counts the records that need the person, with the query filter language, and `dot: true` marks changes others made since the person last opened the app. The server keeps the matches on write and counts only records each person can read, so badges stay current while the app is closed; `GET /v1/workspaces/:workspaceId/app-badges` (`listAppBadges` in the SDK) returns them and the workspace live stream sends `workspace.apps.badges.changed` when they may have changed. Each person can mute an app's badge (`badgeMuted` on the sidebar state; Mute badge in the row's menu). Badges use the Inbox count style on web, desktop and the phone app, and never reach the Inbox. All fields are optional; older clients and servers ignore them.
+- 3b5a4e9: Documents and presentations download as DOCX and PPTX. The artifact materializer now exports every editable artifact type: documents through the DOCX codec and presentations through the PPTX writer, each re-imported and compared with the source before the file is kept (for presentations, every element's kind, position, turn, text and chart numbers, in paint order). Presentation images export as placeholder frames, since media bytes live outside the snapshot. A deck the PPTX writer would silently change (a table or chart turned or mirrored by its group, a chart with no series, a pie with several series, a bubble without a positive size, or a scatter or bubble chart whose series have their own X values) fails to export instead. Document and presentation export jobs, whose sources carry no CRDT versions, are now claimed and checked against the kernel's per-type versions (an additive `modalityVersions` in the materializer identity; older kernels still serve spreadsheets only). A claimed job a worker can't read is left for another worker instead of failing the rest of its batch. Materializer children keep the JIT on under their address-space limit, so large exports no longer run in the interpreter.
+
+  Editable artifact results and artifact catalog items gain an optional `exportFormats` list: the formats a download of that artifact can produce on this deployment. It is empty when the deployment has no materializer or the artifact is archived, and absent from older servers. The editor view and the mobile artifact menu offer Download only when the server lists the artifact's format.
+
+- aa863a7: Documents and presentations also download as PDF where the deployment converts them. The materializer makes and verifies the DOCX or PPTX as before; a control worker then converts that exact file to PDF with the LibreOffice already in the worker image, one conversion at a time, in a fresh directory and profile, with no macros or network, kernel resource limits and a wall timeout. A failed source, a file that references anything outside its package, and a conversion that fails, runs too long or grows too large fail the export at once; only infrastructure errors retry, a bounded number of times. `pdf` appears in `exportFormats` only where `OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED` is set (Helm sets it with the materializer and workers), so older servers and deployments without the step are unchanged.
+
+  `exportEditableArtifact` accepts `format: "pdf"` (with a seven-minute default deadline, `EDITABLE_ARTIFACT_PDF_EXPORT_DEADLINE_MS`). `EditableArtifactView` accepts `exportArtifact(opened, format, signal)`; with it, Download in a document or presentation opens a small menu with the Office format and PDF whenever the server lists PDF, and stays one click otherwise. `downloadArtifact` keeps working and offers only the Office format. The worker image now runs `tini` as PID 1, so exited LibreOffice helper processes are reaped.
+
+- d3122ae: Workspaces can make long, reused chats cheaper with the new `earlierTurnToolOutput` workspace setting. With `"clear"`, the model's copy of a chat replaces larger text outputs of earlier turns' tool calls (file reads, diffs, API listings) with a short note saying how to read them again with `tool_result_read`, or to run the tool again for the current state. The current and the previous turn always keep their outputs, and so do Skill and tool-search results. Older outputs are cleared only at a turn that starts 30 minutes or more after the chat's last activity, when the prompt cache has expired anyway, so no clearing ever throws away a warm cache. Stored history never changes. The default stays `"keep"` (deployment default `OPENGENI_EARLIER_TURN_TOOL_OUTPUT`), so nothing changes for anyone who does not opt in.
+- 2abbfc8: `EditableArtifactView` takes `presentationDisplay: "slides"` and `EditablePresentationArtifactSurface` takes `display: "slides"` to show a presentation as a read-only slide viewer instead of the editor: one slide at a time, fitted to the frame in portrait or landscape, swiped or stepped with the arrow keys, with a quiet "3 / 12" counter, and each slide's text available to screen readers. The default stays the editor.
+
+  `exportEditableArtifact` exports an editable artifact as its Office file (XLSX, and DOCX or PPTX where the deployment serves them): it pins the saved head, has the server make the file, waits for it and downloads it, and can be cancelled with an `AbortSignal`. `EDITABLE_ARTIFACT_OFFICE_FORMAT` lists the format for each kind.
+
+- 641c896: Let an organization's direct administering API key save and remove organization Skills, with optional initial reach applied atomically on creation. The legacy attempt Skill reader now respects organization Skill reach.
+- 92a123a: People can choose their own look under Settings → Preferences → Appearance: light, dark or system mode, and a theme for each mode (a preset — Opengeni, Slate, Sand, Sage or High contrast — with their own accent, background and foreground colors from a color picker), the interface font (curated faces or a font installed on the device), and under Advanced the code font and text size. Themes can be copied and imported as a short string. Choices apply at once across the whole app through the design tokens; every combination keeps text, controls, status, error and link colors at readable contrast (custom colors are adjusted when needed and the page says so), and Reset returns to today's look, which stays the default. Signed-in people get the same look on every device: `GET` and `PUT /v1/me/appearance` (SDK `getAppearance` and `updateAppearance`) store it on their account. The React package adds `ColorPicker`, `ColorField` and the thumbnail `SwatchGroup`.
+- 61ee612: Event automations can start one run per subject and wait for a quiet period. `events.runPerSubject` splits pending events by their subject (a pull request, an issue, a thread) into separate runs and holds a subject's next run while its previous run's chat is still working; `events.quietSeconds` (0 to 900) waits until no new event about a run arrived for that long, and at most three times that after the first. Both are optional and off by default, so existing automations behave as before; the automation form offers them under Advanced ("One run per subject", "Wait for quiet"). The PR reviewer's ready-made trigger now also listens for new commits and reopened pull requests, with one run per pull request after 120 quiet seconds, so it re-reviews after pushes. A new bundled `code-review` Skill (`builtin:code-review`), adapted from OpenAI Codex's Apache-2.0 review rubric, gives every chat a review procedure: pin the head, review the whole merge-base diff, hunt for commonly missed defect classes, verify findings, and handle re-reviews.
+- fe60567: A product's end users are no longer listed as organization members. The users an embedding product manages through the API (`external_user:` subjects from `asUser` or an external member add) keep their organization membership for their workspaces and lifecycle, but `GET /v1/organizations/:organizationId/members` now leaves them out (migration 1716), so the People and Console Members pages show only people and invitations, and its 1000-member bound no longer counts them. Seats, member names and people pickers already counted people only; the workspace access picker, the machine owner picker and the inbox's shared-workspace check now do too.
+
+  Owners and admins find them on a new Product users tab, shown once the organization has any: one page at a time from `GET /v1/organizations/:organizationId/product-users` (`listOrganizationProductUsers` in the SDK), ordered by the product's source and then name, with search over name, email, the product's id and source. Each row shows the name the product sent, else its email or id, the product's source and the user's shared workspaces, and can be suspended, restored or removed through the existing member update. A user whose label write failed is still named by their identity. Existing memberships need no backfill: the subject decides.
+
+- 8d971d0: Organization Insights lists visible automations and their run counts, even when they did not use a model. Insights usage and calls also support filtering by recorded source, and usage can group by source. Each automation row also carries its trigger kind, status, owner, chat, last run and its runs, failures and estimated provider cost over the last 24 hours, 7 days and 30 days.
+- 1cb7489: The organization identity and the workspace agent identity are retired. The Instructions page, workspace Agent defaults and organization settings no longer show their editors, and neither reaches a prompt: new chats take no identity from `settings.sessionAgentDefaults.identity`, and workspace governance no longer includes the company profile. A migration moves each workspace's existing identity text into its workspace instructions and clears the setting. A chat that started with an identity keeps its system prompt unchanged and gets a short note once. For chats with an agent configuration, the earlier-settings workspace `agentInstructions` persona now applies as it does for other chats: only while no workspace instructions are active. The agent tools `company_profile_propose` and `company_profile_confirm` are no longer offered. `sessionAgentDefaults.identity` stays accepted but is deprecated and ignored, and the company-profile REST routes and SDK methods are deprecated; set a distinct agent's identity per session or through Agents.
+- 11788d3: Sidebar items and the rail's built-in entries share one order. A sidebar layout's `navOrder` option may now hold `item:<id>` keys for top-level sidebar items, placing an app, link, group or list among the entries (for example above Inbox); items it doesn't name follow the entries, as before, so existing layouts look the same. Each key puts that item just after the entry before it; changes keep the layout's item order and `navOrder` in step (`reanchorSidebarNavOrder`, `sortSidebarItemsByNavOrder`, `pruneSidebarNavOrder`), and `navSetup` takes rail entries only. Resolved app and agent links say whether their label is their own (`renamed`), and a group whether some of its items are left out because the reader can't open them (`incomplete`). `sidebarNavItemKey`, `sidebarNavItemId` and `SIDEBAR_NAV_ITEM_PREFIX` read and write those keys, and `SIDEBAR_NAV_ORDER_MAX` is now 100. Older clients ignore keys they don't know.
+
+### Patch Changes
+
+- f7f8bcb: Links to Opengeni's workspace pages and chats open where the person already is, in the web app and in the desktop and mobile apps that show it.
+
+  - In an app (Site), a plain click on such a link on the app's own origin, or on a `session:`/`meeting:` link, opens the page in place instead of a new browser tab.
+  - A plain click on such a link in a chat message does the same.
+  - The Site only asks. The page acts on a message from that frame alone, and only for a click in it: the frame has focus, or it is the page's only frame and the page itself saw no input.
+  - One click opens at most one page in place. A refused link opens in a new tab as before.
+  - Pages outside a workspace (sign-in, consent, passkey), other origins and `//host` paths are never opened this way.
+  - ⌘/Ctrl/Shift/middle clicks and every other link keep their browser handling, and `@opengeni/react` embeds keep today's behaviour.
+  - `@opengeni/sdk/app-links` adds `workspacePagePath`, the shared rule for which links open in place.
+
+- 6bd83aa: Dictation and meetings say when the microphone sends no sound. The browser recorder now watches each microphone for digital silence (exact zeros, which a working microphone never sends, even in a quiet room): after 2.5 seconds with nothing heard it opens the microphone again from scratch, once per recording, which usually brings back a Bluetooth headset whose microphone link didn't come up; if it is still silent, the track is marked `silent` in the recorder snapshot. `useVoiceInput` exposes `microphoneSilent` and `microphoneLabel`, and a dictation that comes back with no words now ends in an error (`no_sound` when the microphone sent nothing, `no_speech` otherwise) instead of silently inserting nothing. The composer shows the warning while recording and the error after; the desktop dictation pill shows the warning in place of its label and names the microphone in the failure. The meeting recorder panel reads the snapshot's `silent`. `SILENT_MICROPHONE_LEVEL`, `SILENT_MICROPHONE_AFTER_MS`, `SILENT_MICROPHONE_REOPENS`, `MicrophoneSilence` and `microphoneSilenceWatch` move to `@opengeni/sdk/recordings` and are still exported from `@opengeni/react`. Client timings take an optional `microphoneSilent`, logged as `recordingMicrophone`; the worker logs each completed transcript's segment and character counts (never its words) and counts empty ones in `opengeni_recording_empty_transcripts_total`, and audio refused for running past its declared length logs both lengths.
+- 03f8484: Inline HTML visuals in chat no longer turn into an empty white panel.
+
+  - When a turn finished, the chat moved the answer below its work summary. Moving an iframe makes the browser load it again in a new window, and the frame host's second `ready` went unanswered, so the frame stayed on the empty frame host page. The embedder now sends the HTML to each new window the frame gets, never twice to the same window, so a page the HTML navigated to still never receives it.
+  - The app tool bridge works again in such a re-created frame: each new window gets its own bridge and the old one's ports are closed. A page the frame navigated to in the same window still gets none.
+  - The frame host page takes either color scheme, so an empty frame shows the app's background instead of an opaque white sheet in dark mode.
+  - A visual whose script throws or whose script fails to load (for example a CDN library), and that shows nothing, now shows "Couldn't load this preview." with Retry as its one action instead of a blank frame. It clears if the visual draws something later. A re-created frame whose frame host no longer answers shows Retry too.
+
+- ab466be: A meeting's Summary tab now says where its notes are instead of "No notes yet." while they're on their way. While the transcript is being made it says the notes are written once it's ready. While the notes chat writes them, the tab shows a spinner and "Writing notes from the transcript…" with a link to the chat. A chat that failed or finished without saving notes says so, with Open the chat and Write notes. Every state ends. The notes response has a new optional `summary` field that reports this. "Ask about this meeting" now shows only once there is a transcript to ask about. The side card on detail pages is now a hairline card on the page background instead of a grey fill, so the inputs and buttons in it no longer look like dark holes in dark mode. The Ask field's send button is a quiet arrow until there's a question to send.
+- 12bfd00: An organization API key never gets a permission its creator doesn't hold. When an organization admin who isn't the owner, or an agent or personal key acting as such a person, creates an organization key or changes its access, each permission must be one they could give wherever the key reaches. A key for every workspace also reaches workspaces created later, so it gets only what they can give in any workspace: `secrets:read` and `members:manage` need selected workspaces where they hold them, and a chat agent's token, which works in one workspace, can't mint keys for every workspace. Organization powers count only when held in their own organization grant; an agent token's `api_keys:manage` and `usage_allowances:manage` came from a workspace, so they give no key those powers. An agent or personal key acting as such a person stays within its access setting. The 403 names what was withheld and what to do. Renaming or narrowing a key still works, existing keys keep their access, and anything holding the owner's literal `account:admin` (the owner signed in, and agents given the owner's administration) and organization keys are unchanged; the owner's personal key or connected agent without it stays within its own access setting. Starting a chat, changing its tool policy, or creating a schedule with agent permissions that include organization powers (`account:read`, `account:admin`, `workspace:create`, `billing:read`, `billing:manage`) now needs the caller to hold each in their own organization grant (or `account:admin`); a Workspace admin role no longer covers them, since the agent's token carries them to organization routes. A change checked against a stale read of the key's access, or after its service account became an admin, is refused with 409. The Create API key form shows what an admin can't give, and Full member access leaves it out. Recorded as a security exception in docs/design/api-compatibility-policy.md#exception-log.
+- 92118df: Personal instructions: each person has their own short instruction text in a workspace, under Knowledge > Instructions > Personal. Only they can open or change it on the tab (row-level security on their own subject; admins can't read it there); people they share a chat with can see it in that chat. It reaches the turns they start, and the agents those chats start, as its own context item after the workspace's rules, which win on conflict (in a shared chat, each turn uses the instructions of the person who sent it). When the agent learns a lasting preference such as "write me shorter", it saves it there with `instruction_policy_save` and target `"personal"`, following the Instructions learning mode: Automatic applies it with an Undo card in chat, Review first leaves an Apply/Dismiss card, Off saves nothing. New SDK methods `getPersonalInstructions`, `savePersonalInstructions`, `listPersonalInstructionHistory`, `getPersonalInstructionChange` and `decidePersonalInstructionChange` back the tab and the card. Existing personal preference Skills are unchanged; a person can ask the agent to move one.
+
+  Instruction edits no longer rewrite a running chat's prompt. A chat now pins the workspace agent identity and earlier-settings workspace instructions its system prompt was built with; an edit reaches it as a short note appended before its next message, and new chats use the new text. Prompt caching of running chats survives instruction changes.
+
+- 4ce4d70: Voice calls no longer crash React Native apps when realtime messages arrive.
+
+  - The realtime data channels (the WebSocket voice transport and the hosted Azure Live channel) built their events with `new Event` and `new MessageEvent`. React Native's Hermes runtime has no `MessageEvent`, so the first realtime message threw `ReferenceError: Property 'MessageEvent' doesn't exist`.
+  - Both channels now dispatch through one shared event target that needs no DOM event globals. Listeners still receive an event whose `type` is `"message"` and whose `data` is the JSON text, and `addEventListener`/`removeEventListener` (with `once`, `signal` and listener objects) behave as before in browsers.
+  - Abort and timeout errors on the realtime, request and stream paths no longer call `new DOMException`, which React Native also lacks. Where it is missing they are an `Error` with the same name (`AbortError` or `TimeoutError`), so `isAbortError` and name checks are unchanged, and `isAbortError` itself no longer fails there.
+
+- 8ba3032: Self-hosting fixes from running Claude on Amazon Bedrock on EKS.
+
+  - When `OPENGENI_OPENAI_ALLOWED_MODELS` names any `bedrock/` model, Bedrock discovery no longer adds every model and inference profile in the region: it offers only the allowed and default models (and `OPENGENI_BEDROCK_MODELS`). Without a `bedrock/` entry, discovery behaves as before.
+  - The "Use Opengeni credits" switch only applies where credits are billed (Stripe billing or managed usage limits). Deployments without credit billing no longer refuse the deployment's own models, images or video when it is off, and the model access settings hide the switch. `WorkspaceModelAccessPolicy` gains an optional `creditBilling` field.
+  - Bedrock calls a person started are signed with the per-person attribution role, including chat titles, compaction without a resolved model and API model calls (including agent calls). Service, API-key and scheduled work with no person keeps the pod role.
+  - Managed sign-in reads `sslmode=require` and `prefer` like libpq and the other database pools (encrypt without verifying the CA), so RDS no longer fails Google sign-in with a self-signed certificate error. `verify-ca` and `verify-full` still verify.
+  - The Helm chart's API NetworkPolicy admits the release's worker pods, which call the API's built-in tool server on every turn. The platform NetworkPolicies select `worker-control`/`worker-turns` pods for NATS and Temporal and let Temporal's own services reach the frontend.
+  - Packaged release and canary charts set `config.OPENGENI_DEPLOYMENT_REVISION` to their source commit, so the web bundle no longer reloads once per tab after a deploy. Generated deployment plans install every new release first without the application, so the first `--wait` no longer waits on pods that need the post-install migration; they do so only when a successful `helm list` shows no release, so a failed lookup stops the plan instead of draining a live install.
+  - The OpenSandbox chart preparation verifies the assembled chart's file contents instead of tar/gzip bytes, so it reproduces on any machine.
+
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/connect@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/connect@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- e2a6007: `allowAgentsOnComputer` from `@opengeni/sdk/this-computer` now throws the exported `ComputerNotListedError` (`code: "computer_not_listed"`, same message) when the workspace doesn't list the computer's connection as the person's own, so hosts can tell this expected answer from a real failure with `isComputerNotListedError` instead of matching text. `@opengeni/agent-host` sets the computer up as new in another workspace only on that error; any other failure to let agents in is reported instead of enrolling the computer a second time. Both packages export the error, its code and the check.
+- Updated dependencies [f62bc67]
+  - @opengeni/contracts@6.45.0
+  - @opengeni/connect@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

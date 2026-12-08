@@ -17,6 +17,7 @@ test("Projects guidance is a canonical packaged artifact, not sandbox materializ
     videoGeneration: false,
   });
   expect(artifacts.map((artifact) => artifact.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",
@@ -30,12 +31,14 @@ test("Projects guidance is a canonical packaged artifact, not sandbox materializ
   expect(composition.nativeToolNames).not.toContain("projects");
   expect(composition.configuredNames).toEqual([]);
   expect(composition.selections.map((selection) => selection.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",
     "visualize",
   ]);
   expect(composition.index.map((entry) => entry.name)).toEqual([
+    "code-review",
     "document-parsing",
     "opengeni-client",
     "opengeni-help",

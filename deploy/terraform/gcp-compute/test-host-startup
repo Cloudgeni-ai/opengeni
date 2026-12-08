@@ -8,8 +8,11 @@
 #   deploy/terraform/gcp-compute/test-host-startup
 #
 # - a first boot fetches the bundle, Firecracker and the guest kernel and
-#   installs all of it, each file on the disk before it takes its name;
+#   installs all of it, each file on the disk before it takes its name,
+#   starting the agent before it builds the base image;
 # - a boot again with all of it whole fetches nothing and rewrites nothing;
+# - a host whose base image changed builds the new one before it restarts
+#   the agent, which keeps the earlier one meanwhile;
 # - a host reset during or just after its install, which comes back with
 #   what the install wrote in place but empty (bundle, release, units,
 #   host.env and the rest, as a staging host did), or cut short, gets the
@@ -74,6 +77,7 @@ EOF
 shim systemctl <<EOF
 #!/bin/sh
 echo "\$*" >>"$work/systemctl"
+echo "systemctl \$*" >>"$work/order"
 case "\$1" in is-active) exit 3 ;; esac
 EOF
 # sync: lists what it flushes, one path a line, then flushes it.
@@ -126,12 +130,14 @@ cat >"$b/compute-host" <<'EOF'
 # compute-host stand-in: runs, answers, and builds an image.
 case "$1" in
   build-image)
+    [ -z "${COMPUTE_TEST_ORDER:-}" ] || echo build-image >>"$COMPUTE_TEST_ORDER"
     while [ $# -gt 0 ]; do [ "$1" = --output ] && echo "image of $2" >"$2"; shift; done ;;
 esac
 exit 0
 EOF
 printf '#!/bin/sh\n# check-host stand-in\n' >"$b/check-host"
 printf '#!/bin/sh\n# host-setup stand-in\n' >"$b/host-setup"
+printf '#!/bin/sh\n# console-log stand-in\n' >"$b/console-log"
 printf '#!/bin/sh\n# compute-host-certificate stand-in\n' >"$b/compute-host-certificate"
 # The agent never runs here, so install.sh always restarts it.
 printf '#!/bin/sh\n[ "$1" = current ] && echo "it does not run"\nexit 1\n' >"$b/agent-inputs"
@@ -184,15 +190,26 @@ boot() {
   : >"$work/fetched"
   : >"$work/synced"
   : >"$work/systemctl"
-  COMPUTE_STARTUP_ATTEMPT=1 bash "$startup" >"$work/out" 2>&1
+  : >"$work/order"
+  COMPUTE_STARTUP_ATTEMPT=1 COMPUTE_TEST_ORDER=$work/order bash "$startup" >"$work/out" 2>&1
 }
 fetched() { grep -cx "$1" "$work/fetched" || true; }
+# first LINE: the number of the first line of what the boot did, in order,
+# that is LINE; empty if none is.
+first() { grep -nx -m1 -- "$1" "$work/order" | cut -d: -f1; }
+# agent_first: whether the boot just run started the agent before it
+# built the base image.
+agent_first() {
+  local started built
+  started=$(first 'systemctl restart compute-host.service') built=$(first build-image)
+  [ -n "$started" ] && [ -n "$built" ] && [ "$started" -lt "$built" ]
+}
 
 # whole: whether everything the host runs from is installed, each file as
 # it should be; it says what is not.
 whole() {
   local file release=$COMPUTE_OPT/releases/test fc=$COMPUTE_OPT/firecracker/$fc_version
-  for file in compute-host check-host host-setup compute-host-certificate agent-inputs pins.env VERSION SHA256SUMS \
+  for file in compute-host check-host host-setup console-log compute-host-certificate agent-inputs pins.env VERSION SHA256SUMS \
     guest/compute-guest guest/envd guest/bash guest/VERSIONS; do
     cmp -s "$b/$file" "$release/$file" || { echo "release file $file"; return 1; }
   done
@@ -239,6 +256,8 @@ halve() { truncate -s $(($(stat -c %s "$1") / 2)) "$1"; }
 # --- A first boot.
 if boot; then
   check "a first boot installs the bundle"
+  agent_first && ok "it started the agent before it built the base image" ||
+    bad "a first boot did not start the agent before the base image: $(tr '\n' ';' <"$work/order")"
 else
   bad "a first boot failed"
   sed 's/^/  /' "$work/out" >&2
@@ -340,6 +359,24 @@ else
   ok "a bundle not matching its SHA-256 is refused"
 fi
 cp "$work/good.tar.gz" "$work/net/compute-host-test.tar.gz"
+
+# --- A new base image for a host that has one: built before the agent
+# restarts, the earlier one kept until the new one is whole.
+if boot; then
+  md instance/attributes/compute-base-image registry.test/base:2
+  if boot && grep -q '^registry.test/base:2 guest-sha256:' "$COMPUTE_VAR/base.ref"; then
+    started=$(first 'systemctl restart compute-host.service') built=$(first build-image)
+    [ -n "$started" ] && [ -n "$built" ] && [ "$built" -lt "$started" ] &&
+      ok "a changed base image is built before the agent restarts" ||
+      bad "a changed base image was not built before the restart: $(tr '\n' ';' <"$work/order")"
+  else
+    bad "a boot with a changed base image failed"
+    sed 's/^/  /' "$work/out" >&2
+  fi
+  md instance/attributes/compute-base-image registry.test/base:1
+else
+  bad "the boot before the base image changed failed"
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures failed" >&2

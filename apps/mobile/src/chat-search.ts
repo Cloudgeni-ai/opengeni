@@ -1,8 +1,18 @@
 /**
- * Chat search across the person's workspaces, as the web command menu does it:
+ * Chat search across the person's workspaces, as the web command menu does it,
+ * with the same shared searches and ranking (`@opengeni/react/chat-search`):
  * chat titles in this workspace and in the other workspaces they can open,
- * ranked by the same title rules, plus the workspaces whose names match.
+ * this workspace's matching sub-agent chats below them, plus the workspaces
+ * whose names match.
  */
+import {
+  hasRealChatMatch,
+  OTHER_WORKSPACES_SEARCHED,
+  pickChatSearchResults,
+  scoreChatSearch,
+  type ChatSearchMatch,
+  type ServerChatMatch,
+} from "@opengeni/react/chat-search";
 import {
   LOOSE_MATCH_BELOW,
   rankLabel,
@@ -10,20 +20,12 @@ import {
 } from "@opengeni/react/session-list-model";
 import type { ChatSession as Session, Workspace } from "@opengeni/sdk";
 
-/** Other workspaces whose titles the server searches too. */
-export const OTHER_WORKSPACES_SEARCHED = 9;
 const CHAT_RESULT_LIMIT = 15;
 const WORKSPACE_RESULT_LIMIT = 4;
-/** A chat in another workspace ranks just below an equal match here. */
-const ELSEWHERE_PENALTY = 10;
-/** Rank for a chat the server matched on its first message rather than its title. */
-const SERVER_ONLY_MATCH = 50;
 
 export interface ChatSearchHit {
   session: Session;
   workspaceId: string;
-  /** True when the server matched it (title or first message), not only the local list. */
-  fromServer: boolean;
 }
 
 /**
@@ -56,48 +58,55 @@ function updatedAtMs(session: Session): number {
 
 /**
  * Ranks chats and workspaces for what the person typed. Chats come from this
- * workspace's loaded list and from the server's title search in every searched
- * workspace; a chat appears once. Letters-in-order guesses only show when
- * nothing really matches.
+ * workspace's loaded list and from the server's searches; a chat appears once.
+ * Sub-agent chats list on their own, below the chats, as on the web; a pinned
+ * one lists with the chats. Letters-in-order guesses only show when nothing
+ * really matches.
  */
 export function rankChatSearch(input: {
   query: string;
   currentWorkspaceId: string | null;
   /** This workspace's loaded chats (pins and recents). */
   local: readonly Session[];
-  remote: readonly ChatSearchHit[];
+  /** The server's matches for this query. */
+  remote: readonly ServerChatMatch<Session>[];
   workspaces: readonly Workspace[];
-}): { chats: ChatSearchHit[]; workspaces: Workspace[] } {
+}): { chats: ChatSearchHit[]; subagentChats: ChatSearchHit[]; workspaces: Workspace[] } {
   const query = input.query.trim();
-  if (!query) return { chats: [], workspaces: [] };
-  const hits = new Map<string, ChatSearchHit>();
+  if (!query) return { chats: [], subagentChats: [], workspaces: [] };
+  const hits = new Map<string, ChatSearchHit & { serverMatched: boolean }>();
   if (input.currentWorkspaceId) {
     for (const session of input.local) {
       hits.set(session.id, {
         session,
         workspaceId: input.currentWorkspaceId,
-        fromServer: false,
+        serverMatched: false,
       });
     }
   }
-  for (const hit of input.remote) {
-    const known = hits.get(hit.session.id);
-    hits.set(
-      hit.session.id,
-      known ? { ...hit, fromServer: known.fromServer || hit.fromServer } : hit,
-    );
+  for (const match of input.remote) {
+    hits.set(match.row.id, {
+      session: match.row,
+      workspaceId: match.workspaceId,
+      serverMatched: true,
+    });
   }
-  const chats: Array<{ hit: ChatSearchHit; rank: number; loose: boolean }> = [];
+  const matches: ChatSearchMatch<ChatSearchHit>[] = [];
   for (const hit of hits.values()) {
-    // Sub-agent chats open from their parent, as in the sidebar.
-    if (hit.session.parentSessionId) continue;
-    let rank = rankLabel(sessionDisplayTitle(hit.session), query);
-    const loose = rank !== null && rank < LOOSE_MATCH_BELOW;
-    if (rank === null && hit.fromServer) rank = SERVER_ONLY_MATCH;
-    if (rank === null) continue;
-    if (hit.session.pinned) rank += 5;
-    if (hit.workspaceId !== input.currentWorkspaceId) rank -= ELSEWHERE_PENALTY;
-    chats.push({ hit, rank, loose });
+    const match = scoreChatSearch(
+      { session: hit.session, workspaceId: hit.workspaceId },
+      {
+        title: sessionDisplayTitle(hit.session),
+        parentId: hit.session.parentSessionId ?? null,
+        pinned: Boolean(hit.session.pinned),
+        archived: Boolean(hit.session.archived),
+        updatedAt: updatedAtMs(hit.session),
+        elsewhere: hit.workspaceId !== input.currentWorkspaceId,
+        serverMatched: hit.serverMatched,
+      },
+      query,
+    );
+    if (match) matches.push(match);
   }
   const workspaces: Array<{ workspace: Workspace; rank: number; loose: boolean }> = [];
   for (const workspace of input.workspaces) {
@@ -106,17 +115,46 @@ export function rankChatSearch(input: {
     if (rank !== null) workspaces.push({ workspace, rank, loose: rank < LOOSE_MATCH_BELOW });
   }
   // Letters-in-order guesses only help when nothing really matches.
-  const realMatch = chats.some((entry) => !entry.loose) || workspaces.some((entry) => !entry.loose);
+  const realMatch = hasRealChatMatch(matches) || workspaces.some((entry) => !entry.loose);
+  const { chats, subagentChats } = pickChatSearchResults(matches, {
+    realMatch,
+    limit: CHAT_RESULT_LIMIT,
+  });
   return {
-    chats: chats
-      .filter((entry) => !realMatch || !entry.loose)
-      .sort((a, b) => b.rank - a.rank || updatedAtMs(b.hit.session) - updatedAtMs(a.hit.session))
-      .slice(0, CHAT_RESULT_LIMIT)
-      .map((entry) => entry.hit),
+    chats: chats.map((match) => match.item),
+    subagentChats: subagentChats.map((match) => match.item),
     workspaces: workspaces
       .filter((entry) => !realMatch || !entry.loose)
       .sort((a, b) => b.rank - a.rank)
       .slice(0, WORKSPACE_RESULT_LIMIT)
       .map((entry) => entry.workspace),
   };
+}
+
+/**
+ * The title of the chat each listed sub-agent chat belongs to, from the chats
+ * the menu already has (its lists, the search, the parents it read).
+ */
+export function chatParentTitle(
+  session: Pick<Session, "parentSessionId">,
+  known: ReadonlyMap<string, string>,
+): string | undefined {
+  return session.parentSessionId ? known.get(session.parentSessionId) : undefined;
+}
+
+/** Parents of listed chats the menu doesn't know yet, per workspace, each asked once. */
+export function parentsToRead(
+  hits: readonly ChatSearchHit[],
+  known: ReadonlyMap<string, string>,
+  asked: ReadonlySet<string>,
+): Map<string, string[]> {
+  const byWorkspace = new Map<string, string[]>();
+  for (const hit of hits) {
+    const parentId = hit.session.parentSessionId;
+    if (!parentId || known.has(parentId) || asked.has(parentId)) continue;
+    const list = byWorkspace.get(hit.workspaceId) ?? [];
+    if (!list.includes(parentId)) list.push(parentId);
+    byWorkspace.set(hit.workspaceId, list);
+  }
+  return byWorkspace;
 }

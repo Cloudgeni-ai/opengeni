@@ -94,18 +94,21 @@ mode = "advisory"
 
 # Unsafe code lives in the modules written to hold it, next to the invariant
 # its safety argument rests on, where each block is reviewed: the pager's
-# userfaultfd and mmap handling, the engine's pidfd registration, the
+# userfaultfd and mmap handling and its Landlock system calls
+# (linux/confine.rs), the engine's pidfd registration, the
 # host's mappings of sealed memory images (image.rs) and of memory files
 # filling from object storage (lazy.rs), its map of which blocks a guest
 # disk shares with others (disk_growth.rs, one `FS_IOC_FIEMAP` call), the
 # host guard's taking of the watchdog descriptor systemd kept for it
-# (fleet/kept.rs, one `from_raw_fd`), and the guest init's system calls and
-# vsock sockets.
+# (fleet/kept.rs, one `from_raw_fd`), the engine's setting of the
+# watchdog's timeout (watchdog.rs, one `WDIOC_SETTIMEOUT` call), and the
+# guest init's system calls and vsock sockets.
 # Anything else is listed in the baseline until it moves behind one of them.
 [rules.pattern_ratchet.unsafe_code]
 patterns = ['\bunsafe\b']
 allow = [
   "crates/compute-engine/src/firecracker/process.rs",
+  "crates/compute-engine/src/watchdog.rs",
   "crates/compute-guest/src/linux/sys.rs",
   "crates/compute-guest/src/linux/vsock.rs",
   "crates/compute-host/src/disk_growth.rs",
@@ -113,6 +116,7 @@ allow = [
   "crates/compute-host/src/image.rs",
   "crates/compute-host/src/lazy.rs",
   "crates/compute-pager/src/linux.rs",
+  "crates/compute-pager/src/linux/confine.rs",
   "crates/compute-pager/src/source.rs",
 ]
 

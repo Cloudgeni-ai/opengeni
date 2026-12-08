@@ -457,6 +457,120 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a dictation with no words says so, rather than nothing happening", async () => {
+    const server = new FakeServer();
+    server.heard = "";
+    const { platform } = fakePlatform(server);
+    const { hook, draft } = await renderDurable(server, platform, { initialValue: "kept" });
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    const id = hook.result.current.recordingId!;
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    await waitFor(() => hook.result.current.status === "error");
+    expect(hook.result.current.error).toBe("no_speech");
+    // Nothing is kept to retry: it is deleted like any taken dictation.
+    expect(hook.result.current.hasRecoverableRecording).toBe(false);
+    expect(server.recordings.has(id)).toBe(false);
+    expect(draft.value).toBe("kept");
+    // A new dictation starts from the error.
+    server.heard = "now heard";
+    await act(async () => {
+      expect(await hook.result.current.start()).toBe(true);
+    });
+    expect(hook.result.current.error).toBeNull();
+    await hook.unmount();
+  });
+
+  test("a microphone that sends no sound is shown while recording and named after", async () => {
+    const server = new FakeServer();
+    server.heard = "";
+    const timings = mock(
+      async (..._args: Parameters<NonNullable<typeof server.client.reportRecordingTimings>>) =>
+        undefined,
+    );
+    server.client.reportRecordingTimings = timings;
+    const { platform, recorders } = fakePlatform(server);
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    expect(hook.result.current.microphoneSilent).toBe(false);
+    await act(async () => {
+      recorders[0]!.silence(true, "Headset");
+      await settle();
+    });
+    expect(hook.result.current.microphoneSilent).toBe(true);
+    expect(hook.result.current.microphoneLabel).toBe("Headset");
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    await waitFor(() => hook.result.current.status === "error");
+    expect(hook.result.current.error).toBe("no_sound");
+    expect(hook.result.current.microphoneSilent).toBe(false);
+    await waitFor(() => timings.mock.calls.length > 0);
+    expect(timings.mock.calls[0]?.[2]).toMatchObject({
+      purpose: "dictation",
+      microphoneSilent: true,
+    });
+    await hook.unmount();
+  });
+
+  test("the waveform follows a microphone the recorder opened again", async () => {
+    const server = new FakeServer();
+    const { platform, recorders, stream } = fakePlatform(server);
+    const { hook } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    expect(hook.result.current.stream).toBe(stream);
+    let reopened: MediaStream | null = null;
+    await act(async () => {
+      reopened = recorders[0]!.reopen("Headset");
+      await settle();
+    });
+    // The waveform follows the input the recorder opened again.
+    expect(hook.result.current.stream).toBe(reopened!);
+    expect(hook.result.current.microphoneLabel).toBe("Headset");
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    await waitFor(() => hook.result.current.status === "idle");
+    expect(hook.result.current.stream).toBeNull();
+    await hook.unmount();
+  });
+
+  test("a microphone that starts sending sound is no longer shown as silent", async () => {
+    const server = new FakeServer();
+    const { platform, recorders } = fakePlatform(server);
+    const { hook, draft } = await renderDurable(server, platform);
+    await act(async () => {
+      await hook.result.current.start();
+    });
+    await act(async () => {
+      recorders[0]!.silence(true);
+      await settle();
+    });
+    expect(hook.result.current.microphoneSilent).toBe(true);
+    await act(async () => {
+      recorders[0]!.silence(false);
+      await settle();
+    });
+    expect(hook.result.current.microphoneSilent).toBe(false);
+    await act(async () => {
+      hook.result.current.stop();
+      await settle();
+    });
+    await waitFor(() => hook.result.current.status === "idle");
+    expect(draft.value).toBe("hello voice");
+    await hook.unmount();
+  });
+
   test("Cancel deletes the dictation, so nothing offers it again; Escape never does", async () => {
     const server = new FakeServer();
     const { platform, recorders } = fakePlatform(server);

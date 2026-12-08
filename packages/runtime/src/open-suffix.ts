@@ -3,6 +3,7 @@ import { INTERACTION_REQUEST_HUMAN_MODEL_TOOL_NAME } from "@opengeni/contracts";
 import { HUMAN_INPUT_TOOL_NAME } from "./run-events";
 import { runWithMcpInputAnswer, type McpInputAnswer } from "./mcp-input-requests";
 import { agentModelToolResultStoringTool } from "./model-tool-result-store";
+import { agentSecretRedactingTool } from "./tool-output-secret-redaction";
 import { normalizeProtocolJsonValue } from "./protocol-json";
 import {
   extractOpenSuffixMembers,
@@ -189,8 +190,11 @@ export async function invokePreparedAgentTool(input: {
       : [];
   const mcp = mcpTools.find((tool) => tool.type === "function" && tool.name === input.toolName);
   const found = hosted ?? mcp;
-  // Stored and shown as a view like any call of this agent when oversized.
-  const tool = found ? agentModelToolResultStoringTool(input.agent, found) : found;
+  // Saved secret values redacted, then stored and shown as a view like any
+  // call of this agent when oversized.
+  const tool = found
+    ? agentModelToolResultStoringTool(input.agent, agentSecretRedactingTool(input.agent, found))
+    : found;
   if (!tool || tool.type !== "function") {
     throw new OpenSuffixUnresumableError(
       `Open suffix cannot invoke missing tool ${input.toolName}`,

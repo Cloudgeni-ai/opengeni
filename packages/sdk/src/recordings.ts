@@ -74,6 +74,19 @@ import {
 import { errorMessage } from "@opengeni/contracts/values";
 import { OpenGeniApiError } from "./errors";
 import { ownerNameField } from "./recording-owner";
+import {
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  SILENT_MICROPHONE_REOPENS,
+} from "./recording-silence";
+
+export {
+  microphoneSilenceWatch,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  SILENT_MICROPHONE_REOPENS,
+  type MicrophoneSilence,
+} from "./recording-silence";
 import { audioFileCreatedAt, audioFileDurationMilliseconds } from "./recording-audio-duration";
 
 export * from "./recording-live";
@@ -1796,6 +1809,14 @@ export type RecorderSnapshot = {
      * Absent while it records.
      */
     lost?: RecorderTrackLoss;
+    /**
+     * A microphone that has delivered nothing but digital silence for
+     * {@link SILENT_MICROPHONE_AFTER_MS} since it opened, even after the
+     * recorder opened it again by itself: it is muted, switched off by the
+     * system, or its connection never came up (a Bluetooth headset's
+     * microphone sometimes doesn't). Absent once it delivers any sound.
+     */
+    silent?: true;
   }>;
   upload: RecordingUploadStatus | null;
   error: {
@@ -2168,6 +2189,12 @@ type TrackCapture = {
   reopen?: () => Promise<ReopenedSource>;
   /** Its device went away; see the snapshot's `lost`. */
   lost?: RecorderTrackLoss;
+  /** When the silence watch first saw it recording (performance.now()), until it is heard. */
+  listeningSince?: number;
+  /** It has delivered sound since it opened. */
+  heard?: boolean;
+  /** See the snapshot's `silent`. */
+  silent?: true;
   /** Settles once the recorder stopped when its device went away has saved its last chunk. */
   stopped?: Promise<void>;
   /** What feeds the level meter and the live transcript from `stream`. */
@@ -2451,17 +2478,62 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
   /** The tracks as the snapshot shows them. */
   const trackList = (): RecorderSnapshot["tracks"] =>
-    captures.map(({ trackNumber, source, label, lost }) => ({
+    captures.map(({ trackNumber, source, label, lost, silent }) => ({
       trackNumber,
       source,
       label,
       ...(lost ? { lost } : {}),
+      ...(silent && !lost ? { silent } : {}),
     }));
 
   /** Whether `recordingId` is still being recorded here. */
   const recording = (recordingId: string) =>
     snapshot.recordingId === recordingId &&
     (snapshot.state === "recording" || snapshot.state === "paused");
+
+  /** How many more times this recording opens a microphone again that sends only digital silence. */
+  let silentReopensLeft = SILENT_MICROPHONE_REOPENS;
+
+  /**
+   * A microphone that has sent nothing but digital silence since it opened
+   * is opened again, once per recording, with its old input let go first so
+   * the system sets the device up afresh: a Bluetooth headset whose
+   * microphone link never came up usually works on the next try. If it is
+   * still silent, the track says so (`silent`). Exact zeros never come from
+   * a working microphone, even in a quiet room, so a pause in speech never
+   * counts. Only judged while the audio graph runs: a suspended one reads
+   * as silence whatever the microphone sends.
+   */
+  const watchMicrophones = (recordingId: string) => {
+    const running = snapshot.state === "recording" && audioContext?.state === "running";
+    const now = performance.now();
+    for (const capture of captures) {
+      if (capture.source !== "microphone" || capture.heard || capture.lost || !capture.analyser) {
+        continue;
+      }
+      if (!running) {
+        delete capture.listeningSince;
+        continue;
+      }
+      capture.listeningSince ??= now;
+      if (analyserLevel(capture.analyser) > SILENT_MICROPHONE_LEVEL) {
+        capture.heard = true;
+        if (capture.silent) {
+          delete capture.silent;
+          emit({ tracks: trackList() });
+        }
+        continue;
+      }
+      if (capture.silent || now - capture.listeningSince < SILENT_MICROPHONE_AFTER_MS) continue;
+      if (capture.reopen && silentReopensLeft > 0) {
+        silentReopensLeft -= 1;
+        void lose(capture, recordingId, { letGo: true });
+      } else {
+        capture.silent = true;
+        emit({ tracks: trackList() });
+      }
+    }
+  };
 
   /** Feed the level meter and the live transcript, while it runs, from the capture's stream. */
   const tapStream = (capture: TrackCapture) => {
@@ -2498,8 +2570,10 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
    * recorder's chunks start a new run, which the server places on the
    * recording's timeline where it began. Shared audio can't come back
    * without the person, so that track stays stopped until `reconnect`.
+   * `letGo` stops its input too, for a source that is still there but sends
+   * nothing, so it is set up afresh when opened again.
    */
-  const lose = async (capture: TrackCapture, recordingId: string) => {
+  const lose = async (capture: TrackCapture, recordingId: string, { letGo = false } = {}) => {
     if (capture.lost || !recording(recordingId)) return;
     const waits = capture.source === "microphone" && Boolean(capture.reopen);
     capture.lost = waits ? "reconnecting" : "stopped";
@@ -2512,6 +2586,16 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
         recorder.stop();
       });
       await capture.stopped;
+    }
+    if (letGo) {
+      // The live transcript holds a copy of the input too; the device is
+      // only free once that copy stops as well.
+      capture.live?.replaceTrack(null);
+      for (const tap of capture.taps ?? []) tap.disconnect();
+      capture.taps = [];
+      for (const track of capture.stream.getTracks()) track.stop();
+      capture.release?.();
+      delete capture.release;
     }
     if (waits && recording(recordingId)) await waitForMicrophone(capture, recordingId);
   };
@@ -2560,8 +2644,13 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       audioBitsPerSecond: 32_000,
     });
     tapStream(capture);
+    capture.live?.replaceTrack(stream.getAudioTracks()[0] ?? null);
     capture.chunkStartedAt = elapsed();
     delete capture.lost;
+    // A new input is watched afresh.
+    delete capture.listeningSince;
+    delete capture.heard;
+    delete capture.silent;
     record(capture, recordingId);
     if (snapshot.state === "paused") capture.recorder.pause();
     emit({ tracks: trackList() });
@@ -2675,6 +2764,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       startedAt = performance.now();
       pausedAt = null;
       pausedTotal = 0;
+      silentReopensLeft = SILENT_MICROPHONE_REOPENS;
       for (const capture of captures) record(capture, recordingId);
       globalThis.document?.addEventListener("visibilitychange", onHidden);
       if (options.keepAwake !== false) {
@@ -2692,7 +2782,10 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
           })
           .catch(() => undefined);
       }
-      ticker = setInterval(() => emit({ elapsedMilliseconds: elapsed() }), 250);
+      ticker = setInterval(() => {
+        watchMicrophones(recordingId);
+        emit({ elapsedMilliseconds: elapsed() });
+      }, 250);
       emit({ state: "recording", recordingId, tracks: trackList() });
       void startLive(recordingId).catch(() => undefined);
     },
@@ -2717,6 +2810,8 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       for (const capture of captures)
         if (capture.recorder.state === "paused") capture.recorder.resume();
       for (const capture of captures) capture.live?.setPaused(false);
+      // Silence is timed afresh from here: a pause isn't the microphone's silence.
+      for (const capture of captures) delete capture.listeningSince;
       emit({ state: "recording", pauseReason: null });
     },
 
@@ -2823,16 +2918,20 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       const levels: Record<number, number> = {};
       for (const capture of captures) {
         if (!capture.analyser) continue;
-        const samples = new Float32Array(capture.analyser.fftSize);
-        capture.analyser.getFloatTimeDomainData(samples);
-        let sum = 0;
-        for (const sample of samples) sum += sample * sample;
-        // RMS mapped onto a perceptual-ish 0..1 scale.
-        levels[capture.trackNumber] = Math.min(1, Math.sqrt(sum / samples.length) * 4);
+        levels[capture.trackNumber] = analyserLevel(capture.analyser);
       }
       return levels;
     },
   };
+}
+
+/** An analyser's level now: RMS mapped onto a perceptual-ish 0..1 scale (x 4). */
+function analyserLevel(analyser: AnalyserNode): number {
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (const sample of samples) sum += sample * sample;
+  return Math.min(1, Math.sqrt(sum / samples.length) * 4);
 }
 
 /** How soon a microphone that went away is looked for again, doubling up to the most. */

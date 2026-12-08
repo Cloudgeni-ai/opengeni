@@ -10,8 +10,38 @@ import {
   parseComputerConnectLink,
   OPENGENI_WEB_PATHS,
   sessionMoment,
+  workspacePagePath,
   type AppWebPaths,
 } from "../src/app-links";
+
+describe("workspace pages an app opens in place", () => {
+  const origin = "https://app.example.com";
+  test("a workspace page or chat on the same deployment is its path", () => {
+    expect(workspacePagePath(`${origin}/workspaces/w1/sessions/s1?at=4#end`, origin)).toBe(
+      "/workspaces/w1/sessions/s1?at=4#end",
+    );
+    expect(workspacePagePath(`${origin}/workspaces/w1/artifacts/a1`, `${origin}/`)).toBe(
+      "/workspaces/w1/artifacts/a1",
+    );
+    expect(workspacePagePath(`${origin}/sessions/s1`, origin)).toBe("/sessions/s1");
+  });
+
+  test("other deployments, credentials, other hosts and pages outside a workspace are not", () => {
+    for (const url of [
+      "https://other.example.com/workspaces/w1/sessions/s1",
+      "http://app.example.com/workspaces/w1",
+      "https://user:pw@app.example.com/workspaces/w1",
+      `${origin}//evil.example/workspaces/w1`,
+      `${origin}/\\evil.example/workspaces/w1`,
+      `${origin}/confirm-passkey`,
+      `${origin}/api/v1/workspaces/w1`,
+      `${origin}/workspaces/w1/../../device?user_code=x`,
+      "javascript:alert(1)",
+      "/workspaces/w1",
+    ])
+      expect(workspacePagePath(url, origin)).toBeNull();
+  });
+});
 
 describe("app links", () => {
   test("normalizes typed server addresses", () => {

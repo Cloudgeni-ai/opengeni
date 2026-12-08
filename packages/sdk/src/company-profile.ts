@@ -1,3 +1,10 @@
+/**
+ * Organization profile (company profile) types.
+ *
+ * @deprecated The organization profile is retired: it no longer reaches agents
+ * and the Opengeni app no longer edits it. Stored profiles stay readable through
+ * the deprecated client methods. Use workspace instructions instead.
+ */
 export const COMPANY_PROFILE_SCALAR_MAX_CHARS = 2_048;
 export const COMPANY_PROFILE_ENTRY_MAX_CHARS = 1_024;
 export const COMPANY_PROFILE_ENTRY_MAX_COUNT = 16;

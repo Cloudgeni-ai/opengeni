@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 import ReactMarkdown, {
@@ -67,6 +68,8 @@ import { useMathPlugins } from "./markdown-math-loader";
 import { useArtifactLinkTarget } from "./artifact-link-scope";
 import { LazyPart } from "./lazy-part";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useAppLinks } from "../lib/app-links";
+import { appLinkPath } from "../lib/app-link-path";
 
 /**
  * The default renderer for chat message bodies in {@link MessageTimeline}.
@@ -337,6 +340,26 @@ function MarkdownSecretRef({ raw, children }: { raw: string; children?: ReactNod
 
 // Module-level so react-markdown keeps stable component identities across
 // renders; renderers that need host text read it through the hook.
+/**
+ * Open an in-app link in this view on a plain left click; ⌘/Ctrl/Shift/Alt and
+ * middle clicks keep the browser's (or desktop shell's) own handling of the href.
+ */
+function openOnPlainClick(open: () => void) {
+  return (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    )
+      return;
+    event.preventDefault();
+    open();
+  };
+}
+
 const markdownComponents: Components = {
   ...baseComponents,
   span: MarkdownSpan,
@@ -364,6 +387,7 @@ const markdownComponents: Components = {
       useContext(MarkdownLinkContext);
     const linkClass = inline ? INLINE_MARKDOWN_LINK_CLASS : MARKDOWN_LINK_CLASS;
     const inherited = useOpenGeniLinkResolver();
+    const appLinks = useAppLinks();
     const { [STANDALONE_LINK_ATTRIBUTE]: standaloneMarker, ...props } =
       linkProps as typeof linkProps & Record<typeof STANDALONE_LINK_ATTRIBUTE, unknown>;
     const parsed = parseOpenGeniLink(href);
@@ -412,25 +436,13 @@ const markdownComponents: Components = {
       const destination = resolution?.href ? defaultUrlTransform(resolution.href) : "";
       const navigate = resolution?.href ? resolution.open : undefined;
       if (destination && navigate) {
-        // An in-app page: a plain click stays in this view; modified clicks keep
-        // the browser's (or desktop shell's) own new-tab handling of the href.
+        // An in-app page: a plain click stays in this view; modified clicks
+        // keep the browser's own handling of the href (see openOnPlainClick).
         return (
           <a
             className={MARKDOWN_LINK_CLASS}
             href={destination}
-            onClick={(event) => {
-              if (
-                event.defaultPrevented ||
-                event.button !== 0 ||
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey
-              )
-                return;
-              event.preventDefault();
-              navigate();
-            }}
+            onClick={openOnPlainClick(navigate)}
           >
             {children}
           </a>
@@ -502,8 +514,19 @@ const markdownComponents: Components = {
         </span>
       );
     }
+    // A link to one of this app's workspace pages or chats opens in place,
+    // like the app's own links.
+    const appPath =
+      appLinks && typeof window !== "undefined" ? appLinkPath(safeHref, window.location) : null;
     return (
-      <a className={linkClass} target="_blank" rel="noreferrer noopener" href={safeHref} {...props}>
+      <a
+        className={linkClass}
+        target="_blank"
+        rel="noreferrer noopener"
+        href={safeHref}
+        {...props}
+        {...(appPath ? { onClick: openOnPlainClick(() => appLinks?.open(appPath)) } : {})}
+      >
         {children}
       </a>
     );

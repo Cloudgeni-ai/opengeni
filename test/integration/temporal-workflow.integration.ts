@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Client, Connection, WorkflowNotFoundError } from "@temporalio/client";
+import { Client, Connection } from "@temporalio/client";
 import { ApplicationFailure } from "@temporalio/activity";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
@@ -3651,6 +3651,13 @@ describe("Temporal workflow integration", () => {
       const durableWake = durableCapacityWake(waiter);
       let resumed = false;
       const originalTurnId = queuedTurns[0]!.id;
+      // The reconciliation holds until the duplicate has been delivered, so
+      // every wake reaches an open workflow instead of racing the turn that
+      // the first wake resumes to completion.
+      let releaseReconciliation = () => {};
+      const duplicateDelivered = new Promise<void>((resolve) => {
+        releaseReconciliation = resolve;
+      });
       const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
         attempts.push({ attemptId: input.attemptId, turnId: turn.id });
         return attempts.length === 1
@@ -3668,6 +3675,7 @@ describe("Temporal workflow integration", () => {
         getCodexCapacityWait: async () => (resumed ? null : waiter),
         reconcileCodexCapacityWait: async (input: { cause: string }) => {
           reconciliations.push(input);
+          await duplicateDelivered;
           durableWake.observe();
           if (!resumed) {
             resumed = true;
@@ -3687,18 +3695,15 @@ describe("Temporal workflow integration", () => {
         });
         await waitFor(() => attempts.length === 1);
         // Signal until the workflow has entered its durable wait, then send a
-        // duplicate. The row-locked activity is the sole enqueue writer.
+        // duplicate while that wake's reconciliation is still running. The
+        // row-locked activity is the sole enqueue writer.
         for (let attempt = 0; attempt < 20 && reconciliations.length === 0; attempt += 1) {
           await durableWake.signal(handle, waiter.wakeRevision + attempt + 1);
           await Bun.sleep(25);
         }
-        try {
-          await durableWake.signal(handle, waiter.wakeRevision + 100);
-        } catch (error) {
-          // The first wake may already have resumed and finished the turn; a
-          // duplicate after that cannot redispatch anything.
-          if (!(error instanceof WorkflowNotFoundError)) throw error;
-        }
+        await waitFor(() => reconciliations.length === 1);
+        await durableWake.signal(handle, waiter.wakeRevision + 100);
+        releaseReconciliation();
         await handle.result();
         expect(attempts).toHaveLength(2);
         expect(attempts.map((attempt) => attempt.turnId)).toEqual([originalTurnId, originalTurnId]);
@@ -3710,6 +3715,7 @@ describe("Temporal workflow integration", () => {
         // signal raced the continue-as-new boundary.
         expect(["signal", "timer"]).toContain(reconciliations[0]?.cause);
       } finally {
+        releaseReconciliation();
         worker.shutdown();
         await run;
       }

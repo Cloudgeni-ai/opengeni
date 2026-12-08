@@ -35,11 +35,13 @@ import {
   formatModelContextTimestamp,
   isTransientSessionSystemUpdateBatch,
   latestAgentInstructionsContext,
+  latestPersonalInstructionsContext,
   latestRepositorySkillsContext,
   latestSkillCatalogContext,
   latestWorkspaceFilesystemContext,
   latestWorkspaceGovernanceContext,
   readAgentInstructionsContext,
+  readPersonalInstructionsContext,
   readRepositorySkillsContext,
   readSkillCatalogContext,
   readWorkspaceFilesystemContext,
@@ -2311,6 +2313,7 @@ function rebuildAroundCheckpoint(
   const currentRepositorySkills = latestRepositorySkillsContext(items);
   const currentGovernance = latestWorkspaceGovernanceContext(items);
   const currentFilesystem = latestWorkspaceFilesystemContext(items);
+  const currentPersonalInstructions = latestPersonalInstructionsContext(items);
   const carriedAgentInstructions = carriedAgentInstructionsContext(items, turns);
   const retained = collapseRepeatedSessionGoalContexts(retainedReversed.reverse());
   const attachmentCatalog = buildAttachmentCatalogItem(
@@ -2318,12 +2321,18 @@ function rebuildAroundCheckpoint(
     retained,
     options.attachmentUploadTimes,
   );
+  // The channels keep the order a turn writes them in: each is stored before
+  // the turn's first item, so the one written last comes first. A chat that
+  // has not changed a channel since its first turn then starts the rebuilt
+  // history with the same items it started with before, and a provider that
+  // reads them as its system prompt keeps that prompt byte for byte.
   const prefix = [
-    currentCatalog,
     currentRepositorySkills,
-    currentGovernance,
-    currentFilesystem,
     carriedAgentInstructions,
+    currentFilesystem,
+    currentPersonalInstructions,
+    currentGovernance,
+    currentCatalog,
     attachmentCatalog,
   ].filter((item): item is CompactionItem => Boolean(item));
   const history = [...prefix, ...retained];
@@ -2427,17 +2436,18 @@ function isTurnOperationalNotice(item: CompactionItem): boolean {
 }
 
 /**
- * Skill catalog, repository Skill index, workspace governance and workspace
- * filesystem snapshots
+ * Skill catalog, repository Skill index, workspace governance, personal
+ * instructions and workspace filesystem snapshots
  * are re-added as the latest copy only; agent instruction edits are folded
  * into the system prompt.
  */
-function isSessionContextSnapshot(item: CompactionItem): boolean {
+export function isSessionContextSnapshot(item: CompactionItem): boolean {
   return (
     readSkillCatalogContext(item) !== null ||
     readRepositorySkillsContext(item) !== null ||
     readWorkspaceGovernanceContext(item) !== null ||
     readWorkspaceFilesystemContext(item) !== null ||
+    readPersonalInstructionsContext(item) !== null ||
     readAgentInstructionsContext(item) !== null
   );
 }
