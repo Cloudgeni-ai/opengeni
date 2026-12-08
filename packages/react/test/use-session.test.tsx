@@ -268,6 +268,43 @@ test("useSession refreshes wait settlement and pending-input status without repl
   await hook.unmount();
 });
 
+test("useSession re-reads the chat when a connection card's wait is withdrawn", async () => {
+  let value = {
+    ...serverSession,
+    status: "idle",
+    awaitingConnectionSince: "2026-12-07T12:15:00.000Z",
+    lastSequence: 4,
+  } as Session;
+  let reads = 0;
+  const client = fakeClient({
+    getSession: async () => {
+      reads++;
+      return value;
+    },
+  });
+  const hook = await renderHook(
+    (events: SessionEvent[]) =>
+      useSession(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events }),
+    [] as SessionEvent[],
+  );
+  await flush();
+  expect(hook.result.current.session?.awaitingConnectionSince).toBe("2026-12-07T12:15:00.000Z");
+  value = { ...value, awaitingConnectionSince: null, lastSequence: 5 };
+  const withdrawn = {
+    ...titleEvent("", 5),
+    type: "session.notification.withdrawn",
+    payload: {},
+  } as SessionEvent;
+  await hook.rerender([withdrawn]);
+  await flush();
+  expect(hook.result.current.session?.awaitingConnectionSince).toBeNull();
+  const readsAfter = reads;
+  await hook.rerender([withdrawn]);
+  await flush();
+  expect(reads).toBe(readsAfter);
+  await hook.unmount();
+});
+
 test("a coherent failed detail cursor lets the revival event refresh browser state", async () => {
   let calls = 0;
   const client = new OpenGeniClient({

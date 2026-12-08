@@ -54,6 +54,11 @@ function isSessionDetailEvent(event: Pick<SessionEvent, "type">): boolean {
     event.type === "session.profile_set" ||
     // The agent said it waits on a person, or stopped waiting.
     event.type === "session.waiting_on.changed" ||
+    // A connection card the agent waits on was posted or withdrawn: the
+    // server sets or clears the chat's `awaitingConnectionSince` with it, and
+    // no other event carries that, so an open chat would keep "Waiting on you".
+    event.type === "session.notification.posted" ||
+    event.type === "session.notification.withdrawn" ||
     // The chat's model, effort or speed changed (for example by the agent).
     event.type === "session.model_settings.updated" ||
     event.type.startsWith("session.command.") ||
