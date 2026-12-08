@@ -51,6 +51,15 @@
  *     results like the server (only the first 1000 are compared).
  * - Times are compared as ISO-8601 UTC strings with milliseconds.
  *
+ * Calendar schedules are Temporal's times with the API's clock-change fires
+ * (docs/scheduled-task-access.md, "Missed and repeated fires"): a local time
+ * the clocks skip fires at the instant they moved forward, on the days the
+ * schedule runs (the spring-forward entries the API adds to the spec), and
+ * a Temporal time that shows another local time than the schedule's (Lord
+ * Howe's 02:45 for 02:15, Oslo's extra 02:30 summer time for 01:30 on the
+ * night clocks go back) is not a fire. `expectedFires` derives that from the
+ * recorded Temporal times; every other case is compared as recorded.
+ *
  * nextActionSamples: describe().info.nextActionTimes right after creating an
  * unpaused schedule. The server computes them from the schedule's
  * LastProcessedTime (= createdAt for a new schedule) with the same
@@ -94,7 +103,6 @@ interface OracleFixture {
   }>;
 }
 
-const MAX_LIST_MATCHING_TIMES = 1000;
 const NEXT_ACTION_HORIZON_MS = 3 * 366 * 86_400_000;
 
 const fixture = JSON.parse(
@@ -105,7 +113,129 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
+const WEEKDAYS = [
+  "SUNDAY",
+  "MONDAY",
+  "TUESDAY",
+  "WEDNESDAY",
+  "THURSDAY",
+  "FRIDAY",
+  "SATURDAY",
+] as const;
+const MINUTE_MS = 60_000;
+const DAY_MS = 86_400_000;
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+/** Local wall time of an instant, as milliseconds of a UTC calendar. */
+function wallMs(timeZone: string, instantMs: number): number {
+  let format = formats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+    });
+    formats.set(timeZone, format);
+  }
+  const parts: Record<string, number> = {};
+  for (const part of format.formatToParts(new Date(instantMs))) {
+    if (part.type !== "literal") parts[part.type] = Number(part.value);
+  }
+  return Date.UTC(
+    parts.year!,
+    parts.month! - 1,
+    parts.day!,
+    parts.hour!,
+    parts.minute!,
+    parts.second!,
+  );
+}
+
+/**
+ * Where a calendar schedule fires on the days the clocks skip its local
+ * time, within (startMs, endMs]: the instant they moved forward. Found by
+ * scanning the zone's offset every 30 minutes, independently of the
+ * calculator.
+ */
+function clockSkipFires(
+  schedule: Extract<ScheduledTaskScheduleSpec, { type: "calendar" }>,
+  startMs: number,
+  endMs: number,
+): number[] {
+  const offset = (ms: number) => wallMs(schedule.timeZone, ms) - ms;
+  const fires: number[] = [];
+  const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
+  for (let from = startMs - DAY_MS; from < endMs + DAY_MS; from += 30 * MINUTE_MS) {
+    const to = from + 30 * MINUTE_MS;
+    if (offset(to) <= offset(from)) continue;
+    let low = from;
+    let high = to;
+    while (high - low > 1_000) {
+      const middle = low + Math.floor((high - low) / 2_000) * 1_000;
+      if (offset(middle) === offset(to)) high = middle;
+      else low = middle;
+    }
+    const gapStart = high + offset(low);
+    const gapEnd = high + offset(high);
+    for (let day = Math.floor(gapStart / DAY_MS) * DAY_MS; day < gapEnd; day += DAY_MS) {
+      const skipped = day + scheduledMs;
+      const weekday = WEEKDAYS[new Date(day).getUTCDay()]!;
+      if (skipped < gapStart || skipped >= gapEnd) continue;
+      if (schedule.daysOfWeek && !schedule.daysOfWeek.includes(weekday)) continue;
+      if (high > startMs && high <= endMs) fires.push(high);
+    }
+  }
+  return fires;
+}
+
+/** The fires a case's schedule has in its window, from Temporal's recorded times. */
+function expectedFires(c: OracleCase): string[] {
+  if (c.spec.type !== "calendar") return c.matchingTimes;
+  const schedule = c.spec;
+  const shown = c.matchingTimes.filter((time) => {
+    const wall = new Date(wallMs(schedule.timeZone, Date.parse(time)));
+    return wall.getUTCHours() === schedule.hour && wall.getUTCMinutes() === schedule.minute;
+  });
+  const fires = new Set([
+    ...shown,
+    ...clockSkipFires(schedule, Date.parse(c.window.start), Date.parse(c.window.end)).map(iso),
+  ]);
+  return [...fires].sort();
+}
+
+/**
+ * Temporal answers 2011-12-29T10:00Z a thousand times for Pacific/Apia
+ * midnight (it never reaches the skipped 30 December); the calculator fires
+ * the skipped midnight when the clocks moved and goes on daily.
+ */
+const APIA_MIDNIGHT_FIRES = [
+  "2011-12-26T10:00:00.000Z",
+  "2011-12-27T10:00:00.000Z",
+  "2011-12-28T10:00:00.000Z",
+  "2011-12-29T10:00:00.000Z",
+  "2011-12-30T10:00:00.000Z",
+  "2011-12-31T10:00:00.000Z",
+  "2012-01-01T10:00:00.000Z",
+  "2012-01-02T10:00:00.000Z",
+];
+
 describe(`Temporal schedule oracle (server ${fixture.primaryServer.serverVersion})`, () => {
+  test("clock changes differ from Temporal only on clock-change nights", () => {
+    const differing = fixture.cases
+      .filter((c) => !c.hitResultCap && expectedFires(c).join() !== c.matchingTimes.join())
+      .map((c) => c.id);
+    expect(differing.length).toBe(31);
+    for (const id of differing) {
+      expect(id).toMatch(/spring-forward|dst-start|fall-back|dateline-jump/);
+    }
+  });
+
   test("fixture covers every schedule type", () => {
     const types = new Set(fixture.cases.map((c) => c.spec.type));
     expect([...types].sort()).toEqual(["calendar", "interval", "once"]);
@@ -129,9 +259,10 @@ describe(`Temporal schedule oracle (server ${fixture.primaryServer.serverVersion
           Date.parse(c.window.end),
         ).map(iso);
         if (c.hitResultCap) {
-          expect(got.slice(0, MAX_LIST_MATCHING_TIMES)).toEqual(c.matchingTimes);
+          expect(c.id).toBe("calendar-pacific-apia-0000-dateline-jump-2011-12-30-skipped");
+          expect(got).toEqual(APIA_MIDNIGHT_FIRES);
         } else {
-          expect(got).toEqual(c.matchingTimes);
+          expect(got).toEqual(expectedFires(c));
         }
       });
     }

@@ -535,6 +535,11 @@ The nominal time is the one Temporal appends to the fire's workflow id. Fires
 of other producers (event, manual and retry runs) do not claim. A merged fire
 is logged as `scheduled task fire merged`.
 
+Schedules the Postgres orchestrator owns behave the same way: its fires use
+the same workflow ids and claim, its calculator fires a skipped local time at
+the first minute after the skip itself, and it has no Temporal spec to write
+again ([postgres-orchestrator.md](postgres-orchestrator.md) §2.4).
+
 Rolling: migration `1894_scheduled_task_fire_state` adds the table, which the
 previous release never reads; it runs every fire as before. Existing schedules
 get their spring-forward fires on their next fire after the upgrade.

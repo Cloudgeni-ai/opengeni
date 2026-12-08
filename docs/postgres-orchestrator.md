@@ -282,6 +282,18 @@ tasks across tenants without a SECURITY DEFINER routine.
   with time zone and DST, interval with phase, start and end, run once,
   24 h catch-up, buffer of 1000, overlap SKIP, BUFFER_ONE and ALLOW_ALL,
   pause, update) by the oracle fixture.
+- **Clock changes.** Calendar schedules fire as
+  [scheduled-task-access.md](scheduled-task-access.md#missed-and-repeated-fires)
+  says, from each local day's wall time: a local time the clocks skip fires
+  at the instant they moved forward (the spring-forward entries the API
+  writes into a Temporal spec), and a repeated one where Temporal fires it.
+  Temporal's own times that show another local time (its search started in
+  a repeated hour) are not fires, so every Postgres fire is one the Temporal
+  Schedule makes. Each fire's workflow id carries its nominal time, so the
+  worker's fire claim gives one catch-up run after downtime and merges a
+  repeated local minute, whichever engine started it. Applying a schedule
+  records its spec as current (`markScheduledTaskTemporalSpecSynced`), so a
+  Postgres-owned task never asks for a Temporal spec reconciliation.
 - **Tick** (control workers). Claims due claims rows with `SKIP LOCKED`,
   then per task, in its workspace scope, locks the row, runs one scheduler
   pass and enqueues each start as `scheduledTaskFireWorkflow` under
@@ -297,7 +309,9 @@ tasks across tenants without a SECURITY DEFINER routine.
   repeat. Temporal to Postgres: pause the schedule (deferring while a SKIP or
   BUFFER_ONE action runs), take `processed_through` = W from the last action,
   flip the owner, delete the schedule. Postgres to Temporal: process fires
-  up to T1, flip the owner, create the schedule at C and backfill (T1, C].
+  up to T1, flip the owner, create the schedule at C and backfill (T1, C];
+  a calendar schedule's move waits while its time zone repeats an hour
+  (a Temporal Schedule created then can skip that night's fire).
   Both engines start a nominal time under the same workflow id, so a time
   that reaches both yields one run.
 - **Precedence.** When APIs of both primaries run at once, the Postgres

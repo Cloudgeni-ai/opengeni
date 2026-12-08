@@ -25,6 +25,25 @@ import type { ScheduledTaskScheduleSpec } from "@opengeni/contracts";
  * - startAt filters by moving the search to one second before it, endAt by
  *   refusing a match strictly after it; nothing past year 2100 matches;
  * - no jitter (Opengeni never sets one).
+ *
+ * Opengeni calendar schedules (not run-once ones) fire across clock changes
+ * as docs/scheduled-task-access.md, "Missed and repeated fires", says, from
+ * each local day's own wall time rather than by Temporal's literal search:
+ *
+ * - a local time the clocks skip fires at the instant they moved forward, on
+ *   the days the schedule runs: the spring-forward entries the API writes
+ *   into the Temporal spec (Temporal alone skips the day, and fires Lord
+ *   Howe's 02:15 at 02:45);
+ * - a repeated local time fires where Go's `time.Date` puts it and at its
+ *   later copy, as Temporal does (both 01:30s in New York, the second 02:30
+ *   in Oslo); the fire claim merges a second copy into the first. Temporal's
+ *   extra pass can also fire a time that shows another local time (Oslo's
+ *   01:30 again at 02:30 summer time, or 02:30 at 03:30 when its search
+ *   starts inside the repeated hour); those are not fires here.
+ *
+ * So every fire is one the Temporal Schedule makes, the answer does not
+ * depend on where the search starts, and a handover between the two never
+ * loses a day.
  */
 
 const MAX_CALENDAR_YEAR = 2100;
@@ -53,6 +72,12 @@ export type CompiledCalendar = {
   hour: number;
   minute: number;
   second: number;
+  /**
+   * An Opengeni calendar schedule, fired from each local day's wall time
+   * across clock changes (see the module comment). False for the UTC
+   * calendar of a run-once schedule, matched exactly as Temporal does.
+   */
+  clockChanges: boolean;
 };
 
 export type CompiledInterval = { everySeconds: number; phaseSeconds: number };
@@ -105,6 +130,7 @@ export function compileScheduledTaskSpec(
           hour: schedule.hour,
           minute: schedule.minute,
           second: 0,
+          clockChanges: true,
         },
       ],
       intervals: [],
@@ -124,6 +150,7 @@ export function compileScheduledTaskSpec(
         hour: runAt.getUTCHours(),
         minute: runAt.getUTCMinutes(),
         second: runAt.getUTCSeconds(),
+        clockChanges: false,
       },
     ],
     intervals: [],
@@ -214,7 +241,9 @@ function rfc3339Seconds(ms: number): string {
 function rawNextTimeSeconds(spec: CompiledScheduleSpec, afterMs: number): number | null {
   let min: number | null = null;
   for (const calendar of spec.calendars) {
-    const next = calendarNext(calendar, afterMs);
+    const next = calendar.clockChanges
+      ? localDayCalendarNext(calendar, afterMs)
+      : calendarNext(calendar, afterMs);
     if (next !== null && (min === null || next < min)) min = next;
   }
   const ts = Math.floor(afterMs / 1_000);
@@ -319,6 +348,99 @@ function civil(timeZone: string, unixSeconds: number): Civil {
 
 function daysInMonth(mo: number, y: number): number {
   return new Date(Date.UTC(y, mo, 0)).getUTCDate();
+}
+
+/**
+ * The instant the clocks moved forward over a skipped local time, given
+ * where Go's `time.Date` put that local time (past the skip east of UTC,
+ * before it west of UTC). Searched within 25 hours either side: a skip is
+ * at most a day long. Null when there is none.
+ */
+function clocksMovedForwardSeconds(timeZone: string, unixSeconds: number): number | null {
+  let low = unixSeconds - 25 * HOUR_SECONDS;
+  let high = unixSeconds + 25 * HOUR_SECONDS;
+  const later = zoneOffsetSeconds(timeZone, high);
+  if (later <= zoneOffsetSeconds(timeZone, low)) return null;
+  while (high - low > 1) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (zoneOffsetSeconds(timeZone, middle) === later) high = middle;
+    else low = middle;
+  }
+  return high;
+}
+
+/**
+ * The instants a local day's wall time fires at: each instant the clocks
+ * show it, from the one Go's `time.Date` picks (both copies west of UTC,
+ * the later one east of it), or where they moved forward over it.
+ */
+function wallTimeFires(
+  timeZone: string,
+  y: number,
+  mo: number,
+  d: number,
+  h: number,
+  m: number,
+  s: number,
+): number[] {
+  const wall = wallSeconds(y, mo, d, h, m, s);
+  const shown = new Set<number>();
+  for (const probe of [wall - 86_400, wall, wall + 86_400]) {
+    const instant = wall - zoneOffsetSeconds(timeZone, probe);
+    if (instant + zoneOffsetSeconds(timeZone, instant) === wall) shown.add(instant);
+  }
+  const picked = goDate(timeZone, y, mo, d, h, m, s);
+  if (shown.size === 0) {
+    const moved = clocksMovedForwardSeconds(timeZone, picked);
+    return moved === null ? [] : [moved];
+  }
+  return [...shown].filter((instant) => instant >= picked || !shown.has(picked));
+}
+
+/**
+ * Whether the zone's clocks show the local time of `atMs` twice: on the
+ * night they go back, during the repeated hour (either copy).
+ */
+export function repeatedLocalTime(timeZone: string, atMs: number): boolean {
+  const at = Math.floor(atMs / 1_000);
+  const wall = at + zoneOffsetSeconds(timeZone, at);
+  const shown = new Set<number>();
+  for (const probe of [at - 86_400, at, at + 86_400]) {
+    const instant = wall - zoneOffsetSeconds(timeZone, probe);
+    if (instant + zoneOffsetSeconds(timeZone, instant) === wall) shown.add(instant);
+  }
+  return shown.size > 1;
+}
+
+/** An Opengeni calendar's first fire strictly after `afterMs` (see the module comment). */
+function localDayCalendarNext(cc: CompiledCalendar, afterMs: number): number | null {
+  const tsSeconds = Math.floor(afterMs / 1_000);
+  const start = civil(cc.timeZone, tsSeconds);
+  let best: number | null = null;
+  let bestDay = 0;
+  // From the local day before (a fire moved forward over a skip can lie on
+  // the next local day) through a week and a day ahead (weekly schedules).
+  for (let day = -1; day <= 8; day += 1) {
+    if (best !== null && day > bestDay + 1) break;
+    const date = new Date(Date.UTC(start.y, start.mo - 1, start.d + day));
+    if (cc.daysOfWeek !== null && !cc.daysOfWeek.has(date.getUTCDay())) continue;
+    const fires = wallTimeFires(
+      cc.timeZone,
+      date.getUTCFullYear(),
+      date.getUTCMonth() + 1,
+      date.getUTCDate(),
+      cc.hour,
+      cc.minute,
+      cc.second,
+    );
+    for (const instant of fires) {
+      if (instant > tsSeconds && (best === null || instant < best)) {
+        best = instant;
+        bestDay = day;
+      }
+    }
+  }
+  return best;
 }
 
 /** `compiledCalendar.next`: the first matching second strictly after `afterMs`. */

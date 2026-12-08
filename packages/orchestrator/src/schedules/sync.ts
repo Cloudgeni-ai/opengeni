@@ -15,6 +15,7 @@ import {
   forgetRemovedScheduledTask,
   lockScheduledTaskScheduleWriter,
   moveScheduledTaskSchedule,
+  recordScheduleSpecCurrent,
   type ScheduledTaskHandoverContext,
 } from "./handover";
 import type { ScheduledTaskTemporalPort } from "./temporal-port";
@@ -169,6 +170,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
         const { deletedAt: _deletedAt, ...latest } = live;
         await temporal.upsert(latest);
       });
+      if (live) await recordScheduleSpecCurrent(tx, live);
       if (!live && row) await deleteScheduledTaskOrchestration(tx, task.id);
       return;
     }
@@ -199,6 +201,7 @@ export function createOrchestratedScheduleSynchronizer(input: {
       ...applied.row,
       handover: temporal ? null : (row?.handover ?? null),
     });
+    await recordScheduleSpecCurrent(tx, latest);
   }
 }
 
