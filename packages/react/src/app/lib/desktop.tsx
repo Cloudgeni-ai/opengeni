@@ -175,14 +175,17 @@ export function installDesktopShell(navigate: (path: string) => void): void {
 }
 
 /**
- * The desktop app is one long-lived window: once it is idle after opening,
- * fetch the code for the pages people move between, so the first visit to
- * each one renders at once instead of showing a loading state.
+ * Once the app is idle after opening, fetch the code for the pages people move
+ * between, so the first visit to each one renders at once instead of blanking
+ * to a loading state. Every host does this (the desktop app, the browser and
+ * the phone browser); only a connection that asks to save data skips it.
  */
 export function warmDesktopPages(
   pages: readonly { preload?: (() => unknown) | undefined }[],
 ): void {
-  if (!desktopBridge) return;
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } })
+    .connection;
+  if (!desktopBridge && connection?.saveData) return;
   const warm = () => {
     for (const page of pages) {
       try {

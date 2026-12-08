@@ -1642,6 +1642,8 @@ warmDesktopPages([
   LazySessionRoute,
   LazySessionsIndexRoute,
   LazyInboxRoute,
+  LazyAgentsRoute,
+  LazyAppsRoute,
   LazyCapabilitiesRoute,
   LazyAutomationsRoute,
   LazyArtifactsRoute,

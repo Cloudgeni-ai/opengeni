@@ -780,7 +780,12 @@ export function SessionRoute({
   );
   const { opened, hasObservedHistory } = useSessionOpening(
     `${workspaceId}:${sessionId}`,
-    Boolean(session && (initialHistoryReady || pendingCreationHandoff)),
+    // A conversation the person left draws its kept view at once (the events
+    // hook reports it as loaded, with its tail) while the fresh read lands.
+    Boolean(
+      session &&
+        (initialHistoryReady || pendingCreationHandoff || (!initialLoading && events.length > 0)),
+    ),
     events.length > 0,
   );
   const timeline = useMemo(() => {
