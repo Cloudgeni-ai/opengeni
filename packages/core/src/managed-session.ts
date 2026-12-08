@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHmac } from "node:crypto";
-import { managedUserEmailAllowed } from "@opengeni/config";
+import { managedUserEmailAllowed, managedUserEmailDomainAllowed } from "@opengeni/config";
 import type { Context } from "hono";
 import type { ManagedAuth } from "./managed-auth-type";
 import {
@@ -123,6 +123,7 @@ const managedActorAdmissionByRequest = new WeakMap<Request, ManagedAuthActorAdmi
  * headers; the HTTP handler does this automatically, but direct API calls do not.
  */
 const managedUserAllowlists = new WeakMap<ManagedAuth, readonly string[]>();
+const managedUserDomainAllowlists = new WeakMap<ManagedAuth, readonly string[]>();
 
 /** Bind admission to this auth instance, including all session-set modes. */
 export function configureManagedUserAdmission(
@@ -131,6 +132,23 @@ export function configureManagedUserAdmission(
 ): void {
   if (emails === undefined) managedUserAllowlists.delete(auth);
   else managedUserAllowlists.set(auth, [...emails]);
+}
+
+/**
+ * Also admit verified addresses at these domains (an exact match). A domain
+ * list restricts accounts like an address list, so it binds an empty address
+ * list when none is set.
+ */
+export function configureManagedUserDomainAdmission(
+  auth: ManagedAuth,
+  domains: readonly string[] | undefined,
+): void {
+  if (domains === undefined) {
+    managedUserDomainAllowlists.delete(auth);
+    return;
+  }
+  managedUserDomainAllowlists.set(auth, [...domains]);
+  if (!managedUserAllowlists.has(auth)) managedUserAllowlists.set(auth, []);
 }
 
 export async function getManagedSession(...args: Parameters<typeof resolveManagedSession>) {
@@ -232,10 +250,13 @@ export function assertManagedUserAdmission(
   user: { email: string; emailVerified: boolean } | null | undefined,
 ): void {
   const emails = managedUserAllowlists.get(auth);
+  const domains = managedUserDomainAllowlists.get(auth);
   if (
     user &&
     emails !== undefined &&
-    (!user.emailVerified || !managedUserEmailAllowed(emails, user.email))
+    (!user.emailVerified ||
+      (!managedUserEmailAllowed(emails, user.email) &&
+        !managedUserEmailDomainAllowed(domains, user.email)))
   )
     throw new HTTPException(403, { message: "Account is not permitted on this deployment" });
 }

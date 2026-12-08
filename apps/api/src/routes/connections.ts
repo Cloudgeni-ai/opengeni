@@ -30,6 +30,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -507,6 +509,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
             metadata: payload.metadata,
             ...(label ? { label } : {}),
+            // A credential saved here is the connection's own client: it never
+            // refreshes with a configured client (connection-oauth-client.ts).
+            ...(payload.kind === "oauth2"
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
+              : {}),
             createdBySubjectId: grant.subjectId,
             ...(directModelKey && detectedListPrice
               ? {
@@ -1360,7 +1371,19 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
             ...(payload.status !== undefined ? { status: payload.status } : {}),
             ...(payload.credential !== undefined && key
-              ? { credentialEncrypted: encryptCredentialBundle(key, payload.credential) }
+              ? {
+                  credentialEncrypted: encryptCredentialBundle(key, payload.credential),
+                  // A replaced credential is the connection's own client.
+                  oauthClient:
+                    (payload.kind ?? existing?.kind) === "oauth2"
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
+                      : null,
+                }
               : {}),
             ...(payload.grantedScopes !== undefined
               ? { grantedScopes: payload.grantedScopes }

@@ -339,7 +339,9 @@ Canonical: `packages/events/src/index.ts`, `apps/api/src/http/sse.ts`,
 
 Settled one-shot and bounded interval schedules retire to `paused` when they
 cannot fire again. The existing 24-hour Temporal catch-up window and pending
-occurrences remain authoritative. Retirement atomically enqueues external
+occurrences remain authoritative; fires it replays after downtime merge into
+one catch-up run ([`scheduled-task-access.md`](scheduled-task-access.md),
+"Missed and repeated fires"). Retirement atomically enqueues external
 schedule reconciliation; its per-schedule lock rereads the latest saved task,
 so a concurrent future reschedule is preserved.
 

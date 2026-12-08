@@ -37,9 +37,12 @@ import {
   getConnectionMetadata,
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
+  legacyOperatorClientSecretCopy,
+  OPERATOR_OAUTH_CLIENT_KEYS,
   recordAuditEvent,
   setConnectionStatus,
   updateConnection,
+  type ConnectionOAuthClient,
   type Database,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
@@ -1056,8 +1059,9 @@ function safeFailureCode(error: unknown): string {
 // Fiken's authorization-code flow: no PKCE and no scopes, `state` required, a
 // Basic-authenticated token endpoint, ~24h access tokens, and a refresh token
 // that may rotate on every refresh. The stored bundle carries the token
-// endpoint plus client credentials in `client_secret_basic` shape so the
-// generic connection broker owns all later refreshes.
+// endpoint and client ID, and the connection is bound to the configured Fiken
+// client (connection-oauth-client.ts), so the generic connection broker owns
+// all later refreshes with the current secret.
 
 const FIKEN_AUTHORIZE_URL = "https://fiken.no/oauth/authorize";
 const FIKEN_TOKEN_URL = "https://fiken.no/oauth/token";
@@ -1299,10 +1303,17 @@ export async function completeFikenOAuthCallback(
         ...(token.expiresAt ? { expires_at: token.expiresAt.toISOString() } : {}),
         token_endpoint: FIKEN_TOKEN_URL,
         client_id: fiken.clientId,
-        client_secret: fiken.clientSecret,
-        token_endpoint_auth_method: "client_secret_basic",
+        // Refresh reads the current secret through the connection's
+        // oauth_client binding; this copy only serves earlier releases.
+        ...legacyOperatorClientSecretCopy(fiken.clientSecret, "client_secret_basic"),
       }),
     );
+    const oauthClient: ConnectionOAuthClient = {
+      source: "operator",
+      key: OPERATOR_OAUTH_CLIENT_KEYS.fiken,
+      clientId: fiken.clientId,
+      tokenEndpoint: FIKEN_TOKEN_URL,
+    };
     const metadata = {
       credentialRole: FIKEN_CREDENTIAL_ROLE,
       credentialLabel: FIKEN_CREDENTIAL_LABEL,
@@ -1320,6 +1331,7 @@ export async function completeFikenOAuthCallback(
             kind: "oauth2",
             status: "active",
             credentialEncrypted,
+            oauthClient,
             expiresAt: token.expiresAt,
             metadata,
             updatedBySubjectId: state!.subjectId,
@@ -1334,6 +1346,7 @@ export async function completeFikenOAuthCallback(
             providerDomain: FIKEN_PROVIDER_DOMAIN,
             kind: "oauth2",
             credentialEncrypted,
+            oauthClient,
             grantedScopes: [],
             expiresAt: token.expiresAt,
             metadata,

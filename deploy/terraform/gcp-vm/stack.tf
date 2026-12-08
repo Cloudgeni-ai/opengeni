@@ -11,8 +11,8 @@ locals {
   domain       = var.domain != "" ? var.domain : "${replace(google_compute_address.stack.address, ".", "-")}.sslip.io"
   admin_cidrs  = concat(var.allowed_cidrs, [var.vpc_cidr, "${google_compute_address.stack.address}/32"], [for a in google_compute_address.host : "${a.address}/32"])
   # Secrets the stack reads and writes: the hosts' certificates and the
-  # access key.
-  stack_secrets = merge(local.host_secrets, { access = google_secret_manager_secret.access_key.id })
+  # setup code.
+  stack_secrets = merge(local.host_secrets, { setup_code = google_secret_manager_secret.setup_code.id })
 }
 
 resource "google_compute_address" "stack" {
@@ -101,12 +101,29 @@ resource "google_secret_manager_secret_version" "model" {
   secret_data_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
-# The deployment access key (OPENGENI_ACCESS_KEY): the stack generates it on
-# first install and keeps it here, so the operator can read it and a re-run
-# keeps it. Without it, code in a sandbox (whose traffic leaves from a host
-# address the stack admits) would reach the API as the local admin.
-resource "google_secret_manager_secret" "access_key" {
-  secret_id = "${var.name_prefix}-access-key"
+resource "google_secret_manager_secret" "microsoft" {
+  count     = var.microsoft_sign_in != null ? 1 : 0
+  secret_id = "${var.name_prefix}-microsoft"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "microsoft" {
+  count  = length(google_secret_manager_secret.microsoft)
+  secret = google_secret_manager_secret.microsoft[0].id
+  # Write-only: the client secret never lands in Terraform state.
+  secret_data_wo         = var.microsoft_sign_in.client_secret
+  secret_data_wo_version = parseint(substr(sha256(var.microsoft_sign_in.client_secret), 0, 8), 16)
+}
+
+# The setup code that creating the first account (for admin_email) asks for:
+# the stack generates it on first install and keeps it here, so the operator
+# can read it and a re-run keeps it. Without it, code in a sandbox (whose
+# traffic leaves from a host address the stack admits) could create the first
+# account before the operator.
+resource "google_secret_manager_secret" "setup_code" {
+  secret_id = "${var.name_prefix}-setup-code"
   replication {
     auto {}
   }
@@ -117,7 +134,7 @@ resource "google_service_account" "stack" {
   display_name = "Opengeni stack"
 }
 
-# The stack reads and replaces the hosts' certificates and the access key
+# The stack reads and replaces the hosts' certificates and the setup code
 # (adding a version and destroying the ones before it), and reads the model
 # key.
 resource "google_secret_manager_secret_iam_member" "stack" {
@@ -134,6 +151,13 @@ resource "google_secret_manager_secret_iam_member" "stack_model" {
   member    = google_service_account.stack.member
 }
 
+resource "google_secret_manager_secret_iam_member" "stack_microsoft" {
+  count     = length(google_secret_manager_secret.microsoft)
+  secret_id = google_secret_manager_secret.microsoft[0].id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.stack.member
+}
+
 # The stack's configuration and install script, fetched by the stack's sync
 # timer: changing them re-runs the install in place, never replacing the
 # machine (its disk holds Postgres, Temporal, Garage and the hosts' authority).
@@ -141,16 +165,17 @@ resource "google_storage_bucket_object" "stack_env" {
   bucket = google_storage_bucket.main.name
   name   = "stack/opengeni-vm.env"
   content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
-    archive       = local.archive
-    domain        = local.domain
-    stack_ip      = local.stack_ip
-    hosts_port    = local.hosts_port
-    admin_cidrs   = join(" ", local.admin_cidrs)
-    opengeni_ref  = var.opengeni_ref
-    images        = var.images
-    host_secrets  = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
-    access_secret = google_secret_manager_secret.access_key.id
-    model_secret  = var.model == null ? "" : google_secret_manager_secret.model[0].id
+    archive           = local.archive
+    domain            = local.domain
+    stack_ip          = local.stack_ip
+    hosts_port        = local.hosts_port
+    admin_cidrs       = join(" ", local.admin_cidrs)
+    opengeni_ref      = var.opengeni_ref
+    images            = var.images
+    host_secrets      = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
+    setup_code_secret = google_secret_manager_secret.setup_code.id
+    admin_email       = var.admin_email
+    model_secret      = var.model == null ? "" : google_secret_manager_secret.model[0].id
     # A new key changes this file, so the stack applies it. The write-only
     # version number is known at plan time; the replaced version's own
     # number is not, which failed the first apply after a key change.
@@ -161,7 +186,14 @@ resource "google_storage_bucket_object" "stack_env" {
     bedrock_model  = ""
     bedrock_models = ""
     agent_roles    = ""
-    app_config     = ""
+    # Sign-up by company domain and Sign in with Microsoft.
+    allowed_email_domains = join(",", var.allowed_email_domains)
+    microsoft_client_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.client_id)
+    microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
+    microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
+    microsoft_secret      = var.microsoft_sign_in == null ? "" : google_secret_manager_secret.microsoft[0].id
+    microsoft_version     = var.microsoft_sign_in == null ? "" : google_secret_manager_secret_version.microsoft[0].secret_data_wo_version
+    app_config            = ""
   })
 }
 
@@ -258,5 +290,5 @@ resource "google_compute_instance" "stack" {
     }
   }
 
-  depends_on = [google_storage_bucket_object.stack_env, google_storage_bucket_object.opengeni_vm_script, google_storage_bucket_object.vm_host_env, google_storage_bucket_object.sandbox_host_script, google_storage_bucket_object.bundle, google_storage_bucket_object.runner, google_storage_bucket_iam_member.reads, google_secret_manager_secret_iam_member.stack, google_secret_manager_secret_iam_member.stack_model]
+  depends_on = [google_storage_bucket_object.stack_env, google_storage_bucket_object.opengeni_vm_script, google_storage_bucket_object.vm_host_env, google_storage_bucket_object.sandbox_host_script, google_storage_bucket_object.bundle, google_storage_bucket_object.runner, google_storage_bucket_iam_member.reads, google_secret_manager_secret_iam_member.stack, google_secret_manager_secret_iam_member.stack_model, google_secret_manager_secret_iam_member.stack_microsoft]
 }

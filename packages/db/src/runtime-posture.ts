@@ -2511,6 +2511,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_orchestration",
   "scheduled_task_orchestration_claims",
   "scheduled_task_personal_resource_authorities",
@@ -2984,6 +2986,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   // 1888_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
   // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
   "scheduled_task_orchestration",

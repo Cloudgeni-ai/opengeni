@@ -80,7 +80,7 @@ function catalogSettings() {
   ]);
   settings = withWorkspaceOpenRouterCatalogProvider(settings);
   settings = withOrganizationOpenRouterCatalogProvider(settings, [
-    { upstreamModelId: "nvidia/nemotron-3-super-120b-a12b:free" },
+    { upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free" },
   ]);
   for (const scope of ["organization", "workspace"] as const) {
     settings = withClaudeConnectionCatalog(
@@ -324,7 +324,7 @@ describe("reviewed supported-model list prices", () => {
     });
     for (const prefix of ["openrouter/", "workspace-openrouter/", "organization-openrouter/"]) {
       expect(
-        prices[`${prefix}nvidia/nemotron-3-super-120b-a12b:free`]?.default
+        prices[`${prefix}nvidia/nemotron-3-ultra-550b-a55b:free`]?.default
           .inputMicrosPerMillionTokens,
       ).toBe(0);
     }
