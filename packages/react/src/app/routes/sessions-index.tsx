@@ -2016,47 +2016,41 @@ function SessionsIndexRouteContent({
       />
     ) : null;
 
-  if (pendingFirstMessage) {
-    // Sent: the message shows in the chat layout while the chat is created.
-    // The composer below it is the chat's, empty and inert until it opens.
-    const PendingFirstMessageView =
-      pendingFirstMessageModule?.PendingFirstMessageView ?? LazyPendingFirstMessageView;
-    return createElement(
-      LightboxProvider,
-      null,
-      <LazyPart onLoadFailure="hide">
-        <PendingFirstMessageView
-          message={pendingFirstMessage}
-          renderComposer={(placeholder) => (
-            <ConsoleComposer
-              workspaceId={workspaceId}
-              composer={{
-                ...createComposer,
-                value: "",
-                setValue: () => {},
-                hasDraftContent: () => false,
-                send: async () => false,
-                steer: async () => false,
-                canSend: false,
-                sending: false,
-                error: null,
-              }}
-              attachments={{ ...attachments, attachments: [] }}
-              fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
-              disabled
-              placeholder={placeholder}
-            />
-          )}
-        />
-      </LazyPart>,
-    );
-  }
+  // Sent: the message shows in the chat layout while the chat is created.
+  // The composer below it is the chat's, empty and inert until it opens.
+  const PendingFirstMessageView =
+    pendingFirstMessageModule?.PendingFirstMessageView ?? LazyPendingFirstMessageView;
+  const pendingFirstMessageView = pendingFirstMessage ? (
+    <LazyPart onLoadFailure="hide">
+      <PendingFirstMessageView
+        message={pendingFirstMessage}
+        renderComposer={(placeholder) => (
+          <ConsoleComposer
+            workspaceId={workspaceId}
+            composer={{
+              ...createComposer,
+              value: "",
+              setValue: () => {},
+              hasDraftContent: () => false,
+              send: async () => false,
+              steer: async () => false,
+              canSend: false,
+              sending: false,
+              error: null,
+            }}
+            attachments={{ ...attachments, attachments: [] }}
+            fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
+            disabled
+            placeholder={placeholder}
+          />
+        )}
+      />
+    </LazyPart>
+  ) : null;
 
-  return createElement(
-    LightboxProvider,
-    null,
-    // The canvas parent is overflow-hidden, so this route owns its scrolling —
-    // without it the page clips (recent sessions were unreachable below the fold).
+  // The canvas parent is overflow-hidden, so this route owns its scrolling —
+  // without it the page clips (recent sessions were unreachable below the fold).
+  const newChatForm = (
     <div
       data-workspace-scroll-owner="self-managed"
       data-window-top-page
@@ -2520,7 +2514,13 @@ function SessionsIndexRouteContent({
         }}
         onSubmit={() => void createProject()}
       />
-    </div>,
+    </div>
+  );
+  return createElement(
+    LightboxProvider,
+    null,
+    // One route-level lightbox for whichever view shows.
+    pendingFirstMessageView ?? newChatForm,
   );
 }
 

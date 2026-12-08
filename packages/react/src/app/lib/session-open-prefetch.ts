@@ -53,14 +53,17 @@ function cancelPendingHover(key?: string): void {
 type SessionOpenPrefetchProps = {
   onPointerEnter?: (event: PointerEvent<HTMLElement>) => void;
   onPointerLeave?: () => void;
-  onPointerDown?: () => void;
+  onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+  onPointerUp?: (event: PointerEvent<HTMLElement>) => void;
 };
 
 /**
  * Pointer handlers for a link that opens `sessionId`. A mouse passing over the
  * list reads nothing; one that rests on a link for SESSION_OPEN_HOVER_INTENT_MS
- * starts the reads, and a press starts them at once. Off when `enabled` is
- * false (the chat is already open, or the link opens something else).
+ * starts the reads, and a press starts them at once. A finger starts them when
+ * it lifts on the link, so scrolling the list reads nothing (a scroll cancels
+ * the pointer before it lifts). Off when `enabled` is false (the chat is
+ * already open, or the link opens something else).
  */
 export function useSessionOpenPrefetch(
   client: EmbeddedSessionClientLike<ChatClient>,
@@ -84,9 +87,12 @@ export function useSessionOpenPrefetch(
         pendingHover = { key, timer };
       },
       onPointerLeave: () => cancelPendingHover(key),
-      onPointerDown: () => {
+      onPointerDown: (event) => {
         cancelPendingHover(key);
-        start();
+        if (event.pointerType !== "touch") start();
+      },
+      onPointerUp: (event) => {
+        if (event.pointerType === "touch") start();
       },
     };
   }, [client, enabled, sessionId, t, workspaceId]);

@@ -284,9 +284,35 @@ describe("rail link read ahead", () => {
     );
     try {
       expect(hook.result.current.open).toEqual({});
-      hook.result.current.other.onPointerDown?.();
+      hook.result.current.other.onPointerDown?.({ pointerType: "mouse" } as never);
       expect(reads).toBe(1);
       prefetchSessionOpen(t, client, WORKSPACE_ID, other);
+      expect(reads).toBe(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a finger reads ahead when it lifts on the link, never while it scrolls the list", async () => {
+    let reads = 0;
+    const client = fakeClient({
+      getSession: async () => {
+        reads += 1;
+        return session(1);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionOpenPrefetch(client, WORKSPACE_ID, SESSION_ID, true),
+      undefined,
+    );
+    try {
+      const touch = { pointerType: "touch" } as never;
+      // A scroll: the finger lands on the row, then the browser cancels the pointer.
+      hook.result.current.onPointerDown?.(touch);
+      expect(reads).toBe(0);
+      // A tap: the finger lifts on the row, just before the link opens.
+      hook.result.current.onPointerDown?.(touch);
+      hook.result.current.onPointerUp?.(touch);
       expect(reads).toBe(1);
     } finally {
       await hook.unmount();
