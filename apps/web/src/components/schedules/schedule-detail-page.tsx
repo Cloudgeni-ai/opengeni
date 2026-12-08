@@ -699,7 +699,7 @@ function Overview({
   return (
     <>
       {/* Nothing to say here (a paused one of yours): no empty band above Message. */}
-      <DetailSection className="pt-6 empty:hidden">
+      <DetailSection className="pt-6 [&:has(>div:empty)]:hidden">
         {accessNotices}
         {task.blocker ? (
           <ScheduleBlockerNotice
