@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "a6fcbd64cff7fc9e2ced04c03952a26d3a75ef4f600c94adb291d519ee919876"
+      "sha256": "d585e6b430d20e36f1b764ceb8aaf33db71851b19fb57153e5839c9213414105"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
+      "sha256": "b5c37cb5ca0772c21ce6a4c52ff1cdc9deef65c477950b42ebc775ce96d33762"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -213,6 +213,10 @@
     {
       "path": ".github/actions/setup-agent-test-nats/action.yml",
       "sha256": "98f53e5931ddeb517e694afb99b6c4139e61e69b126a275bffbe898b8ca48df8"
+    },
+    {
+      "path": ".github/actions/test-tools/action.yml",
+      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
     }
   ],
   "generatedLocalTargets": [
