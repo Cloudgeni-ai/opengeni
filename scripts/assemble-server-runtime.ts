@@ -152,7 +152,11 @@ export const API_PROCESS_SCRIPT_COMMANDS = [
   { script: "auth:reencrypt-tokens", path: "apps/api/src/reencrypt-managed-auth-tokens.ts" },
 ] as const;
 
-/** Mirrors the API process build (scripts/build-runtime-processes.ts). */
+/**
+ * The API process build's externals (scripts/build-runtime-processes.ts) that
+ * the API image ships. The worker-only document parser is left out: the API
+ * image never carries it, so a command must not depend on it.
+ */
 export const API_PROCESS_COMMAND_EXTERNALS = [
   ...API_RUNTIME_EXTERNALS,
   "better-auth/*",
