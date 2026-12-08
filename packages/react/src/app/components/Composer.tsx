@@ -77,6 +77,8 @@ export function ConsoleComposer(props: {
   controlsLeading?: ReactNode | undefined;
   /** Session setup controls rendered above the message input. */
   header?: ReactNode | undefined;
+  /** The chat's status line on the field's top edge (goal, queue, activity). */
+  statusLine?: ReactNode | undefined;
   controls?: ReactNode | undefined;
   actions?: ReactNode | undefined;
   commandContext?: SlashCommandContext | undefined;
@@ -116,6 +118,7 @@ export function ConsoleComposer(props: {
         {...(props.commandContext ? { commandContext: props.commandContext } : {})}
         {...(props.onClearView ? { onClearView: props.onClearView } : {})}
         {...(props.controlsLeading ? { controlsLeading: props.controlsLeading } : {})}
+        statusLine={props.statusLine}
         header={
           <>
             <ComposerUsageNotice

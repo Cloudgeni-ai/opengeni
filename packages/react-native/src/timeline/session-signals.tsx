@@ -7,7 +7,10 @@ import type { UseGoalResult } from "@opengeni/react/session";
 import {
   sessionAgentAttention,
   sessionAgentsSignal,
+  sessionChromeWaitPresentation,
   sessionGoalStateLabel,
+  useSessionWaitClock,
+  type SessionChromeWait,
 } from "@opengeni/react/session-agents-model";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import { createContext, useContext, useState, type ReactNode } from "react";
@@ -23,6 +26,12 @@ import { TEXT_CONTROL_SLOP } from "./touch-target";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
+
+/**
+ * True on the composer's top edge (inside its surface): the chips drop their
+ * pill so the status reads as one quiet line above the field.
+ */
+export const EdgeSignalsContext = createContext(false);
 
 /* ----------------------------------------------------------------------------
    The web session chrome's goal, agents and commands segments: one row of
@@ -46,13 +55,19 @@ export function SessionSignals(props: {
   onOpenSession?: ((sessionId: string) => void) | undefined;
   models?: readonly ClientModel[] | undefined;
   readOnly?: boolean | undefined;
+  /** The agent is working: an active goal reads Running, not just active. */
+  running?: boolean | undefined;
 }) {
   const m = useNativeTimelineMessages();
   const t = useOpenGeniText();
   // Beside the queue the row is shared: chips keep only their icon, count and dot.
   const compact = useContext(CompactSignalsContext);
+  // On the composer's edge the chips keep their room; the queue's preview gives way.
+  const edge = useContext(EdgeSignalsContext);
   const [open, setOpen] = useState<"goal" | "agents" | "commands" | null>(null);
-  const goal = props.goal?.goal ?? null;
+  const record = props.goal?.goal ?? null;
+  // A finished goal needs nothing from the person; its landmark stays in the transcript.
+  const goal = record && record.status !== "completed" ? record : null;
   const agents = sessionAgentsSignal(t, props.agents);
   if (!goal && !agents && props.commandsCount === 0) return null;
   const close = () => setOpen(null);
@@ -62,13 +77,14 @@ export function SessionSignals(props: {
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={{ gap: 6, alignItems: "center" }}
-        style={{ flexGrow: 0, flexShrink: 1 }}
+        style={{ flexGrow: 0, flexShrink: edge ? 0 : 1 }}
       >
         {goal ? (
           <Chip
             icon="target"
             label={m.goal}
-            detail={sessionGoalStateLabel(t, goal)}
+            detail={goalWord(t, goal, props.running === true)}
+            showDetail
             tone={goal.status === "active" ? "running" : "neutral"}
             compact={compact}
             onPress={() => setOpen("goal")}
@@ -126,17 +142,33 @@ export function SessionSignals(props: {
   );
 }
 
+/** The goal's state as the person sees it: the agent working, waiting, or paused. */
+function goalWord(
+  t: ReturnType<typeof useOpenGeniText>,
+  goal: NonNullable<UseGoalResult["goal"]>,
+  running: boolean,
+): string {
+  if (goal.status === "paused") return t("sessionChrome.paused");
+  if (running) return t("sessionChrome.running");
+  if (goal.continuation?.state === "blocked" && goal.continuation.reason === "held_for_input")
+    return t("sessionChrome.waiting");
+  return sessionGoalStateLabel(t, goal);
+}
+
 function Chip(props: {
   icon: NativeIconName;
   label: string;
   count?: number | undefined;
   detail: string;
+  /** Show the detail after the label ("Goal · Running") unless compact. */
+  showDetail?: boolean | undefined;
   tone: "running" | "waiting" | "neutral";
   compact?: boolean | undefined;
   onPress: () => void;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const edge = useContext(EdgeSignalsContext);
   const toneColor =
     props.tone === "running"
       ? c["status-running"]
@@ -154,6 +186,7 @@ function Chip(props: {
       style={({ pressed }) => [
         signalChipStyle(theme, pressed),
         props.compact ? { paddingHorizontal: 9, gap: 4 } : null,
+        edge ? signalEdgeStyle(theme, pressed) : null,
       ]}
     >
       <Icon scaleWithText name={props.icon} size={13} color={c["fg-muted"]} />
@@ -162,9 +195,18 @@ function Chip(props: {
           <Text style={signalChipText(theme)}>{props.count}</Text>
         ) : null
       ) : (
-        <Text style={signalChipText(theme)}>{props.label}</Text>
+        <Text style={signalChipText(theme)} numberOfLines={1}>
+          {props.label}
+          {props.showDetail ? (
+            <Text style={{ ...fontStyle(theme, 400), color: c["fg-muted"] }}>
+              {` · ${props.detail}`}
+            </Text>
+          ) : null}
+        </Text>
       )}
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: toneColor }} />
+      {edge && props.showDetail && !props.compact ? null : (
+        <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: toneColor }} />
+      )}
     </Pressable>
   );
 }
@@ -417,6 +459,50 @@ export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
   };
 }
 
+/** On the composer's edge a chip has no pill of its own, only a pressed wash. */
+export function signalEdgeStyle(theme: NativeTimelineTheme, pressed: boolean) {
+  return {
+    minHeight: 28,
+    paddingHorizontal: 6,
+    borderRadius: theme.radius.md,
+    backgroundColor: pressed ? theme.colors.hover : "transparent",
+  };
+}
+
 export function signalChipText(theme: NativeTimelineTheme): TextStyle {
   return { ...fontStyle(theme, 500), fontSize: 13, color: theme.colors.fg };
+}
+
+/**
+ * The agent's wait as the conversation's closing line, as on the web: the
+ * reason wraps in full under the last message instead of squeezing into the
+ * line above the field.
+ */
+export function SessionWaitLine({ wait }: { wait: SessionChromeWait }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  const t = useOpenGeniText();
+  const now = useSessionWaitClock(wait.deadlineAt);
+  const view = sessionChromeWaitPresentation(t, wait, now);
+  return (
+    <View
+      accessibilityRole="text"
+      accessibilityLabel={view.label}
+      style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4 }}
+    >
+      <View style={{ paddingTop: 3 }}>
+        <Icon scaleWithText name="clock-3" size={14} color={c["fg-muted"]} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text style={{ ...fontStyle(theme, 400), fontSize: 14, lineHeight: 20, color: c.fg }}>
+          {view.headline}
+        </Text>
+        <Text
+          style={{ ...fontStyle(theme, 400), fontSize: 12, lineHeight: 16, color: c["fg-muted"] }}
+        >
+          {view.detail}
+        </Text>
+      </View>
+    </View>
+  );
 }

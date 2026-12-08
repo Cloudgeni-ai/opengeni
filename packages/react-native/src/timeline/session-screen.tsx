@@ -18,6 +18,7 @@ import {
 } from "@opengeni/react/session";
 import { formatClock } from "@opengeni/react/recordings";
 import { machineDisplayName } from "@opengeni/react/sandbox-label-model";
+import { sessionInputWait } from "@opengeni/react/session-list-model";
 import { resolveAgentSignals, type AgentSignals } from "@opengeni/react/session-agents-model";
 import {
   Component,
@@ -72,7 +73,7 @@ import {
   type AnnotationReveal,
   type NativeAnnotationLike,
 } from "./annotations";
-import { SessionCommandsList, SessionSignals } from "./session-signals";
+import { SessionCommandsList, SessionSignals, SessionWaitLine } from "./session-signals";
 import type {
   ClientModel,
   OpenGeniClient,
@@ -432,6 +433,10 @@ function SessionScreenBody({
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
+  // The agent's own wait closes the conversation, where its reason reads in full.
+  const inputWait = controller.session.session
+    ? sessionInputWait(controller.session.session)
+    : null;
   const busy = composer.sending || composer.pausing || composer.resuming;
   const { ratings, rate } = useTurnRatings(feedback);
   const failed = controller.connectionState === "error";
@@ -544,6 +549,7 @@ function SessionScreenBody({
                   }}
                 />
               ) : null}
+              {inputWait ? <SessionWaitLine wait={inputWait} /> : null}
               {waitingOnInput ? (
                 <HumanInputCard
                   requests={humanInput.requests}
@@ -618,6 +624,44 @@ function SessionScreenBody({
           ) : null,
           header: (
             <>
+              {/* The chat's goal, queue and activity: one quiet line on the field's top edge. */}
+              <QueueDock
+                edge
+                queue={queue}
+                composer={composer}
+                singleSend={composer.singleSend === true}
+                fileSource={composer.fileSource ?? attachments.fileSource}
+                onComposerFocus={() => composerInput.current?.focus()}
+                onReviewAnnotations={setQueuedReview}
+                leading={
+                  signals.goal || signals.agents || signals.commands ? (
+                    <SessionSignals
+                      goal={signals.goal ? controller.goal : null}
+                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
+                      commandsCount={
+                        signals.commands
+                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
+                          : 0
+                      }
+                      onOpenSession={timelineProps.onOpenSession}
+                      models={models}
+                      readOnly={
+                        status === "failed" || status === "cancelled" || controller.archived
+                      }
+                      running={controller.runActive}
+                      renderCommands={() =>
+                        client ? (
+                          <NativeSessionCommands
+                            client={client}
+                            workspaceId={controller.workspaceId}
+                            sessionId={controller.sessionId}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : null
+                }
+              />
               {composerSlots?.header}
               <AttachmentChips
                 attachments={attachments}
@@ -667,41 +711,6 @@ function SessionScreenBody({
           ),
           above: (
             <>
-              <QueueDock
-                queue={queue}
-                composer={composer}
-                singleSend={composer.singleSend === true}
-                fileSource={composer.fileSource ?? attachments.fileSource}
-                onComposerFocus={() => composerInput.current?.focus()}
-                onReviewAnnotations={setQueuedReview}
-                leading={
-                  signals.goal || signals.agents || signals.commands ? (
-                    <SessionSignals
-                      goal={signals.goal ? controller.goal : null}
-                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
-                      commandsCount={
-                        signals.commands
-                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
-                          : 0
-                      }
-                      onOpenSession={timelineProps.onOpenSession}
-                      models={models}
-                      readOnly={
-                        status === "failed" || status === "cancelled" || controller.archived
-                      }
-                      renderCommands={() =>
-                        client ? (
-                          <NativeSessionCommands
-                            client={client}
-                            workspaceId={controller.workspaceId}
-                            sessionId={controller.sessionId}
-                          />
-                        ) : null
-                      }
-                    />
-                  ) : null
-                }
-              />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
               {approvals.length > 0 && approvalsDecidable(status) ? (
                 <ApprovalStrip

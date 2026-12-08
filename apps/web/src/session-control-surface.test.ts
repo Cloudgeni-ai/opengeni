@@ -102,13 +102,14 @@ describe("session control surface architecture", () => {
     expect(panel).toContain("props.chatSettings?.onOpen()");
   });
 
-  test("renders SessionChrome above the composer", async () => {
+  test("renders SessionChrome on the composer's top edge", async () => {
     const route = await source("../../../packages/react/src/app/routes/session.tsx");
     expect(route.match(/<SessionChrome\b/g)).toHaveLength(1);
     expect(route).not.toContain("<QueueSurface");
     expect(route).not.toContain("<GoalSurface");
     expect(route).not.toContain("<ComposerAgentsPill");
-    expect(route.indexOf("<SessionChrome")).toBeLessThan(route.indexOf("<ConsoleComposer"));
+    // One line inside the composer's surface, not a separate bar stacked above it.
+    expect(route).toMatch(/statusLine=\{\s*<SessionChrome\s+placement="composer"/);
     // Both surfaces must share the same max-width child inside the same outer
     // page gutter. Putting the gutter inside only SessionChrome makes it 48px
     // narrower than the composer at desktop widths.

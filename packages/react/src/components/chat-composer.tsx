@@ -94,6 +94,11 @@ export type ChatComposerProps = {
   transcriptionSuppressed?: boolean | undefined;
   /** Content rendered above the textarea, inside the field chrome. */
   header?: ReactNode | undefined;
+  /**
+   * One quiet line on the field's top edge, above everything else in it: the
+   * chat's goal, queued messages and activity (`<SessionChrome placement="composer" />`).
+   */
+  statusLine?: ReactNode | undefined;
   /** Paste hook composed with the attachment paste path. */
   onPaste?: ((event: ClipboardEvent<HTMLTextAreaElement>) => void) | undefined;
   /** Opt-in file attachment state, typically from `useFileAttachments`. */
@@ -156,6 +161,7 @@ export function ChatComposer({
   transcriptionClassName,
   transcriptionSuppressed = false,
   header,
+  statusLine,
   onPaste,
   attachments,
   models,
@@ -209,6 +215,7 @@ export function ChatComposer({
         <Frame>
           <CommandPalette />
           <Surface className={surfaceClassName}>
+            {statusLine}
             <PausedState />
             <RestoredResources />
             <Attachments />

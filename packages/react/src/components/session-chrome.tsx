@@ -99,6 +99,18 @@ import { TimelineAnnotationsChip, type TimelineAnnotationLike } from "./timeline
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
+import {
+  sessionChromeWaitPresentation,
+  useSessionWaitClock,
+  type SessionChromeWait,
+  type SessionChromeWaitPresentation,
+} from "../session-agents-model";
+
+export {
+  sessionChromeWaitPresentation,
+  type SessionChromeWait,
+  type SessionChromeWaitPresentation,
+};
 
 export type SessionChromeSignalId =
   | "wait"
@@ -110,12 +122,6 @@ export type SessionChromeSignalId =
   | "commands";
 
 export type SessionChromeSignalTone = "neutral" | "accent" | "waiting" | "running";
-
-/** The agent's deliberate wait: its own reason and the deadline of its next check. */
-export type SessionChromeWait = {
-  reason: string;
-  deadlineAt: string;
-};
 
 export type SessionChromeAgentsSignal = {
   count: number;
@@ -160,6 +166,13 @@ export type SessionChromeProps = {
   onOpenSession?: ((sessionId: string) => void) | undefined;
   readOnly?: boolean | undefined;
   className?: string | undefined;
+  /**
+   * `composer`: one quiet line on the composer's top edge (pass it as the
+   * composer's `statusLine`). Details open above the line, and the queue
+   * opens only on tap, so the conversation keeps its room on a phone.
+   * `dock` (default): the row above the composer.
+   */
+  placement?: "dock" | "composer" | undefined;
   /** Controlled active segment; omit for uncontrolled. */
   active?: SessionChromeSignalId | null | undefined;
   defaultActive?: SessionChromeSignalId | null | undefined;
@@ -299,79 +312,6 @@ export function sessionChromeGoalPillExplanation(
 }
 
 export { countAuthoritativeQueuedTurns };
-
-export type SessionChromeWaitPresentation = {
-  /** The agent's own short reason, or a neutral fallback for verbose notes. */
-  headline: string;
-  /** Next check as a clock time ("3:04 PM", with the date when not today). */
-  clock: string;
-  /** The deadline has passed; the wait resumes on the next check. */
-  due: boolean;
-  /** One sentence for the panel and the chip's hover text. */
-  detail: string;
-  /** Reason and detail as one sentence: the chip's accessible name and announcement. */
-  label: string;
-  /** Older agents put long internal notes here; shown only in the panel. */
-  verboseReason: string | null;
-};
-
-/** Copy for the wait signal. Pure so the chip, panel and tests agree. */
-export function sessionChromeWaitPresentation(
-  t: OpenGeniText,
-  wait: SessionChromeWait,
-  now: number,
-): SessionChromeWaitPresentation {
-  const deadline = new Date(wait.deadlineAt);
-  const valid = !Number.isNaN(deadline.getTime());
-  const clock = valid
-    ? deadline.toLocaleString(t.locale, {
-        ...(deadline.toDateString() === new Date(now).toDateString()
-          ? {}
-          : { month: "short", day: "numeric" }),
-        hour: "numeric",
-        minute: "2-digit",
-      })
-    : "";
-  const due = !valid || deadline.getTime() <= now;
-  const reason = wait.reason.trim();
-  // Older agents used this field for verbose internal notes. Keep those out of
-  // the one-line status and show them only in the panel.
-  const compact = reason.length <= 180 && !/[\n]|[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(reason);
-  const headline = compact && reason ? reason : t("sessionChrome.waitFallback");
-  const detail = due
-    ? t("sessionChrome.waitRecheckDue")
-    : t("sessionChrome.waitChecksAgain", { clockTime: clock });
-  return {
-    headline,
-    clock,
-    due,
-    detail,
-    label: t("sessionChrome.waitLabel", { reason: headline.replace(/[.\s]+$/, ""), detail }),
-    verboseReason: compact ? null : reason || null,
-  };
-}
-
-/** Re-renders only when the wait's copy can change: at its deadline and at midnight. */
-function useWaitClock(deadlineAt: string | undefined): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (deadlineAt) setNow(Date.now());
-  }, [deadlineAt]);
-  useEffect(() => {
-    if (!deadlineAt) return;
-    const current = Date.now();
-    const midnight = new Date(current);
-    midnight.setHours(24, 0, 0, 0);
-    const deadline = Date.parse(deadlineAt);
-    const next =
-      Number.isFinite(deadline) && deadline > current
-        ? Math.min(deadline, midnight.getTime())
-        : midnight.getTime();
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - current + 50, 2 ** 31 - 1));
-    return () => clearTimeout(timer);
-  }, [deadlineAt, now]);
-  return now;
-}
 
 function isOptimisticQueuedMessage(
   message: ComposerOptimisticMessage,
@@ -699,11 +639,13 @@ function SessionChromeView({
   onOpenSession,
   readOnly = false,
   className,
+  placement = "dock",
   active: activeControlled,
   defaultActive = null,
   onActiveChange,
 }: SessionChromeProps) {
   const t = useOpenGeniText();
+  const inComposer = placement === "composer";
   const formatError = useErrorMessage();
   // A queue read failing while Opengeni updates is not a queue problem: the
   // hook keeps retrying and the last queue stays on screen. Only a failure
@@ -767,7 +709,7 @@ function SessionChromeView({
         record.pausedReason,
       )
     : null;
-  const waitNow = useWaitClock(wait?.deadlineAt);
+  const waitNow = useSessionWaitClock(wait?.deadlineAt);
   const waitReason = wait?.reason;
   const waitDeadline = wait?.deadlineAt;
   const waitView = useMemo(
@@ -794,7 +736,8 @@ function SessionChromeView({
   const [activeUncontrolled, setActiveUncontrolled] = useState<SessionChromeSignalId | null>(() =>
     sessionChromeInitialActive({
       defaultActive,
-      authoritativeQueuedCount: initialAuthoritativeQueuedCount,
+      // On the composer's edge the queue opens only on tap.
+      authoritativeQueuedCount: inComposer ? 0 : initialAuthoritativeQueuedCount,
     }),
   );
   const active = activeControlled !== undefined ? activeControlled : activeUncontrolled;
@@ -1028,6 +971,9 @@ function SessionChromeView({
       queueOfferDismissedSessionIdsRef.current.has(occupancySessionId));
   useEffect(() => {
     if (
+      // On the composer's edge the line already shows the latest queued
+      // message and Steer; the list opens on tap instead of pushing up.
+      inComposer ||
       !sessionChromeShouldOfferQueue({
         controlled: activeControlled !== undefined,
         active,
@@ -1045,6 +991,7 @@ function SessionChromeView({
     activeControlled,
     activityOpen,
     occupancySessionId,
+    inComposer,
     onActiveChange,
     queueOfferSuppressed,
     queuedTurns.length,
@@ -1140,6 +1087,17 @@ function SessionChromeView({
     steerAll.pending || turns.some((turn) => queue.mutationFor(turn.id) === "steer");
 
   if (signals.length === 0 && !stopping) return null;
+
+  // On the composer's edge the goal says what the person sees: the agent
+  // working (its own turn or theirs), or waiting on its own timed wait.
+  const goalWord =
+    goalState === "pursuing" || (goalState === "waiting" && sessionStatus === "running")
+      ? t("sessionChrome.running")
+      : goalState === "held"
+        ? t("sessionChrome.waiting")
+        : null;
+  // Beside a queued message the goal keeps only its icon and state dot.
+  const compactGoal = inComposer && signals.some((signal) => signal.id === "queue");
 
   const shellDuration = reduceMotion ? 0 : 0.22;
   const crossfadeDuration = reduceMotion ? 0 : 0.18;
@@ -1259,7 +1217,7 @@ function SessionChromeView({
         </span>
         <div
           className={cn(
-            "relative overflow-hidden border",
+            "relative flex flex-col overflow-hidden border",
             "transition-[background-color,border-color,box-shadow] motion-reduce:transition-none",
           )}
           style={{
@@ -1274,11 +1232,22 @@ function SessionChromeView({
           <div
             // The frame clips its children. On coarse pointers the rail leaves
             // room for the chips' invisible hit areas so each stays a 44px target.
-            className="relative py-[var(--og-session-chrome-rail-pad)] pointer-coarse:py-1.5"
-            style={{
-              paddingLeft: "var(--og-session-chrome-rail-pad)",
-              paddingRight: "var(--og-session-chrome-rail-pad)",
-            }}
+            // On the composer's edge the line comes last, right above the field,
+            // and its chips' icons line up with the text below.
+            className={cn(
+              "relative",
+              inComposer
+                ? "order-last px-1.5 pt-1.5 pb-0 pointer-coarse:pt-1"
+                : "py-[var(--og-session-chrome-rail-pad)] pointer-coarse:py-1.5",
+            )}
+            style={
+              inComposer
+                ? undefined
+                : {
+                    paddingLeft: "var(--og-session-chrome-rail-pad)",
+                    paddingRight: "var(--og-session-chrome-rail-pad)",
+                  }
+            }
           >
             <div
               ref={railRef}
@@ -1386,21 +1355,25 @@ function SessionChromeView({
                         <span
                           className={cn(
                             signal.id === "wait" ? "text-og-fg" : "font-medium text-og-fg",
-                            signal.id === "queue" && queuePeek?.text && !selected
-                              ? "shrink-0"
-                              : "min-w-0 truncate",
+                            signal.id === "goal" && compactGoal
+                              ? "sr-only"
+                              : signal.id === "queue" && queuePeek?.text && !selected
+                                ? "shrink-0"
+                                : "min-w-0 truncate",
                           )}
                         >
                           {signal.id === "goal"
-                            ? // Held for the agent's own wait: the wait signal already
-                              // says why, so the goal chip only names itself.
-                              waitView && goalState === "held"
-                              ? t("sessionChrome.goal")
-                              : `${t("sessionChrome.goalPrefix")} ${
-                                  goalState === "pursuing"
-                                    ? t("sessionChrome.running")
-                                    : signal.label
-                                }`
+                            ? inComposer
+                              ? `${t("sessionChrome.goalPrefix")} ${goalWord ?? signal.label}`
+                              : // Held for the agent's own wait: the wait signal already
+                                // says why, so the goal chip only names itself.
+                                waitView && goalState === "held"
+                                ? t("sessionChrome.goal")
+                                : `${t("sessionChrome.goalPrefix")} ${
+                                    goalState === "pursuing"
+                                      ? t("sessionChrome.running")
+                                      : signal.label
+                                  }`
                             : signal.id === "queue"
                               ? queueLoadError || queue.mutationError
                                 ? signal.label
@@ -1550,7 +1523,12 @@ function SessionChromeView({
                 transition={{ duration: shellDuration, ease }}
                 style={{ overflow: "hidden" }}
               >
-                <div className="mt-1 flex items-center gap-1 rounded-t-og-lg bg-og-surface-2/50 px-2 py-1">
+                <div
+                  className={cn(
+                    "mt-1 flex items-center gap-1 rounded-t-og-lg bg-og-surface-2/50 px-2 py-1",
+                    inComposer && "mx-1.5 mt-1.5",
+                  )}
+                >
                   {signals
                     .filter((signal) => ["incoming", "agents", "commands"].includes(signal.id))
                     .map((signal) => (
@@ -1607,9 +1585,14 @@ function SessionChromeView({
                   activityOpen
                     ? "rounded-b-og-lg bg-og-surface-2/50"
                     : "mt-1 rounded-og-lg bg-og-surface-2/50",
+                  inComposer && (activityOpen ? "mx-1.5" : "mx-1.5 mt-1.5"),
                 )}
                 style={{
-                  maxHeight: "var(--og-session-chrome-panel-max-height)",
+                  // On the composer's edge a panel never takes the conversation's
+                  // room, keyboard open included.
+                  maxHeight: inComposer
+                    ? "min(var(--og-session-chrome-panel-max-height), 40dvh)"
+                    : "var(--og-session-chrome-panel-max-height)",
                   paddingInline: "var(--og-session-chrome-panel-pad-x)",
                   paddingBlock: "var(--og-session-chrome-panel-pad-y)",
                 }}
@@ -2150,7 +2133,7 @@ function WaitPanel({ view }: { view: SessionChromeWaitPresentation }) {
  */
 export function SessionWaitLine({ wait }: { wait: SessionChromeWait }) {
   const t = useOpenGeniText();
-  const now = useWaitClock(wait.deadlineAt);
+  const now = useSessionWaitClock(wait.deadlineAt);
   const view = sessionChromeWaitPresentation(t, wait, now);
   return (
     <div

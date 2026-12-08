@@ -8,11 +8,13 @@
 //   skill = new | update | remove   (a pending Skill review after the last message)
 //   goal = done   (a completed goal)
 //   scenario = a lab scenario id for the idle timeline (default long), e.g. history
+//   case = goal | waiting | queued | done   (the line on the composer's edge; see previewCase)
+//   layout = before   (today's row above the composer, with the wait chip)
 // Screenshots and measurements for the composer-stack design review use this page.
+import * as OpenGeni from "@opengeni/react";
 import {
   MessageTimeline,
   SessionChrome,
-  SessionWaitLine,
   timelineLivePause,
   type AgentMessageItem,
   type ComposerState,
@@ -23,12 +25,13 @@ import type { SessionEvent } from "@opengeni/sdk";
 import { labScenarios, type LabScenarioId } from "@opengeni/react/testing";
 import { useMemo } from "react";
 
-import { galleryQueue, idleComposer } from "@/dev/composer-chrome-fixtures";
+import { galleryQueue, galleryTurn, idleComposer } from "@/dev/composer-chrome-fixtures";
 
 import {
   PREVIEW_PAUSED_AT,
   PreviewComposer,
   previewAttachments,
+  previewCase,
   previewGoal,
   previewSession,
   previewState,
@@ -43,7 +46,25 @@ export function ComposerStackPreviewRoute() {
   const skillReview = previewSkillReview();
   const session = useMemo(() => previewSession(state), [state]);
   const goal = useMemo(() => previewGoal(state), [state]);
-  const queue = useMemo(() => galleryQueue(), []);
+  const previewScenario = previewCase();
+  // `?layout=before`: today's arrangement, the row above the composer with the wait chip.
+  const before = new URLSearchParams(window.location.search).get("layout") === "before";
+  const queue = useMemo(
+    () =>
+      galleryQueue(
+        previewScenario === "queued"
+          ? {
+              queue: [
+                galleryTurn(
+                  0,
+                  "After that, also check the queued-message line on a 390 px phone with the keyboard open.",
+                ),
+              ],
+            }
+          : {},
+      ),
+    [previewScenario],
+  );
   const running = session.status === "running";
   // As on the session route: Pause, Queue and Steer while the agent works,
   // and Pause also while a timed wait can wake the chat.
@@ -65,6 +86,20 @@ export function ComposerStackPreviewRoute() {
     return running || paused ? recentWork(scenario, paused) : scenario;
   }, [running, paused]);
 
+  const statusLine = (
+    <SessionChrome
+      placement={before ? "dock" : "composer"}
+      sessionStatus={session.status}
+      // Before: the wait leads the row above the composer, as on staging today.
+      wait={before && pendingWake ? session.inputWait : null}
+      queue={queue}
+      composer={composer}
+      goal={goal}
+      commandsCount={session.backgroundCommandActivity?.count ?? 0}
+      commandsPanel={<div className="text-og-xs text-og-fg-muted">bun run build</div>}
+    />
+  );
+
   return (
     <main
       className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg"
@@ -81,25 +116,20 @@ export function ComposerStackPreviewRoute() {
           trailingState={
             <>
               {skillReview ? <PreviewSkillReview kind={skillReview} /> : null}
-              {pendingWake && session.inputWait ? (
-                <SessionWaitLine wait={session.inputWait} />
+              {!before && pendingWake && session.inputWait && OpenGeni.SessionWaitLine ? (
+                <OpenGeni.SessionWaitLine wait={session.inputWait} />
               ) : null}
             </>
           }
         />
       </div>
-      <div className="mb-1 w-full shrink-0 px-4 has-[>div:empty]:hidden sm:px-6">
-        <div className="mx-auto w-full max-w-3xl" data-preview-status="">
-          <SessionChrome
-            sessionStatus={session.status}
-            queue={queue}
-            composer={composer}
-            goal={goal}
-            commandsCount={session.backgroundCommandActivity?.count ?? 0}
-            commandsPanel={<div className="text-og-xs text-og-fg-muted">bun run build</div>}
-          />
+      {before ? (
+        <div className="mb-1 w-full shrink-0 px-4 has-[>div:empty]:hidden sm:px-6">
+          <div className="mx-auto w-full max-w-3xl" data-preview-status="">
+            {statusLine}
+          </div>
         </div>
-      </div>
+      ) : null}
       <div className="shrink-0 px-4 pb-4 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
           <PreviewComposer
@@ -107,6 +137,7 @@ export function ComposerStackPreviewRoute() {
             session={session}
             attachments={attachments}
             running={running || pendingWake}
+            statusLine={before ? undefined : statusLine}
           />
         </div>
       </div>

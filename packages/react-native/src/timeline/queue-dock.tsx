@@ -19,7 +19,7 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { Button } from "./controls";
 import { Icon, type NativeIconName } from "./icon";
 import { blendOver, withAlpha } from "./primitives";
-import { CompactSignalsContext } from "./session-signals";
+import { CompactSignalsContext, EdgeSignalsContext } from "./session-signals";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useNativeTimelineMessages } from "./messages";
 import type { NativeAnnotationLike } from "./annotations";
@@ -52,6 +52,7 @@ export function QueueDock({
   leading,
   singleSend = false,
   fileSource,
+  edge = false,
 }: {
   queue: TurnQueue;
   /** Where the chat's stored files are read from, so queued images show their picture. */
@@ -64,11 +65,16 @@ export function QueueDock({
   leading?: ReactNode;
   /** One Send and nothing to choose: no Steer on waiting messages. */
   singleSend?: boolean | undefined;
+  /**
+   * On the composer's top edge (its `header`): one quiet line with the latest
+   * queued message and Steer; the list opens above it on tap.
+   */
+  edge?: boolean | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const c = theme.colors;
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(!edge);
   const t = useOpenGeniText();
   const [replaceDraftFor, setReplaceDraftFor] = useState<string | null>(null);
   const turns = useMemo(
@@ -88,13 +94,18 @@ export function QueueDock({
       </Text>
     </Pressable>
   ) : null;
+  // On the edge the line sits inside the composer's surface, inset like its field.
+  const edgeInset = edge ? { paddingHorizontal: 8, paddingTop: 8 } : null;
   if (turns.length === 0) {
-    if (!mutationError) {
-      return leading ? <View style={{ flexDirection: "row" }}>{leading}</View> : null;
-    }
+    const line = leading ? (
+      <EdgeSignalsContext.Provider value={edge}>
+        <View style={[{ flexDirection: "row" }, edgeInset]}>{leading}</View>
+      </EdgeSignalsContext.Provider>
+    ) : null;
+    if (!mutationError) return line;
     return (
       <View style={{ gap: 6 }}>
-        {leading ? <View style={{ flexDirection: "row" }}>{leading}</View> : null}
+        {line}
         {mutationError}
       </View>
     );
@@ -119,17 +130,27 @@ export function QueueDock({
     if (composer.hasDraftContent()) setReplaceDraftFor(turn.id);
     else void checkout(turn.id, false);
   };
+  // The latest waiting message, as the web line previews it.
+  const peek = edge ? queuedTurnPresentation(t, turns[turns.length - 1]!).text.trim() : "";
+  const chips = (
+    <EdgeSignalsContext.Provider value={edge}>
+      <CompactSignalsContext.Provider value={true}>{leading}</CompactSignalsContext.Provider>
+    </EdgeSignalsContext.Provider>
+  );
   return (
-    <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-        <CompactSignalsContext.Provider value={true}>{leading}</CompactSignalsContext.Provider>
+    // On the edge the line comes last, right above the field; the list opens above it.
+    <View style={{ gap: 6, flexDirection: edge ? "column-reverse" : "column" }}>
+      <View style={[{ flexDirection: "row", alignItems: "center", gap: 6 }, edgeInset]}>
+        {/* On the edge the queue leads, as on the web; the goal and commands follow. */}
+        {edge ? null : chips}
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             minHeight: 30,
             borderRadius: 15,
-            backgroundColor: c["surface-2"],
+            backgroundColor: edge ? "transparent" : c["surface-2"],
+            ...(edge ? { flexShrink: 1, minWidth: 0 } : {}),
           }}
         >
           <Pressable
@@ -143,18 +164,27 @@ export function QueueDock({
               alignItems: "center",
               gap: 5,
               minHeight: 30,
-              paddingLeft: 10,
+              paddingLeft: edge ? 6 : 10,
               paddingRight: 6,
+              ...(edge ? { flexShrink: 1, minWidth: 0 } : {}),
             }}
           >
             <Icon scaleWithText name="list-ordered" size={13} color={c["fg-muted"]} />
             <Text style={small}>{t("sessionChrome.queuedCount", { count: turns.length })}</Text>
+            {edge && peek && !open ? (
+              <Text
+                numberOfLines={1}
+                style={{ ...small, ...fontStyle(theme, 400), color: c["fg-muted"], flexShrink: 1 }}
+              >
+                {peek}
+              </Text>
+            ) : null}
           </Pressable>
           {singleSend ? (
             <View style={{ width: 4 }} />
           ) : (
             <>
-              <View style={{ width: 1, height: 14, backgroundColor: c.border }} />
+              {edge ? null : <View style={{ width: 1, height: 14, backgroundColor: c.border }} />}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={m.steerFirstQueued}
@@ -176,11 +206,13 @@ export function QueueDock({
             </>
           )}
         </View>
+        {edge ? chips : null}
       </View>
       {open ? (
         <View
           accessibilityLabel={m.queuedPrompts}
           style={{
+            ...(edge ? { marginHorizontal: 8, marginTop: 8 } : {}),
             borderRadius: theme.radius.lg,
             // Opaque: the dock floats over scrolling conversation.
             backgroundColor: blendOver(c.bg, c["surface-2"], 0.6),

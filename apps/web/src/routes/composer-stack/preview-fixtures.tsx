@@ -9,7 +9,7 @@ import { ComposerMobilePlus } from "@opengeni/react/app/components/composer-mobi
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 import type { IntelligenceEffort } from "@opengeni/react/app/lib/session-tools";
 import type { ClientVoiceInputConfig, ChatSession as Session } from "@opengeni/sdk";
-import { useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 
 import {
   emptyAttachments,
@@ -25,6 +25,24 @@ import {
 export type StackPreviewState = "idle" | "running" | "paused" | "waiting" | "all";
 
 const WAIT_REASON = "Waiting for the app sidebar and app panel workers to finish.";
+const LONG_WAIT_REASON =
+  "Waiting for the app sidebar and app panel workers to finish their reviews, then I will merge both branches and run the full phone check.";
+
+/**
+ * `?case=`: one state of the line on the composer's edge.
+ *   goal     the agent works on its goal, one command running
+ *   waiting  the agent waits (long reason) with its goal held
+ *   queued   the agent works on its goal with a queued message
+ *   done     the goal finished; the agent is idle
+ */
+export type StackPreviewCase = "goal" | "waiting" | "queued" | "done";
+
+export function previewCase(): StackPreviewCase | null {
+  const value = new URLSearchParams(window.location.search).get("case");
+  return value === "goal" || value === "waiting" || value === "queued" || value === "done"
+    ? value
+    : null;
+}
 
 // A 1x1 neutral PNG keeps the attachment thumbnail deterministic.
 const THUMB =
@@ -44,6 +62,9 @@ const fixtureClient = {
 };
 
 export function previewState(): StackPreviewState {
+  const scenario = previewCase();
+  if (scenario)
+    return scenario === "waiting" ? "waiting" : scenario === "done" ? "idle" : "running";
   const value = new URLSearchParams(window.location.search).get("state");
   return value === "running" || value === "paused" || value === "waiting" || value === "all"
     ? value
@@ -165,14 +186,46 @@ export function previewSession(state: StackPreviewState): Session {
       state === "running" || state === "all" ? { count: 1, state: "running" as const } : null,
     inputWait:
       state === "waiting" || state === "all"
-        ? { reason: WAIT_REASON, deadlineAt: new Date(Date.now() + 47 * 60_000).toISOString() }
+        ? {
+            reason: previewCase() === "waiting" ? LONG_WAIT_REASON : WAIT_REASON,
+            deadlineAt: new Date(Date.now() + 47 * 60_000).toISOString(),
+          }
         : null,
   } as Partial<Session>);
 }
 
 export function previewGoal(state: StackPreviewState) {
+  const scenario = previewCase();
+  if (scenario === "goal" || scenario === "queued") {
+    return galleryGoal({
+      text: "Polish the phone composer status line",
+      createdAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+      continuation: {
+        state: "running",
+        reason: "goal_turn_running",
+        wakeRevision: 1,
+        observedRevision: 1,
+        nextAttemptAt: null,
+        lastError: null,
+      },
+    });
+  }
+  if (scenario === "waiting") {
+    return galleryGoal({
+      text: "Check the phone status line above the composer",
+      continuation: {
+        state: "blocked",
+        reason: "held_for_input",
+        holdReason: LONG_WAIT_REASON,
+        wakeRevision: 1,
+        observedRevision: 1,
+        nextAttemptAt: new Date(Date.now() + 47 * 60_000).toISOString(),
+        lastError: null,
+      },
+    });
+  }
   // `?goal=done`: a goal the agent already completed (its landmark is in the transcript).
-  if (new URLSearchParams(window.location.search).get("goal") === "done") {
+  if (scenario === "done" || new URLSearchParams(window.location.search).get("goal") === "done") {
     return galleryGoal({
       status: "completed",
       text: "Make the status stack above the composer compact",
@@ -201,11 +254,13 @@ export function PreviewComposer({
   session,
   attachments,
   running,
+  statusLine,
 }: {
   composer: ComposerState;
   session: Session;
   attachments: UseFileAttachmentsResult;
   running: boolean;
+  statusLine?: ReactNode;
 }) {
   const [model, setModel] = useState("opper/aws/claude-opus-5-5");
   const [effort, setEffort] = useState<IntelligenceEffort>("high");
@@ -219,6 +274,7 @@ export function PreviewComposer({
       attachments={attachments}
       attachButtonClassName="hidden"
       running={running}
+      statusLine={statusLine}
       transcription={{
         client: fixtureClient as never,
         workspaceId: GALLERY_WORKSPACE_ID,

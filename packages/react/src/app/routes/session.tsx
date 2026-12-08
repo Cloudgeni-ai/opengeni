@@ -5197,37 +5197,6 @@ function SessionChatPane(props: {
                   </OpenGeniLinkProvider>
                 </LazyPart>
               ) : null}
-              <SessionChrome
-                sessionStatus={props.session.status}
-                // The wait shows as the timeline's closing line (SessionWaitLine), not here.
-                onOpenSession={props.onOpenSession}
-                queue={props.queue}
-                composer={terminal ? undefined : composer}
-                queuedRecall={queuedRecall}
-                goal={props.goal}
-                readOnly={terminal}
-                commandsCount={props.session.backgroundCommandActivity?.count ?? 0}
-                commandsPanel={
-                  <LazyPart fallback={<LoadingPanel label="Loading commands…" />}>
-                    <SessionCommands
-                      key={props.session.id}
-                      sessionId={props.session.id}
-                      readOnly={terminal}
-                    />
-                  </LazyPart>
-                }
-                agentsSignal={agentsSignal}
-                agentsPanel={
-                  props.agentNodes.length > 0 ? (
-                    <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>
-                      <SubagentTree
-                        workspaceId={props.session.workspaceId}
-                        nodes={props.agentNodes}
-                      />
-                    </LazyPart>
-                  ) : null
-                }
-              />
             </div>
           </div>
 
@@ -5253,6 +5222,40 @@ function SessionChatPane(props: {
                 usageRefreshKey={props.session.status}
                 composer={composerDelivery}
                 attachments={attachments}
+                statusLine={
+                  <SessionChrome
+                    placement="composer"
+                    sessionStatus={props.session.status}
+                    // The wait shows as the timeline's closing line (SessionWaitLine), not here.
+                    onOpenSession={props.onOpenSession}
+                    queue={props.queue}
+                    composer={terminal ? undefined : composer}
+                    queuedRecall={queuedRecall}
+                    goal={props.goal}
+                    readOnly={terminal}
+                    commandsCount={props.session.backgroundCommandActivity?.count ?? 0}
+                    commandsPanel={
+                      <LazyPart fallback={<LoadingPanel label="Loading commands…" />}>
+                        <SessionCommands
+                          key={props.session.id}
+                          sessionId={props.session.id}
+                          readOnly={terminal}
+                        />
+                      </LazyPart>
+                    }
+                    agentsSignal={agentsSignal}
+                    agentsPanel={
+                      props.agentNodes.length > 0 ? (
+                        <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>
+                          <SubagentTree
+                            workspaceId={props.session.workspaceId}
+                            nodes={props.agentNodes}
+                          />
+                        </LazyPart>
+                      ) : null
+                    }
+                  />
+                }
                 effectiveControl={composer.effectiveControl}
                 queuedAheadCount={props.queue.queue.length}
                 queuedRecall={queuedRecall}
