@@ -127,6 +127,10 @@ endpoint is off. No AWS keys are stored.
   names through the VPC's resolver. Agent turns, the private endpoints,
   S3 and Opengeni's URL then work, and everything else is closed. The
   resolver answers any name, so DNS itself stays a way out.
+  Tighten egress only after the hosts are installed: installing a host or
+  a new bundle downloads Firecracker from github.com, guest artifacts from
+  a us-east-1 bucket, the base image from docker.io and packages through
+  apt and snap. Open egress again for new hosts and bundle upgrades.
 
 ## Control plane on EKS, sandbox hosts from this module
 

@@ -153,6 +153,23 @@ Kubernetes API were all closed. Conditions:
   and a `NoSchedule` taint for the pool, and the host installed on each
   node by a privileged DaemonSet (`bootstrap/`'s `install.sh` through
   `nsenter`). Huge pages need a kubelet restart after they are set.
+- **Sharing nodes with pods.** The scheduler doesn't see sandboxes. With
+  the nested memory profile the huge pages are a fixed carve-out: kubelet
+  takes them out of the node's allocatable memory whether or not sandboxes
+  run. With `--memory-profile bare-metal` nothing is reserved, so pods are
+  scheduled into memory sandboxes use. On a `c8i.xlarge` with two loaded
+  1.5 GiB sandboxes, the node still showed 156 MiB requested, and a pod
+  requesting 3 GiB was placed there at once. A pod that grew to 4.5 GiB
+  was killed by the kernel's OOM killer and the sandboxes kept running
+  (Firecracker runs at `oom_score_adj` -206; small-request pods near
+  1000, but Guaranteed pods at -997 outlast sandboxes). The host refuses
+  sandboxes beyond its own budget (`--memory-total-mib`) as host full. To
+  share nodes, give the DaemonSet memory and CPU requests equal to that
+  budget, a fixed reservation the scheduler sees. On 1.36 a pod's requests
+  can be resized in place, and the scheduler then turned the 3 GiB pod
+  away, but the agent doesn't resize its pod to its bookings yet. The
+  bare-metal profile also needs a compute release with the AL2023
+  `mkswap` fix.
 - **First certificates.** Off GCP, each new node's first host certificate
   is issued by hand from its CSR (`compute-control
   issue-host-certificate`), including every node an upgrade or scale-out
@@ -172,9 +189,11 @@ Kubernetes API were all closed. Conditions:
   # Only at machine shutdown, so a DaemonSet rollout never drains the host.
   nsenter -t 1 -m -- busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
     org.freedesktop.login1.Manager PreparingForShutdown | grep -q true || exit 0
-  for i in $(seq 1 20); do
-    r=$(curl -sk -m 10 -X POST -H "X-API-Key: $OPERATOR_KEY" -H 'content-type: application/json' \
-      -d '{"awake":true}' "https://<release>-compute-control.<namespace>.svc:8080/v1/hosts/$NODE_NAME/drain")
+  # 7 tries of at most 15 s fit the grace period.
+  for i in $(seq 1 7); do
+    r=$(curl -sS --cacert /etc/compute-api/ca.crt -m 10 -X POST -H "X-API-Key: $OPERATOR_KEY" \
+      -H 'content-type: application/json' -d '{"awake":true}' \
+      "https://<release>-opengeni-compute-control.<namespace>.svc:8080/v1/hosts/$NODE_NAME/drain")
     case $r in *'"left":0'*) exit 0;; esac
     sleep 5
   done
@@ -183,8 +202,10 @@ Kubernetes API were all closed. Conditions:
   With it, a managed node group upgrade from 1.35 to 1.36 moved a sandbox
   that was running a program to another host, its program still running
   after a pause of about two minutes. The hook needs the operator key on
-  the nodes (a Secret in the DaemonSet's namespace) and `dnsPolicy:
-  ClusterFirstWithHostNet`.
+  the nodes (a Secret in the DaemonSet's namespace), the `ca.crt` of the
+  Secret named in `computeControl.apiTls.secretName` mounted at
+  `/etc/compute-api`, and `dnsPolicy: ClusterFirstWithHostNet`. The
+  Service is `opengeni-compute-control` for a release named `opengeni`.
 - **No autoscaler scale-in.** Cluster Autoscaler and Karpenter see the
   pool's nodes as empty. Keep the pool at a fixed size, or turn off their
   scale-down for it.

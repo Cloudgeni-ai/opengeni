@@ -178,6 +178,14 @@ run "refuses_host_args_with_shell_characters" {
   expect_failures = [var.host_args]
 }
 
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --memory-profile bare-metal"
+  }
+  expect_failures = [var.host_args]
+}
+
 run "a_new_model_key_reaches_the_stack" {
   command = apply
 
