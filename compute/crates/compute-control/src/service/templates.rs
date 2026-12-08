@@ -318,7 +318,9 @@ impl<S: Store> Service<S> {
             return Ok(Some(image));
         }
         if !self.settings.images.building(name) {
-            return Ok(None);
+            // Read again: the first build may have been published, and its
+            // marker cleared, between the lookup above and this check.
+            return Ok(self.settings.image_named(name));
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
         match self
