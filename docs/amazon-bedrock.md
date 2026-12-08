@@ -231,7 +231,9 @@ with the role name and STS error; it does not fall back to the pod role.
   types look like `EU-MP:EU_output_tokens_standard-Units`, priced per million
   tokens. Filtering on `line_item_product_code = 'AmazonBedrock'` finds no Claude
   usage. Filter on the principal instead; there is one line per usage type
-  (input, output, cache read, cache write) per person per day:
+  (input, output, cache read, cache write) per person per day. Match the
+  attribution role's ARN, not just `og-user-`, so a pod-role session name that
+  happens to contain it isn't counted as a person:
 
   ```sql
   SELECT line_item_iam_principal, line_item_usage_type,
@@ -239,7 +241,8 @@ with the role name and STS error; it does not fall back to the pod role.
          SUM(line_item_unblended_cost) AS cost
   FROM <your CUR 2.0 table>
   WHERE billing_period = '2026-12'
-    AND line_item_iam_principal LIKE '%/og-user-%'
+    AND line_item_iam_principal LIKE
+      'arn:aws:sts::<account id>:assumed-role/<attribution role>/og-user-%'
   GROUP BY 1, 2 ORDER BY cost DESC
   ```
 
