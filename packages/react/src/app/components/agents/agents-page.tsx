@@ -195,13 +195,12 @@ export function AgentsPage({
   // While nothing is here yet the empty state holds the one create action,
   // and there is nothing to filter.
   const noAgents = filter === "all" && agents !== undefined && agents.length === 0;
-  const newAgentButton =
-    canAdd && !noAgents ? (
-      <Button type="button" onClick={create} className="pointer-coarse:h-11" data-new-agent="">
-        <PlusIcon aria-hidden="true" />
-        New agent
-      </Button>
-    ) : null;
+  const newAgentButton = !noAgents ? (
+    <Button type="button" onClick={create} className="pointer-coarse:h-11" data-new-agent="">
+      <PlusIcon aria-hidden="true" />
+      New agent
+    </Button>
+  ) : null;
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =
@@ -549,11 +548,10 @@ function ReadyMadeAgents({
     <Section
       title="Ready-made"
       description="Open one to see what it does and what it needs before you add it."
-      variant="group"
       className="mt-8"
       data-ready-made-agents=""
     >
-      <RowList label="Ready-made agents" variant="resource">
+      <RowList label="Ready-made agents" variant="resource" flush>
         {readyMade.offered.map((template) => {
           const needs = readyMadeAgentSetup(template).needs.filter((need) => need.required);
           return (

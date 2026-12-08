@@ -243,6 +243,28 @@ describe("FeaturedConnectorTile", () => {
 });
 
 describe("connectorRowHealth", () => {
+  test("a row's detail names the signed-out account, else an address its name doesn't say", async () => {
+    const { connectorRowDetail } = await import("./connector-row-health");
+    const dynamics = {
+      name: "Microsoft Dynamics",
+      providerDomain: "opengeni-sales-demo.crm17.dynamics.com",
+    };
+    expect(connectorRowDetail(dynamics, { state: "none" })).toBe("opengeni-sales-demo");
+    expect(
+      connectorRowDetail(dynamics, {
+        ...ATTENTION,
+        connection: { ...connection(), accountLabel: "ops@acme.dev" },
+      }),
+    ).toBe("ops@acme.dev");
+    // The address repeats the name: nothing to add.
+    expect(
+      connectorRowDetail({ name: "Sentry", providerDomain: "sentry.io" }, ATTENTION),
+    ).toBeUndefined();
+    expect(
+      connectorRowDetail({ name: "Linear", providerDomain: null }, { state: "none" }),
+    ).toBeUndefined();
+  });
+
   test("a row needing attention names the reason and runs the one repair", async () => {
     const { connectorRowHealth } = await import("./connector-row-health");
     const onRepair = mock(() => {});

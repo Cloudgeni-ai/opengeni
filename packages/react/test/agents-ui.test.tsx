@@ -2795,7 +2795,7 @@ test("Add agent offers every ready-made agent's content file not yet added here"
   }
 });
 
-test("Add agent offers ready-made agents first; picking one opens its preview and adds nothing", async () => {
+test("with no agents, the empty state's menu offers ready-made agents; picking one opens its preview and adds nothing", async () => {
   const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
   let path = "";
   const container = await render(
@@ -2803,7 +2803,9 @@ test("Add agent offers ready-made agents first; picking one opens its preview an
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
-  expect(container.textContent).toContain("Add agent");
+  // The empty state holds the one create action and its menu; the header has none.
+  expect(container.querySelector("[data-new-agent]")).toBeNull();
+  expect(container.querySelector("[aria-label='More ways to add an agent']")).not.toBeNull();
   expect(container.textContent).toContain("Sorts new issues");
   const triage = [...container.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find(
     (item) => item.textContent?.includes("Triage"),

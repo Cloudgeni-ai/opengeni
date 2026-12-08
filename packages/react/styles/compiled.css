@@ -12859,6 +12859,37 @@
       appearance: none;
     }
   }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:overflow-visible,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:overflow-visible {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      overflow: visible;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:rounded-none,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:rounded-none {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      border-radius: 0;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:border-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:border-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      border-style: var(--tw-border-style);
+      border-width: 0px;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:bg-transparent,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:bg-transparent {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      background-color: transparent;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:px-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:px-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      padding-inline: calc(var(--spacing) * 0);
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:py-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:py-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      padding-block: calc(var(--spacing) * 0);
+    }
+  }
 :where(.og-root).\[\&\:has\(\>input\)\]\:-ml-5,:where(.og-root) .\[\&\:has\(\>input\)\]\:-ml-5 {
     &:has(>input) {
       margin-left: calc(var(--spacing) * -5);
@@ -16022,6 +16053,10 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root).og-connection-installed > .og-connection-catalog,:where(.og-root) .og-connection-installed > .og-connection-catalog {
   gap: 0;
 }
+:where(.og-root).og-connection-installed-action,:where(.og-root) .og-connection-installed-action {
+  flex-shrink: 0;
+  padding-inline-end: 16px;
+}
 :where(.og-root).og-capability-catalog-status-line,:where(.og-root) .og-capability-catalog-status-line {
   color: var(--og-color-fg-muted, inherit);
 }
@@ -16266,15 +16301,12 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   background: transparent;
 }
 :where(.og-root).og-connection-catalog[data-columns="2"],:where(.og-root) .og-connection-catalog[data-columns="2"] {
-  padding: 8px;
-  border: 1px solid var(--og-color-border,#e4e4e4);
-  border-radius: var(--og-radius-lg,14px);
-  background: var(--og-color-surface-1,#fff);
+  margin-inline: -12px;
 }
 @media (min-width: 720px) {
   :where(.og-root).og-connection-catalog[data-columns="2"],:where(.og-root) .og-connection-catalog[data-columns="2"] {
     grid-template-columns: repeat(2,minmax(0,1fr));
-    column-gap: 8px;
+    column-gap: 24px;
     align-items: start;
   }
 }

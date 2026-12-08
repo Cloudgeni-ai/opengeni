@@ -41,6 +41,7 @@ import {
 } from "@/components/capabilities/capability-copy";
 import { ConnectionAccessNotice } from "@/components/capabilities/connection-access-notice";
 import {
+  connectorRowDetail,
   connectorRowHealth,
   connectorRowRepairAction,
 } from "@/components/capabilities/connector-row-health";
@@ -790,7 +791,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
             description: personalExtensionOrigin(item)
               ? `From ${personalExtensionOrigin(item)}`
               : (capabilityDescription(item) ?? undefined),
-            detail: item.providerDomain ? connectionAddressLabel(item.providerDomain) : undefined,
+            detail: connectorRowDetail(
+              item,
+              connectionHealth(item, accounts ?? [], accounts !== null),
+            ),
             ...connectorRowStatus(item),
             connected: item.enabled,
             onOpen: () => openItem(item),
@@ -2787,7 +2791,9 @@ function ConnectedServiceList({ services }: { services: ConnectionCatalogService
   );
   return (
     <ConnectionInstalled
-      title="Connected"
+      // Not "Connected": a signed-out connection is listed here too, and its
+      // row says so. The heading names whose they are, not their state.
+      title="Your connections"
       items={rows.map(({ service, option, name }) => {
         const needsAttention = option.state === "attention" || option.state === "unavailable";
         return {
@@ -2795,7 +2801,9 @@ function ConnectedServiceList({ services }: { services: ConnectionCatalogService
           name,
           icon: service.logo ?? <LogoTile name={name} />,
           status: option.status,
-          detail: shared.has(name) ? option.detail : undefined,
+          // The account or address that needs signing in again, or that tells
+          // two connections with one name apart.
+          detail: needsAttention || shared.has(name) ? option.detail : undefined,
           needsAttention,
           // The row's one fix sits on the row: no second trip to its page.
           action: needsAttention ? option.action : undefined,
@@ -2804,11 +2812,6 @@ function ConnectedServiceList({ services }: { services: ConnectionCatalogService
       })}
     />
   );
-}
-
-/** "opengeni-sales-demo.crm17.dynamics.com" reads "opengeni-sales-demo". */
-function connectionAddressLabel(domain: string): string {
-  return domain.split(".")[0] || domain;
 }
 
 /** The Plugins page MCP OAuth dialog with its consent-gated connect journey. */

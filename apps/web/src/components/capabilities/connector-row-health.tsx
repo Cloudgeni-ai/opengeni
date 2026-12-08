@@ -76,3 +76,26 @@ export function connectorRowRepairAction(
     ...(plan.connectionWorkspaceId ? { connectionWorkspaceId: plan.connectionWorkspaceId } : {}),
   };
 }
+
+/**
+ * Which account a connector row is about: a signed-out account by the name it
+ * signed in with, else the connection's address. An address the name already
+ * says ("sentry" under Sentry) is left out; one that tells it apart
+ * ("opengeni-sales-demo" under Microsoft Dynamics) stays.
+ */
+export function connectorRowDetail(
+  item: Pick<CapabilityCatalogItem, "name" | "providerDomain">,
+  health: ConnectionHealth,
+): string | undefined {
+  const accountLabel = health.state === "attention" ? health.connection?.accountLabel : null;
+  if (accountLabel) return accountLabel;
+  if (!item.providerDomain) return undefined;
+  const address = connectionAddressLabel(item.providerDomain);
+  const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/gu, "");
+  return plain(item.name).includes(plain(address)) ? undefined : address;
+}
+
+/** "opengeni-sales-demo.crm17.dynamics.com" reads "opengeni-sales-demo". */
+export function connectionAddressLabel(domain: string): string {
+  return domain.split(".")[0] || domain;
+}

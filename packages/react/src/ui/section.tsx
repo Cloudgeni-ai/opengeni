@@ -21,7 +21,9 @@ import { cn } from "../lib/cn";
  *   settings shell): the heading sits above, the rows share one bordered
  *   card (radius 14, surface, 20px inner gutter), split by hairlines. A
  *   Notice among the rows loses its own box so it never nests a card in a
- *   card, and a Section whose rows render nothing shows no empty card.
+ *   card, a Section whose rows render nothing shows no empty card, and a
+ *   Section that holds only a list (RowList) shows no card at all: lists sit
+ *   on the page everywhere.
  * - `tiles`: every row gets its own bordered card.
  *
  * Rows are the direct children of a Section (SettingRow, ListRow, a Notice...).
@@ -110,6 +112,9 @@ const CONTENT_CLASS: Record<SectionVariant, string> = {
     "flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface px-5 py-1 empty:hidden",
     // A Notice among the rows becomes a row: no second border, fill or radius.
     "[&>[data-slot=notice]]:rounded-none [&>[data-slot=notice]]:border-0 [&>[data-slot=notice]]:bg-transparent [&>[data-slot=notice]]:px-0 [&>[data-slot=notice]]:py-4",
+    // A section that holds only a list draws no card: lists sit on the page,
+    // in settings as everywhere else (the list brings its own hairlines).
+    "[&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:overflow-visible [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:rounded-none [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:border-0 [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:bg-transparent [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:px-0 [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:py-0",
   ),
   tiles:
     "flex flex-col gap-2 [&>*]:rounded-[14px] [&>*]:border [&>*]:border-border [&>*]:bg-surface [&>*]:px-4 [&>*]:py-1",
