@@ -1,0 +1,527 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import type { ScheduledTask } from "@opengeni/contracts";
+import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator";
+import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import {
+  advanceScheduledTaskFires,
+  createOrchestratedScheduleSynchronizer,
+  databaseClockMs,
+  lockScheduledTaskOrchestration,
+  orchestratorEngineActivation,
+  orchestratorJobsSchema,
+  orchestratorPgBossOptions,
+  readScheduledTaskOrchestration,
+  runScheduledTaskHandoverSweep,
+  saveScheduledTaskOrchestration,
+  scheduledActionWorkflowId,
+  scheduleMatchingTimes,
+  withScheduledTaskScope,
+} from "@opengeni/orchestrator/testing";
+import {
+  createTemporalSchedulePort,
+  type ScheduledTaskTemporalPort,
+} from "@opengeni/orchestrator/schedules";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { startTestServices, type TestServices } from "@opengeni/testing/compose";
+import { waitFor } from "@opengeni/testing/process";
+import { testSettings } from "@opengeni/testing/settings";
+import {
+  Client,
+  Connection,
+  ScheduleNotFoundError,
+  WorkflowNotFoundError,
+  type ScheduleOptions,
+} from "@temporalio/client";
+import { temporalOverlapPolicy, temporalScheduleSpec } from "../../apps/api/src/index";
+import {
+  createOrchestratorApiWorkflowClient,
+  type ApiWorkflowClientBundle,
+} from "../../apps/api/src/orchestrator/workflow-client";
+import { createOrchestratorWorkerRuntime } from "../../apps/worker/src/orchestrator/runtime";
+import { orchestratorTestBackend } from "./helpers/orchestrator";
+
+// Per-workspace engine selection (docs/postgres-orchestrator.md §3.1) with a
+// real Temporal server: the deployment's primary stays Temporal, workspaces
+// listed in orchestrator_workspace_engines run on Postgres. Default processes
+// start nothing until a workspace is listed and stop the Postgres side again
+// once the list is empty; schedules and jobs follow their workspace's engine,
+// and work tied to no workspace stays on Temporal. Session moves are in
+// postgres-orchestrator-cutover.integration.ts (its two-engine harness).
+
+const SCHEMA = "og_workspaces";
+const TASK_QUEUE = `pg-workspaces-${crypto.randomUUID()}`;
+const postgresShard = orchestratorTestBackend() === "postgres";
+const suite = postgresShard ? describe.skip : describe;
+
+let services: TestServices | null = null;
+let shared: RestrictedRuntimeTestDatabase | null = null;
+let client: DbClient | null = null;
+let boss: PgBoss | null = null;
+let jobs: OrchestratorJobs | null = null;
+let connection: Connection | null = null;
+let temporal: Client | null = null;
+let port: ScheduledTaskTemporalPort | null = null;
+let temporalAddress = "";
+
+beforeAll(async () => {
+  if (postgresShard) return;
+  const externalTemporalHost = process.env.OPENGENI_TEST_TEMPORAL_HOST?.trim();
+  services = externalTemporalHost
+    ? ({ temporalHost: externalTemporalHost, down: async () => undefined } as TestServices)
+    : await startTestServices({ temporal: true });
+  temporalAddress = services.temporalHost;
+  shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-workspaces", SCHEMA);
+  if (!shared) throw new Error("these tests need a real PostgreSQL database");
+  client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
+  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
+  await boss.start();
+  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  connection = await Connection.connect({ address: temporalAddress });
+  temporal = new Client({ connection, namespace: "default" });
+  port = createTemporalSchedulePort({
+    schedule: temporal.schedule,
+    withDeadline: (deadline, work) => temporal!.withDeadline(deadline, work),
+    upsert: upsertSchedule,
+    remove: async (temporalScheduleId) => {
+      try {
+        await temporal!.schedule.getHandle(temporalScheduleId).delete();
+      } catch (error) {
+        if (!(error instanceof ScheduleNotFoundError)) throw error;
+      }
+    },
+  });
+}, 300_000);
+
+afterAll(async () => {
+  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await connection?.close();
+  await client?.close();
+  await shared?.release();
+  await services?.down();
+}, 180_000);
+
+async function workspace(name: string) {
+  const access = await bootstrapWorkspace(client!.db, {
+    accountExternalSource: "test",
+    accountExternalId: crypto.randomUUID(),
+    accountName: name,
+    workspaceExternalSource: "test",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: name,
+    subjectId: crypto.randomUUID(),
+  });
+  return access.workspaceGrants[0]!;
+}
+
+const clearList = async () =>
+  await shared!.admin.unsafe(`delete from ${SCHEMA}.orchestrator_workspace_engines`);
+const markerRows = async () =>
+  Number(
+    (
+      await shared!.admin.unsafe<{ n: number }[]>(
+        `select count(*)::int as n from ${SCHEMA}.orchestrator_cutover_marker`,
+      )
+    )[0]!.n,
+  );
+
+async function upsertSchedule(subject: ScheduledTask): Promise<void> {
+  const options: ScheduleOptions = {
+    scheduleId: subject.temporalScheduleId,
+    spec: temporalScheduleSpec(subject.schedule),
+    action: {
+      type: "startWorkflow",
+      workflowType: "scheduledTaskFireWorkflow",
+      taskQueue: TASK_QUEUE,
+      args: [
+        {
+          accountId: subject.accountId,
+          workspaceId: subject.workspaceId,
+          taskId: subject.id,
+          triggerType: "scheduled",
+        },
+      ],
+    },
+    policies: {
+      overlap: temporalOverlapPolicy(subject.overlapPolicy),
+      catchupWindow: "24h",
+      pauseOnFailure: false,
+    },
+    memo: {
+      accountId: subject.accountId,
+      workspaceId: subject.workspaceId,
+      scheduledTaskId: subject.id,
+      name: subject.name,
+    },
+  };
+  try {
+    await temporal!.schedule.getHandle(subject.temporalScheduleId).update(() => ({
+      spec: options.spec,
+      action: options.action,
+      policies: options.policies!,
+      state: {},
+    }));
+  } catch (error) {
+    if (!(error instanceof ScheduleNotFoundError)) throw error;
+    await temporal!.schedule.create(options);
+  }
+}
+
+async function owner(subject: ScheduledTask): Promise<"postgres" | "temporal" | "split"> {
+  const row = await withScheduledTaskScope(client!.db, subject, (tx) =>
+    readScheduledTaskOrchestration(tx, subject.id),
+  );
+  const onTemporal = (await port!.describe(subject.temporalScheduleId)) !== null;
+  if (row?.backend === "postgres" && !onTemporal) return "postgres";
+  if (!row && onTemporal) return "temporal";
+  return "split";
+}
+
+/** One pass of the worker tick for one task (claim aside). */
+async function tick(of: ScheduledTask): Promise<void> {
+  await withScheduledTaskScope(client!.db, of, async (tx) => {
+    const locked = await lockScheduledTaskOrchestration(tx, of.id);
+    if (!locked || locked.backend !== "postgres") return;
+    const advanced = await advanceScheduledTaskFires({
+      tx,
+      jobs: jobs!,
+      row: locked,
+      nowMs: await databaseClockMs(tx),
+    });
+    await saveScheduledTaskOrchestration(tx, advanced.row);
+  });
+}
+
+/** Which backend started each nominal time in (fromMs, toMs]. */
+async function ledger(of: ScheduledTask, fromMs: number, toMs: number) {
+  const fired = await shared!.admin.unsafe<{ key: string }[]>(
+    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
+     where name = $1 and singleton_key like $2`,
+    [ORCHESTRATOR_JOB_QUEUES.control, `${of.temporalScheduleId}-workflow-%`],
+  );
+  const postgres = new Set(fired.map((entry) => entry.key));
+  const entries: Array<{ time: string; temporal: boolean; postgres: boolean }> = [];
+  for (const time of scheduleMatchingTimes(of.schedule, fromMs, toMs)) {
+    const id = scheduledActionWorkflowId(of.temporalScheduleId, time);
+    entries.push({
+      time: new Date(time).toISOString(),
+      temporal: await workflowExists(id),
+      postgres: postgres.has(id),
+    });
+  }
+  return {
+    doubles: entries.filter((entry) => entry.temporal && entry.postgres),
+    misses: entries.filter((entry) => !entry.temporal && !entry.postgres),
+    temporal: entries.filter((entry) => entry.temporal).length,
+    postgres: entries.filter((entry) => entry.postgres).length,
+  };
+}
+
+async function workflowExists(workflowId: string): Promise<boolean> {
+  try {
+    await temporal!.workflow.getHandle(workflowId).describe();
+    return true;
+  } catch (error) {
+    if (error instanceof WorkflowNotFoundError) return false;
+    throw error;
+  }
+}
+
+async function terminate(workflowId: string) {
+  await temporal!.workflow
+    .getHandle(workflowId)
+    .terminate("test: done")
+    .catch(() => undefined);
+}
+
+suite("per-workspace engine selection", () => {
+  test("a default control worker starts nothing until a workspace is listed, starts the Postgres engine in place without the marker, and stops it once the list is empty", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "temporal",
+      orchestratorDrain: "auto",
+      temporalHost: temporalAddress,
+    });
+    const lines: string[] = [];
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings,
+      db,
+      markerRecheckMs: 100,
+      observability: {
+        info: (message: string) => void lines.push(`info ${message}`),
+        warn: (message: string) => void lines.push(`warn ${message}`),
+        error: (message: string) => void lines.push(`error ${message}`),
+      },
+    });
+    let starts = 0;
+    let closes = 0;
+    runtime!.onActivated!(async () => {
+      starts += 1;
+      return { close: async () => void (closes += 1) };
+    });
+    const target = runtime!.worker.runTarget({ activities: {} });
+    const running = target.run();
+    const listed = crypto.randomUUID();
+    try {
+      // Default mode: Temporal only, nothing of the Postgres engine runs.
+      expect(runtime!.worker.dormant).toBe(true);
+      expect(runtime!.engines.postgres).toBe(false);
+      expect(runtime!.primaryFor(listed)).toBe("temporal");
+      await Bun.sleep(500);
+      expect(starts).toBe(0);
+      await runtime!.check();
+
+      for (let round = 1; round <= 2; round += 1) {
+        await requestOrchestratorWorkspaceEngine(db, {
+          workspaceId: listed,
+          engine: "postgres",
+          activationMs: 0,
+        });
+        await waitFor(() => runtime!.engines.postgres, { timeoutMs: 15_000 });
+        await waitFor(() => starts === round, { timeoutMs: 15_000 });
+        await waitFor(
+          async () => {
+            try {
+              await runtime!.check();
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          { timeoutMs: 15_000 },
+        );
+        expect(runtime!.primaryFor(listed)).toBe("postgres");
+        expect(runtime!.primaryFor(crypto.randomUUID())).toBe("temporal");
+        expect(runtime!.primaryFor(null)).toBe("temporal");
+        // Started for the list only: no marker, so other processes start
+        // nothing for good.
+        expect(await markerRows()).toBe(0);
+        // The list empties (a settled move back is forgotten): it stops.
+        await clearList();
+        await waitFor(() => !runtime!.engines.postgres, { timeoutMs: 15_000 });
+        expect(closes).toBe(round);
+        expect(runtime!.primaryFor(listed)).toBe("temporal");
+        await runtime!.check();
+        expect(await orchestratorEngineActivation(db)).toEqual({
+          marker: false,
+          workspaces: false,
+        });
+      }
+      expect(lines.filter((line) => line.includes("stopping it in this process"))).toHaveLength(2);
+      expect(lines.filter((line) => line.startsWith("error"))).toEqual([]);
+    } finally {
+      target.shutdown();
+      await running;
+      await runtime!.close();
+    }
+  }, 120_000);
+
+  test("a default API routes jobs of a listed workspace to Postgres and everything else to Temporal, and stops routing once the list is empty", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    const calls: string[] = [];
+    const warnings: string[] = [];
+    const record =
+      (name: string) =>
+      async (..._args: unknown[]) =>
+        void calls.push(name);
+    const fake: ApiWorkflowClientBundle = {
+      client: {
+        scheduleTransientObjectDeletion: record("temporal:scheduleTransientObjectDeletion"),
+      } as never,
+      documentIndexer: { indexDocument: record("temporal:indexDocument") } as never,
+      startScheduledTaskEventRun: record("temporal:startScheduledTaskEventRun"),
+      startOrgAgentPublishMove: record("temporal:startOrgAgentPublishMove"),
+      temporalSchedules: {
+        synchronizer: { sync: record("temporal:sync"), remove: record("temporal:remove") },
+        schedule: {} as never,
+        withDeadline: (_deadline, work) => work(),
+        upsert: record("temporal:upsert"),
+        remove: record("temporal:remove"),
+      },
+      close: record("temporal:close"),
+    };
+    const composed = await createOrchestratorApiWorkflowClient({
+      settings: testSettings({
+        dbSchema: SCHEMA,
+        orchestrator: "temporal",
+        orchestratorDrain: "auto",
+        temporalHost: temporalAddress,
+        temporalTaskQueue: TASK_QUEUE,
+      }),
+      db,
+      temporal: async () => fake,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 100,
+      logger: {
+        warn: (message) => void warnings.push(message),
+        info: (message) => void warnings.push(`info: ${message}`),
+      },
+    });
+    const listed = crypto.randomUUID();
+    const other = crypto.randomUUID();
+    const deletion = (workspaceId: string, key: string) =>
+      composed.client.scheduleTransientObjectDeletion!({
+        workspaceId,
+        objectKeys: [key],
+        deleteAfter: new Date(Date.now() + 60_000),
+      });
+    const jobWorkspaces = async () =>
+      (
+        await shared!.admin.unsafe<{ workspace: string | null; type: string }[]>(
+          `select data->'input'->>'workspaceId' as workspace, data->>'workflowType' as type
+           from ${orchestratorJobsSchema(SCHEMA)}.job order by created_on`,
+        )
+      ).map((row) => [row.type, row.workspace]);
+    const temporalIds: string[] = [];
+    try {
+      // Nothing listed: exactly the Temporal client.
+      await deletion(listed, "a");
+      expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
+      await requestOrchestratorWorkspaceEngine(db, {
+        workspaceId: listed,
+        engine: "postgres",
+        activationMs: 0,
+      });
+      await waitFor(() => warnings.some((line) => line.startsWith("Workspaces are listed")), {
+        timeoutMs: 15_000,
+        describe: () => warnings.join("\n"),
+      });
+      await deletion(listed, "b");
+      await deletion(other, "c");
+      const operationId = crypto.randomUUID();
+      await composed.startOrgAgentPublishMove({
+        accountId: crypto.randomUUID(),
+        agentId: crypto.randomUUID(),
+        operationId,
+      });
+      // The listed workspace's job is a pg-boss job; the other workspace's
+      // and the workspace-less publish move start on Temporal.
+      expect(await jobWorkspaces()).toEqual([["transientObjectDeletionWorkflow", listed]]);
+      const otherDeletion = `transient-object-deletion-${other}-${createHash("sha256")
+        .update(JSON.stringify(["c"]))
+        .digest("hex")}`;
+      temporalIds.push(otherDeletion);
+      expect(await workflowExists(otherDeletion)).toBe(true);
+      const publishMove = `org-agent-publish-move-${operationId}`;
+      temporalIds.push(publishMove);
+      expect(await workflowExists(publishMove)).toBe(true);
+      // The fake bundle saw only the first start: the routed starts use this
+      // API's own Temporal connection.
+      expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
+
+      await clearList();
+      // Postgres still owns the listed workspace's queued job: it keeps
+      // running through several checks until that job is gone.
+      await Bun.sleep(500);
+      expect(warnings.some((line) => line.includes("stopping it in this API"))).toBe(false);
+      await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+      await waitFor(() => warnings.some((line) => line.includes("stopping it in this API")), {
+        timeoutMs: 15_000,
+        describe: () => warnings.join("\n"),
+      });
+      await deletion(listed, "d");
+      expect(calls).toEqual([
+        "temporal:scheduleTransientObjectDeletion",
+        "temporal:scheduleTransientObjectDeletion",
+      ]);
+      // The lent Temporal bundle stays open for this API.
+      expect(calls).not.toContain("temporal:close");
+    } finally {
+      await composed.close();
+      for (const id of temporalIds) await terminate(id);
+    }
+    expect(calls.filter((call) => call === "temporal:close")).toHaveLength(1);
+  }, 90_000);
+
+  test("schedules: the Temporal-primary sweep moves a listed workspace's schedule to Postgres and back, each nominal time once, and leaves other workspaces on Temporal", async () => {
+    const db = client!.db;
+    await clearList();
+    const inScope = await workspace("Listed workspace");
+    const outScope = await workspace("Unlisted workspace");
+    const task = async (scope: typeof inScope) =>
+      await createScheduledTask(db, {
+        ...scope,
+        name: "Per-workspace schedule",
+        status: "active",
+        schedule: { type: "interval", everySeconds: 2 },
+        temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
+        runMode: "new_session_per_run",
+        overlapPolicy: "allow_concurrent",
+        agentConfig: { prompt: "Per-workspace", resources: [], tools: [], metadata: {} },
+        metadata: {},
+        createdBy: { kind: "subject", subjectId: scope.subjectId },
+      });
+    const moved = await task(inScope);
+    const stays = await task(outScope);
+    await upsertSchedule(moved);
+    await upsertSchedule(stays);
+    const startMs = (await port!.describe(moved.temporalScheduleId))!.createdAtMs;
+    const stayStartMs = (await port!.describe(stays.temporalScheduleId))!.createdAtMs;
+    await Bun.sleep(3_000);
+    let onPostgres = [inScope.workspaceId];
+    const workspaces = { postgresWorkspaces: () => onPostgres };
+    // No Postgres-primary API runs: precedence does not hold back the move back.
+    const context = { db, jobs: jobs!, temporal: port!, postgresPrecedenceMs: 0 };
+    const swept = await runScheduledTaskHandoverSweep({
+      ...context,
+      primary: "temporal",
+      workspaces,
+    });
+    expect(swept.failed).toBe(0);
+    expect(await owner(moved)).toBe("postgres");
+    expect(await owner(stays)).toBe("temporal");
+    // An edit through the routed synchronizer keeps each task with its engine.
+    const sync = createOrchestratedScheduleSynchronizer({
+      db,
+      jobs: jobs!,
+      primary: "temporal",
+      primaryFor: (workspaceId) => (onPostgres.includes(workspaceId) ? "postgres" : "temporal"),
+      temporal: port!,
+    });
+    await sync.sync(moved);
+    await sync.sync(stays);
+    expect(await owner(moved)).toBe("postgres");
+    expect(await owner(stays)).toBe("temporal");
+    const until = Date.now() + 4_000;
+    while (Date.now() < until) {
+      await tick(moved);
+      await Bun.sleep(200);
+    }
+    // The workspace moves back: the same sweep returns its schedule.
+    onPostgres = [];
+    const back = await runScheduledTaskHandoverSweep({
+      ...context,
+      primary: "temporal",
+      workspaces,
+    });
+    expect(back.failed).toBe(0);
+    expect(await owner(moved)).toBe("temporal");
+    await Bun.sleep(4_500);
+    const endMs = (await port!.describe(moved.temporalScheduleId))!.lastActionScheduledMs!;
+    const result = await ledger(moved, startMs, endMs);
+    expect(result.doubles).toEqual([]);
+    expect(result.misses).toEqual([]);
+    expect(result.postgres).toBeGreaterThanOrEqual(1);
+    expect(result.temporal).toBeGreaterThanOrEqual(2);
+    const stayEndMs = (await port!.describe(stays.temporalScheduleId))!.lastActionScheduledMs!;
+    const other = await ledger(stays, stayStartMs, stayEndMs);
+    expect(other.postgres).toBe(0);
+    expect(other.misses).toEqual([]);
+    for (const subject of [moved, stays]) {
+      await port!.remove(subject.temporalScheduleId);
+      for (const time of scheduleMatchingTimes(subject.schedule, startMs - 1_000, Date.now())) {
+        await terminate(scheduledActionWorkflowId(subject.temporalScheduleId, time));
+      }
+    }
+  }, 120_000);
+});

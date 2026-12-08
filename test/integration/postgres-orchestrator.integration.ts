@@ -2,10 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import {
   abandonOrchestratorSessionLease,
-  bootstrapWorkspace,
   claimDueOrchestratorSessions,
   completeOrchestratorTurnDispatch,
-  createSession,
   flipOrchestratorSessionToTemporal,
   insertOrchestratorTurnDispatch,
   orchestratorSessionHasUnprocessedDispatch,
@@ -16,31 +14,30 @@ import {
   readOrchestratorTurnDispatch,
   releaseOrchestratorSession,
   renewOrchestratorSessionLeases,
-  renewOrchestratorSessionLeasesSkipLocked,
   requestOrchestratorSessionHandover,
   requestOrchestratorTurnCancel,
-  signalOrchestratorSession,
   markOrchestratorTurnDispatchProcessed,
-  orchestratorTemporalDrainCounts,
   orchestratorTemporalEngineQuiet,
-  orchestratorCoordinatorStatus,
-  recordOrchestratorCutoverMarker,
   removeIdleOrchestratorSession,
-  recordOrchestratorTemporalEngineSeen,
   sweepOrchestratorTurnDispatches,
   flushOrchestratorHints,
   orchestratorHintStats,
   sendOrchestratorHint,
-} from "@opengeni/db";
+} from "@opengeni/orchestrator/testing";
+import {
+  signalOrchestratorSession,
+  orchestratorTemporalDrainCounts,
+  orchestratorCoordinatorStatus,
+  recordOrchestratorCutoverMarker,
+  recordOrchestratorTemporalEngineSeen,
+} from "@opengeni/orchestrator";
+import { bootstrapWorkspace, createSession } from "@opengeni/db";
 import { ApplicationFailure } from "@temporalio/activity";
 import { waitFor } from "@opengeni/testing/process";
 import { rawRows } from "../../packages/db/src/database";
 import { currentActivityContext } from "../../apps/worker/src/activities/streaming";
-import type { OrchestratorObservability } from "../../apps/worker/src/orchestrator/metrics";
-import {
-  fixedTurnAdmission,
-  PostgresTurnRunner,
-} from "../../apps/worker/src/orchestrator/turn-runner";
+import type { OrchestratorObservability } from "@opengeni/orchestrator";
+import { fixedTurnAdmission, PostgresTurnRunner } from "@opengeni/orchestrator";
 import {
   acquireOrchestratorTestDatabase,
   orchestratorResultsWithin,
@@ -216,7 +213,7 @@ describe("Postgres orchestrator", () => {
       await isLocked;
       try {
         const startedAt = Date.now();
-        const result = await renewOrchestratorSessionLeasesSkipLocked(db, {
+        const result = await renewOrchestratorSessionLeases(db, {
           owner: "renewer",
           leaseMs: 60_000,
           sessions,
@@ -231,7 +228,7 @@ describe("Postgres orchestrator", () => {
       }
       // The busy row kept its old lease; once free it renews.
       expect(await expiryOf(a.sessionId)).toBe(before);
-      const again = await renewOrchestratorSessionLeasesSkipLocked(db, {
+      const again = await renewOrchestratorSessionLeases(db, {
         owner: "renewer",
         leaseMs: 60_000,
         sessions,
@@ -242,7 +239,7 @@ describe("Postgres orchestrator", () => {
       expect(again.busy).toEqual([]);
       expect(await expiryOf(a.sessionId)).toBeGreaterThan(before);
       // A row this owner no longer holds is neither renewed nor busy (lost).
-      const lost = await renewOrchestratorSessionLeasesSkipLocked(db, {
+      const lost = await renewOrchestratorSessionLeases(db, {
         owner: "someone-else",
         leaseMs: 60_000,
         sessions,
@@ -301,11 +298,13 @@ describe("Postgres orchestrator", () => {
       expect(second?.runId).not.toBe(first!.runId);
       // The stale owner is fenced everywhere.
       expect(
-        await renewOrchestratorSessionLeases(db, {
-          owner: "a",
-          leaseMs: 30_000,
-          sessions: [{ sessionId: target.sessionId, epoch: first!.epoch }],
-        }),
+        (
+          await renewOrchestratorSessionLeases(db, {
+            owner: "a",
+            leaseMs: 30_000,
+            sessions: [{ sessionId: target.sessionId, epoch: first!.epoch }],
+          })
+        ).renewed,
       ).toEqual([]);
       expect(
         await insertOrchestratorTurnDispatch(db, {

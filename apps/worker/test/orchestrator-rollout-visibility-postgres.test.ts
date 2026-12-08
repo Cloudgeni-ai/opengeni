@@ -1,26 +1,19 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
-  bootstrapWorkspace,
-  createDb,
-  createScheduledTask,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedWork,
   recordOrchestratorCutoverMarker,
-  type DbClient,
-} from "@opengeni/db";
-import {
-  OrchestratorJobs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator";
+import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { createScheduledTaskSynchronizer } from "../../api/src/orchestrator/scheduled-task-sync";
+import { createScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
 import {
   createOrchestratorWorkerRuntime,
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,

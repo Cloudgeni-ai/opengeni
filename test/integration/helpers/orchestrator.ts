@@ -1,32 +1,33 @@
-import { WorkflowNotFoundError } from "@temporalio/client";
+import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
+import { createDb, type Database } from "@opengeni/db";
 import {
-  createDb,
   createOrchestratorNotificationSource,
   readOrchestratorSessionByWorkflowId,
   signalOrchestratorSession,
-  type Database,
   type OrchestratorNotificationSource,
   type OrchestratorQuiescenceProof,
-  type OrchestratorSessionSignalKind,
-} from "@opengeni/db";
+} from "@opengeni/orchestrator";
+import type { OrchestratorSessionSignalKind } from "@opengeni/orchestrator/testing";
 import {
   createOrchestratorPgBoss,
+  createOrchestratorWorkflowFacade,
+  openPostgresJobsRuntime,
   OrchestratorJobs,
+} from "@opengeni/orchestrator/jobs";
+import {
   orchestratorJobsSchema,
   type OrchestratorWorkflowOutcome,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator/testing";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { PostgresSessionCoordinator } from "../../../apps/worker/src/orchestrator/coordinator";
-import {
-  openPostgresJobsRuntime,
-  temporalShapedWorkflowFacade,
-} from "../../../apps/worker/src/orchestrator/jobs/runtime";
+import { PostgresSessionCoordinator } from "@opengeni/orchestrator";
 import {
   fixedTurnAdmission,
   PostgresTurnRunner,
   type TurnAdmissionPort,
-} from "../../../apps/worker/src/orchestrator/turn-runner";
+} from "@opengeni/orchestrator";
+import { jobStepDefinition } from "../../../apps/worker/src/orchestrator/jobs/definitions";
+import { runSessionLoop } from "../../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../../apps/worker/src/workflows/activities";
 
 /**
@@ -188,6 +189,7 @@ export function postgresTestWorker(
   const coordinator = roles.includes("control")
     ? new PostgresSessionCoordinator({
         db: options.db ?? database.db,
+        workflow: runSessionLoop,
         ...(options.maxConcurrentLoops ? { maxConcurrentLoops: options.maxConcurrentLoops } : {}),
         taskQueue,
         activities: controlActivities,
@@ -463,6 +465,7 @@ export async function postgresJobWorker(
     settings: { dbSchema: "" },
     db: database.db,
     role: "control",
+    definitions: jobStepDefinition,
     log: jobTestLog,
     idlePollMs: 100,
     shutdownGraceMs: 2_000,
@@ -522,7 +525,16 @@ export async function openPostgresJobClient(
   const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
   await boss.start();
   const jobs = new OrchestratorJobs(boss, database.db, { dbSchema: "" });
-  const facade = temporalShapedWorkflowFacade(jobs);
+  const facade = createOrchestratorWorkflowFacade(jobs, {
+    alreadyStarted: (workflowId, workflowType) =>
+      new WorkflowExecutionAlreadyStartedError(
+        "Workflow execution already started",
+        workflowId,
+        workflowType,
+      ),
+    notFound: (workflowId) =>
+      new WorkflowNotFoundError(`Workflow ${workflowId} not found`, workflowId, undefined),
+  });
   const schema = orchestratorJobsSchema("");
   const workflowTypes = new Map<string, string>();
   const jobsOf = async (workflowId: string) => {

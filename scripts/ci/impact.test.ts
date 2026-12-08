@@ -356,12 +356,12 @@ describe("fail-closed change impact", () => {
   test("Postgres orchestrator changes run its Temporal handover cases in the service tier", () => {
     const suite = "test/integration/postgres-orchestrator-temporal.integration.ts";
     for (const path of [
-      "apps/api/src/orchestrator/scheduled-task-handover.ts",
+      "packages/orchestrator/src/schedules/handover.ts",
       "apps/api/src/orchestrator/workflow-client.ts",
-      "apps/worker/src/orchestrator/schedules/tick.ts",
+      "packages/orchestrator/src/schedules/tick.ts",
       "apps/worker/src/orchestrator/runtime.ts",
-      "packages/core/src/orchestrator/scheduled-task-fires.ts",
-      "packages/db/src/orchestrator-schedules.ts",
+      "packages/orchestrator/src/schedules/fires.ts",
+      "packages/orchestrator/src/sql/schedules.ts",
       "packages/config/src/index.ts",
       "test/integration/helpers/orchestrator.ts",
       suite,

@@ -1,15 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import {
-  OrchestratorJobs,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -17,11 +14,11 @@ import {
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { Client, Connection, ScheduleNotFoundError } from "@temporalio/client";
 import { temporalOverlapPolicy, temporalScheduleSpec } from "../../apps/api/src/index";
-import { runScheduledTaskHandoverSweep } from "../../apps/api/src/orchestrator/scheduled-task-handover";
+import { runScheduledTaskHandoverSweep } from "@opengeni/orchestrator/testing";
 import {
   createTemporalSchedulePort,
   type ScheduledTaskTemporalPort,
-} from "../../apps/api/src/orchestrator/scheduled-task-temporal-port";
+} from "@opengeni/orchestrator/schedules";
 
 // The schedule handover with two kinds of API on one database
 // (docs/postgres-orchestrator.md §3): OPENGENI_ORCHESTRATOR=postgres set on
@@ -109,7 +106,7 @@ async function upsertSchedule(subject: ScheduledTask): Promise<void> {
   };
   const policies = {
     overlap: temporalOverlapPolicy(subject.overlapPolicy),
-    catchupWindow: "24h",
+    catchupWindow: "24h" as const,
     pauseOnFailure: false,
   };
   try {

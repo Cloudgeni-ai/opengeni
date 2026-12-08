@@ -4,22 +4,23 @@ import { Context } from "@temporalio/activity";
 import postgres from "postgres";
 import {
   claimDueOrchestratorSessions,
-  createDb,
-  createOrchestratorNotificationSource,
   insertOrchestratorTurnDispatch,
   ORCHESTRATOR_CANCEL_CHANNEL,
   readOrchestratorTurnDispatch,
   requestOrchestratorTurnCancel,
+} from "@opengeni/orchestrator/testing";
+import {
+  createOrchestratorNotificationSource,
   signalOrchestratorSession,
-  type DbClient,
   type OrchestratorNotificationSource,
-} from "@opengeni/db";
-import { orchestratorJobsSchema } from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator";
+import { createDb, type DbClient } from "@opengeni/db";
+import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { fixedTurnAdmission, PostgresTurnRunner } from "../src/orchestrator/turn-runner";
+import { fixedTurnAdmission, PostgresTurnRunner } from "@opengeni/orchestrator";
 
 // The turn runner's cancel channel on real PostgreSQL with the production
 // posture. LISTEN/NOTIFY needs no privilege beyond CONNECT, so a role that can

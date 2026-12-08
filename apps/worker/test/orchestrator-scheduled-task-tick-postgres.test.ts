@@ -4,28 +4,24 @@ import {
   compileScheduledTaskSpec,
   scheduledActionWorkflowId,
   scheduleMatchingTimes,
-} from "@opengeni/core";
+} from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import {
-  ORCHESTRATOR_JOB_QUEUES,
-  OrchestratorJobs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
-  nudgeScheduledTaskFire,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
   withScheduledTaskScope,
   type ScheduledTaskOrchestration,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
+import { nudgeScheduledTaskFire } from "@opengeni/orchestrator/schedules";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { runScheduledTaskTick, startScheduledTaskTick } from "../src/orchestrator/schedules";
+import { runScheduledTaskTick } from "@opengeni/orchestrator/testing";
+import { startScheduledTaskTick } from "@opengeni/orchestrator/schedules";
 
 // The Postgres orchestrator's user-schedule tick on PostgreSQL with real
 // pg-boss jobs, on the restricted runtime role (docs/postgres-orchestrator.md §2.4).

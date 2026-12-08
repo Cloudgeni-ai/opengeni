@@ -1,9 +1,5 @@
 export * from "./billing-credit-notifications";
 export * from "./account-denial";
-export * from "./orchestrator";
-export * from "./orchestrator-hints";
-export * from "./orchestrator-notifications";
-export * from "./orchestrator-routing";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -140,6 +136,7 @@ import {
 export * from "./organization-agents";
 export * from "./organization-agent-compute";
 export { WorkspaceNotFoundError } from "./database";
+export { rawRows } from "./database";
 export * from "./slack-agent-proposals";
 export * from "./slack-agent-updates";
 export * from "./voice-transcription-settlement";

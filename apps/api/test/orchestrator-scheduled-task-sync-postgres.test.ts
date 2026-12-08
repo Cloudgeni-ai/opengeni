@@ -1,23 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
-import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/core";
-import { advanceScheduledTaskFires } from "@opengeni/core/orchestrator-schedules";
+import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
+import { advanceScheduledTaskFires } from "@opengeni/orchestrator/testing";
 import {
   bootstrapWorkspace,
   createDb,
   createScheduledTask,
   deleteScheduledTask,
-  recordOrchestratorPostgresPrimarySeen,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
-import {
-  ORCHESTRATOR_JOB_QUEUES,
-  OrchestratorJobs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { recordOrchestratorPostgresPrimarySeen } from "@opengeni/orchestrator/testing";
+import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   claimDueScheduledTaskFires,
   databaseClockMs,
@@ -25,7 +20,7 @@ import {
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -33,15 +28,11 @@ import {
 import {
   createScheduledTaskSynchronizer,
   type ScheduledTaskSynchronizer,
-} from "../src/orchestrator/scheduled-task-sync";
-import {
-  runScheduledTaskHandoverSweep,
-  startScheduledTaskHandoverSweep,
-} from "../src/orchestrator/scheduled-task-handover";
-import type {
-  ScheduledTaskTemporalPort,
-  TemporalScheduledTaskSchedule,
-} from "../src/orchestrator/scheduled-task-temporal-port";
+} from "@opengeni/orchestrator/schedules";
+import { runScheduledTaskHandoverSweep } from "@opengeni/orchestrator/testing";
+import { startScheduledTaskHandoverSweep } from "@opengeni/orchestrator/schedules";
+import type { ScheduledTaskTemporalPort } from "@opengeni/orchestrator/schedules";
+import type { TemporalScheduledTaskSchedule } from "@opengeni/orchestrator/testing";
 import {
   processTemporalScheduleCleanupClaims,
   scheduleCleanupDeleteInput,
