@@ -30,6 +30,7 @@ export * from "./setup-connection-requests";
 export * from "./app-server";
 export * from "./site-tool-data";
 export * from "./app-package-exports";
+export * from "./workspace-deletion-cleanup";
 export * from "./app-package-installs";
 export * from "./organization-connectors";
 import {
@@ -38,6 +39,10 @@ import {
 } from "./organization-connectors";
 import { siteSessionAccessFilter } from "./site-session-access";
 import { terminalTurnContentPayload, withTurnUsage } from "./turn-credit-usage";
+import {
+  recordWorkspaceDeletionCleanups,
+  type WorkspaceDeletionCleanupClaim,
+} from "./workspace-deletion-cleanup";
 export { turnUsageByTurn, withTurnUsage } from "./turn-credit-usage";
 import {
   decodeActivityXid,
@@ -4673,6 +4678,8 @@ export type DeleteWorkspaceIfQuiescentResult =
   | {
       status: "deleted";
       temporalScheduleCleanups: TemporalScheduleCleanupClaim[];
+      /** The workspace's objects outside Postgres, claimed for the caller to remove. */
+      externalCleanups: WorkspaceDeletionCleanupClaim[];
     }
   | {
       status:
@@ -4707,7 +4714,8 @@ export type WorkspaceDeleteInventoryKind =
   | "unsettled_sandbox_admissions"
   | "active_retained_processes"
   | "open_ptys"
-  | "temporal_schedules";
+  | "temporal_schedules"
+  | "external_objects";
 
 export type WorkspaceDeleteObservation = {
   phase: WorkspaceDeletePhase;
@@ -4796,6 +4804,8 @@ export async function deleteWorkspaceIfQuiescent(
     /** Internal closure only; checked against the locked account row. */
     accountDeletionRequestId?: string;
     beforeClosureCascade?: (tx: Database) => Promise<unknown>;
+    /** The configured object storage bucket; stored files are recorded for cleanup in it. */
+    objectBucket?: string | null;
   },
 ): Promise<DeleteWorkspaceIfQuiescentResult> {
   const transactionStartedAt = performance.now();
@@ -5241,11 +5251,31 @@ export async function deleteWorkspaceIfQuiescent(
               ${input.workspaceId}::uuid
             )
           `);
+          // The workspace row is locked against new children, so this is
+          // every object outside Postgres the cascade below orphans. An
+          // account deletion's closure records the same objects in its own
+          // inventory (beforeClosureCascade) and removes them itself.
+          const closureCascade = Boolean(
+            input.beforeClosureCascade &&
+            input.accountDeletionRequestId &&
+            account.closedByDeletion === input.accountDeletionRequestId,
+          );
+          const externalCleanups = closureCascade
+            ? []
+            : await recordWorkspaceDeletionCleanups(tx, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                objectBucket: input.objectBucket ?? null,
+                claimId: cleanupClaimId,
+              });
           observeWorkspaceDeletePhase(input.observer, {
             phase: "external_cleanup",
             outcome: "ok",
             durationSeconds: workspaceDeletePhaseDuration(externalCleanupStartedAt),
-            inventory: { temporal_schedules: schedules.length },
+            inventory: {
+              temporal_schedules: schedules.length,
+              external_objects: externalCleanups.length,
+            },
           });
           // Variable-set attachment guards intentionally prevent deleting a set
           // while any session still selects it. A workspace cascade owns both
@@ -5288,10 +5318,7 @@ export async function deleteWorkspaceIfQuiescent(
           // cascade, not between rows. Activity and retention constraint
           // triggers stay immediate.
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
-          if (
-            input.accountDeletionRequestId &&
-            account.closedByDeletion === input.accountDeletionRequestId
-          ) {
+          if (closureCascade) {
             await input.beforeClosureCascade?.(tx);
           }
           const deleted = await tx
@@ -5322,6 +5349,7 @@ export async function deleteWorkspaceIfQuiescent(
               ...cleanup,
               claimId: cleanupClaimId,
             })),
+            externalCleanups,
           };
         }),
     );

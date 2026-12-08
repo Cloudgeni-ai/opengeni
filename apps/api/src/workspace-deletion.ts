@@ -1,6 +1,5 @@
 import {
   deleteWorkspaceIfQuiescent,
-  listAppPackageExportKeys,
   nestedPostgresSqlState,
   safeDatabaseErrorFacts,
   type Database,
@@ -8,8 +7,8 @@ import {
 import type { ApiRouteDeps } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 
-import { dropSiteSqlDatabases, siteSqlSitesOfWorkspace } from "./site-sql/service";
 import { processTemporalScheduleCleanupClaims } from "./temporal-schedule-cleanup";
+import { processWorkspaceDeletionCleanupClaims } from "./workspace-deletion-cleanup";
 import { workspaceDeleteObserver } from "./workspace-delete-observability";
 
 export async function deleteWorkspaceForRequest(
@@ -23,17 +22,13 @@ export async function deleteWorkspaceForRequest(
   },
 ): Promise<void> {
   const observer = workspaceDeleteObserver(deps.observability, input);
-  // Site SQL rows in Postgres cascade with the workspace; the Durable Objects
-  // holding the data do not, so note them first and drop them after.
-  const siteSqlSites = input.beforeClosureCascade ? [] : await siteSqlSitesOfWorkspace(deps, input);
-  // Stored app package files: their rows cascade too, so note the objects.
-  const packageExports = input.beforeClosureCascade
-    ? []
-    : await listAppPackageExportKeys(deps.db, input.workspaceId).catch(() => [] as string[]);
   let deleted;
   try {
+    // The transaction records the workspace's objects outside Postgres (Site
+    // SQL Durable Objects, stored files), whose rows the cascade removes.
     deleted = await deleteWorkspaceIfQuiescent(deps.db, {
       ...input,
+      objectBucket: deps.objectStorage?.bucket ?? null,
       ...(observer ? { observer } : {}),
     });
   } catch (error) {
@@ -92,15 +87,15 @@ export async function deleteWorkspaceForRequest(
     },
     deleted.temporalScheduleCleanups,
   );
-  await dropSiteSqlDatabases(deps, siteSqlSites, { workspaceId: input.workspaceId });
-  await Promise.all(
-    packageExports.map((key) =>
-      deps.objectStorage?.deleteObject(key).catch((error: unknown) => {
-        deps.observability?.warn?.("A deleted workspace's app package file wasn't removed", {
-          workspaceId: input.workspaceId,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }),
-    ),
+  // Remove them now; what fails or is not reached stays recorded and the
+  // cleanup pump retries it.
+  await processWorkspaceDeletionCleanupClaims(
+    {
+      db: deps.db,
+      settings: deps.settings,
+      objectStorage: deps.objectStorage ?? null,
+      ...(deps.observability ? { observability: deps.observability } : {}),
+    },
+    deleted.externalCleanups,
   );
 }

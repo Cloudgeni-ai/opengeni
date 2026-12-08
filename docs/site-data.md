@@ -20,8 +20,8 @@ and SQL can turn on the optional per-Site database described in
 - Sites are never hard-deleted. Every `site_data_*` row cascades from its
   workspace and Site, so data is removed when the workspace is deleted. File
   bytes live under `workspaces/<workspace>/site-data/<site>/files/<file>` in
-  object storage and follow the same retention as Site HTML objects (they are
-  not swept on workspace deletion today; see Follow-ups).
+  object storage; deleting the workspace removes them through the durable
+  cleanup outbox (see "Workspace deletion" under Site SQL).
 
 ## Storage
 
@@ -603,16 +603,38 @@ part way the database may be empty or partly rebuilt: the error carries
 `details.partialRebuild: true` and says to run the reset again, which
 finishes the rebuild from the migrations.
 
-The Postgres rows cascade with their workspace. The Durable Objects do not:
-deleting a workspace notes its Site SQL databases first and then drops each
-one through the gateway (`reset`) after the deletion commits, best effort:
-four at a time, each call bounded to 5 seconds, none started after 20
-seconds, so a large workspace cannot hold the request. Site ids that failed
-or were not tried are logged in one structured line (`[site-sql] Site
-databases left in Durable Objects after workspace deletion`, with
-`workspaceId`, `failedSiteIds`, `skippedSiteIds` and the errors) and their
-data stays in its Durable Object. Durable, retried cleanup like the
-scheduled-task cleanup outbox is a follow-up.
+#### Workspace deletion
+
+The Postgres rows cascade with their workspace. The Durable Objects do not,
+and neither do stored files (Site Data files and app package files in object
+storage). The deletion transaction therefore records each of them in
+`workspace_deletion_cleanup_outbox` (migration 1908) before the cascade, in
+the same commit, claimed for the request deleting the workspace. Stored files
+are recorded even while object storage is not configured (with no bucket:
+they are in the deployment's bucket once it is configured again), since the
+cascade deletes their only addresses. Right after the commit that request
+drops each Site SQL database through the gateway (`reset`; four at a time,
+each call bounded to 5 seconds) and deletes each stored file (eight at a
+time, each removal bounded to 15 seconds). No removal starts more than 20
+seconds into the request or into a retry pass, across all the workspaces in
+it, so a large workspace or an object store that does not answer cannot hold
+the request or the pump; what was not started is released at once.
+
+A record is deleted once its object is gone. A reset counts only when the
+gateway confirms that no copy is left (`x-og-site-db-legacy-erase: erased`):
+when the database's frozen legacy (pre-EU) copy could not be erased yet
+(`pending`), or an earlier gateway release does not say, the record stays and
+a later attempt erases it. A failure, or a removal that timed out, releases
+the record with a backoff (30 seconds, doubling, at most an hour) and its
+error. Each API replica runs a retry pump
+(`apps/api/src/workspace-deletion-cleanup.ts`) that claims due records, so
+the data is removed even when the request, the gateway or object storage
+fails. Stopping the API stops the pump at once: removals in flight are
+abandoned (each is idempotent) and every record the pass holds is released,
+so shutdown waits only for that settlement. Records carry only the deleted
+workspace's object addresses; inside a workspace context a query sees only
+that workspace's records. An account closure keeps its own inventory of these
+objects and does not use the outbox.
 
 ### Statements
 
@@ -953,7 +975,6 @@ answered; a metering failure is logged and does not fail the call.
 
 ## Follow-ups
 
-- Sweep Site Data file objects on workspace deletion together with Site HTML.
 - Forward Site Data through `createOpenGeniSessionProxy` for embedded hosts
   that render Sites behind the session proxy (it is GET-only for Sites today).
 - `shadow`/`paid` billing with a reviewed rate; public, guest and anonymous
@@ -968,5 +989,4 @@ answered; a metering failure is logged and does not fail the call.
   queries); custom limit profiles have no Site SQL fields; a Postgres commit
   failure after a migration applied leaves the database one migration ahead
   until the next reset; blobs cannot be imported from JSON; a console view
-  of the database; durable, retried drops of Durable Objects after workspace
-  deletion through a cleanup outbox (today failures are only logged).
+  of the database.
