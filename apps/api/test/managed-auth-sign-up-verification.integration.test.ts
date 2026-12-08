@@ -336,15 +336,17 @@ describe("a link that was never valid never signs anyone in", () => {
 
       let forged: Promise<Response> | null = null;
       await shared!.admin.begin(async (tx) => {
-        await tx`select 1 from auth_users where id = ${user!.id} for update`;
+        const [holder] = await tx<Array<{ pid: number }>>`
+          select pg_backend_pid() as pid from auth_users where id = ${user!.id} for update`;
         forged = h.follow(new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`));
-        // Wait until the forged request's hook is blocked on the row lock.
-        for (let attempt = 0; ; attempt += 1) {
+        // Wait until the forged request's hook is blocked on this row lock.
+        const deadline = Date.now() + 30_000;
+        for (;;) {
           const [waiting] = await shared!.admin<Array<{ count: number }>>`
             select count(*)::int as count from pg_stat_activity
-             where wait_event_type = 'Lock' and query ilike '%from auth_users%for update%'`;
+             where ${holder!.pid}::int = any(pg_blocking_pids(pid))`;
           if (waiting!.count > 0) break;
-          if (attempt > 200) throw new Error("the forged request never reached the row lock");
+          if (Date.now() > deadline) throw new Error("the forged request never reached the lock");
           await Bun.sleep(25);
         }
         // The owner's own click commits first.
