@@ -47,10 +47,13 @@ CREATE TRIGGER session_turns_subscription_authority_fill
 -- the migration owner is NOSUPERUSER NOBYPASSRLS, so FORCE RLS is lifted for
 -- it and restored before commit. The ACCESS EXCLUSIVE lock the window takes
 -- excludes every other reader and writer until commit, so the tenancy fence
--- check is off for these two statements. The immutability trigger lets the
--- table owner give a NULL authority its value.
+-- check is off for these two statements, and so is the scheduled-turn
+-- immutability fence, which has no owner exemption (it would refuse a live
+-- scheduled turn's NULL authority getting its value). The generic
+-- immutability trigger lets the table owner give a NULL authority its value.
 ALTER TABLE session_turns NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE session_turns DISABLE TRIGGER session_tenancy_workspace_fence;
+ALTER TABLE session_turns DISABLE TRIGGER scheduled_turn_execution_immutable;
 UPDATE session_turns
 SET subscription_authority = '{"version":2,"personal":[]}'::jsonb
 WHERE status = 'queued' AND subscription_authority IS NULL;
@@ -58,6 +61,7 @@ UPDATE session_turns
 SET subscription_authority = '{"version":2,"personal":[]}'::jsonb
 WHERE status IN ('running', 'requires_action', 'recovering', 'waiting_capacity')
   AND subscription_authority IS NULL;
+ALTER TABLE session_turns ENABLE TRIGGER scheduled_turn_execution_immutable;
 ALTER TABLE session_turns ENABLE TRIGGER session_tenancy_workspace_fence;
 ALTER TABLE session_turns FORCE ROW LEVEL SECURITY;
 

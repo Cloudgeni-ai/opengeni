@@ -24,8 +24,10 @@ let prefix: string | null = null;
 const turns: Record<string, string> = {};
 
 /** One session with its initial turn, left in `status` with a NULL
- * subscription authority, as an install accepted it before v2 authority. */
-async function turnWithoutAuthority(label: string, status: string) {
+ * subscription authority, as an install accepted it before v2 authority.
+ * A scheduled turn also carries a schedule run, which puts it under the
+ * scheduled-turn immutability fence. */
+async function turnWithoutAuthority(label: string, status: string, scheduled = false) {
   const admin = owned!.admin;
   const [account] = await admin<{ id: string }[]>`
     insert into managed_accounts (name) values (${label}) returning id`;
@@ -51,13 +53,15 @@ async function turnWithoutAuthority(label: string, status: string) {
     createdEventPayload: {},
   });
   if (!started.turn) throw new Error("fixture session has no initial turn");
-  // Triggers off (replica role): the immutability trigger refuses this
-  // rewrite to anyone but the table owner.
+  // Triggers off (replica role): the immutability triggers refuse this
+  // rewrite to anyone but the table owner, and the run reference is not
+  // checked against a real schedule run (only the fence reads it).
   await admin.begin(async (sql) => {
     await sql`set local session_replication_role = replica`;
     await sql`update session_turns set subscription_authority = null, status = ${status},
       finished_at = case when ${status} in ('completed', 'failed', 'cancelled')
-        then now() else finished_at end
+        then now() else finished_at end,
+      scheduled_task_run_id = case when ${scheduled} then gen_random_uuid() else null end
       where id = ${started.turn!.id}`;
   });
   return started.turn.id;
@@ -80,6 +84,7 @@ beforeAll(async () => {
   for (const status of ["queued", "running", "recovering", "completed", "cancelled"]) {
     turns[status] = await turnWithoutAuthority(`before-1931-${status}`, status);
   }
+  turns.scheduled = await turnWithoutAuthority("before-1931-scheduled", "queued", true);
   await migrate(owned.ownerUrl);
 }, 900_000);
 
@@ -107,6 +112,7 @@ describe.skipIf(!realDatabase)("1931 backfill of live turns without subscription
       recovering: empty,
       completed: null,
       cancelled: null,
+      scheduled: empty,
     });
     const [constraint] = await owned!.admin<{ validated: boolean }[]>`
       select convalidated as validated from pg_constraint
@@ -114,15 +120,19 @@ describe.skipIf(!realDatabase)("1931 backfill of live turns without subscription
     expect(constraint?.validated).toBe(true);
   }, 60_000);
 
-  test("restores FORCE ROW LEVEL SECURITY and the tenancy fence", async () => {
+  test("restores FORCE ROW LEVEL SECURITY, the tenancy fence and the scheduled-turn fence", async () => {
     const [table] = await owned!.admin<{ forced: boolean }[]>`
       select relforcerowsecurity as forced from pg_class
       where relname = 'session_turns' and relnamespace = 'public'::regnamespace`;
     expect(table?.forced).toBe(true);
-    const [fence] = await owned!.admin<{ enabled: string }[]>`
-      select tgenabled as enabled from pg_trigger
+    const fences = await owned!.admin<{ name: string; enabled: string }[]>`
+      select tgname as name, tgenabled as enabled from pg_trigger
       where tgrelid = 'public.session_turns'::regclass
-        and tgname = 'session_tenancy_workspace_fence'`;
-    expect(fence?.enabled).toBe("O");
+        and tgname in ('session_tenancy_workspace_fence', 'scheduled_turn_execution_immutable')
+      order by tgname`;
+    expect(fences).toEqual([
+      { name: "scheduled_turn_execution_immutable", enabled: "O" },
+      { name: "session_tenancy_workspace_fence", enabled: "O" },
+    ]);
   }, 60_000);
 });
