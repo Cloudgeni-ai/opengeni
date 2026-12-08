@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
@@ -4143,12 +4143,12 @@ export function registerBrowserSessionRoutes(
       });
       if (device.state !== "connected") {
         unavailable("disconnected");
-        throw new BrowserSessionStateError("Attached browser is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
         unavailable("machine_unavailable");
-        throw new BrowserSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         unavailable("no_workspace_root");

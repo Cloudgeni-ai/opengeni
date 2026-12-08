@@ -8,7 +8,7 @@ install them through cloud-init; they also work by hand.
 | --- | --- |
 | `sync.sh` | Installs itself with a timer. Every 5 minutes it updates itself and the adapter from the bucket, fetches each of the machine's roles (its settings and its script) and runs the script again when either changed. Roles run in order; a failed one is retried on the next run. |
 | `opengeni-vm.sh` | The Opengeni VM: k3s, the Helm chart's single-node profile with compute-control, Caddy with Let's Encrypt, and each compute host's first certificate (its authority's key stays on this machine). |
-| `sandbox-host.sh` | A compute host: fetches and checks the host bundle, takes its first certificate from its secret, and installs the host agent on a state disk. A new bundle is installed in place; sandboxes keep running. A root may add `BLOCK` (space-separated ranges) to its settings for its guests to be refused, as azure-vm does for Azure's WireServer. |
+| `sandbox-host.sh` | A compute host: fetches and checks the host bundle, takes its first certificate from its secret, and installs the host agent on a state disk. A new bundle is installed in place; sandboxes keep running. A root may add `BLOCK` (space-separated ranges) to its settings for its guests to be refused, as azure-vm does for Azure's WireServer, and `HOST_ARGS` for further host agent flags, as aws-vm's `host_args` does. |
 | `cloud/<cloud>.sh` | The cloud adapter, the only cloud-specific part. |
 | `templates/` | The roles' settings and the user data, rendered by the Terraform roots. |
 

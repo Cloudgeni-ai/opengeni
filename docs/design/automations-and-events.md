@@ -69,6 +69,11 @@ MCP source the trigger also holds the subscription arguments the server's
 4. **Matching happens when the event is stored.** In the same transaction,
    active triggers on that source are evaluated and matches are queued in the
    automation's **event inbox**. A dispatcher turns inbox rows into runs.
+   A dispatcher that claims runs to start keeps the automation due a minute
+   later (`dispatch_start_deadline_at`, migration 1916): if it dies before
+   starting them or recording that the start failed, the next claim returns
+   the same pending runs, and their producer keys make a repeated start one
+   run. The deadline never holds a new event back.
 5. **Run policy.** Per automation:
    - *Batching*: the dispatcher waits about 3 seconds after the first pending
      event so a burst (a push with many commits, a bulk edit) becomes one run.
@@ -163,6 +168,14 @@ deliveries (bad signature, stale timestamp) are logged without their body and
 answer 401; a body the adapter cannot read is stored as `failed` and answers
 400, so it can be replayed after an adapter fix. A disabled source stores the
 delivery as `ignored`.
+
+A body digest key (a delivery whose sender gave it no id of its own) only
+tells a retry from its original: it deduplicates within 24 hours
+(`BODY_HASH_DEDUPE_WINDOW_MS`). The same body arriving later is a new event,
+so a webhook that sends the identical payload every day still fires every
+day; the older delivery keeps its row under a retired key. A key the sender
+gave (a delivery id, `webhook-id`, Slack's event id) deduplicates for as long
+as the delivery is kept.
 
 #### Custom webhooks
 
@@ -259,6 +272,22 @@ has.
   - Events: issues, issue and review comments, pull requests, reviews, pushes,
     check runs and suites, workflow runs, releases. The logins of the
     deployment's own Apps (`<slug>[bot]`) mark own events.
+  - **Missed deliveries are asked for again.** GitHub does not retry a
+    failed webhook by itself; it keeps every delivery attempt of an App for
+    three days and redelivers one on request, with its original
+    `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
+    `github_webhook_reconciliations`, migration 1915) reads the App's
+    attempts back to where its last pass found everything settled and asks
+    again for each delivery none of whose attempts succeeded and whose
+    latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
+    is not repeated. Its wait is one minute after the latest attempt,
+    doubling with each attempt GitHub lists, so a delivery lost while
+    Opengeni was down arrives soon after it is back, and stored deliveries
+    skip a redelivery by its id. Only the deployment's own App, and only
+    while it sends its webhooks here; a host that provides the App
+    (`githubAppApi`) owns its redelivery. A delivery that fails for one of
+    its workspaces still reaches the others and then answers 5xx, so that
+    workspace gets it again.
 - **Slack**: the existing Slack events receiver keeps its conversational
   behaviour and additionally records the callback for the workspace the Slack
   team is installed in (the bot's home), when that workspace has a Slack
@@ -284,6 +313,8 @@ has.
   - Recording never affects the conversation: a failure is logged and the
     callback is handled as before. A failure for one workspace never stops
     the others.
+  - Slack offers no redelivery: it retries a callback that got no 2xx three
+    times within about an hour, and its event id deduplicates the retries.
 - **Gmail**: one person's mailbox, read with the Gmail connection their chats
   use. Gmail only pushes changes through an operator-owned Pub/Sub topic, so
   instead of depending on that setup the source has a **feed**: Opengeni reads
@@ -314,6 +345,12 @@ has.
   the feed retries every 15 minutes and the first good read unblocks them.
   Other failures back off and block after an hour. Adding another app of this
   kind is one adapter.
+- **One read writes at a time.** Each claim of a feed (and of an MCP Events
+  subscription) increments its `claim_generation` (migrations 1909 and
+  1910). A read writes its deliveries and position, and finishes, only while
+  its claim is still the latest: a read that stalled past its lease and was
+  taken over by another replica can neither store what it read nor move the
+  position back, and stops. Each delivery a read records renews its lease.
 
 ### GitHub (your connection)
 
@@ -369,9 +406,16 @@ are the facts workspace webhooks already send, by the same type names.
   the owner's row security, so a trigger only ever sees what its owner may
   see (their own recordings and chats and those shared with the workspace;
   workspace usage for administrators, a member's usage for that member).
-  Facts are stamped when written, not when committed, so each read looks
-  back 10 minutes and skips events the source already stored; the first read
-  only learns where "now" is.
+  Facts are stamped when written, not when committed, so the feed's position
+  is a transaction, not a time: each fact records the transaction that wrote
+  it (`writer_xact_id`, migrations 1911 to 1914), and a read keeps the oldest
+  transaction still running when it read (`pg_snapshot_xmin`). Every fact it
+  could not see yet was written by that transaction or a later one, so the
+  next read starts there, however long a writer stayed open, and skips what
+  the source already stored. A full page moves the position only to its last
+  fact's writer. The first read only learns where "now" is. A position the
+  earlier, time-based release stored is read once from its old 10-minute
+  look-back for facts written before the migration.
 - **Private events stay with the owner.** Each event's `data.visibility` says
   whether everyone in the workspace may see it (`workspace`) or only the
   owner (`private`: their Only me meeting or chat, an Only me App, a member's

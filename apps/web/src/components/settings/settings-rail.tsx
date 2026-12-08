@@ -444,6 +444,7 @@ export function useSettingsRail(input: {
       searchOnly.push({
         id: tab.id,
         label: tab.searchLabel ?? tab.label,
+        ...(tab.searchKeywords ? { keywords: tab.searchKeywords } : {}),
         icon: tab.icon,
         link: tab.link,
         location: `${scope} · ${place.label}`,
@@ -492,7 +493,6 @@ export function useSettingsRail(input: {
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -522,12 +522,15 @@ export function useSettingsRail(input: {
       const tab = settingsTab(section);
       return tab ? [tab] : [];
     };
+    const usageTab = settingsTab("usage", "Your usage");
     const ownItems = [
       ...row("general"),
       ...row("access"),
       ...placeRow(
+        // Spend leads, so the Usage row opens it; Your usage (a person's limit
+        // and the budget) stays a tab, and section=usage links still open it.
+        // Members can't open Insights, so for them Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
-          settingsTab("usage", "Your usage"),
           listsInsights && {
             id: `workspace:${insights}`,
             label: "Spend",
@@ -558,6 +561,13 @@ export function useSettingsRail(input: {
               />
             ),
           },
+          // Behind Spend, "spend" and "cost" find the Usage row, not Your usage.
+          listsInsights
+            ? usageTab && {
+                ...usageTab,
+                searchKeywords: ["budget", "limit", "monthly", "your usage"],
+              }
+            : usageTab,
         ]),
         "Workspace",
         searchOnly,

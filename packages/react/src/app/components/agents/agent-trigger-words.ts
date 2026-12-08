@@ -18,7 +18,11 @@ import {
 
 import { automationScheduleWords } from "../../../components/automations/automation-model";
 import type { OpenGeniText } from "../../../messages/runtime";
-import { AGENT_TRIGGER_REPOSITORY_FIELD } from "./agent-trigger-model";
+import {
+  AGENT_TRIGGER_REPOSITORY_FIELD,
+  githubMentionSays,
+  waitsForGitHubMention,
+} from "./agent-trigger-model";
 
 /* ----------------------------------------------------------------------------
    One trigger, whatever it was saved or suggested as.
@@ -133,9 +137,7 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
   const has = (type: string) => types.includes(type);
   const repositories = conditionValue(listen.conditions, AGENT_TRIGGER_REPOSITORY_FIELD);
   const where = repositories.length > 0 ? ` in ${listWords(repositories)}` : "";
-  const mentionsApp = listen.conditions.some(
-    (condition) => condition.field.trim() === "data.comment.mentions_app",
-  );
+  const mentionsApp = waitsForGitHubMention(listen.conditions);
   if (types.length === 1 && has("issues.labeled")) {
     const labels = conditionValue(listen.conditions, "data.label");
     return labels.length > 0
@@ -154,8 +156,16 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
     types.every(
       (type) => type === "issue_comment.created" || type === "pull_request_review_comment.created",
     )
-  )
-    return `someone mentions ${context.agentName} on a pull request${where}`;
+  ) {
+    // The comment has to mention the GitHub App by its own handle, which
+    // GitHub neither suggests nor links: say it, and the name it must add.
+    const handle = context.githubMention?.trim();
+    if (!handle) return `someone mentions ${context.agentName} on a pull request${where}`;
+    const says = githubMentionSays(listen.conditions);
+    return says
+      ? `someone mentions ${handle} and says “${says}” on a pull request${where}`
+      : `someone mentions ${handle} on a pull request${where}`;
+  }
   if (types.length === 1 && has("Issue.create")) return "a Linear issue is created";
   if (types.length === 1 && has("message.posted")) return "someone posts in a Slack channel";
   // The event catalog's own wording for anything else ("A chat stopped with an error").
@@ -171,6 +181,8 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
 export interface AgentTriggerSentenceContext {
   agentName: string;
   now: Date;
+  /** The GitHub App's handle ("@opengeni-ai"), once the workspace's GitHub status is read. */
+  githubMention?: string | null | undefined;
   /** The catalog's description of an event type on a source, once read. */
   eventDescription?: ((sourceId: string, eventType: string) => string | undefined) | undefined;
 }
@@ -195,8 +207,9 @@ export function agentTriggerScheduleWords(
 
 /**
  * One trigger as a sentence: "When an issue in acme/api gets the label bug",
- * "When someone mentions Bug fixer on a pull request", "Every Monday at
- * 09:00 Oslo time, on acme/api". Never a raw event name.
+ * "When someone mentions @opengeni-ai and says “Bug fixer” on a pull
+ * request", "Every Monday at 09:00 Oslo time, on acme/api". Never a raw
+ * event name.
  */
 export function agentTriggerSentence(
   t: OpenGeniText,
@@ -220,6 +233,131 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
         `${listen.eventTypes.join(", ")}${listen.sourceName ? ` from ${listen.sourceName}` : ""}`,
     )
     .join("; ");
+}
+
+/* ----------------------------------------------------------------------------
+   Repositories: where its GitHub triggers start it.
+   -------------------------------------------------------------------------- */
+
+/** The values a repository condition compares with, as saved (a list) or typed (comma-separated). */
+function repositoryConditionValues(condition: Condition): unknown[] {
+  const list = condition.op === "in" || condition.op === "not_in";
+  const raw = condition.value;
+  if (Array.isArray(raw)) return raw;
+  return typeof raw === "string" && list ? raw.split(",").map((entry) => entry.trim()) : [raw];
+}
+
+/**
+ * Whether a condition lets an event from this repository (`owner/name`)
+ * through, with the server's meaning of every operator (`eventConditionHolds`
+ * in core's event-triggers/matching.ts): a GitHub event always names its
+ * repository, and `contains` ignores case.
+ */
+export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
+  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
+  const named = repositoryConditionValues(condition).some(
+    (value) => (typeof value === "number" ? String(value) : value) === fullName,
+  );
+  switch (condition.op) {
+    case "exists":
+      return true;
+    case "not_exists":
+      return false;
+    case "equals":
+    case "in":
+      return named;
+    case "not_equals":
+    case "not_in":
+      return !named;
+    case "contains":
+      return (
+        typeof condition.value === "string" &&
+        fullName.toLowerCase().includes(condition.value.toLowerCase())
+      );
+    default:
+      return true;
+  }
+}
+
+/**
+ * A trigger's GitHub events without their repository conditions: what starts
+ * it, wherever. Only the events that get through for `fullName`, when given.
+ * Null when it listens to nothing on GitHub (there).
+ */
+export function agentTriggerGitHubShapeAnywhere(
+  shape: AgentTriggerShape,
+  fullName?: string,
+): AgentTriggerShape | null {
+  const listens = shape.listens
+    .filter(
+      (listen) =>
+        listen.sourceKind === "github" &&
+        (fullName === undefined ||
+          listen.conditions.every((condition) => repositoryConditionHolds(condition, fullName))),
+    )
+    .map((listen) => ({
+      ...listen,
+      conditions: listen.conditions.filter(
+        (condition) => condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD,
+      ),
+    }));
+  return listens.length > 0 ? { schedule: null, listens, repositories: [] } : null;
+}
+
+export interface AgentRepositoryTrigger {
+  shape: AgentTriggerShape;
+  /** The trigger is switched on. */
+  on: boolean;
+  /**
+   * What starts it, in words, given only its GitHub events that get through
+   * for one repository: "someone mentions @opengeni-ai on a pull request".
+   */
+  words: (events: AgentTriggerShape) => string;
+}
+
+export interface AgentRepositoryCoverage {
+  /** `owner/name`. */
+  fullName: string;
+  /** What starts the agent for this repository, from its switched-on triggers. */
+  startedBy: string[];
+}
+
+/**
+ * Where an agent's GitHub triggers work: each repository the GitHub
+ * connection reaches, with what starts the agent there. Each switched-on
+ * trigger says only its events whose repository conditions hold for that
+ * repository, as the server matches them, so one trigger with differently
+ * narrowed events never claims an event the server would drop. Null when the
+ * agent has no GitHub trigger, so nothing on GitHub starts it anywhere.
+ */
+export function agentRepositoryCoverage(
+  repositories: readonly { fullName: string }[],
+  triggers: readonly AgentRepositoryTrigger[],
+): AgentRepositoryCoverage[] | null {
+  const onGitHub = triggers.filter((trigger) =>
+    trigger.shape.listens.some((listen) => listen.sourceKind === "github"),
+  );
+  if (onGitHub.length === 0) return null;
+  return repositories.map((repository) => ({
+    fullName: repository.fullName,
+    startedBy: [
+      ...new Set(
+        onGitHub.flatMap((trigger) => {
+          const events = trigger.on
+            ? agentTriggerGitHubShapeAnywhere(trigger.shape, repository.fullName)
+            : null;
+          return events ? [trigger.words(events)] : [];
+        }),
+      ),
+    ],
+  }));
+}
+
+/** A repository's row: "Starts when a pull request opens, or someone mentions @opengeni-ai on a pull request". */
+export function agentRepositoryStartsWords(startedBy: readonly string[]): string {
+  return startedBy.length === 0
+    ? "Nothing starts it here"
+    : `Starts when ${startedBy.join(", or ")}`;
 }
 
 /* ----------------------------------------------------------------------------
@@ -290,7 +428,10 @@ export const AGENT_TRIGGER_OUTCOMES = [
 export type AgentTriggerOutcome = (typeof AGENT_TRIGGER_OUTCOMES)[number];
 
 /** What each outcome card says, and whether it listens on GitHub. */
-export function agentTriggerOutcomeCards(agentName: string): {
+export function agentTriggerOutcomeCards(
+  agentName: string,
+  githubMention?: string | null,
+): {
   value: AgentTriggerOutcome;
   title: string;
   description: string;
@@ -318,7 +459,9 @@ export function agentTriggerOutcomeCards(agentName: string): {
     {
       value: "mentioned",
       title: "Someone mentions it",
-      description: `A comment on a pull request that says “${agentName}”.`,
+      description: githubMention?.trim()
+        ? `A comment on a pull request that mentions ${githubMention.trim()} and says “${agentName}”.`
+        : `A comment on a pull request that says “${agentName}”.`,
       github: true,
     },
   ];

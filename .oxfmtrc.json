@@ -18,6 +18,8 @@
     "**/fixtures/**",
     "**/evidence/**",
     "packages/artifact-kernel-wasm-*/dist/**",
-    "agent/**"
+    "agent/**",
+    "packages/runtime/src/bundled_default_skills/visualize/assets/helpers.html",
+    "packages/runtime/src/bundled_default_skills/visualize/assets/lucide.html"
   ]
 }

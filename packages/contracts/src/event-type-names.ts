@@ -37,6 +37,7 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       "recording.transcript.current_changed": "Meeting transcript replaced",
       "recording.speakers.updated": "Meeting speakers changed",
       "recording.notes.updated": "Meeting notes saved",
+      "recording.images.updated": "Meeting images changed",
       "recording.deleted": "Meeting recording deleted",
       "app.record.added": "App record added",
       "app.record.changed": "App record changed",

@@ -16,6 +16,7 @@ import {
   type CreditRequired,
 } from "@opengeni/react/app/components/credit-required-gate";
 import { OrganizationBillingPage } from "../src/components/organization/billing-page";
+import { groupBillingNotices } from "@opengeni/react/app/lib/inbox-billing";
 import { BillingInboxSection } from "../src/components/billing-inbox";
 import { OrganizationDirectoryProvider } from "../src/components/organization/organization-directory";
 import { previewPlan, previewPlans, previewReceipts } from "../src/dev/subscription-plans-preview";
@@ -224,10 +225,10 @@ const rootRoute = createRootRoute({
                   <RefusedRequestPreview />
                 ) : inbox ? (
                   <BillingInboxSection
-                    notifications={inboxNotices}
+                    groups={groupBillingNotices(inboxNotices)}
                     workspaces={[{ id: workspaceId, accountId }]}
-                    markRead={async () => {}}
                     onOpen={() => {}}
+                    onDismiss={() => {}}
                   />
                 ) : composer ? (
                   <EmptyCreditsNotice

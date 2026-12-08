@@ -550,11 +550,15 @@ function AgentTriggerDialogBody({
         : shape;
     return agentTriggerConfirmation({
       agentName: agent.name,
-      sentence: agentTriggerSentence(t, withRepositories, { agentName: agent.name, now }),
+      sentence: agentTriggerSentence(t, withRepositories, {
+        agentName: agent.name,
+        now,
+        githubMention: context.githubStatus?.mentionHandle,
+      }),
       outcome,
     });
   })();
-  const outcomeCards = agentTriggerOutcomeCards(agent.name);
+  const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
   // An outcome shows only what it needs (a repository for GitHub and a schedule);
   // the note and chat choice stay on Other events and the full form.
   const advanced = outcome === null || outcome === "other";

@@ -220,9 +220,56 @@ export function agentTriggerOffers(input: {
   );
 }
 
-/** How people start an agent from a pull request comment. */
-export function mentionHint(agentName: string, productName = "Opengeni"): string {
-  return `A comment that mentions ${productName} and says “${agentName}”`;
+type MentionCondition = { field: string; op: string; value?: unknown };
+
+/** Whether conditions wait for a comment that mentions Opengeni's GitHub App. */
+export function waitsForGitHubMention(conditions: readonly MentionCondition[]): boolean {
+  return conditions.some(
+    (condition) =>
+      condition.field.trim() === "data.comment.mentions_app" &&
+      condition.op === "equals" &&
+      condition.value === true,
+  );
+}
+
+/** What such a comment must also say (the agent's name), when the trigger names one. */
+export function githubMentionSays(conditions: readonly MentionCondition[]): string | null {
+  const found = conditions.find(
+    (condition) => condition.field.trim() === "data.comment.body" && condition.op === "contains",
+  );
+  const said = typeof found?.value === "string" ? found.value.trim() : "";
+  return said || null;
+}
+
+/**
+ * How people start an agent from a pull request comment. `githubMention` is
+ * the GitHub App's handle ("@opengeni-ai", `GitHubAppInfo.mentionHandle`):
+ * GitHub neither suggests nor links an App's handle, so the hint spells it
+ * out. Without it (an older server, or GitHub's status not read yet) the hint
+ * names the product. `agentName` is null when any mention starts the agent.
+ */
+export function mentionHint(
+  agentName: string | null,
+  productName = "Opengeni",
+  githubMention?: string | null,
+): string {
+  const who = githubMention?.trim() || productName;
+  return agentName
+    ? `A comment that mentions ${who} and says “${agentName}”`
+    : `A comment that mentions ${who}`;
+}
+
+/** The hint for a suggested trigger that waits for a mention; null for any other. */
+export function suggestionMentionHint(
+  suggestion: Pick<AgentTemplateTrigger, "triggers">,
+  productName = "Opengeni",
+  githubMention?: string | null,
+): string | null {
+  const listening = suggestion.triggers.find((trigger) =>
+    waitsForGitHubMention(trigger.conditions ?? []),
+  );
+  if (!listening) return null;
+  return mentionHint(githubMentionSays(listening.conditions ?? []), productName, githubMention);
 }
 
 /** Offers shown at once, so the section stays to its essentials. */

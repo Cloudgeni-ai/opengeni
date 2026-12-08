@@ -28,9 +28,15 @@ import {
   githubAppMissingSettings,
   listGitHubAppRepositories,
   listGitHubAppRepositoryBranches,
+  listGitHubAppWebhookDeliveries,
+  redeliverGitHubAppWebhookDelivery,
   setGitHubAppWebhookUrl,
 } from "@opengeni/github";
-import type { ApiRouteDeps, GitHubAppWebhookPort } from "@opengeni/core";
+import type {
+  ApiRouteDeps,
+  GitHubAppWebhookPort,
+  GitHubWebhookRedeliveryPort,
+} from "@opengeni/core";
 import {
   createGitHubRepositoryCatalog,
   type GitHubRepositoryCatalog,
@@ -69,6 +75,31 @@ export function githubAppWebhookPort(
   return {
     getWebhookSetup: async () => await getGitHubAppWebhookSetup(settings),
     setWebhookUrl: async ({ url }) => await setGitHubAppWebhookUrl(settings, { url, secret }),
+  };
+}
+
+/**
+ * This deployment's own GitHub App's delivery record, for the webhook
+ * reconciler; null when a host provides the App (and its webhooks) or the
+ * App isn't configured.
+ */
+export function githubWebhookRedeliveryPort(
+  deps: Pick<ApiRouteDeps, "githubAppApi" | "settings">,
+): GitHubWebhookRedeliveryPort | null {
+  if (deps.githubAppApi) return null;
+  const { settings } = deps;
+  const appId = settings.githubAppId?.trim();
+  if (!appId || !settings.githubAppPrivateKey?.trim() || !settings.githubWebhookSecret?.trim()) {
+    return null;
+  }
+  return {
+    appId,
+    getWebhookUrl: async () => (await getGitHubAppWebhookSetup(settings)).webhookUrl,
+    listAttempts: async (cursor) => {
+      const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
+      return { attempts: page.attempts, nextCursor: page.nextCursor };
+    },
+    redeliver: async (attemptId) => await redeliverGitHubAppWebhookDelivery(settings, attemptId),
   };
 }
 

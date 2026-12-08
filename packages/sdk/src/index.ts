@@ -2022,6 +2022,8 @@ export type {
   ProposeRigChangeRequest,
   WorkspaceMember,
   WorkspaceMemberCandidate,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   PreviewSkillImportRequest,
   ApiIntegrationAuthPreview,
   ApiIntegrationInstallationSummary,

@@ -14,13 +14,27 @@ the PR instead of failing a batch of PRs:
 
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
+- React warnings: whenever the change impacts any React unit test (the full
+  impacted set, not the capped sample below), or a React unit test imports or
+  names a changed file, or a file a changed workspace `package.json` can
+  change (that workspace's files and every file importing it by name, even
+  when its exports no longer resolve), through the import graph below (React
+  tests also import packages React does not declare, such as
+  `@opengeni/events`), the **PR React warning-free tests** job runs Batch's
+  whole `bun run test:react:clean`
+  gate at Batch's test concurrency, beside the fast checks. A React runtime
+  warning, such as an update not wrapped in `act`, then fails the PR instead
+  of a batch.
 - Unit tests: the PR's own added or changed test files always run (up to 120;
   more get a warning), whatever the plan's mode, so a workflow, root-file or
   dependency-patch change that makes Batch run everything no longer defers
   them. Closure suites that lock an aggregate (the composed system prompt)
   always run for a prompt edit (any module the prompt composition imports),
-  and otherwise when the change is near them in the dependency graph. Then a
-  sample of at most 40 files
+  and otherwise when the change is near them in the dependency graph. A
+  changed file that at most 5 other unit test files import or name directly
+  has those tests run too (up to 40 files and 120 estimated seconds), so a
+  module's own few tests are not lost among a shared module's hundreds. Then
+  a sample of at most 40 files
   and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
   symbol or phrase the diff changed, then tests by dependency distance to the
   change (imports, and files a test names by path outside comments, such as a

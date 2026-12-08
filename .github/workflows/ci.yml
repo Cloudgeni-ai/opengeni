@@ -873,6 +873,13 @@ jobs:
       - name: Install dependencies
         run: bun packages/testing/src/acquisition-diagnostics.ts -- bun install --frozen-lockfile
 
+      # Tests that evaluate alert rules use the real promtool; they never
+      # download it themselves.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
+
       - name: Download exact impact plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1720,6 +1727,13 @@ jobs:
               exit 1
             fi
           done
+
+      # Both pinned Prometheus engines, so the alert-rule tests never download
+      # one while they run.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0 promtool-2.55.1
 
       - name: Run deployment tests
         run: |
@@ -2656,24 +2670,16 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Wait for exact artifact runtime inputs
+      # Ready means downloaded: the run's artifact listing can show the
+      # artifact before a lookup by name finds it, so the wait downloads it
+      # itself by the listed id and checks its digest.
+      - name: Wait for and download exact artifact runtime inputs
         id: runtime_inputs
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs"
-
-      - name: Download exact artifact runtime inputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ steps.runtime_inputs.outputs.artifact_name }}
-          path: ${{ runner.temp }}/artifact-runtime
-          # Find the artifact through the REST listing the wait just read. The
-          # action's default lookup lags that listing and answered "Artifact
-          # not found" right after the wait reported it ready.
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs" --path "$RUNNER_TEMP/artifact-runtime"
 
       - name: Build headless sandbox image
         id: sandbox_image
@@ -2753,22 +2759,16 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Wait for exact artifact runtime inputs
+      # Ready means downloaded: the run's artifact listing can show the
+      # artifact before a lookup by name finds it, so the wait downloads it
+      # itself by the listed id and checks its digest.
+      - name: Wait for and download exact artifact runtime inputs
         id: runtime_inputs
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs"
-
-      - name: Download exact artifact runtime inputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ steps.runtime_inputs.outputs.artifact_name }}
-          path: ${{ runner.temp }}/artifact-runtime
-          # The same REST listing as the wait; see the headless sandbox image.
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs" --path "$RUNNER_TEMP/artifact-runtime"
 
       - name: Build desktop sandbox image
         id: desktop_image

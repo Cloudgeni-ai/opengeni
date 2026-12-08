@@ -468,6 +468,14 @@ describe("browser analytics configuration", () => {
     expect(settings.analyticsReoClientId).toBeUndefined();
   });
 
+  test("stored command output redaction defaults off and parses the rollout flag", () => {
+    expect(withEnv({}, () => getSettings()).storedCommandOutputRedactionEnabled).toBe(false);
+    expect(
+      withEnv({ OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED: "true" }, () => getSettings())
+        .storedCommandOutputRedactionEnabled,
+    ).toBe(true);
+  });
+
   test("child lifecycle notices default on and parse the rollout flag", () => {
     expect(withEnv({}, () => getSettings()).childLifecycleNoticesEnabled).toBe(true);
     expect(

@@ -428,6 +428,7 @@ secret and a subset of:
 | `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs; `errorCode: "superseded"` means a newer version replaced it |
 | `recording.transcript.current_changed` / `recording.speakers.updated` | Someone switched the shown transcript version, or named, moved or edited speakers and text |
 | `recording.notes.updated` | Someone, or an agent, saved a meeting's written-up notes |
+| `recording.images.updated` | An image was added to or removed from a meeting; `data` has `imageId`, `imageChange` (`added` or `removed`) and `imageCount` |
 | `recording.deleted` | A recording and its audio, transcripts and speaker matches were deleted |
 | `app.record.added` / `app.record.changed` / `app.record.removed` | A record was added to, changed in or removed from an App's collection (one event per record). `data` has `appId`, `collection`, `change`, `recordId`, `recordKey`, `version` and, when everyone who can open the App may read it and it is at most 4 KB, `record`; otherwise `recordWithheld` or `recordTruncated` is set. Bulk imports send none; putting the same data again sends none |
 | `app.sql.changed` | Rows were written to an App's SQL database: `data` has `appId`, `rowsWritten` and the saved `query` that wrote, if one did. Sent after the App's database commits, best effort |

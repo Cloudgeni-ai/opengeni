@@ -58,6 +58,20 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Workspace list pages (1893, 1917)
+
+Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds
+`workspaces_account_created_idx` on `(account_id, created_at, id)`
+concurrently, so it takes no write lock. `1917_organization_workspace_page.sql`
+creates `opengeni_private.list_organization_workspace_page_v1`, which selects
+one page of an organization's shared workspaces on that index, and grants it
+to nobody: the previous release refuses a runtime grant on a definer it does
+not know. Until a later migration grants it, an organization key's
+`GET /v1/workspaces?view=page` reads the organization's workspace inventory
+for each page, as the complete list always has. Grant it in a rolling
+migration once a release containing 1917 is the pinned previous release
+([expand/contract](migrations-expand-contract.md)). No configuration is needed.
+
 ## Owner routines and the caller's temporary schema (1866, 1867, 1868)
 
 Both migrations are rolling. Routines the migration owner owns run as the
@@ -2649,6 +2663,15 @@ from `GET /v1/image-proxy/ticket` and appends it to proxy URLs; tickets are
 signed with a key derived from the Better Auth secret (or the delegation or
 integration state secret), and without one the ticket route answers 404.
 
+Stock chat visualizations make no third-party browser request: their
+stylesheet and helper libraries (Floating UI and Lucide, at versions pinned in
+the repository) are inlined into the document the frame host renders, so a
+deployment whose users' browsers cannot reach public CDNs still shows tooltips
+and icons. HTML an agent writes may itself load a library from a public CDN
+(the bundled visualize Skill suggests version-pinned ones and asks the agent to
+keep visualizations working without them where practical); where browsers
+cannot reach that host, only that resource fails.
+
 The API compresses JSON responses and leaves SSE and other streaming transports
 uncompressed.
 
@@ -3430,6 +3453,109 @@ docker build -f agent/crates/opengeni-relay/Dockerfile -t opengeni-relay agent
 For production Helm releases that enable Connected Machines, pin the
 `opengeni-relay` image by digest as well as tag, the same way API, worker, web,
 and migration images are pinned.
+
+### Verifying release images and the chart
+
+Release images and the official chart carry GitHub artifact attestations:
+SLSA build provenance signed keylessly through Sigstore with the release
+workflow's short-lived GitHub OIDC identity. No long-lived signing key exists.
+Each attestation is bound to an exact digest and is stored both in GitHub's
+attestation store and as an OCI referrer next to the artifact in the registry.
+
+Only versions published by `release.yml` or `release-embedded.yml` (those with
+a `release-bom.json`) are attested by the release workflows. Canary charts
+and `canary-sha-*` images are not, apart from the main CI provenance on the
+sandbox, relay and desktop canaries that a release may promote. Releases built before attestation was added carry none, and a hotfix
+can still reuse an image built by such an earlier candidate: verify every
+digest in the BOM, and treat one without an attestation as unverified.
+
+| Artifact | Digest source | Signing workflow |
+| --- | --- | --- |
+| The BOM images (`opengeni-api`, `-worker`, `-web`, `-relay`, `-sandbox`, `-artifact-materializer`, `-artifact-outbox-dispatcher`, and `-app-runtime` when the release ships it; migrations reuse the API image) | `images[].digest` in `release-bom.json` | `.github/workflows/release-candidate.yml`, or `.github/workflows/ci.yml` for a promoted main CI image |
+| `opengeni-desktop` (the chart's default `desktop.imageRef`) | the digest in the packaged chart's `values.yaml` | `.github/workflows/release-candidate.yml`, or `.github/workflows/ci.yml` when promoted |
+| Helm chart `charts/opengeni/opengeni` | `chart.manifestDigest` in `release-bom.json` | `.github/workflows/release.yml` or `.github/workflows/release-embedded.yml` |
+
+Images are attested by the candidate run that built them, before its receipt
+exists; release publication promotes those same digests and attests only the
+chart, whose OCI manifest is created by the final release job. A hotfix that
+reuses an image by digest keeps the attestation of the earlier candidate run
+that built it, if that run attested it. A sandbox, relay or desktop image
+promoted from main CI (see "Promoted main CI images" above) keeps the
+provenance main CI signed: certificate identity
+`https://github.com/Cloudgeni-ai/opengeni/.github/workflows/ci.yml@refs/heads/main`,
+stored in GitHub's attestation store only (not as an OCI referrer). The
+release's `release-candidate-reuse.json`, attested by the candidate run, lists
+each promoted digest. Every release signing workflow runs from an
+`opengeni-release-head-<40-hex controller SHA>` tag, so the certificate identity
+is `https://github.com/Cloudgeni-ai/opengeni/<workflow path>@refs/tags/opengeni-release-head-<sha>`
+and the issuer is `https://token.actions.githubusercontent.com`. Attestations
+describe how and from which source an artifact was built. They are not
+`cosign sign` signatures, so `cosign verify` finds nothing; use the commands
+below.
+
+Verify with the GitHub CLI (fetches the attestation from GitHub; needs
+`gh auth login`):
+
+```bash
+gh attestation verify \
+  oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> \
+  --repo Cloudgeni-ai/opengeni \
+  --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
+
+gh attestation verify \
+  oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni@sha256:<chart.manifestDigest> \
+  --repo Cloudgeni-ai/opengeni \
+  --cert-identity-regex '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release(-embedded)?\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$'
+```
+
+Or with cosign, which reads the attestation from the registry's OCI referrers.
+Use cosign 2.6 or later. On 2.6.x add `--new-bundle-format` after
+`verify-attestation`; cosign 3.1 and later detect the bundle format
+themselves and do not need it:
+
+```bash
+cosign verify-attestation \
+  --type https://slsa.dev/provenance/v1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/Cloudgeni-ai/opengeni/\.github/workflows/release-candidate\.yml@refs/tags/opengeni-release-head-[0-9a-f]{40}$' \
+  ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest>
+```
+
+For the chart, use the chart reference and the `release(-embedded)?\.yml`
+identity shown above. A promoted main CI image has no attestation in the
+registry, so verify it with
+`gh attestation verify ... --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/ci.yml`
+instead. Always pin the signer workflow or identity: `--owner`
+alone accepts an attestation from any workflow in the organization, including
+ones that attest other images.
+
+The commit recorded in the provenance is the controller commit the release
+workflow ran from (the `<sha>` in the certificate's
+`opengeni-release-head-<sha>` ref), not the source commit that was built. To
+tie an image to its source, use the BOM's source SHA and the image's
+`org.opencontainers.image.revision` label.
+
+After mirroring into a private registry, such as Azure Container Registry,
+verify the mirrored reference by the same digest. Copy with a tool that keeps
+the manifest digest (`az acr import`, `oras cp`, `crane copy`, or
+`regctl image copy`); `docker pull`/`docker push` of a multi-platform image
+pushes a different manifest and the attestation no longer matches.
+
+- `gh attestation verify oci://<registry>.azurecr.io/opengeni-api@sha256:<digest> --repo Cloudgeni-ai/opengeni --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml`
+  reads the digest from the mirror and the attestation from GitHub, so the
+  mirror needs no attestation copy.
+- To verify from the mirror alone, copy the referrers too (for example
+  `oras cp -r ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> <registry>.azurecr.io/opengeni-api:<version>`),
+  then run `cosign verify-attestation` against the mirror, or
+  `gh attestation verify ... --bundle-from-oci`. Confirm that the attestation
+  arrived with `oras discover <registry>.azurecr.io/opengeni-api@sha256:<digest>`.
+- Without access to GitHub at verification time, save the bundle beforehand
+  with `gh attestation download oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> --owner Cloudgeni-ai`
+  and the Sigstore root with `gh attestation trusted-root > trusted_root.jsonl`,
+  then pass `--bundle <file> --custom-trusted-root trusted_root.jsonl`.
+
+Admission controllers that verify Sigstore keyless attestations can enforce the
+same issuer and certificate identity at deploy time.
 
 ## Helm
 
@@ -4372,6 +4498,23 @@ the instance metadata hop limit to 2 so the container can reach the instance
 profile. Sandboxes never use instance metadata; the worker delivers the role's
 short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
 owns the workspace setup, the customer trust policy and failure behavior.
+
+## Workspace deletion cleanup outbox (1908)
+
+`1908_workspace_deletion_cleanup_outbox.sql` is rolling: it adds the
+`workspace_deletion_cleanup_outbox` table and its queue wake trigger. Older
+API processes never read it and keep removing a deleted workspace's Site SQL
+databases and stored files best effort, as before; new ones record them in
+the deletion transaction and retry until they are gone
+([Site Data](site-data.md#workspace-deletion)). No configuration is needed.
+Workspaces deleted before the upgrade are not backfilled: their rows had
+already cascaded, so there is nothing left to record.
+
+Deploy the Site gateway with or before this API release. The API now counts
+a Site SQL database of a deleted workspace (and of a closed account or
+organization) as removed only when the gateway confirms that no copy of it is
+left, which earlier gateway releases do not say; until the gateway is
+updated, those records stay and are retried, and nothing is lost.
 
 ## Terraform Registry MCP Docs
 
