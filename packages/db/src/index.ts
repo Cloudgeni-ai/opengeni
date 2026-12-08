@@ -18894,6 +18894,12 @@ export async function claimSlackBotDeleteOperation(
     requestDigest: string;
     claimHolderId: string;
     claimLeaseMs: number;
+    /**
+     * A row whose principal, tool, channel and timestamp all match is the same
+     * request whatever its digest. The digest hashes those same fields plus the
+     * operationId's spelling, which a UUID key does not distinguish.
+     */
+    matchRequestFields?: boolean;
   },
 ): Promise<ClaimSlackBotDeleteOperationResult> {
   if (input.toolName !== "slack_bot_delete_message") {
@@ -18972,7 +18978,7 @@ export async function claimSlackBotDeleteOperation(
           existing.toolName !== input.toolName ||
           existing.channelId !== input.channelId ||
           existing.messageTimestamp !== input.messageTimestamp ||
-          existing.requestDigest !== input.requestDigest
+          (!input.matchRequestFields && existing.requestDigest !== input.requestDigest)
         ) {
           return { kind: "conflict" } as const;
         }
@@ -48822,32 +48828,6 @@ export async function getSessionHistoryItems(
       ...row,
       item: fromPostgresLosslessJson(row.item, itemCodecVersion),
     }));
-  });
-}
-
-/** One stored history item of a session by its row id, or null. */
-export async function getSessionHistoryItemById(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  historyItemId: string,
-): Promise<Record<string, unknown> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        item: schema.sessionHistoryItems.item,
-        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-      })
-      .from(schema.sessionHistoryItems)
-      .where(
-        and(
-          eq(schema.sessionHistoryItems.workspaceId, workspaceId),
-          eq(schema.sessionHistoryItems.sessionId, sessionId),
-          eq(schema.sessionHistoryItems.id, historyItemId),
-        ),
-      )
-      .limit(1);
-    return row ? fromPostgresLosslessJson(row.item, row.itemCodecVersion) : null;
   });
 }
 

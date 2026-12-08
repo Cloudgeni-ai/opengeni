@@ -81,7 +81,6 @@ import { createMcpOperationObserverResolver } from "../mcp-operation-observer";
 import { readMcpOperation } from "../mcp-operation-reader";
 import { createOperationReadAttemptToolDefinition } from "./mcp-operation-read-tool";
 import { createToolResultReadAttemptToolDefinition } from "./tool-result-read-tool";
-import { readStoredOrEarlierTurnToolOutput } from "../earlier-turn-tool-output";
 import { buildGitHubRestMcpForTurn } from "../../github-rest-mcp";
 import { materializeConnectorAttachmentsInChannel } from "../connector-attachments";
 import {
@@ -1542,10 +1541,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       : [
           ...attemptToolDefinitions,
           createToolResultReadAttemptToolDefinition({
-            read: readStoredOrEarlierTurnToolOutput(toolResultStore.readBytes, db, {
-              workspaceId: input.workspaceId,
-              sessionId: input.sessionId,
-            }),
+            read: toolResultStore.readBytes,
             inlineMaxBytes: toolResultStore.inlineMaxBytes,
           }),
         ];
