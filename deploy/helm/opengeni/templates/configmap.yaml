@@ -6,6 +6,7 @@ metadata:
     {{- include "opengeni.labels" . | nindent 4 }}
 data:
   {{- include "opengeni.assertDesktopModalImagePin" . }}
+  {{- include "opengeni.natsLeastPrivilegeSecretCheck" . }}
   {{- /* Self-host profile checks: name the setting to fix before anything starts. */}}
   {{- $selfHost := .Values.selfHost | default dict }}
   {{- if and $selfHost.enabled (not .Values.publicUrl) (not (index .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
@@ -144,7 +145,7 @@ data:
   OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED: "true"
   {{- end }}
   {{- end }}
-  {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
+  {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled (not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray)) }}
   # Each component signs in to the chart's NATS as its own user (passwords in
   # the runtime Secret); see nats.authCallout.componentUsers.
   OPENGENI_NATS_API_USER: {{ .Values.nats.authCallout.componentUsers.api | quote }}

@@ -581,11 +581,15 @@ a workload whose pods sign in to NATS as their own component and sign
 Connected Machine control requests; nats-least-privilege marks one rendered
 after every client reached that point (the shared login dropped, xkey and
 signature enforcement on), so later upgrades keep it even mid-rollout.
+Neither is rendered while the runtime Secret lacks a key least privilege needs
+(opengeni.natsLeastPrivilegeMissingKeys): those pods keep the shared login.
 */}}
 {{- define "opengeni.natsComponentUsersAnnotation" -}}
+{{- if not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray) }}
 opengeni.ai/nats-component-users: "true"
 {{- if eq (include "opengeni.natsLeastPrivilegeRunning" .) "true" }}
 opengeni.ai/nats-least-privilege: "true"
+{{- end }}
 {{- end }}
 {{- end -}}
 
@@ -628,9 +632,12 @@ rendered in this state (nats-least-privilege), so it never turns back off. Every
 sealed auth-callout requests, every API and worker pod signs control requests,
 and no pod signs in with the shared login, so turning xkey and signature
 enforcement on and dropping the shared login are safe.
+Never while the runtime Secret lacks a key that needs
+(opengeni.natsLeastPrivilegeMissingKeys).
 */}}
 {{- define "opengeni.natsLeastPrivilegeRunning" -}}
-{{- if .Release.IsInstall -}}true
+{{- if include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray -}}
+{{- else if .Release.IsInstall -}}true
 {{- else -}}
 {{- $ready := true -}}
 {{- range $workload := include "opengeni.natsLiveWorkloads" . | fromJsonArray -}}
@@ -649,6 +656,21 @@ enforcement on and dropping the shared login are safe.
 {{- end -}}
 {{- if $ready -}}true{{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a live NATS client Deployment was rendered with NATS least
+privilege in force (nats-least-privilege): such a release never steps back.
+*/}}
+{{- define "opengeni.natsLeastPrivilegeWasRunning" -}}
+{{- $was := false -}}
+{{- range $workload := include "opengeni.natsLiveWorkloads" . | fromJsonArray -}}
+{{- $annotations := (($workload.spec.template).metadata).annotations | default dict -}}
+{{- if eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- $was = true -}}
+{{- end -}}
+{{- end -}}
+{{- if $was -}}true{{- end -}}
 {{- end -}}
 
 {{/* "true" while nats-server keeps the shared login of earlier releases (nats.authCallout.legacyControlUser). */}}
@@ -721,29 +743,63 @@ chart tests can substitute it.
 {{- end -}}
 
 {{/*
-Fails the render when an existing runtime Secret the chart does not fill in
-lacks a key the chart's NATS now reads, instead of leaving nats-server unable
-to start. generatedSecrets adds missing keys itself, before anything starts.
+The runtime-Secret keys NATS least privilege needs that the live runtime
+Secret lacks, as a JSON list: the component logins and the callout xkey pair
+(the chart's NATS), and the control signing key (selfhosted). "[]" when the
+chart adds missing keys itself (generatedSecrets), before the Secret exists,
+and in offline renders.
+
+A chart upgrade must never require a key an existing deployment does not have
+(test/runtime-secret-upgrade.test.ts): while one is missing the release runs
+as before NATS least privilege, on the restricted shared login, and moves on
+by itself once the keys exist (docs/deployment.md, NATS least privilege).
 */}}
-{{- define "opengeni.natsRuntimeSecretCheck" -}}
+{{- define "opengeni.natsLeastPrivilegeMissingKeys" -}}
+{{- $missing := list -}}
 {{- $generated := and .Values.generatedSecrets.enabled (not (or .Values.secret.create .Values.externalSecret.enabled)) -}}
 {{- $present := include "opengeni.runtimeSecretLiveKeys" . | fromJsonArray -}}
 {{- if and (not $generated) $present -}}
-{{- $required := list "OPENGENI_NATS_API_PASSWORD" "OPENGENI_NATS_WORKER_PASSWORD" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" -}}
-{{- if eq (include "opengeni.natsXkeyEnabled" .) "true" -}}
-{{- $required = concat $required (list "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED" "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY") -}}
+{{- $required := list -}}
+{{- if and .Values.nats.enabled .Values.nats.authCallout.enabled -}}
+{{- $required = list "OPENGENI_NATS_API_PASSWORD" "OPENGENI_NATS_WORKER_PASSWORD" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED" "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY" -}}
 {{- end -}}
-{{- if and .Values.selfhosted.enabled (eq (include "opengeni.controlSignaturesEnforced" .) "true") -}}
+{{- if .Values.selfhosted.enabled -}}
 {{- $required = append $required "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" -}}
 {{- end -}}
-{{- $missing := list -}}
 {{- range $key := $required -}}
 {{- if not (has $key $present) -}}
 {{- $missing = append $missing $key -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+{{- $missing | toJson -}}
+{{- end -}}
+
+{{/*
+Fails the render only when a missing least-privilege key can't be waited out:
+an explicit setting asks for what the key enables, the release already ran
+with least privilege (it never steps back), or the chart's NATS has no shared
+login to keep running on either. Otherwise the release keeps running as
+before and NOTES.txt names the missing keys.
+*/}}
+{{- define "opengeni.natsLeastPrivilegeSecretCheck" -}}
+{{- $missing := include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray -}}
 {{- if $missing -}}
-{{- fail (printf "Secret %s has no %s. NATS now gives each component its own login (docs/deployment.md, NATS least privilege): add these keys first, or enable generatedSecrets to have them added." (include "opengeni.secretName" .) (join ", " $missing)) -}}
+{{- $chartNats := and .Values.nats.enabled .Values.nats.authCallout.enabled -}}
+{{- $reason := "" -}}
+{{- if eq (include "opengeni.natsLeastPrivilegeWasRunning" .) "true" -}}
+{{- $reason = "this release already runs with NATS least privilege and never steps back" -}}
+{{- else if and $chartNats (eq (toString .Values.nats.authCallout.legacyControlUser) "false") -}}
+{{- $reason = "nats.authCallout.legacyControlUser is false" -}}
+{{- else if and $chartNats (eq (toString .Values.nats.authCallout.xkey) "true") -}}
+{{- $reason = "nats.authCallout.xkey is true" -}}
+{{- else if and .Values.selfhosted.enabled (eq (toString .Values.selfhosted.controlSignatures) "true") -}}
+{{- $reason = "selfhosted.controlSignatures is true" -}}
+{{- else if and $chartNats (not (has .Values.nats.authCallout.controlPasswordSecretKey (include "opengeni.runtimeSecretLiveKeys" . | fromJsonArray))) -}}
+{{- $reason = printf "it has no %s (the shared login of earlier releases) to keep running on either" .Values.nats.authCallout.controlPasswordSecretKey -}}
+{{- end -}}
+{{- if $reason -}}
+{{- fail (printf "Secret %s has no %s, and %s. Add these keys (docs/deployment.md, NATS least privilege), or enable generatedSecrets to have them added." (include "opengeni.secretName" .) (join ", " $missing) $reason) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

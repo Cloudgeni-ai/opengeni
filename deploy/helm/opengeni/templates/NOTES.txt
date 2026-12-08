@@ -5,3 +5,9 @@ The first account needs this install's setup code when you sign up:
 
 Once an account exists, the code is no longer asked for.
 {{- end }}
+{{- with include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray }}
+
+NATS least privilege is waiting for keys: Secret {{ include "opengeni.secretName" $ }} has no {{ join ", " . }}.
+Until they exist, components keep the shared NATS login of earlier releases. Add them
+(docs/deployment.md, NATS least privilege) and upgrade again to switch.
+{{- end }}

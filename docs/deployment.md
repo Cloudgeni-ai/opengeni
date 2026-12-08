@@ -4706,8 +4706,13 @@ and credential renewal and refuse unsigned requests.
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`,
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` and
    `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY`. With `generatedSecrets.enabled`
-   the chart adds them before anything starts. Otherwise the render fails and
-   names the missing keys. If the artifact outbox dispatcher reads a separate
+   the chart adds them before anything starts. Otherwise, while any of them is
+   missing, an upgrade keeps running as before (every component on the shared
+   `control` login, now restricted) and the `helm upgrade` notes name the
+   missing keys; the next upgrade after you add them starts step 2. The render
+   fails instead when a setting below is forced on, when the release already
+   ran with least privilege, or when the shared `control` login is missing
+   too. If the artifact outbox dispatcher reads a separate
    `artifactOutboxDispatcher.credentialsSecret`, put
    `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value. The
    setting `artifactOutboxDispatcher.natsControlPasswordSecretKey` is now

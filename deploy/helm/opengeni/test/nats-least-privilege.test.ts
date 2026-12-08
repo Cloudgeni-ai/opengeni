@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { nkeys } from "@opengeni/events";
+
+import { CHART, helmTemplate, type Live, parseManifests } from "./live-render";
 
 // The chart half of NATS least privilege: one NATS user per component, $SYS for
 // the auth-callout responder only, and the two-step rollout an existing
@@ -25,8 +27,6 @@ type Manifest = {
   };
 };
 
-const CHART = resolve(import.meta.dir, "..");
-const helm = Bun.which("helm");
 const selfHost = [
   "-f",
   resolve(CHART, "values.single-node.example.yaml"),
@@ -41,75 +41,10 @@ const selfHost = [
 ];
 const CLIENTS = ["api", "worker-control", "worker-turns", "artifact-outbox-dispatcher"];
 
-function replaceDefine(helpers: string, name: string, body: string): string {
-  const start = helpers.indexOf(`{{- define "${name}" -}}`);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const next = helpers.indexOf("\n{{/*", start);
-  return `${helpers.slice(0, start)}{{- define "${name}" -}}\n${body}\n{{- end -}}\n${helpers.slice(next)}`;
-}
-
-interface Live {
-  workloads?: Record<string, unknown>[];
-  secretKeys?: string[];
-}
-
-async function helmTemplate(args: string[], live: Live = {}) {
-  if (!helm) throw new Error("helm is required for chart render tests");
-  const root = await mkdtemp(join(tmpdir(), "opengeni-nats-lp-"));
-  try {
-    // `helm template` has no cluster: substitute the two live lookups the NATS
-    // rollout reads with fixtures taken from values.
-    const chart = join(root, "chart");
-    const tests = join(CHART, "test");
-    await cp(CHART, chart, {
-      recursive: true,
-      filter: (path) => path !== tests && !path.startsWith(`${tests}/`),
-    });
-    const helpersPath = join(chart, "templates/_helpers.tpl");
-    let helpers = await readFile(helpersPath, "utf8");
-    helpers = replaceDefine(
-      helpers,
-      "opengeni.natsLiveWorkloads",
-      "{{- .Values.testNatsLiveWorkloads | default list | toJson -}}",
-    );
-    helpers = replaceDefine(
-      helpers,
-      "opengeni.runtimeSecretLiveKeys",
-      "{{- .Values.testRuntimeSecretKeys | default list | toJson -}}",
-    );
-    await writeFile(helpersPath, helpers);
-    const valuesPath = join(root, "live.json");
-    await Bun.write(
-      valuesPath,
-      JSON.stringify({
-        testNatsLiveWorkloads: live.workloads ?? [],
-        testRuntimeSecretKeys: live.secretKeys ?? [],
-      }),
-    );
-    const process = Bun.spawn([helm, "template", "t", chart, ...args, "-f", valuesPath], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(process.stdout).text(),
-      new Response(process.stderr).text(),
-      process.exited,
-    ]);
-    return { stdout, stderr, exitCode };
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-}
-
 async function render(args: string[], live?: Live): Promise<Manifest[]> {
   const { stdout, stderr, exitCode } = await helmTemplate([...selfHost, ...args], live);
   if (exitCode !== 0) throw new Error(`helm template failed: ${stderr}`);
-  return stdout
-    .split(/^---\s*$/mu)
-    .map((document) => document.trim())
-    .filter(Boolean)
-    .map((document) => Bun.YAML.parse(document) as Manifest)
-    .filter((manifest) => manifest && typeof manifest.kind === "string");
+  return parseManifests<Manifest>(stdout);
 }
 
 function find(manifests: Manifest[], kind: string, name: string): Manifest {
@@ -264,9 +199,19 @@ describe("NATS least privilege rollout", () => {
       const unannotated = {
         workloads: CLIENTS.map((name) => workload(name, { annotated: false })),
       };
+      // An existing release whose runtime Secret has only the keys of earlier releases.
+      const keysMissing = {
+        ...unannotated,
+        secretKeys: [
+          "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+          "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
+          "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
+        ],
+      };
       for (const [args, live] of [
         [[], {}],
         [["--is-upgrade"], unannotated],
+        [["--is-upgrade", "--set", "generatedSecrets.enabled=false"], keysMissing],
       ] as const) {
         const { conf } = natsState(await render([...args], live));
         const path = join(root, "nats.conf");
@@ -296,25 +241,130 @@ describe("NATS least privilege rollout", () => {
     }
   });
 
-  test("an existing runtime Secret without the new keys fails the render by name", async () => {
-    const { exitCode, stderr } = await helmTemplate(
-      [...selfHost, "--set", "generatedSecrets.enabled=false", "--is-upgrade"],
-      { secretKeys: ["OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD"] },
-    );
-    expect(exitCode).not.toBe(0);
-    expect(stderr).toContain(
-      "has no OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD, OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
-    );
-    const phaseTwo = await helmTemplate([...selfHost, "--set", "generatedSecrets.enabled=false"], {
-      secretKeys: [
-        "OPENGENI_NATS_API_PASSWORD",
-        "OPENGENI_NATS_WORKER_PASSWORD",
-        "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
-      ],
+  describe("a runtime Secret without the least-privilege keys", () => {
+    const LEGACY_KEYS = [
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
+    ];
+    const NEW_KEYS = [
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+    ];
+    const existing = [...selfHost, "--set", "generatedSecrets.enabled=false", "--is-upgrade"];
+    const legacyPods = CLIENTS.map((name) => workload(name, { annotated: false }));
+    const STAY_AS_BEFORE = {
+      authUsers: ["auth", "control"],
+      xkey: false,
+      legacyEnv: true,
+      enforced: false,
+      marked: [false, false, false, false],
+    };
+
+    test("keeps running as before, on the restricted shared login", async () => {
+      // Any one key missing holds the whole switch, also from an older release's pods.
+      for (const secretKeys of [LEGACY_KEYS, [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 3)]]) {
+        for (const workloads of [legacyPods, []]) {
+          const manifests = await render(existing.slice(selfHost.length), {
+            secretKeys,
+            workloads,
+          });
+          const state = natsState(manifests);
+          expect(state).toMatchObject(STAY_AS_BEFORE);
+          const control = state.conf.split("\n").find((l) => l.includes('user: "control"'))!;
+          expect(control).not.toContain("$SYS");
+          // nats-server reads only the keys that exist.
+          const natsEnv = env(find(manifests, "Deployment", "t-opengeni-nats")).map((e) => e.name);
+          for (const key of NEW_KEYS) expect(natsEnv).not.toContain(key);
+          // Pods keep the shared login: no component user, and not counted as switched.
+          const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+          expect(config.OPENGENI_NATS_API_USER).toBeUndefined();
+          expect(config.OPENGENI_NATS_WORKER_USER).toBeUndefined();
+          for (const name of CLIENTS) {
+            const annotations = find(manifests, "Deployment", `t-opengeni-${name}`).spec!.template!
+              .metadata!.annotations!;
+            expect(annotations["opengeni.ai/nats-component-users"]).toBeUndefined();
+          }
+          const dispatcher = env(
+            find(manifests, "Deployment", "t-opengeni-artifact-outbox-dispatcher"),
+          );
+          expect(dispatcher.some((e) => e.name === "OPENGENI_NATS_ARTIFACT_OUTBOX_USER")).toBe(
+            false,
+          );
+          expect(dispatcher.some((e) => e.name === "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD")).toBe(
+            false,
+          );
+          expect(
+            dispatcher.find((e) => e.name === "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD")
+              ?.valueFrom?.secretKeyRef,
+          ).toMatchObject({ key: "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD", optional: true });
+        }
+      }
     });
-    expect(phaseTwo.exitCode).not.toBe(0);
-    expect(phaseTwo.stderr).toContain("OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED");
-    expect(phaseTwo.stderr).toContain("OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY");
+
+    test("switches step by step once the keys exist", async () => {
+      const secretKeys = [...LEGACY_KEYS, ...NEW_KEYS];
+      const first = natsState(
+        await render(existing.slice(selfHost.length), { secretKeys, workloads: legacyPods }),
+      );
+      expect(first).toMatchObject(PHASE_ONE);
+      const second = natsState(
+        await render(existing.slice(selfHost.length), {
+          secretKeys,
+          workloads: CLIENTS.map((name) => workload(name)),
+        }),
+      );
+      expect(second).toMatchObject(PHASE_TWO);
+    });
+
+    test("fails by name when waiting is not possible", async () => {
+      const cases: [string[], Live, string][] = [
+        [
+          [],
+          {
+            secretKeys: LEGACY_KEYS,
+            workloads: CLIENTS.map((n) => workload(n, { enforced: true })),
+          },
+          "already runs with NATS least privilege",
+        ],
+        [
+          ["--set", "nats.authCallout.legacyControlUser=false"],
+          { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          "legacyControlUser is false",
+        ],
+        [
+          ["--set", "nats.authCallout.xkey=true"],
+          { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          "xkey is true",
+        ],
+        [
+          ["--set", "selfhosted.controlSignatures=true"],
+          { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          "controlSignatures is true",
+        ],
+        [
+          [],
+          {
+            secretKeys: LEGACY_KEYS.filter((k) => !k.endsWith("CONTROL_PASSWORD")),
+            workloads: legacyPods,
+          },
+          "has no OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD (the shared login of earlier releases)",
+        ],
+      ];
+      for (const [args, live, reason] of cases) {
+        const { exitCode, stderr } = await helmTemplate([...existing, ...args], live);
+        expect(exitCode).not.toBe(0);
+        expect(stderr).toContain(
+          "has no OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD",
+        );
+        expect(stderr).toContain(reason);
+      }
+    });
   });
 
   test("each pod holds only its own NATS secrets", async () => {
