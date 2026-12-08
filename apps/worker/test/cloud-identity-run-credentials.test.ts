@@ -135,6 +135,18 @@ const request = (
   }) as unknown as RunCredentialsRequest;
 
 describe("workspace Azure identity", () => {
+  test("a discovery read that never gets a connection doesn't hold the turn", async () => {
+    // A saturated pool: the transaction never starts.
+    const saturated = {
+      transaction: () => new Promise(() => undefined),
+    } as unknown as typeof client.db;
+    const started = Date.now();
+    expect(
+      await workspaceCloudIdentityResolvers(saturated, settings, workspaceA, { readTimeoutMs: 50 }),
+    ).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
   test("delivers a federated token file and the variables Azure tools read", async () => {
     await upsertWorkspaceCloudIdentity(client.db, {
       ...workspaceA,

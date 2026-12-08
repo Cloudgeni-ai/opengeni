@@ -19,6 +19,7 @@ import { AZURE_MANAGEMENT_SCOPE, GCP_STS_TOKEN_URL } from "@opengeni/runtime";
 import { RUN_CREDENTIAL_FILES_DIRECTORY } from "@opengeni/runtime/sandbox";
 import {
   createCloudIdentityResolver,
+  withinDeadline,
   type CloudIdentityAdapter,
   type CloudIdentityResolver,
   type CloudIdentityResolverOptions,
@@ -77,7 +78,9 @@ function azureAdapter(
           ARM_USE_OIDC: "true",
           ...subscription,
         },
-        files: [{ path: AZURE_TOKEN_FILE, content: assertion.token, mode: "0400" }],
+        files: [
+          { path: AZURE_TOKEN_FILE, content: assertion.token, mode: "0400", renewable: true },
+        ],
         fileEnvironment: {
           AZURE_FEDERATED_TOKEN_FILE: AZURE_TOKEN_FILE,
           ARM_OIDC_TOKEN_FILE_PATH: AZURE_TOKEN_FILE,
@@ -146,11 +149,12 @@ function gcpAdapter(
             }
           : {},
         files: [
-          { path: GCP_TOKEN_FILE, content: subjectToken.token, mode: "0400" },
+          { path: GCP_TOKEN_FILE, content: subjectToken.token, mode: "0400", renewable: true },
           {
             path: GCP_CREDENTIALS_FILE,
             content: `${JSON.stringify(configuration, null, 2)}\n`,
             mode: "0400",
+            renewable: true,
           },
         ],
         fileEnvironment: {
@@ -177,7 +181,10 @@ export async function workspaceCloudIdentityResolvers(
 ): Promise<{ cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[]> {
   let rows: WorkspaceCloudIdentityRow[];
   try {
-    rows = await listWorkspaceCloudIdentities(db, scope, { timeoutMs: READ_TIMEOUT_MS });
+    // The statement timeout starts only once a connection is free: the
+    // wall-clock bound also covers waiting for one.
+    const timeoutMs = deps.readTimeoutMs ?? READ_TIMEOUT_MS;
+    rows = await withinDeadline(listWorkspaceCloudIdentities(db, scope, { timeoutMs }), timeoutMs);
   } catch {
     // Unreadable now: this turn runs without them, as without any.
     return [];

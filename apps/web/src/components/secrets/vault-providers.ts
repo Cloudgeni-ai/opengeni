@@ -180,9 +180,10 @@ export function isCloudStore(provider: VaultProviderId | null): boolean {
 
 /**
  * Which providers this server can't connect. The server's catalog says so
- * even before anyone connects; an older server without one only hints
- * through its existing connections. Someone who can connect only for
- * themselves can't connect a cloud secret store.
+ * even before anyone connects, and a provider it leaves out is one it
+ * predates; an older server without one only hints through its existing
+ * connections, and predates the cloud secret stores. Someone who can connect
+ * only for themselves can't connect a cloud secret store.
  */
 export function unavailableProviders(
   catalog: readonly VaultProviderAvailability[] | undefined,
@@ -191,9 +192,12 @@ export function unavailableProviders(
 ): ProviderAvailability {
   const result: ProviderAvailability = {};
   if (catalog) {
+    const listed = new Set(catalog.map((each) => each.provider));
+    for (const provider of PROVIDER_IDS) if (!listed.has(provider)) result[provider] = NOT_ENABLED;
     for (const each of catalog) if (!each.available) result[each.provider] = NOT_ENABLED;
   } else {
     for (const each of connections ?? []) if (!each.available) result[each.provider] = NOT_ENABLED;
+    for (const provider of CLOUD_STORE_PROVIDERS) result[provider] = NOT_ENABLED;
   }
   if (owners && !owners.some((owner) => owner !== "user")) {
     for (const provider of CLOUD_STORE_PROVIDERS) result[provider] ??= WORKSPACE_ONLY;

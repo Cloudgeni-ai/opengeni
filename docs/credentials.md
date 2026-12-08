@@ -308,7 +308,8 @@ Opengeni's database, encrypted.
    access. Only the issuer documents go in it.
 2. Give Opengeni's file storage identity (the one `OPENGENI_OBJECT_STORAGE_*`
    configures; it must be the same backend) permission to write objects in
-   that bucket.
+   that bucket. If Opengeni's file storage is elsewhere, skip this and leave
+   `OPENGENI_IDENTITY_ISSUER_BUCKET` unset: copy the documents yourself (step 4).
 3. Set, on the API:
 
    ```bash
@@ -318,6 +319,12 @@ Opengeni's database, encrypted.
 
    and the same `OPENGENI_IDENTITY_ISSUER_URL` on the worker, which names the
    issuer in its tokens and messages.
+4. Without a bucket setting, copy the documents by hand after the first save
+   and before each rotation: fetch this deployment's own
+   `/v1/organizations/<organization id>/identity/jwks.json` and
+   `…/identity/.well-known/openid-configuration` and upload them to the same
+   paths under `OPENGENI_IDENTITY_ISSUER_URL`. Rotation refuses until the
+   public `jwks.json` lists the next key, then waits a day.
 
 The issuer is then `<OPENGENI_IDENTITY_ISSUER_URL>/v1/organizations/<organization id>/identity`,
 and Opengeni writes `…/jwks.json`, `…/.well-known/openid-configuration` and

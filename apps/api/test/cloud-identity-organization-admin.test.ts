@@ -345,6 +345,13 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       expect(unknown.status).toBe(409);
       expect(unknown.text).toContain(`could not read`);
       expect((await keys()).key_id).toBe(after.key_id);
+      // That write may have repaired a lost key: once the URL answers again,
+      // the next key still waits a day from the write.
+      unreadable = false;
+      const retried = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(retried.status).toBe(409);
+      expect(retried.text).toContain("Rotate after");
+      expect((await keys()).key_id).toBe(after.key_id);
     } finally {
       bucket.stop(true);
     }

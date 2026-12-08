@@ -756,10 +756,25 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
                 `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
             });
           }
-          // A write is not proof: only what the public URL serves is what clouds see.
+          // A write is not proof: only what the public URL serves is what
+          // clouds see. Unverified, the write may have repaired a lost key,
+          // so the next key waits a day from now.
           if (listed === null) {
+            const recorded = await administrationResponse(() =>
+              markOrganizationIdentityNextKeyPublished(
+                deps.db,
+                { accountId: actor.accountId },
+                nextKeyId,
+                authorize,
+                { restart: true },
+              ),
+            );
+            const after = new Date(
+              (recorded?.nextPublishedAt ?? new Date()).getTime() +
+                IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
+            );
             throw new HTTPException(409, {
-              message: `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate again.`,
+              message: `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate after ${after.toISOString()}.`,
             });
           }
         } else if (listed !== true) {

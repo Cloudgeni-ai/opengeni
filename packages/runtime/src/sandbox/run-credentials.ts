@@ -328,7 +328,12 @@ export function normalizeRunCredentialsResolution(
       throw new RunCredentialValidationError(`run credential file mode is invalid: ${path}`);
     }
     totalBytes += contentBytes;
-    return { path, content, mode: file.mode ?? "0600" } as RunCredentialFile;
+    return {
+      path,
+      content,
+      mode: file.mode ?? "0600",
+      ...(file.renewable === true ? { renewable: true } : {}),
+    } as RunCredentialFile;
   });
 
   if (candidate.fileEnvironment !== undefined && !isRecord(candidate.fileEnvironment)) {
@@ -597,9 +602,9 @@ export type MaterializeRunCredentialsOptions = {
 };
 
 /**
- * In a credential file's content, this text becomes the absolute directory of
- * the active generation's files, so one file can name another (a GCP
- * credential configuration names its token file).
+ * In a renewable credential file's content, this text becomes the stable
+ * directory of the renewable files, so one can name another (a GCP credential
+ * configuration names its token file).
  */
 export const RUN_CREDENTIAL_FILES_DIRECTORY = "${OPENGENI_RUN_CREDENTIAL_FILES}";
 
@@ -628,10 +633,15 @@ async function materializeRunCredentialsUnscoped(
   const prefix = `${attemptId}-${options.executionGeneration}-`;
   const versionName = `${attemptId}-${options.executionGeneration}-${nonce}`;
   const stage = `${root}/versions/.stage-${versionName}`;
-  // File paths go through `live`, which always names the active generation,
-  // so a long-running process keeps reading renewed token files after the
-  // generation it started with is pruned.
+  const version = `${root}/versions/${versionName}`;
+  // Renewable files go through `live`, which always names the active
+  // generation, so a long-running process keeps reading renewed tokens after
+  // the generation it started with is pruned. Other files stay pinned to the
+  // generation whose environment names them.
   const liveFiles = `${root}/live/files`;
+  const renewable = new Set(
+    material.files.filter((file) => file.renewable === true).map((file) => file.path),
+  );
   for (const file of material.files) {
     const mode = file.mode ?? "0600";
     if (mode !== "0400" && mode !== "0600") {
@@ -653,7 +663,8 @@ async function materializeRunCredentialsUnscoped(
       ([name, value]) => `export ${name}=${shellQuote(value)}`,
     ),
     ...Object.entries(material.fileEnvironment).map(
-      ([name, path]) => `export ${name}=${shellQuote(`${liveFiles}/${path}`)}`,
+      ([name, path]) =>
+        `export ${name}=${shellQuote(`${renewable.has(path) ? liveFiles : `${version}/files`}/${path}`)}`,
     ),
   ];
   steps.push(
@@ -672,7 +683,9 @@ async function materializeRunCredentialsUnscoped(
       ...credentialFileWriteSteps(
         directory,
         file.path,
-        file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, liveFiles),
+        file.renewable === true
+          ? file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, liveFiles)
+          : file.content,
       ),
       credentialFileCommand(
         directory,
