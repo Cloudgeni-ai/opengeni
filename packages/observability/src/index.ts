@@ -1017,15 +1017,17 @@ export function dropBunUnsuitableDefaultMetrics(
     const fullName = `${prefix}${name}`;
     if (!registry.getSingleMetric(fullName)) continue;
     registry.removeSingleMetric(fullName);
-    new Gauge({
-      name: fullName,
-      help,
-      registers: [registry],
-      collect() {
-        const value = read(process.memoryUsage());
-        if (Number.isFinite(value)) this.set(value);
-      },
-    });
+    registry.registerMetric(
+      new Gauge({
+        name: fullName,
+        help,
+        registers: [],
+        collect() {
+          const value = read(process.memoryUsage());
+          if (Number.isFinite(value)) this.set(value);
+        },
+      }),
+    );
   }
 }
 
