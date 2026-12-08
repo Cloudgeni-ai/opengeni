@@ -27,11 +27,15 @@ export type WorkloadRecord = Pick<Workload, "sessions" | "messages" | "controls"
  * that could cost it its lease.
  *
  * No stuck work: once faults stop, every turn, session, orchestrator lease,
- * timer, dispatch, outbox row and job settles within a bound.
+ * timer, dispatch, outbox row, job and workspace move settles within a
+ * bound.
+ *
+ * No stuck-work repair without a fault: the engine's own stuck-work checker
+ * repairs nothing that no fault could have caused (stuck-log.ts).
  */
 
 export type Violation = {
-  invariant: "no_lost_turn" | "no_double_execution" | "no_stuck_work";
+  invariant: "no_lost_turn" | "no_double_execution" | "no_stuck_work" | "no_repair_without_fault";
   kind: string;
   key?: string | undefined;
   sessionId?: string | undefined;
@@ -381,7 +385,11 @@ export class InvariantChecker {
           and status not in ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')
           and created_at < ${cutoff}`;
       for (const turn of turns) {
-        if (!final && this.interrupted(turn.session_id, turn.created_at.getTime(), Date.now())) continue;
+        // While faults run, a turn of a session the workload just paused may
+        // legitimately wait; once settling (`olderThanMs` 0) every turn must end.
+        if (!final && olderThanMs > 0 && this.interrupted(turn.session_id, turn.created_at.getTime(), Date.now())) {
+          continue;
+        }
         findings.push({
           invariant: "no_stuck_work",
           kind: "turn_not_settled",
@@ -466,8 +474,49 @@ export class InvariantChecker {
         evidence: row,
       });
     }
+    // Workspace moves (docs/postgres-orchestrator.md §3.1). While settling
+    // (`olderThanMs` 0) every unsettled move is pending work.
+    const moves = await this.sql<
+      Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>
+    >`
+      select workspace_id::text, engine, requested_at, effective_at from orchestrator_workspace_engines
+      where state <> 'settled' and effective_at < ${olderThanMs === 0 ? new Date(8.64e15) : cutoff}`.catch(
+      () => [] as Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>,
+    );
+    for (const row of moves) {
+      findings.push({
+        invariant: "no_stuck_work",
+        kind: "workspace_move_not_settled",
+        detail: `workspace ${row.workspace_id}'s move to ${row.engine} (requested ${row.requested_at.toISOString()}, effective ${row.effective_at.toISOString()}) has not settled`,
+        evidence: row,
+      });
+    }
     if (final) for (const finding of findings) this.report(finding);
     return findings;
+  }
+
+  /** Report a stuck-work repair that no fault explains. */
+  reportRepairWithoutFault(entry: {
+    kind: string;
+    action: string;
+    reason?: string;
+    at: number;
+    overdueMs: number;
+    proc: string;
+    cause: string;
+    ids: Record<string, string>;
+    blamed: unknown[];
+  }): void {
+    this.report({
+      invariant: "no_repair_without_fault",
+      kind: `stuck_repair_${entry.kind}`,
+      sessionId: entry.ids.session,
+      key: `${entry.proc}@${entry.at}`,
+      detail: `the stuck-work checker on ${entry.proc} found ${entry.kind} (action ${entry.action}${entry.reason ? `, ${entry.reason}` : ""}, overdue ${entry.overdueMs} ms) with ${entry.cause === "operation" ? "only an operation (flip or move)" : "no fault"} nearby: ${JSON.stringify(entry.ids)}`,
+      from: entry.at - entry.overdueMs,
+      to: entry.at,
+      evidence: entry,
+    });
   }
 
   /** The full check over everything the workload did. */
@@ -611,7 +660,15 @@ export class InvariantChecker {
       const to = turn.finished_at?.getTime() ?? Date.now();
       const interrupted = this.interrupted(message.session_id, from, to);
       if (!TERMINAL.has(turn.status)) {
-        // Reported by the stuck-work check.
+        this.report({
+          invariant: "no_stuck_work",
+          kind: "turn_not_settled",
+          key,
+          sessionId: message.session_id,
+          turnId: turn.id,
+          detail: `the turn of accepted message ${key} is still ${turn.status} after the settle phase`,
+          from,
+        });
       } else if (turn.status === "cancelled" && interrupted) {
         // A pause or cancel the workload sent: a legitimate end.
       } else if (turn.status !== "completed") {

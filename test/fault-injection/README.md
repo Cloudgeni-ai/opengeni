@@ -2,8 +2,8 @@
 
 A seeded, randomized fault-injection harness for the Postgres orchestrator
 (`docs/postgres-orchestrator.md`): its session coordinator, turn dispatch,
-leases, fencing, wake outbox and NOTIFY, pg-boss jobs, durable timers and the
-global cutover flip. It is black-box: real `apps/api` and worker processes
+leases, fencing, wake outbox and NOTIFY, pg-boss jobs, durable timers, the
+global cutover flip, per-workspace engine moves and the stuck-work checker. It is black-box: real `apps/api` and worker processes
 (control and turn roles) configured only through their environment, faults
 applied from outside (signals, a TCP proxy, Docker networking), and checks
 made only from SQL, the harness's own record of what it sent and a fake
@@ -19,8 +19,10 @@ model's ledger. Nothing in the engine is changed or hooked.
 | `ledger-model.ts` | The fake model. User messages carry a directive `FI[key=… ms=… kind=plain\|wait wait=…]`; the model streams for `ms` and answers `ACK <key> <nonce>` (a `wait` first calls `wait_for_input`, a durable timer). Every call is appended to a per-process JSONL ledger with its nonce and the activity identity (activity id, run id, attempt) the engine gave it |
 | `proxy.ts` | One TCP proxy route per process in front of PostgreSQL: latency, partition (bytes held, connections kept), refuse, reset (all connections or only the LISTEN connection) and dropping NOTIFY deliveries |
 | `workload.ts` | Seeded session actors: messages, bursts that queue, timer waits, pause/resume, cancels, jobs (scheduled tasks run by a manual trigger or a one-shot schedule) |
-| `faults.ts` | The seeded fault plan and its executor; `CutoverActuator` is where per-workspace moves plug in |
-| `invariants.ts` | The three invariants, continuous and at quiescence, and the violation dump |
+| `faults.ts` | The seeded fault plan and its executor (global flips through `CutoverActuator`, workspace moves through `WorkspaceMover`) |
+| `moves.ts` | Per-workspace moves with the operator script `scripts/operator/orchestrator-workspace-engine.ts` |
+| `invariants.ts` | The invariants, continuous and at quiescence, and the violation dump |
+| `stuck-log.ts` | The engine's stuck-work checker cases from the worker logs, attributed to faults |
 | `netcut.ts` | The mid-turn network cut of a containerized turn worker |
 | `services.ts` | External services (a fresh database per run on a server you run) or the integration suites' compose services |
 
@@ -45,11 +47,21 @@ processes or all of them:
 - `cutover_flip` (`--cutover`): the global flip of the cutover procedure:
   restart one process or all of them, rolling, with the other primary
   (`OPENGENI_ORCHESTRATOR=temporal|postgres`, drain on, Temporal reachable).
-  The fault has a `scope` (`global` today); a per-workspace move is a new
-  `CutoverActuator` and a `{ kind: "workspace" }` scope.
+- `workspace_move` (`--moves`): move one workspace to the other engine with
+  the operator script (`orchestrator-workspace-engine.ts move <id>
+  postgres|temporal`, docs/postgres-orchestrator.md §3.1), under load and
+  sometimes before its previous move settled. With `--moves` every process
+  starts as the deployment default (`OPENGENI_ORCHESTRATOR=temporal`,
+  `OPENGENI_ORCHESTRATOR_DRAIN=auto`, Temporal reachable); the workload uses
+  the default workspace, which is never listed, and three more, one of which
+  starts moving to Postgres right away. With `--cutover` too, global flips
+  move processes to the Postgres primary and back next to the moves.
 
-Faults on one process never overlap; a process that dies on its own is
-restarted by the supervisor and counted as an unexpected exit.
+Flips and moves are operations, not faults, but they share the schedule so
+they race the faults and the workload. Faults on one process never overlap
+(a move holds no process); a process that dies on its own is restarted by
+the supervisor and counted as an unexpected exit. The long profile keeps
+the last 12 minutes of every hour calm: no fault starts.
 
 ## Invariants
 
@@ -76,7 +88,17 @@ settle:
   session lease that nobody took over, no overdue session timer, no
   unprocessed turn dispatch, no overdue wake outbox row, no pg-boss job left
   created/retry/active, no agent wait past its deadline that did not wake its
-  session.
+  session, no workspace move left unsettled.
+- **No stuck-work repair without a fault.** The engine's stuck-work checker
+  (docs/postgres-orchestrator.md "Stuck work") logs every case it finds
+  (`Postgres orchestrator stuck work: kind=… action=…`). Each case is
+  attributed to the faults, crashes and flips active from a lookback (the
+  longest lease plus 60 s) before the item became overdue up to the report.
+  A repair (any action except `none` with reason `resolved`) with no fault
+  to blame, in a calm window, during the settle phase or caused only by a
+  workspace move, is a violation. Every case is listed in `stuck-work.json`
+  with what it blamed, and counted by kind, action and cause in the summary
+  (`engineStuckWork`).
 
 Each violation is written to `violations/NNN-<kind>.json` with a minimal
 timeline: the harness events around it, the ledger calls for its message,
@@ -114,6 +136,17 @@ export FAULT_TEMPORAL_HOST=127.0.0.1:15602   # for --cutover
 bun test/fault-injection/run.ts --profile long --duration 8h --cutover \
   --ports 15610-15699 --run-dir /w/fault/runs
 ```
+
+Per-workspace moves next to the global flips (the deployment default stays
+Temporal; needs Temporal):
+
+```sh
+bun test/fault-injection/run.ts --profile long --duration 8h --moves --cutover \
+  --ports 15610-15699 --run-dir /w/fault/runs
+```
+
+`--moves --faults workspace_move` runs moves alone, a move every few seconds
+with no fault: every stuck-work repair is then a violation.
 
 Each run provisions the cluster-wide `opengeni_app` login role with its own
 password, so do not point other suites at the same PostgreSQL server while

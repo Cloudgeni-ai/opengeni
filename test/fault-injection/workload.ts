@@ -58,6 +58,8 @@ export type ControlAction = {
 export type ActorSession = {
   key: string;
   id: string | null;
+  /** The workspace the session lives in. */
+  workspaceId: string;
   createdAt: number;
   retiredAt?: number;
   cancelled: boolean;
@@ -127,6 +129,7 @@ export class Workload {
     const session: ActorSession = {
       key: sessionKey,
       id: null,
+      workspaceId: this.api.workspaces.length > 1 ? rng.pick(this.api.workspaces) : this.api.workspaceId,
       createdAt: Date.now(),
       cancelled: false,
       pauses: [],
@@ -145,12 +148,18 @@ export class Workload {
     this.messages.push(firstMessage);
     const idempotencyKey = `fault-${sessionKey}-${crypto.randomUUID()}`;
     try {
-      const created = await this.api.call("POST", "/sessions", {
-        initialMessage: `${sessionKey} first ${formatDirective(first)}`,
-        sandboxBackend: "none",
-        tools: [{ id: "opengeni", kind: "mcp" }],
-        idempotencyKey,
-      });
+      const created = await this.api.call(
+        "POST",
+        "/sessions",
+        {
+          initialMessage: `${sessionKey} first ${formatDirective(first)}`,
+          sandboxBackend: "none",
+          tools: [{ id: "opengeni", kind: "mcp" }],
+          idempotencyKey,
+        },
+        undefined,
+        session.workspaceId,
+      );
       firstMessage.status = created.status;
       firstMessage.api = created.api;
       if (created.status !== 202 && created.status !== 200 && created.status !== 201) {
@@ -168,6 +177,7 @@ export class Workload {
       this.timeline.record("workload.session", {
         session: sessionKey,
         id: session.id,
+        workspace: session.workspaceId,
         api: created.api,
       });
     } catch (error) {
@@ -261,11 +271,17 @@ export class Workload {
     };
     this.messages.push(message);
     try {
-      const result = await this.api.call("POST", `/sessions/${session.id}/events`, {
-        type: "user.message",
-        clientEventId: crypto.randomUUID(),
-        payload: { text: `${directive.key} ${formatDirective(directive)}` },
-      });
+      const result = await this.api.call(
+        "POST",
+        `/sessions/${session.id}/events`,
+        {
+          type: "user.message",
+          clientEventId: crypto.randomUUID(),
+          payload: { text: `${directive.key} ${formatDirective(directive)}` },
+        },
+        undefined,
+        session.workspaceId,
+      );
       message.status = result.status;
       message.api = result.api;
       if (result.status === 202) {
@@ -312,16 +328,22 @@ export class Workload {
     this.messages.push(message);
     const name = `fault-job ${directive.key}`;
     try {
-      const created = await this.api.call("POST", "/scheduled-tasks", {
-        name,
-        schedule:
-          schedule === "manual"
-            ? { type: "manual" }
-            : { type: "once", runAt: new Date(Date.now() + rng.int(8_000, 30_000)).toISOString() },
-        prompt: `${directive.key} ${formatDirective(directive)}`,
-        targetSessionId: session.id,
-        overlapPolicy: "allow_concurrent",
-      });
+      const created = await this.api.call(
+        "POST",
+        "/scheduled-tasks",
+        {
+          name,
+          schedule:
+            schedule === "manual"
+              ? { type: "manual" }
+              : { type: "once", runAt: new Date(Date.now() + rng.int(8_000, 30_000)).toISOString() },
+          prompt: `${directive.key} ${formatDirective(directive)}`,
+          targetSessionId: session.id,
+          overlapPolicy: "allow_concurrent",
+        },
+        undefined,
+        session.workspaceId,
+      );
       message.status = created.status;
       message.api = created.api;
       if (created.status >= 300) {
@@ -334,14 +356,20 @@ export class Workload {
         const tasks = await this.sql<Array<{ id: string }>>`
           select id::text from scheduled_tasks where name = ${name} and deleted_at is null order by created_at`;
         for (const extra of tasks.slice(1)) {
-          await this.api.call("DELETE", `/scheduled-tasks/${extra.id}`).catch(() => undefined);
+          await this.api
+            .call("DELETE", `/scheduled-tasks/${extra.id}`, undefined, undefined, session.workspaceId)
+            .catch(() => undefined);
           this.timeline.record("workload.job_duplicate_task_deleted", { key: directive.key, task: extra.id });
         }
         if (tasks[0]) message.taskId = tasks[0].id;
         if (schedule === "manual") {
-          const trigger = await this.api.call("POST", `/scheduled-tasks/${message.taskId}/trigger`, {
-            triggerId: directive.key,
-          });
+          const trigger = await this.api.call(
+            "POST",
+            `/scheduled-tasks/${message.taskId}/trigger`,
+            { triggerId: directive.key },
+            undefined,
+            session.workspaceId,
+          );
           message.status = trigger.status;
           message.outcome = trigger.status === 202 ? "accepted" : "rejected";
           if (trigger.status !== 202) message.error = JSON.stringify(trigger.body).slice(0, 300);
@@ -384,6 +412,7 @@ export class Workload {
         `/sessions/${session.id}/control`,
         { action, clientEventId },
         deadlineMs,
+        session.workspaceId,
       );
       record.status = result.status;
       record.outcome = result.status < 300 ? "accepted" : "rejected";

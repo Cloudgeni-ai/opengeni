@@ -44,6 +44,12 @@ export type ClusterConfig = {
   /** Cutover flips need Temporal reachable from every process. */
   cutover: boolean;
   /**
+   * Per-workspace moves (docs/postgres-orchestrator.md §3.1): every process
+   * starts with the Temporal primary and `OPENGENI_ORCHESTRATOR_DRAIN=auto`,
+   * the deployment default, and listed workspaces run on Postgres.
+   */
+  moves?: boolean;
+  /**
    * Where the MCP balancer listens and processes reach it; defaults to
    * `host`. The network-cut scenario uses the Docker network's gateway so a
    * containerized worker reaches it too.
@@ -61,11 +67,16 @@ export class Cluster {
 
   constructor(readonly config: ClusterConfig) {}
 
+  /** The primary engine processes start with (and return to after flips). */
+  get defaultPrimary(): Primary {
+    return this.config.moves ? "temporal" : "postgres";
+  }
+
   get ledgerDir(): string {
     return join(this.config.runDir, "ledger");
   }
 
-  async add(name: string, kind: ProcessKind, primary: Primary = "postgres"): Promise<ManagedProcess> {
+  async add(name: string, kind: ProcessKind, primary: Primary = this.defaultPrimary): Promise<ManagedProcess> {
     const route = await startProxyRoute({
       name,
       listenHost: this.config.host,
@@ -135,7 +146,12 @@ export class Cluster {
       FAULT_PROC: process.name,
       ...(this.config.extraEnv ?? {}),
     };
-    if (this.config.cutover && services.temporalHost) {
+    if (this.config.moves && services.temporalHost) {
+      // The deployment default: the Postgres engine starts in place once a
+      // workspace is listed (or the cutover marker exists).
+      env.OPENGENI_TEMPORAL_HOST = services.temporalHost;
+      env.OPENGENI_ORCHESTRATOR_DRAIN = "auto";
+    } else if (this.config.cutover && services.temporalHost) {
       env.OPENGENI_TEMPORAL_HOST = services.temporalHost;
       env.OPENGENI_ORCHESTRATOR_DRAIN = "true";
     } else {

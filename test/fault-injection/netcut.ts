@@ -503,7 +503,14 @@ async function runCase(
   timeline.record("netcut.case", { iteration, case: which, method, key, cutMs });
   // The turn must land on the victim: hold the rescuer.
   cluster.signal(rescuer, "SIGSTOP");
-  const session: ActorSession = { key: `nc${iteration}${which[0]}`, id: null, createdAt: Date.now(), cancelled: false, pauses: [] };
+  const session: ActorSession = {
+    key: `nc${iteration}${which[0]}`,
+    id: null,
+    workspaceId: client.workspaceId,
+    createdAt: Date.now(),
+    cancelled: false,
+    pauses: [],
+  };
   record.sessions.push(session);
   const message: SentMessage = {
     key,

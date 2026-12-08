@@ -24,9 +24,15 @@ import type { Timeline } from "./timeline";
  *   (connections reset, new ones refused).
  * - `cutover_flip`: restart one process with the other primary engine
  *   (`OPENGENI_ORCHESTRATOR`), Temporal and Postgres both running (the
- *   global drain/fence flip). The `scope` field is where a per-workspace
- *   move plugs in: `{ kind: "workspace", workspaceId }` through a
- *   `CutoverActuator`.
+ *   global drain/fence flip), through a `CutoverActuator`.
+ * - `workspace_move`: move one workspace to the other engine with the
+ *   operator script (docs/postgres-orchestrator.md §3.1), under load; the
+ *   deployment default stays Temporal and other workspaces stay unlisted.
+ *
+ * `cutover_flip` and `workspace_move` are operations, not faults: they are
+ * in the schedule so they race the faults and the workload. A flip restarts
+ * processes (killing one that does not drain in time), so it counts as a
+ * fault for leases; a move never excuses stuck work.
  */
 
 export type FaultType =
@@ -38,7 +44,8 @@ export type FaultType =
   | "pg_partition"
   | "pg_reset"
   | "pg_outage"
-  | "cutover_flip";
+  | "cutover_flip"
+  | "workspace_move";
 
 export type PlannedFault = {
   id: number;
@@ -49,7 +56,7 @@ export type PlannedFault = {
   durationMs: number;
   latencyMs?: number;
   restartAfterMs?: number;
-  scope?: { kind: "global" } | { kind: "workspace"; workspaceId: string };
+  scope?: { kind: "global" } | { kind: "workspace"; index: number };
 };
 
 export type FaultProfile = {
@@ -60,6 +67,13 @@ export type FaultProfile = {
   turnLeaseMs: number;
   /** The session lease TTL of the coordinator (fixed 30 s in the engine). */
   sessionLeaseMs: number;
+  /** Workspaces `workspace_move` picks from. */
+  movableWorkspaces?: number;
+  /**
+   * Calm windows: no fault starts in the last `lengthMs` of every `everyMs`,
+   * so the stuck-work checker is also observed without faults.
+   */
+  calm?: { everyMs: number; lengthMs: number };
 };
 
 export function planFaults(
@@ -74,6 +88,13 @@ export function planFaults(
   const workers = processes.filter((entry) => entry.kind !== "api");
   const longestLease = Math.max(profile.turnLeaseMs, profile.sessionLeaseMs);
   while (at < profile.durationMs) {
+    if (profile.calm) {
+      const { everyMs, lengthMs } = profile.calm;
+      if (at % everyMs >= everyMs - lengthMs) {
+        at = (Math.floor(at / everyMs) + 1) * everyMs;
+        continue;
+      }
+    }
     const type = rng.weighted(entries);
     const anyProcess = rng.pick(processes).name;
     const fault: PlannedFault = { id: id++, atMs: at, type, target: anyProcess, durationMs: 0 };
@@ -117,6 +138,10 @@ export function planFaults(
         fault.target = rng.chance(0.15) ? "*" : anyProcess;
         fault.scope = { kind: "global" };
         break;
+      case "workspace_move":
+        fault.target = "workspace";
+        fault.scope = { kind: "workspace", index: rng.int(0, Math.max(0, (profile.movableWorkspaces ?? 1) - 1)) };
+        break;
     }
     plan.push(fault);
     at += rng.int(profile.gapMs[0], profile.gapMs[1]);
@@ -124,11 +149,16 @@ export function planFaults(
   return plan;
 }
 
-/** Applies cutover moves. Today: global flips by restart; later: per workspace. */
+/** Applies global cutover flips. */
 export interface CutoverActuator {
   flip(fault: PlannedFault): Promise<void>;
-  /** Put every process back on the Postgres primary. */
+  /** Put every process back on its starting primary. */
   restore(): Promise<void>;
+}
+
+/** Applies per-workspace moves. */
+export interface WorkspaceMover {
+  move(fault: PlannedFault): Promise<void>;
 }
 
 export class RestartFlipActuator implements CutoverActuator {
@@ -155,8 +185,9 @@ export class RestartFlipActuator implements CutoverActuator {
   }
 
   async restore(): Promise<void> {
+    const primary = this.cluster.defaultPrimary;
     for (const process of this.cluster.list()) {
-      if (process.primary !== "postgres") await this.restartWith(process, "postgres");
+      if (process.primary !== primary) await this.restartWith(process, primary);
     }
   }
 }
@@ -174,6 +205,7 @@ export class FaultExecutor {
     pg_reset: 0,
     pg_outage: 0,
     cutover_flip: 0,
+    workspace_move: 0,
   };
   /** Processes a running fault holds, so faults on one process do not overlap. */
   private readonly busy = new Set<string>();
@@ -187,6 +219,7 @@ export class FaultExecutor {
     private readonly cluster: Cluster,
     private readonly timeline: Timeline,
     private readonly cutover: CutoverActuator | undefined,
+    private readonly mover?: WorkspaceMover,
   ) {}
 
   /** Whether a running fault owns this process (it restarts it itself). */
@@ -232,11 +265,13 @@ export class FaultExecutor {
   private async apply(fault: PlannedFault): Promise<void> {
     const targets = this.targets(fault);
     const names = targets.map((entry) => entry.name);
-    if (this.globalBusy || names.some((name) => this.busy.has(name))) {
+    // A move holds no process, so it also races outages and restarts.
+    const holdsProcesses = fault.type !== "workspace_move";
+    if (holdsProcesses && (this.globalBusy || names.some((name) => this.busy.has(name)))) {
       this.skipped += 1;
       return;
     }
-    if (fault.target === "*" && this.busy.size > 0) {
+    if (holdsProcesses && fault.target === "*" && this.busy.size > 0) {
       this.skipped += 1;
       return;
     }
@@ -316,6 +351,11 @@ export class FaultExecutor {
       case "cutover_flip": {
         if (!this.cutover) return;
         await this.cutover.flip(fault);
+        return;
+      }
+      case "workspace_move": {
+        if (!this.mover) return;
+        await this.mover.move(fault);
         return;
       }
     }
