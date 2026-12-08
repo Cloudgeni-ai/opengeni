@@ -160,7 +160,10 @@ export const SessionModelContextResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type SessionModelContextResponse = z.infer<typeof SessionModelContextResponse>;
 
-/** What a share of a chat's context is spent on, for the chat's Details panel. */
+/**
+ * What a share of a chat's context is spent on, for the chat's Details panel.
+ * Append only: stored summaries are positional; never reorder or insert.
+ */
 export const SESSION_CONTEXT_PART_IDS = [
   "instructions",
   "tools",

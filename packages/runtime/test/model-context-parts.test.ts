@@ -83,7 +83,7 @@ describe("provider request context parts", () => {
     const parts = byId(contextParts);
     expect(parts.conversation!.estimatedTokens).toBe(1_000);
     // The base64 image data is not counted as text.
-    // Text beside the image at characters / 4, plus the "user" role.
+    // Text beside the image at the usual text rate, plus the "user" role.
     expect(parts.files!.estimatedTokens).toBe(1_000 + 500 + 1);
   });
 

@@ -235,8 +235,8 @@ const ENCRYPTED_CHARACTERS_PER_TOKEN = 5;
  * rate, images and documents at a nominal size, encrypted content by length.
  */
 function nominalContextTokens(value: unknown, depth = 0): number {
-  // Scaled to the provider's count later, so a character estimate is enough.
-  if (typeof value === "string") return Math.ceil(value.length / 4);
+  // The same text rate as measured items, so non-English text is not undercounted.
+  if (typeof value === "string") return estimateTextTokens(value);
   if (depth > 12 || !value || typeof value !== "object") return 0;
   if (Array.isArray(value))
     return value.reduce<number>((sum, part) => sum + nominalContextTokens(part, depth + 1), 0);
