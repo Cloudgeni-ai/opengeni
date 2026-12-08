@@ -182,7 +182,7 @@ BEGIN
         OLD.target_subject_id, OLD.target_email, opengeni_private.seat_exempt_email_domains()) THEN
         reserved := false;
       END IF;$body$);
-  definition := replace(definition, count_anchor, $body$  -- People at a seat-exempt email domain use no seat (migration 1895).
+  definition := replace(definition, count_anchor, $body$  -- People at a seat-exempt email domain use no seat (migration 1923).
   IF NOT reserved THEN
     IF TG_TABLE_NAME = 'organization_memberships' THEN
       reserved := opengeni_private.seat_exempt_subject(NEW.subject_id, opengeni_private.seat_exempt_email_domains());

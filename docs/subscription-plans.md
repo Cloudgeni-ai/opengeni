@@ -344,7 +344,7 @@ the database logs the WARNING "organization invitation binding skipped" with
 the organization and SQLSTATE, and the person keeps every other organization.
 Unlimited and no-row organizations are uncapped.
 
-### Seat-exempt email domains (1895)
+### Seat-exempt email domains (1923)
 
 The operator of a deployment can name email domains whose people use no seat in
 any organization, for example its own support staff who join a customer's

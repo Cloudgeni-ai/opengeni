@@ -20,7 +20,7 @@ import {
   inspectRuntimeDatabasePosture,
 } from "../src/runtime-posture";
 
-// Migration 1895: people whose verified sign-in email is at an operator-set
+// Migration 1923: people whose verified sign-in email is at an operator-set
 // domain use no plan seat. The fixture catalog's Free plan has five seats.
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
