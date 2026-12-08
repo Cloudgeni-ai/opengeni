@@ -86,8 +86,10 @@ const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
  * Connections of the engine's own pool (claims, lease renewals, releases,
  * dispatch insert, pickup and completion, sweeps, hint flushes), so they never
  * queue behind activities on the shared pool. pg-boss keeps the shared pool.
+ * The bench (500 sessions) needs about 10: with 3 the loops queue for the pool
+ * and wake_to_loop p50 grows from 9 ms to 1.4 s (8: 19 ms, 6: 0.5 s).
  */
-export const ORCHESTRATOR_CONTROL_POOL_MAX = 3;
+export const ORCHESTRATOR_CONTROL_POOL_MAX = 10;
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";

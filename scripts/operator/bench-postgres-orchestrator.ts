@@ -125,7 +125,9 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
     stop = () => runner.shutdown();
   }
   process.stdout.write(`${JSON.stringify({ ready: childRole })}\n`);
-  await new Promise<void>((resolve) => process.once("SIGTERM", () => resolve()));
+  // A persistent listener: a dependency's SIGTERM cleanup exits the process
+  // when no other listener is left, which would cut the shutdown short.
+  await new Promise<void>((resolve) => process.on("SIGTERM", () => resolve()));
   await stop();
   await notifications.close();
   await work.end();
