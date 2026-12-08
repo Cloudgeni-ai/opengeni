@@ -157,6 +157,8 @@ export function SessionHeader({
   modelLabel,
   modelLogoUrl,
   policyLoading,
+  paneMenu,
+  paneControls,
 }: {
   session: Session;
   /** Root-to-direct-parent order. */
@@ -231,6 +233,13 @@ export function SessionHeader({
    * Avoids flashing session defaults (wrong provider) before admitted truth.
    */
   policyLoading?: boolean | undefined;
+  /**
+   * Side by side: the pane's own actions (Swap sides, Open alone), first in
+   * "…". Absent when the chat fills the canvas alone.
+   */
+  paneMenu?: ReactNode | undefined;
+  /** Side by side: the side pane's close button, after "…". */
+  paneControls?: ReactNode | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
   const page = usePage();
@@ -650,6 +659,12 @@ export function SessionHeader({
               action();
             }}
           >
+            {paneMenu ? (
+              <>
+                {paneMenu}
+                <DropdownMenuSeparator />
+              </>
+            ) : null}
             {onToggleInspector && inMenu("panel") ? (
               <DropdownMenuItem
                 aria-keyshortcuts={panelKeys?.ariaKeys}
@@ -843,6 +858,7 @@ export function SessionHeader({
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+        {paneControls}
         {canShare && context ? (
           <ShareChatDialog
             client={context.client}

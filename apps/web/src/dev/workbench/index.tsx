@@ -44,6 +44,7 @@ import {
   usePreviewTheme,
 } from "@/routes/composer-stack/preview-fixtures";
 
+import { SideBySidePreview } from "./split";
 import { WB_TITLE, WB_WORKSPACE_ID, changesFixture, railChats, workbenchAppContext } from "./fixtures";
 
 // As the session route does: diffs highlight in a worker.
@@ -64,6 +65,17 @@ export function workbenchSearch() {
 export function WorkbenchPreviewRoute() {
   usePreviewTheme();
   const { scene } = workbenchSearch();
+  if (scene.startsWith("split") || scene.startsWith("app")) {
+    return (
+      <AppContext.Provider value={workbenchAppContext as never}>
+        <RailProvider workspaceId={WB_WORKSPACE_ID}>
+          <TooltipProvider delayDuration={300}>
+            <SideBySidePreview scene={scene} />
+          </TooltipProvider>
+        </RailProvider>
+      </AppContext.Provider>
+    );
+  }
   return (
     <AppContext.Provider value={workbenchAppContext as never}>
       <RailProvider workspaceId={WB_WORKSPACE_ID}>
@@ -88,7 +100,14 @@ export function WorkbenchFrame({ scene, canvas }: { scene: string; canvas?: Reac
   );
 }
 
-export function WorkbenchRail({ selectedId = "c1" }: { selectedId?: string }) {
+export function WorkbenchRail({
+  selectedId = "c1",
+  rowExtra,
+}: {
+  selectedId?: string;
+  /** Extra content inside a row (its actions menu, a drag ghost). */
+  rowExtra?: (id: string) => ReactNode;
+}) {
   return (
     <ShellRail as="nav" aria-label="Primary" style={{ width: 244 }}>
       <RailSurface>
@@ -118,7 +137,7 @@ export function WorkbenchRail({ selectedId = "c1" }: { selectedId?: string }) {
           <p className="px-2 pb-1 text-xs font-medium text-fg-muted">Sessions</p>
           <ul className="grid grid-cols-1 gap-0.5">
             {railChats.map((chat) => (
-              <li key={chat.id} data-rail-chat={chat.id} className="min-w-0">
+              <li key={chat.id} data-rail-chat={chat.id} className="relative min-w-0">
                 <span
                   className={cn(
                     "flex h-8 items-center gap-2 rounded-[10px] px-2 text-sm text-fg-label",
@@ -128,6 +147,7 @@ export function WorkbenchRail({ selectedId = "c1" }: { selectedId?: string }) {
                   <span className="min-w-0 flex-1 truncate">{chat.title}</span>
                   <span className="shrink-0 text-2xs text-fg-subtle">{chat.time}</span>
                 </span>
+                {rowExtra?.(chat.id)}
               </li>
             ))}
           </ul>
@@ -142,10 +162,16 @@ export function WorkbenchHeader({
   panelOpen,
   onTogglePanel,
   title = WB_TITLE,
+  paneMenu,
+  paneControls,
+  hamburger = true,
 }: {
   panelOpen: boolean;
-  onTogglePanel: () => void;
+  onTogglePanel?: (() => void) | undefined;
   title?: string;
+  paneMenu?: ReactNode;
+  paneControls?: ReactNode;
+  hamburger?: boolean;
 }) {
   const { phone } = workbenchSearch();
   const session = useMemo(
@@ -177,7 +203,7 @@ export function WorkbenchHeader({
       onPin={async () => null}
       repliesMute={null}
       leading={
-        phone ? (
+        phone && hamburger ? (
           <Button type="button" variant="ghost" size="icon-sm" aria-label="Open navigation" className="size-11">
             <MenuIcon className="size-4" />
           </Button>
@@ -190,6 +216,8 @@ export function WorkbenchHeader({
       lastStartedLatencyMode="standard"
       modelLabel="Opus 5.5"
       billingClass="opengeni_credits"
+      paneMenu={paneMenu}
+      paneControls={paneControls}
     />
   );
 }
@@ -216,11 +244,20 @@ function WorkbenchMachineChip() {
 }
 
 /** The conversation column the session route renders beside the dock. */
-export function WorkbenchConversation({ compact = false }: { compact?: boolean }) {
+export function WorkbenchConversation({
+  compact = false,
+  scenario = "long",
+}: {
+  compact?: boolean;
+  scenario?: string;
+}) {
   const session = useMemo(() => previewSession("idle"), []);
   const composer = useMemo(() => idleComposer({ working: false }), []);
   const attachments = useMemo(() => previewAttachments(false), []);
-  const events = useMemo(() => labScenarios().find((entry) => entry.id === "long")!.events, []);
+  const events = useMemo(
+    () => labScenarios().find((entry) => entry.id === scenario)!.events,
+    [scenario],
+  );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
       <div className="min-h-0 min-w-0 flex-1">

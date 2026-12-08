@@ -60,6 +60,7 @@ import {
   UsersIcon,
   LinkIcon,
   ChevronsDownUpIcon,
+  Columns2Icon,
 } from "lucide-react";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
@@ -120,6 +121,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../../../ui/dropdown-menu";
+import { useOpenToSide } from "../../lib/side-by-side";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "../../../ui/hover-card";
 import { ChannelCreateDialog, type ProjectAudience } from "./channel-create-dialog";
 import { useCanLimitToMe } from "../../lib/use-can-limit-to-me";
@@ -5631,6 +5633,7 @@ function SessionRow(props: {
   const canEditProfile = useCanEditSessionProfile();
   const [profileOpen, setProfileOpen] = useState(false);
   const contextPinSelection = useRef(false);
+  const openToSideFromRow = useOpenToSide();
   const chatOps = useChatOperations();
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
@@ -5953,6 +5956,16 @@ function SessionRow(props: {
           contextPinSelection.current = false;
         }}
       >
+        {openToSideFromRow ? (
+          <>
+            <ContextMenuItem onSelect={() => openToSideFromRow(props.session)}>
+              <Columns2Icon className="size-4" />
+              Open to the side
+              <ContextMenuShortcut>⌥ Click</ContextMenuShortcut>
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        ) : null}
         <ContextMenuItem onSelect={rename.startEditing}>
           <PencilIcon className="size-4" />
           Rename
@@ -6154,7 +6167,7 @@ export function RowQuickActions({
  * Touch and other coarse pointers have no dependable hover or right-click, so
  * they retain the complete overflow menu as an always-visible fallback.
  */
-function RowActionsMenu({
+export function RowActionsMenu({
   session,
   onRename,
   onPin,
@@ -6182,6 +6195,7 @@ function RowActionsMenu({
   // Filing is a root-session concept: the rail groups a whole tree by its
   // root's channel, so children offer no move affordance.
   const canMove = channels.length > 0 && session.parentSessionId === null && !session.archived;
+  const openToSide = useOpenToSide();
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -6211,6 +6225,20 @@ function RowActionsMenu({
           remountSelection.current = false;
         }}
       >
+        {openToSide ? (
+          <>
+            <DropdownMenuItem
+              data-open-to-side=""
+              onSelect={() => openToSide(session)}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <Columns2Icon className="size-4" />
+              Open to the side
+              <DropdownMenuShortcut>⌥ Click</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuItem
           onSelect={onRename}
           // The menu item lives inside the row; stop the synthetic click from
