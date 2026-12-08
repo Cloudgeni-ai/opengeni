@@ -181,9 +181,8 @@ test("narrow settings keep navigation in a dismissible drawer and restore the de
     expect(container.querySelector('a[aria-label="Back to sessions"]')?.getAttribute("href")).toBe(
       "/workspaces/workspace/sessions",
     );
-    expect(container.querySelector("header")?.textContent).toContain("General");
-    // The narrow header names the scope of the current page.
-    expect(container.querySelector("header")?.textContent).toContain("Workspace · Design preview");
+    // The narrow header names the scope once; the page's own title names the page.
+    expect(container.querySelector("header")?.textContent).toBe("Workspace · Design preview");
     expect(document.body.textContent).not.toContain("Switch workspace");
     await open();
     expect(document.body.textContent).toContain("Switch workspace");

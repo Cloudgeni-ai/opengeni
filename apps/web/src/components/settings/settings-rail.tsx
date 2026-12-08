@@ -824,6 +824,8 @@ export function useSettingsRail(input: {
         return organizationName ? `Organization · ${organizationName}` : "Organization";
       }
       if (!workspaceName) return "Workspace";
+      // A Personal workspace is usually named just that: say it once.
+      if (personal && workspaceName === "Personal workspace") return workspaceName;
       return `${personal ? "Personal workspace" : "Workspace"} · ${workspaceName}`;
     },
   };
