@@ -8,6 +8,7 @@ import { ANALYTICS_COLLECTION_ENABLED_EVENT } from "../lib/analytics-consent";
 import { useWorkspaceRigs } from "../lib/use-workspace-rigs";
 import { useRepositoryCatalogRefresh } from "../lib/use-follow-up-repositories";
 import { useGitHubAppConnectLauncher } from "../components/github-app-connect-launcher";
+import { useOptionalRail } from "../components/rail/rail-context";
 import { captureAnalyticsEvent } from "../lib/analytics-observer";
 import { useWorkspaceMachines } from "../lib/use-workspace-machines";
 import { useSessionListHintRefresh } from "../lib/use-session-list-hint-refresh";
@@ -53,7 +54,7 @@ import {
   type SessionRealtimeModel,
 } from "@opengeni/sdk";
 import { Link, useNavigate, usePage } from "../lib/navigation";
-import { CreditCardIcon, LockIcon } from "lucide-react";
+import { LockIcon } from "lucide-react";
 import {
   createElement,
   lazy,
@@ -1904,20 +1905,15 @@ function SessionsIndexRouteContent({
 
   // A transient outage is covered by the updating notice instead.
   const accountsFailure = connectionAccounts.error !== null && !connectionAccounts.unavailable;
-  // With no usable credit, the notice above the composer carries the one
-  // Add credits action, so the heading's top-up button steps aside. Hosts that
-  // turn off addCredits (side panes) get the notice's billing link instead of
-  // the dialog.
+  // The notice above the composer carries the one Add credits action. Hosts
+  // that turn off addCredits (side panes) get the notice's billing link
+  // instead of the dialog.
   const canTopUpCredits =
     showPurchasePrompts &&
     addCredits &&
     context.clientConfig.billingMode === "stripe" &&
     Boolean(workspace?.accountId) &&
     hasAccountPermission(context.accessContext, workspace?.accountId ?? "", "billing:manage");
-  const noUsableCredit =
-    creditGap !== null ||
-    (modelUsesCredits(selectedPolicyRow?.catalog) &&
-      selectedPolicyRow?.catalog.creditFunding === "unavailable");
   const openCreditTopup = () => setCreditTopupOpen(true);
 
   // Where the chat runs and who can see it are chosen beside the project chip,
@@ -2003,18 +1999,9 @@ function SessionsIndexRouteContent({
           </h1>
           {canTopUpCredits && workspace?.accountId ? (
             <>
-              {noUsableCredit ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                  onClick={openCreditTopup}
-                >
-                  <CreditCardIcon className="size-4" />
-                  Add credits
-                </Button>
-              )}
+              {/* Buying credits is not what this page is for: low credits
+                  reach the Inbox, and the notice above the composer offers
+                  Add credits once the chosen model can't run. */}
               <Suspense fallback={null}>
                 <CreditTopupPrompt
                   purpose="topup"
@@ -2493,6 +2480,11 @@ function reportDraftSaveFailure(draft: {
 // the model picker — never raw wire ids as the primary display.
 function RecentSessions({ workspaceId }: { workspaceId: string }) {
   const { workspaceSessionListEvent } = useOpenGeni();
+  // With the full sidebar on screen, its chat list is right there; repeating
+  // it under the composer only doubles the page. Phones, the icon rail and
+  // hosts without a sidebar keep it.
+  const rail = useOptionalRail();
+  const sidebarListsChats = rail !== null && !rail.isMobile && !rail.collapsed;
   const subjectId = useAppContext().accessContext.subjectId;
   const hintsAvailable =
     workspaceSessionListEvent?.workspaceId === workspaceId && workspaceSessionListEvent.available;
@@ -2524,7 +2516,7 @@ function RecentSessions({ workspaceId }: { workspaceId: string }) {
     [opened, pinned, sessions],
   );
 
-  if (recent.length === 0) {
+  if (recent.length === 0 || sidebarListsChats) {
     return null;
   }
 
