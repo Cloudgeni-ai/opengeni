@@ -1,4 +1,5 @@
 -- deployment-mode: rolling
+-- online-safety-exception: unbatched-data: two updates of live turns that still have no subscription authority (none in production; at most an old stuck turn on a self-hosted install), each through its status partial index, while session_turns is held for the constraint change anyway
 -- A turn that can still run always carries its accepted v2 subscription
 -- authority. Every turn is now created by one function
 -- (`insertSessionTurn`, packages/db/src/session-turn-creation.ts) whose
@@ -11,6 +12,10 @@
 -- (before the cutover) keep their historical NULL, and a settled turn never
 -- runs again. Production was checked read-only before this migration: no
 -- queued, running, recovering, waiting or requires-action turn has NULL.
+-- Another install can still hold one (a turn accepted before the cutover that
+-- never settled), so live NULLs get the empty value here, before the check
+-- exists: a NOT VALID check still refuses any later update of such a row,
+-- and 1932's validation would refuse the row itself.
 --
 -- Rolling:
 --   * The previous release can still write NULL in two rare cases: a context
@@ -22,6 +27,7 @@
 --   * The check is added NOT VALID and validated in 1932, outside this file's
 --     brief ACCESS EXCLUSIVE lock.
 SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '1min';
 
 CREATE OR REPLACE FUNCTION opengeni_private.fill_session_turn_subscription_authority()
 RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $body$
@@ -36,6 +42,24 @@ CREATE TRIGGER session_turns_subscription_authority_fill
   BEFORE INSERT ON session_turns
   FOR EACH ROW WHEN (NEW.subscription_authority IS NULL)
   EXECUTE FUNCTION opengeni_private.fill_session_turn_subscription_authority();
+
+-- The backfill runs in an owner window (docs/force-rls-migration-backfills.md):
+-- the migration owner is NOSUPERUSER NOBYPASSRLS, so FORCE RLS is lifted for
+-- it and restored before commit. The ACCESS EXCLUSIVE lock the window takes
+-- excludes every other reader and writer until commit, so the tenancy fence
+-- check is off for these two statements. The immutability trigger lets the
+-- table owner give a NULL authority its value.
+ALTER TABLE session_turns NO FORCE ROW LEVEL SECURITY;
+ALTER TABLE session_turns DISABLE TRIGGER session_tenancy_workspace_fence;
+UPDATE session_turns
+SET subscription_authority = '{"version":2,"personal":[]}'::jsonb
+WHERE status = 'queued' AND subscription_authority IS NULL;
+UPDATE session_turns
+SET subscription_authority = '{"version":2,"personal":[]}'::jsonb
+WHERE status IN ('running', 'requires_action', 'recovering', 'waiting_capacity')
+  AND subscription_authority IS NULL;
+ALTER TABLE session_turns ENABLE TRIGGER session_tenancy_workspace_fence;
+ALTER TABLE session_turns FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE session_turns
   ADD CONSTRAINT session_turns_live_subscription_authority_check CHECK (
