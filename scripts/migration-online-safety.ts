@@ -651,6 +651,21 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema, procedural = f
         if (at(c, 0, "RENAME", "CONSTRAINT") && isName(c[2]) && word(c[3], "TO") && isName(c[4]))
           for (const fk of schema.foreignKeys.get(table.name) ?? [])
             if (fk.name === name(c[2]!)) fk.name = name(c[4]!);
+        {
+          const k = at(c, 0, "RENAME", "COLUMN") ? 2 : 1;
+          if (
+            word(c[0], "RENAME") &&
+            !word(c[1], "CONSTRAINT") &&
+            !word(c[1], "TO") &&
+            isName(c[k]) &&
+            word(c[k + 1], "TO") &&
+            isName(c[k + 2])
+          )
+            for (const fk of schema.foreignKeys.get(table.name) ?? [])
+              fk.columns = fk.columns.map((column) =>
+                column === name(c[k]!) ? name(c[k + 2]!) : column,
+              );
+        }
         if (at(c, 0, "RENAME", "TO") && isName(c[2])) {
           // The foreign keys, the references to it and its indexes follow the table.
           const renamed = JSON.stringify([(JSON.parse(table.name) as string[])[0], name(c[2]!)]);
@@ -976,16 +991,18 @@ function analyze(
         schema,
       );
       // SQL held in a variable may run before or after the block's other
-      // locks on the same table, so either order counts.
+      // locks on the same table, so either order counts. An unresolved
+      // target may be any hot table the other lock is on.
+      const hotOf = (lock: TableLock) =>
+        lock.table === UNKNOWN_TABLE ? "?" : existing(lock.table) ? hotTable(lock.table) : null;
       for (const floating of statementLocks.filter((lock) => lock.floating)) {
-        const table =
-          floating.table !== UNKNOWN_TABLE && existing(floating.table)
-            ? hotTable(floating.table)
-            : null;
-        if (!table || upgraded) continue;
+        const floatingTable = hotOf(floating);
+        if (!floatingTable || upgraded) continue;
         for (const other of statementLocks) {
-          if (other === floating || other.table === UNKNOWN_TABLE) continue;
-          if (!existing(other.table) || hotTable(other.table) !== table) continue;
+          const otherTable = other === floating ? null : hotOf(other);
+          if (!otherTable) continue;
+          const table = floatingTable === "?" ? otherTable : floatingTable;
+          if (table === "?" || (otherTable !== "?" && otherTable !== table)) continue;
           const [low, high] = other.mode <= floating.mode ? [other, floating] : [floating, other];
           const first = {
             mode: low.mode,

@@ -707,6 +707,12 @@ $$;`;
         "DO $$ DECLARE q text := 'CREATE POLICY p ON sessions USING (true)'; BEGIN EXECUTE q; CREATE POLICY p2 ON projects USING (true); END $$;",
       ),
     ).toEqual([]);
+    // A held statement whose target is unresolved may be on the same table.
+    expect(
+      hotRules(
+        "DO $$ DECLARE q text := format('CREATE TRIGGER t AFTER INSERT ON %I FOR EACH ROW EXECUTE FUNCTION f()', 'sessions'); BEGIN CREATE POLICY p ON sessions USING (true); EXECUTE q; END $$;",
+      ),
+    ).toEqual(["hot-table-lock-upgrade"]);
     expect(
       hotRules(
         `DO $$ BEGIN EXECUTE pg_catalog.format('CREATE POLICY p ON %I USING (true)', 'sessions'); ${trigger} END $$;`,
@@ -811,6 +817,13 @@ $$;`;
       replayed(
         "ALTER TABLE c ADD CONSTRAINT c_ws FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID;\nALTER TABLE c RENAME TO d;",
         `${trigger}\nALTER TABLE d DROP CONSTRAINT c_ws;`,
+      ),
+    ).toEqual(["5001_test.sql:2"]);
+    // …and their columns with a renamed column.
+    expect(
+      replayed(
+        "ALTER TABLE c ADD CONSTRAINT c_ws FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID;\nALTER TABLE c RENAME COLUMN w TO w2;",
+        `${trigger}\nALTER TABLE c DROP COLUMN w2;`,
       ),
     ).toEqual(["5001_test.sql:2"]);
   });
