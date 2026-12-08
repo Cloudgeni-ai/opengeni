@@ -15,6 +15,7 @@ const requests: Array<Record<string, string> & { path: string }> = [];
 let denied = false;
 let spendMissing = false;
 let usageMissing = false;
+let withSources = true;
 let privateMicros = 4_000_000;
 const measures = (chargedMicros: number) => ({ ...emptyMeasures(), calls: 1, chargedMicros });
 
@@ -79,6 +80,13 @@ function respond(query: Record<string, string>): UsageResponse {
 }
 
 const DAY = 86_400_000;
+/** The spike's split: people chatting (some by workers), automations, apps. */
+const spikeSources = [
+  { source: "interactive" as const, spendMicros: 22_000_000, workerMicros: 4_000_000 },
+  { source: "schedule" as const, spendMicros: 8_000_000, workerMicros: 0 },
+  { source: "app" as const, spendMicros: 1_000_000, workerMicros: 0 },
+];
+const quietSources = [{ source: "interactive" as const, spendMicros: 2_000_000, workerMicros: 0 }];
 const context = {
   client: {
     getBillingCreditDailySpend: mock(
@@ -94,6 +102,7 @@ const context = {
             day,
             spendMicros: index === 13 ? 31_000_000 : 2_000_000,
             nonModelMicros: index === 13 ? 1_000_000 : 0,
+            ...(withSources ? { sources: index === 13 ? spikeSources : quietSources } : {}),
           };
         });
         return {
@@ -107,6 +116,7 @@ const context = {
                 end: query.hourEndingAt,
                 spendMicros: 31_000_000,
                 nonModelMicros: 1_000_000,
+                ...(withSources ? { sources: spikeSources } : {}),
               }
             : null,
         };
@@ -152,6 +162,7 @@ beforeEach(() => {
   denied = false;
   spendMissing = false;
   usageMissing = false;
+  withSources = true;
   privateMicros = 4_000_000;
   resetUsageSourceMemo();
 });
@@ -328,5 +339,59 @@ test("people without billing access see who can, not numbers", async () => {
     "Only owners can see usage.",
   );
   expect(view.container.textContent).not.toContain("$");
+  await view.unmount();
+});
+
+const options = (container: HTMLElement) =>
+  [...container.querySelectorAll('[role="radiogroup"] [role="radio"]')].map(
+    (radio) => radio.textContent,
+  );
+
+test("source says how the hour's credits came in, from the ledger alone", async () => {
+  const view = await render({ at: AT, group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  // Sources come with the daily totals: no Insights read.
+  expect(requests.map((request) => request.path)).toEqual(["/v1/billing/credit-spend"]);
+  const rows = [...view.container.querySelectorAll('[role="table"] [role="row"]')]
+    .map((row) => row.textContent ?? "")
+    .filter((text) => text.includes("$"));
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toContain("People in chat");
+  expect(rows[0]).toContain("$22.00");
+  expect(rows[0]).toContain("incl. $4.00 by workers");
+  expect(rows[1]).toContain("Automations");
+  expect(rows[1]).not.toContain("by workers");
+  expect(rows[2]).toContain("Apps and API");
+  expect(view.container.querySelector('[aria-label="Credits by source"] a')).toBeNull();
+  // Sources hold media too, so nothing is left unlisted.
+  expect(view.container.textContent).not.toContain("went to images");
+  expect(view.container.textContent).not.toContain("differ slightly");
+  await view.unmount();
+});
+
+test("choosing source drops drill-down filters; the window adds up its days", async () => {
+  const view = await render({ group: "person", filters: { person: ["user:ada"] } });
+  const source = [...view.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+    (radio) => radio.textContent === "Source",
+  )!;
+  await act(async () => source.click());
+  expect(view.changes).toEqual([{ group: "source", filters: {} }]);
+  await view.unmount();
+  const window = await render({ group: "source", filters: {} });
+  const rows = [...window.container.querySelectorAll('[role="table"] [role="row"]')]
+    .map((row) => row.textContent ?? "")
+    .filter((text) => text.includes("$"));
+  // 13 quiet days of $2.00 plus the spike day's $22.00, all from people chatting.
+  expect(rows[0]).toContain("People in chat");
+  expect(rows[0]).toContain("$48.00");
+  await window.unmount();
+});
+
+test("a server without sources hides the option and lists chats", async () => {
+  withSources = false;
+  const view = await render({ at: AT, group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models"]);
+  expect(view.container.querySelector('[aria-label="Credits by chat"]')).not.toBeNull();
+  expect(view.container.textContent).toContain("Translate the help center");
   await view.unmount();
 });

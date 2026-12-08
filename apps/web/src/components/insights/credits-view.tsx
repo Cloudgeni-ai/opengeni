@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
-import type { BillingCreditDailySpend } from "@opengeni/sdk";
+import type { BillingCreditDailySpend, BillingCreditSourceSpend } from "@opengeni/sdk";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { workspaceSessionPath } from "@opengeni/react/app/lib/routes";
@@ -15,11 +15,14 @@ import { catalogLabels, modelDisplayName, type ModelLabelSource } from "./model-
 import {
   CREDITS_DAYS,
   CREDITS_GROUPS,
+  CREDITS_SOURCE_LABEL,
   creditsHourWords,
+  creditsSources,
   creditsSummary,
   creditsWindow,
   dailyCredits,
   type CreditsGroup,
+  type CreditsListGroup,
   type CreditsSearch,
 } from "./credits-summary";
 import { StackedBarChart, type ChartBucket } from "./usage-chart";
@@ -46,7 +49,7 @@ const NAME_LABEL: Record<CreditsGroup, string> = {
   rootSession: "Chat",
   person: "Person",
   model: "Model",
-  agent: "Agent",
+  source: "Source",
 };
 const FILTER_LABEL: Partial<Record<UsageFilterField, string>> = {
   person: "Person",
@@ -94,8 +97,8 @@ function useLoad<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
 /**
  * Organization usage, opened from a spending or credit notice: credits per day
  * (counted as the notices count them) against a usual day, and where they went
- * in the noticed hour, by chat, person, model or agent. Chats open; the other
- * rows narrow the list to their chats.
+ * in the noticed hour, by chat, person, model or source (how the work came in).
+ * Chats open; people and models narrow the list to their chats.
  */
 export function CreditsView(props: {
   accountId: string;
@@ -134,6 +137,12 @@ export function CreditsView(props: {
         { signal },
       ),
   );
+  // A server without sources answers Source with chats instead.
+  const sources = spend.value ? creditsSources(spend.value, window) : null;
+  const group: CreditsGroup =
+    props.search.group === "source" && (spend.error || (spend.value && !sources))
+      ? "rootSession"
+      : props.search.group;
   // Where it went: the noticed hour, or the whole window. Credits only.
   const listWindow = window.hour
     ? { from: window.hour.start, to: window.hour.end }
@@ -142,14 +151,16 @@ export function CreditsView(props: {
   const detailsWindow = window.hour
     ? { from: window.hour.minutes.start, to: window.hour.minutes.end }
     : listWindow;
+  const listGroup: CreditsListGroup | null = group === "source" ? null : group;
   const listQuery: UsageQuery = {
     range: "custom",
     ...listWindow,
-    groupBy: props.search.group,
+    groupBy: listGroup ?? "rootSession",
     filters: { ...props.search.filters, payer: ["opengeni_credits"] },
   };
+  // Sources come with the daily totals; only the other groupings read Insights.
   const list = useLoad<UsageResponse>(
-    `${props.accountId}|${JSON.stringify(listQuery)}`,
+    listGroup ? `${props.accountId}|${JSON.stringify(listQuery)}` : null,
     async (signal) => {
       const loaded = await loadUsage(client, scope, listQuery, signal, { legacy: false });
       // Rows that ignore the window or a filter would answer a different question.
@@ -255,26 +266,28 @@ export function CreditsView(props: {
           )}
         </section>
       )}
-      {listUnsupported ? (
+      {listUnsupported && listGroup ? (
         <p className="py-6 text-center text-sm text-fg-muted">
           This server can&apos;t show where credits went yet.
         </p>
-      ) : list.error && !spendFailure ? (
+      ) : list.error && listGroup && !spendFailure ? (
         failed
       ) : (
         <WhereItWent
           when={when}
-          search={props.search}
+          search={{ ...props.search, group }}
+          sources={group === "source" ? sources : null}
           usage={list.value}
           stale={list.previous}
           labels={labels}
           unlistedMicros={unlisted ?? 0}
           ledgerModelMicros={ledgerModel}
-          groups={CREDITS_GROUPS.filter(
-            (option) =>
-              !list.previous ||
-              option.value === props.search.group ||
-              list.previous.capabilities.groupBy.includes(option.value),
+          groups={CREDITS_GROUPS.filter((option) =>
+            option.value === "source"
+              ? sources !== null || group === "source"
+              : !list.previous ||
+                option.value === group ||
+                list.previous.capabilities.groupBy.includes(option.value),
           )}
           onSearchChange={props.onSearchChange}
           onOpenSession={props.onOpenSession}
@@ -288,6 +301,8 @@ export function CreditsView(props: {
 function WhereItWent(props: {
   when: string;
   search: CreditsSearch;
+  /** Credits by source when the list shows Source; null while they load. */
+  sources: BillingCreditSourceSpend[] | null;
   usage: UsageResponse | null;
   stale: UsageResponse | null;
   labels: ModelLabelSource;
@@ -326,22 +341,95 @@ function WhereItWent(props: {
     props.onSearchChange({ ...search, filters });
   };
 
+  const header = (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <h2 className={SECTION_TITLE_CLASS}>{`Where it went ${props.when}`}</h2>
+      <SegmentedControl<CreditsGroup>
+        size="sm"
+        aria-label="Group by"
+        value={search.group}
+        onValueChange={(group) =>
+          props.onSearchChange({
+            ...search,
+            group,
+            // Sources are the organization's totals; no drill-down applies.
+            filters: group === "source" ? {} : search.filters,
+          })
+        }
+        options={props.groups}
+      />
+    </div>
+  );
+  const details = (
+    <button
+      type="button"
+      onClick={props.onOpenDetails}
+      className="font-medium text-fg-muted underline-offset-2 hover:text-fg hover:underline"
+    >
+      All usage details
+    </button>
+  );
+
+  if (search.group === "source") {
+    const sources = props.sources;
+    const sourceTotal = sources?.reduce((sum, each) => sum + each.spendMicros, 0) ?? 0;
+    return (
+      <section
+        aria-label="Where it went"
+        aria-busy={!sources || undefined}
+        className="flex min-w-0 flex-col gap-3"
+      >
+        {header}
+        {!sources ? (
+          <div className="flex flex-col" aria-hidden="true">
+            {[0, 1, 2].map((index) => (
+              <ListRowSkeleton key={index} />
+            ))}
+          </div>
+        ) : sources.length === 0 ? (
+          <p className="py-6 text-center text-sm text-fg-muted">{`No credits were used ${props.when}.`}</p>
+        ) : (
+          <RowList
+            variant="table"
+            label="Credits by source"
+            nameLabel={NAME_LABEL.source}
+            columns={COLUMNS}
+          >
+            {sources.map((each) => (
+              <ListRow
+                key={each.source}
+                title={CREDITS_SOURCE_LABEL[each.source]}
+                meta={
+                  each.workerMicros > 0
+                    ? [`incl. ${formatMoney(each.workerMicros)} by workers`]
+                    : undefined
+                }
+                cells={{
+                  cost: (
+                    <span className="text-sm text-fg tabular-nums">
+                      {formatMoney(each.spendMicros)}
+                    </span>
+                  ),
+                  share: (
+                    <ShareCell share={sourceTotal > 0 ? each.spendMicros / sourceTotal : null} />
+                  ),
+                }}
+              />
+            ))}
+          </RowList>
+        )}
+        <p className="text-xs leading-4.5 text-fg-subtle">{details}</p>
+      </section>
+    );
+  }
+
   return (
     <section
       aria-label="Where it went"
       aria-busy={!props.usage || undefined}
       className="flex min-w-0 flex-col gap-3"
     >
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-        <h2 className={SECTION_TITLE_CLASS}>{`Where it went ${props.when}`}</h2>
-        <SegmentedControl<CreditsGroup>
-          size="sm"
-          aria-label="Group by"
-          value={search.group}
-          onValueChange={(group) => props.onSearchChange({ ...search, group })}
-          options={props.groups}
-        />
-      </div>
+      {header}
       <FilterChips
         dimensions={dimensions}
         onChange={(field, values) => setFilter(field as UsageFilterField, values)}
@@ -433,13 +521,7 @@ function WhereItWent(props: {
         {drifts
           ? "Amounts are by when each call ran, so they can differ slightly from the total. "
           : ""}
-        <button
-          type="button"
-          onClick={props.onOpenDetails}
-          className="font-medium text-fg-muted underline-offset-2 hover:text-fg hover:underline"
-        >
-          All usage details
-        </button>
+        {details}
       </p>
     </section>
   );
