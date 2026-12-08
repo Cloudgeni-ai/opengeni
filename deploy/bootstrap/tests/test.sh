@@ -31,6 +31,11 @@ eval "$(sed -n '/^block_args() {/,/^}/p' "$here/sandbox-host.sh")"
   fail "block_args blocks the public address and every BLOCK range"
 [ -z "$(PUBLIC_IP='' BLOCK='' block_args)" ] || fail "block_args adds nothing without a public address or BLOCK"
 
+# Azure's state_disk before the data disk is attached (no LUN links here):
+# nothing, and success, so sandbox-host.sh (set -e) keeps waiting.
+out=$(env -i bash -ec '. "$1"; state_disk' _ "$here/cloud/azure.sh") || fail "azure.sh state_disk fails while the disk is not attached"
+[ -z "$out" ] || fail "azure.sh state_disk names a disk where none is attached"
+
 # sync.sh against a scratch directory and a fake adapter whose bucket is a
 # local directory.
 w=$(mktemp -d)

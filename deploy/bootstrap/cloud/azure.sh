@@ -61,12 +61,14 @@ zone() {
 # through the links Azure's udev rules make (azure-vm-utils on NVMe sizes
 # such as Dsv6, the agent's on SCSI ones). Never the temporary disk, which
 # a stop wipes, and not by kernel name: on NVMe sizes nvme0n1 may be the
-# data disk or the OS disk.
+# data disk or the OS disk. Nothing, and success, while the disk isn't
+# attached yet, so the caller waits for it.
 state_disk() {
   local link
   for link in /dev/disk/azure/data/by-lun/0 /dev/disk/azure/scsi1/lun0; do
     [ -e "$link" ] && { readlink -f "$link"; return; }
   done
+  return 0
 }
 
 # Environment, as a JSON object, for what reaches the cloud with the
