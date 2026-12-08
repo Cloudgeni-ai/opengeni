@@ -3633,6 +3633,14 @@ function encodeWorkspacePageCursor(createdAt: string, id: string): string {
   return Buffer.from(JSON.stringify([createdAt, id]), "utf8").toString("base64url");
 }
 
+/** A real calendar time (no 30 February or 25 o'clock) PostgreSQL can read; microseconds kept. */
+function isWorkspacePageCursorTime(text: string): boolean {
+  if (!WORKSPACE_PAGE_CURSOR_TIME.test(text) || text.startsWith("0000")) return false;
+  const millis = `${text.slice(0, 23)}Z`;
+  const parsed = new Date(millis);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === millis;
+}
+
 function decodeWorkspacePageCursor(cursor: string): { createdAt: string; id: string } {
   let value: unknown;
   try {
@@ -3646,7 +3654,7 @@ function decodeWorkspacePageCursor(cursor: string): { createdAt: string; id: str
     value.length !== 2 ||
     typeof value[0] !== "string" ||
     typeof value[1] !== "string" ||
-    !WORKSPACE_PAGE_CURSOR_TIME.test(value[0]) ||
+    !isWorkspacePageCursorTime(value[0]) ||
     !WORKSPACE_PAGE_CURSOR_ID.test(value[1])
   )
     throw new WorkspacePageCursorError();
@@ -3693,6 +3701,7 @@ export async function listWorkspacePage(
   } else if (source.kind === "organization") {
     if (source.workspaceIds && source.workspaceIds.length === 0)
       return { workspaces: [], nextCursor: null };
+    const scope = source.workspaceIds ? [...new Set(source.workspaceIds)] : null;
     rows = await withRlsContext(
       db,
       { accountId: source.accountId, workspaceId: null },
@@ -3703,11 +3712,20 @@ export async function listWorkspacePage(
           .where(
             and(
               eq(workspaces.accountId, source.accountId),
+              // The page is chosen in the database (migration 1887), reading
+              // only its own rows, not the whole organization inventory.
               sql`${workspaces.id} in (
-                select workspace_id from list_organization_workspace_ids(${source.accountId}::uuid)
+                select workspace_id from list_organization_workspace_page(
+                  ${source.accountId}::uuid,
+                  ${after?.createdAt ?? null}::timestamptz,
+                  ${after?.id ?? null}::uuid,
+                  ${scope ? sql`array[${sql.join(
+                    scope.map((id) => sql`${id}::uuid`),
+                    sql`, `,
+                  )}]::uuid[]` : sql`null::uuid[]`},
+                  ${limit + 1}::integer
+                )
               )`,
-              source.workspaceIds ? inArray(workspaces.id, [...source.workspaceIds]) : undefined,
-              keyset,
             ),
           )
           .orderBy(...order)

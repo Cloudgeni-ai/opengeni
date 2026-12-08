@@ -7,9 +7,11 @@ import {
   createWorkspace,
   listWorkspacePage,
   pageWorkspaceList,
+  withRlsContext,
   type DbClient,
   type WorkspacePageSource,
 } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -196,14 +198,89 @@ describe("workspace list pages", () => {
     expect(inMemory).toEqual(org.newestFirst);
   }, 180_000);
 
+  test("the organization page capability returns only its page, under its own account only", async () => {
+    if (!client) return;
+    const org = await organization(5);
+    const page = (after: [string, string] | null, limit: number, accountId = org.accountId) =>
+      withRlsContext(
+        client!.db,
+        { accountId: org.accountId, workspaceId: null },
+        async (tx) =>
+          (await tx.execute(
+            sql`select workspace_id from list_organization_workspace_page(
+              ${accountId}::uuid, ${after?.[0] ?? null}::timestamptz, ${after?.[1] ?? null}::uuid,
+              null::uuid[], ${limit}::integer)`,
+          )) as unknown as { workspace_id: string }[],
+      );
+    const first = await page(null, 2);
+    expect(first.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(0, 2));
+    const [{ created_at: lastCreated } = { created_at: "" }] = await shared!.admin<
+      { created_at: string }[]
+    >`select to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as created_at
+      from workspaces where id = ${org.newestFirst[1]!}`;
+    const second = await page([lastCreated, org.newestFirst[1]!], 10);
+    // The rest, without the members' personal workspace.
+    expect(second.map((row) => row.workspace_id)).toEqual(org.newestFirst.slice(2));
+    const refusal = async (attempt: Promise<unknown>) =>
+      await attempt.then(
+        () => "",
+        (error: { cause?: { message?: string } }) => String(error.cause?.message ?? error),
+      );
+    expect(await refusal(page(null, 2, crypto.randomUUID()))).toBe(
+      "organization workspace inventory authority required",
+    );
+    expect(await refusal(page(null, 1001))).toBe(
+      "organization workspace page limit must be from 1 to 1000",
+    );
+  }, 180_000);
+
   test("a malformed limit or cursor is refused", async () => {
     if (!app) return;
     const org = await organization(1);
     const headers = await apiKey(org.accountId, organizationReadApiKeyPermissions);
-    for (const query of ["limit=0", "limit=201", "limit=x", "limit=1.5", "cursor=nope"]) {
+    // Shape-valid cursors with impossible times are malformed too, not server errors.
+    const cursorAt = (time: string) =>
+      Buffer.from(JSON.stringify([time, crypto.randomUUID()]), "utf8").toString("base64url");
+    for (const query of [
+      "limit=0",
+      "limit=x",
+      "limit=1.5",
+      "cursor=nope",
+      `cursor=${cursorAt("2026-99-99T99:99:99.000000Z")}`,
+      `cursor=${cursorAt("2026-02-30T00:00:00.000000Z")}`,
+      `cursor=${cursorAt("2026-01-01T24:00:00.000000Z")}`,
+      `cursor=${cursorAt("0000-01-01T00:00:00.000000Z")}`,
+    ]) {
       expect((await get(`/v1/workspaces?view=page&${query}`, headers)).status).toBe(400);
     }
-    // Without the page view the historical array ignores them.
-    expect((await get("/v1/workspaces?limit=0&cursor=nope", headers)).status).toBe(200);
+    // A real time and id that match no workspace simply end the list.
+    const past = await get(
+      `/v1/workspaces?view=page&cursor=${cursorAt("2001-02-03T04:05:06.123456Z")}`,
+      headers,
+    );
+    expect(past.status).toBe(200);
+    expect(past.body).toEqual({ workspaces: [], nextCursor: null });
+  }, 180_000);
+
+  test("a limit or cursor alone selects the page view, and a large limit gets the largest page", async () => {
+    if (!app) return;
+    const org = await organization(3);
+    const headers = await apiKey(org.accountId, organizationReadApiKeyPermissions);
+    const first = await get("/v1/workspaces?limit=2", headers);
+    expect(first.status).toBe(200);
+    const firstPage = first.body as { workspaces: Workspace[]; nextCursor: string | null };
+    expect(firstPage.workspaces.map((w) => w.id)).toEqual(org.newestFirst.slice(0, 2));
+    expect(firstPage.nextCursor).toBeTruthy();
+    const rest = await get(`/v1/workspaces?cursor=${firstPage.nextCursor}`, headers);
+    expect(rest.body).toMatchObject({ nextCursor: null });
+    expect((rest.body as { workspaces: Workspace[] }).workspaces.map((w) => w.id)).toEqual(
+      org.newestFirst.slice(2),
+    );
+    const large = await get("/v1/workspaces?limit=5000", headers);
+    expect(large.status).toBe(200);
+    expect(large.body).toMatchObject({ nextCursor: null });
+    expect((large.body as { workspaces: Workspace[] }).workspaces).toHaveLength(3);
+    // Without them the route keeps its historical complete array.
+    expect(Array.isArray((await get("/v1/workspaces", headers)).body)).toBe(true);
   }, 180_000);
 });

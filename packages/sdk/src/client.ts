@@ -7901,15 +7901,16 @@ export class OpenGeniClient {
         limit: String(WORKSPACE_LIST_PAGE_LIMIT),
       };
       if (cursor) query.cursor = cursor;
-      const page = workspaceListPage(
-        await this.requestJson<WorkspaceListPage | Workspace[]>(
-          "GET",
-          "/v1/workspaces",
-          undefined,
-          query,
-        ),
-        cursor,
+      const response = await this.requestJson<WorkspaceListPage | Workspace[]>(
+        "GET",
+        "/v1/workspaces",
+        undefined,
+        query,
       );
+      // An older API (or, during a rolling deploy, an older replica answering
+      // a later page) returns the complete list: it replaces what was paged.
+      if (Array.isArray(response)) return response;
+      const page = workspaceListPage(response, cursor);
       workspaces.push(...page.workspaces);
       if (!page.nextCursor) return workspaces;
       if (seenCursors.has(page.nextCursor))

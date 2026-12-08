@@ -814,6 +814,7 @@ const ORGANIZATION_MEMBERSHIP_LIFECYCLE_ROUTINES = [
   "resolve_workspace_codex_subscription_source(uuid, uuid)",
   "capture_legacy_codex_turn_sources(uuid, uuid)",
   "list_organization_workspace_ids(uuid)",
+  "list_organization_workspace_page(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "list_organization_codex_workspace_ids(uuid)",
   "list_organization_subscription_workspace_ids(uuid)",
   "organization_workspace_command(jsonb)",

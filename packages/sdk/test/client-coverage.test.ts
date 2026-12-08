@@ -698,6 +698,14 @@ describe("OpenGeniClient access + workspaces", () => {
     const older = makeClient(() => jsonResponse([workspace("a"), workspace("b")]));
     expect((await older.client.listWorkspaces()).map((item) => item.id)).toEqual(["a", "b"]);
     expect(older.requests).toHaveLength(1);
+    // Rolling deploy: a newer replica pages, then an older one answers the
+    // next page with its complete array, which replaces the pages read so far.
+    const mixed = makeClient((request) =>
+      new URL(request.url).searchParams.get("cursor")
+        ? jsonResponse([workspace("a"), workspace("b"), workspace("c")])
+        : jsonResponse({ workspaces: [workspace("a"), workspace("b")], nextCursor: "c1" }),
+    );
+    expect((await mixed.client.listWorkspaces()).map((item) => item.id)).toEqual(["a", "b", "c"]);
     // An older API cannot resume from a cursor; never pretend it did.
     await expect(older.client.listWorkspacesPage({ cursor: "c1" })).rejects.toThrow(
       "does not support workspace pages",
