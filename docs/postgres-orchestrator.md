@@ -231,6 +231,24 @@ turn must never run twice and pg-boss has no fencing token (§6).
   is a local timer, heartbeat timeout a local watchdog plus pg-boss
   `heartbeatSeconds`. A step that handles exhaustion itself gets one extra
   attempt so a lost last attempt still runs its failure handling.
+  pg-boss fails a timed-out or heartbeat-lost job only in its per-queue
+  monitor pass, which runs every 30 s (`monitorIntervalSeconds`, claimed in
+  the database so one control worker runs it per interval). A step whose
+  worker died or ignores cancellation is retried at most about 30 s after
+  its heartbeat or start-to-close timeout. Measured on PostgreSQL 17 with a
+  wake-dispatcher step that stops heartbeating (15 s heartbeat timeout): the
+  retry started 28 s after the first attempt (478 s with the earlier 600 s
+  interval). One idle control worker with its job lanes ran 2.4 statements
+  and 65 WAL bytes per second (1.8 and 4 before); the difference is the
+  monitor pass, which runs once per interval for the whole deployment.
+- **Wake dispatcher.** A dispatch request while a run is active queues one
+  follow-up run (requests coalesce into a queued run), which may start while
+  a stalled run is still active. Temporal overlaps too: a heartbeat-timeout
+  retry starts while the silent attempt may still run, and the maintenance
+  workflow dispatches independently. Overlap is harmless because every
+  dispatch claims outbox rows through the fenced claim path, so a wake is
+  delivered by one claim; serial runs would need a dedicated queue for one
+  workflow type.
 - **Wakes.** A job a process starts or advances wakes that process's lane
   after commit; other processes poll every 1–2 s when idle.
 - **Crons.** The internal Temporal Schedules (file-upload reaper, session

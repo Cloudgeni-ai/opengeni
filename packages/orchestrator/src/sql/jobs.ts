@@ -391,6 +391,13 @@ export type OrchestratorJobsRole = "api" | "control" | "turn";
  * and heartbeat-lost jobs, delete old ones) and run cron; every queue's
  * statistics, warnings, index rebuilds, vacuum checks, instance registry and
  * LISTEN/NOTIFY are off.
+ *
+ * pg-boss fails timed-out and heartbeat-lost jobs only in its per-queue
+ * monitor pass, so `monitorIntervalSeconds` bounds how long a step whose
+ * worker died or went silent waits for its retry after the timeout. The pass
+ * is claimed per queue in the database, so one control worker runs it per
+ * interval for the whole deployment; the supervise timer that checks the
+ * claim already runs every 30 s on each control worker.
  */
 export function orchestratorPgBossOptions(input: {
   db: Database;
@@ -407,7 +414,7 @@ export function orchestratorPgBossOptions(input: {
     schedule: control,
     superviseIntervalSeconds: 30,
     maintenanceIntervalSeconds: 300,
-    monitorIntervalSeconds: 600,
+    monitorIntervalSeconds: 30,
     queueCacheIntervalSeconds: 60,
     clockMonitorIntervalSeconds: 600,
     cronMonitorIntervalSeconds: 30,

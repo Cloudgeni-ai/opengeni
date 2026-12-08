@@ -147,13 +147,6 @@ const continueAsNewTestTimeoutMs = 240_000;
 //   bundle; pacing behaviour itself is ported (the paced start slot case).
 // - "workflow-wake dispatcher replays frozen pre-upgrade histories including the
 //   old completion boundary": replays histories recorded by a legacy bundle.
-// One behaviour case is ported but held back on Postgres by an engine gap:
-// - "workflow-wake dispatcher retries a silent attempt and retains signals
-//   without another sweep": pg-boss fails a heartbeat-lost job only in its
-//   monitor pass, which orchestratorPgBossOptions runs every 600 s
-//   (monitorIntervalSeconds), so a silent attempt waits up to ten minutes for
-//   its retry once any control worker has claimed that pass. The Postgres
-//   assertions are in place; enable it with that fix.
 const backend = orchestratorTestBackend();
 const temporalOnlyTest = backend === "postgres" ? test.skip : test;
 let orchestratorDatabase: OrchestratorTestDatabase | undefined;
@@ -3433,8 +3426,7 @@ describe("Temporal workflow integration", () => {
     temporalWorkflowTestTimeoutMs,
   );
 
-  // Postgres: held back by the job engine's ten-minute heartbeat check (see the top).
-  temporalOnlyTest(
+  test(
     "workflow-wake dispatcher retries a silent attempt and retains signals without another sweep",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;

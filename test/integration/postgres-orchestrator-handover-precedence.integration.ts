@@ -106,7 +106,7 @@ async function upsertSchedule(subject: ScheduledTask): Promise<void> {
   };
   const policies = {
     overlap: temporalOverlapPolicy(subject.overlapPolicy),
-    catchupWindow: "24h",
+    catchupWindow: "24h" as const,
     pauseOnFailure: false,
   };
   try {

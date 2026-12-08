@@ -26,6 +26,7 @@ import {
   PostgresTurnRunner,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
+import { jobStepDefinition } from "../../../apps/worker/src/orchestrator/jobs/definitions";
 import { runSessionLoop } from "../../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../../apps/worker/src/workflows/activities";
 
@@ -464,6 +465,7 @@ export async function postgresJobWorker(
     settings: { dbSchema: "" },
     db: database.db,
     role: "control",
+    definitions: jobStepDefinition,
     log: jobTestLog,
     idlePollMs: 100,
     shutdownGraceMs: 2_000,

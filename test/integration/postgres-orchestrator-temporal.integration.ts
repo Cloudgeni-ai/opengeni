@@ -540,7 +540,7 @@ suite("scheduled task handover with a real Temporal server", () => {
       ...scope,
       name: "Handed-over one-off",
       status: "active",
-      schedule: { type: "once", runAt },
+      schedule: { type: "once", runAt, timeZone: "UTC" },
       temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
       runMode: "new_session_per_run",
       overlapPolicy: "skip",
