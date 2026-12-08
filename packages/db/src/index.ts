@@ -92216,9 +92216,10 @@ export async function recoverSessionWorkFailedBeforeAttemptClaim(
               eq(schema.sessions.workspaceId, workspaceId),
               eq(schema.sessions.id, input.sessionId),
               eq(schema.sessions.status, "failed"),
-              // The semantic event trigger has already advanced this wide
-              // compatibility projection in the same transaction.
-              eq(schema.sessions.lastSequence, input.expectedLastSequence + 1),
+              // No sessions.last_sequence predicate: that wide column is a
+              // compatibility projection event appends will stop writing. The
+              // session row is locked above, and the event insert just made
+              // was sequenced against the event cursor, the sequence authority.
             ),
           )
           .returning({ id: schema.sessions.id });

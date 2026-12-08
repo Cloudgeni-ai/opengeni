@@ -723,7 +723,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           notifications={billingNotifications}
           workspaces={context.workspaces}
           markRead={inbox.markBillingRead}
-          onManageBilling={(path) => void navigate({ href: path })}
+          onOpen={(path) => void navigate({ href: path })}
         />
         {needsYou.length > 0 ? (
           <Section title="Needs you">

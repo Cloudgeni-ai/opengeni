@@ -1,5 +1,44 @@
 # @opengeni/db
 
+## 6.47.0
+
+### Patch Changes
+
+- 13920cb: Recovering a chat whose work failed before its turn was claimed no longer requires the event append to have rewritten `sessions.last_sequence`. The recovery update fenced on that wide compatibility column having been advanced by the event trigger in the same transaction. The session row is already locked and the recovery event is sequenced against the event cursor, so the predicate only tied recovery to a projection write that event appends are about to stop making.
+- bb9580e: Spending notices open where the credits went.
+
+  - "Spending is higher than usual", "Credits are running low" and "General credits are used up" now open the organization's usage view, not billing. Their inbox action reads "See usage", with Manage billing as a quiet second action, and their emails list "See usage" before "Manage billing". Notices about payments and top-ups still open billing.
+  - The usage view (`?section=insights&view=credits`) shows credits per day for 14 days against a usual day (the median of earlier days). A spike's link carries the instant it was noticed, so the view states the hour before it in the notice's own figure and lists that hour's top chats, people, models or agents, with links to the chats. Images, video, voice and search count in the figures and are named as an amount. Other people's private chats stay amounts only.
+  - Billing's Usage row opens the same view.
+  - New `GET /v1/billing/credit-spend` (billing:read): credits spent per UTC day, up to 31 days, and optionally in one hour, counted like the notices count them. `@opengeni/sdk` adds `getBillingCreditDailySpend`; `@opengeni/contracts` adds `BillingCreditDailySpend` and `BillingCreditDailySpendQuery` (at `@opengeni/contracts/billing-credit-spend`), and `billingCreditUsagePath` and `isBillingCreditUsageKind`. `@opengeni/react` adds `billingInboxUsagePath`. The notice's public `action` (label "Manage billing") is unchanged.
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/codemode@6.47.0
+  - @opengeni/codex@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/observability@6.47.0
+  - @opengeni/network@6.47.0
+  - @opengeni/subscriptions@6.47.0
+  - @opengeni/xai-subscription@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- cbfb8a7: Creating a private (Only me) or Site chat no longer makes an organization's other requests wait. Creating one, and the per-minute credit alert check, held the organization's membership lock exclusively, so each one queued every other chat creation and every authenticated request from the organization's product users behind it. They now hold it shared, like every other reader of membership; suspending, offboarding, role changes and the Only me setting still hold it exclusively, so every check stays ordered against them. Migration 1874 moves the two database steps of a create that take the same lock (the private-create capability check and the Site conversation trigger) to shared as well, so a create never asks to upgrade it. A chat created by a product's end user still reauthorizes that user under the lock held exclusively, so such a create takes it exclusively up front, before any workspace or chat lock, instead of holding it shared and upgrading (two such creates would otherwise deadlock). Database transaction and savepoint spans now also summarize the statements they ran (count, summed time, the slowest statement's shape and time, and the wait before the first statement), so a slow request still shows where its database time went after its span budget is spent.
+- 60be8ac: Repair rolling database upgrades so configured application roles can settle automation runs and owner maintenance routines resolve existing mixed-case data schemas correctly.
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/observability@6.46.1
+  - @opengeni/codemode@6.46.1
+  - @opengeni/codex@6.46.1
+  - @opengeni/config@6.46.1
+  - @opengeni/network@6.46.1
+  - @opengeni/subscriptions@6.46.1
+  - @opengeni/xai-subscription@6.46.1
+
 ## 6.46.0
 
 ### Minor Changes

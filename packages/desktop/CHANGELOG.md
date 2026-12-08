@@ -1,5 +1,21 @@
 # @opengeni/desktop
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/sdk@6.47.0
+  - @opengeni/agent-host@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/sdk@6.46.1
+  - @opengeni/agent-host@6.46.1
+
 ## 6.46.0
 
 ### Patch Changes

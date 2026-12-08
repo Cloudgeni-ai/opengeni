@@ -1,5 +1,24 @@
 # @opengeni/react-native
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [91a6c38]
+- Updated dependencies [bb9580e]
+  - @opengeni/react@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/react@6.46.1
+  - @opengeni/sdk@6.46.1
+
 ## 6.46.0
 
 ### Minor Changes

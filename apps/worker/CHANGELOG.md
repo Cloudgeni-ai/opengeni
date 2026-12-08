@@ -1,5 +1,75 @@
 # @opengeni/worker-bundle
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [13920cb]
+- Updated dependencies [bb9580e]
+  - @opengeni/db@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+  - @opengeni/core@6.47.0
+  - @opengeni/documents@6.47.0
+  - @opengeni/events@6.47.0
+  - @opengeni/capabilities@6.47.0
+  - @opengeni/codemode@6.47.0
+  - @opengeni/codex@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/decisions@6.47.0
+  - @opengeni/github@6.47.0
+  - @opengeni/interaction@6.47.0
+  - @opengeni/observability@6.47.0
+  - @opengeni/runtime@6.47.0
+  - @opengeni/storage@6.47.0
+  - @opengeni/tool-gateway@6.47.0
+  - @opengeni/vaults@6.47.0
+  - @opengeni/vaults-bitwarden@6.47.0
+  - @opengeni/vaults-keeper@6.47.0
+  - @opengeni/vaults-onepassword@6.47.0
+  - @opengeni/vaults-protonpass@6.47.0
+  - @opengeni/jev@6.47.0
+  - @opengeni/agent-proto@6.47.0
+  - @opengeni/network@6.47.0
+  - @opengeni/subscriptions@6.47.0
+  - @opengeni/xai-subscription@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- 5ed1471: Meeting speakers are told apart a little better again. The VBx clustering now scales voice vectors the way its PLDA was trained, and with that its setting was tuned again. On the same real meetings, words given to the wrong speaker now average 8.7 percent (12.8 before VBx), and in-room meetings with four people find three or four of them. The voice vector that recognises a person later now always uses at most two minutes of their speech, even when they talk alone for longer.
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+- Updated dependencies [60be8ac]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/sdk@6.46.1
+  - @opengeni/db@6.46.1
+  - @opengeni/core@6.46.1
+  - @opengeni/observability@6.46.1
+  - @opengeni/capabilities@6.46.1
+  - @opengeni/codemode@6.46.1
+  - @opengeni/codex@6.46.1
+  - @opengeni/config@6.46.1
+  - @opengeni/decisions@6.46.1
+  - @opengeni/documents@6.46.1
+  - @opengeni/events@6.46.1
+  - @opengeni/github@6.46.1
+  - @opengeni/interaction@6.46.1
+  - @opengeni/runtime@6.46.1
+  - @opengeni/storage@6.46.1
+  - @opengeni/tool-gateway@6.46.1
+  - @opengeni/vaults@6.46.1
+  - @opengeni/vaults-bitwarden@6.46.1
+  - @opengeni/vaults-keeper@6.46.1
+  - @opengeni/vaults-onepassword@6.46.1
+  - @opengeni/vaults-protonpass@6.46.1
+  - @opengeni/jev@6.46.1
+  - @opengeni/agent-proto@6.46.1
+  - @opengeni/network@6.46.1
+  - @opengeni/subscriptions@6.46.1
+  - @opengeni/xai-subscription@6.46.1
+
 ## 6.46.0
 
 ### Minor Changes

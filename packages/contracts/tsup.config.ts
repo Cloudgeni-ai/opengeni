@@ -13,6 +13,8 @@ export default defineConfig({
     "src/modal-native-proof-v2.ts",
     "src/allowance-refusal.ts",
     "src/billing-credit-notifications.ts",
+    "src/billing-credit-spend.ts",
+    "src/billing-credit-usage-path.ts",
     "src/billing-origin.ts",
     "src/timeline-order.ts",
     "src/learning-refusal.ts",

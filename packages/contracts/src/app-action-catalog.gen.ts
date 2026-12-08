@@ -3755,6 +3755,23 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getBillingCreditDailySpend",
+    "method": "GET",
+    "path": "/v1/billing/credit-spend",
+    "request": [
+      "BillingCreditDailySpendQuery"
+    ],
+    "query": [
+      "accountId",
+      "from",
+      "hourEndingAt",
+      "to"
+    ],
+    "response": [
+      "BillingCreditDailySpend"
+    ]
+  },
+  {
     "id": "getBillingEntitlements",
     "method": "GET",
     "path": "/v1/billing/entitlements",

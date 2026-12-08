@@ -1,6 +1,0 @@
----
----
-
-Compute control can reach Google Cloud with no stored key: a `GOOGLE_APPLICATION_CREDENTIALS` file of type `external_account` (workload identity federation) is exchanged at Google's token service for an access token, from a file-sourced token such as a projected Kubernetes service account token, optionally impersonating a service account. One cached token source serves both the host group's Compute Engine calls and the Cloud Storage archive; service account keys and the metadata server work exactly as before. The Helm chart turns it on with `computeControl.gcpFederation` (projected token volume and credentials ConfigMap), and the `gcp-compute` Terraform module creates the AKS-federated pool, provider and binding with `control_federated_identity`. Both are off by default.
-
-Compute control's host group can be a regional managed instance group (`--gcp-group projects/P/regions/R/instanceGroupManagers/N`), spread over zones: each instance is found, fenced, started and removed in its own zone, and found gone only when no zone of the group has it. `--gce-host-zone` (Helm `hostIdentity.gcpZones`) limits registering hosts to the named zones. The Terraform module creates a regional group with `distribution_policy_zones`; zonal groups are unchanged.

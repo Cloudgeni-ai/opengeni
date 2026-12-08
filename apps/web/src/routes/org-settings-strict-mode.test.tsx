@@ -517,9 +517,9 @@ describe("organization billing StrictMode ownership", () => {
     expect(container.querySelector('input[name="credit-amount"]')?.getAttribute("aria-label")).toBe(
       "Amount to add (USD)",
     );
-    // Usage moved to Organization > Insights; Billing links there and reads no usage.
+    // Billing links to where credits went and reads no usage itself.
     expect(getOrganizationUsageSummary).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Open Insights");
+    expect(container.textContent).toContain("Where credits went");
     expect(useBillingUsage).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Payment details");
     expect(listBillingReceipts).toHaveBeenCalledWith({ accountId, limit: 10 });

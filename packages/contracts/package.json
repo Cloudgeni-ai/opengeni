@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.46.0",
+  "version": "6.47.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -49,6 +49,14 @@
     "./billing-credit-notifications": {
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
+    },
+    "./billing-credit-spend": {
+      "types": "./src/billing-credit-spend.ts",
+      "default": "./src/billing-credit-spend.ts"
+    },
+    "./billing-credit-usage-path": {
+      "types": "./src/billing-credit-usage-path.ts",
+      "default": "./src/billing-credit-usage-path.ts"
     },
     "./event-triggers": {
       "types": "./src/event-triggers.ts",
