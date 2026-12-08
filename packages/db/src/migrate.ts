@@ -14,6 +14,7 @@ import {
   ORDINARY_MIGRATION_LOCK_RETRY_MS,
   ORDINARY_MIGRATION_LOCK_TIMEOUT,
 } from "./migration-lock-plans";
+import { stripComments } from "./migration-sql";
 import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
@@ -341,16 +342,20 @@ export async function executeMigrationFile(
     const attempts = Math.max(1, options?.lockAttempts ?? ORDINARY_MIGRATION_LOCK_ATTEMPTS);
     // A body that sets its own lock_timeout chose how long its waits may
     // stall traffic; rerunning it after a lock timeout would multiply that
-    // stall, so it gets that one wait, as before retries. A deadlock is still
+    // stall, so it runs as before retries: one attempt that starts with the
+    // runner's 5 s wait until the body sets its own. A deadlock is still
     // rerun, and so is a lock-first file, whose first wait is the runner's.
-    // A mention in a comment also counts, which only forgoes retries.
-    const ownLockTimeout = !lockFirst && /\block_timeout\b/i.test(sqlText);
+    const ownLockTimeout = !lockFirst && /\block_timeout\b/i.test(stripComments(sqlText));
     const started = Date.now();
     for (let attempt = 1; ; attempt += 1) {
       const last = attempt >= attempts || Date.now() - started >= ORDINARY_MIGRATION_LOCK_RETRY_MS;
       try {
         await sql.unsafe(
-          text(last ? ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT : ORDINARY_MIGRATION_LOCK_TIMEOUT),
+          text(
+            last || ownLockTimeout
+              ? ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT
+              : ORDINARY_MIGRATION_LOCK_TIMEOUT,
+          ),
         );
         return;
       } catch (error) {

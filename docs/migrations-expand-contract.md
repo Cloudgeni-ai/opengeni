@@ -179,9 +179,10 @@ in-file loops of 1624 and 1807. The last attempt (the 30th, or the first to
 start 20 s after the first) waits up to 5 s, the single wait the runner used
 before. Traffic queued behind a waiting `ACCESS EXCLUSIVE` request therefore
 stalls for at most 300 ms per attempt. A file that sets its own `lock_timeout`
-chose how long one wait may stall traffic, so after a lock timeout it fails
-with that one wait, as before (rerunning would multiply the stall); it is still
-rerun after a deadlock. Prefer leaving `lock_timeout` to the runner; on hot
+chose how long one wait may stall traffic, so it runs as before retries: one
+attempt, waiting up to 5 s until it sets its own timeout, that fails on a lock
+timeout (rerunning would multiply the stall); it is still rerun after a
+deadlock. A mention in a comment does not count. Prefer leaving `lock_timeout` to the runner; on hot
 tables the guard accepts at most 5 s. A final failure names the file, the
 attempts and the time spent, and keeps the PostgreSQL error code; each retry
 logs the file, code, attempt and elapsed time to stderr.

@@ -195,6 +195,40 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
     }
   }, 180_000);
 
+  test("a late own lock_timeout keeps the 5 s first wait; a comment mention is ignored", async () => {
+    const locker = postgres(blank.databaseUrl, { max: 1 });
+    const runner = postgres(blank.databaseUrl, { max: 1 });
+    try {
+      await runner`CREATE TABLE late_timeout (id integer)`;
+      const bodies = {
+        // Its first lock waits before its own SET LOCAL runs.
+        "late_timeout_probe.sql":
+          "ALTER TABLE late_timeout ADD COLUMN a integer;\nSET LOCAL lock_timeout = '5s';\nALTER TABLE late_timeout ADD COLUMN b integer;",
+        // Only a comment: the runner's retries apply.
+        "comment_timeout_probe.sql":
+          "-- lock_timeout is left to the runner.\nALTER TABLE late_timeout ADD COLUMN c integer;",
+      };
+      for (const [file, body] of Object.entries(bodies)) {
+        let applied: Promise<void> | undefined;
+        await locker.begin(async (tx) => {
+          await tx`LOCK TABLE late_timeout IN ACCESS EXCLUSIVE MODE`;
+          applied = executeMigrationFile(runner, file, body);
+          // Longer than a 300 ms attempt, shorter than 5 s.
+          await sleep(1_000);
+        });
+        await applied;
+      }
+      const [column] = await runner`
+        SELECT COUNT(*)::int AS count FROM information_schema.columns
+        WHERE table_name = 'late_timeout' AND column_name IN ('a', 'b', 'c')
+      `;
+      expect(column?.count).toBe(3);
+    } finally {
+      await runner.end();
+      await locker.end();
+    }
+  }, 180_000);
+
   test("a foreign key then a policy aborts a reader that then writes the table", async () => {
     const app = postgres(blank.databaseUrl, { max: 1 });
     const runner = postgres(blank.databaseUrl, { max: 1 });
