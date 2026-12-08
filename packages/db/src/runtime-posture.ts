@@ -2908,7 +2908,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
-  // 1875: Postgres orchestrator session leases and turn dispatches.
+  // 1877: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
@@ -2976,7 +2976,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
-  // 1877_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
+  // 1879_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
   // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
   "scheduled_task_orchestration",
   "scheduled_task_orchestration_claims",
@@ -3344,7 +3344,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
-  // 1875: set once the Postgres orchestrator ran on this database.
+  // 1877: set once the Postgres orchestrator ran on this database.
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",

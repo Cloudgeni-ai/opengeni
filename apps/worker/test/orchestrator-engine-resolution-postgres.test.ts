@@ -57,7 +57,7 @@ const workerDefaults = (overrides: Parameters<typeof testSettings>[0] = {}) =>
 describe("orchestrator engine resolution", () => {
   test("a missing marker table reads as no marker; any other read failure is thrown into the startup retry", async () => {
     if (!client || !shared) return;
-    // Migration 1875 not applied (here: a schema without it): no marker.
+    // Migration 1877 not applied (here: a schema without it): no marker.
     const missing = createDb(shared.appUrl, { max: 1, searchPath: "og_no_such_schema" });
     try {
       expect(await orchestratorCutoverMarkerExists(missing.db)).toBe(false);

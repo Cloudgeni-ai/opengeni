@@ -29,7 +29,7 @@
 -- the task, account and workspace ids, the owner, when the tick next looks at
 -- the task (next_fire_at), a tick's short claim (claim_until) and whether a
 -- handover is unfinished. Every write to a task's orchestration row writes
--- its claims row in the same transaction. Like the 1875 coordination tables
+-- its claims row in the same transaction. Like the 1877 coordination tables
 -- (and the Teams claim tables), it is content-free coordination state that
 -- control workers read for every tenant by design, so its policy admits
 -- every row to the runtime role; the schedule itself and the task stay

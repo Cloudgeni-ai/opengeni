@@ -4,7 +4,7 @@ import { withRlsContext, type Database } from "./database";
 
 /**
  * SQL for the Postgres orchestrator's user schedules
- * (docs/postgres-orchestrator.md §2.4, migration 1877): one
+ * (docs/postgres-orchestrator.md §2.4, migration 1879): one
  * `scheduled_task_orchestration` row per task the orchestrator has taken
  * over, and its content-free `scheduled_task_orchestration_claims` row (ids,
  * owner, next fire time, a tick's claim, an unfinished handover). A task
