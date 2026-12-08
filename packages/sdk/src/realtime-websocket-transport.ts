@@ -6,6 +6,7 @@ import type {
 import { withoutAudioTags } from "./realtime-transcript";
 import type { RealtimeWebsocketProtocol } from "./types";
 import { isRecord } from "@opengeni/contracts/values";
+import { ChannelEventTarget, domException } from "./dom-compat";
 type RealtimeClientEvent = Record<string, unknown> & { type: string };
 type RealtimeServerEvent = Record<string, unknown> & { type: string };
 
@@ -231,6 +232,7 @@ export function createRealtimeWebsocketTransportStarter(): RealtimeControllerTra
           microphoneTracks.length > 0 &&
           microphoneTracks.every((track) => track.readyState !== "ended"),
         audibleOutputState: () => audio.audibleOutputState(),
+        outputPlaying: () => audio.isPlaying(),
         setOutputMuted: (muted) => audio.setMuted(muted),
         activateRemoteAudio: () => void audio.resume(),
         retryAudibleOutput: () => audio.resume(),
@@ -393,7 +395,7 @@ function handleRealtimeEvent(input: {
   }
 }
 
-class RealtimeWebsocketDataChannel extends EventTarget {
+class RealtimeWebsocketDataChannel extends ChannelEventTarget {
   readyState: RTCDataChannelState = "connecting";
   private pendingOutbound: Array<Record<string, unknown>> = [];
   private outboundScheduled = false;
@@ -408,7 +410,7 @@ class RealtimeWebsocketDataChannel extends EventTarget {
 
   open(): void {
     this.readyState = "open";
-    this.dispatchEvent(new Event("open"));
+    this.emit("open");
   }
 
   send(payload: string): void {
@@ -433,14 +435,14 @@ class RealtimeWebsocketDataChannel extends EventTarget {
 
   providerEvent(event: Record<string, unknown>): void {
     if (this.readyState === "closed") return;
-    this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+    this.emit("message", JSON.stringify(event));
   }
 
   close(): void {
     if (this.readyState === "closed") return;
     this.readyState = "closed";
     this.pendingOutbound = [];
-    this.dispatchEvent(new Event("close"));
+    this.emit("close");
   }
 }
 
@@ -845,7 +847,7 @@ async function waitForWebSocketOpen(websocket: WebSocket, signal: AbortSignal): 
     };
     const onAbort = (): void => {
       cleanup();
-      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      reject(signal.reason ?? domException("Aborted", "AbortError"));
     };
     websocket.addEventListener("open", onOpen, { once: true });
     websocket.addEventListener("error", onError, { once: true });
@@ -859,5 +861,5 @@ function stringValue(value: unknown): string | null {
 }
 
 function throwIfAborted(signal: AbortSignal): void {
-  if (signal.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  if (signal.aborted) throw signal.reason ?? domException("Aborted", "AbortError");
 }

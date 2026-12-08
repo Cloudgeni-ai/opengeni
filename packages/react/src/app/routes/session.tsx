@@ -435,6 +435,11 @@ const SessionSkillReviews = lazy(() =>
     default: module.SessionSkillReviews,
   })),
 );
+const SessionPersonalInstructions = lazy(() =>
+  import("../components/session/session-personal-instructions").then((module) => ({
+    default: module.SessionPersonalInstructions,
+  })),
+);
 const SessionCommands = lazy(() =>
   import("../../session-ui").then((module) => ({ default: module.SessionCommands })),
 );
@@ -2678,6 +2683,7 @@ function SessionChatPane(props: {
   onOpenUsageLimit: (() => void) | undefined;
   connectionState: ReturnType<typeof useSessionEvents>["connectionState"];
 }) {
+  const chatPaneNavigate = useNavigate();
   const findEvents = useUiEventTarget("document");
   const portalContainer = usePortalContainer();
   // A chat in a panel beside another view takes the find shortcut only while
@@ -4895,6 +4901,21 @@ function SessionChatPane(props: {
                                   workspaceId={props.session.workspaceId}
                                   sessionId={props.session.id}
                                   events={props.events}
+                                />
+                              </LazyPart>
+                              <LazyPart fallback={null}>
+                                <SessionPersonalInstructions
+                                  key={`${context.accessContext.subjectId}:${props.session.workspaceId}:${props.session.id}`}
+                                  context={context}
+                                  workspaceId={props.session.workspaceId}
+                                  events={props.events}
+                                  onOpenInstructions={() =>
+                                    void chatPaneNavigate({
+                                      to: "/workspaces/$workspaceId/state",
+                                      params: { workspaceId: props.session.workspaceId },
+                                      search: { view: "instructions", instructions: "personal" },
+                                    })
+                                  }
                                 />
                               </LazyPart>
                               {props.humanInput.requests.length > 0 &&

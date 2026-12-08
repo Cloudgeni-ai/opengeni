@@ -1362,6 +1362,119 @@ const TRIAGE_TEMPLATE = {
   ],
 };
 
+test("a mention trigger says the GitHub App's handle before and after it is turned on", async () => {
+  const agent = makeAgent({ name: "Standup" });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLElement>(
+    "[data-agent-common-trigger='mentioned_on_pull_request']",
+  )!;
+  expect(row.textContent).toContain("A comment that mentions @opengeni-ai and says “Standup”");
+  await act(async () => row.querySelector<HTMLElement>("[role='switch']")!.click());
+  await flush();
+  expect(container.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
+    "When someone mentions @opengeni-ai and says “Standup” on a pull request",
+  );
+});
+
+test("the agent page lists the repositories GitHub shares and what starts the agent in each", async () => {
+  const agent = makeAgent({ name: "Reviewer" });
+  const mention = {
+    id: "eeeeeeee-eeee-4eee-8eee-000000000011",
+    name: "Reviewer: Review when mentioned on a PR",
+    status: "active",
+    schedule: { type: "manual" },
+    events: {
+      triggers: [
+        {
+          sourceId: GITHUB_SOURCE.id,
+          eventTypes: ["issue_comment.created"],
+          conditions: [
+            { field: "data.issue.pull_request", op: "equals", value: true },
+            { field: "data.comment.mentions_app", op: "equals", value: true },
+          ],
+        },
+      ],
+    },
+    agentConfig: { agentId: agent.id },
+  };
+  const opens = {
+    ...mention,
+    id: "eeeeeeee-eeee-4eee-8eee-000000000012",
+    name: "Reviewer: When a pull request opens",
+    events: {
+      triggers: [
+        {
+          sourceId: GITHUB_SOURCE.id,
+          eventTypes: ["pull_request.opened"],
+          conditions: [{ field: "data.repository.full_name", op: "equals", value: "acme/api" }],
+        },
+      ],
+    },
+  };
+  const client = fakeAgentsClient([agent], {
+    eventSources: [GITHUB_SOURCE],
+    tasks: [mention, opens],
+  });
+  let path = "";
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+        githubCatalogReady: true,
+        githubRepos: [{ fullName: "acme/api" }, { fullName: "acme/web" }],
+      })}
+      onLocation={(location) => (path = location.href)}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  const rows = [...section.querySelectorAll<HTMLElement>("[data-agent-repository]")];
+  expect(rows.map((row) => row.dataset.agentRepository)).toEqual(["acme/api", "acme/web"]);
+  expect(rows[0]!.textContent).toContain(
+    "Starts when someone mentions @opengeni-ai on a pull request, or a pull request opens",
+  );
+  // The other repository is left out of the narrowed trigger.
+  expect(rows[1]!.textContent).toContain(
+    "Starts when someone mentions @opengeni-ai on a pull request",
+  );
+  expect(rows[1]!.textContent).not.toContain("a pull request opens");
+  // Sharing another repository happens on Connected tools.
+  const change = [...section.querySelectorAll("button")].find(
+    (each) => each.textContent === "Change repositories",
+  )!;
+  await act(async () => change.click());
+  expect(decodeURIComponent(path)).toContain("/plugins?open=integration:github");
+});
+
+test("an agent with no GitHub trigger shows no Repositories section", async () => {
+  const agent = makeAgent({ name: "Standup" });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubRepos: [{ fullName: "acme/api" }],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.querySelector("[data-agent-when-it-works]")).not.toBeNull();
+  expect(container.querySelector("[data-agent-repositories]")).toBeNull();
+});
+
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
   const agent = makeAgent({
     name: "Triage",

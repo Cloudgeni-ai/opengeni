@@ -1286,6 +1286,7 @@ export async function bindLazySandboxProvisioner(
                             : {}),
                         }
                       : {}),
+                    runRigSetupScript: setupReplayGuard.runRigSetupScript,
                     ...(setupCommandFence
                       ? {
                           commandRunner:
@@ -1294,22 +1295,20 @@ export async function bindLazySandboxProvisioner(
                       : {}),
                     ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId
                       ? {
-                          coordinateSharedRigSetup: setupReplayGuard.trackRigSetup(
-                            createSharedRigSetupCoordinator({
-                              db,
-                              accountId: input.accountId,
-                              workspaceId: input.workspaceId,
-                              sandboxGroupId: sandboxState.sandboxGroupId,
-                              attemptId: input.attemptId,
-                              holderId: sandboxState.sandboxHolderId,
-                              sandbox: provisioned,
-                              ...(runtimeCancellationSignal
-                                ? { signal: runtimeCancellationSignal }
-                                : {}),
-                              observe: (measurement) =>
-                                recordSandboxSharedPreparation(observability, measurement),
-                            }),
-                          ),
+                          coordinateSharedRigSetup: createSharedRigSetupCoordinator({
+                            db,
+                            accountId: input.accountId,
+                            workspaceId: input.workspaceId,
+                            sandboxGroupId: sandboxState.sandboxGroupId,
+                            attemptId: input.attemptId,
+                            holderId: sandboxState.sandboxHolderId,
+                            sandbox: provisioned,
+                            ...(runtimeCancellationSignal
+                              ? { signal: runtimeCancellationSignal }
+                              : {}),
+                            observe: (measurement) =>
+                              recordSandboxSharedPreparation(observability, measurement),
+                          }),
                         }
                       : {}),
                   },

@@ -1,3 +1,6 @@
+// Deprecated: the organization profile (company profile) is retired. It no
+// longer reaches agents and the Opengeni app no longer reads or edits it. These
+// routes stay so existing callers keep working (docs/company-profile.md).
 import { randomUUID } from "node:crypto";
 import {
   ActivateCompanyProfileRevisionRequest,

@@ -1,3 +1,4 @@
+import { resolveBetterAuthVerificationSecrets } from "@opengeni/config";
 import {
   isPasskeyOnlyAccountEmail,
   ManagedPasskeyCeremony,
@@ -147,7 +148,7 @@ export async function admitManagedSignInMutation(context: Context, deps: ApiRout
         request: context.req.raw,
         allowedOrigins: origins,
         authority,
-        signingSecret: deps.settings.betterAuthSecret!,
+        signingSecret: resolveBetterAuthVerificationSecrets(deps.settings),
         expectedGeneration: snapshot.projection.generation,
       });
     } catch {

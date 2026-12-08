@@ -18,6 +18,7 @@ export function configuredBundledSkillNames(context: BundledSkillConfiguration):
     { name: "opengeni-client", include: () => true },
     { name: "visualize", include: () => true },
     { name: "document-parsing", include: () => true },
+    { name: "code-review", include: () => true },
     { name: "skill-management", include: () => true },
     // The Skill only explains the project tools; without them it is noise.
     { name: "projects", include: () => tools.has("project_list") },

@@ -32,6 +32,9 @@ let cachedEnvironmentClient: { key: string; client: CodemodeClient } | null = nu
 /**
  * Build (or reuse) the persistent client for the exact sandbox attempt.
  * The bearer file is reread for every HTTP request so worker renewal is live.
+ * On a managed box the file belongs to the turn attempt that started this
+ * process: a later turn writes its own file, so this process never reads that
+ * turn's bearer, and it is refused as a stale caller once its own attempt ends.
  */
 export function environmentCodemodeClient(
   environment: CodemodeEnvironment = process.env,

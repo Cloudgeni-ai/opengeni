@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import {
   EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES,
   editableArtifactAddressSpaceLimitBytes,
+  linuxEditableArtifactChildEnvironment,
   linuxEditableArtifactPrlimitArguments,
   linuxEditableArtifactSandboxArguments,
   linuxEditableArtifactSandboxRootEntries,
@@ -57,7 +58,7 @@ describe("editable artifact Linux sandbox command", () => {
         processLimit: 64,
         fileSizeLimitBytes: 536_870_912,
       }),
-    ).toEqual(["--as=1610612736", "--cpu=60", "--nofile=64", "--nproc=64", "--fsize=536870912"]);
+    ).toEqual(["--as=1744830464", "--cpu=60", "--nofile=64", "--nproc=64", "--fsize=536870912"]);
     expect(editableArtifactAddressSpaceLimitBytes(536_870_912)).toBe(
       536_870_912 + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES,
     );
@@ -86,7 +87,11 @@ describe("editable artifact Linux sandbox command", () => {
           "-e",
           program,
         ],
-        { stdout: "pipe", stderr: "pipe" },
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, ...linuxEditableArtifactChildEnvironment({}) },
+        },
       );
       const [stdout, stderr, exitCode] = await Promise.all([
         new Response(child.stdout).text(),
@@ -98,6 +103,44 @@ describe("editable artifact Linux sandbox command", () => {
         stdout: "256",
         stderr: "",
       });
+    },
+    30_000,
+  );
+
+  // Without a reservation that fits, JavaScriptCore runs a limited child in
+  // its interpreter, which turns a few seconds of export work into minutes.
+  linuxTest(
+    "a runtime child keeps its JIT under the address-space limit",
+    async () => {
+      const program = [
+        "const bytes = new Uint8Array(50_000_000);",
+        "let sum = 0;",
+        "const started = performance.now();",
+        "for (let i = 0; i < bytes.length; i++) sum = (sum + bytes[i] * 31 + i) | 0;",
+        "process.stdout.write(String(Math.round(performance.now() - started)) + ' ' + sum);",
+      ].join(" ");
+      const child = Bun.spawn(
+        [
+          prlimit,
+          `--as=${editableArtifactAddressSpaceLimitBytes(512 * 1024 * 1024)}`,
+          "--",
+          process.execPath,
+          "-e",
+          program,
+        ],
+        {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { PATH: process.env.PATH ?? "", ...linuxEditableArtifactChildEnvironment({}) },
+        },
+      );
+      const [stdout, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        child.exited,
+      ]);
+      expect(exitCode).toBe(0);
+      // About 0.1 s compiled; the interpreter needs several seconds.
+      expect(Number(stdout.split(" ")[0])).toBeLessThan(1_500);
     },
     30_000,
   );

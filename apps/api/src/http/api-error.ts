@@ -23,6 +23,7 @@ import {
   WorkspaceControlBusyError,
   WorkspaceContentFlowRefusedError,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_CODE } from "@opengeni/db/account-denial";
 import {
   AuthenticationRequiredRefusal,
   ConnectionAccountSelectionError,
@@ -42,6 +43,8 @@ type ApiHttpErrorOptions = {
   retryable?: boolean;
   outcomeUnknown?: boolean;
   details?: Record<string, unknown>;
+  /** What went wrong underneath, for logs only; never sent to the client. */
+  cause?: unknown;
 };
 
 /** A public, structured API failure whose message and details are safe for clients. */
@@ -52,7 +55,10 @@ export class ApiHttpError extends HTTPException {
   readonly details: Record<string, unknown> | undefined;
 
   constructor(status: number, options: ApiHttpErrorOptions) {
-    super(status as ContentfulStatusCode, { message: options.message });
+    super(status as ContentfulStatusCode, {
+      message: options.message,
+      ...(options.cause === undefined ? {} : { cause: options.cause }),
+    });
     this.name = "ApiHttpError";
     this.code = options.code;
     this.retryable = options.retryable;
@@ -221,7 +227,10 @@ export function insufficientCreditsHttpError(error: unknown): ApiHttpError | nul
   if (!(error instanceof HTTPException)) return null;
   const cause = error.cause as { allowed?: unknown; code?: unknown } | null | undefined;
   if (!cause || typeof cause !== "object" || cause.allowed !== false) return null;
-  if (error.status === 403 && cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE) {
+  if (
+    error.status === 403 &&
+    (cause.code === SUBSCRIPTION_API_UNAVAILABLE_CODE || cause.code === ACCOUNT_DENIED_CODE)
+  ) {
     return new ApiHttpError(403, {
       code: "forbidden",
       message: error.message,
@@ -353,7 +362,11 @@ export const DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE = "DATABASE_UNAVAILABLE";
  * or after an earlier transaction of the same request committed, so the client
  * must reconcile by its own idempotency key before resending.
  */
-export function databaseUnavailableHttpError(error: unknown, method: string): ApiHttpError | null {
+export function databaseUnavailableHttpError(
+  error: unknown,
+  method: string,
+  options: { outcomeUnknown?: boolean } = {},
+): ApiHttpError | null {
   if (error instanceof ApiHttpError) return null;
   if (error instanceof HTTPException && error.status < 500) return null;
   if (!isDatabaseConnectionLoss(error)) return null;
@@ -362,7 +375,7 @@ export function databaseUnavailableHttpError(error: unknown, method: string): Ap
     code: "upstream_unavailable",
     message: "The workspace is temporarily unavailable. Retry shortly.",
     retryable: true,
-    outcomeUnknown: !safeMethod,
+    outcomeUnknown: options.outcomeUnknown ?? !safeMethod,
     details: { code: DATABASE_UNAVAILABLE_ERROR_DETAIL_CODE },
   });
 }

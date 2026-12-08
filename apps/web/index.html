@@ -71,6 +71,17 @@
               : "light";
         document.documentElement.dataset.ogTheme = theme;
         document.documentElement.classList.toggle("dark", theme === "dark");
+        // The person's palette, accent, fonts and text size, as the app last
+        // wrote them (src/lib/appearance.tsx), so the first paint matches.
+        try {
+          const css = localStorage.getItem("opengeni.appearanceStyle");
+          if (css) {
+            const style = document.createElement("style");
+            style.id = "opengeni-appearance-style";
+            style.textContent = css;
+            document.head.append(style);
+          }
+        } catch {}
       })();
     </script>
     <meta

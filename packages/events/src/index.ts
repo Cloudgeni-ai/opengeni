@@ -38,6 +38,7 @@ import {
   type Status,
 } from "nats";
 import { recoveringRequest } from "./recovering-request";
+import { CONTROL_SIGNATURE_HEADER, type ControlRequestSigner } from "./control-signature";
 import { errorMessage } from "@opengeni/contracts/values";
 
 const codec = JSONCodec<SessionBusMessage | SessionEvent | WorkspaceControlEvent>();
@@ -59,6 +60,13 @@ export type EventBusOptions = {
   onSubscriptionTerminated?: (termination: NatsSubscriptionTermination) => void;
   /** Test seam for the responder resubscribe backoff; production uses {@link natsResubscribeDelayMs}. */
   resubscribeDelayMs?: (attempt: number) => number;
+  /**
+   * Signs Connected Machine control requests (control-signature.ts). Every
+   * request this bus sends to an agent control subject carries the signature
+   * header; other requests are unchanged. Omitted when the deployment has no
+   * control signing key.
+   */
+  controlRequestSigner?: Pick<ControlRequestSigner, "sign">;
 };
 
 const silentLogger: Required<EventLogger> = {
@@ -502,6 +510,8 @@ function subscribeWithResubscribe(
 }
 
 export {
+  AGENT_RESPONSE_TTL_MS,
+  agentResponseTtlMs,
   decodeAuthRequest,
   mintAuthResponse,
   mintUserJwt,
@@ -512,7 +522,30 @@ export {
   type MintUserJwtInput,
   type NatsPermission,
   type NatsPermissions,
+  type NatsResponsePermission,
 } from "./nats-jwt";
+
+export {
+  NATS_COMPONENT_PERMISSIONS,
+  legacyControlPermissions,
+  renderNatsAuthCalloutConfig,
+  renderNatsStaticUser,
+  type NatsAuthCalloutConfigInput,
+  type NatsComponent,
+  type NatsStaticUser,
+  type NatsSubjectPermissions,
+} from "./nats-permissions";
+
+export {
+  CONTROL_SIGNATURE_HEADER,
+  controlSignatureMessage,
+  controlVerificationKey,
+  controlVerificationKeyId,
+  createControlRequestSigner,
+  isAgentControlDelivery,
+  verifyControlSignature,
+  type ControlRequestSigner,
+} from "./control-signature";
 
 // Re-export the raw NATS primitives a consumer needs to open a direct connection or
 // generate nkeys (the auth-callout responder's standalone connection, the
@@ -526,8 +559,17 @@ export { connect, nkeys, type NatsConnection } from "nats";
  * NATS `Msg` shape a binary request/reply caller needs (`NatsControlRpc` consumes
  * exactly this). Kept minimal so the events package does not leak the `nats` `Msg`
  * type into the agent-loop-free runtime leaf.
+ *
+ * `resent` when a resending request published its delivery more than once,
+ * so an answer may be to any copy. A connection that resends and passes
+ * request headers on must set it: without it, an answer reads as one to the
+ * only copy sent.
  */
-export type RequestReply = { data: Uint8Array; headers?: { get(name: string): string } };
+export type RequestReply = {
+  data: Uint8Array;
+  headers?: { get(name: string): string };
+  resent?: boolean;
+};
 
 /**
  * The minimal request/reply connection the selfhosted control plane consumes
@@ -544,7 +586,7 @@ export interface RequestConnection {
     payload: Uint8Array,
     /** resendOn opts into identical redelivery on that subject's notifications
      * and local reconnect. Only safe reads or journaled deliveries may opt in.
-     * `headers` are the request headers of a plain (non-resending) request. */
+     * `headers` go with the request and every resend of it. */
     opts: { timeout: number; resendOn?: string; headers?: Record<string, string> },
   ): Promise<RequestReply>;
 }
@@ -576,6 +618,7 @@ export interface OpStreamConnection {
 export type RequestHandler = (
   request: Uint8Array,
   subject: string,
+  headers?: { get(name: string): string },
 ) => Promise<Uint8Array> | Uint8Array;
 
 export type EventBus = {
@@ -677,10 +720,10 @@ export type EventBus = {
 
 /**
  * Connect the event bus + control-plane request/reply over ONE managed NATS
- * connection. `auth` is the PRIVILEGED control-plane login (M-AUTH): when the
- * server runs with auth_callout, the api/worker authenticates as a static account
- * user permitted to request exact generation-fenced agent RPC subjects + receive
- * its inbox replies. When `auth`
+ * connection. `auth` is the component's own NATS login (M-AUTH): when the
+ * server runs with auth_callout, the API or worker authenticates as a static
+ * account user limited to its own subjects (nats-permissions.ts), such as the
+ * agent RPC subjects it requests and its own reply inboxes. When `auth`
  * is omitted the connection is anonymous (local dev / a NATS without auth_callout)
  * — the existing behavior, unchanged.
  */
@@ -726,15 +769,31 @@ export async function createNatsEventBus(
       }
     }
   });
+  const signedHeaders = (
+    subject: string,
+    payload: Uint8Array,
+    headers: Record<string, string> | undefined,
+  ): Record<string, string> | undefined => {
+    const signature = options.controlRequestSigner?.sign(subject, payload);
+    return signature ? { ...headers, [CONTROL_SIGNATURE_HEADER]: signature } : headers;
+  };
   const requestConnection: RequestConnection = {
     supportsHeaders: true,
-    request: async (subject, payload, opts) =>
-      opts.resendOn
-        ? recoveringRequest(nc, subject, payload, opts, (observer) => {
-            requestObservers.add(observer);
-            return () => requestObservers.delete(observer);
-          })
-        : requestReply(nc, subject, payload, opts.timeout, opts.headers),
+    request: async (subject, payload, opts) => {
+      const headers = signedHeaders(subject, payload, opts.headers);
+      return opts.resendOn
+        ? recoveringRequest(
+            nc,
+            subject,
+            payload,
+            { ...opts, ...(headers ? { headers } : {}) },
+            (observer) => {
+              requestObservers.add(observer);
+              return () => requestObservers.delete(observer);
+            },
+          )
+        : requestReply(nc, subject, payload, opts.timeout, headers);
+    },
   };
   const opStreamConnection: OpStreamConnection = {
     subscribe: (subject) => nc.subscribe(subject),
@@ -852,7 +911,14 @@ export async function createNatsEventBus(
         },
         subscriptionOptions,
       ),
-    request: async (subject, payload, opts) => requestReply(nc, subject, payload, opts.timeoutMs),
+    request: async (subject, payload, opts) =>
+      requestReply(
+        nc,
+        subject,
+        payload,
+        opts.timeoutMs,
+        signedHeaders(subject, payload, undefined),
+      ),
     subscribeRequests: (subject, handler) => subscribeRequests(nc, subject, handler, options),
     subscribeAgentEvents: (subject, handler, subscriptionOptions) =>
       subscribeAgentEvents(nc, subject, handler, options, subscriptionOptions),
@@ -944,7 +1010,7 @@ export async function createResponderConnection(
         return;
       }
       try {
-        const reply = await handler(msg.data, msg.subject);
+        const reply = await handler(msg.data, msg.subject, msg.headers);
         msg.respond(reply);
       } catch {
         // Leave UNANSWERED — fail-closed. The server denies the connect attempt
@@ -972,7 +1038,7 @@ export type AgentLinkNatsMessage = {
 /**
  * The NATS connection the compute agent gateway bridges every sandbox agent's
  * traffic through: plain subscribe and publish, with reply subjects and
- * headers, on the privileged control-plane identity. The gateway itself
+ * headers, on the API's own NATS login. The gateway itself
  * enforces each agent's subject permissions before it calls these.
  */
 export interface AgentLinkNats {

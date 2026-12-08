@@ -32,7 +32,7 @@ import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section } from "@opengeni/react/ui/section";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { apiErrorDetails, userErrorText } from "@opengeni/react/ui/api-error";
-import { policySummary } from "@/lib/organization-access";
+import { apiKeyPolicySummary } from "@/lib/organization-access";
 
 /* ----------------------------------------------------------------------------
    Organization settings > Developer > Service accounts.
@@ -572,7 +572,7 @@ function ServiceAccountPage({
                   description={[
                     key.prefix,
                     key.permissionMode === "explicit" && key.policy
-                      ? policySummary(key.policy)
+                      ? apiKeyPolicySummary(key.policy)
                       : key.access === "read"
                         ? "Read only"
                         : key.access === "developer_setup"

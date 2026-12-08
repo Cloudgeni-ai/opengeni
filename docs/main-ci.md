@@ -61,6 +61,10 @@ the PR instead of failing a batch of PRs:
   (`public-release`). Its `release-image-validation` prerequisite checks every
   other lane first, so approval is requested only after tests, contracts and
   deployment artifacts passed, and a red run finishes red without waiting.
+  The canary agent it serves is compiled unsigned beside the lanes in
+  `api-agent-bake` (no secrets, no registry access), so the approval wait
+  overlaps that compile; after approval the API job verifies each bake's
+  digest, signs it, and builds, pushes and attests the image itself.
   `main-approval-superseded.yml` cancels older parked approvals, keeping the
   newest five, anything under three hours old and the current `main` SHA.
 - Scheduled runs do not publish canary images. Release candidates come from

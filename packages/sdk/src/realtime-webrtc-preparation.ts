@@ -1,3 +1,4 @@
+import { domException } from "./dom-compat";
 /** A local offer: no microphone, provider request, or session ownership. */
 export type PreparedRealtimeWebrtc = {
   claim(): {
@@ -15,7 +16,7 @@ export async function prepareRealtimeWebrtc(options: {
 }): Promise<PreparedRealtimeWebrtc> {
   const check = () => {
     if (options.signal.aborted)
-      throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      throw options.signal.reason ?? domException("Aborted", "AbortError");
   };
   check();
   const peerConnection = options.createPeerConnection();
@@ -51,7 +52,7 @@ export async function prepareRealtimeWebrtc(options: {
     }
     return {
       claim() {
-        if (retired) throw new DOMException("Prepared WebRTC offer was retired", "AbortError");
+        if (retired) throw domException("Prepared WebRTC offer was retired", "AbortError");
         retired = true;
         options.signal.removeEventListener("abort", stop);
         return {

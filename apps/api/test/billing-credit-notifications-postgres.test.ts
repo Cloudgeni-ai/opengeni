@@ -96,6 +96,102 @@ test("real billing HTTP settings require current organization billing authority 
   expect((await call("GET", path, ["billing:read"])).status).toBe(403);
 });
 
+test("credit spend per day counts every debit the spending notice counts, for billing readers only", async () => {
+  if (!client) return;
+  const org = await organization();
+  const app = new Hono();
+  registerBillingRoutes(app, {
+    db: client.db,
+    settings: testSettings({ productAccessMode: "managed" }),
+    managedAuth: null,
+  } as ApiRouteDeps);
+  const get = async (path: string, permissions: Permission[]) => {
+    const request = new Request(`http://api.test${path}`);
+    stampDelegatedHumanAuthorization(request, {
+      organizationId: org.accountId,
+      subjectId: org.subjectId,
+      permissions,
+      workspaceScope: { kind: "all" },
+    });
+    return app.fetch(request);
+  };
+  const row = async (micros: number, type: string, at: string) => {
+    await fixture!
+      .admin`insert into credit_ledger_entries(account_id,amount_micros,type,source_type,source_id,idempotency_key,created_at)
+      values(${org.accountId},${micros},${type},'credit-spend-test',${crypto.randomUUID()},${crypto.randomUUID()},${at}::timestamptz)`;
+  };
+  await row(100_000_000, "credit_topup", "2026-12-05T09:00:00Z");
+  await row(-2_000_000, "model_usage_debit", "2026-12-05T10:00:00Z");
+  await row(-9_000_000, "model_usage_debit", "2026-12-07T12:30:00Z");
+  // Images and video are credit spend too, as the notice counts them.
+  await row(-4_000_000, "video_generation_debit", "2026-12-07T12:40:00Z");
+  await row(-500_000, "image_generation_debit", "2026-12-07T09:00:00Z");
+  // Accounting movements are not spend.
+  await row(-3_000_000, "credit_dispute_hold", "2026-12-07T12:45:00Z");
+  await row(-1_000_000, "plan_credit_expiry", "2026-12-07T12:50:00Z");
+  // Outside the window.
+  await row(-7_000_000, "model_usage_debit", "2026-12-08T00:00:00Z");
+
+  const path = `/v1/billing/credit-spend?accountId=${org.accountId}&from=2026-11-24&to=2026-12-07&hourEndingAt=2026-12-07T13:07:30Z`;
+  // Workspace administration alone never reads organization spend.
+  expect((await get(path, ["workspace:admin", "workspace:read"])).status).toBe(403);
+  const response = await get(path, ["billing:read"]);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  expect(await response.json()).toEqual({
+    accountId: org.accountId,
+    from: "2026-11-24",
+    to: "2026-12-07",
+    // Debits without a chat are spend from "other" sources.
+    days: [
+      {
+        day: "2026-12-05",
+        spendMicros: 2_000_000,
+        nonModelMicros: 0,
+        sources: [{ source: "other", spendMicros: 2_000_000, workerMicros: 0 }],
+      },
+      {
+        day: "2026-12-07",
+        spendMicros: 13_500_000,
+        nonModelMicros: 4_500_000,
+        sources: [{ source: "other", spendMicros: 13_500_000, workerMicros: 0 }],
+      },
+    ],
+    hour: {
+      start: "2026-12-07T12:07:30.000Z",
+      end: "2026-12-07T13:07:30.000Z",
+      spendMicros: 13_000_000,
+      nonModelMicros: 4_000_000,
+      sources: [{ source: "other", spendMicros: 13_000_000, workerMicros: 0 }],
+    },
+  });
+  // Bounded: at most 31 days, real days only, nothing unknown.
+  for (const bad of [
+    "from=2026-10-01&to=2026-12-07",
+    "from=2026-12-07&to=2026-12-01",
+    "from=2026-02-30&to=2026-03-01",
+    "from=2026-12-01&to=2026-12-07&groupBy=person",
+    // PostgreSQL has no year zero: a 400, not a failed cast.
+    "from=0000-01-01&to=0000-01-01",
+    "from=0001-01-01&to=0001-01-01&hourEndingAt=0001-01-01T00:30:00Z",
+  ])
+    expect(
+      (await get(`/v1/billing/credit-spend?accountId=${org.accountId}&${bad}`, ["billing:read"]))
+        .status,
+    ).toBe(400);
+  expect(
+    (
+      await get(
+        `/v1/billing/credit-spend?accountId=${crypto.randomUUID()}&from=2026-12-01&to=2026-12-07`,
+        ["billing:read"],
+      )
+    ).status,
+  ).toBe(403);
+  await fixture!
+    .admin`update organization_memberships set role='member' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
+  expect((await get(path, ["billing:read"])).status).toBe(403);
+});
+
 test("provider accepted-but-reply-lost retries the same key once, then records success", async () => {
   if (!client) return;
   const org = await organization();

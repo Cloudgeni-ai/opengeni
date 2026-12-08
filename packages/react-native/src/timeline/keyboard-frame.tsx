@@ -64,9 +64,24 @@ export function keyboardLiftPadding(input: {
 }
 
 /**
+ * How far a lifted column's bottom edge rises with the keyboard up: what the
+ * composer's own resting padding doesn't already clear.
+ */
+export function keyboardLiftMargin(input: {
+  keyboardHeight: number;
+  keyboardBottomOffset: number;
+  restingBottom: number;
+}): number {
+  "worklet";
+  return Math.max(0, keyboardLiftPadding(input) - input.restingBottom);
+}
+
+/**
  * A column whose bottom follows the keyboard frame by frame, for content and
- * a composer that float together above it. It pads only what the composer's
- * own resting padding doesn't already clear.
+ * a composer that float together above it. The column's own box ends above
+ * the keyboard (a bottom margin, not padding): the composer floats at its
+ * bottom edge with absolute insets, which padding would not move, so padding
+ * shrank the conversation while the composer stayed behind the keyboard.
  */
 export function KeyboardLiftColumn({
   frame,
@@ -103,14 +118,11 @@ function LiftedColumn({
   keyboardBottomOffset: number;
 }) {
   const lift = useAnimatedStyle(() => ({
-    paddingBottom: Math.max(
-      0,
-      keyboardLiftPadding({
-        keyboardHeight: frame.height.value,
-        keyboardBottomOffset,
-        restingBottom,
-      }) - restingBottom,
-    ),
+    marginBottom: keyboardLiftMargin({
+      keyboardHeight: frame.height.value,
+      keyboardBottomOffset,
+      restingBottom,
+    }),
   }));
   return (
     <KeyboardLiftedContext.Provider value={true}>

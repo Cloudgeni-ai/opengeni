@@ -12,12 +12,13 @@ import {
 } from "@opengeni/contracts";
 import { readBodyCapped } from "./api";
 import { sha256Hex, timingSafeEqual } from "./crypto";
-import type { GatewayConfig, GatewayEnv } from "./env";
+import { internalTransportAllowed, type GatewayConfig, type GatewayEnv } from "./env";
 import { applySecurityHeaders, jsonError } from "./headers";
 import {
   canEmulateJurisdiction,
   primarySiteDbNamespace,
   siteDbStub,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_DB_LOCATION_HEADER,
   SITE_DB_RELOCATION_ERROR_HEADER,
   SITE_DB_ROLE_HEADER,
@@ -136,7 +137,7 @@ export async function handleSiteDbInternal(
   const security = { noindex: true, hsts: !config.development };
   const namespace = env.SITE_DB as DurableObjectNamespaceLike | undefined;
   if (!namespace) return jsonError(404, { code: "not_found", message: "Not found" }, security);
-  if (!config.development && url.protocol !== "https:")
+  if (!internalTransportAllowed(config, url))
     return jsonError(400, { code: "https_required", message: "Use https" }, security);
   const target = parseSiteDbPath(url.pathname);
   if (!target || url.search)
@@ -187,7 +188,11 @@ export async function handleSiteDbInternal(
   const headers = applySecurityHeaders(new Headers(), security);
   headers.set("Content-Type", "application/json; charset=utf-8");
   headers.set("Cache-Control", "no-store");
-  for (const name of [SITE_DB_LOCATION_HEADER, SITE_DB_RELOCATION_ERROR_HEADER]) {
+  for (const name of [
+    SITE_DB_LOCATION_HEADER,
+    SITE_DB_RELOCATION_ERROR_HEADER,
+    SITE_DB_LEGACY_ERASE_HEADER,
+  ]) {
     const value = response.headers.get(name);
     if (value) headers.set(name, value);
   }

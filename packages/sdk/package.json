@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/sdk",
-  "version": "6.44.0",
+  "version": "6.47.0",
   "description": "Framework-agnostic TypeScript SDK for the Opengeni API: typed client, session lifecycle, SSE event streaming with reconnect + replay-by-sequence, and proxy re-streaming helpers.",
   "license": "Apache-2.0",
   "repository": {
@@ -157,6 +157,10 @@
     "./recordings": {
       "types": "./src/recordings.ts",
       "default": "./src/recordings.ts"
+    },
+    "./recording-silence": {
+      "types": "./src/recording-silence.ts",
+      "default": "./src/recording-silence.ts"
     },
     "./editable-artifacts": {
       "types": "./src/editable-artifacts.ts",

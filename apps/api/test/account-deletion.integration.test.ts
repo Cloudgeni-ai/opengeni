@@ -42,7 +42,7 @@ import { createManagedAuth } from "../src/auth/managed-auth";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import { dropSiteSqlDatabases } from "../src/site-sql/service";
 import { getOrCreateStripeCustomer } from "../src/routes/billing";
-import { runOrganizationRetentionSweep } from "../../../scripts/sweep-organization-retention";
+import { runOrganizationRetentionSweep } from "../src/sweep-organization-retention";
 
 let shared: RestrictedRuntimeTestDatabase;
 let client: DbClient;

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import {
   HumanInputForm,
+  HumanInputSurface,
   SecretRefText,
   SecretsUiProvider,
   ToolActionReviewCard,
@@ -11,12 +12,14 @@ import type {
   HumanInputSecretSaveTo,
   HumanInputSecretSpec,
   SessionEvent,
+  SessionHumanInputRequest,
   ToolActionReview,
 } from "@opengeni/sdk";
 
 import { MarkdownText } from "@opengeni/react/app/components/markdown";
 import { webSecretsUi } from "@opengeni/react/app/lib/secrets-ui";
 import { KitBlock, KitSection, StateCell, StatesGrid, UsageNotes } from "../kit";
+import { ChatFrame, kitEvent, lead, showPart } from "./chat-shared";
 
 /* ----------------------------------------------------------------------------
    The ask card's secret question and the secret reference chips, rendered by
@@ -236,10 +239,75 @@ const REVIEW = {
 
 const noop = () => undefined;
 
+/* ---- a real-world request: two keys, long prompt, a named vault ------------ */
+
+const AWS_SPEC: HumanInputSecretSpec = {
+  item: "AWS",
+  itemType: "api_key",
+  website: "https://console.aws.amazon.com",
+  looksLike: "AKIA…",
+  saveTo: "workspace",
+  vault: "cloudgeni-cloud-auth",
+};
+
+const AWS_REQUEST = {
+  id: "kit-aws",
+  questions: [
+    {
+      ...question(
+        "access_key_id",
+        "The AWS pilot test (two small VMs: the one-machine Opengeni setup plus one compute sandbox host, created by Terraform and then destroyed) needs a working AWS access key. The one saved in the vault (cloudgeni-cloud-auth/AWS_ACCESS_KEY_ID) is rejected by AWS as invalid. Please add an access key for a test or dev account with rights to EC2, VPC, IAM (roles and instance profiles), S3 and Secrets Manager, in a region with C8i/M8i instance quota. Enter the access key ID here.",
+        { ...AWS_SPEC, field: "access_key_id" },
+      ),
+      label: "AWS access key ID",
+      helpText: "Saved to the workspace vault. I only use it by reference and never see the value.",
+    },
+    {
+      ...question(
+        "secret_access_key",
+        "The secret access key that belongs to the same access key ID.",
+        { ...AWS_SPEC, field: "secret_access_key", looksLike: null },
+      ),
+      label: "AWS secret access key",
+    },
+  ],
+  allowSkip: true,
+  expiresAt: null,
+  status: "pending",
+  createdAt: "2026-12-07T12:35:00Z",
+  secretSaveTargets: ["user", "task", "workspace"],
+} as SessionHumanInputRequest;
+
 export default function SecretAskCardSection() {
   return (
     <SecretsUiProvider value={webSecretsUi}>
       <KitSection sectionKey="secret-ask-card">
+        {showPart("chat") ? (
+          <KitBlock
+            title="In the chat"
+            description="A long request with two keys and a named vault, at the end of the conversation."
+          >
+            <div data-kit-chat-column="" className="mx-auto w-full max-w-[768px]">
+              <ChatFrame
+                height={860}
+                events={[
+                  ...lead(
+                    "Test the one-machine setup on AWS.",
+                    "The saved access key is rejected by AWS, so I need a new one before Terraform can create the two VMs.",
+                  ),
+                  kitEvent("session.humanInput.requested", { request: AWS_REQUEST }),
+                ]}
+              >
+                <HumanInputSurface
+                  requests={[AWS_REQUEST]}
+                  autoFocus={false}
+                  onSubmit={async () => wait(900)}
+                />
+              </ChatFrame>
+            </div>
+          </KitBlock>
+        ) : null}
+
         <StatesGrid
           title="Ask card"
           description="The value is read from the input at submit and never kept. Save to defaults to Only me."

@@ -14,8 +14,13 @@
 //      generation (a revoked or re-enrolled machine denies an old bearer);
 //   4. atomically claims the daemon instance named in CONNECT;
 //   5. signs a NATS user JWT granting pub/sub ONLY that exact process subtree +
-//      `_INBOX.>` (deny-all-else by an allow-list) and returns it inside a signed
-//      authorization-response JWT.
+//      a one-reply response permission (deny-all-else by an allow-list) and
+//      returns it inside a signed authorization-response JWT.
+//
+// When nats-server runs the callout with an `xkey`, each request arrives sealed
+// to the responder's curve key (the `Nats-Server-Xkey` header names the server's
+// one-time key) and the response is sealed back to the server, so the bearers
+// in authorization requests are readable only by this responder.
 //
 // That exact scope is both the tenancy boundary and routing fence: workspace A
 // cannot reach B, and an old/duplicate process cannot subscribe to its successor's
@@ -43,10 +48,12 @@ import {
   type Database,
 } from "@opengeni/db";
 import {
+  agentResponseTtlMs,
   createResponderConnection,
   decodeAuthRequest,
   mintAuthResponse,
   mintUserJwt,
+  nkeys,
   parseAgentConnectionName,
   workspaceAgentPermissions,
   type ResponderConnection,
@@ -280,6 +287,7 @@ export async function handleAuthorizationRequest(
     claims.workspaceId,
     claims.agentId,
     connectionInstanceId,
+    agentResponseTtlMs(deps.settings.sandboxSelfhostedControlTimeoutMs),
   );
   // Only the broker's own per-client information, not account/system monitoring.
   // Its answer inbox lives below the agent's existing exact process scope.
@@ -292,7 +300,7 @@ export async function handleAuthorizationRequest(
     permissions,
     // Server-config-mode placement: the embedded user JWT's `aud` is the account
     // the user binds to (the configured `auth_callout.account`). All agents +
-    // the privileged control plane share this account so subjects route; the
+    // the component logins share this account so subjects route; the
     // per-workspace isolation is carried by the subject permissions above.
     audienceAccount: deps.callout.accountName,
     // Tie the credential's life to the bearer's remaining life: a revoked/expired
@@ -314,6 +322,50 @@ export async function handleAuthorizationRequest(
   return Buffer.from(response, "utf8");
 }
 
+/** The header nats-server sets on a sealed authorization request. */
+export const AUTH_CALLOUT_SERVER_XKEY_HEADER = "Nats-Server-Xkey";
+
+/**
+ * Answer one authorization request as it arrived on the wire: open a sealed
+ * request with the responder's curve seed, answer it, and seal the response to
+ * the server's key. A sealed request without a configured seed, or one that
+ * does not open, is left unanswered (the server denies on its timeout).
+ */
+export async function handleAuthorizationMessage(
+  deps: AuthCalloutDeps,
+  requestBytes: Uint8Array,
+  headers?: { get(name: string): string },
+): Promise<Uint8Array> {
+  const serverXkey = headers?.get(AUTH_CALLOUT_SERVER_XKEY_HEADER) ?? "";
+  if (!serverXkey) {
+    return handleAuthorizationRequest(deps, requestBytes);
+  }
+  const curve = calloutCurve(deps.callout.xkeySeed);
+  if (!curve) {
+    deps.observability?.warn?.(
+      "auth-callout: the server sealed an authorization request but no callout xkey seed is configured",
+      {},
+    );
+    throw new Error("sealed authorization request without a configured xkey seed");
+  }
+  const opened = curve.open(requestBytes, serverXkey);
+  if (!opened) {
+    deps.observability?.warn?.("auth-callout: a sealed authorization request did not open", {});
+    throw new Error("sealed authorization request did not open");
+  }
+  return curve.seal(await handleAuthorizationRequest(deps, opened), serverXkey);
+}
+
+let cachedCurve: { seed: string; pair: ReturnType<typeof nkeys.fromCurveSeed> } | undefined;
+
+function calloutCurve(seed: string | undefined) {
+  if (!seed) return null;
+  if (cachedCurve?.seed !== seed) {
+    cachedCurve = { seed, pair: nkeys.fromCurveSeed(new TextEncoder().encode(seed)) };
+  }
+  return cachedCurve.pair;
+}
+
 /**
  * Start the auth-callout responder: open a SEPARATE NATS connection authenticated
  * as the callout `auth_users` user, subscribe $SYS.REQ.USER.AUTH, and answer every
@@ -326,11 +378,13 @@ export async function startAuthCalloutResponder(
   deps: AuthCalloutDeps,
   natsUrl: string,
 ): Promise<ResponderConnection> {
+  // An unreadable seed fails here, at start, rather than on the first request.
+  calloutCurve(deps.callout.xkeySeed);
   const connection = await createResponderConnection(
     natsUrl,
     { kind: "user-password", user: deps.callout.user, pass: deps.callout.password },
     AUTH_CALLOUT_SUBJECT,
-    (bytes) => handleAuthorizationRequest(deps, bytes),
+    (bytes, _subject, headers) => handleAuthorizationMessage(deps, bytes, headers),
     {
       name: "opengeni-auth-callout",
       ...(deps.observability ? observabilityEventBusOptions(deps.observability) : {}),

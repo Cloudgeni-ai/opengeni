@@ -71,6 +71,16 @@ export interface ComputeAgentPlane {
   /** Revoke the sandbox enrollment, which ends its session at the gateway
    * (idempotent; absent is success). */
   revokeEnrollment(input: { workspaceId: string; enrollmentId: string }): Promise<void>;
+  /** End the record of the enrollment's exact connection `connectionInstanceId`
+   * once its agent is known to be gone (its box was restarted), so every
+   * process waits for the agent the box comes back with. A successor's
+   * connection is never touched. Absent on planes that predate it. */
+  releaseConnection?(input: {
+    accountId: string;
+    workspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+  }): Promise<void>;
 }
 
 let injectedPlane: ComputeAgentPlane | undefined;

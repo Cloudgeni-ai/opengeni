@@ -44,7 +44,7 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, appsArchivedFromSidebar, useSidebarAppArchive } =
+const { CustomizeRow, addBack, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
   await import("./sidebar-layout-section");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -117,4 +117,91 @@ test("a client without sidebar state offers no Archive", async () => {
   expect(archive).toBeUndefined();
   await act(async () => root.unmount());
   client["updateSiteSidebarState"] = saved;
+});
+
+test("Undo rebuilds a person's own group with its links, and a list, as the add takes them", () => {
+  const app = "11111111-1111-4111-8111-111111111111";
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      icon: "rocket",
+      items: [
+        {
+          id: "my-docs",
+          origin: "personal",
+          type: "link",
+          url: "https://docs.example.com",
+          label: "Docs",
+          iconUrl: null,
+        },
+        {
+          id: "my-crm",
+          origin: "personal",
+          type: "app",
+          appId: app,
+          path: "/deals",
+          label: "Deals",
+          renamed: true,
+        },
+        { id: "my-ops", origin: "personal", type: "app", appId: app, path: null, label: "Ops" },
+      ],
+    } as never),
+  ).toEqual({
+    id: "my-team",
+    type: "group",
+    label: "Team",
+    icon: "rocket",
+    items: [
+      { id: "my-docs", type: "link", url: "https://docs.example.com", label: "Docs" },
+      // A renamed link keeps its own name; one that shows the app's title follows it.
+      { id: "my-crm", type: "app", appId: app, path: "/deals", label: "Deals" },
+      { id: "my-ops", type: "app", appId: app },
+    ],
+  });
+  // A group with items this person can't open can't come back whole: no Undo.
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      items: [],
+      incomplete: true,
+    }),
+  ).toBeNull();
+  expect(
+    restorable({
+      id: "my-recent",
+      origin: "personal",
+      type: "live_list",
+      list: "recent_apps",
+      label: "Recent",
+      limit: 5,
+      apps: [],
+    }),
+  ).toEqual({ id: "my-recent", type: "live_list", list: "recent_apps", label: "Recent", limit: 5 });
+});
+
+test("Undo puts an item back next to a neighbour that is still there", () => {
+  const app = (id: string) => ({
+    id,
+    origin: "personal" as const,
+    type: "app" as const,
+    appId: "11111111-1111-4111-8111-111111111111",
+    path: null,
+    label: id,
+  });
+  const [a, b, c] = [app("my-a"), app("my-b"), app("my-c")];
+  const undoA = addBack(a, [a, b, c])!;
+  // b was removed after a: a goes back before c.
+  expect(undoA([c])).toMatchObject({ op: "add", item: { id: "my-a" }, beforeId: "my-c" });
+  // Nothing after it is left: after the nearest earlier one, else at the end.
+  expect(addBack(c, [a, b, c])!([a])).toMatchObject({ afterId: "my-a" });
+  expect(undoA([])).not.toHaveProperty("beforeId");
+  expect(undoA([])).not.toHaveProperty("afterId");
 });

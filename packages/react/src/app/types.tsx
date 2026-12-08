@@ -173,6 +173,11 @@ export type OrganizationMemberNames = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["listOrganizationMemberNames"]>
 >;
 export type OrganizationMemberName = OrganizationMemberNames["members"][number];
+/** One page of the end users a product manages through the API (not members). */
+export type OrganizationProductUsers = Awaited<
+  ReturnType<ChatClient<OpenGeniBrowserClient>["listOrganizationProductUsers"]>
+>;
+export type OrganizationProductUser = OrganizationProductUsers["productUsers"][number];
 export type OrganizationAdministrationOverview = Awaited<
   ReturnType<ChatClient<OpenGeniBrowserClient>["getOrganizationAdministrationOverview"]>
 >;

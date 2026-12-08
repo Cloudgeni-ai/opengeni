@@ -1,5 +1,5 @@
 {{- if .Values.worker.enabled }}
-{{- $extraEnv := include "opengeni.extraEnv" (dict "root" . "entries" .Values.worker.extraEnv "reserved" (list "OPENGENI_WORKER_ROLE" "OPENGENI_WORKER_HTTP_PORT" "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE")) }}
+{{- $extraEnv := include "opengeni.extraEnv" (dict "root" . "entries" .Values.worker.extraEnv "reserved" (list "OPENGENI_WORKER_ROLE" "OPENGENI_WORKER_HTTP_PORT" "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE" "OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL")) }}
 {{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" (.Values.worker.control.priorityClassName | default .Values.worker.priorityClassName) "tier" "control") }}
 {{- $opensandboxKubernetesInventoryEnabled := and (eq (default "none" (index .Values.config "OPENGENI_SANDBOX_BACKEND")) "opensandbox") .Values.opensandbox.kubernetesInventory.enabled }}
 apiVersion: apps/v1
@@ -24,9 +24,13 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker-control
+        {{- with .Values.worker.podLabels }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
+        {{- end }}
         opengeni.ai/worker-role: control
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- include "opengeni.natsComponentUsersAnnotation" . | nindent 8 }}
         {{- if .Values.secret.create }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
         {{- end }}
@@ -73,10 +77,22 @@ spec:
                 name: {{ include "opengeni.secretName" . }}
           env:
             {{- include "opengeni.deploymentRevisionEnv" . | nindent 12 }}
+            {{- with include "opengeni.natsSecretMask" (dict "root" . "component" "worker") }}{{ . | nindent 12 }}{{- end }}
             - name: OPENGENI_WORKER_HTTP_PORT
               value: {{ .Values.worker.containerPort | quote }}
             - name: OPENGENI_WORKER_ROLE
               value: control
+            {{- if eq (include "opengeni.artifactPdfConversionDeployed" .) "true" }}
+            # PDF export: the control worker settles PDF jobs as the
+            # materializer's database identity. Optional, so a missing key
+            # only turns the conversion off; it never stops this worker.
+            - name: OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (include "opengeni.secretName" .) .Values.artifactMaterializer.credentialsSecret }}
+                  key: {{ required "artifactMaterializer.databaseUrlSecretKey is required" .Values.artifactMaterializer.databaseUrlSecretKey }}
+                  optional: true
+            {{- end }}
             {{- if $opensandboxKubernetesInventoryEnabled }}
             - name: OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE
               value: {{ .Values.opensandbox.kubernetesInventory.namespace | quote }}
@@ -103,6 +119,10 @@ spec:
             {{- with .Values.worker.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- end }}
+          {{- if (((.Values.worker).probes).startup).enabled }}
+          startupProbe:
+            {{- include "opengeni.httpProbe" (dict "probe" ((.Values.worker).probes).startup) | nindent 12 }}
           {{- end }}
           {{- if (((.Values.worker).probes).readiness).enabled }}
           readinessProbe:

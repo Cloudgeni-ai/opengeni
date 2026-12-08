@@ -5,7 +5,11 @@
 //! Everything after that, the guest's page faults above all, needs no
 //! privilege: the userfaultfd it receives from the VMM acts on the VMM's
 //! memory whoever holds it. So it becomes the VM's own user before it
-//! serves anything, and can then reach no more of the host than the VMM.
+//! serves anything. That user may still read what anyone on the host may
+//! and open TCP connections, which the jailed VMM cannot, so the pager
+//! then also shuts itself out of the filesystem beyond its own
+//! directories, and out of the network, with Landlock
+//! ([`super::confine`]).
 
 use std::fmt;
 use std::io;

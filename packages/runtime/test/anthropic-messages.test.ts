@@ -18,6 +18,7 @@ import {
   buildCompactionReplacementHistory,
   EmptyCompactionSummaryError,
 } from "../src/context-compaction";
+import { skillCatalogContextItem, workspaceGovernanceContextItem } from "@opengeni/contracts";
 
 setTracingDisabled(true);
 const provider: ResolvedModelProvider = {
@@ -235,10 +236,12 @@ test("SSE cancellation listeners end with each read, including consumer pauses",
   expect(cancelled).toBe(true);
 });
 
-test("initial system and developer instructions move to top-level while later policy stays in place", () => {
+test("leading session context channels move to top-level while later policy stays in place", () => {
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const governance = workspaceGovernanceContextItem("Initial policy");
   const input: ModelRequest["input"] = [
-    { role: "system", content: "Skill catalog" },
-    { role: "developer", content: "Initial policy" },
+    catalog as never,
+    governance as never,
     { role: "user", content: "Draw a chart" },
     { role: "system", content: "Later policy" },
     { role: "user", content: "Continue" },
@@ -247,8 +250,8 @@ test("initial system and developer instructions move to top-level while later po
   const body = buildAnthropicRequest(request(input), "claude-opus-5-5", provider, true);
   expect(body.system.map((block: any) => block.text)).toEqual([
     "Instructions",
-    "Skill catalog",
-    "Initial policy",
+    catalog.content,
+    governance.content,
   ]);
   expect(body.system.at(-1).cache_control).toEqual({ type: "ephemeral", ttl: "5m" });
   expect(body.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
@@ -268,6 +271,36 @@ test("initial system and developer instructions move to top-level while later po
   ).toThrow("conversation message");
 });
 
+test("leading system input that is not a session context channel stays in the conversation", () => {
+  // A compaction keeps update batches after the channels. They stay in the
+  // conversation, as they were before the compaction, so the system field
+  // holds the channels alone and a later compaction that keeps other batches
+  // sends the same system field.
+  const catalog = skillCatalogContextItem("Skill catalog");
+  const request1 = (batch: string): ModelRequest["input"] => [
+    catalog as never,
+    { role: "system", content: batch },
+    { role: "user", content: "Summary of the conversation so far." },
+  ];
+  const first = buildAnthropicRequest(
+    request(request1("Batch one")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  const second = buildAnthropicRequest(
+    request(request1("Batch two")),
+    "claude-opus-5-5",
+    provider,
+    true,
+  );
+  expect(first.system.map((block: any) => block.text)).toEqual(["Instructions", catalog.content]);
+  expect(second.system).toEqual(first.system);
+  expect(first.messages.map((message: any) => message.role)).toEqual(["user", "system"]);
+  expect(first.messages[1].content[0].text).toBe("Batch one");
+  expectValidSystemPlacement(first.messages);
+});
+
 function expectValidSystemPlacement(messages: any[]) {
   for (const [index, message] of messages.entries()) {
     if (message.role !== "system") continue;
@@ -284,7 +317,7 @@ const syntheticCompactedHistories = [false, true].flatMap((userArray) =>
       return {
         name: `user ${userArray ? "blocks" : "text"}, system ${systemArray ? "blocks" : "text"}, summary ${summaryArray ? "blocks" : "text"}`,
         input: [
-          { role: "developer", content: "Available test tools" },
+          skillCatalogContextItem("Available test tools"),
           { role: "user", content: content(["Prepare a plan", "Include a timeline"], userArray) },
           { role: "system", content: content(["Tool result", "Execution context"], systemArray) },
           {
@@ -465,7 +498,7 @@ test("system placement preserves assistant phases, tool pairing and exact signed
       { role: "system", content: "Continuation system" },
       { role: "assistant", content: "More" },
     ]),
-    "claude",
+    "claude-opus-5-5",
     provider,
     true,
   );

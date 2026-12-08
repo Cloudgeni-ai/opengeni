@@ -716,7 +716,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | --- | --- | --- | --- |
 | Triage | Sorts new issues and reports | Bug fixer | A GitHub issue opens; a new message in a Slack channel; a Linear issue is created |
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
-| PR reviewer | Reviews pull requests | None | A pull request opens or is ready for review; someone on the team mentions it on a pull request (one click) |
+| PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 120 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
 | Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
@@ -744,7 +744,22 @@ reviewer's **Review when mentioned on a PR** is one: it listens for
 `pull_request_review_comment.created` whose `data.comment.mentions_app` is
 true (the comment @mentions Opengeni's GitHub App, as `@slug` or
 `@slug[bot]`) and whose `data.comment.author_association` is `OWNER`,
-`MEMBER` or `COLLABORATOR`; the App's own comments never start it. Ready-made agents
+`MEMBER` or `COLLABORATOR`; the App's own comments never start it. GitHub
+neither suggests nor links an App's handle after `@`, so the agent's pages say
+it: `GET /github/app` returns it as `mentionHandle` (`@<slug>`, also in
+platform deployments, where `appSlug` stays null), and a mention trigger reads
+"When someone mentions @opengeni-ai on a pull request", with "and says
+“<agent name>”" when the trigger also needs the name. Without it (an older
+server) the wording names the agent or the product, as before. Once an agent
+has a GitHub trigger, its page's **Repositories** section (`AgentRepositories`)
+lists each repository the workspace's GitHub App installations share (the
+catalog the trigger dialog chooses from) with the switched-on triggers that
+start it there: "Starts when someone mentions @opengeni-ai on a pull request",
+or "Nothing starts it here" when every trigger is narrowed elsewhere or off
+(`agentRepositoryCoverage` applies each trigger's `data.repository.full_name`
+conditions as the server does). A repository the App wasn't given isn't
+listed, because its events never reach the workspace; **Change repositories**
+opens the GitHub connection on Connected tools. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 

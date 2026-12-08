@@ -121,6 +121,7 @@ async function runPinnedToVmTurn(
       ? {
           codemodeTokenSeed: opts.codemodeTokenSeed,
           codemodeTokenSessionId: "session-selfhosted",
+          codemodeTokenAttemptId: "attempt-fixture",
         }
       : {}),
     ...(opts.activeSandboxBackend

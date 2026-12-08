@@ -29,7 +29,6 @@ import {
   type ApiRouteDeps,
 } from "@opengeni/core";
 import {
-  getManagedUserProfilesByIds,
   getRecording,
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
@@ -42,8 +41,12 @@ import {
   ownRecordingHome,
   ownMeetingsReaching,
   ownRecordingWorkspaces,
+  recordingPeopleNamed,
+  recordingTitleSourceIsChosen,
   recordingVisible,
   sharedRecordingHome,
+  readWorkspacePeople,
+  type WorkspacePerson,
   RecordingConflictError,
   RecordingForbiddenError,
   RecordingNotFoundError,
@@ -386,12 +389,20 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           )
         ).flat(),
       );
+      // Who recorded each meeting, as in meeting_read.
+      const recorders = await readWorkspacePeople(
+        deps.db,
+        grant.workspaceId,
+        page.recordings.map((recording) => recording.ownerSubjectId),
+      );
       return json({
         meetings: page.recordings.map((recording) => {
           const found = searchDetails.get(recording.id);
+          const recorder = recorders.get(recording.ownerSubjectId);
           return {
             id: recording.id,
             title: recording.title,
+            named: recordingTitleSourceIsChosen(recording.titleSource),
             startedAt: recording.startedAt,
             duration: formatMeetingTimestamp(recording.durationMilliseconds),
             status: meetingStatus(recording),
@@ -399,6 +410,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             ...(page.sourceWorkspaces.has(recording.workspaceId)
               ? { recordedIn: page.sourceWorkspaces.get(recording.workspaceId) }
               : {}),
+            ...recordedByFields(recorder),
             speakers: (found?.speakers ?? []).map(speakerName),
             ...(recording.externalRef ? { externalRef: recording.externalRef } : {}),
             ...(found && found.matches.length > 0
@@ -672,7 +684,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_update",
     {
       description:
-        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me.",
+        "Change a meeting for the person you act for, as they could on its page: rename it, share it with this workspace or make it Only me, or name its speakers. Everyone who can see the meeting sees the change at once. Only the person who recorded a meeting can share it or make it Only me; meeting_read's recordedByYou says whether they did.",
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         title: z
@@ -705,7 +717,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .max(64)
           .optional()
           .describe(
-            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion.",
+            "Speakers to name, by the label meeting_read gave: { label, name } for a plain name, or { label, personId } for a person from the workspace. Naming a suggested speaker confirms the suggestion. A name that matches exactly one person in the workspace's people directory is linked to that person.",
           ),
       },
     },
@@ -742,6 +754,12 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       } catch (error) {
         if (error instanceof RecordingNotFoundError) return notVisible();
         throw error;
+      }
+
+      // Only its recorder shares it or makes it Only me, even to what it is
+      // already: the page shows them alone the Share menu.
+      if (request.visibility !== undefined && recording.ownerSubjectId !== who.subjectId) {
+        return notOwner();
       }
 
       // Who can open it, decided as the meeting page's Share menu decides,
@@ -790,6 +808,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
 
       // Speakers are named by the labels meeting_read gave, in the transcript it reads.
       let assignments: Array<{ label: string; name?: string; personId?: string }> | undefined;
+      let before = new Map<string, RecordingSpeaker>();
       if (request.speakers) {
         let current: RecordingSpeaker[];
         try {
@@ -809,6 +828,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
         }
         const byLabel = new Map(current.map((speaker) => [speaker.label, speaker]));
+        before = byLabel;
         const unknown = request.speakers.filter((speaker) => !byLabel.has(speaker.label));
         if (unknown.length > 0) {
           return failure(
@@ -817,45 +837,92 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
             `This meeting has no speaker ${unknown.map((speaker) => speaker.label).join(", ")}; its labels are ${[...byLabel.keys()].join(", ") || "none"}.`,
           );
         }
-        assignments = request.speakers.map((speaker) => {
-          if ("personId" in speaker) return { label: speaker.label, personId: speaker.personId };
-          // The suggested person, by name: confirmed, as the page's confirm does.
-          const suggested = byLabel.get(speaker.label)!;
-          return suggested.source === "suggested" &&
-            suggested.personId &&
-            sameName(suggested.name, speaker.name)
-            ? { label: speaker.label, personId: suggested.personId }
-            : { label: speaker.label, name: speaker.name.trim() };
-        });
+        assignments = await Promise.all(
+          request.speakers.map(async (speaker) => {
+            if ("personId" in speaker) return { label: speaker.label, personId: speaker.personId };
+            // The suggested person, by name: confirmed, as the page's confirm does.
+            const suggested = byLabel.get(speaker.label)!;
+            if (
+              suggested.source === "suggested" &&
+              suggested.personId &&
+              sameName(suggested.name, speaker.name)
+            ) {
+              return { label: speaker.label, personId: suggested.personId };
+            }
+            // Else the one person in the meeting's people directory by that name.
+            const personId = await personNamed(who, speaker.name);
+            return personId
+              ? { label: speaker.label, personId }
+              : { label: speaker.label, name: speaker.name.trim() };
+          }),
+        );
       }
 
       try {
         // One transaction: a refused speaker leaves the name and sharing as
         // they were. Each write keeps its own checks and events.
+        // What is already so is not written again, so who changed it, when,
+        // and the events stay as they were.
+        const renaming =
+          title !== undefined && (title !== recording.title || recording.titleSource !== "person");
+        const resharing =
+          sharing !== undefined &&
+          (sharing.visibility !== recording.visibility ||
+            sharing.reachWorkspaceIds !== undefined ||
+            (sharing.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null));
+        const naming = assignments?.filter((assignment) => {
+          const was = before.get(assignment.label);
+          return !(
+            was?.source === "confirmed" &&
+            (assignment.personId
+              ? was.personId === assignment.personId
+              : was.personId === null && was.name === assignment.name)
+          );
+        });
         const { updated, named } = await deps.db.transaction(async (tx) => {
           const saved =
-            title !== undefined || sharing
+            renaming || resharing
               ? await updateRecording(tx, {
                   ...who,
                   recordingId: recording.id,
-                  ...(title !== undefined ? { title } : {}),
-                  ...sharing,
+                  ...(renaming ? { title } : {}),
+                  ...(resharing ? sharing : {}),
                 })
               : recording;
           let speakers: RecordingSpeaker[] | undefined;
           if (assignments) {
-            const all = await updateRecordingSpeakers(tx, {
-              ...who,
-              recordingId: recording.id,
-              assignments,
-            });
+            const all =
+              naming && naming.length > 0
+                ? await updateRecordingSpeakers(tx, {
+                    ...who,
+                    recordingId: recording.id,
+                    assignments: naming,
+                  })
+                : [...before.values()];
             const labels = new Set(assignments.map((assignment) => assignment.label));
             speakers = all.filter((speaker) => labels.has(speaker.label));
           }
           return { updated: saved, named: speakers };
         });
+        // Truthful when it was already so: the same name, sharing or speakers.
+        const changed =
+          updated.title !== recording.title ||
+          updated.titleSource !== recording.titleSource ||
+          updated.visibility !== recording.visibility ||
+          (updated.sharedWorkspaceId ?? null) !== (recording.sharedWorkspaceId ?? null) ||
+          JSON.stringify(updated.reachWorkspaceIds ?? null) !==
+            JSON.stringify(recording.reachWorkspaceIds ?? null) ||
+          (named ?? []).some((speaker) => {
+            const was = before.get(speaker.label);
+            return (
+              !was ||
+              was.name !== speaker.name ||
+              was.personId !== speaker.personId ||
+              was.source !== speaker.source
+            );
+          });
         return json({
-          updated: true,
+          updated: changed,
           ...(title !== undefined ? { title: updated.title } : {}),
           ...(sharing
             ? { visibility: updated.visibility === "private" ? "only_me" : "workspace" }
@@ -880,13 +947,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           );
         }
         if (error instanceof RecordingNotFoundError) return notVisible();
-        if (error instanceof RecordingForbiddenError) {
-          return failure(
-            json,
-            "not_owner",
-            "Only the person who recorded this meeting can share it or make it Only me.",
-          );
-        }
+        if (error instanceof RecordingForbiddenError) return notOwner();
         if (error instanceof RecordingConflictError) {
           return failure(json, error.code, error.message);
         }
@@ -895,6 +956,20 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     },
   );
 
+  function notOwner() {
+    return failure(
+      json,
+      "not_owner",
+      "Only the person who recorded this meeting can share it or make it Only me.",
+    );
+  }
+
+  /** The one person in the meeting's people directory with this name, if exactly one. */
+  async function personNamed(who: RecordingActor, name: string): Promise<string | null> {
+    const matches = await recordingPeopleNamed(deps.db, { ...who, name });
+    return matches.length === 1 ? matches[0]! : null;
+  }
+
   async function details(
     recording: Recording,
     who: RecordingActor,
@@ -902,9 +977,9 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     /** The other workspace of the organization storing the person's own meeting. */
     recordedIn: string | null,
   ) {
-    const [owner] = recording.ownerSubjectId.startsWith("user:")
-      ? await getManagedUserProfilesByIds(deps.db, [recording.ownerSubjectId.slice(5)])
-      : [];
+    const recorder = (
+      await readWorkspacePeople(deps.db, grant.workspaceId, [recording.ownerSubjectId])
+    ).get(recording.ownerSubjectId);
     const versions = (
       await listRecordingTranscriptVersions(deps.db, { ...who, recordingId: recording.id })
     ).filter((version) => version.state === "complete");
@@ -915,12 +990,14 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return {
       id: recording.id,
       title: recording.title,
+      named: recordingTitleSourceIsChosen(recording.titleSource),
       startedAt: recording.startedAt,
       duration: formatMeetingTimestamp(recording.durationMilliseconds),
       status: meetingStatus(recording),
       visibility: recording.visibility === "private" ? "only_me" : "workspace",
       ...(recordedIn ? { recordedIn } : {}),
-      ...(owner ? { recordedBy: owner.name ?? owner.email } : {}),
+      ...recordedByFields(recorder),
+      recordedByYou: recording.ownerSubjectId === who.subjectId,
       speakers: speakers.map((speaker) => ({
         label: speaker.label,
         name: speaker.name,
@@ -983,4 +1060,19 @@ function renderWithin(
   }
   text = joinTurns(kept).map(renderLine).join("\n");
   return { text, lastKey, truncated: false };
+}
+
+/**
+ * Who recorded a meeting: their name, when known, and next to it their person
+ * id, which notify_user and other tools that take a person accept.
+ */
+function recordedByFields(recorder: WorkspacePerson | undefined): {
+  recordedBy?: string;
+  recordedById?: string;
+} {
+  if (!recorder) return {};
+  return {
+    ...(recorder.name ? { recordedBy: recorder.name } : {}),
+    recordedById: recorder.personId,
+  };
 }

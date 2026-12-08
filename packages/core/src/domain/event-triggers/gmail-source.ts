@@ -406,6 +406,7 @@ async function readGmailFeed(
     workspaceId: source.workspaceId,
     sourceId: source.id,
     cursor: found.cursor,
+    claim: context.claim,
     delivery: {
       status: "accepted",
       reason:

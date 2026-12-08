@@ -41,6 +41,7 @@ import {
   postureBeforeMigration,
   privateRoutinesCreatedAfter,
   targetRoutinesCreatedAfter,
+  privateTablesCreatedAfter,
   publicTablesCreatedAfter,
 } from "./predecessor-runtime-posture";
 import {
@@ -662,6 +663,18 @@ function safePosture(): RuntimeDatabasePosture {
         hasDependents: false,
         configuration: ["search_path=pg_catalog, public, pg_temp"],
       },
+      // 1917 reads only workspaces and organization_memberships, present in
+      // every current posture, and creates it without runtime EXECUTE.
+      {
+        name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, pg_temp"],
+      },
       ...SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES.map((name) => ({
         name,
         owner: "opengeni_migrator",
@@ -1019,10 +1032,24 @@ describe("runtime database posture evaluator", () => {
     const automation = "1273_drop_retired_automation_and_pr_review.sql";
     expect(postureBeforeMigration(automation)).toEqual({
       rlsStrategy: "force",
-      tablesCreatedByLaterMigrations: publicTablesCreatedAfter(automation, true),
+      tablesCreatedByLaterMigrations: [
+        ...publicTablesCreatedAfter(automation, true),
+        ...privateTablesCreatedAfter(automation, true),
+      ],
       routinesCreatedByLaterMigrations: privateRoutinesCreatedAfter(automation, true),
       targetRoutinesCreatedByLaterMigrations: targetRoutinesCreatedAfter(automation, true),
     });
+    // Private tables a later file creates are named with their schema.
+    const grants = "1800_maintenance_claim_grants.sql";
+    expect(privateTablesCreatedAfter(grants, true)).toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(grants, false)).not.toContain(
+      "opengeni_private.maintenance_claim_grants",
+    );
+    expect(privateTablesCreatedAfter(automation, true)).not.toContain(
+      "opengeni_private.maintenance_claim_capabilities",
+    );
     // Owner-internal target-schema helpers a later file creates are excused too.
     const nango = "1406_nango_integrations.sql";
     expect(targetRoutinesCreatedAfter(nango, true)).toContain("set_integration_backend");
@@ -1810,15 +1837,15 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 339],
+            [FORCE_RLS_TABLES, 340],
             [NON_RLS_RUNTIME_TABLES, 19],
-            [RUNTIME_FULL_DML_TABLES, 179],
+            [RUNTIME_FULL_DML_TABLES, 180],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
             [RUNTIME_READ_INSERT_TABLES, 47],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 286],
+            [RUNTIME_DML_TABLES, 287],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -2219,7 +2246,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 341 : 218) +
+        (hasCurrentMainActivityLedger ? 342 : 218) +
         9 +
         12 +
         2 +
@@ -4004,6 +4031,7 @@ describe("runtime database posture evaluator", () => {
     ];
     for (const name of [
       "claim_editable_artifact_materializations(text, integer, integer, name)",
+      "claim_editable_artifact_conversions(text, integer, integer, name)",
       "renew_editable_artifact_materialization(uuid, uuid, text, text, text, integer, integer, name)",
       "succeed_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, text, text, bigint, text, text, timestamp with time zone, name)",
       "fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name)",
@@ -4024,9 +4052,29 @@ describe("runtime database posture evaluator", () => {
     };
     expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([]);
 
+    // A database migrated only up to a point before the conversion claim existed: the claim
+    // may be absent when a later migration creates it, and is still required otherwise.
+    const withConversionClaim = posture.privateRoutines;
+    posture.privateRoutines = withConversionClaim.filter(
+      (routine) => !routine.name.startsWith("claim_editable_artifact_conversions("),
+    );
+    expect(evaluateRuntimeDatabasePosture(posture, artifactOptions)).toEqual([
+      "artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name) is missing or ambiguous",
+    ]);
+    expect(
+      evaluateRuntimeDatabasePosture(posture, {
+        ...artifactOptions,
+        routinesCreatedByLaterMigrations: ["claim_editable_artifact_conversions"],
+      }),
+    ).toEqual([]);
+    posture.privateRoutines = withConversionClaim;
+
     posture.tables[0]!.artifactMaterializerPolicy = false;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("claim_editable_artifact_materializations("),
+    )!.execute = true;
+    posture.privateRoutines.find((routine) =>
+      routine.name.startsWith("claim_editable_artifact_conversions("),
     )!.execute = true;
     posture.privateRoutines.find((routine) =>
       routine.name.startsWith("renew_editable_artifact_materialization("),
@@ -4035,6 +4083,7 @@ describe("runtime database posture evaluator", () => {
       expect.arrayContaining([
         "table editable_artifact_materialization_jobs lacks its owner materializer RLS policy",
         expect.stringContaining("forbidden global artifact materializer capability"),
+        "generic runtime role has forbidden global artifact materializer capability claim_editable_artifact_conversions(text, integer, integer, name)",
         expect.stringContaining("does not match table owner"),
       ]),
     );
@@ -4281,6 +4330,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "scheduled_task_blocker_reviews",
     "account_deletion_requests",
     "slack_interactions",
+    "workspace_webhook_deliveries",
+    "organization_webhook_deliveries",
+    "scheduled_task_event_settings",
+    "mcp_event_subscriptions",
+    "event_source_feeds",
+    "scheduled_task_schedule_outbox",
   ];
   // Private tables runtime definers own (RUNTIME_DEFINER_ROUTINE_TABLES names them with their schema).
   const definerPrivateTables = [
@@ -4290,6 +4345,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
+    "usage_maintenance_due",
+    "maintenance_claim_capabilities",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4393,6 +4450,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])",
       "oauth_grant_reauth_siblings_v1(uuid, text, text[], text[], text, text[], text[])",
       "slack_interaction_delivery_open_v1()",
+      "queue_earliest_due_v1(text)",
+      "summarize_automation_inventory_v1()",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4405,7 +4465,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "sync_subscription_relogin_notice_v1(uuid)",
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
-      "slack_interaction_delivery_open_v1()",
+      "summarize_automation_inventory_v1()",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4493,6 +4554,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "organization_warm_sandbox_counts_v1(uuid, text, uuid)",
       "nango_connections_in_use_v1(text[])",
       "nango_live_connection_owners_v1(text, text, text, integer)",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
@@ -4810,4 +4872,16 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
       findings: `${many.slice(0, 20).join("; ")}; and 5 more`,
     });
   });
+});
+
+test("catalog-only search paths are accepted with or without pg_temp last, and nothing else", () => {
+  const pins = runtimePosture.pinsCatalogSearchPath;
+  expect(pins(["search_path=pg_catalog"])).toBe(true);
+  expect(pins(["search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["lock_timeout=1s", "search_path=pg_catalog, pg_temp"])).toBe(true);
+  expect(pins(["search_path=pg_temp, pg_catalog"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public, pg_temp"])).toBe(false);
+  expect(pins(["search_path=pg_catalog, public"])).toBe(false);
+  expect(pins([])).toBe(false);
+  expect(pins(null)).toBe(false);
 });

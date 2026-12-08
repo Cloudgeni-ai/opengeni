@@ -316,6 +316,7 @@ async function readGitHubPersonalFeed(
       workspaceId: source.workspaceId,
       sourceId: source.id,
       cursor: "{}",
+      claim: context.claim,
       delivery: {
         status: "accepted",
         reason: null,

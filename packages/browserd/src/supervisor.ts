@@ -82,6 +82,12 @@ import { uploadBrowserDownload } from "./download-upload";
 import { BrowserRecording, type RecordingFrameSource, type RecordingSummary } from "./recording";
 import type { ResolvedLightpandaBinary } from "./lightpanda-binary";
 import { LightpandaRunner } from "./lightpanda-runner";
+import {
+  BROWSER_LEASE_TTL_MS,
+  browserLeasePath,
+  extendProcessLease,
+  handOffProcessLease,
+} from "./process-lease";
 import { ExternalProviderCdpRunner } from "./external-provider-runner";
 import { BrowserPasskeyManager } from "./passkeys";
 import {
@@ -391,6 +397,11 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
    * failure. Managed Chromium implements it; unsupported providers fail
    * honestly without implicit recovery. */
   isAvailable?(): Promise<boolean>;
+  /** Whether the browser process answered a bounded browser-level probe
+   * ("connected"), its connection is gone ("lost"), or it did not answer in
+   * time ("unresponsive"). A busy page or a stuck renderer does not stop the
+   * browser process from answering; preferred over isAvailable when present. */
+  connectionState?(): Promise<"connected" | "lost" | "unresponsive">;
   isTerminal?(): boolean;
   /** When the most recent JavaScript dialog still waiting for an answer in
    * one of its tabs opened (epoch milliseconds), or null when none is.
@@ -405,6 +416,9 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
    * reopened tab keeps its earlier ID, and calls naming an earlier tab that
    * did not reopen say why it is gone. */
   noteRelaunchedTabs?(relaunched: BrowserRelaunchedTabs): void;
+  /** These tabs are ones the browser reopened from its last session; one it
+   * has not loaded yet loads on first use instead of counting as crashed. */
+  noteRestoredTargets?(targetIds: readonly string[]): void;
   /** The plain notice that a relaunch reloaded this tab's page, for the
    * first result about it that reaches the caller; null when there is none
    * or it was already given. */
@@ -420,8 +434,10 @@ export type BrowserSupervisorDriver = BrowserInteractionDriver & {
   adoptedTabIds?(): BrowserTabIdPair[];
   /** Ends this runtime's hold on the browser. In the person's own browser
    * (attached Chrome) it also closes the tabs the session opened and left
-   * blank, and releases Chrome's debugger, however the runtime goes away. */
-  close(): Promise<void>;
+   * blank, and releases Chrome's debugger, however the runtime goes away.
+   * `hung`: the browser process stopped answering, so ending it skips every
+   * step that waits for its answer and stops the process. */
+  close(options?: { hung?: boolean }): Promise<void>;
 };
 
 export type BrowserSupervisorDriverContext = BrowserSessionReference & {
@@ -498,6 +514,11 @@ export type BrowserSupervisorOptions = {
   idleReleaseMs?: number;
   /** Clock for idle release; tests advance it. */
   now?: () => number;
+  /** How many browser-level probes in a row must go unanswered, this far
+   * apart, before a browser counts as hung and is restarted; tests shorten
+   * them (defaults: 5 probes, 4 s apart, each waiting 2 s, about 30 s). */
+  hungBrowserProbes?: number;
+  hungBrowserProbeIntervalMs?: number;
   /** Opens a bridge to an attached Chrome profile; tests substitute a
    * fixture browser. */
   connectAttachedBridge?: AttachedBrowserBridgeConnector;
@@ -508,6 +529,14 @@ export type BrowserSupervisorOptions = {
  * so an idle browser costs no memory or CPU while waiting. */
 export const BROWSER_IDLE_RELEASE_MS = 10 * 60_000;
 const IDLE_RELEASE_SWEEP_MS = 60_000;
+/** A browser whose own process leaves this many browser-level probes in a row
+ * unanswered, this far apart, is hung (about 30 s of silence with each probe's
+ * 2 s wait). A busy or stuck page does not stop the browser process from
+ * answering, so this only catches a browser that can no longer serve any call. */
+const HUNG_BROWSER_PROBES = 5;
+const HUNG_BROWSER_PROBE_INTERVAL_MS = 4_000;
+
+type BrowserProcessState = "connected" | "lost" | "hung";
 /** How long a handed-off browser gets to save its session and exit after a
  * close request before it is stopped by signal. */
 const HANDED_OFF_CLOSE_TIMEOUT_MS = 10_000;
@@ -537,6 +566,8 @@ type Runtime = {
   /** The runtime continued a session that had no tab left, so it has none. */
   startedWithoutTab: boolean;
   recovery: Promise<void> | null;
+  /** A running check of whether the browser process hung; see browserProcessState. */
+  hangCheck: Promise<BrowserProcessState> | null;
   externalAuthTail: Promise<void> | null;
   /** Outstanding uses that keep the browser's windows presented. Each is
    * bound to the current driver and moves to its replacement on recovery. */
@@ -616,6 +647,8 @@ export class BrowserSupervisor {
   private readonly recoveryTransportsUncertain = new Set<string>();
   private readonly idleReleaseMs: number;
   private readonly now: () => number;
+  private readonly hungBrowserProbes: number;
+  private readonly hungBrowserProbeIntervalMs: number;
   private idleReleaseTimer: ReturnType<typeof setInterval> | null = null;
   /** Browsers an earlier controller handed off that this one is stopping. */
   private readonly releasingDetached = new Map<string, Promise<unknown>>();
@@ -662,6 +695,11 @@ export class BrowserSupervisor {
     this.afterAdoptionPhase = options.afterAdoptionPhase;
     this.afterWorkingDirectoryClaim = options.afterWorkingDirectoryClaim;
     this.now = options.now ?? Date.now;
+    this.hungBrowserProbes = Math.max(1, options.hungBrowserProbes ?? HUNG_BROWSER_PROBES);
+    this.hungBrowserProbeIntervalMs = Math.max(
+      0,
+      options.hungBrowserProbeIntervalMs ?? HUNG_BROWSER_PROBE_INTERVAL_MS,
+    );
     this.idleReleaseMs = options.idleReleaseMs ?? BROWSER_IDLE_RELEASE_MS;
     if (this.idleReleaseMs > 0) {
       this.idleReleaseTimer = setInterval(
@@ -1497,6 +1535,10 @@ export class BrowserSupervisor {
       this.detachedWaitHolds.delete(options.browserSessionId);
       if (detachedHold !== undefined && runtime.waitHoldUntil === null) {
         runtime.waitHoldUntil = detachedHold;
+        await this.leaseWaitHold(
+          runtime.sessionDirectory,
+          waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+        );
       }
       this.sessions.set(options.browserSessionId, runtime);
       const observation =
@@ -1731,7 +1773,13 @@ export class BrowserSupervisor {
       ? { ...ran, observation: this.reported(runtime, ran.observation, options) }
       : ran;
     if (receipt.observation) this.rememberObservation(runtime, receipt.observation);
-    if (receipt.error?.code === "controller_lost" || receipt.error?.code === "driver_failed") {
+    if (
+      receipt.error?.code === "controller_lost" ||
+      receipt.error?.code === "driver_failed" ||
+      // A tab that stopped answering may be a stuck page (left alone) or a
+      // hung browser process (restarted); the probe tells them apart.
+      receipt.error?.code === "tab_not_responding"
+    ) {
       await this.recoverIfUnavailable(runtime).catch(() => false);
     }
     if (
@@ -2662,6 +2710,7 @@ export class BrowserSupervisor {
         creationObservation: null,
         startedWithoutTab: false,
         recovery: null,
+        hangCheck: null,
         presence: new Set(),
         recording: null,
         lastUsedAt: this.now(),
@@ -2685,7 +2734,10 @@ export class BrowserSupervisor {
           runtime.lastSnapshot = snapshotWithTargets(runtime.lastSnapshot, runtime.lastTargets);
         } else {
           // The browser opens even when its first page fails to load: the tab
-          // shows the browser's error page, which names the failure.
+          // shows the browser's error page, which names the failure. A first
+          // page whose server never answers (a sign-in redirect behind a
+          // stalled proxy, say) is kept too, on the browser's timed-out error
+          // page, so the caller gets a usable browser instead of none.
           // A session continuing in the person's browser carries on in a
           // tab it left there, and opens none when it has none left. A
           // caller that cannot take a session without an observation (one
@@ -2693,7 +2745,10 @@ export class BrowserSupervisor {
           const observation =
             options.initialUrl === undefined && driver.resume && acceptsNoObservation
               ? await driver.resume()
-              : await driver.start(options.initialUrl, { keepTabOnLoadError: true });
+              : await driver.start(options.initialUrl, {
+                  keepTabOnLoadError: true,
+                  keepTabOnTimeout: true,
+                });
           runtime.creationObservation = observation;
           runtime.startedWithoutTab = observation === null;
           runtime.lastTargets = observation ? [observation.target] : [];
@@ -3030,7 +3085,7 @@ export class BrowserSupervisor {
   private async restartRuntime(
     runtime: Runtime,
     snapshot: BrowserRuntimeSnapshot,
-    reason: Extract<BrowserRelaunchReason, "browser_lost" | "state_capture">,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung" | "state_capture">,
   ): Promise<void> {
     delete runtime.driverContext.recoverOwnedProcess;
     delete runtime.driverContext.allowOwnedProcessLaunch;
@@ -3055,6 +3110,11 @@ export class BrowserSupervisor {
         currentTargets = await driver.listTargets();
       await recordTabIds(driver, runtime.sessionDirectory);
       runtime.driver = driver;
+      // The replacement's lease starts fresh; keep a wait still in progress.
+      await this.leaseWaitHold(
+        runtime.sessionDirectory,
+        waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil),
+      );
       for (const hold of runtime.presence) await this.bindPresence(runtime, hold);
       runtime.controller = this.createController(runtime, driver);
       runtime.lastTargets = currentTargets;
@@ -3214,23 +3274,58 @@ export class BrowserSupervisor {
       runtime.options.transport.kind === "attached_chrome" ||
       (runtime.options.transport.kind === "managed" &&
         runtime.options.transport.ephemeralPartition) ||
-      !runtime.driver.isAvailable
+      (!runtime.driver.isAvailable && !runtime.driver.connectionState)
     )
       return false;
-    if (await runtime.driver.isAvailable()) return false;
+    const state = await this.browserProcessState(runtime);
+    if (state === "connected") return false;
     if (runtime.driver.requiresExplicitProfileRestore) {
       throw new InteractionControllerError(
         "resource_unavailable",
         "Headless shell lost its live identity; restore saved browser state or create a new browser session",
       );
     }
-    await this.recoverRuntimeAfterLoss(runtime);
+    await this.recoverRuntimeAfterLoss(runtime, state === "hung" ? "browser_hung" : "browser_lost");
     return true;
   }
 
-  private async recoverRuntimeAfterLoss(runtime: Runtime): Promise<void> {
+  /**
+   * Whether the browser process still serves calls. A command deadline alone
+   * proves nothing: a busy page or a stuck renderer leaves the browser process
+   * answering browser-level probes, and replacing a live browser would lose
+   * page state a relaunch can't restore. A process that leaves several probes
+   * in a row unanswered, about 30 s of silence, can serve no call at all (its
+   * main thread is blocked), so it is hung and only a restart helps. Callers
+   * that fail at the same time share one check.
+   */
+  private async browserProcessState(runtime: Runtime): Promise<BrowserProcessState> {
+    const driver = runtime.driver;
+    if (!driver.connectionState) return (await driver.isAvailable!()) ? "connected" : "lost";
+    if (runtime.hangCheck) return await runtime.hangCheck;
+    const check = (async (): Promise<BrowserProcessState> => {
+      for (let probe = 1; ; probe += 1) {
+        const state = await driver.connectionState!();
+        if (state !== "unresponsive") return state;
+        // Recovery already replaced this browser.
+        if (runtime.driver !== driver) return "connected";
+        if (probe >= this.hungBrowserProbes) return "hung";
+        if (this.hungBrowserProbeIntervalMs > 0) await Bun.sleep(this.hungBrowserProbeIntervalMs);
+      }
+    })();
+    runtime.hangCheck = check;
+    try {
+      return await check;
+    } finally {
+      if (runtime.hangCheck === check) runtime.hangCheck = null;
+    }
+  }
+
+  private async recoverRuntimeAfterLoss(
+    runtime: Runtime,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung">,
+  ): Promise<void> {
     if (runtime.recovery) return await runtime.recovery;
-    const recovery = this.performRuntimeRecovery(runtime);
+    const recovery = this.performRuntimeRecovery(runtime, reason);
     runtime.recovery = recovery;
     try {
       await recovery;
@@ -3239,7 +3334,10 @@ export class BrowserSupervisor {
     }
   }
 
-  private async performRuntimeRecovery(runtime: Runtime): Promise<void> {
+  private async performRuntimeRecovery(
+    runtime: Runtime,
+    reason: Extract<BrowserRelaunchReason, "browser_lost" | "browser_hung">,
+  ): Promise<void> {
     if (runtime.lifecycle !== "active") {
       throw new InteractionControllerError(
         "resource_unavailable",
@@ -3251,11 +3349,15 @@ export class BrowserSupervisor {
     const previousDriver = runtime.driver;
     const snapshot = runtime.lastSnapshot;
     try {
+      // A hung browser answers nothing, so calls still waiting on it would
+      // hold recovery until each one's deadline: stop it first, which fails
+      // them at once.
+      if (reason === "browser_hung") await previousDriver.close({ hung: true });
       await runtime.controller.waitForIdle();
       await runtime.downloadStore?.interruptInProgress("browser_restarted");
       this.retireWorkingRuntime(runtime);
-      await previousDriver.close();
-      await this.restartRuntime(runtime, snapshot, "browser_lost");
+      if (reason !== "browser_hung") await previousDriver.close();
+      await this.restartRuntime(runtime, snapshot, reason);
       runtime.lifecycle = "active";
     } catch (error) {
       // Keep the binding addressable so a later request can retry recovery;
@@ -3649,9 +3751,23 @@ export class BrowserSupervisor {
     if (runtime) {
       if (runtime.options.controllerGeneration !== reference.controllerGeneration) return false;
       runtime.waitHoldUntil = nextWaitHold(runtime.waitHoldUntil, hold, this.now());
-      return this.now() < waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      const ends = waitHoldEnds(runtime.lastUsedAt, runtime.waitHoldUntil);
+      await this.leaseWaitHold(runtime.sessionDirectory, ends);
+      return this.now() < ends;
     }
     return await this.holdDetachedForWait(reference.browserSessionId, hold);
+  }
+
+  /** A wait hold keeps the browser's lease too (process-lease.ts), so a
+   * browser whose controller is killed during the wait outlives the wait,
+   * and the session finds it again when it resumes. Best effort. */
+  private async leaseWaitHold(sessionDirectory: string, ends: number): Promise<void> {
+    if (!Number.isFinite(ends) || ends <= this.now()) return;
+    await extendProcessLease(
+      browserLeasePath(sessionDirectory),
+      Date.now() + (ends - this.now()),
+      BROWSER_LEASE_TTL_MS,
+    );
   }
 
   private detachedUnsettled(browserSessionId: string): boolean {
@@ -3672,7 +3788,18 @@ export class BrowserSupervisor {
     if (this.detachedUnsettled(browserSessionId)) return false;
     const sessionDirectory = join(this.rootDirectory, "sessions", browserSessionId);
     const record = await readDetachedBrowserRecord(sessionDirectory, browserSessionId);
-    if (!record || this.detachedUnsettled(browserSessionId)) return false;
+    if (!record) {
+      // A browser a killed controller left has no record; it is not held,
+      // but its lease is kept past the wait for the session to recover it.
+      if (!this.detachedUnsettled(browserSessionId)) {
+        await this.leaseWaitHold(
+          sessionDirectory,
+          Math.min(hold.until, this.now() + BROWSER_WAIT_HOLD_MAX_MS),
+        );
+      }
+      return false;
+    }
+    if (this.detachedUnsettled(browserSessionId)) return false;
     const current = this.detachedWaitHolds.get(browserSessionId) ?? record.waitHoldUntil ?? null;
     const next = nextWaitHold(current, hold, this.now());
     if (next === null) this.detachedWaitHolds.delete(browserSessionId);
@@ -3774,18 +3901,36 @@ export class BrowserSupervisor {
       // unused for the idle release time even if its session never returns.
       // Best effort: a missing record only means the browser waits for its
       // session, as before.
+      // A live view, recording or request still open at shutdown is a use
+      // that has not ended yet, so the successor's idle time starts now.
+      const lastUsedAt = runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt;
+      let recorded = false;
       try {
         await writeDetachedBrowserRecord(runtime.sessionDirectory, {
           version: 1,
           browserSessionId: runtime.options.browserSessionId,
-          // A live view, recording or request still open at shutdown is a use
-          // that has not ended yet, so the successor's idle time starts now.
-          lastUsedAt: runtime.presence.size > 0 ? this.now() : runtime.lastUsedAt,
+          lastUsedAt,
           ...(runtime.waitHoldUntil !== null ? { waitHoldUntil: runtime.waitHoldUntil } : {}),
           process: runtime.workingReceipt.process,
         });
+        recorded = true;
       } catch (error) {
         console.warn("browserd.detached_record_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+      // And the browser itself: if no controller ever takes it over, its
+      // guard stops it when its successor would have (process-lease.ts).
+      const idleMs = this.idleReleaseMs > 0 ? this.idleReleaseMs : BROWSER_IDLE_RELEASE_MS;
+      const releaseAt = idleSince(lastUsedAt, runtime.waitHoldUntil) + idleMs;
+      try {
+        await handOffProcessLease(browserLeasePath(runtime.sessionDirectory), {
+          expiresAt: Date.now() + (releaseAt - this.now()),
+          handoff: recorded ? { idleMs, waitHoldMaxMs: BROWSER_WAIT_HOLD_MAX_MS } : null,
+        });
+      } catch (error) {
+        console.warn("browserd.browser_lease_handoff_failed", {
           browserSessionId: runtime.options.browserSessionId,
           error: errorMessage(error),
         });
@@ -4212,7 +4357,8 @@ export function waitHoldEnds(lastUsedAt: number, waitHoldUntil: number | null): 
 
 /** Since when a browser counts as unused for its idle release: its last use,
  * or the end of a wait hold after it, so the turn a wait resumes gets the
- * normal idle time to use its browser again. */
+ * normal idle time to use its browser again. A handed-off browser's guard
+ * repeats this rule in sh (`expired` in process-lease.ts); keep them alike. */
 export function idleSince(lastUsedAt: number, waitHoldUntil: number | null): number {
   return Math.max(lastUsedAt, waitHoldEnds(lastUsedAt, waitHoldUntil));
 }
@@ -5302,8 +5448,9 @@ async function recordTabIds(
 
 /** Rebuild a checkpoint's tab set on a freshly launched restored profile. A
  * saved tab whose page can't load right now (its host is down or no longer
- * resolves) is still reopened on the browser's error page, so one unreachable
- * site never makes the whole browser unrecoverable. */
+ * resolves) is still reopened on the browser's error page, and one whose
+ * server doesn't answer stays loading, so one unreachable site never makes
+ * the whole browser unrecoverable. */
 export async function restoreTabs(
   driver: BrowserSupervisorDriver,
   capturedTabs: BrowserRuntimeSnapshot["tabs"],
@@ -5317,11 +5464,17 @@ export async function restoreTabs(
     tabs.findIndex((tab) => tab.selected),
   );
   const ordered = [tabs[primaryIndex]!, ...tabs.filter((_, index) => index !== primaryIndex)];
-  const reopen = { keepTabOnLoadError: true } satisfies BrowserTabNavigationOptions;
+  const reopen = {
+    keepTabOnLoadError: true,
+    keepTabOnTimeout: true,
+  } satisfies BrowserTabNavigationOptions;
   const first = await driver.start(ordered[0]!.url, reopen);
   const available = (await driver.listTargets()).filter(
     (target) => target.kind === "page" || target.kind === "popup",
   );
+  // The browser's own session restore reopened these; one it has not loaded
+  // yet loads when first used.
+  driver.noteRestoredTargets?.(available.map((target) => target.id));
   const used = new Set<string>();
   let selectedTargetId: string | null = null;
   for (const [index, tab] of ordered.entries()) {

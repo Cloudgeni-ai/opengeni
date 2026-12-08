@@ -252,6 +252,7 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     "scripts/server-runtime-image.test.ts",
     "scripts/workload-sidecar-runtime-image.test.ts",
     "scripts/fetch-shell-tools.test.ts",
+    "scripts/image-layer-reuse-contract.test.ts",
   ].map((test) => ({ test, areas: ["docker/"] })),
 ];
 

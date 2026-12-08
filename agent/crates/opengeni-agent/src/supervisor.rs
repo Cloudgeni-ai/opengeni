@@ -2191,6 +2191,36 @@ impl<P: Platform + 'static> Supervisor<P> {
         message: async_nats::Message,
         rpc_tasks: &mut JoinSet<()>,
     ) {
+        // Every control delivery, direct or replayed, must carry a valid
+        // signature once the control plane has handed this agent its keys.
+        if !crate::control_signature::request_is_authorized(
+            &link.creds.control_verification_keys,
+            message.subject.as_str(),
+            message.headers.as_ref(),
+            message.payload.as_ref(),
+        ) {
+            warn!(
+                subject = message.subject.as_str(),
+                "refused a control request without a valid signature"
+            );
+            if let Some(reply) = message.reply.clone() {
+                let request_id = ControlRequest::decode(message.payload.as_ref())
+                    .map(|request| request.request_id)
+                    .unwrap_or_default();
+                publish_response(
+                    client,
+                    reply,
+                    dispatch::protocol_error(
+                        request_id,
+                        "control request signature is missing or invalid",
+                    ),
+                    "control_signature",
+                    client.server_info().max_payload,
+                )
+                .await;
+            }
+            return;
+        }
         let prefix = format!("{}.replay.", link.rpc_subject());
         let Some(suffix) = message.subject.as_str().strip_prefix(&prefix) else {
             self.route_request(link, client, message, rpc_tasks).await;
@@ -9277,6 +9307,7 @@ mod tests {
                 relay_url: "http://127.0.0.1:9".to_string(),
                 relay_token: String::new(),
                 update_pubkey: String::new(),
+                control_verification_keys: Vec::new(),
                 consented_whole_machine: true,
                 consented_screen_control: false,
                 update_channel: "stable".to_string(),

@@ -43,6 +43,17 @@ const REALTIME_DELEGATION_INPUT_MAX_BYTES = 65_536;
 const REALTIME_DELEGATION_NOTE =
   "Relayed by the voice assistant, which has no tools or workspace instructions. input is its relay of the request. transcript_delta, when present, is the voice conversation since the previous relay (user is the person, assistant is the voice assistant). The person's own words take precedence; details that appear only in input are the voice assistant's guesses, not the person's requirements.";
 const REALTIME_MODEL_CONTEXT_MAX_CHARACTERS = 32_768;
+/**
+ * How long an outbound entry must stay handed to a healthy, open provider
+ * channel before it counts as delivered to that provider conversation.
+ * Pinned V3 sends no per-append receipt, so this is the delivery evidence: a
+ * broken path is normally reported (ICE disconnect, channel close) within a few
+ * seconds, and an entry sent into such a path is never marked delivered and
+ * reaches the next connection instead.
+ */
+export const CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS = 5_000;
+/** The ledger accepts at most this many provider delivery records per sync. */
+const PROVIDER_DELIVERY_MAX_PER_SYNC = 100;
 
 export type CodexRealtimeV3BridgeFatal = {
   code: "pending_overflow" | "replay_journal_failed";
@@ -62,7 +73,11 @@ export type CodexRealtimeV3BridgeSnapshot = {
   pendingInbound: number;
   pendingInboundBytes: number;
   clientAckThroughSequence: number | null;
-  /** Pinned V3 exposes no provider receipt, so this list is always empty. */
+  /**
+   * Outbound sequences this connection delivered to its provider and has not
+   * yet recorded durably. Once recorded, no later connection is sent them
+   * again; the next connection's startup context already carries them.
+   */
   providerAckSequences: number[];
   providerStarted: boolean;
   fatal: CodexRealtimeV3BridgeFatal | null;
@@ -80,6 +95,16 @@ export type CodexRealtimeV3BridgeOptions = {
   >;
   sync(request: SyncSessionRealtimeLedgerRequest): Promise<SyncSessionRealtimeLedgerResponse>;
   randomUUID?: (() => string) | undefined;
+  /** Milliseconds clock; defaults to `Date.now`. */
+  now?: (() => number) | undefined;
+  /**
+   * Whether the provider transport currently looks healthy. An outbound entry
+   * is only confirmed delivered while this holds; defaults to the event
+   * channel being open.
+   */
+  deliveryHealthy?: (() => boolean) | undefined;
+  /** Defaults to `CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS`. */
+  deliveryConfirmationMs?: number | undefined;
   /** Model-visible application context captured once for each durable message-bearing entry. */
   getModelContext?: (() => string | undefined) | undefined;
   /** Controller-lifetime delegation identities shared across provider connection rotations. */
@@ -113,6 +138,14 @@ export type CodexRealtimeV3BridgeOptions = {
 
 export type CodexRealtimeV3Bridge = {
   snapshot(): CodexRealtimeV3BridgeSnapshot;
+  /**
+   * How long the conversation on this connection has been quiet, in
+   * milliseconds (Infinity when nothing has happened yet), or null while it
+   * is busy: the voice is speaking, or an outbound entry was sent and is not
+   * yet confirmed delivered. A planned connection rotation waits for a
+   * settled quiet moment.
+   */
+  quietForMs(): number | null;
   ingest(payload: string): Promise<void>;
   flush(): Promise<void>;
   /** Stop accepting provider events, then durably drain everything already parsed. */
@@ -159,6 +192,16 @@ export function createCodexRealtimeV3Bridge(
   let forceSync = false;
   const clientReceivedSequences = new Set<number>();
   const sentSequences = new Set<number>();
+  const now = options.now ?? (() => Date.now());
+  const deliveryConfirmationMs =
+    options.deliveryConfirmationMs ?? CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS;
+  // Outbound sequences handed to this provider channel, with when they were
+  // sent. They become delivered once the channel stayed healthy for the
+  // confirmation window, and are then recorded durably so no later connection
+  // of this mode is sent them again.
+  const awaitingDelivery = new Map<number, number>();
+  let providerDelivered: number[] = [];
+  let lastActivityAt: number | null = null;
   const finalizedTurnIds = new Set<string>();
   const acceptedDelegationItemIds = options.acceptedDelegationItemIds ?? new Set<string>();
   const pendingDelegations = options.pendingDelegations ?? new Map();
@@ -211,11 +254,38 @@ export function createCodexRealtimeV3Bridge(
     pendingInbound: pendingInboundCount,
     pendingInboundBytes,
     clientAckThroughSequence,
-    providerAckSequences: [],
+    providerAckSequences: [...providerDelivered],
     providerStarted: providerStartedAccepted,
     fatal,
   });
   const publish = (): void => options.onSnapshot?.(snapshot());
+
+  const deliveryHealthy = (): boolean => {
+    if (options.events.readyState !== "open") return false;
+    const buffered = (options.events as Partial<Pick<RTCDataChannel, "bufferedAmount">>)
+      .bufferedAmount;
+    if (typeof buffered === "number" && buffered > 0) return false;
+    try {
+      return options.deliveryHealthy?.() ?? true;
+    } catch {
+      return false;
+    }
+  };
+
+  const confirmDeliveries = (): void => {
+    if (awaitingDelivery.size === 0 || !deliveryHealthy()) return;
+    const confirmedBefore = now() - deliveryConfirmationMs;
+    for (const [sequence, sentAt] of awaitingDelivery) {
+      if (sentAt > confirmedBefore) continue;
+      awaitingDelivery.delete(sequence);
+      providerDelivered.push(sequence);
+    }
+  };
+
+  const markSent = (sequence: number): void => {
+    sentSequences.add(sequence);
+    awaitingDelivery.set(sequence, now());
+  };
 
   const triggerFatalCode = (code: CodexRealtimeV3BridgeFatal["code"], message: string): void => {
     if (closed || fatal) return;
@@ -262,18 +332,29 @@ export function createCodexRealtimeV3Bridge(
     pendingInbound.length > 0 ||
     (!providerStartedAccepted && providerStarted !== undefined) ||
     clientAckThroughSequence !== null ||
+    providerDelivered.length > 0 ||
     forceSync;
 
   const runFlush = async (): Promise<void> => {
     while (true) {
       if (closed || fatal) break;
+      confirmDeliveries();
       const batch = pendingInbound.splice(0, CODEX_REALTIME_V3_SYNC_MAX_ENTRIES);
       const startup = providerStartedAccepted ? undefined : providerStarted;
       const acknowledgedByClient = clientAckThroughSequence;
+      const delivered = providerDelivered.slice(0, PROVIDER_DELIVERY_MAX_PER_SYNC);
       const poll = forceSync;
       forceSync = false;
       flushRequestedWhileRunning = false;
-      if (batch.length === 0 && !startup && acknowledgedByClient === null && !poll) break;
+      if (
+        batch.length === 0 &&
+        !startup &&
+        acknowledgedByClient === null &&
+        delivered.length === 0 &&
+        !poll
+      ) {
+        break;
+      }
 
       let result: SyncSessionRealtimeLedgerResponse;
       try {
@@ -286,11 +367,22 @@ export function createCodexRealtimeV3Bridge(
           ...(acknowledgedByClient === null
             ? {}
             : { clientAckThroughSequence: acknowledgedByClient }),
+          // The server checks these against browser receipt, which the same
+          // request records first when it carries the matching client ACK.
+          ...(delivered.length === 0 ? {} : { providerAckSequences: delivered }),
         });
       } catch (error) {
         // Entries that were in flight retain their accounting and return ahead
-        // of every arrival accepted while the request was pending.
+        // of every arrival accepted while the request was pending. Unrecorded
+        // deliveries stay queued for the next sync.
         pendingInbound = [...batch, ...pendingInbound];
+        if (delivered.length > 0 && rejectedDeliveryRecord(error)) {
+          // A delivery record the ledger refuses must not block transcripts
+          // behind it. Dropping it only means a later connection may be sent
+          // those rows once more.
+          const refused = new Set(delivered);
+          providerDelivered = providerDelivered.filter((sequence) => !refused.has(sequence));
+        }
         throw error;
       }
 
@@ -338,6 +430,10 @@ export function createCodexRealtimeV3Bridge(
         pendingInboundBytes -= item.bytes;
       }
       if (startup && providerStarted === startup) providerStartedAccepted = true;
+      if (delivered.length > 0) {
+        const recorded = new Set(delivered);
+        providerDelivered = providerDelivered.filter((sequence) => !recorded.has(sequence));
+      }
       if (
         acknowledgedByClient !== null &&
         clientAckThroughSequence !== null &&
@@ -348,16 +444,15 @@ export function createCodexRealtimeV3Bridge(
       if (closed || fatal) break;
 
       for (const entry of result.outbound) {
-        // This is Opengeni's durable browser-delivery acknowledgment. The
-        // provider send below remains at-least-once because pinned V3 exposes
-        // no provider receipt and providerAckSequences is never populated.
+        // This is Opengeni's durable browser-delivery acknowledgment. Provider
+        // delivery is recorded separately, after the send below is confirmed.
         if (entry.clientAckedAt === null && !clientReceivedSequences.has(entry.sequence)) {
           clientReceivedSequences.add(entry.sequence);
           clientAckThroughSequence = Math.max(clientAckThroughSequence ?? 0, entry.sequence);
         }
       }
       // Persist final inbound fragments even after the provider starts closing.
-      // Pending outbound context remains replayable on the next connection.
+      // Outbound context not delivered here reaches the next connection.
       if (options.events.readyState !== "open") {
         publish();
         continue;
@@ -387,7 +482,7 @@ export function createCodexRealtimeV3Bridge(
             progress,
             connectionDelegationItemIds.has(entry.delegationItemId),
           );
-          for (const candidate of progress) sentSequences.add(candidate.sequence);
+          for (const candidate of progress) markSent(candidate.sequence);
           continue;
         }
         sendOutbound(
@@ -396,7 +491,7 @@ export function createCodexRealtimeV3Bridge(
           entry.delegationItemId !== null &&
             connectionDelegationItemIds.has(entry.delegationItemId),
         );
-        sentSequences.add(entry.sequence);
+        markSent(entry.sequence);
         if (
           entry.kind === "session_update" &&
           entry.payload.source === "human_input" &&
@@ -465,6 +560,15 @@ export function createCodexRealtimeV3Bridge(
       return Promise.resolve();
     }
     const event = parsed.event;
+    if (
+      event.type !== "session.started" &&
+      event.type !== "session.updated" &&
+      event.type !== "error"
+    ) {
+      // Speech, transcripts and delegations in either direction mean the
+      // conversation is not at a quiet moment.
+      lastActivityAt = now();
+    }
     let durable = false;
     if (event.type === "session.started") {
       if (!providerStartedAccepted && providerStarted === undefined) {
@@ -602,6 +706,12 @@ export function createCodexRealtimeV3Bridge(
   publish();
   return {
     snapshot,
+    quietForMs: () => {
+      if (speaking) return null;
+      confirmDeliveries();
+      if (awaitingDelivery.size > 0) return null;
+      return lastActivityAt === null ? Number.POSITIVE_INFINITY : now() - lastActivityAt;
+    },
     ingest,
     flush: () => requestFlush(true),
     sealAndFlush: async () => {
@@ -797,4 +907,14 @@ function defaultRandomUUID(): string {
 
 function safeError(error: unknown): string {
   return error instanceof Error ? error.message : "Codex realtime bridge failed";
+}
+
+function rejectedDeliveryRecord(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const details = (error as { details?: unknown }).details;
+  return (
+    !!details &&
+    typeof details === "object" &&
+    (details as { reason?: unknown }).reason === "realtime_ack_invalid"
+  );
 }

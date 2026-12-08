@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.44.0",
+  "version": "6.47.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -44,6 +44,10 @@
     "./bedrock": {
       "types": "./src/bedrock.ts",
       "default": "./src/bedrock.ts"
+    },
+    "./aws-ses": {
+      "types": "./src/aws-ses.ts",
+      "default": "./src/aws-ses.ts"
     },
     "./gmail-rest-mcp": {
       "types": "./src/gmail-rest-mcp.ts",
