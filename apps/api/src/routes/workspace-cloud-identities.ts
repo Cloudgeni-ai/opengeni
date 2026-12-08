@@ -14,6 +14,7 @@ import {
   awsWorkspaceCredentials,
   azureIdentitySettings,
   azureWorkspaceAccessToken,
+  AZURE_MANAGEMENT_SCOPE,
   cloudIdentityAudience,
   cloudIdentityFailureMessage,
   gcpIdentitySettings,
@@ -40,7 +41,6 @@ import {
   upsertWorkspaceCloudIdentity,
   WorkspaceAwsRoleFederationChangedError,
 } from "@opengeni/db";
-import { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { z } from "zod";

@@ -27,6 +27,9 @@ import {
   type CloudAccessToken,
 } from "@opengeni/runtime";
 
+/** The Azure Resource Manager scope a workspace identity is checked against. */
+export { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
+
 /* ----------------------------------------------------------------------------
    Workspace cloud identities: one primitive, three thin adapters.
 
