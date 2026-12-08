@@ -686,8 +686,11 @@ the repository is no longer theirs to use, or the chat wasn't given their
 access), the same repositories are sent to a broker route that never exists,
 whose helper prints why and, where connecting helps, the link where the person
 connects Your GitHub; Git then stops. A deployment with no public origin sends
-them to a host that never resolves. It never falls back to the machine's own
-identity for them.
+them to a host that never resolves. Apart from the machine-side exceptions
+above (SSH remotes and a machine rule for exactly the repository's URL),
+Git never falls back to the machine's own identity for them. The prompt has
+the agent check, before pushing, that the push URL is a `/v1/git/personal/`
+route.
 
 `gh` on a Connected Machine still uses the machine's own login: the agent uses
 the `github_personal__*` tools for pull requests, reviews and other GitHub API
