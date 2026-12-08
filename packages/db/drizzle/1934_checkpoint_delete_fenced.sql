@@ -18,7 +18,11 @@
 --
 -- Now the settle counts consecutive refusals in a new column,
 -- delete_fence_refusals: that exact refusal adds one, any other failure
--- resets it to 0. On the 5th refusal in a row (after 10s, 20s, 40s and 80s of
+-- resets it to 0. A refusal continues the count only while the last recorded
+-- error is that refusal too; every path that takes an artifact out of the
+-- delete states (publication, re-registration, in any release) clears that
+-- error, so the count restarts there even when the release doing it does not
+-- know the column. On the 5th refusal in a row (after 10s, 20s, 40s and 80s of
 -- backoff, a few minutes in all, so one misconfigured pod during a rollout
 -- does not retire anything at once, and earlier failures of other kinds do
 -- not count) the artifact becomes delete_fenced: delete_after is cleared and
@@ -113,8 +117,10 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintenance_claim_checkpoint_settle_
     AS $body$
     DECLARE
       changed integer;
+      fence_text constant text :=
+        'Modal checkpoint deletion refused because the configured credential workspace changed';
       fence_refusal constant boolean := NOT coalesce(p_deleted, false)
-        AND p_error = 'Modal checkpoint deletion refused because the configured credential workspace changed';
+        AND p_error = fence_text;
     BEGIN
       IF p_id IS NULL OR p_claim_id IS NULL THEN
         RAISE EXCEPTION 'checkpoint artifact and claim ids are required'
@@ -136,18 +142,18 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintenance_claim_checkpoint_settle_
       UPDATE %1$I.sandbox_checkpoint_artifacts SET
         state = CASE
           WHEN p_deleted THEN 'deleted'
-          WHEN fence_refusal AND delete_fence_refusals + 1 >= 5 THEN 'delete_fenced'
+          WHEN fence_refusal AND (CASE WHEN last_delete_error = fence_text THEN delete_fence_refusals ELSE 0 END) + 1 >= 5 THEN 'delete_fenced'
           ELSE 'delete_failed'
         END,
         deleted_at = CASE WHEN p_deleted THEN pg_catalog.now() ELSE null END,
         delete_after = CASE
           WHEN p_deleted THEN null
-          WHEN fence_refusal AND delete_fence_refusals + 1 >= 5 THEN null
+          WHEN fence_refusal AND (CASE WHEN last_delete_error = fence_text THEN delete_fence_refusals ELSE 0 END) + 1 >= 5 THEN null
           ELSE pg_catalog.now()
             + pg_catalog.make_interval(secs => greatest(1000, p_retry_after_ms) / 1000.0)
         END,
         delete_fence_refusals = CASE
-          WHEN fence_refusal THEN delete_fence_refusals + 1
+          WHEN fence_refusal THEN (CASE WHEN last_delete_error = fence_text THEN delete_fence_refusals ELSE 0 END) + 1
           ELSE 0
         END,
         delete_claim_id = null,

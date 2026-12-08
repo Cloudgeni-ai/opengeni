@@ -225,7 +225,8 @@ skips sandbox enrollments, and machine routes list machines only.
   as staging's move off the shared Modal environment `main`. The migration
   owner lists them, with their binding key, object and workspace, through
   `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
-  limit)` (paged by id), and resolves them with
+  limit)` (paged by id; call it from a read-write session, since it opens a
+  maintenance claim), and resolves them with
   `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
   resolution, note, artifact_ids)`; only the owner can run either:
   `'requeue'` hands them back to GC once this deployment's credential owns

@@ -184,16 +184,18 @@ test("the migration fences on exactly this many refusals in a row of exactly the
     new URL("../drizzle/1934_checkpoint_delete_fenced.sql", import.meta.url),
     "utf8",
   );
-  expect(sqlText).toContain(`p_error = '${FENCE}'`);
-  const clauses = [...sqlText.matchAll(/WHEN fence_refusal AND (.+?) THEN/g)].map(
+  expect(sqlText).toContain(`fence_text constant text :=\n        '${FENCE}';`);
+  expect(sqlText).toContain("AND p_error = fence_text;");
+  const streak = "(CASE WHEN last_delete_error = fence_text THEN delete_fence_refusals ELSE 0 END)";
+  const clauses = [...sqlText.matchAll(/WHEN fence_refusal AND (.+?) THEN (?:'|null)/g)].map(
     (match) => match[1],
   );
   // The state and the retry deadline decide on the same condition.
   expect(clauses).toEqual([
-    `delete_fence_refusals + 1 >= ${FENCE_REFUSALS}`,
-    `delete_fence_refusals + 1 >= ${FENCE_REFUSALS}`,
+    `${streak} + 1 >= ${FENCE_REFUSALS}`,
+    `${streak} + 1 >= ${FENCE_REFUSALS}`,
   ]);
-  expect(sqlText).toContain("WHEN fence_refusal THEN delete_fence_refusals + 1");
+  expect(sqlText).toContain(`WHEN fence_refusal THEN ${streak} + 1`);
 });
 
 test("refusals in a row fence a checkpoint, which is then never claimed again", async () => {
@@ -259,6 +261,27 @@ test("earlier failures of other kinds do not count toward the fence, and any oth
   await makeDue(failing.id);
   await gcPass(`wrapped: ${FENCE}`);
   expect(await row(nearly.id)).toMatchObject({ state: "delete_failed", delete_fence_refusals: 0 });
+
+  // A count left behind by a release that cleared the error without knowing
+  // the column (a revival or publication) does not carry over.
+  const revived = await artifact("main", {
+    state: "delete_failed",
+    attempts: FENCE_REFUSALS - 1,
+    refusals: FENCE_REFUSALS - 1,
+  });
+  await shared.admin.begin(async (tx) => {
+    await tx`SELECT set_config('opengeni.sandbox_recovery_protocol_v2','1',true)`;
+    await tx`UPDATE sandbox_checkpoint_artifacts SET last_delete_error = null
+      WHERE id = ${revived.id}`;
+  });
+  await makeDue(nearly.id);
+  await makeDue(failing.id);
+  await gcPass(FENCE);
+  expect(await row(revived.id)).toMatchObject({
+    state: "delete_failed",
+    delete_fence_refusals: 1,
+    last_delete_error: FENCE,
+  });
 });
 
 test("only the owner resolves fenced checkpoints, by exact binding and named ids", async () => {
@@ -392,12 +415,17 @@ test("the owner of the binding registering the same provider object revives a fe
   await shared.admin.begin(async (tx) => {
     await tx`SELECT set_config('opengeni.sandbox_recovery_protocol_v2','1',true)`;
     await tx`UPDATE sandbox_checkpoint_artifacts SET state = 'delete_fenced',
-      last_delete_error = ${FENCE} WHERE id = ${registered.id}`;
+      delete_fence_refusals = 5, last_delete_error = ${FENCE} WHERE id = ${registered.id}`;
   });
   expect(await registerSandboxCheckpointArtifact(app.db, input)).toEqual({
     id: registered.id,
     state: "candidate",
     objectId: data.descriptor.snapshotId,
   });
-  expect(await row(registered.id)).toMatchObject({ state: "candidate", last_delete_error: null });
+  // A revived checkpoint starts its refusal count again.
+  expect(await row(registered.id)).toMatchObject({
+    state: "candidate",
+    last_delete_error: null,
+    delete_fence_refusals: 0,
+  });
 });
