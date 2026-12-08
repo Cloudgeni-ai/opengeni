@@ -2662,7 +2662,12 @@ describe("connections routes", () => {
         await shared!.admin<Array<{ oauth_client: unknown }>>`
           select oauth_client from connections where id = ${id}`
       )[0]!.oauth_client;
-    expect(await binding()).toEqual({ source: "connection" });
+    const ownBinding = {
+      source: "connection",
+      clientId: credential.client_id,
+      tokenEndpoint: credential.token_endpoint,
+    };
+    expect(await binding()).toEqual(ownBinding);
     // Clearing the binding by hand stands for a legacy row; a replaced
     // credential binds it to its own client again.
     await shared!.admin`update connections set oauth_client = null where id = ${id}`;
@@ -2675,7 +2680,7 @@ describe("connections routes", () => {
       },
     );
     expect(patched.status).toBe(200);
-    expect(await binding()).toEqual({ source: "connection" });
+    expect(await binding()).toEqual(ownBinding);
   });
 
   test("personal Slack oauth2 rows cannot be created or converted through generic credential routes", async () => {
@@ -3813,7 +3818,11 @@ describe("connections routes", () => {
         client_id: "https://api.opengeni.test/v1/integrations/oauth/client-metadata.json",
       });
       // Its own client: refresh uses what is stored with it.
-      expect(loaded?.oauthClient).toEqual({ source: "connection" });
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
       expect(loaded?.subjectId).toBeNull();
       const listedForBob = await app().request(
         `/v1/workspaces/${workspace.workspaceId}/connections`,
@@ -5701,7 +5710,11 @@ describe("connections routes", () => {
         kind: "oauth2",
         allowSubjectOwned: false,
       });
-      expect(loaded?.oauthClient).toEqual({ source: "connection" });
+      expect(loaded?.oauthClient).toEqual({
+        source: "connection",
+        clientId: loaded?.credential.client_id,
+        tokenEndpoint: loaded?.credential.token_endpoint,
+      });
       expect(loaded?.credential).toMatchObject({ client_id: "deployment-dynamics-client" });
       expect(loaded?.credential).not.toHaveProperty("client_secret");
 

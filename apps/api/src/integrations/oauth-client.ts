@@ -67,6 +67,7 @@ import {
   integrationsOperatorOAuthClientKey,
   legacyOperatorClientSecretCopy,
   normalizeBearerScheme,
+  ownConnectionOAuthClient,
   replaceIntegrationOAuthClientIfCurrent,
   storeIntegrationOAuthClient,
   updateConnection,
@@ -4429,7 +4430,12 @@ function connectionOAuthClient(
   state: OAuthStatePayload,
   client: OAuthClientRegistration,
 ): ConnectionOAuthClient {
-  if (client.method !== "operator") return { source: "connection" };
+  if (client.method !== "operator") {
+    return ownConnectionOAuthClient({
+      clientId: client.clientId,
+      tokenEndpoint: state.tokenEndpoint,
+    });
+  }
   if (!client.operatorKey) {
     throw new Error("operator OAuth client has no configured key");
   }

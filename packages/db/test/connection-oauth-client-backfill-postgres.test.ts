@@ -246,8 +246,16 @@ describe("connection OAuth client backfill (real PostgreSQL)", () => {
       source: "operator",
       key: "integrations:https://auth.configured.example",
     });
-    expect(after.get(claimed)!.oauth_client).toEqual({ source: "connection" });
-    expect(after.get(ownClient)!.oauth_client).toEqual({ source: "connection" });
+    expect(after.get(claimed)!.oauth_client).toEqual({
+      source: "connection",
+      clientId: "dynamics-client-id",
+      tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+    });
+    expect(after.get(ownClient)!.oauth_client).toEqual({
+      source: "connection",
+      clientId: "registered-client",
+      tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+    });
     expect(after.get(bound)!.oauth_client).toEqual(before.get(bound)!.oauth_client);
     for (const id of [dynamics, slack, configured, bound]) {
       expect(after.get(id)!.credential).not.toHaveProperty("client_secret");
@@ -372,7 +380,105 @@ describe("a credential an earlier release replaced under a binding (real Postgre
     await backfillConnectionOAuthClients(ownerSql, settings, { apply: true });
     const [row] = await owned.admin<{ oauth_client: unknown }[]>`
       select oauth_client from connections where id = ${created.id}`;
-    expect(row!.oauth_client).toEqual({ source: "connection" });
+    expect(row!.oauth_client).toEqual({
+      source: "connection",
+      clientId: "replacement-client",
+      tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+    });
+  });
+
+  test("a configured client's credential written over an own-client binding refreshes with the current secret and is rebound", async () => {
+    if (!owned || !client || !ownerSql) return;
+    const tenant = crypto.randomUUID();
+    const grant = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "oauth-client-rebind-own",
+        accountExternalId: tenant,
+        accountName: "Rebind own tenant",
+        workspaceExternalSource: "oauth-client-rebind-own",
+        workspaceExternalId: tenant,
+        workspaceName: "Rebind own workspace",
+        subjectId: "user:rebind-own-owner",
+      })
+    ).workspaceGrants[0]!;
+    // Saved by this release's generic route: bound to its own client.
+    const created = await createConnection(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      subjectId: null,
+      providerDomain: "slack.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        key,
+        JSON.stringify({
+          access_token: "access",
+          refresh_token: "refresh",
+          token_endpoint: FOREIGN_TOKEN_ENDPOINT,
+          client_id: "own-client",
+        }),
+      ),
+      grantedScopes: [],
+      metadata: {},
+      oauthClient: {
+        source: "connection",
+        clientId: "own-client",
+        tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+      },
+      createdBySubjectId: "user:rebind-own-owner",
+    });
+    // An earlier release's reconnect writes the configured client's credential,
+    // with its secret copy, and knows nothing of the binding.
+    await owned.admin`
+      update connections
+      set credential_encrypted = ${encryptEnvironmentValue(
+        key,
+        JSON.stringify({
+          access_token: "replaced-access",
+          refresh_token: "replaced-refresh",
+          token_endpoint: SLACK_TOKEN_ENDPOINT,
+          client_id: "slack-client-id",
+          client_secret: "slack-secret-before-rotation",
+          token_endpoint_auth_method: "client_secret_post",
+        }),
+      )}, version = version + 1, expires_at = now() - interval '1 minute'
+      where id = ${created.id}`;
+
+    const loaded = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: grant.workspaceId!,
+      connectionId: created.id,
+      providerDomain: "slack.com",
+    });
+    const requests: { url: string; body: URLSearchParams }[] = [];
+    const refreshed = await refreshOAuthConnectionCredential(
+      loaded!,
+      { providerDomain: "slack.com", kind: "oauth2", subjectScope: "workspace" },
+      settings,
+      {
+        dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+          requests.push({ url: String(url), body: new URLSearchParams(String(init?.body)) });
+          return Response.json({ access_token: "fresh", expires_in: 3600 });
+        }) as unknown as typeof fetch,
+      },
+    );
+    expect(refreshed.credential).toMatchObject({ access_token: "fresh" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.url).toBe(SLACK_TOKEN_ENDPOINT);
+    expect(requests[0]!.body.get("client_id")).toBe("slack-client-id");
+    expect(requests[0]!.body.get("client_secret")).toBe("slack-secret-rotated");
+
+    await backfillConnectionOAuthClients(ownerSql, settings, { apply: true });
+    const [row] = await owned.admin<{ oauth_client: unknown; credential_encrypted: string }[]>`
+      select oauth_client, credential_encrypted from connections where id = ${created.id}`;
+    expect(row!.oauth_client).toEqual({
+      source: "operator",
+      key: "slack",
+      clientId: "slack-client-id",
+      tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+    });
+    expect(JSON.parse(decryptEnvironmentValue(key, row!.credential_encrypted))).not.toHaveProperty(
+      "client_secret",
+    );
   });
 });
 
@@ -393,10 +499,38 @@ describe("planConnectionOAuthClient", () => {
       },
     });
     expect(plan).toMatchObject({
-      oauthClient: { source: "connection" },
+      oauthClient: {
+        source: "connection",
+        clientId: "replacement-client",
+        tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+      },
       bindingChanged: true,
       credential: null,
     });
+  });
+
+  test("rebinds an own-client binding whose credential a configured client's replaced", () => {
+    const plan = planConnectionOAuthClient(settings, {
+      credential: {
+        token_endpoint: SLACK_TOKEN_ENDPOINT,
+        client_id: "slack-client-id",
+        client_secret: "slack-secret-before-rotation",
+      },
+      metadata: {},
+      oauthClient: {
+        source: "connection",
+        clientId: "own-client",
+        tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+      },
+    });
+    expect(plan.oauthClient).toEqual({
+      source: "operator",
+      key: "slack",
+      clientId: "slack-client-id",
+      tokenEndpoint: SLACK_TOKEN_ENDPOINT,
+    });
+    expect(plan.bindingChanged).toBe(true);
+    expect(plan.credential).not.toHaveProperty("client_secret");
   });
 
   test("a configured client ID at its provider's endpoint binds without any secret copy", () => {
@@ -428,7 +562,11 @@ describe("planConnectionOAuthClient", () => {
       metadata: {},
       oauthClient: null,
     });
-    expect(plan.oauthClient).toEqual({ source: "connection" });
+    expect(plan.oauthClient).toEqual({
+      source: "connection",
+      clientId: "configured-client-id",
+      tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+    });
     expect(plan.unprovenConfiguredClientId).toBe(true);
     // It names a configured client, so its stored secret is dropped too.
     expect(plan.credential).not.toHaveProperty("client_secret");

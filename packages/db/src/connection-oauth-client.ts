@@ -16,17 +16,30 @@ import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/conf
  *   metadata document, a client the person entered, or a credential saved
  *   directly). Its client ID, secret and token endpoint are the ones stored
  *   with it; it never receives a deployment client's secret.
+ *   The binding records the client ID and token endpoint the credential had
+ *   when it was bound.
+ *
+ * Either binding holds only while it still describes the stored credential: a
+ * release from before `oauth_client` can replace the credential without
+ * touching it.
  *
  * A row without a value predates this column: `inferOperatorOAuthClient`
  * decides it, and the backfill stores the result.
  */
-export type ConnectionOAuthClient = OperatorConnectionOAuthClient | { source: "connection" };
+export type ConnectionOAuthClient = OperatorConnectionOAuthClient | OwnConnectionOAuthClient;
 
 export type OperatorConnectionOAuthClient = {
   source: "operator";
   key: string;
   clientId: string;
   tokenEndpoint: string;
+};
+
+/** The connection's own client, with the client ID and token endpoint stored when bound. */
+export type OwnConnectionOAuthClient = {
+  source: "connection";
+  clientId?: string;
+  tokenEndpoint?: string;
 };
 
 export type OAuthTokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
@@ -205,7 +218,12 @@ function sameSecret(left: string, right: string): boolean {
 export function parseConnectionOAuthClient(value: unknown): ConnectionOAuthClient | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (record.source === "connection") return { source: "connection" };
+  if (record.source === "connection") {
+    return ownConnectionOAuthClient({
+      clientId: stringValue(record.clientId),
+      tokenEndpoint: stringValue(record.tokenEndpoint),
+    });
+  }
   if (record.source !== "operator") return null;
   const key = stringValue(record.key);
   const clientId = stringValue(record.clientId);
@@ -222,6 +240,17 @@ export type StoredOAuthClientValues = {
   tokenEndpointAuthMethod?: string;
   tokenEndpoint?: string;
 };
+
+/** A binding to the connection's own client, for the given stored values. */
+export function ownConnectionOAuthClient(
+  stored: { clientId?: string | undefined; tokenEndpoint?: string | undefined } = {},
+): OwnConnectionOAuthClient {
+  return {
+    source: "connection",
+    ...(stored.clientId ? { clientId: stored.clientId } : {}),
+    ...(stored.tokenEndpoint ? { tokenEndpoint: stored.tokenEndpoint } : {}),
+  };
+}
 
 export function storedOAuthClientValues(
   credential: Record<string, unknown>,
@@ -292,10 +321,15 @@ export function isOperatorOAuthClientMaterial(
 }
 
 /**
- * Whether a binding to a configured client still describes the stored
- * credential. A release from before `oauth_client` can replace the credential
- * without touching the binding; the replaced credential is then decided like a
- * row saved before bindings existed.
+ * Whether a binding still describes the stored credential. A release from
+ * before `oauth_client` can replace the credential without touching the
+ * binding; the replaced credential is then decided like a row saved before
+ * bindings existed.
+ *
+ * A binding to a configured client tolerates a credential that omits its
+ * client ID or token endpoint (they live in metadata or the binding). A
+ * binding to the connection's own client must equal both exactly, including
+ * both being absent.
  */
 export function operatorBindingMatchesCredential(
   binding: OperatorConnectionOAuthClient,
@@ -307,12 +341,19 @@ export function operatorBindingMatchesCredential(
   );
 }
 
+export function bindingMatchesCredential(
+  binding: ConnectionOAuthClient,
+  stored: Pick<StoredOAuthClientValues, "clientId" | "tokenEndpoint">,
+): boolean {
+  if (binding.source === "operator") return operatorBindingMatchesCredential(binding, stored);
+  return stored.clientId === binding.clientId && stored.tokenEndpoint === binding.tokenEndpoint;
+}
+
 /**
  * The client a refresh authenticates with: the stored binding while it
  * describes the stored credential, otherwise (a row saved before bindings
  * existed, or a credential an earlier release replaced) the one
- * `inferOperatorOAuthClient` proves. A binding to the connection's own client
- * always holds: it is the most restrictive.
+ * `inferOperatorOAuthClient` proves, or else the connection's own client.
  */
 export function effectiveConnectionOAuthClient(
   settings: Settings,
@@ -323,12 +364,8 @@ export function effectiveConnectionOAuthClient(
   },
 ): ConnectionOAuthClient {
   const stored = storedOAuthClientValues(input.credential, input.metadata);
-  if (
-    input.oauthClient &&
-    (input.oauthClient.source === "connection" ||
-      operatorBindingMatchesCredential(input.oauthClient, stored))
-  ) {
+  if (input.oauthClient && bindingMatchesCredential(input.oauthClient, stored)) {
     return input.oauthClient;
   }
-  return inferOperatorOAuthClient(settings, stored) ?? { source: "connection" };
+  return inferOperatorOAuthClient(settings, stored) ?? ownConnectionOAuthClient(stored);
 }

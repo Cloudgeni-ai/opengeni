@@ -115,7 +115,15 @@ function sentSecret(request: TokenRequest): string | null {
 
 describe("a connection's own client never authenticates with a deployment client's secret", () => {
   for (const [label, oauthClient] of [
-    ["bound to its own client", { source: "connection" as const }],
+    [
+      "bound to its own client",
+      {
+        source: "connection" as const,
+        clientId: DYNAMICS_CLIENT_ID,
+        tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+      },
+    ],
+    ["bound to its own client without recorded values", { source: "connection" as const }],
     ["saved before bindings existed", undefined],
   ] as const) {
     for (const authMethod of ["client_secret_post", "client_secret_basic"] as const) {
@@ -339,6 +347,65 @@ describe("a connection bound to a deployment client", () => {
     expect(endpoint.requests[0]!.url).toBe(FOREIGN_TOKEN_ENDPOINT);
     expect(endpoint.requests[0]!.body.get("client_id")).toBe("replacement-client");
     expect(sentSecret(endpoint.requests[0]!)).toBe("replacement-secret");
+  });
+
+  test("a deployment client's credential an earlier release wrote over an own-client binding uses the current secret", async () => {
+    // This release binds the connection's own client; an earlier release's
+    // reconnect then replaces the credential with a deployment client's at its
+    // provider's endpoint, without touching the binding. The binding no longer
+    // describes the credential, so the deployment client is inferred and its
+    // current secret is sent, as that client authenticates, to its provider.
+    const endpoint = fakeTokenEndpoint();
+    await refreshOAuthConnectionCredential(
+      credential(
+        {
+          token_endpoint: FIKEN_TOKEN_ENDPOINT,
+          client_id: FIKEN_CLIENT_ID,
+          client_secret: "fiken-secret-old",
+          token_endpoint_auth_method: "client_secret_basic",
+        },
+        {
+          oauthClient: {
+            source: "connection",
+            clientId: "own-client",
+            tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+          },
+        },
+      ),
+      ref,
+      settingsWith(),
+      endpoint.transport,
+    );
+    expect(endpoint.requests).toHaveLength(1);
+    expect(endpoint.requests[0]!.url).toBe(FIKEN_TOKEN_ENDPOINT);
+    expect(endpoint.requests[0]!.authorization?.startsWith("Basic ")).toBe(true);
+    expect(sentSecret(endpoint.requests[0]!)).toBe("fiken-secret-current");
+  });
+
+  test("a replacement under an own-client binding naming a deployment client elsewhere gets no secret", async () => {
+    const endpoint = fakeTokenEndpoint();
+    await refreshOAuthConnectionCredential(
+      credential(
+        {
+          token_endpoint: "https://auth.third-server.example/token",
+          client_id: FIKEN_CLIENT_ID,
+          token_endpoint_auth_method: "client_secret_basic",
+        },
+        {
+          oauthClient: {
+            source: "connection",
+            clientId: "own-client",
+            tokenEndpoint: FOREIGN_TOKEN_ENDPOINT,
+          },
+        },
+      ),
+      ref,
+      settingsWith(),
+      endpoint.transport,
+    );
+    expect(endpoint.requests).toHaveLength(1);
+    expect(endpoint.requests[0]!.url).toBe("https://auth.third-server.example/token");
+    expect(sentSecret(endpoint.requests[0]!)).toBeNull();
   });
 
   test("a bound endpoint outside the provider's origin is refused before any request", async () => {

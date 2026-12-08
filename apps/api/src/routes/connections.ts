@@ -30,6 +30,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -510,7 +512,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             // A credential saved here is the connection's own client: it never
             // refreshes with a configured client (connection-oauth-client.ts).
             ...(payload.kind === "oauth2"
-              ? { oauthClient: { source: "connection" as const } }
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
               : {}),
             createdBySubjectId: grant.subjectId,
             ...(directModelKey && detectedListPrice
@@ -1370,7 +1376,12 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
                   // A replaced credential is the connection's own client.
                   oauthClient:
                     (payload.kind ?? existing?.kind) === "oauth2"
-                      ? { source: "connection" as const }
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
                       : null,
                 }
               : {}),
