@@ -50,3 +50,7 @@ fake_model_rollout() {
   fi
   kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/fake-model --timeout=300s >/dev/null
 }
+
+# Phase B (per-workspace engine selection, PR head 24e68134+): the engine new
+# work of workspace $1 routes to (docs/postgres-orchestrator.md §3.1).
+SOAK_DEFAULT_ENGINE_SQL="select coalesce((select case when engine = 'postgres' and effective_at <= now() then 'postgres' else 'temporal' end from orchestrator_workspace_engines where workspace_id = \$1::uuid), 'temporal')"

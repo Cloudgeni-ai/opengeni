@@ -853,7 +853,7 @@ async function sampleWorkflowTypes() {
     data.temporalError = String(e).slice(0, 200);
   }
   try {
-    data.postgres = await app.unsafe(env.PG_JOBS_SQL ?? `select name as type, state as status, count(*)::int as n from pgboss.job where created_on > now() - interval '15 minutes' or state in ('created','retry','active') group by 1, 2 order by 1, 2`);
+    data.postgres = await app.unsafe(env.PG_JOBS_SQL ?? `select name as type, state as status, count(*)::int as n from opengeni_jobs.job where created_on > now() - interval '15 minutes' or state in ('created','retry','active') group by 1, 2 order by 1, 2`);
   } catch (e) {
     data.postgresError = String(e).slice(0, 120);
   }
@@ -903,6 +903,42 @@ async function dbSample() {
   const api: Json = {};
   for (const [op, xs] of Object.entries(byOp)) api[op] = { n: (xs as number[]).length, p50: pct(xs as number[], 0.5), p95: pct(xs as number[], 0.95), p99: pct(xs as number[], 0.99) };
   await soak`insert into samples (kind, data) values ('db', ${r[0] ?? {}}), ('api', ${{ ...api, errors: apiStats.errors, calls: apiStats.calls }})`;
+}
+
+/**
+ * Product metrics from the in-cluster Prometheus, every minute (table samples, kind 'prom'):
+ * the Postgres orchestrator's stuck-work checker, its stage histogram and drain gauges.
+ * Override or extend with PROM_SAMPLES (JSON object name → PromQL). Empty results are skipped.
+ */
+const PROM_QUERIES: Record<string, string> = {
+  stuck_found_total: "sum by (kind, action) (opengeni_orchestrator_stuck_work_total)",
+  stuck_now: "max by (kind) (opengeni_orchestrator_stuck_work)",
+  stuck_persistent: "max by (kind) (opengeni_orchestrator_stuck_work_persistent)",
+  stuck_oldest_s: "max by (kind) (opengeni_orchestrator_stuck_work_oldest_seconds)",
+  stuck_check_age_s: "time() - max by (scope) (opengeni_orchestrator_stuck_check_last_success_timestamp_seconds)",
+  stage_p50_s: "histogram_quantile(0.5, sum by (backend, stage, le) (rate(opengeni_orchestrator_stage_seconds_bucket[5m])))",
+  stage_p95_s: "histogram_quantile(0.95, sum by (backend, stage, le) (rate(opengeni_orchestrator_stage_seconds_bucket[5m])))",
+  temporal_owned_sessions: "max by (state) (opengeni_orchestrator_temporal_owned_sessions)",
+  temporal_owned_work: "max by (kind) (opengeni_orchestrator_temporal_owned_work)",
+  ...(env.PROM_SAMPLES ? (JSON.parse(env.PROM_SAMPLES) as Record<string, string>) : {}),
+};
+async function promSample() {
+  const data: Json = {};
+  await Promise.all(Object.entries(PROM_QUERIES).map(async ([name, q]) => {
+    try {
+      const r = (await (await fetch(`${PROM}/api/v1/query?query=${encodeURIComponent(q)}`, { signal: AbortSignal.timeout(20_000) })).json()) as Json;
+      const out: Json = {};
+      for (const x of (r.data?.result ?? []) as Json[]) {
+        const v = Number(x.value[1]);
+        if (!Number.isFinite(v)) continue;
+        out[Object.values(x.metric as Json).join("/") || "value"] = Math.round(v * 1000) / 1000;
+      }
+      if (Object.keys(out).length) data[name] = out;
+    } catch (e) {
+      data[`${name}_error`] = String(e).slice(0, 120);
+    }
+  }));
+  if (Object.keys(data).length) await soak`insert into samples (kind, data) values ('prom', ${data})`;
 }
 
 /** Hot tables of the app database: dead tuples, autovacuum/autoanalyze counts, size (every 15 minutes). */
@@ -1005,6 +1041,7 @@ void every(5 * MIN, "stuckScan", stuckScan);
 void every(MIN, "dbSample", dbSample);
 void every(MIN, "resourceSample", resourceSample);
 void every(15 * MIN, "tableSample", tableSample);
+void every(MIN, "promSample", promSample);
 void every(5 * MIN, "workflowTypes", sampleWorkflowTypes);
 void checker();
 await arrivals();

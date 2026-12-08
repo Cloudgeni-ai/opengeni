@@ -5,13 +5,14 @@
 #
 #   soak/deploy.sh                      # start or update the exerciser
 #   SOAK_RATE=2 soak/deploy.sh          # change the rate multiplier
-#   SOAK_PG_WORKSPACES=lt-tenant-000,lt-tenant-001 soak/deploy.sh   # Phase B cohort
+#   ENGINE_SQL=default SOAK_PG_WORKSPACES=lt-tenant-000,lt-tenant-001 soak/deploy.sh   # Phase B: per-engine records, cohort
 #   SOAK_RATE=0 SOAK_SCHEDULES=0 soak/deploy.sh   # idle: only checks (for soak/once.sh smoke runs)
 #   soak/deploy.sh stop                 # scale the exerciser to zero
 #
 # Env: SOAK_RUN (label, default soak-a), SOAK_RATE (default 1), SOAK_SANDBOX
 # (default opensandbox), SOAK_PG_WORKSPACES, ENGINE_SQL (Phase B: SQL returning
-# the engine of workspace $1), STUCK_PROMQL (Phase B: the product's stuck-work
+# the engine of workspace $1; "default" = orchestrator_workspace_engines), PROM_SAMPLES
+# (JSON name → PromQL, extra product metrics), STUCK_PROMQL (Phase B: the product's stuck-work
 # metric as PromQL), PG_JOBS_SQL. Secrets come from $HARNESS_STATE_DIR/env.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -37,7 +38,9 @@ admin="opengeniadmin:$(enc "$PG_ADMIN_PASSWORD")@$PGH:5432"
   echo "SOAK_DATABASE_URL=postgres://$admin/soak?sslmode=require"
   echo "APP_DATABASE_URL=postgres://$admin/opengeni?sslmode=require"
   echo "TEMPORAL_VISIBILITY_URL=postgres://$admin/temporal_visibility?sslmode=require"
+  [ "${ENGINE_SQL:-}" = default ] && ENGINE_SQL=$SOAK_DEFAULT_ENGINE_SQL
   [ -n "${ENGINE_SQL:-}" ] && echo "ENGINE_SQL=$ENGINE_SQL"
+  [ -n "${PROM_SAMPLES:-}" ] && echo "PROM_SAMPLES=$PROM_SAMPLES"
   [ -n "${STUCK_PROMQL:-}" ] && echo "STUCK_PROMQL=$STUCK_PROMQL"
   [ -n "${PG_JOBS_SQL:-}" ] && echo "PG_JOBS_SQL=$PG_JOBS_SQL"
   true

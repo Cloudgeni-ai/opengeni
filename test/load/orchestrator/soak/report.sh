@@ -112,5 +112,11 @@ fi
 echo "### Stuck-work scan (max over the window)"; echo
 q "select k.key as check, max(k.value::text::int) max_seen, count(*) filter (where k.value::text::int > 0) samples_nonzero, count(*) samples
   from samples s, jsonb_each(s.data) k where s.kind = 'stuck' and s.at >= '$since' and s.at < '$until' and jsonb_typeof(k.value) = 'number' group by 1 order by 1" | md
+echo "### Product metrics from Prometheus (stuck-work checker, orchestrator stages, drain; max and last over the window)"; echo
+q "with x as (select s.at, n.key metric, l.key labels, l.value::text::float8 v
+    from samples s, jsonb_each(s.data) n, jsonb_each(case when jsonb_typeof(n.value) = 'object' then n.value else '{}'::jsonb end) l
+    where s.kind = 'prom' and s.at >= '$since' and s.at < '$until')
+  select metric, labels, round(max(v)::numeric, 3) max, round((array_agg(v order by at desc))[1]::numeric, 3) last, count(*) samples
+  from x group by 1, 2 order by 1, 2" | md
 echo "### Lost, stuck and failed occurrences (latest 30)"; echo
 q "select id, type, status, started_at, left(detail::text, 160) detail from occurrences where $W and status in ('lost','stuck','failed') order by started_at desc limit 30" | md
