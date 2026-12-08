@@ -99,6 +99,22 @@ describe("API GitHub browser pages", () => {
     expect(html).toContain("navigator.clipboard.writeText");
   });
 
+  test("a self-hosted install gets the command that adds the App to its runtime Secret", () => {
+    const html = githubSuccessHtml(["OPENGENI_GITHUB_APP_ID=1"], {
+      OPENGENI_GITHUB_APP_ID: "1",
+      OPENGENI_GITHUB_APP_PRIVATE_KEY: "-----BEGIN-----\nkey\n<end>",
+    });
+    expect(html).toContain("kubectl -n opengeni patch secret opengeni-runtime");
+    // Restarted by component label, whatever the release is called.
+    expect(html).toContain(
+      "rollout restart deployment \\\n  -l &#39;app.kubernetes.io/component in (api,web,worker-turns,worker-control)&#39;",
+    );
+    // JSON keeps the key's line breaks escaped, and HTML escapes the rest.
+    expect(html).toContain("&quot;-----BEGIN-----\\nkey\\n&lt;end&gt;&quot;");
+    expect(html).not.toContain("Add these values to .env");
+    expect(html).toContain('id="copy-env"');
+  });
+
   test("pages stay self-contained, inline the app fonts and follow the system color scheme", () => {
     for (const html of [
       githubInstallationChooserHtml(

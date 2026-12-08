@@ -324,8 +324,10 @@ link (section 3), so this matters for older hosts.
 ## 5. Sessions
 
 - **Permissions.** As the NATS callout grants an agent: subscribe within
-  `<scope>.>`; publish within `<scope>.>` or `_INBOX.>`. The gateway
-  enforces them; the host checks them too, to answer the guest at once.
+  `<scope>.>`; publish within `<scope>.>`, or to the reply subject of a
+  request delivered to it, once. The gateway enforces them (it tracks the
+  unanswered requests); the host checks their shape too, to answer the
+  guest at once.
 - **Opening.** The gateway checks the ticket (signature, `typ`, `aud`,
   `host` equal to the link's host, `team` equal to Opengeni's), finds the
   active enrollment of kind `sandbox` for `workspace` and `agent`, checks the

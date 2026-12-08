@@ -78,6 +78,7 @@ const databaseCommands = [
   "provision-roles",
   "runtime-posture-cli",
   "lifecycle-fact-backfill",
+  "connection-oauth-client-backfill",
   "session-content-compaction",
 ] as const;
 
@@ -90,6 +91,7 @@ export const DATABASE_COMMAND_RUNNERS: Readonly<Record<string, string>> = {
   migrate: "runMigrateCli",
   "provision-roles": "runProvisionRolesCli",
   "lifecycle-fact-backfill": "runLifecycleFactBackfillCli",
+  "connection-oauth-client-backfill": "runConnectionOAuthClientBackfillCli",
   "session-content-compaction": "runSessionContentCompactionCli",
 };
 
@@ -185,6 +187,7 @@ export const API_RUNTIME_PACKAGE_SCRIPTS = [
   "db:provision-roles",
   "db:assert-runtime-posture",
   "db:backfill-lifecycle-facts",
+  "db:backfill-connection-oauth-clients",
   // admission-settings is run by path (`bun scripts/admission-settings.ts`); it has no root script.
   ...operatorCommands
     .filter((command) => command !== "admission-settings")

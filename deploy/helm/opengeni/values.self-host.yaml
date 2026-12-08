@@ -73,6 +73,13 @@ config:
   OPENGENI_PRODUCT_ACCESS_MODE: managed
   # Required: the addresses that may sign up, comma-separated.
   OPENGENI_ALLOWED_USER_EMAILS: ""
+  # Or let everyone at your company's domain sign up once Microsoft (or email
+  # verification) proves the address, for example "example.com". An exact
+  # match; the first account still needs the setup code.
+  # OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: example.com
+  # Create new accounts only with Microsoft sign-in (needs Microsoft set up,
+  # docs/self-hosting.md#sign-in-with-microsoft--entra-id).
+  # OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"
   OPENGENI_MANAGED_EMAIL_DELIVERY: disabled
   OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
   # The single-node profile lets model connections use private addresses
@@ -84,6 +91,15 @@ config:
   # sign-in is set up (docs/self-hosting.md), not only those on the hosted
   # service's Enterprise plan.
   OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true"
+  # Until you add your own GitHub App, organization admins get a "Create app"
+  # button in the chat's repository picker that makes one with GitHub's
+  # manifest flow (docs/self-hosting.md). It goes away once an App is set.
+  OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED: "true"
+  # Likewise, until you add your own Slack app, workspace admins who also
+  # administer the organization get "Create Slack app" on the Slack page,
+  # which opens Slack with this install's manifest filled in
+  # (docs/self-hosting.md#slack-on-a-self-hosted-install).
+  OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "true"
 
 # `helm test opengeni -n opengeni --logs` checks the deployment end to end.
 smokeTest:

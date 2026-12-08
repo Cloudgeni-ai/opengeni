@@ -378,7 +378,8 @@ impl std::fmt::Debug for AgentLink {
 
 /// The subject permissions of a session whose scope is `scope`, as the
 /// NATS callout grants an agent: subscribe within `<scope>.>`, publish
-/// within it or to `_INBOX.>`.
+/// within it or to a reply inbox (the gateway admits only the reply subject
+/// of a request still waiting for this session's answer).
 #[must_use]
 pub fn may_subscribe(scope: &str, subject: &str) -> bool {
     within(scope, subject)

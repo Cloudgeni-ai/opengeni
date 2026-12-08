@@ -544,8 +544,10 @@ describe("idle command containment", () => {
       workspaceWritersQuiesced: true,
     });
     await finishTurn(sibling);
+    // The finished turn's closing write already settled or marked its own
+    // requests; reopening one here is only valid as a marked leftover.
     await admin`update sandbox_workspace_mutation_admissions set provider_outcome=null,
-      settled_at=null where id=${admission.id}`;
+      settled_at=null, orphaned_at=coalesce(orphaned_at, now()) where id=${admission.id}`;
     expect(await enroll()).toBeNull(); // a separate unsettled admission
     await admin`update sandbox_workspace_mutation_admissions set provider_outcome='resolved',
       settled_at=now() where id=${admission.id}`;

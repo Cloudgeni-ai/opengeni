@@ -1,7 +1,7 @@
 import type { SettingsSection } from "@/settings-model";
 
 /** The Organization settings row's subtitle: the organization pages people open most. */
-export const ORGANIZATION_SETTINGS_SUBTITLE = "People, models and billing";
+export const ORGANIZATION_SETTINGS_SUBTITLE = "Members, models and billing";
 /** The row that opens the web's Account page (sign-in methods, passkeys, privacy). */
 export const ACCOUNT_ROW_TITLE = "Account";
 
