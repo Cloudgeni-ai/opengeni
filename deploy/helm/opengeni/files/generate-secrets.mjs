@@ -475,12 +475,17 @@ export function planSecretWrites(plan, existing) {
       });
     }
     if (apiTls) {
+      // The hosts' authority (generated or from the GCP root) has its own
+      // ca.crt, so an API set can't be made into the same Secret.
+      if (
+        apiTls.secret === apiTls.hostsSecret &&
+        ["tls.crt", "tls.key"].some((key) => current(apiTls.secret)[key] === undefined)
+      ) {
+        throw new Error(
+          `computeControl.apiTls.secretName and hostsTls.secretName both name Secret ${apiTls.secret}: give apiTls its own Secret, since each has its own ca.crt.`,
+        );
+      }
       wantAll(apiTls.secret, ["tls.crt", "tls.key", "ca.crt"], () => {
-        if (apiTls.secret === hostsTls?.secret) {
-          throw new Error(
-            `computeControl.apiTls.secretName and hostsTls.secretName both name Secret ${apiTls.secret}: give them different Secrets, since each has its own ca.crt.`,
-          );
-        }
         // The authority's key signs this one certificate and is not kept: a
         // new certificate comes with a new authority.
         const authority = certificateAuthority("Opengeni compute API");

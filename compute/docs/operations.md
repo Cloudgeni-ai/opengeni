@@ -161,10 +161,11 @@ for making them yourself.
    cluster issuer works, or `generatedSecrets` makes one valid for 10
    years, for the name at the time (and, with `e2b.enabled`, the E2B
    domain and its wildcard); it needs its own Secret, not `hostsTls`'s.
-   To replace a generated one, or after the release, namespace,
-   `apiTls.host` or E2B domain changes: delete the Secret, run
-   `helm upgrade`, then `kubectl rollout restart` compute-control, the API,
-   both workers and any runner pools, which read it only at start.
+   To replace a generated one, after turning on `e2b.enabled`, or after
+   the release, namespace, `apiTls.host` or E2B domain changes: delete
+   the Secret, run `helm upgrade`, then `kubectl rollout restart`
+   compute-control, the API, both workers and any runner pools, which
+   read it only at start.
 6. **Agent links** ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md),
    [agent links](agent-link.md)). Each host keeps one link to its team's
    agent gateway, the Opengeni API's public WSS endpoint, with a token the
