@@ -1385,24 +1385,34 @@ test("a mention trigger says the GitHub App's handle before and after it is turn
   );
 });
 
-test("the agent page lists the repositories GitHub shares and what starts the agent in each", async () => {
+test("the agent page's Repositories: a cog sets one repository up differently, and Reset to default undoes it", async () => {
   const agent = makeAgent({ name: "Reviewer" });
+  const listen = (eventTypes: string[], conditions: object[]) => ({
+    sourceId: GITHUB_SOURCE.id,
+    sourceKind: "github",
+    eventTypes,
+    conditions,
+    includeOwnEvents: false,
+    arguments: null,
+  });
   const mention = {
     id: "eeeeeeee-eeee-4eee-8eee-000000000011",
     name: "Reviewer: Review when mentioned on a PR",
     status: "active",
+    ownerSubjectId: "user-me",
     schedule: { type: "manual" },
     events: {
       triggers: [
-        {
-          sourceId: GITHUB_SOURCE.id,
-          eventTypes: ["issue_comment.created"],
-          conditions: [
+        listen(
+          ["issue_comment.created"],
+          [
             { field: "data.issue.pull_request", op: "equals", value: true },
             { field: "data.comment.mentions_app", op: "equals", value: true },
           ],
-        },
+        ),
       ],
+      maxRunsPerHour: 20,
+      once: false,
     },
     agentConfig: { agentId: agent.id },
   };
@@ -1410,15 +1420,7 @@ test("the agent page lists the repositories GitHub shares and what starts the ag
     ...mention,
     id: "eeeeeeee-eeee-4eee-8eee-000000000012",
     name: "Reviewer: When a pull request opens",
-    events: {
-      triggers: [
-        {
-          sourceId: GITHUB_SOURCE.id,
-          eventTypes: ["pull_request.opened"],
-          conditions: [{ field: "data.repository.full_name", op: "equals", value: "acme/api" }],
-        },
-      ],
-    },
+    events: { ...mention.events, triggers: [listen(["pull_request.opened"], [])] },
   };
   const client = fakeAgentsClient([agent], {
     eventSources: [GITHUB_SOURCE],
@@ -1428,9 +1430,13 @@ test("the agent page lists the repositories GitHub shares and what starts the ag
   const container = await render(
     <AgentsTestHost
       context={appContext(client, {
+        clientConfig: { eventTriggers: { enabled: true } },
         githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
         githubCatalogReady: true,
-        githubRepos: [{ fullName: "acme/api" }, { fullName: "acme/web" }],
+        githubRepos: [
+          { id: 1, fullName: "acme/api" },
+          { id: 2, fullName: "acme/web" },
+        ],
       })}
       onLocation={(location) => (path = location.href)}
     >
@@ -1439,21 +1445,81 @@ test("the agent page lists the repositories GitHub shares and what starts the ag
   );
   await flush();
   const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  const rows = [...section.querySelectorAll<HTMLElement>("[data-agent-repository]")];
-  expect(rows.map((row) => row.dataset.agentRepository)).toEqual(["acme/api", "acme/web"]);
-  expect(rows[0]!.textContent).toContain(
-    "Starts when someone mentions @opengeni-ai on a pull request, or a pull request opens",
+  const row = (name: string) =>
+    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
+  const note = (name: string) =>
+    row(name).querySelector("[data-agent-repository-note]")?.textContent ?? "";
+  expect(
+    [...section.querySelectorAll<HTMLElement>("[data-agent-repository]")].map(
+      (each) => each.dataset.agentRepository,
+    ),
+  ).toEqual(["*", "acme/api", "acme/web"]);
+  // All repositories says what is on; a repository that follows it says nothing.
+  expect(note("*")).toBe("Mentions, pull requests");
+  expect(note("acme/web")).toBe("");
+
+  // Its cog opens the shared triggers, each on here.
+  await act(async () => button(section, "Set up acme/web").click());
+  const switches = () => [...row("acme/web").querySelectorAll<HTMLElement>("[role='switch']")];
+  expect(switches().map((each) => each.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+  expect(row("acme/web").textContent).toContain(
+    "When someone mentions @opengeni-ai on a pull request",
   );
-  // The other repository is left out of the narrowed trigger.
-  expect(rows[1]!.textContent).toContain(
-    "Starts when someone mentions @opengeni-ai on a pull request",
+  expect(button(row("acme/web"), "Reset to default").disabled).toBe(true);
+
+  // Off here leaves the repository out of that trigger, and the row says so.
+  await act(async () => button(section, "When a pull request opens in acme/web").click());
+  await flush();
+  const saved = () =>
+    client.calls.filter((call) => call[0] === "updateScheduledTask").map((call) => call.slice(2));
+  expect(saved()).toEqual([
+    [
+      opens.id,
+      {
+        events: {
+          triggers: [
+            {
+              sourceId: GITHUB_SOURCE.id,
+              eventTypes: ["pull_request.opened"],
+              conditions: [
+                { field: "data.repository.full_name", op: "not_in", value: ["acme/web"] },
+              ],
+              includeOwnEvents: false,
+            },
+          ],
+          maxRunsPerHour: 20,
+          once: false,
+        },
+      },
+    ],
+  ]);
+  expect(note("acme/web")).toBe("Mentions only");
+  expect(note("acme/api")).toBe("");
+  expect(switches().map((each) => each.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+  // The trigger's own row says where it no longer works.
+  expect(container.querySelector("[data-agent-when-it-works]")!.textContent).toContain(
+    "When a pull request opens except in acme/web",
   );
-  expect(rows[1]!.textContent).not.toContain("a pull request opens");
+
+  // Reset to default puts it back.
+  await act(async () => button(row("acme/web"), "Reset to default").click());
+  await flush();
+  expect(saved()[1]![1]).toMatchObject({ events: { triggers: [{ conditions: [] }] } });
+  expect(note("acme/web")).toBe("");
+
+  // Add trigger starts a GitHub trigger narrowed to this repository.
+  await act(async () => button(row("acme/web"), "Add trigger").click());
+  await flush();
+  const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
+  await pickTrigger(dialog, `source:${GITHUB_SOURCE.id}`);
+  await flush();
+  expect(dialog.querySelector("[data-agent-trigger-repositories]")!.textContent).toContain(
+    "acme/web",
+  );
+  await act(async () => button(dialog, "Cancel").click());
+
   // Sharing another repository happens on Connected tools.
-  const change = [...section.querySelectorAll("button")].find(
-    (each) => each.textContent === "Change repositories",
-  )!;
-  await act(async () => change.click());
+  await act(async () => button(section, "Change repositories").click());
   expect(decodeURIComponent(path)).toContain("/plugins?open=integration:github");
 });
 

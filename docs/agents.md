@@ -751,15 +751,29 @@ platform deployments, where `appSlug` stays null), and a mention trigger reads
 "When someone mentions @opengeni-ai on a pull request", with "and says
 “<agent name>”" when the trigger also needs the name. Without it (an older
 server) the wording names the agent or the product, as before. Once an agent
-has a GitHub trigger, its page's **Repositories** section (`AgentRepositories`)
-lists each repository the workspace's GitHub App installations share (the
-catalog the trigger dialog chooses from) with the switched-on triggers that
-start it there: "Starts when someone mentions @opengeni-ai on a pull request",
-or "Nothing starts it here" when every trigger is narrowed elsewhere or off
-(`agentRepositoryCoverage` applies each trigger's `data.repository.full_name`
-conditions as the server does). A repository the App wasn't given isn't
-listed, because its events never reach the workspace; **Change repositories**
-opens the GitHub connection on Connected tools. Ready-made agents
+has a GitHub trigger, its page's **Repositories** section
+(`agent-repositories.tsx`, model in `agent-repository-setup.ts`) lists each
+repository the workspace's GitHub App installations share (the catalog the
+trigger dialog chooses from) under an **All repositories** row. A repository
+the App wasn't given isn't listed, because its events never reach the
+workspace; **Change repositories** opens the GitHub connection on Connected
+tools. A _shared_ trigger is a GitHub trigger not narrowed to chosen
+repositories: it covers them all. Each row's cog opens its setup in place.
+All repositories: each shared trigger with its on/off switch (the same pause
+and resume as When it works) and **Reset every repository to default**. One
+repository: each shared trigger with a switch, where off leaves that
+repository out of it, saved on the trigger as a
+`data.repository.full_name` `not_in` condition on each of its GitHub events
+(at most 50 names; a repository counts as left out only when every GitHub
+event of the trigger excludes it); then the triggers narrowed to chosen
+repositories that include this one, each with **Open**; **Reset to default**,
+which puts the repository back into every shared trigger the viewer may
+change; and **Add trigger**, which opens the Add trigger dialog with this
+repository already chosen. Nothing is stored beyond the triggers: whoever may
+remove a trigger may change where it works. A repository that is left out
+somewhere or has a trigger of its own shows a dot and what starts it there
+("Mentions only", "Off"); one that follows All repositories shows nothing.
+The trigger's own sentence says "except in acme/infra". Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 

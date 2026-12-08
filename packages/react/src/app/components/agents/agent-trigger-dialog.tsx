@@ -109,6 +109,8 @@ export interface AgentTriggerDialogProps {
   workspaceId: string;
   /** A suggested trigger to start from; undefined starts at the picker. */
   suggestion?: AgentTemplateTrigger | undefined;
+  /** Repositories (`owner/name`) a GitHub trigger starts narrowed to; the person can change them. */
+  repositories?: readonly string[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The automation it saved. */
@@ -140,6 +142,7 @@ function AgentTriggerDialogBody({
   agent,
   workspaceId,
   suggestion,
+  repositories: startRepositories,
   open,
   onOpenChange,
   onCreated,
@@ -330,7 +333,9 @@ function AgentTriggerDialogBody({
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
   // Chosen `owner/name`s; none covers every repository.
-  const [chosenRepositories, setChosenRepositories] = useState<string[]>([]);
+  const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
+    ...(startRepositories ?? []),
+  ]);
 
   const leave = (go: () => void) => {
     onOpenChange(false);

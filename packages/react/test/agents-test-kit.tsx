@@ -234,6 +234,30 @@ export function fakeAgentsClient(
       const task = (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id);
       return { ...(task as object), status: "active" };
     },
+    async updateScheduledTask(
+      workspaceId: string,
+      id: string,
+      request: { events?: { triggers: Record<string, unknown>[] } },
+    ) {
+      calls.push(["updateScheduledTask", workspaceId, id, request]);
+      const task = (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id) as {
+        events?: { triggers: Record<string, unknown>[] };
+      };
+      // Saved events keep what the server adds to each trigger (its source's kind).
+      return request.events
+        ? {
+            ...task,
+            events: {
+              ...task.events,
+              ...request.events,
+              triggers: request.events.triggers.map((trigger, index) => ({
+                ...task.events?.triggers[index],
+                ...trigger,
+              })),
+            },
+          }
+        : task;
+    },
     async deleteScheduledTask(workspaceId: string, id: string) {
       calls.push(["deleteScheduledTask", workspaceId, id]);
       return { deleted: true };

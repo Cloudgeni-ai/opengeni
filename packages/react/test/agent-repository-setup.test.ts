@@ -1,0 +1,151 @@
+import { expect, test } from "bun:test";
+import type { EventCondition } from "@opengeni/contracts";
+
+import {
+  agentRepositoriesSharedNote,
+  agentRepositorySetups,
+  agentTriggerCovers,
+  agentTriggerEventsLeavingOut,
+  agentTriggerIsShared,
+  agentTriggerLeftOut,
+} from "../src/app/components/agents/agent-repository-setup";
+
+const FIELD = "data.repository.full_name";
+const REPOSITORIES = [
+  { fullName: "acme/api" },
+  { fullName: "acme/web" },
+  { fullName: "acme/infra" },
+];
+
+type Condition = EventCondition;
+
+function trigger(
+  id: string,
+  short: string,
+  listens: Condition[][],
+  patch: { status?: string; sourceKind?: string } = {},
+) {
+  return {
+    // Its words for one repository: none where no GitHub event of it gets through.
+    short: (fullName?: string) =>
+      fullName === undefined ||
+      (patch.sourceKind ?? "github") !== "github" ||
+      listens.some((conditions) =>
+        conditions.every((condition) => {
+          if (condition.field !== FIELD) return true;
+          const names = Array.isArray(condition.value) ? condition.value : [condition.value];
+          const named = names.includes(fullName);
+          return condition.op === "equals" || condition.op === "in" ? named : !named;
+        }),
+      )
+        ? short
+        : "",
+    task: {
+      id,
+      status: patch.status ?? "active",
+      events: {
+        triggers: listens.map((conditions, index) => ({
+          id: `${id}-${index}`,
+          sourceId: "source-gh",
+          sourceKind: patch.sourceKind ?? "github",
+          eventTypes: ["pull_request.opened"],
+          conditions,
+          includeOwnEvents: false,
+          arguments: null,
+        })),
+        maxRunsPerHour: 20,
+        once: false,
+        runPerSubject: true,
+        quietSeconds: 120,
+        completedAt: null,
+        throttledSince: null,
+      },
+    },
+  } as unknown as Parameters<typeof agentRepositorySetups>[1][number];
+}
+
+const DRAFT: Condition = { field: "data.pull_request.draft", op: "equals", value: false };
+
+test("a repository is different when a shared trigger leaves it out or a trigger is its own", () => {
+  const opens = trigger("opens", "pull requests", [
+    [DRAFT, { field: FIELD, op: "not_in", value: ["acme/infra"] }],
+  ]);
+  // Both of its GitHub events have to leave a repository out.
+  const mentions = trigger("mentions", "mentions", [
+    [{ field: FIELD, op: "not_in", value: ["acme/web", "acme/infra"] }],
+    [{ field: FIELD, op: "not_equals", value: "acme/web" }],
+  ]);
+  const own = trigger("labels", "labelled issues", [
+    [{ field: FIELD, op: "equals", value: "acme/infra" }],
+  ]);
+  const slack = trigger("slack", "", [[]], { sourceKind: "slack" });
+  expect(agentTriggerIsShared(opens.task)).toBe(true);
+  expect(agentTriggerIsShared(own.task)).toBe(false);
+  expect(agentTriggerIsShared(slack.task)).toBe(false);
+  expect(agentTriggerLeftOut(opens.task)).toEqual(["acme/infra"]);
+  expect(agentTriggerLeftOut(mentions.task)).toEqual(["acme/web"]);
+
+  const setups = agentRepositorySetups(REPOSITORIES, [opens, mentions, own]);
+  expect(setups.map((setup) => [setup.fullName, setup.different, setup.note])).toEqual([
+    ["acme/api", false, ""],
+    ["acme/web", true, "Pull requests only"],
+    ["acme/infra", true, "Mentions, labelled issues"],
+  ]);
+  expect(setups[2]!.shared.map((entry) => [entry.trigger.task.id, entry.leftOut])).toEqual([
+    ["opens", true],
+    ["mentions", false],
+  ]);
+  expect(setups[2]!.own.map((entry) => entry.task.id)).toEqual(["labels"]);
+  expect(agentRepositoriesSharedNote([opens, mentions, own])).toBe("Pull requests, mentions");
+
+  // Left out of the only trigger that is on: nothing starts it there.
+  const paused = trigger("mentions", "mentions", [[]], { status: "paused" });
+  const off = agentRepositorySetups(REPOSITORIES, [opens, paused]);
+  expect(off[2]!.note).toBe("Off");
+  expect(agentRepositoriesSharedNote([paused])).toBe("Nothing on");
+});
+
+test("leaving a repository out rewrites only the repository exclusions of GitHub events", () => {
+  const mixed = trigger("mixed", "pull requests", [
+    [DRAFT, { field: FIELD, op: "not_equals", value: "acme/web" }],
+  ]);
+  const events = agentTriggerEventsLeavingOut(mixed.task, ["acme/web", "acme/infra", "acme/web"]);
+  expect(events).toEqual({
+    triggers: [
+      {
+        sourceId: "source-gh",
+        eventTypes: ["pull_request.opened"],
+        conditions: [DRAFT, { field: FIELD, op: "not_in", value: ["acme/web", "acme/infra"] }],
+        includeOwnEvents: false,
+      },
+    ],
+    maxRunsPerHour: 20,
+    once: false,
+    runPerSubject: true,
+    quietSeconds: 120,
+  });
+  // None left out: the trigger covers every repository again.
+  expect(agentTriggerEventsLeavingOut(mixed.task, []).triggers[0]!.conditions).toEqual([DRAFT]);
+  // Another source's events are saved as they are.
+  const slack = trigger("slack", "", [[{ field: FIELD, op: "not_in", value: ["acme/api"] }]], {
+    sourceKind: "slack",
+  });
+  expect(agentTriggerEventsLeavingOut(slack.task, ["acme/web"]).triggers[0]!.conditions).toEqual([
+    { field: FIELD, op: "not_in", value: ["acme/api"] },
+  ]);
+});
+
+test("a trigger narrowed by any repository condition is a repository's own, where the server would fire it", () => {
+  const acme = trigger("acme", "pull requests", [
+    [{ field: FIELD, op: "contains", value: "ACME/" }],
+  ]);
+  expect(agentTriggerIsShared(acme.task)).toBe(false);
+  expect(agentTriggerCovers(acme.task, "acme/api")).toBe(true);
+  expect(agentTriggerCovers(acme.task, "other/web")).toBe(false);
+  const setups = agentRepositorySetups(
+    [{ fullName: "acme/api" }, { fullName: "other/web" }],
+    [acme],
+  );
+  expect(setups.map((setup) => setup.own.length)).toEqual([1, 0]);
+  expect(setups.map((setup) => setup.different)).toEqual([true, false]);
+});
