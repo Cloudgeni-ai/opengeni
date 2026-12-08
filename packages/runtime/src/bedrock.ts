@@ -277,6 +277,7 @@ const BETA_RETRY_MS = 60 * 60_000;
 export function resetBedrockFallbacksForTests() {
   refusedBetas.clear();
   refusedCacheBreakpoints.clear();
+  refusedStrictTools.clear();
 }
 
 type Json = Record<string, any>;
@@ -451,16 +452,96 @@ function withoutCacheBreakpoints(body: Json, level: "system" | "none"): boolean 
 }
 
 /**
+ * Bedrock's Chat Completions route refuses a request with more than 20
+ * strict tools, or more than 16 union-typed parameters (`anyOf`/`oneOf` or a
+ * list of types, at any depth) across its strict tools.
+ */
+const STRICT_TOOL_LIMIT = 20;
+const STRICT_UNION_LIMIT = 16;
+
+/** Keywords whose values are data, not schemas. */
+const NON_SCHEMA_KEYWORDS = new Set(["enum", "const", "default", "examples"]);
+/** Keywords whose values map names (any name, `default` included) to schemas. */
+const SCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+
+/** Union-typed schema nodes, counted at any depth (`$defs` included, once). */
+function unionCount(schema: unknown): number {
+  if (Array.isArray(schema)) return schema.reduce((sum: number, item) => sum + unionCount(item), 0);
+  if (!schema || typeof schema !== "object") return 0;
+  const node = schema as Json;
+  const own =
+    Array.isArray(node.anyOf) ||
+    Array.isArray(node.oneOf) ||
+    (Array.isArray(node.type) && node.type.length > 1)
+      ? 1
+      : 0;
+  let nested = 0;
+  for (const [key, value] of Object.entries(node)) {
+    if (NON_SCHEMA_KEYWORDS.has(key)) continue;
+    if (SCHEMA_MAP_KEYWORDS.has(key) && value && typeof value === "object" && !Array.isArray(value))
+      for (const child of Object.values(value)) nested += unionCount(child);
+    else nested += unionCount(value);
+  }
+  return own + nested;
+}
+
+/**
+ * Tool lists (per provider and model) Bedrock refused as strict although they
+ * fit the budget, with when: later requests send them with none strict, so
+ * the refusal is paid once and the request prefix stays stable. Retried
+ * after an hour.
+ */
+const refusedStrictTools = new Map<string, number>();
+const REFUSED_STRICT_LIMIT = 256;
+
+/**
+ * Keep tools strict, in order, while they fit Bedrock's limits; send the rest
+ * with `strict: false` and the same schema. Deterministic for a tool list, so
+ * the request prefix stays cacheable. `all` relaxes every tool.
+ */
+function fitStrictTools(body: Json, all = false): boolean {
+  if (!Array.isArray(body.tools)) return false;
+  let changed = false;
+  let tools = 0;
+  let unions = 0;
+  for (const tool of body.tools as Json[]) {
+    const fn = tool?.function as Json | undefined;
+    if (fn?.strict !== true) continue;
+    const count = all ? Infinity : unionCount(fn.parameters);
+    if (tools + 1 <= STRICT_TOOL_LIMIT && unions + count <= STRICT_UNION_LIMIT) {
+      tools += 1;
+      unions += count;
+      continue;
+    }
+    fn.strict = false;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
  * The fetch the OpenAI client uses on Bedrock's Chat Completions route:
  * drops the SDK's placeholder credential and signs each request with SigV4,
  * using the same identity (and per-person attribution role) as the Messages
  * route. SigV4 signs the body's hash, so the body is read whole first.
  *
+ * Tools past Bedrock's strict-tool limits are sent non-strict (see
+ * {@link fitStrictTools}); if Bedrock still refuses the strict tools, the same
+ * request is retried with none strict, and that tool list keeps none strict
+ * for an hour.
+ *
  * If Bedrock refuses a request because of the cache fields Opengeni added,
  * the same request steps back, first to only the system prompt's
  * breakpoints, then to no cache fields, and that model keeps the reduced
  * form for an hour. A caller's own cache fields, and a refusal for any other
- * reason, are returned as is.
+ * reason, are returned as is. Both refusals are handled in either order,
+ * each step at most once.
  */
 export function bedrockChatFetch(
   provider: ResolvedModelProvider,
@@ -512,31 +593,48 @@ export function bedrockChatFetch(
     if (remembered && Date.now() - remembered.at > BETA_RETRY_MS)
       refusedCacheBreakpoints.delete(key);
     const fallback = injected ? refusedCacheBreakpoints.get(key)?.level : undefined;
+    const strictKey =
+      parsed && Array.isArray(parsed.tools)
+        ? `${key}\0${createHash("sha256").update(JSON.stringify(parsed.tools)).digest("hex")}`
+        : undefined;
+    const strictRefusedAt = strictKey ? refusedStrictTools.get(strictKey) : undefined;
+    if (strictKey && strictRefusedAt !== undefined && Date.now() - strictRefusedAt > BETA_RETRY_MS)
+      refusedStrictTools.delete(strictKey);
+    let strictRelaxed = strictKey !== undefined && refusedStrictTools.has(strictKey);
+    const fitted = parsed ? fitStrictTools(parsed, strictRelaxed) : false;
     let body =
-      parsed && fallback && withoutCacheBreakpoints(parsed, fallback)
+      parsed && ((fallback && withoutCacheBreakpoints(parsed, fallback)) || fitted)
         ? JSON.stringify(parsed)
         : text;
-    const response = await send(url, init, body);
-    if (response.ok) return openAIShaped(response);
-    const error = await response.text();
+    let response = await send(url, init, body);
     const refusesCache = (status: number, message: string) =>
       status === 400 && /prompt.?cache|cache.?(?:breakpoint|point|checkpoint)/iu.test(message);
-    if (!injected || !parsed || fallback === "none" || !refusesCache(response.status, error))
-      return openAIShaped(response, error);
-    // Step back within this request: first to the system prompt's breakpoints, then to none.
-    let level: "system" | "none" = fallback ? "none" : "system";
-    if (level === "system" && !withoutCacheBreakpoints(parsed, "system")) level = "none";
-    for (;;) {
-      if (level === "none") withoutCacheBreakpoints(parsed, "none");
-      refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+    let level = fallback;
+    // At most one strict step and two cache steps, in whichever order Bedrock refuses.
+    for (let step = 0; step < 3 && !response.ok && response.status === 400; step += 1) {
+      if (!parsed) break;
+      const error = await response.text();
+      if (!strictRelaxed && /strict tools/iu.test(error) && fitStrictTools(parsed, true)) {
+        strictRelaxed = true;
+        if (strictKey) {
+          if (refusedStrictTools.size >= REFUSED_STRICT_LIMIT)
+            refusedStrictTools.delete(refusedStrictTools.keys().next().value!);
+          refusedStrictTools.set(strictKey, Date.now());
+        }
+      } else if (injected && level !== "none" && refusesCache(response.status, error)) {
+        // Step back: first to the system prompt's breakpoints, then to none.
+        level =
+          level === undefined && withoutCacheBreakpoints(parsed, "system") ? "system" : "none";
+        if (level === "none") withoutCacheBreakpoints(parsed, "none");
+        refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+      } else {
+        return openAIShaped(response, error);
+      }
       body = JSON.stringify(parsed);
-      const retried = await send(url, init, body);
-      if (retried.ok) return openAIShaped(retried);
-      const retriedError = await retried.text();
-      if (level === "none" || !refusesCache(retried.status, retriedError))
-        return openAIShaped(retried, retriedError);
-      level = "none";
+      response = await send(url, init, body);
     }
+    if (response.ok) return openAIShaped(response);
+    return openAIShaped(response, await response.text());
   };
   return wrapped as typeof globalThis.fetch;
 }

@@ -326,6 +326,7 @@ import {
   resolveDefaultSessionModel,
   resolveCallerWorkspaceModelSelections,
   admissibleWorkspaceModel,
+  fitInheritedReasoningEffort,
 } from "../default-session-model";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
 import {
@@ -4001,11 +4002,16 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
-  const inheritedReasoningEffort =
+  // An inherited effort belongs to another model (the parent's) or to no model
+  // (the deployment default), so fit it to the model this session runs.
+  const inheritedReasoningEffort = fitInheritedReasoningEffort(
+    settings,
+    model,
     parentCallingTurn?.reasoningEffort ??
-    parentSession?.reasoningEffort ??
-    resolvedDefault?.reasoningEffort ??
-    settings.openaiReasoningEffort;
+      parentSession?.reasoningEffort ??
+      resolvedDefault?.reasoningEffort ??
+      settings.openaiReasoningEffort,
+  );
   const reasoningEffort = payload.reasoningEffort ?? inheritedReasoningEffort;
   // A fresh session never implicitly opts into a faster, higher-cost tier.
   // This is a fresh-creation default only: replay/repair preserves persisted

@@ -491,6 +491,18 @@ function withReplayTransformations(message: Json, response: Response): Json {
   };
 }
 
+/**
+ * Amazon Bedrock refuses a model the AWS account has no access to (or that
+ * the deployment's AWS identity may not invoke) with HTTP 403. AWS
+ * credentials it does not accept come back as 401, or as a 403 whose error is
+ * an authentication error (expired token, unrecognized client, bad
+ * signature).
+ */
+const BEDROCK_PERMISSION_DENIED =
+  "Amazon Bedrock denied this request (HTTP 403). Check that the AWS account has access to this model in Amazon Bedrock and that the deployment's AWS identity may invoke it.";
+const BEDROCK_UNAUTHENTICATED =
+  "Amazon Bedrock rejected the deployment's AWS credentials. Renew or replace the credentials the API and worker run with.";
+
 /** Closed provider rejections carry authored copy, never arbitrary response text. */
 export class AnthropicProviderRejection extends Error {
   readonly name = "AnthropicProviderRejection";
@@ -505,15 +517,24 @@ export class AnthropicProviderRejection extends Error {
     readonly headers: Record<string, string> = {},
     /** A subscription HTTP permission error, before any stream, with no recognized narrower scope. */
     readonly subscriptionHttpPermissionRefusal = false,
+    /**
+     * Amazon Bedrock answered: there is no connected Claude account to check.
+     * `credentials` when it refused the AWS credentials rather than the model.
+     */
+    bedrock: false | "denied" | "credentials" = false,
   ) {
     super(
-      code === "anthropic_model_access_suspended"
-        ? suspendedUntil
-          ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
-          : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
-        : code === "content_policy_violation"
-          ? "Claude blocked this request through its safety systems. Automatic retries stopped."
-          : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
+      bedrock && code === "anthropic_permission_denied"
+        ? bedrock === "credentials"
+          ? BEDROCK_UNAUTHENTICATED
+          : BEDROCK_PERMISSION_DENIED
+        : code === "anthropic_model_access_suspended"
+          ? suspendedUntil
+            ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
+            : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
+          : code === "content_policy_violation"
+            ? "Claude blocked this request through its safety systems. Automatic retries stopped."
+            : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
     );
   }
 }
@@ -538,6 +559,7 @@ function providerRejection(
   detail: unknown,
   responseHeaders: Headers,
   subscriptionHttpResponse = false,
+  bedrock = false,
 ): AnthropicProviderRejection | undefined {
   if (status !== 403) return undefined;
   const requestId = responseHeaders.get("request-id") ?? undefined;
@@ -561,6 +583,7 @@ function providerRejection(
     undefined,
     headers,
     subscriptionHttpResponse && error.type === "permission_error",
+    bedrock ? (error.type === "authentication_error" ? "credentials" : "denied") : false,
   );
 }
 
@@ -1970,6 +1993,7 @@ export class AnthropicMessagesModel implements Model {
         providerError,
         response.headers,
         this.provider.anthropic?.auth === "oauth",
+        Boolean(this.provider.bedrock),
       );
       if (rejection) throw rejection;
       // An organization admin can switch Claude's web search off; the request
@@ -1982,7 +2006,9 @@ export class AnthropicMessagesModel implements Model {
       const message = contextExceeded
         ? "Claude context window exceeded"
         : response.status === 401
-          ? "Claude credentials expired or were revoked. Replace the key or setup token in Models."
+          ? this.provider.bedrock
+            ? BEDROCK_UNAUTHENTICATED
+            : "Claude credentials expired or were revoked. Replace the key or setup token in Models."
           : webSearchDisabled
             ? "Web search is turned off for this Claude organization. An admin can turn it on in the Claude Console, or web search can be turned off in the workspace's model settings."
             : "Claude request failed (HTTP " + response.status + ")";
@@ -2201,7 +2227,13 @@ export class AnthropicMessagesModel implements Model {
           typeof kind === "string" && Object.hasOwn(statuses, kind) ? statuses[kind] : undefined;
         const rejection =
           status !== undefined
-            ? providerRejection(status, event.error, response.headers)
+            ? providerRejection(
+                status,
+                event.error,
+                response.headers,
+                false,
+                Boolean(this.provider.bedrock),
+              )
             : undefined;
         if (rejection) throw rejection;
         const spendCode =

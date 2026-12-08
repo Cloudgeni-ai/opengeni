@@ -174,6 +174,18 @@ describe("Bedrock provider", () => {
     ).toBe(4_400_000 + 2_200_000);
   });
 
+  test("a system inference-profile ARN keeps its profile's EU residency", () => {
+    const arn =
+      "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5";
+    const model = configuredModels(
+      testSettings({ bedrockRegion: "eu-west-1", bedrockModels: arn }),
+    ).find((candidate) => candidate.upstreamModelId === arn);
+    expect(model).toMatchObject({
+      id: "bedrock/inference-profile/eu.anthropic.claude-opus-5-5",
+      residency: { geography: "eu", deploymentType: "bedrock_geo_profile" },
+    });
+  });
+
   test("discovered models join the list, and application profiles carry their name and base", () => {
     setBedrockDiscoveredModels([
       { upstreamModelId: "global.anthropic.claude-opus-5-5" },
