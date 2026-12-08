@@ -51,6 +51,32 @@ would be a duplicate key, and a changed selector label orphans the pods.
 {{- end -}}
 
 {{/*
+The STS session name the pods' AWS SDK uses with a web identity role (IRSA):
+config.AWS_ROLE_SESSION_NAME, or the release's full name. One stable name keeps
+the pod role's usage under one principal in CloudTrail and CUR, instead of a new
+aws-sdk-js-session-<time> at each credential refresh. "" leaves it unset (an
+empty name would reach STS as an invalid one). Only an explicit name is
+validated; the derived one is made STS-valid (a one-character full name gets an
+opengeni- prefix), so no existing release fails to render. Per-person Bedrock
+attribution names its own og-user-… sessions and is unaffected.
+*/}}
+{{- define "opengeni.awsRoleSessionName" -}}
+{{- if hasKey .Values.config "AWS_ROLE_SESSION_NAME" -}}
+{{- $name := toString (index .Values.config "AWS_ROLE_SESSION_NAME" | default "") -}}
+{{- if and $name (not (regexMatch "^[\\w+=,.@-]{2,64}$" $name)) -}}
+{{- fail "config.AWS_ROLE_SESSION_NAME must be 2 to 64 letters, digits or +=,.@_- (an STS role session name), or \"\" to leave it unset" -}}
+{{- end -}}
+{{- $name -}}
+{{- else -}}
+{{- $name := regexReplaceAll "[^\\w+=,.@-]" (include "opengeni.fullname" .) "-" -}}
+{{- if lt (len $name) 2 -}}
+{{- $name = printf "opengeni-%s" $name -}}
+{{- end -}}
+{{- $name | trunc 64 -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 publicUrl without a trailing slash, or "". Fails with the setting to fix when
 it is not an http(s) origin.
 */}}

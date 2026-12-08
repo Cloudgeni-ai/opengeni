@@ -100,6 +100,9 @@ serviceAccount:
   name: ""
   # For Amazon Bedrock on EKS, set eks.amazonaws.com/role-arn here (IRSA) or
   # use an EKS Pod Identity association (docs/amazon-bedrock.md).
+  # With IRSA the pods name their STS session after the release's full name
+  # (one stable principal for the pod role); set config.AWS_ROLE_SESSION_NAME
+  # to choose another name, or "" to let the AWS SDK name its own sessions.
   annotations: {}
   automountServiceAccountToken: false
 
