@@ -944,6 +944,9 @@
 :where(.og-root).inset-x-0,:where(.og-root) .inset-x-0 {
     inset-inline: calc(var(--spacing) * 0);
   }
+:where(.og-root).inset-x-2,:where(.og-root) .inset-x-2 {
+    inset-inline: calc(var(--spacing) * 2);
+  }
 :where(.og-root).inset-x-2\.5,:where(.og-root) .inset-x-2\.5 {
     inset-inline: calc(var(--spacing) * 2.5);
   }
@@ -1589,6 +1592,9 @@
 :where(.og-root).field-sizing-content,:where(.og-root) .field-sizing-content {
     field-sizing: content;
   }
+:where(.og-root).aspect-\[4\/3\],:where(.og-root) .aspect-\[4\/3\] {
+    aspect-ratio: 4/3;
+  }
 :where(.og-root).aspect-\[16\/10\],:where(.og-root) .aspect-\[16\/10\] {
     aspect-ratio: 16/10;
   }
@@ -2167,6 +2173,9 @@
   }
 :where(.og-root).w-\[3\.75rem\],:where(.og-root) .w-\[3\.75rem\] {
     width: 3.75rem;
+  }
+:where(.og-root).w-\[3px\],:where(.og-root) .w-\[3px\] {
+    width: 3px;
   }
 :where(.og-root).w-\[4\.5rem\],:where(.og-root) .w-\[4\.5rem\] {
     width: 4.5rem;
@@ -2878,6 +2887,9 @@
   }
 :where(.og-root).grid-cols-3,:where(.og-root) .grid-cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+:where(.og-root).grid-cols-4,:where(.og-root) .grid-cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 :where(.og-root).grid-cols-7,:where(.og-root) .grid-cols-7 {
     grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -4095,6 +4107,9 @@
   }
 :where(.og-root).bg-fg,:where(.og-root) .bg-fg {
     background-color: var(--color-fg);
+  }
+:where(.og-root).bg-fg-muted,:where(.og-root) .bg-fg-muted {
+    background-color: var(--color-fg-muted);
   }
 :where(.og-root).bg-fg-subtle,:where(.og-root) .bg-fg-subtle {
     background-color: var(--color-fg-subtle);
@@ -5899,6 +5914,10 @@
     --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.08));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
+:where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.15\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.15\)\] {
+    --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.15));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
 :where(.og-root).shadow-\[0_8px_20px_-10px_color-mix\(in_oklch\,var\(--color-status-success\,var\(--og-color-status-idle\)\)_80\%\,transparent\)\],:where(.og-root) .shadow-\[0_8px_20px_-10px_color-mix\(in_oklch\,var\(--color-status-success\,var\(--og-color-status-idle\)\)_80\%\,transparent\)\] {
     --tw-shadow: 0 8px 20px -10px var(--tw-shadow-color, var(--color-status-success,var(--og-color-status-idle)));
     @supports (color: color-mix(in lab, red, red)) {
@@ -6240,6 +6259,11 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+:where(.og-root).transition-\[border-color\],:where(.og-root) .transition-\[border-color\] {
+    transition-property: border-color;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
 :where(.og-root).transition-\[color\,background-color\,opacity\],:where(.og-root) .transition-\[color\,background-color\,opacity\] {
     transition-property: color,background-color,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -6510,9 +6534,19 @@
       opacity: 100%;
     }
   }
+:where(.og-root).group-focus-within\/image\:opacity-100,:where(.og-root) .group-focus-within\/image\:opacity-100 {
+    &:is(:where(.group\/image):focus-within *) {
+      opacity: 100%;
+    }
+  }
 :where(.og-root).group-focus-within\/section\:invisible,:where(.og-root) .group-focus-within\/section\:invisible {
     &:is(:where(.group\/section):focus-within *) {
       visibility: hidden;
+    }
+  }
+:where(.og-root).group-focus-within\/thumb\:opacity-100,:where(.og-root) .group-focus-within\/thumb\:opacity-100 {
+    &:is(:where(.group\/thumb):focus-within *) {
+      opacity: 100%;
     }
   }
 :where(.og-root).group-focus-within\/turn\:opacity-100,:where(.og-root) .group-focus-within\/turn\:opacity-100 {
@@ -6602,6 +6636,13 @@
   }
 :where(.og-root).group-hover\/file\:opacity-100,:where(.og-root) .group-hover\/file\:opacity-100 {
     &:is(:where(.group\/file):hover *) {
+      @media (hover: hover) {
+        opacity: 100%;
+      }
+    }
+  }
+:where(.og-root).group-hover\/image\:opacity-100,:where(.og-root) .group-hover\/image\:opacity-100 {
+    &:is(:where(.group\/image):hover *) {
       @media (hover: hover) {
         opacity: 100%;
       }
@@ -6710,6 +6751,13 @@
     &:is(:where(.group\/thumb):hover *) {
       @media (hover: hover) {
         opacity: 80%;
+      }
+    }
+  }
+:where(.og-root).group-hover\/thumb\:opacity-100,:where(.og-root) .group-hover\/thumb\:opacity-100 {
+    &:is(:where(.group\/thumb):hover *) {
+      @media (hover: hover) {
+        opacity: 100%;
       }
     }
   }
@@ -10199,6 +10247,11 @@
 :where(.og-root).max-sm\:basis-full,:where(.og-root) .max-sm\:basis-full {
     @media (width < 40rem) {
       flex-basis: 100%;
+    }
+  }
+:where(.og-root).max-sm\:grid-cols-3,:where(.og-root) .max-sm\:grid-cols-3 {
+    @media (width < 40rem) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 :where(.og-root).max-sm\:grid-cols-6,:where(.og-root) .max-sm\:grid-cols-6 {
