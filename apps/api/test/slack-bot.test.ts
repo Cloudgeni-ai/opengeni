@@ -5370,6 +5370,31 @@ describe("Opengeni Slack bot connection", () => {
         claimHolderId: crypto.randomUUID(),
       }),
     ).toMatchObject({ kind: "in_progress" });
+    // A person's delete matches the row on its request fields, whatever spelling
+    // of the operationId produced the stored digest.
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        requestDigest: "c".repeat(64),
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toEqual({ kind: "conflict" });
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        requestDigest: "c".repeat(64),
+        matchRequestFields: true,
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toMatchObject({ kind: "in_progress" });
+    expect(
+      await claimSlackBotDeleteOperation(client.db, {
+        ...baseClaim,
+        messageTimestamp: "8.000",
+        matchRequestFields: true,
+        claimHolderId: crypto.randomUUID(),
+      }),
+    ).toEqual({ kind: "conflict" });
     expect(
       await claimSlackBotDeleteOperation(client.db, {
         ...baseClaim,

@@ -36,7 +36,6 @@ import {
   getSession,
   getSessionBotIdentity,
   getSlackAgentForSession,
-  getSlackBotDeleteOperation,
   getSlackBotPostOperation,
   availableSlackBotConnectionMetadata,
   hasAvailableSlackBot,
@@ -2404,33 +2403,11 @@ export class OpenGeniSlackBotClient {
     // server's refused attempt is the same request and is simply retried, and a
     // completed delete replays without Slack and without the conversation id.
     if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
-      // The ledger keys a UUID in any spelling, but its request digest hashes
-      // the spelling that first claimed it (a previous release hashed the
-      // caller's own). A row that names this same delete keeps its digest, so
-      // a retry in any spelling is the same request; the claim still compares
-      // every field atomically.
-      const operationId = input.operationId.toLowerCase();
-      const existing = await getSlackBotDeleteOperation(
-        this.db,
-        this.context.workspaceId,
-        this.connection.id,
-        operationId,
-      );
-      const principal = this.deletePrincipal();
-      const sameDelete =
-        existing?.principalType === principal.type &&
-        existing.principalId === principal.id &&
-        existing.toolName === "slack_bot_delete_message" &&
-        existing.channelId === input.channelId &&
-        existing.messageTimestamp === input.timestamp;
-      const deleted = await this.deleteConversationMessage({
+      return await this.deleteConversationMessage({
         ...input,
-        operationId,
-        ...(sameDelete ? { requestDigest: existing.requestDigest } : {}),
         openConversation: async (headers) =>
           (await this.openConversationWith(headers, input.channelId)).channelId,
       });
-      return { ...deleted, receipt: this.receipt("message.delete", input.operationId) };
     }
     return await this.deleteConversationMessage(input);
   }
@@ -2439,11 +2416,11 @@ export class OpenGeniSlackBotClient {
     operationId: string;
     channelId: string;
     timestamp: string;
-    /** The digest the ledger row was first claimed with, for the same delete. */
-    requestDigest?: string;
     /**
      * The Slack conversation, when `channelId` names a person instead. The
-     * ledger then records the person as the result too.
+     * ledger then records the person as the result too, and a row naming the
+     * same delete matches whatever spelling of the operationId claimed it (a
+     * previous release hashed the caller's own spelling into the digest).
      */
     openConversation?: (headers: SlackCallAuthority) => Promise<string>;
   }) {
@@ -2452,7 +2429,7 @@ export class OpenGeniSlackBotClient {
       input.openConversation ? input.channelId : conversationId;
     const claimHolderId = crypto.randomUUID();
     const principal = this.deletePrincipal();
-    const requestDigest = input.requestDigest ?? this.deleteRequestDigest(input);
+    const requestDigest = this.deleteRequestDigest(input);
     let claimAcquired = false;
     let providerCallStarted = false;
     let outcomeUnknown = false;
@@ -2470,6 +2447,7 @@ export class OpenGeniSlackBotClient {
         requestDigest,
         claimHolderId,
         claimLeaseMs: SLACK_DELETE_CLAIM_LEASE_MS,
+        matchRequestFields: input.openConversation !== undefined,
       });
       if (claim.kind === "connection_not_found") {
         throw new Error("Opengeni Slack bot connection no longer exists");
