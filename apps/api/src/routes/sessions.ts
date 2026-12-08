@@ -1322,7 +1322,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
           ...(query.scheduledRuns ? { scheduledRuns: query.scheduledRuns } : {}),
-          ...(query.scheduledTaskId !== undefined ? { scheduledTaskId: query.scheduledTaskId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           ...(query.createdBy ? { createdBy: query.createdBy } : {}),
           ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
           ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
@@ -1401,7 +1403,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-          ...(query.scheduledTaskId !== undefined ? { scheduledTaskId: query.scheduledTaskId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorateEntry),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorateEntry),
@@ -1425,7 +1429,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-          ...(query.scheduledTaskId !== undefined ? { scheduledTaskId: query.scheduledTaskId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorate),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorate),

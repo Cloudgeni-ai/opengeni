@@ -39299,6 +39299,21 @@ function scheduledRunFoldSource(activity: boolean) {
 }
 
 /**
+ * Sessions in event cursor activity order: the cursor index drives, and each
+ * cursor row looks its session up by primary key (`limit 1` keeps the lookup
+ * lateral). The lateral row takes the name `sessions`, so filters written
+ * against the unaliased table bind to it. Both tables keep row-level security.
+ */
+function scheduledRunFoldActivityFirstSource(): SQL {
+  return sql`${schema.sessionEventCursors} cross join lateral (
+      select ${schema.sessions}.* from ${schema.sessions}
+      where ${schema.sessions.workspaceId} = ${schema.sessionEventCursors.workspaceId}
+        and ${schema.sessions.id} = ${schema.sessionEventCursors.sessionId}
+      limit 1
+    ) as ${schema.sessions}`;
+}
+
+/**
  * The ids of one folded page, in the page's order: ordinary chats merged with
  * one row per automation, its first matching run in the page's own order. Each
  * automation is one row at a position only its own runs' sort keys decide, so
@@ -39334,6 +39349,12 @@ function scheduledRunFoldPage(input: {
   selective: boolean;
   /** The keys are the event cursor's activity (activity order). */
   activity: boolean;
+  /**
+   * Walk ordinary chats down the event cursor's activity index, looking each
+   * session up by key, as an unfiltered unfolded page does. A join lets the
+   * planner drive from sessions and sort the whole workspace instead.
+   */
+  activityFirst: boolean;
   /**
    * Plain column bounds `matching` already implies (an upper date bound): the
    * walk applies them on its own, so the run index skips runs they exclude
@@ -39372,7 +39393,7 @@ function scheduledRunFoldPage(input: {
   return sql`${schema.sessions.id} = any(array(
     with fold_ordinary as materialized (
       select ${schema.sessions.id} as id, ${columns}
-      from ${source.from}
+      from ${input.activity && input.activityFirst ? scheduledRunFoldActivityFirstSource() : source.from}
       where ${source.workspaceId} = ${input.workspaceId}::uuid
         and ${source.taskId} is null
         and ${input.matching}
@@ -40338,9 +40359,8 @@ async function readSessionListForSubject(
         // A specific session, branch, project or indexed text search can be
         // much sparser than the workspace's activity. A short literal with no
         // usable trigram instead walks activity in order and stops at one page.
-        const cursorFirst =
+        const activityFirst =
           sortBy === "updatedAt" &&
-          !foldRuns &&
           (archiveMode === "active" || (archiveMode === "all" && searchWords.length > 0)) &&
           !options.authorizationScope &&
           !options.parentSessionId &&
@@ -40358,6 +40378,9 @@ async function readSessionListForSubject(
           !options.mineOnly &&
           !options.needsYouOnly &&
           !options.contentArchivedOnly;
+        // A folded page selects its ids in a subquery, which walks the same
+        // index for its ordinary chats.
+        const cursorFirst = activityFirst && !foldRuns;
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40427,6 +40450,7 @@ async function readSessionListForSubject(
                   matching: foldMatching,
                   selective: foldSelective,
                   activity: sortBy === "updatedAt",
+                  activityFirst,
                   walkBound: and(
                     // Activity is a plain column only where the walk reads the
                     // event cursor row (activity order).
