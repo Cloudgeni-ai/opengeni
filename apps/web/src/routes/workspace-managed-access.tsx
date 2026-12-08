@@ -255,14 +255,14 @@ export function OrganizationManagedWorkspaceAccess({
         title="People"
         description={
           <>
-            People come from {organizationName}. To invite someone new, go to{" "}
+            To invite someone new to {organizationName}, go to{" "}
             <Link
               to="/workspaces/$workspaceId/organization"
               params={{ workspaceId: workspace.id }}
               search={{ section: "people" }}
               className="rounded-sm font-medium og-link"
             >
-              Organization {">"} People
+              Organization {">"} Members
             </Link>
             .
           </>

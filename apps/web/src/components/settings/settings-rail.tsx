@@ -25,7 +25,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
-  UsersIcon,
+  UserRoundCheckIcon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
@@ -91,8 +91,10 @@ export const WORKSPACE_SETTINGS_COPY: Record<
   general: {
     title: "General",
   },
+  // Who can use this workspace. The organization's own list of everyone in it
+  // is Organization > Members; the two never share a name.
   access: {
-    title: "People",
+    title: "Who has access",
     description: ({ workspace, organization }) =>
       `People from ${organization} who can use ${workspace}.`,
   },
@@ -135,7 +137,7 @@ export const WORKSPACE_SETTINGS_COPY: Record<
 
 const SECTION_ICONS = {
   general: SlidersHorizontalIcon,
-  access: UsersIcon,
+  access: UserRoundCheckIcon,
   available: LayersIcon,
   models: SparklesIcon,
   usage: GaugeIcon,
@@ -174,6 +176,24 @@ export const RUNTIME_PAGES = [
 /** The runtime pages there are: This computer only inside a desktop app that has it. */
 export function runtimePages(insideDesktopApp: boolean) {
   return RUNTIME_PAGES.filter((page) => !("desktopOnly" in page) || insideDesktopApp);
+}
+
+/**
+ * Organization pages the simplified interface leaves out of the rail that the
+ * person may still open: search finds them by name (an admin looking for
+ * Models), so leaving a page out of the rail never hides it completely.
+ */
+export function organizationPagesFoundOnlyBySearch(
+  simplified: boolean,
+  visibleSections: ReadonlySet<string>,
+  singleSignOn: boolean,
+) {
+  if (!simplified) return [];
+  return ORGANIZATION_SETTINGS_ITEMS.filter(
+    (item) =>
+      visibleSections.has(item.id) &&
+      !interfaceListsOrganizationSection(simplified, item.id, { singleSignOn }),
+  );
 }
 
 /** The name of a workspace settings page or dashboard. */
@@ -615,6 +635,22 @@ export function useSettingsRail(input: {
             id === "integrations" ? (["integrations", "shared"] as const) : [id],
           ),
         );
+    for (const item of organizationPagesFoundOnlyBySearch(
+      simplified,
+      access.visibleSections,
+      ssoOffered,
+    )) {
+      const link = organizationLink(item.id as OrganizationAdminSection, item.label);
+      if (link)
+        searchOnly.push({
+          id: `organization:${item.id}`,
+          // As in the full rail, search names Shared by what it is.
+          label: item.id === "shared" ? "Shared by the organization" : item.label,
+          icon: item.icon,
+          link,
+          location: "Organization",
+        });
+    }
     sections.push({
       id: "organization",
       label: "Organization",

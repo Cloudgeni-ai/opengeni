@@ -30,10 +30,12 @@
 
 import { createPublicKey, randomBytes, verify } from "node:crypto";
 import {
+  resolveControlSigning,
   resolveEnrollmentSigningSecret,
   resolveRelayTokenSecret,
   type Settings,
 } from "@opengeni/config";
+import { controlVerificationKey } from "@opengeni/events";
 import {
   DeviceEnrollmentState,
   enrollmentRemovalProof,
@@ -675,7 +677,29 @@ async function buildEnrollmentCredentials(
     // as the connect credential still works — the value IS the bearer.
     natsAccountCreds: bearer,
     updatePublicKey: settings.agentUpdatePublicKey ?? "",
+    ...enrollmentControlVerificationKeys(settings),
     consentedWholeMachine: true,
     consentedScreenControl: input.consentedScreenControl,
   };
+}
+
+let cachedVerificationKey: { pem: string; key: string } | undefined;
+
+/** The control verification keys handed to agents, once signatures are
+ * enforced. An agent given keys refuses every unsigned control request. */
+export function enrollmentControlVerificationKeys(
+  settings: Pick<
+    EnrollmentServices["settings"],
+    "selfhostedControlSigningKey" | "selfhostedControlSignaturesEnforced"
+  >,
+): { controlVerificationKeys?: string[] } {
+  const signing = resolveControlSigning(settings);
+  if (!signing?.enforced) return {};
+  if (cachedVerificationKey?.pem !== signing.privateKeyPem) {
+    cachedVerificationKey = {
+      pem: signing.privateKeyPem,
+      key: controlVerificationKey(signing.privateKeyPem),
+    };
+  }
+  return { controlVerificationKeys: [cachedVerificationKey.key] };
 }

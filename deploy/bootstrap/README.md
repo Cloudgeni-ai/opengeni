@@ -28,7 +28,7 @@ as `bootstrap/cloud/<cloud>.sh`, next to `bootstrap/sync.sh`.
 | `online` | Succeeds once the machine reaches the cloud's APIs. |
 | `cloud_tools` | Installs the CLI the other functions use. |
 | `blob_get KEY FILE` | Copies one object of the deployment's bucket. |
-| `secret_get NAME` | Prints a hand-off secret: the access key, the model key, a host's first certificate. Prints nothing while the secret has no value yet; fails on any other error, so a failed read never counts as "no value". |
+| `secret_get NAME` | Prints a hand-off secret: the setup code, the model key, a host's first certificate. Prints nothing while the secret has no value yet; fails on any other error, so a failed read never counts as "no value". |
 | `secret_put NAME FILE` | Replaces a hand-off secret's value. |
 | `private_ip`, `zone` | The machine's private address and zone, from the metadata service. |
 | `state_disk` | The device of a compute host's data disk: a persistent attached disk, never the boot disk or a temporary local one. |

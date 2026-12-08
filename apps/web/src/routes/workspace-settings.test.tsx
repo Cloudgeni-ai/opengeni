@@ -89,8 +89,18 @@ const context = {
 
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => context }));
 mock.module("@tanstack/react-router", () => ({
-  Link: ({ children, className }: { children: ReactNode; className?: string }) => (
-    <a href="#organization" className={className}>
+  Link: ({
+    children,
+    className,
+    to,
+    search,
+  }: {
+    children: ReactNode;
+    className?: string;
+    to?: string;
+    search?: { section?: string };
+  }) => (
+    <a href="#organization" className={className} data-to={to} data-section={search?.section}>
       {children}
     </a>
   ),
@@ -187,8 +197,14 @@ describe("workspace access settings convergence", () => {
       expect(list).not.toBeNull();
       expect(list?.textContent).toContain("owner@example.com");
       expect(list?.textContent).toContain("Ada Member");
-      expect(rendered.container.textContent).toContain("People come from");
-      expect(rendered.container.textContent).toContain("Organization > People");
+      expect(rendered.container.textContent).toContain("To invite someone new to");
+      // The workspace's list points to the organization's own list, by its name.
+      const pointer = Array.from(rendered.container.querySelectorAll("a")).find(
+        (link) => link.textContent === "Organization > Members",
+      );
+      expect(pointer?.getAttribute("data-to")).toBe("/workspaces/$workspaceId/organization");
+      expect(pointer?.getAttribute("data-section")).toBe("people");
+      expect(rendered.container.textContent).not.toContain("Organization > People");
       expect(rendered.container.textContent).not.toContain("Fine-tune");
       expect(rendered.container.textContent).not.toContain("permanently owned");
       expect(listWorkspaceMembers).toHaveBeenCalledWith(workspaceA);

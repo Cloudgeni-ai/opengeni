@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createPrivateKey } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -65,6 +66,29 @@ describe("single-node secret bootstrap", () => {
       expect(nkeys.fromSeed(Buffer.from(accountSeed ?? "")).getPublicKey()).toBe(
         runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY,
       );
+      expect(
+        nkeys
+          .fromCurveSeed(Buffer.from(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED ?? ""))
+          .getPublicKey(),
+      ).toBe(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY);
+      const componentPasswords = [
+        runtime.OPENGENI_NATS_API_PASSWORD,
+        runtime.OPENGENI_NATS_WORKER_PASSWORD,
+        runtime.OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD,
+        runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD,
+      ];
+      expect(new Set(componentPasswords).size).toBe(4);
+      for (const password of componentPasswords) {
+        expect(password?.length).toBeGreaterThanOrEqual(32);
+      }
+      expect(runtime.OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD).toBeUndefined();
+      expect(
+        createPrivateKey({
+          key: Buffer.from(runtime.OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY ?? "", "base64"),
+          format: "der",
+          type: "pkcs8",
+        }).asymmetricKeyType,
+      ).toBe("ed25519");
 
       expect((await stat(files.directory)).mode & 0o777).toBe(0o700);
       for (const path of [

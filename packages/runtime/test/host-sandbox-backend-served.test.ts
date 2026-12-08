@@ -6,6 +6,7 @@ import {
   isHostSandboxBackend,
   UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE,
   type Settings,
+  admitSandboxCreate,
 } from "@opengeni/config";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -17,6 +18,15 @@ import {
   createSandboxClientForBackend,
   establishSandboxSessionFromEnvelope,
 } from "../src/index";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 // Whether a box may run as processes on this host is a deployment choice. It
 // must never follow from what the host image happens to contain: this test
@@ -122,6 +132,7 @@ describe("host sandbox backends are built only as the configured default", () =>
         establishSandboxSessionFromEnvelope(settingsWithDefault("modal"), null, {
           sessionId: "sess-unserved-local",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "local",
         }),
       ).rejects.toBeInstanceOf(SandboxBackendNotServedError);
@@ -138,7 +149,11 @@ describe("host sandbox backends are built only as the configured default", () =>
         establishSandboxSessionFromEnvelope(
           settingsWithDefault("compute"),
           { backendId: "docker" },
-          { sessionId: "sess-unserved-docker", recovery: "create-or-restore" },
+          {
+            sessionId: "sess-unserved-docker",
+            recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
+          },
         ),
       ).rejects.toBeInstanceOf(SandboxBackendNotServedError);
       expect(build).not.toHaveBeenCalled();
@@ -169,6 +184,7 @@ describe("host sandbox backends are built only as the configured default", () =>
           establishSandboxSessionFromEnvelope(rebound, null, {
             sessionId: `sess-rebound-${hostBackend}`,
             recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
             backendOverride: hostBackend,
           }),
         ).rejects.toBeInstanceOf(SandboxBackendNotServedError);
