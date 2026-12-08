@@ -12,7 +12,7 @@ import {
 } from "../src/testing";
 import { provisionRoles } from "@opengeni/db/provision-roles";
 
-// Migration 1887 creates pg-boss's schema for the Postgres orchestrator
+// Migration 1896 creates pg-boss's schema for the Postgres orchestrator
 // (docs/postgres-orchestrator.md §2.3), migrated by the non-superuser owner
 // into a dedicated data schema and used by the restricted runtime role.
 
@@ -24,7 +24,7 @@ let jobs = "";
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-job-queue", "og_jq");
   if (!shared) {
-    if (realDatabase) throw new Error("Real PostgreSQL is required for migration 1887");
+    if (realDatabase) throw new Error("Real PostgreSQL is required for migration 1896");
     return;
   }
   jobs = orchestratorJobsSchema(shared.schema);
@@ -52,10 +52,10 @@ async function privileges(role: string) {
   return row;
 }
 
-describe.skipIf(!realDatabase)("1887 orchestrator job queue", () => {
+describe.skipIf(!realDatabase)("1896 orchestrator job queue", () => {
   test("is a rolling, pinned pg-boss construction plan", async () => {
     const source = await Bun.file(
-      new URL("../../db/drizzle/1887_orchestrator_job_queue.sql", import.meta.url),
+      new URL("../../db/drizzle/1896_orchestrator_job_queue.sql", import.meta.url),
     ).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).toContain(`schema version ${ORCHESTRATOR_JOBS_SCHEMA_VERSION}`);

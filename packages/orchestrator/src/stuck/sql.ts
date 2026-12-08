@@ -19,7 +19,7 @@ const ageMs = (column: string) =>
   sql.raw(`(extract(epoch from (now() - ${column})) * 1000)::float8`);
 
 // ---------------------------------------------------------------------------
-// Sessions (orchestrator_sessions, migration 1886)
+// Sessions (orchestrator_sessions, migration 1895)
 
 export type StuckSessionRow = {
   sessionId: string;
@@ -129,7 +129,7 @@ export async function releaseStuckSessionLeases(
 }
 
 // ---------------------------------------------------------------------------
-// Turn dispatches (orchestrator_turn_dispatches, migration 1886)
+// Turn dispatches (orchestrator_turn_dispatches, migration 1895)
 
 export type StuckDispatchRow = {
   dispatchId: string;
@@ -299,7 +299,17 @@ export async function wakeStuckOutcomeSessions(
  */
 export async function findStuckQueuedTurns(
   db: Database,
-  input: { taskQueue: string; graceMs: number; limit: number },
+  input: {
+    taskQueue: string;
+    graceMs: number;
+    /**
+     * A running turn whose lease lapsed less than this long ago still holds
+     * its slot (a late renewal, not a lost turn: turn_lease_expired's grace),
+     * so the queue counts as saturated.
+     */
+    leaseLapseMs: number;
+    limit: number;
+  },
 ): Promise<StuckDispatchRow[]> {
   const rows = await rawRows<DispatchSql>(
     db,
@@ -310,7 +320,7 @@ export async function findStuckQueuedTurns(
         and d.queued_at < now() - ${ms(input.graceMs)}
         and not exists (select 1 from orchestrator_turn_dispatches r
           where r.state = 'running' and r.task_queue = d.task_queue
-            and r.worker_lease_expires_at > now())
+            and r.worker_lease_expires_at > now() - ${ms(input.leaseLapseMs)})
       order by d.queued_at
       limit ${input.limit}`,
   );
@@ -340,7 +350,7 @@ export async function findStuckCancelledTurns(
 }
 
 // ---------------------------------------------------------------------------
-// User schedules (scheduled_task_orchestration_claims, migration 1888)
+// User schedules (scheduled_task_orchestration_claims, migration 1897)
 
 /** The tick's longest claim (`scheduledTaskFireClaimQuery` accepts 5 to 600 seconds). */
 const MAX_SCHEDULE_CLAIM_SECONDS = 600;
@@ -412,7 +422,7 @@ export async function clearStuckScheduleClaims(
 }
 
 // ---------------------------------------------------------------------------
-// pg-boss jobs (migration 1887's schema)
+// pg-boss jobs (migration 1896's schema)
 
 export type StuckJobRow = {
   jobId: string;

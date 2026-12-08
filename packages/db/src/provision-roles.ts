@@ -2972,7 +2972,7 @@ BEGIN
         );
       END IF;
     END LOOP;
-    -- Migration 1887: the Postgres orchestrator's job queue (pg-boss) lives in
+    -- Migration 1896: the Postgres orchestrator's job queue (pg-boss) lives in
     -- <schema>_jobs (opengeni_jobs for public). Its tables are not
     -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
     IF EXISTS (
@@ -2998,7 +2998,7 @@ END $$;
 `);
 }
 
-/** The pg-boss schema of migration 1887 (orchestratorJobsSchema in packages/orchestrator/src/sql/jobs.ts). */
+/** The pg-boss schema of migration 1896 (orchestratorJobsSchema in packages/orchestrator/src/sql/jobs.ts). */
 function orchestratorJobsSchemaName(schema: string): string {
   return schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
 }

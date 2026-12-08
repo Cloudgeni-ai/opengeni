@@ -400,14 +400,28 @@ function assertNoRetiredTrustedProxyHops(env: Record<string, string | undefined>
 
 /** Control-plane secrets needed for a complete Connected Machine deployment.
  * The config layer permits graceful degradation when these are absent; a
- * deployment whose primary backend is selfhosted cannot. */
+ * deployment whose primary backend is selfhosted cannot. Each NATS component
+ * (API, workers, artifact outbox dispatcher) has its own login, the auth
+ * callout seals its traffic with an xkey, and the API and workers sign the RPCs
+ * they send to machine agents. */
 export const SELFHOSTED_CONTROL_PLANE_REQUIRED_ENV: readonly string[] = [
   "OPENGENI_ENROLLMENT_SIGNING_SECRET",
   "OPENGENI_STREAM_TOKEN_SECRET",
   "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED",
   "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
-  "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
   "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+  "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+  "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+  "OPENGENI_NATS_API_PASSWORD",
+  "OPENGENI_NATS_WORKER_PASSWORD",
+  "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+  "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+];
+
+/** The shared control login that predates per-component NATS users. It is
+ * passed through while a deployment migrates and can be removed afterwards. */
+export const SELFHOSTED_CONTROL_PLANE_LEGACY_ENV: readonly string[] = [
+  "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
 ];
 
 export const SecretDeliveryMode = z.enum([
@@ -3181,6 +3195,9 @@ function runtimeEnvValues(
   if (contract.sandbox.backend === "selfhosted") {
     for (const key of SELFHOSTED_CONTROL_PLANE_REQUIRED_ENV) {
       entries.push(requiredEnv(key, env[key]));
+    }
+    for (const key of SELFHOSTED_CONTROL_PLANE_LEGACY_ENV) {
+      entries.push(valueEnv(key, env[key]));
     }
   }
 

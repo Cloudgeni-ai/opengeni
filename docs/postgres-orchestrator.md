@@ -49,7 +49,7 @@ target.
   writing the marker, and the process stops it again once the list is empty
   and Postgres owns nothing (§3.1). A failed start is retried at the next
   check, and a failed check is logged with its cause (one expected SQLSTATE
-  42501 right after migration 1886, before role provisioning grants the
+  42501 right after migration 1895, before role provisioning grants the
   table).
 - **`DRAIN=false` with Temporal primary** never runs the Postgres engine. It
   checks every 30 s whether Postgres still owns open work (the Postgres-owned
@@ -208,7 +208,7 @@ idempotent step chains whose activities already tolerate a retry, while a
 turn must never run twice and pg-boss has no fencing token (§6).
 
 - **Engine.** pg-boss 12.41.0 in-process, schema `opengeni_jobs`
-  (`<schema>_jobs` for a dedicated data schema) created by migration 1887
+  (`<schema>_jobs` for a dedicated data schema) created by migration 1896
   from its construction plan; the runtime starts with `migrate: false` and
   gets DML, never CREATE. pg-boss uses the process's own postgres.js pool, so
   it opens no connections and uses no LISTEN.
@@ -265,7 +265,7 @@ turn must never run twice and pg-boss has no fencing token (§6).
 ### 2.4 User schedules
 
 A task's owner and scheduler state live in `scheduled_task_orchestration`
-(migration 1888, workspace-scoped like the task); a task without a row is
+(migration 1897, workspace-scoped like the task); a task without a row is
 Temporal's. A content-free companion row in
 `scheduled_task_orchestration_claims` (ids, owner, `next_fire_at`, a tick's
 short claim, an unfinished-handover flag) lets control workers find due
@@ -393,7 +393,7 @@ wait for the Postgres-owned drain check to read 0. The older
 rolling forward, readiness answers 503 until this release's
 `db:provision-roles` re-grants them (it runs with the migrations).
 
-Migrations 1886–1889 only add tables and the pg-boss schema, with no
+Migrations 1895–1898 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
 
@@ -402,7 +402,7 @@ the same database.
 With the deployment default `OPENGENI_ORCHESTRATOR=temporal`, single
 workspaces can run on the Postgres engine, both engines side by side in the
 same processes. The list is the table `orchestrator_workspace_engines`
-(migration 1889): per workspace the target `engine`, the move `state`
+(migration 1898): per workspace the target `engine`, the move `state`
 (`moving`, `settled`) and `effective_at`. It changes without a deploy, only
 through the operator script (no public API or UI):
 
@@ -524,7 +524,7 @@ jobs.
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
 | Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/1886_*` (sessions), `1887_*` (pg-boss), `1888_*` (schedules), `1889_*` (per-workspace list) |
+| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
@@ -654,7 +654,7 @@ with reason `awaiting_health`.
 | `session_lease_expired` | a loop's lease expired and no takeover claimed it (sweep every 5 s) | 2 min | free the lease as `abandonOrchestratorSessionLease` does: no owner, due now (`release`) | compare-and-set on epoch, owner and the lease still expired; the old owner's writes are fenced on owner and epoch; the next claim bumps the epoch |
 | `turn_lease_expired` | a running turn's worker lease expired and no sweeper declared it lost | 2 min | the sweeper's own statement for these rows (`mark_lost`) | only a `running` row changes; completion needs `running` and the lease, so a late worker is refused; the loop turns `lost` into the usual heartbeat-timeout recovery, the turn never re-runs from here |
 | `turn_outcome_unwoken` | a turn settled, its outcome is unprocessed, and its session has no loop and is not due (the settle wake was lost) | 2 min | make the session due (`wake`) | only while it is still unleased, not due and unprocessed; processing the outcome is fenced on the next claim's epoch |
-| `turn_queued_unpicked` | a turn is queued on a turn queue where no worker holds a live lease | 10 min | re-send the queued hint (`hint`) | pickup is `skip locked` on the queued row |
+| `turn_queued_unpicked` | a turn is queued on a turn queue where no running turn holds a lease that is live or lapsed for less than `turn_lease_expired`'s grace | 10 min | re-send the queued hint (`hint`) | pickup is `skip locked` on the queued row |
 | `turn_cancel_unacknowledged` | a cancelled turn's worker still renews its lease | 10 min | re-send the cancel hint (`hint`) | the runner re-reads the row and aborts only if it asks for it |
 | `wake_outbox_stalled` | this process's wake-outbox pump made no successful pass while the outbox stayed due at two checks in a row | 5 min (for an in-flight pass) | NOTIFY the outbox channel so every coordinator pumps (`notify`) | delivery is the revision-fenced dispatcher activity |
 | `schedule_fire_overdue` | a Postgres-owned schedule's next fire is past with no live tick claim, or with a claim further ahead than any tick takes (600 s) | 2 min | drop the impossible claim and wake the local tick (`nudge`) | the tick locks the row, re-checks it, and starts each nominal time under a deterministic workflow id |

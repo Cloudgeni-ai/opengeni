@@ -4,7 +4,7 @@ import { sendOrchestratorHint } from "../wake/hints";
 
 /**
  * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
- * §2.1, §2.2, §3; migration 1886). Only processes that run the Postgres
+ * §2.1, §2.2, §3; migration 1895). Only processes that run the Postgres
  * engine call these; with the default OPENGENI_ORCHESTRATOR=temporal nothing
  * here runs.
  *
@@ -1256,7 +1256,7 @@ export async function orchestratorCoordinatorStatus(
  * lease or a timer, and turn dispatches whose outcome no loop processed.
  * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
  * Also the schedule and job halves: user schedules the Postgres engine owns
- * or is handing over (migration 1888's claims table) and pg-boss jobs not yet
+ * or is handing over (migration 1897's claims table) and pg-boss jobs not yet
  * finished (created, retry or active). This is the Postgres-owned drain check
  * (the gauge `opengeni_orchestrator_postgres_owned_work`): before an image
  * rollback below the release that added the engine, every count must be 0.
@@ -1302,7 +1302,7 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
 
 /**
  * Rows from the pg-boss job table of this connection's data schema (the
- * schema migration 1887 creates: opengeni_jobs for public, otherwise
+ * schema migration 1896 creates: opengeni_jobs for public, otherwise
  * `<schema>_jobs`; orchestratorJobsSchema computes the same). No rows while
  * the table does not exist.
  */
@@ -1548,7 +1548,7 @@ export async function orchestratorTemporalDrainCounts(
 
 /**
  * The schedule half of the drain check: scheduled tasks recorded as owned by
- * Temporal, or with a handover in progress (migration 1888's content-free
+ * Temporal, or with a handover in progress (migration 1897's content-free
  * claims table). Tasks with no orchestration row at all are Temporal's too;
  * those only Temporal's schedule list shows, so the gauge also counts
  * `scheduled-task-*` Temporal Schedules.
@@ -1564,7 +1564,7 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 
 /**
  * Whether the Postgres engine ran on this database. Only a missing table
- * (SQLSTATE 42P01: migration 1886 not applied yet) means "no marker"; any
+ * (SQLSTATE 42P01: migration 1895 not applied yet) means "no marker"; any
  * other error is thrown, so a process never settles on Temporal only (unfenced
  * and not draining) because of a transient failure.
  */

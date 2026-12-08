@@ -57,15 +57,17 @@ gcloud auth application-default login          # or GOOGLE_APPLICATION_CREDENTIA
 terraform init
 terraform apply
 terraform output url                           # answers about 4 minutes later
-eval "$(terraform output -raw access_key_command)"   # the access key
+eval "$(terraform output -raw setup_code_command)"   # the setup code
 ```
+
+Open the url, choose Create account with `admin_email` and a password, and
+enter the setup code. The code is asked for only while no account exists.
 
 A host builds the sandbox image when a chat first asks for it, which takes
 a few minutes. If a chat right after install fails with "no such image:
 opengeni", ask again about 4 minutes later.
 
-The web app asks for the access key once. API clients send it as
-`x-opengeni-access-key`. Each machine's sync logs to
+Each machine's sync logs to
 `/var/log/opengeni-sync.log`, the stack's install to
 `/var/log/opengeni-stack-init.log`, and each host to
 `/var/log/compute-host-init.log`. `/var/log/opengeni-init.times` has the
@@ -113,8 +115,8 @@ one.
 Each machine has its own service account with only what it needs. A host
 can read its own bundle, configuration and certificate secret, and write
 archives under `fleet/` in the bucket. The stack can read and write the
-hosts' certificate secrets and the access key. No service account keys are
-created. On a machine that runs sandboxes, the host agent drops guest
+hosts' certificate secrets and the setup code. No service account keys
+are created. On a machine that runs sandboxes, the host agent drops guest
 traffic to the metadata server (IPv4 and IPv6), so no sandbox can use a
 machine's service account. Machines boot with Shielded VM (secure boot,
 vTPM, integrity monitoring). Guest attributes are on: the host agent
@@ -134,11 +136,31 @@ certificate with an instance identity token, so nothing is issued by hand.
 
 ## Limits
 
-- One access key: whoever has the key is the one built-in person.
-  `allowed_cidrs` limits who reaches the URL at all. Per-person sign-in
-  needs further configuration (email delivery, sign-in providers). To
-  rotate the key, add a new version to its secret; within 5 minutes the
-  machine applies it and restarts the app.
+- Sign-in: only `admin_email` can sign up with email and a password,
+  because the stack sends no email, so nothing would prove a colleague owns
+  the address they sign up with (`docs/self-hosting.md#email`); this module
+  does not set up email yet. To let colleagues in, set `microsoft_sign_in`
+  (register the redirect URI in its description) and your company's domain
+  in `allowed_email_domains`: Microsoft proves they own the address, and
+  `only_microsoft_sign_up` makes Microsoft the only way to create an
+  account. Both need an `opengeni_ref` and images from main after they
+  landed. `allowed_cidrs` limits who reaches the URL at all. To change
+  the setup code before the first account exists, add a new version (16 or
+  more letters, digits or symbols, no spaces) to its secret; within 5
+  minutes the machine applies it. A value the app would refuse is replaced
+  by the current code. Installs made with the earlier access key start
+  again with no accounts after this upgrade, and their chats are not
+  carried over.
+- GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
+  GitHub App's webhooks to it. Repositories still connect and agents still
+  work on them; events such as new pull requests don't reach Opengeni. Run
+  the commands **Create app** shows on the stack machine, after `sudo -i`.
+  **Create app** needs an `opengeni_ref` and images from main after it
+  landed; with the pinned build in `terraform.tfvars.example`, create the
+  GitHub App by hand (`docs/self-hosting.md#github-on-a-self-hosted-install`).
+- Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
+  stack answers only for `allowed_cidrs`, so the Slack bot doesn't work here
+  and the stack doesn't offer **Create Slack app**.
 - Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
   reboots, its sandboxes are back in under a minute, but compute-control
   accepts the host again only about 2 minutes later. For autoscaled hosts

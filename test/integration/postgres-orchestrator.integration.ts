@@ -937,7 +937,7 @@ describe("Postgres orchestrator", () => {
       );
       const target = { ...scope(), workflowId: `session-${crypto.randomUUID()}`, taskQueue };
       await signalOrchestratorSession(db, { ...target, kind: "queueChanged", start: true });
-      await rawRows(db, sql`analyze orchestrator_sessions, orchestrator_turn_dispatches`);
+      await database.analyze("orchestrator_sessions", "orchestrator_turn_dispatches");
       // Plans are checked as the driver runs them after a few executions:
       // prepared, generic (bound values do not steer the index choice).
       const rowsVisited = async (parameters: string, statement: string, values: string[]) => {

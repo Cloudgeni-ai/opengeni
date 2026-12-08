@@ -279,6 +279,8 @@ export function microsoftAccountKey(claims: Pick<MicrosoftIdClaims, "tid" | "oid
 export type MicrosoftProviderDeps = {
   /** Whether an organization's Entra SSO lists this email's domain. */
   ssoDomain?: (email: string) => Promise<boolean>;
+  /** Whether the deployment admits this email only by its domain (`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS`). */
+  domainAdmissionOnly?: (email: string) => boolean;
   keys?: Parameters<typeof jwtVerify>[1];
 };
 
@@ -340,7 +342,9 @@ export function managedMicrosoftProviderOptions(
  *   for a member without a mail address, the sign-in name (a UPN, always in
  *   a tenant-verified domain). A guest (`acct` 1) never.
  * - Personal: Microsoft confirmed the address, except in a domain an
- *   organization's Entra SSO covers, which only that tenant vouches for.
+ *   organization's Entra SSO covers, which only that tenant vouches for, or
+ *   at an address the deployment admits only by its domain: a personal
+ *   account made with a company address keeps working after its owner leaves.
  */
 async function microsoftEmailVerified(
   claims: MicrosoftIdClaims,
@@ -349,6 +353,7 @@ async function microsoftEmailVerified(
 ): Promise<boolean> {
   if (email === undefined || claims.acct === 1 || claims.acct === "1") return false;
   if (claims.tid === MICROSOFT_CONSUMER_TENANT_ID) {
+    if (deps.domainAdmissionOnly?.(email)) return false;
     return !((await deps.ssoDomain?.(email).catch(() => true)) ?? false);
   }
   if (typeof claims.email === "string" && claims.email.trim()) return edovTrue(claims.xms_edov);

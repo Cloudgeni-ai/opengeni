@@ -729,6 +729,12 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  claimScheduledTaskFire,
+  markScheduledTaskTemporalSpecSynced,
+  SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
+  type ScheduledTaskFireClaim,
+} from "./scheduled-task-fire-state";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,
@@ -1565,6 +1571,7 @@ export * from "./oauth-grant-siblings";
 import { oauthGrantReauthSiblings } from "./oauth-grant-siblings";
 export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
+export * from "./connection-oauth-client";
 export * from "./generated-images";
 export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
@@ -1804,6 +1811,7 @@ import {
   type ConnectionTokenResolverOptions,
 } from "./connection-token-resolver";
 import { resolveAcceptedConnectionUse } from "./connection-authority";
+import { parseConnectionOAuthClient, type ConnectionOAuthClient } from "./connection-oauth-client";
 
 function parsedPersonalConnectionDelegations(
   value: unknown,
@@ -8336,6 +8344,11 @@ export type CreateConnectionInput = {
   accountIdentityKey?: string | null;
   /** The person's own name for the connection (already normalized). */
   label?: string | null;
+  /**
+   * OAuth connections: the client their refresh authenticates with. Only the
+   * server's own connect flows pass it; see connection-oauth-client.ts.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   createdBySubjectId?: string | null;
   updatedBySubjectId?: string | null;
 };
@@ -8424,6 +8437,12 @@ export type UpdateConnectionInput = {
   vouchedAccountIdentityKey?: string | null;
   /** Rename: display only, so it changes neither `version` nor authority. */
   label?: string | null;
+  /**
+   * The OAuth client the credential refreshes with (connection-oauth-client.ts).
+   * Undefined keeps the stored one, unless the update replaces the credential:
+   * a credential the writer did not bind to a client loses the binding.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   updatedBySubjectId?: string | null;
 };
 
@@ -14061,6 +14080,7 @@ async function createConnectionInScope(
       metadata: input.metadata ?? {},
       accountIdentityKey: input.accountIdentityKey ?? null,
       label: input.label ?? null,
+      oauthClient: input.oauthClient ?? null,
       createdBySubjectId: input.createdBySubjectId ?? null,
       updatedBySubjectId: input.updatedBySubjectId ?? input.createdBySubjectId ?? null,
     })
@@ -14812,6 +14832,7 @@ export async function persistProviderOAuthConnection(
           accountIdentityKey,
           // Matched on the same provider principal: the same account.
           previousAccountIdentityKey: accountIdentityKey,
+          ...(input.oauthClient !== undefined ? { oauthClient: input.oauthClient } : {}),
           metadata: {
             ...existing.metadata,
             ...(input.metadata ?? {}),
@@ -15040,6 +15061,11 @@ async function updateConnectionInScope(
         ? { accountIdentityKey: null }
         : {}),
     ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.oauthClient !== undefined
+      ? { oauthClient: input.oauthClient }
+      : input.credentialEncrypted !== undefined
+        ? { oauthClient: null }
+        : {}),
     ...(input.updatedBySubjectId !== undefined
       ? { updatedBySubjectId: input.updatedBySubjectId }
       : {}),
@@ -19280,6 +19306,7 @@ export async function loadConnectionCredentialForBroker(
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
         lastError: row.lastError,
+        oauthClient: parseConnectionOAuthClient(row.oauthClient),
       };
     },
   );
