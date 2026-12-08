@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+
 import { Button } from "@opengeni/react/ui/button";
 import { DetailFact, DetailFacts } from "@opengeni/react/ui/detail-sheet";
 import type { ScheduledTask, ScheduledTaskAccountPlan } from "@opengeni/react/app/types";
@@ -104,7 +106,30 @@ export function ScheduleAccounts(props: {
         return (
           <DetailFact
             key={connector.id}
-            label={label}
+            label={
+              // The address goes under the name and wraps after a dot, so a
+              // long domain never runs into the account beside it.
+              <span className="block [overflow-wrap:anywhere]">
+                {connector.name}
+                {connector.address ? (
+                  <>
+                    <span className="sr-only"> · </span>
+                    <span className="block">
+                      {connector.address.split(".").map((part, index) => (
+                        <Fragment key={index}>
+                          {index > 0 ? (
+                            <>
+                              .<wbr />
+                            </>
+                          ) : null}
+                          {part}
+                        </Fragment>
+                      ))}
+                    </span>
+                  </>
+                ) : null}
+              </span>
+            }
             action={
               row.reconnect ? (
                 onReconnect ? (
