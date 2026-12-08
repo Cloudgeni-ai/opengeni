@@ -337,14 +337,14 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
     ["forget", "note", null, null],
     // Reserving and forgetting objects need the exact ids the operator deletes.
     ["reserve", "ops job 123", null, jobA],
-    ["release", "ops job 123", null, jobA],
     ["deleted", "removed by ops job", null, jobA],
     ["deleted", "removed by ops job", [main[0]!.id, null], jobA],
     ["deleted", "removed by ops job", [], jobA],
     // ...and the reservation id of the job.
     ["reserve", "ops job 123", [main[0]!.id], null],
-    ["release", "ops job 123", [main[0]!.id], null],
     ["deleted", "removed by ops job", [main[0]!.id], null],
+    // A reservation is one way: nothing hands a reserved checkpoint back.
+    ["release", "ops job 123", [main[0]!.id], jobA],
   ] as const) {
     await expect(
       resolveAsOwner(key, resolution, note, ids as (string | null)[] | null, reservation),
@@ -413,56 +413,53 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
     resolveAsOwner(key, "requeue", "credential owns main again", [main[0]!.id]),
   ).rejects.toMatchObject({ code: "22023" });
 
-  // Another job's reservation id releases or records nothing.
-  for (const resolution of ["release", "deleted"]) {
+  // Another job can neither reserve nor record a checkpoint job A reserved.
+  for (const resolution of ["reserve", "deleted"]) {
     await expect(
       resolveAsOwner(key, resolution, "ops job 456", [main[1]!.id], jobB),
     ).rejects.toMatchObject({ code: "22023" });
   }
-  // A delete that did not happen is released back to delete_fenced.
-  expect(await resolveAsOwner(key, "release", "ops job 123 skipped it", [main[1]!.id], jobA)).toBe(
-    1,
-  );
-  expect(await row(main[1]!.id)).toMatchObject({
-    state: "delete_fenced",
-    last_delete_error: "released back to delete_fenced: ops job 123 skipped it",
-  });
-  expect(await resolveAsOwner(key, "release", "ops job 123 skipped it", [main[1]!.id], jobA)).toBe(
-    0,
-  );
-  // Job B reserves it next; job A's release, retried after its answer was
-  // lost, must not clear B's reservation while B deletes the object.
-  expect(await resolveAsOwner(key, "reserve", "ops job 456", [main[1]!.id], jobB)).toBe(1);
-  await expect(
-    resolveAsOwner(key, "release", "ops job 123 skipped it", [main[1]!.id], jobA),
-  ).rejects.toMatchObject({ code: "22023" });
   expect(await row(main[1]!.id)).toMatchObject({
     state: "delete_reserved",
-    last_delete_error: "reserved for deletion outside GC: ops job 456",
+    last_delete_error: "reserved for deletion outside GC: ops job 123",
   });
-  expect(await resolveAsOwner(key, "release", "ops job 456 skipped it", [main[1]!.id], jobB)).toBe(
-    1,
-  );
-  expect(await resolveAsOwner(key, "deleted", "removed by ops job 123", [main[0]!.id], jobA)).toBe(
-    1,
-  );
-  expect(await resolveAsOwner(key, "deleted", "removed by ops job 123", [main[0]!.id], jobA)).toBe(
-    0,
-  );
-  expect(await row(main[0]!.id)).toMatchObject({
-    state: "deleted",
-    delete_after: null,
-    last_delete_error: "deleted outside GC after delete_fenced: removed by ops job 123",
-  });
-  expect(await resolveAsOwner(key, "requeue", "credential owns main again", null)).toBe(1);
-  for (const requeued of main.slice(1)) {
-    expect(await row(requeued.id)).toMatchObject({
-      state: "delete_pending",
-      delete_attempts: 0,
-      delete_fence_refusals: 0,
-      last_delete_error: "requeued after delete_fenced: credential owns main again",
+  expect(
+    await resolveAsOwner(
+      key,
+      "deleted",
+      "removed by ops job 123",
+      [main[0]!.id, main[1]!.id],
+      jobA,
+    ),
+  ).toBe(2);
+  // Repeating it after a lost answer, or replaying the reserve, changes nothing.
+  expect(
+    await resolveAsOwner(
+      key,
+      "deleted",
+      "removed by ops job 123",
+      [main[0]!.id, main[1]!.id],
+      jobA,
+    ),
+  ).toBe(0);
+  expect(await resolveAsOwner(key, "reserve", "ops job 123", [main[0]!.id], jobA)).toBe(0);
+  await expect(
+    resolveAsOwner(key, "reserve", "ops job 123", [main[0]!.id, main[2]!.id], jobA),
+  ).rejects.toMatchObject({ code: "22023" });
+  for (const deleted of main.slice(0, 2)) {
+    expect(await row(deleted.id)).toMatchObject({
+      state: "deleted",
+      delete_after: null,
+      last_delete_error: "deleted outside GC after delete_fenced: removed by ops job 123",
     });
   }
+  expect(await row(main[2]!.id)).toMatchObject({
+    state: "delete_pending",
+    delete_attempts: 0,
+    delete_fence_refusals: 0,
+    last_delete_error: "requeued after delete_fenced: credential owns main again",
+  });
+  expect(await resolveAsOwner(key, "requeue", "credential owns main again", null)).toBe(0);
   expect((await row(other.id)).state).toBe("delete_fenced");
   expect(
     await shared.admin`SELECT 1 FROM opengeni_private.maintenance_claim_capabilities`,
@@ -475,12 +472,7 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
     limit: 500,
     claimTtlMs: 60_000,
   });
-  expect(claims.map((claim) => claim.id).sort()).toEqual(
-    main
-      .slice(1)
-      .map((a) => a.id)
-      .sort(),
-  );
+  expect(claims.map((claim) => claim.id)).toEqual([main[2]!.id]);
   for (const claim of claims) {
     expect(
       await settleSandboxCheckpointArtifactGc(app.db, {
@@ -491,7 +483,53 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
       }),
     ).toBe(true);
   }
-  for (const deleted of main.slice(1)) expect((await row(deleted.id)).state).toBe("deleted");
+  expect((await row(main[2]!.id)).state).toBe("deleted");
+});
+
+test("an identical resolve running while the first is in flight succeeds without changing anything again", async () => {
+  const fenced = [
+    await artifact("main", { state: "delete_fenced", attempts: 7, refusals: 5 }),
+    await artifact("main", { state: "delete_fenced", attempts: 7, refusals: 5 }),
+  ];
+  const key = fenced[0]!.key;
+  const ids = fenced.map((fencedArtifact) => fencedArtifact.id);
+  const job = crypto.randomUUID();
+  expect(await resolveAsOwner(key, "reserve", "ops job 789", ids, job)).toBe(2);
+  const second = postgres(shared.ownerUrl, {
+    max: 1,
+    onnotice: () => undefined,
+    connection: { search_path: shared.schema },
+  });
+  try {
+    let finishFirst!: () => void;
+    const firstHeld = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    let firstMoved!: () => void;
+    const moved = new Promise<void>((resolve) => {
+      firstMoved = resolve;
+    });
+    const first = owner.begin(async (tx) => {
+      const [result] = await tx<{ changed: number }[]>`
+        SELECT opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(
+          ${key}, 'deleted', 'removed by ops job 789', ${ids}::uuid[], ${job}::uuid) AS changed`;
+      firstMoved();
+      await firstHeld;
+      return result!.changed;
+    });
+    await moved;
+    // The retry waits on the first call's row locks, then finds its work done.
+    const retry = second<{ changed: number }[]>`
+      SELECT opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(
+        ${key}, 'deleted', 'removed by ops job 789', ${ids}::uuid[], ${job}::uuid) AS changed`;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    finishFirst();
+    expect(await first).toBe(2);
+    expect((await retry)[0]!.changed).toBe(0);
+  } finally {
+    await second.end();
+  }
+  for (const deleted of fenced) expect((await row(deleted.id)).state).toBe("deleted");
 });
 
 test("registering the same provider object never revives a fenced or reserved checkpoint, only a failed one", async () => {

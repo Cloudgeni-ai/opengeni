@@ -234,15 +234,15 @@ skips sandbox enrollments, and machine routes list machines only.
   `'requeue'` hands them back to GC once this deployment's credential owns
   the binding again. To delete the objects instead, with the credential that
   owns them: `'reserve'` the named checkpoints first (state
-  `delete_reserved`, which nothing else moves, so none can become live while
-  its object is deleted), delete the objects, then record `'deleted'` for
-  those ids so the ledger prunes them like other deleted checkpoints, or
-  `'release'` them back to `delete_fenced` if the delete did not happen.
-  Reserve, deleted and release require the ids and a reservation id the job
-  picks (a fresh uuid): deleted and release act only on checkpoints reserved
-  under it, so a retried call never touches a newer reservation, and
-  repeating a call is a no-op for checkpoints it already moved. Never delete
-  them with another credential.
+  `delete_reserved`, which nothing else moves and nothing hands back, so none
+  can become live again), delete the objects, then record `'deleted'` for
+  those ids so the ledger prunes them like other deleted checkpoints. Reserve
+  only what the job deletes; deleting an object that is already gone
+  succeeds, so a job that failed part way is finished by running its delete
+  again. Reserve and deleted require the ids and a reservation id the job
+  picks (a fresh uuid); deleted records only checkpoints reserved under it,
+  and repeating a call, even while the first still runs, succeeds without
+  changing anything again. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,

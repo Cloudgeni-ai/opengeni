@@ -49,21 +49,21 @@
 --     cannot become live while its object is being deleted.
 --   'deleted' then records that the named reserved objects were deleted, so
 --     the ledger forgets them through the normal tombstone prune.
---   'release' hands reserved artifacts back to delete_fenced if the delete
---     did not happen.
--- All require a note, kept in last_delete_error; reserve, deleted and
--- release require the artifact ids, so artifacts fenced after the operator
--- listed them are never touched unseen and one operator never releases
--- another's reservation. Named ids must all be artifacts of that
--- binding in the state the resolution starts from, or nothing changes and it
--- raises. A provider-object re-registration, which revives a failed
--- artifact, is refused for a fenced or reserved one.
--- Reserve, deleted and release also require a reservation id the operator
--- picks (a fresh uuid per job), kept in delete_reservation: reserve stores
--- it, and deleted and release only act on artifacts reserved under that id.
--- So a retried release or deleted whose first call committed cannot touch a
--- newer reservation of the same artifact. Repeating a call with the same
--- reservation id is a no-op for artifacts it already moved.
+--   A reservation is one way: nothing hands a reserved artifact back, so it
+--     can never become live again, and an operator reserves only what the
+--     job deletes (deleting an object that is already gone succeeds, so a
+--     failed job is finished by running its delete again).
+-- All require a note, kept in last_delete_error; reserve and deleted require
+-- the artifact ids, so artifacts fenced after the operator listed them are
+-- never touched unseen, and a reservation id the job picks (a fresh uuid),
+-- kept in delete_reservation: reserve stores it and deleted only records
+-- artifacts reserved under it. Named ids must all be artifacts of that
+-- binding in the state the resolution starts from, or already moved by it
+-- under the same reservation, or nothing changes and it raises; so
+-- repeating a call whose answer was lost, even while the first still runs,
+-- succeeds without changing anything again. A provider-object
+-- re-registration, which revives a failed artifact, is refused for a fenced
+-- or reserved one.
 --
 -- Existing delete_failed artifacts whose last error is that refusal and that
 -- had at least 5 attempts become delete_fenced here, inside the owner-visible
@@ -197,7 +197,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       maintenance_claim uuid;
       changed integer;
       named integer;
-      already integer := 0;
+      done integer;
       from_state text;
       to_state text;
     BEGIN
@@ -206,8 +206,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       THEN
         RAISE EXCEPTION 'a provider binding key is required' USING ERRCODE = '22023';
       END IF;
-      IF p_resolution IS NULL OR p_resolution NOT IN ('requeue', 'reserve', 'deleted', 'release') THEN
-        RAISE EXCEPTION 'resolution must be requeue, reserve, deleted or release' USING ERRCODE = '22023';
+      IF p_resolution IS NULL OR p_resolution NOT IN ('requeue', 'reserve', 'deleted') THEN
+        RAISE EXCEPTION 'resolution must be requeue, reserve or deleted' USING ERRCODE = '22023';
       END IF;
       IF p_note IS NULL OR pg_catalog.length(pg_catalog.btrim(p_note)) NOT BETWEEN 1 AND 1000 THEN
         RAISE EXCEPTION 'a note of 1 to 1000 characters is required' USING ERRCODE = '22023';
@@ -219,11 +219,11 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         RAISE EXCEPTION 'artifact ids must be null or name 1 to 1000 artifacts, none null'
           USING ERRCODE = '22023';
       END IF;
-      IF p_resolution IN ('reserve', 'deleted', 'release') AND p_artifact_ids IS NULL THEN
+      IF p_resolution IN ('reserve', 'deleted') AND p_artifact_ids IS NULL THEN
         RAISE EXCEPTION '%% needs the ids of the artifacts it applies to', p_resolution
           USING ERRCODE = '22023';
       END IF;
-      IF p_resolution IN ('reserve', 'deleted', 'release') AND p_reservation IS NULL THEN
+      IF p_resolution IN ('reserve', 'deleted') AND p_reservation IS NULL THEN
         RAISE EXCEPTION '%% needs the reservation id', p_resolution
           USING ERRCODE = '22023';
       END IF;
@@ -232,24 +232,13 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       to_state := CASE p_resolution
         WHEN 'requeue' THEN 'delete_pending'
         WHEN 'reserve' THEN 'delete_reserved'
-        WHEN 'deleted' THEN 'deleted'
-        ELSE 'delete_fenced'
+        ELSE 'deleted'
       END;
       SELECT pg_catalog.count(DISTINCT named_id)::integer INTO named
       FROM pg_catalog.unnest(p_artifact_ids) named_id;
 
       maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
       PERFORM pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);
-      -- Artifacts an earlier call under the same reservation already moved
-      -- count as done, so the operator can repeat a call whose answer was lost.
-      IF p_resolution <> 'requeue' THEN
-        SELECT pg_catalog.count(*)::integer INTO already
-        FROM %1$I.sandbox_checkpoint_artifacts artifact
-        WHERE artifact.state = to_state
-          AND artifact.provider_binding_key = p_provider_binding_key
-          AND artifact.delete_reservation = p_reservation
-          AND artifact.id = ANY (p_artifact_ids);
-      END IF;
       UPDATE %1$I.sandbox_checkpoint_artifacts artifact SET
         state = to_state,
         delete_after = CASE p_resolution WHEN 'requeue' THEN pg_catalog.now() ELSE null END,
@@ -267,8 +256,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
           CASE p_resolution
             WHEN 'requeue' THEN 'requeued after delete_fenced: '
             WHEN 'reserve' THEN 'reserved for deletion outside GC: '
-            WHEN 'deleted' THEN 'deleted outside GC after delete_fenced: '
-            ELSE 'released back to delete_fenced: '
+            ELSE 'deleted outside GC after delete_fenced: '
           END || pg_catalog.btrim(p_note),
           4000
         ),
@@ -276,11 +264,25 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       WHERE artifact.state = from_state
         AND artifact.provider_binding_key = p_provider_binding_key
         AND (p_artifact_ids IS NULL OR artifact.id = ANY (p_artifact_ids))
-        AND (p_resolution IN ('requeue', 'reserve') OR artifact.delete_reservation = p_reservation);
+        AND (p_resolution <> 'deleted' OR artifact.delete_reservation = p_reservation);
       GET DIAGNOSTICS changed = ROW_COUNT;
-      IF p_artifact_ids IS NOT NULL AND changed + already <> named THEN
+      -- Counted in a new statement, after the UPDATE: it sees what this call
+      -- moved and what an identical call committed first, whose rows the
+      -- UPDATE waited for and then skipped.
+      IF p_resolution <> 'requeue' THEN
+        SELECT pg_catalog.count(*)::integer INTO done
+        FROM %1$I.sandbox_checkpoint_artifacts artifact
+        WHERE (artifact.state = to_state
+            OR (p_resolution = 'reserve' AND artifact.state = 'deleted'))
+          AND artifact.provider_binding_key = p_provider_binding_key
+          AND artifact.delete_reservation = p_reservation
+          AND artifact.id = ANY (p_artifact_ids);
+      ELSE
+        done := changed;
+      END IF;
+      IF p_artifact_ids IS NOT NULL AND done <> named THEN
         RAISE EXCEPTION '%% of the %% named artifacts are not %% artifacts of that binding and reservation; nothing changed',
-          named - changed - already, named, from_state
+          named - done, named, from_state
           USING ERRCODE = '22023';
       END IF;
       IF maintenance_claim IS NOT NULL THEN
