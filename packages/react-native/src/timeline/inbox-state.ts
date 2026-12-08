@@ -151,8 +151,8 @@ export function useNativeInbox(
         try {
           const stream = open.call(client, liveWorkspaceId, {
             signal: current.signal,
-            onStateChange: (state) => {
-              if (state === "live") {
+            onStateChange: (streamState) => {
+              if (streamState === "live") {
                 // Back after a drop: what changed meanwhile was not hinted.
                 if (wasLive && lost) reread(Math.random() * LIVE_RECONNECT_REREAD_JITTER_MS);
                 wasLive = true;

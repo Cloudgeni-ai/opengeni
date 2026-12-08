@@ -175,7 +175,10 @@ function liveInboxClient() {
 
 test("a live inbox hint re-reads at once, and the stream stops with the hook", async () => {
   const live = liveInboxClient();
-  const hook = await renderHook(() => useNativeInbox(live.client, { liveWorkspaceId: "w1" }));
+  const hook = await renderHook(
+    () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+    undefined,
+  );
   await act(async () => {
     await Bun.sleep(10);
   });
@@ -193,7 +196,10 @@ test("the live stream coming back after a drop re-reads once; its first connect 
   const random = spyOn(Math, "random").mockReturnValue(0);
   try {
     const live = liveInboxClient();
-    const hook = await renderHook(() => useNativeInbox(live.client, { liveWorkspaceId: "w1" }));
+    const hook = await renderHook(
+      () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+      undefined,
+    );
     await act(async () => {
       await Bun.sleep(10);
     });
@@ -212,7 +218,10 @@ test("the live stream coming back after a drop re-reads once; its first connect 
 
 test("without a workspace no live stream opens", async () => {
   const live = liveInboxClient();
-  const hook = await renderHook(() => useNativeInbox(live.client, { liveWorkspaceId: null }));
+  const hook = await renderHook(
+    () => useNativeInbox(live.client, { liveWorkspaceId: null }),
+    undefined,
+  );
   await act(async () => {
     await Bun.sleep(10);
     live.hint();
