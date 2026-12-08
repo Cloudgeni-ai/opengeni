@@ -15,6 +15,8 @@ test("the signed-in account is the provider's identity only, never the person's 
   expect(connectionSignedInAccountLabel({ slackUserName: "ana", slackTeamName: "Acme" })).toBe(
     "ana · Acme",
   );
+  // A team alone is not an account.
+  expect(connectionSignedInAccountLabel({ slackTeamName: "Acme", label: "Work Slack" })).toBeNull();
   // No identity: null, never a fallback such as "<service> account".
   expect(connectionSignedInAccountLabel({ mcpUrl: "https://x.example/mcp" })).toBeNull();
   expect(connectionSignedInAccountLabel({ email: "   " })).toBeNull();

@@ -251,16 +251,12 @@ describe("scheduled task account plan", () => {
 
   // Two connectors of one service read the same by name; the address and a
   // signed-out state tell them apart and say what to do.
-  const signedOut = (
-    canonicalServerId: string,
-    connectionId: string,
-    status: "needs_reauth" | "error" = "needs_reauth",
-  ) => ({
+  const signedOut = (canonicalServerId: string, connectionId: string) => ({
     canonicalServerId,
     connectionId,
     accountLabel: `${connectionId}@contoso.com`,
     subjectScope: "subject" as const,
-    status,
+    status: "needs_reauth" as const,
   });
 
   test("an expired sign-in reads as signed out, with the account and the connector's address", () => {
@@ -315,7 +311,7 @@ describe("scheduled task account plan", () => {
       pins: [{ serverId: "gmail", connectionId: "billing" }],
       bindings: [account("gmail", "personal")],
       names,
-      signedOut: [signedOut("gmail", "billing", "error"), signedOut("gmail", "other")],
+      signedOut: [signedOut("gmail", "billing"), signedOut("gmail", "other")],
     });
     expect(plan.connectors[0]).toMatchObject({
       state: "signed_out",
@@ -323,7 +319,7 @@ describe("scheduled task account plan", () => {
       accounts: [],
       unavailablePins: [{ connectionId: "billing" }],
       signedOutAccounts: [
-        { connectionId: "billing", label: "billing@contoso.com", status: "error" },
+        { connectionId: "billing", label: "billing@contoso.com", status: "needs_reauth" },
       ],
     });
     expect(plan.connectors[0]).not.toHaveProperty("address");

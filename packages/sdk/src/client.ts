@@ -3519,6 +3519,12 @@ export class OpenGeniClient {
       sessionId?: string;
       /** Only automations whose runs are chats with this agent. */
       agentId?: string;
+      /**
+       * Extra per-automation data to add to each one. `runSummary`: its recent
+       * run history (`ScheduledTask.runSummary`). Servers that predate it
+       * ignore it.
+       */
+      include?: ReadonlyArray<"runSummary">;
     } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
@@ -3530,6 +3536,7 @@ export class OpenGeniClient {
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+        ...(options.include?.length ? { include: options.include.join(",") } : {}),
       },
     );
   }

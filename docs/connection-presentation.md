@@ -227,8 +227,8 @@ an account that needs it.
 
 Each listed connection (and `GET .../connections/:id`) also carries
 `accountLabel`: who it is signed in as, as the provider reported it at connect
-or refresh time (email or name, plus its team or workspace), or `null` when
-the provider gave none. It is read from metadata the same readers already
+or refresh time (the user's email or name, plus its team or workspace), or
+`null` when the provider named no user (a team alone is not an account). It is read from metadata the same readers already
 receive and never falls back to a name the person gave the connection. Older
 connections stay `null` until reconnected; nothing calls providers to fill it.
 

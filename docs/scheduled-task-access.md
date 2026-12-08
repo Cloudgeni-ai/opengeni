@@ -307,11 +307,13 @@ surfaces are not listed), it says:
   service can be told apart. Only a plain domain is ever sent, never a URL,
   since some URLs carry keys.
 - `state`: the one thing that explains the connector. `ready`; `signed_out`
-  (an account a run would use stopped working: its sign-in expired or was
-  revoked at the provider, or its refresh failed); `pin_unavailable` (a pinned
-  account is gone for another reason); `not_connected`. A signed-out pin wins
-  over a pin that is simply gone; in `default` mode a working account is
-  `ready` even beside a signed-out one. Readers tolerate new values.
+  (an account a run would use stopped working: its sign-in expired, was
+  revoked at the provider or could not be refreshed, status `needs_reauth`);
+  `pin_unavailable` (a pinned account is gone for another reason);
+  `not_connected`. A signed-out pin wins over a pin that is simply gone. In
+  `default` mode the connector is `ready` whenever any account works, even
+  beside a signed-out one (still named in `signedOutAccounts`). Readers
+  tolerate new values.
 - `signedOutAccounts`: those signed-out accounts, labelled like `accounts`:
   in `default` mode every one of the owner's (and shared ones) for the
   connector, in `pinned` mode only pinned ones. They are found with the same
@@ -330,37 +332,48 @@ advisory: a failure omits the field and never fails the read.
 The schedule page shows it as an Accounts section. A pin that can no longer
 be used offers "Use current accounts", which sends the remaining pins with the
 page's `expectedExecutionDigest`; a working pin changes only in the editor.
-A row names its connector with its address ("Microsoft Dynamics ·
-contoso.crm4.dynamics.com"); a signed-out one names the account, says
-"Signed out" once and offers Reconnect, which opens Connections.
+A row names its connector, with its address when another connector in the
+plan has the same name ("Microsoft Dynamics · contoso.crm4.dynamics.com"). A
+signed-out one names the account and says "Signed out" once. It offers
+Reconnect, which opens Connections, when the viewer can sign that account in
+again (their own always, a shared one with `connections:write`); a signed-out
+pin also keeps "Use current accounts" for the owner who can edit.
 
 ## Run history on each automation
 
-List and get reads (and the write responses that return a task) add a
-read-only `runSummary`, read for the whole page in one statement from the run
-records: `recent` counts the newest 20 finished runs (`succeeded`, `failed`,
-`skipped`; the success rate is `succeeded / (succeeded + failed)`), `lastRun`
-is the newest run of any status, and `lastFailure` the newest failed run
-among the newest 100. Each run names its `status`, `triggerType`, `firedAt`,
-`completedAt` and stable `error` reason code, as the runs list does; never its
-session. Like blockers it is advisory: a failed read omits it. The Automations
-list takes Last run from it instead of reading each automation's runs, and a
-failed newest run explains itself on hover; an older server without it still
-gets one run read per automation.
+A single automation's get, update, pause and resume responses add a read-only
+`runSummary`; the list adds it only when asked with `include=runSummary`
+(`listScheduledTasks(workspaceId, { include: ["runSummary"] })`), so readers
+that don't show run history don't pay for it. It is read for the whole page in
+one statement from the run records: `recent` counts the newest 20 finished
+runs (`succeeded`, `failed`, `skipped`; the success rate is
+`succeeded / (succeeded + failed)`), `lastRun` is the newest run of any status,
+and `lastFailure` the newest failed run among those counted runs. Each run
+names its `status`, `triggerType`, `firedAt`, `completedAt` and stable `error`
+reason code, as the runs list does; never its session. Like blockers it is
+advisory: a failed read sends `runSummary: null` and never fails the read.
+
+The Automations list asks for it and takes Last run from it instead of reading
+each automation's runs; a failed newest run explains itself on hover. Only
+when the field is absent (an older server) does the list read each
+automation's newest run; a `null` summary leaves Last run unknown until the
+next poll, so a struggling database gets no extra load.
 
 ## Counts of what needs the person
 
 `GET /v1/workspaces/:workspaceId/attention-counts` returns
 `{ connections, automations }`, each counting only what the reader may fix:
-`connections` whose sign-in stopped working (`needs_reauth` or `error`), the
-person's own (with `connections:personal`) plus shared ones (with
-`connections:write`), as the connections list shows them; and `automations`
-they own (or, for a service with `scheduled_tasks:manage`, ownerless ones)
-that paused themselves or were flagged as blocked (as `blocker` shows), or that
-are active with a failed newest run. A permission the reader lacks counts as
-zero. Readers tolerate new keys. The settings rail can show a count on a row
-(`count`, drawn like the Inbox's); where the counts are placed is still a
-design decision, so none is placed yet.
+`connections` whose sign-in stopped working (`needs_reauth`), the person's own
+wherever in the organization they were added (with `connections:personal`)
+plus the workspace's shared ones (with `connections:write`): the same list as
+the in-app "needs reconnecting" notice. `automations` counts the ones they own
+(or, for a service with `scheduled_tasks:manage`, ownerless ones) that paused
+themselves or were flagged as blocked (the same condition `blocker` uses), or
+that are active and whose newest finished run failed; a run still in progress
+doesn't clear it. Automations only waiting on a person or with an unusable
+pinned account are not counted; the access attention list names those. A
+permission the reader lacks counts as zero. Readers tolerate new keys. Where
+the counts are shown is still a design decision, so no page places them yet.
 
 ## The refresh is a new explicit human action
 

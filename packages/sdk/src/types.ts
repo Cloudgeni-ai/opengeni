@@ -4385,8 +4385,12 @@ export type ScheduledTask = {
   accountPlan?: ScheduledTaskAccountPlan | undefined;
   /** Read-only: why it paused itself, or why its owner was told its runs keep failing. */
   blocker?: ScheduledTaskBlocker | undefined;
-  /** Read-only, on list and get reads: its recent run history. Absent from older servers. */
-  runSummary?: ScheduledTaskRunSummary | undefined;
+  /**
+   * Read-only: its recent run history. On get, update, pause and resume; on
+   * the list with `include: ["runSummary"]`. Null when it could not be read;
+   * absent when not asked for, and from older servers.
+   */
+  runSummary?: ScheduledTaskRunSummary | null | undefined;
   /** Read-only: its event triggers and event run policy; absent without event triggers. */
   events?: ScheduledTaskEvents | undefined;
 };

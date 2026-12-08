@@ -533,7 +533,9 @@ test("signed-out accounts are the ones a run would bind if their sign-in worked,
     status: "needs_reauth" as const,
     metadata: { providerEmail: "alice@example.test" },
   };
-  const failedRefresh = { ...connection(null), status: "error" as const };
+  const sharedExpired = { ...connection(null), status: "needs_reauth" as const };
+  // Projected away from its integration backend: signing in again is not the fix.
+  const switchedBackend = { ...connection(null), status: "error" as const };
   const disconnected = { ...connection(), status: "revoked" as const };
   const otherService = {
     ...connection(),
@@ -542,13 +544,21 @@ test("signed-out accounts are the ones a run would bind if their sign-in worked,
   };
   const someoneElse = { ...connection("bob"), status: "needs_reauth" as const };
   const working = connection();
-  const connections = [expired, failedRefresh, disconnected, otherService, someoneElse, working];
+  const connections = [
+    expired,
+    sharedExpired,
+    switchedBackend,
+    disconnected,
+    otherService,
+    someoneElse,
+    working,
+  ];
   const accounts = signedOutMcpAccounts({ ...input, connections });
   expect(
     accounts.map((account) => [account.connectionId, account.status, account.subjectScope]),
   ).toEqual([
     [expired.id, "needs_reauth", "subject"],
-    [failedRefresh.id, "error", "workspace"],
+    [sharedExpired.id, "needs_reauth", "workspace"],
   ]);
   expect(accounts[0]?.accountLabel).toContain("alice@example.test");
   // None of them is ever bound: only active accounts are.

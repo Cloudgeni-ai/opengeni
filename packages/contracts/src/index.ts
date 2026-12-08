@@ -14569,7 +14569,7 @@ export type ScheduledTaskAccountPlanAccount = z.infer<typeof ScheduledTaskAccoun
 
 /**
  * One of the owner's accounts for a connector whose sign-in stopped working
- * (it expired or was revoked at the provider, or its refresh failed). A run
+ * (it expired, was revoked at the provider or could not be refreshed). A run
  * can't use it until someone signs in again.
  */
 export const ScheduledTaskAccountPlanSignedOutAccount = /* @__PURE__ */ defineSchema(() =>
@@ -14579,8 +14579,8 @@ export const ScheduledTaskAccountPlanSignedOutAccount = /* @__PURE__ */ defineSc
       label: z.string().min(1).max(512),
       /** `personal`: the schedule owner's own account. `shared`: a workspace account. */
       scope: z.enum(["personal", "shared"]),
-      /** `needs_reauth`: its sign-in expired or was revoked. `error`: its refresh failed. */
-      status: z.enum(["needs_reauth", "error"]),
+      /** `needs_reauth`: someone must sign in again. Readers must tolerate new values. */
+      status: z.enum(["needs_reauth"]),
     })
     .strict(),
 );
@@ -14590,9 +14590,12 @@ export type ScheduledTaskAccountPlanSignedOutAccount = z.infer<
 
 /**
  * Whether a run starting now could use a connector, in one word:
- * - `ready`: a run uses the accounts it should.
- * - `signed_out`: an account a run would use has stopped working; signing in
- *   again fixes it (see `signedOutAccounts`).
+ * - `ready`: a run uses the accounts it should. In `default` mode this is so
+ *   whenever any account works, even if another one is signed out (it is
+ *   still named in `signedOutAccounts`).
+ * - `signed_out`: a pinned account, or in `default` mode the only accounts a
+ *   run could use, stopped working; signing in again fixes it (see
+ *   `signedOutAccounts`).
  * - `pin_unavailable`: a pinned account is gone for another reason (for
  *   example it was disconnected).
  * - `not_connected`: there is no account to use.
@@ -14711,7 +14714,7 @@ export type ScheduledTaskRunSummaryRun = z.infer<typeof ScheduledTaskRunSummaryR
  * An automation's recent run history, read from its run records: counts over
  * its newest finished runs (at most {@link SCHEDULED_TASK_RUN_SUMMARY_WINDOW};
  * the success rate is `succeeded / (succeeded + failed)`), its newest run of
- * any status, and its newest failed run among its recent runs.
+ * any status, and its newest failed run among those counted runs.
  */
 export const ScheduledTaskRunSummary = /* @__PURE__ */ defineSchema(() =>
   z
@@ -14728,7 +14731,7 @@ export const ScheduledTaskRunSummary = /* @__PURE__ */ defineSchema(() =>
         .strict(),
       /** The newest run, whatever its status; null when it has never run. */
       lastRun: ScheduledTaskRunSummaryRun.nullable(),
-      /** The newest failed run among its recent runs; null when none failed. */
+      /** The newest failed run among the counted runs; null when none of them failed. */
       lastFailure: ScheduledTaskRunSummaryRun.nullable(),
     })
     .strict(),
@@ -14796,11 +14799,12 @@ export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
      */
     blocker: ScheduledTaskBlocker.optional(),
     /**
-     * Read-only response projection on list and get reads: its recent run
-     * history (see {@link ScheduledTaskRunSummary}). Absent when it could not
-     * be read, and from older servers.
+     * Read-only response projection: its recent run history (see
+     * {@link ScheduledTaskRunSummary}). On a single automation's get, update,
+     * pause and resume; on the list only with `include=runSummary`. Null when
+     * it could not be read; absent when not asked for, and from older servers.
      */
-    runSummary: ScheduledTaskRunSummary.optional(),
+    runSummary: ScheduledTaskRunSummary.nullable().optional(),
     /**
      * Read-only response projection: the automation's event triggers and
      * event run policy. Absent when it has no event triggers.
@@ -16599,18 +16603,19 @@ export type ListConnectionsResponse = z.infer<typeof ListConnectionsResponse>;
  * - `connections`: connections whose sign-in stopped working (they need
  *   signing in again): the person's own, plus shared ones when they may
  *   manage connections.
- * - `automations`: automations they can act on that paused themselves, were
- *   flagged because their runs keep failing, or whose newest finished run
- *   failed.
+ *   This is the same list as the in-app "needs reconnecting" notice.
+ * - `automations`: automations they own (or, for managers, ones without an
+ *   owner) that paused themselves, were flagged because their runs keep
+ *   failing, or whose newest finished run failed. Automations only waiting
+ *   on a person, or with an unusable pinned account, are not counted here;
+ *   `listScheduledTaskAccessAttention` lists those.
  * Readers must tolerate new keys.
  */
 export const WorkspaceAttentionCounts = /* @__PURE__ */ defineSchema(() =>
-  z
-    .object({
-      connections: primitives.nonnegativeInteger,
-      automations: primitives.nonnegativeInteger,
-    })
-    .passthrough(),
+  z.object({
+    connections: primitives.nonnegativeInteger,
+    automations: primitives.nonnegativeInteger,
+  }),
 );
 export type WorkspaceAttentionCounts = z.infer<typeof WorkspaceAttentionCounts>;
 

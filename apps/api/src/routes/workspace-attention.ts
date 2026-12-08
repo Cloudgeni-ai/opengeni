@@ -2,18 +2,14 @@ import { WorkspaceAttentionCounts } from "@opengeni/contracts";
 import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/personal-integration-setup";
 import {
   hasPermission,
-  INTEGRATION_BACKEND_PROJECTION_KEY,
+  listConnectionsNeedingReconnect,
   nangoBackendsFor,
-  projectConnectionsForBackends,
   requireAccessGrant,
   scheduledTaskAttentionScope,
   type ApiRouteDeps,
 } from "@opengeni/core";
-import { countScheduledTasksNeedingAttention, listConnectionsMetadata } from "@opengeni/db";
+import { countScheduledTasksNeedingAttention } from "@opengeni/db";
 import type { Hono } from "hono";
-
-/** A connection whose sign-in stopped working: someone must sign in again. */
-const SIGNED_OUT = new Set(["needs_reauth", "error"]);
 
 export function registerWorkspaceAttentionRoutes(app: Hono, deps: ApiRouteDeps): void {
   const { db, settings } = deps;
@@ -30,25 +26,23 @@ export function registerWorkspaceAttentionRoutes(app: Hono, deps: ApiRouteDeps):
     const shared = may("connections:write");
     const scope = may("scheduled_tasks:run") ? scheduledTaskAttentionScope(grant) : null;
 
-    // Connections as the connections page reads them (the same rows and backend projection).
-    const connections =
+    const [needingReconnect, automations] = await Promise.all([
+      // The same list as the in-app "needs reconnecting" notice: the person's
+      // own accounts wherever they were added, and the workspace's shared ones.
       own || shared
-        ? projectConnectionsForBackends(
-            await listConnectionsMetadata(db, workspaceId, grant.subjectId),
-            await nangoBackendsFor(db, settings),
-          ).filter(
-            (connection) =>
-              SIGNED_OUT.has(connection.status) &&
-              // Already replaced by a Nango connection of the same owner.
-              connection.metadata[INTEGRATION_BACKEND_PROJECTION_KEY] !== "superseded" &&
-              (connection.subjectId === null
-                ? shared
-                : own && connection.subjectId === grant.subjectId),
-          ).length
-        : 0;
-    const automations = scope
-      ? await countScheduledTasksNeedingAttention(db, workspaceId, scope)
-      : 0;
+        ? (async () =>
+            await listConnectionsNeedingReconnect(db, {
+              accountId: grant.accountId,
+              workspaceId,
+              subjectId: own ? grant.subjectId : null,
+              integrationBackends: await nangoBackendsFor(db, settings),
+            }))()
+        : [],
+      scope ? countScheduledTasksNeedingAttention(db, workspaceId, scope) : 0,
+    ]);
+    const connections = needingReconnect.filter((connection) =>
+      connection.ownership === "workspace" ? shared : own,
+    ).length;
     return c.json(WorkspaceAttentionCounts.parse({ connections, automations }));
   });
 }

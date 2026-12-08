@@ -208,21 +208,25 @@ export function SchedulesListPage({
       try {
         const [next, attention] = await Promise.all([
           targetSessionId
-            ? loadSessionSchedules(client, workspaceId, targetSessionId)
-            : client.listScheduledTasks(workspaceId),
+            ? loadSessionSchedules(client, workspaceId, targetSessionId, {
+                include: ["runSummary"],
+              })
+            : client.listScheduledTasks(workspaceId, { include: ["runSummary"] }),
           // Advisory: a failed read only hides the notices until the next poll.
           client.listScheduledTaskAccessAttention(workspaceId).catch(() => null),
         ]);
         setLoadError(null);
         // Each schedule's run summary names its newest run. A server that
-        // predates summaries gets one newest-run probe per schedule instead;
-        // full history stays on each schedule's page.
+        // predates summaries leaves it out and gets one newest-run probe per
+        // schedule instead; a summary that couldn't be read (null) leaves Last
+        // run unknown until the next poll rather than add load. Full history
+        // stays on each schedule's page.
         type LastRunProbe = readonly [string, LastRun | null];
         const summarized: LastRunProbe[] = [];
         const unsummarized: ScheduledTask[] = [];
         for (const task of next) {
           if (task.runSummary) summarized.push([task.id, task.runSummary.lastRun]);
-          else unsummarized.push(task);
+          else if (task.runSummary === undefined) unsummarized.push(task);
         }
         const probes = await mapWithConcurrency<ScheduledTask, LastRunProbe | null>(
           unsummarized,

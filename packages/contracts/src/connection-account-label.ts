@@ -87,6 +87,18 @@ export function connectionAccountIdentityLabel(
   metadata: Record<string, unknown>,
   fallback: string,
 ): string {
+  const { name, workspace } = connectionAccountIdentity(metadata);
+  return [...new Set([name ?? fallback, workspace].filter(Boolean))].join(" · ");
+}
+
+/**
+ * The account a provider reported for a connection: its user (email or name)
+ * and its team or workspace, each when present.
+ */
+function connectionAccountIdentity(metadata: Record<string, unknown>): {
+  name: string | undefined;
+  workspace: string | undefined;
+} {
   const text = (value: unknown): string | undefined =>
     typeof value === "string" && value.trim()
       ? value
@@ -96,40 +108,39 @@ export function connectionAccountIdentityLabel(
       : undefined;
   const nestedName = (value: unknown): unknown =>
     value && typeof value === "object" ? (value as Record<string, unknown>).name : value;
-  const name =
-    [
-      metadata.email,
-      metadata.providerEmail,
-      metadata.googleEmail,
-      metadata.gmailEmail,
-      metadata.googleCalendarEmail,
-      metadata.googleDriveEmail,
-      metadata.atlassianEmail,
-      metadata.linearEmail,
-      metadata.notionEmail,
-      metadata.asanaEmail,
-      metadata.stripeEmail,
-      metadata.sentryEmail,
-      metadata.apolloEmail,
-      metadata.oidcEmail,
-      metadata.accountLabel,
-      metadata.displayName,
-      metadata.providerDisplayName,
-      metadata.googleDisplayName,
-      metadata.accountName,
-      metadata.name,
-      metadata.slackUserName,
-      metadata.atlassianName,
-      metadata.linearName,
-      metadata.notionName,
-      metadata.asanaName,
-      metadata.sentryName,
-      metadata.apolloName,
-      metadata.oidcName,
-      metadata.username,
-    ]
-      .map(text)
-      .find(Boolean) ?? fallback;
+  const name = [
+    metadata.email,
+    metadata.providerEmail,
+    metadata.googleEmail,
+    metadata.gmailEmail,
+    metadata.googleCalendarEmail,
+    metadata.googleDriveEmail,
+    metadata.atlassianEmail,
+    metadata.linearEmail,
+    metadata.notionEmail,
+    metadata.asanaEmail,
+    metadata.stripeEmail,
+    metadata.sentryEmail,
+    metadata.apolloEmail,
+    metadata.oidcEmail,
+    metadata.accountLabel,
+    metadata.displayName,
+    metadata.providerDisplayName,
+    metadata.googleDisplayName,
+    metadata.accountName,
+    metadata.name,
+    metadata.slackUserName,
+    metadata.atlassianName,
+    metadata.linearName,
+    metadata.notionName,
+    metadata.asanaName,
+    metadata.sentryName,
+    metadata.apolloName,
+    metadata.oidcName,
+    metadata.username,
+  ]
+    .map(text)
+    .find(Boolean);
   const workspace = [
     metadata.slackTeamName,
     metadata.linearWorkspaceName,
@@ -145,15 +156,18 @@ export function connectionAccountIdentityLabel(
   ]
     .map(text)
     .find(Boolean);
-  return [...new Set([name, workspace].filter(Boolean))].join(" · ");
+  return { name, workspace };
 }
 
 /**
- * Who a connection is signed in as, as the provider reported it (email or
- * name, and its team or workspace), or null when the provider gave none.
- * Unlike {@link connectionAccountLabel} it never falls back to a name the
- * person gave the connection. Display only; never used to select credentials.
+ * Who a connection is signed in as, as the provider reported it (the user's
+ * email or name, then its team or workspace), or null when the provider named
+ * no user: a team alone is not an account. Unlike {@link connectionAccountLabel}
+ * it never falls back to a name the person gave the connection. Display only;
+ * never used to select credentials.
  */
 export function connectionSignedInAccountLabel(metadata: Record<string, unknown>): string | null {
-  return connectionAccountIdentityLabel(metadata, "").slice(0, 512) || null;
+  const { name, workspace } = connectionAccountIdentity(metadata);
+  if (!name) return null;
+  return [...new Set([name, workspace].filter(Boolean))].join(" · ").slice(0, 512);
 }

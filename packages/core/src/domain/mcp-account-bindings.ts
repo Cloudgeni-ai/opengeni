@@ -82,7 +82,7 @@ export type SignedOutMcpAccount = {
   /** Labelled like a bound account (`accountLabel` of a binding), among the signed-out ones. */
   accountLabel: string;
   subjectScope: "workspace" | "subject";
-  status: "needs_reauth" | "error";
+  status: "needs_reauth";
 };
 
 type McpAccountBindingsInput = {
@@ -105,8 +105,10 @@ export function mcpAccountBindingsFromVisibleConnections(
 /**
  * The accounts `resolveMcpAccountBindings` would bind for `servers` if their
  * sign-in still worked: the same server, ownership and exact-pin rules, but
- * status `needs_reauth` (expired or revoked at the provider) or `error` (a
- * failed refresh). A revoked connection was disconnected and is not listed.
+ * status `needs_reauth` (its sign-in expired, was revoked at the provider or
+ * could not be refreshed). A `revoked` connection was disconnected, and an
+ * `error` one was projected away from its integration backend; signing in
+ * again fixes neither, so neither is listed.
  * Display only: these are never bound and never select credentials.
  */
 export function signedOutMcpAccounts(
@@ -118,7 +120,7 @@ export function signedOutMcpAccounts(
     if (!ref || ref.authoritySource === "host") continue;
     const stopped = input.connections.filter(
       (connection) =>
-        (connection.status === "needs_reauth" || connection.status === "error") &&
+        connection.status === "needs_reauth" &&
         belongsToServer(connection, ref, input) &&
         (connection.subjectId === null || !!connection.authorityId) &&
         (ref.connectionId === undefined || ref.connectionId === connection.id),
@@ -130,7 +132,7 @@ export function signedOutMcpAccounts(
         connectionId: connection.id,
         accountLabel: labels.get(connection.id)!,
         subjectScope: connection.subjectId !== null ? "subject" : "workspace",
-        status: connection.status as SignedOutMcpAccount["status"],
+        status: "needs_reauth",
       });
     }
   }

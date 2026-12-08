@@ -2,9 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import {
+  acceptOrganizationInvitation,
   createDb,
+  createOrganizationInvitation,
   createScheduledTask,
   ensureManagedAccessForUserWithOrganizationMemberships,
+  upsertWorkspaceMemberAsWorkspaceManager,
   type DbClient,
 } from "@opengeni/db";
 import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-human-identities";
@@ -128,7 +131,16 @@ async function call(
 }
 
 async function connect(who: Human, subjectId: string | null, metadata: Record<string, unknown>) {
-  const response = await call(who, "POST", `/v1/workspaces/${who.workspaceId}/connections`, {
+  return await connectIn(who, who.workspaceId, subjectId, metadata);
+}
+
+async function connectIn(
+  who: Human,
+  workspaceId: string,
+  subjectId: string | null,
+  metadata: Record<string, unknown>,
+) {
+  const response = await call(who, "POST", `/v1/workspaces/${workspaceId}/connections`, {
     providerDomain: "crm.example.test",
     kind: "api_key",
     subjectId,
@@ -144,6 +156,51 @@ async function connect(who: Human, subjectId: string | null, metadata: Record<st
     },
   );
   return response.json.connection as { id: string };
+}
+
+async function automation(accountId: string, workspaceId: string, ownerSubjectId: string) {
+  return await createScheduledTask(client!.db, {
+    accountId,
+    workspaceId,
+    name: "Nightly CRM digest",
+    status: "active",
+    visibility: "workspace_shared",
+    schedule: { type: "manual" },
+    temporalScheduleId: `management-data-${crypto.randomUUID()}`,
+    runMode: "new_session_per_run",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: {
+      prompt: "Digest",
+      resources: [],
+      tools: [],
+      metadata: {},
+      sandboxBackend: "none",
+    },
+    metadata: {},
+    createdBy: { kind: "subject", subjectId: ownerSubjectId },
+  } as never);
+}
+
+/** Seeded history, oldest first; admission has its own tests. */
+async function seedRuns(
+  task: { id: string; accountId: string; workspaceId: string },
+  statuses: ReadonlyArray<"succeeded" | "failed" | "queued">,
+): Promise<string[]> {
+  const ids = statuses.map(() => crypto.randomUUID());
+  await shared!.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    for (const [index, status] of statuses.entries()) {
+      const at = new Date(Date.now() - (statuses.length - index) * 3_600_000).toISOString();
+      // A sync run in flight needs no accepted execution; an agent run would.
+      await sql`insert into scheduled_task_runs (id, account_id, workspace_id, task_id, status,
+          trigger_type, action_kind, fired_at, created_at, completed_at, error)
+        values (${ids[index]!}, ${task.accountId}, ${task.workspaceId}, ${task.id}, ${status},
+          'scheduled', ${status === "queued" ? "app_sync" : "agent_turn"}, ${at}, ${at},
+          ${status === "queued" ? null : at},
+          ${status === "failed" ? "scheduled_turn_failed" : null})`;
+    }
+  });
+  return ids;
 }
 
 let owner: Human;
@@ -186,40 +243,17 @@ describe.skipIf(!realDb)("management pages data", () => {
       (await call(owner, "GET", `/v1/workspaces/${owner.workspaceId}/attention-counts`)).json;
     const before = await counts();
 
-    const task = await createScheduledTask(client!.db, {
-      accountId: owner.accountId,
-      workspaceId: owner.workspaceId,
-      name: "Nightly CRM digest",
-      status: "active",
-      visibility: "workspace_shared",
-      schedule: { type: "manual" },
-      temporalScheduleId: `management-data-${crypto.randomUUID()}`,
-      runMode: "new_session_per_run",
-      overlapPolicy: "allow_concurrent",
-      agentConfig: {
-        prompt: "Digest",
-        resources: [],
-        tools: [],
-        metadata: {},
-        sandboxBackend: "none",
-      },
-      metadata: {},
-      createdBy: { kind: "subject", subjectId: owner.subjectId },
-    } as never);
-    const failedRun = crypto.randomUUID();
-    await shared!.admin.begin(async (sql) => {
-      // Seeded history; admission has its own tests.
-      await sql`set local session_replication_role = replica`;
-      await sql`insert into scheduled_task_runs (id, account_id, workspace_id, task_id, status,
-          trigger_type, fired_at, created_at, completed_at, error)
-        values
-          (${crypto.randomUUID()}, ${owner.accountId}, ${owner.workspaceId}, ${task.id}, 'succeeded',
-            'scheduled', now() - interval '2 days', now() - interval '2 days', now() - interval '2 days', null),
-          (${failedRun}, ${owner.accountId}, ${owner.workspaceId}, ${task.id}, 'failed',
-            'scheduled', now() - interval '1 day', now() - interval '1 day', now() - interval '1 day',
-            'scheduled_turn_failed')`;
-    });
-    const list = await call(owner, "GET", `/v1/workspaces/${owner.workspaceId}/scheduled-tasks`);
+    const task = await automation(owner.accountId, owner.workspaceId, owner.subjectId);
+    const [, failedRun] = await seedRuns(task, ["succeeded", "failed"]);
+    // Only list pages that show run history ask for it.
+    const plain = await call(owner, "GET", `/v1/workspaces/${owner.workspaceId}/scheduled-tasks`);
+    expect(plain.status).toBe(200);
+    expect(plain.json.find((each: any) => each.id === task.id)).not.toHaveProperty("runSummary");
+    const list = await call(
+      owner,
+      "GET",
+      `/v1/workspaces/${owner.workspaceId}/scheduled-tasks?include=runSummary`,
+    );
     expect(list.status).toBe(200);
     const listed = list.json.find((each: any) => each.id === task.id);
     expect(listed.runSummary).toMatchObject({
@@ -237,8 +271,89 @@ describe.skipIf(!realDb)("management pages data", () => {
     // A connection that stopped working and the failing automation.
     const expired = await connect(owner, owner.subjectId, { email: "bo@contoso.test" });
     await shared!.admin`update connections set status = 'needs_reauth' where id = ${expired.id}`;
+    // Projected away from its integration backend: signing in again is not the fix.
+    const switched = await connect(owner, owner.subjectId, { email: "cy@contoso.test" });
+    await shared!.admin`update connections set status = 'error' where id = ${switched.id}`;
     const after = await counts();
     expect(after.connections).toBe(before.connections + 1);
     expect(after.automations).toBe(before.automations + 1);
+    expect(Object.keys(after).sort()).toEqual(["automations", "connections"]);
+
+    // A run in progress doesn't clear the failure before it.
+    await seedRuns(task, ["queued"]);
+    expect((await counts()).automations).toBe(before.automations + 1);
+  });
+
+  test("each person's counts cover only what they can fix, across the organization's workspaces", async () => {
+    const created = await call(owner, "POST", "/v1/workspaces", {
+      accountId: owner.accountId,
+      name: "Team",
+    });
+    expect(created.status).toBe(201);
+    const team = String(created.json.id);
+    const rolePermissions = async (role: "member" | "viewer") =>
+      (
+        await shared!.admin<Array<{ permissions: string[] }>>`
+          select opengeni_private.workspace_member_role_permissions(${role}) as permissions`
+      )[0]!.permissions;
+    const join = async (label: string, role: "member" | "viewer"): Promise<Human> => {
+      const person = await signIn(label);
+      const invitation = await createOrganizationInvitation(client!.db, {
+        organizationId: owner.accountId,
+        actorSubjectId: owner.subjectId,
+        operationId: crypto.randomUUID(),
+        targetSubjectId: person.subjectId,
+        targetEmail: signedIn.get(person.cookie)!.email,
+        role: "member",
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      });
+      await acceptOrganizationInvitation(client!.db, {
+        organizationId: owner.accountId,
+        actorSubjectId: person.subjectId,
+        operationId: crypto.randomUUID(),
+        invitationId: invitation.id,
+        expectedRevision: invitation.revision,
+      });
+      await upsertWorkspaceMemberAsWorkspaceManager(client!.db, {
+        accountId: owner.accountId,
+        workspaceId: team,
+        actorSubjectId: owner.subjectId,
+        targetSubjectId: person.subjectId,
+        mode: "add",
+        role,
+        permissions: (await rolePermissions(role)) as never,
+      });
+      return { ...person, accountId: owner.accountId, workspaceId: team };
+    };
+    const colleague = await join("colleague", "member");
+    const reader = await join("reader", "viewer");
+    const counts = async (who: Human) => {
+      const response = await call(who, "GET", `/v1/workspaces/${team}/attention-counts`);
+      expect(response.status).toBe(200);
+      return response.json as { connections: number; automations: number };
+    };
+    // The owner's own expired account from their personal workspace counts
+    // here too: it is theirs to reconnect wherever they use it.
+    const ownerBefore = await counts(owner);
+    expect(ownerBefore.connections).toBeGreaterThanOrEqual(1);
+
+    // The colleague's own expired account and failing automation are theirs alone.
+    const theirs = await connectIn(colleague, team, colleague.subjectId, {
+      email: "dee@contoso.test",
+    });
+    await shared!.admin`update connections set status = 'needs_reauth' where id = ${theirs.id}`;
+    const theirTask = await automation(owner.accountId, team, colleague.subjectId);
+    await seedRuns(theirTask, ["failed"]);
+    expect(await counts(colleague)).toEqual({ connections: 1, automations: 1 });
+    expect(await counts(owner)).toEqual(ownerBefore);
+
+    // A shared one counts for everyone who may manage connections.
+    const workspaceWide = await connectIn(owner, team, null, { email: "ops@contoso.test" });
+    await shared!
+      .admin`update connections set status = 'needs_reauth' where id = ${workspaceWide.id}`;
+    expect((await counts(owner)).connections).toBe(ownerBefore.connections + 1);
+    expect(await counts(colleague)).toEqual({ connections: 2, automations: 1 });
+    // A reader can fix none of it.
+    expect(await counts(reader)).toEqual({ connections: 0, automations: 0 });
   });
 });

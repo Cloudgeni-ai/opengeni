@@ -211,6 +211,121 @@ describe("schedule accounts", () => {
     }
   });
 
+  test("the address shows only when another connector has the same name", async () => {
+    const gmail = {
+      id: "gmail",
+      name: "Gmail",
+      address: "gmailmcp.googleapis.com",
+      state: "ready" as const,
+      mode: "default" as const,
+      accounts: [{ connectionId: slack, label: "ana@example.com", scope: "personal" as const }],
+      unavailablePins: [],
+    };
+    const view = await render(
+      <ScheduleAccounts
+        plan={{ connectors: [gmail] }}
+        skipsRuns={false}
+        canEdit
+        busy={false}
+        onUseCurrentAccounts={() => undefined}
+      />,
+    );
+    try {
+      expect(view.container.textContent ?? "").not.toContain("gmailmcp.googleapis.com");
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  test("a signed-out pin offers Reconnect and, to its editor, going back to current accounts", async () => {
+    const pinned: ScheduledTaskAccountPlan = {
+      connectors: [
+        {
+          id: "gmail",
+          name: "Gmail",
+          state: "signed_out",
+          mode: "pinned",
+          accounts: [],
+          unavailablePins: [{ connectionId: revoked }],
+          signedOutAccounts: [
+            {
+              connectionId: revoked,
+              label: "ana@example.com",
+              scope: "personal",
+              status: "needs_reauth",
+            },
+          ],
+        },
+      ],
+    };
+    const onUseCurrentAccounts = mock((_connectorId: string) => undefined);
+    const labels = async (canEdit: boolean) => {
+      const view = await render(
+        <ScheduleAccounts
+          plan={pinned}
+          skipsRuns
+          canEdit={canEdit}
+          busy={false}
+          onUseCurrentAccounts={onUseCurrentAccounts}
+          onReconnect={() => undefined}
+        />,
+      );
+      try {
+        const buttons = [...view.container.querySelectorAll("button")];
+        await act(async () => buttons.at(-1)!.click());
+        return buttons.map((button) => button.textContent);
+      } finally {
+        await view.cleanup();
+      }
+    };
+    expect(await labels(true)).toEqual(["Reconnect", "Use current accounts"]);
+    expect(onUseCurrentAccounts).toHaveBeenCalledWith("gmail");
+    expect(await labels(false)).toEqual(["Reconnect"]);
+  });
+
+  test("a signed-out shared account offers Reconnect only to someone who manages connections", async () => {
+    const shared: ScheduledTaskAccountPlan = {
+      connectors: [
+        {
+          id: "crm",
+          name: "CRM",
+          state: "signed_out",
+          mode: "default",
+          accounts: [],
+          unavailablePins: [],
+          signedOutAccounts: [
+            {
+              connectionId: billing,
+              label: "ops@example.com",
+              scope: "shared",
+              status: "needs_reauth",
+            },
+          ],
+        },
+      ],
+    };
+    const buttons = async (canReconnectShared: boolean) => {
+      const view = await render(
+        <ScheduleAccounts
+          plan={shared}
+          skipsRuns={false}
+          canEdit
+          busy={false}
+          onUseCurrentAccounts={() => undefined}
+          onReconnect={() => undefined}
+          canReconnectShared={canReconnectShared}
+        />,
+      );
+      try {
+        return [...view.container.querySelectorAll("button")].map((button) => button.textContent);
+      } finally {
+        await view.cleanup();
+      }
+    };
+    expect(await buttons(true)).toEqual(["Reconnect"]);
+    expect(await buttons(false)).toEqual([]);
+  });
+
   test("a pinned account that is signed out names it, and an older server's plan reads as before", () => {
     expect(
       scheduleAccountRowText(
@@ -222,7 +337,12 @@ describe("schedule accounts", () => {
           accounts: [{ connectionId: billing, label: "billing@example.com", scope: "shared" }],
           unavailablePins: [{ connectionId: revoked }],
           signedOutAccounts: [
-            { connectionId: revoked, label: "ana@example.com", scope: "personal", status: "error" },
+            {
+              connectionId: revoked,
+              label: "ana@example.com",
+              scope: "personal",
+              status: "needs_reauth",
+            },
           ],
         },
         { skipsRuns: false },
@@ -233,6 +353,30 @@ describe("schedule accounts", () => {
       stale: true,
       reconnect: true,
     });
+    // Another pin gone for another reason is named too.
+    expect(
+      scheduleAccountRowText(
+        {
+          id: "gmail",
+          name: "Gmail",
+          state: "signed_out",
+          mode: "pinned",
+          accounts: [],
+          unavailablePins: [{ connectionId: revoked }, { connectionId: slack }],
+          signedOutAccounts: [
+            {
+              connectionId: revoked,
+              label: "ana@example.com",
+              scope: "personal",
+              status: "needs_reauth",
+            },
+          ],
+        },
+        { skipsRuns: true },
+      ).note,
+    ).toBe(
+      "Signed out. Another pinned account can no longer be used. Runs are skipped until you change it.",
+    );
     // No `state`: the plan of a server that predates it.
     expect(scheduleAccountRowText(plan.connectors[3]!, { skipsRuns: false }).note).toBe(
       "No account connected. Runs go without Notion.",

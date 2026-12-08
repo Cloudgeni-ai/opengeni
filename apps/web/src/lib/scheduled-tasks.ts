@@ -600,6 +600,7 @@ export async function loadSessionSchedules(
   client: Pick<ChatClient<OpenGeniClient>, "listScheduledTasks">,
   workspaceId: string,
   sessionId: string,
+  options: { include?: ReadonlyArray<"runSummary"> } = {},
 ): Promise<ScheduledTask[]> {
   const tasks = new Map<string, ScheduledTask>();
   const limit = 100;
@@ -609,6 +610,7 @@ export async function loadSessionSchedules(
       sessionId,
       limit,
       offset,
+      ...(options.include ? { include: options.include } : {}),
     });
     for (const task of page) tasks.set(task.id, task);
     if (page.length < limit) return [...tasks.values()];

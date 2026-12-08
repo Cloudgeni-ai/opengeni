@@ -7112,6 +7112,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "query": [
       "agentId",
+      "include",
       "limit",
       "offset",
       "sessionId"

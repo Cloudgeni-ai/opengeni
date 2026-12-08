@@ -288,9 +288,12 @@ export function planScheduledTaskAccounts(input: {
 }
 
 /**
- * One connector's state: a signed-out account a run would use explains
- * everything else, so it wins; then a pinned account that is gone for
- * another reason; then having no account at all.
+ * One connector's state. Pinned: a signed-out pinned account wins, then a
+ * pinned account that is gone for another reason, then having no account.
+ * Default: `ready` whenever any account works (even if another of the owner's
+ * accounts is signed out; `signedOutAccounts` still names it), else
+ * `signed_out` when one would work after signing in again, else
+ * `not_connected`.
  */
 export function scheduledTaskAccountPlanState(input: {
   pinned: boolean;

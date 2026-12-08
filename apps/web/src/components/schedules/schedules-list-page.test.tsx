@@ -56,7 +56,7 @@ async function save(id: string, status: ScheduledTask["status"]) {
 }
 const pauseScheduledTask = mock((_workspace: string, id: string) => save(id, "paused"));
 const resumeScheduledTask = mock((_workspace: string, id: string) => save(id, "active"));
-const listScheduledTasks = mock(async () => {
+const listScheduledTasks = mock(async (_workspaceId?: string, _options?: unknown) => {
   const snapshot = server.map((task) => ({ ...task }));
   if (listGate) await listGate.promise;
   return snapshot;
@@ -199,6 +199,8 @@ test("Last run comes from each schedule's run summary, without a request per row
         : task,
   ) as ScheduledTask[];
   const container = await renderList();
+  // The list asks for summaries; other readers of the list don't pay for them.
+  expect(listScheduledTasks.mock.calls[0]?.[1]).toEqual({ include: ["runSummary"] });
   // Only the schedule without a summary (an older server's) is probed.
   expect(listScheduledTaskRuns.mock.calls.map((call) => call[1])).toEqual(["c"]);
   const text = container.textContent ?? "";
@@ -209,6 +211,13 @@ test("Last run comes from each schedule's run summary, without a request per row
   // The failure shows in the Last run cell, with its reason on hover.
   expect(failure?.getAttribute("title")).toBeTruthy();
   expect(failure?.getAttribute("title")).not.toContain("scheduled_turn_failed");
+});
+
+test("a summary the server couldn't read adds no request per row", async () => {
+  server = server.map((task) => ({ ...task, runSummary: null })) as ScheduledTask[];
+  const container = await renderList();
+  expect(listScheduledTaskRuns).not.toHaveBeenCalled();
+  expect(container.textContent ?? "").toContain("Unknown");
 });
 
 test("one click pauses: the switch and Next run change before the server answers", async () => {
