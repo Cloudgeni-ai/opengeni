@@ -125,8 +125,8 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   (`agentTurnId` and `agentSessionId` on the debit); such calls settled before
   this release backfill as other. A chat deleted with its whole tree keeps only
   the funding origin and person recorded at deletion (app, interactive or
-  other). Stamped by the database on insert (migration 1877, immutable); older
-  debits are classified by the post-release backfill 1879.
+  other). Stamped by the database on insert (migration 1881, immutable); older
+  debits are classified by the post-release backfill 1883.
 - Usage notices (`unusual_spend`, `low_balance`, `exhausted`) open the
   organization usage view `?section=insights&view=credits` ("See usage"); a
   spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage

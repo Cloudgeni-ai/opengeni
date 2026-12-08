@@ -1,8 +1,8 @@
 -- deployment-mode: rolling
 -- opengeni:batched-backfill batch-size=500 lock-timeout=5s statement-timeout=120s
 -- opengeni:post-release
--- online-safety-exception: unbatched-data: each transaction classifies at most 500 debits of one account and workspace selected by LIMIT through the 1878 partial index, committing before the next batch.
--- Records the spend source (1877) of every debit written before the
+-- online-safety-exception: unbatched-data: each transaction classifies at most 500 debits of one account and workspace selected by LIMIT through the 1882 partial index, committing before the next batch.
+-- Records the spend source (1881) of every debit written before the
 -- trigger. One transaction per batch: it takes the first unclassified
 -- debit, scopes the transaction to its account and workspace
 -- (transaction-local, as the session tables' policies expect) and asks the
@@ -10,7 +10,7 @@
 -- naming spend_source in an UPDATE (the trigger computes the value; the one
 -- written here is ignored). Debits of a deleted workspace (workspace_id NULL)
 -- have no turn to read and are classified from their own attribution. The
--- owner reads and updates the debits through 1877's owner-only policies,
+-- owner reads and updates the debits through 1881's owner-only policies,
 -- opened for this file alone by migrate.ts. Rows only gain the two columns:
 -- amounts, origins and totals are untouched, and the totals trigger takes no
 -- lock for them. Optional: readers count an unclassified debit as other.

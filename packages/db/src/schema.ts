@@ -14161,7 +14161,7 @@ export const creditLedgerEntries = pgTable(
     usageOrigin: text("usage_origin"),
     // Root origin of the work a debit paid for (`BillingCreditSpendSource`)
     // and whether a child session spent it. Stamped by the database on insert
-    // (migration 1877), immutable; null on credits and unclassified rows.
+    // (migration 1881), immutable; null on credits and unclassified rows.
     spendSource: text("spend_source"),
     spendWorker: boolean("spend_worker"),
     idempotencyKey: text("idempotency_key").notNull(),

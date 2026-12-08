@@ -22,7 +22,7 @@ import {
 } from "../src";
 import { executeMigrationFile, parseBatchedBackfillMigration } from "../src/migrate";
 
-// Spend source (migration 1877): every credit debit records the root origin
+// Spend source (migration 1881): every credit debit records the root origin
 // of the work that spent it and whether a worker (child session) spent it.
 
 let fixture: RestrictedRuntimeTestDatabase | null = null;
@@ -577,7 +577,7 @@ test("a writer under row security without the sessions protocol marker still deb
 
 test("the backfill classifies earlier debits under the restricted migration owner", async () => {
   if (!client || !fixture) return;
-  const migration = "1879_credit_spend_source_backfill.sql";
+  const migration = "1883_credit_spend_source_backfill.sql";
   const text = await Bun.file(resolve(import.meta.dir, "../drizzle", migration)).text();
   const parsed = parseBatchedBackfillMigration(migration, text)!;
   expect(parsed.batchSize).toBe(500);
@@ -609,7 +609,7 @@ test("the backfill classifies earlier debits under the restricted migration owne
   // Debits of a workspace deleted since: no turn to read.
   const orphan = await modelDebit(other, scheduled.turn);
 
-  // Recreate debits written before 1877: no source, no trigger.
+  // Recreate debits written before 1881: no source, no trigger.
   const accounts = [grant.accountId, other.accountId];
   await fixture.admin.begin(async (tx) => {
     await tx`set local session_replication_role = replica`;

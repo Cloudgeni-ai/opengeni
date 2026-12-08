@@ -33,7 +33,7 @@
 -- The database stamps both columns on insert (a writer cannot choose them),
 -- so every binary, the previous release included, records them without code
 -- changes. They are immutable once set. An UPDATE that names spend_source on
--- a row that has none asks the database to classify it (the 1879 backfill);
+-- a row that has none asks the database to classify it (the 1883 backfill);
 -- other updates do not run the trigger. The stamping reads the debit's turn
 -- and session under the writer's own tenant scope, like
 -- model_debit_site_attribution: a row it cannot see falls back as above, and
@@ -42,7 +42,7 @@
 -- other.
 --
 -- credit_spend_source_backfill_* let the owner alone read and classify
--- unclassified debits while the 1879 backfill sets its own transaction-local
+-- unclassified debits while the 1883 backfill sets its own transaction-local
 -- marker (packages/db/src/migrate.ts), as
 -- docs/force-rls-migration-backfills.md describes. The runtime role never
 -- evaluates them.
@@ -123,7 +123,7 @@ BEGIN
   END IF;
 
   -- Under row security, reading sessions needs the runtime protocol marker
-  -- every app writer and the 1879 backfill set (the
+  -- every app writer and the 1883 backfill set (the
   -- sessions_variable_set_attachments_protocol_v1 policy raises without it);
   -- such a writer without it falls back to the debit's own attribution
   -- instead of failing the debit.
@@ -364,13 +364,13 @@ BEGIN
     'CREATE POLICY credit_spend_source_backfill_read ON %s FOR SELECT TO %I '
     'USING (CURRENT_USER = %L::name AND pg_catalog.current_setting(%L, true) = %L)',
     target, owner_role, owner_role, 'opengeni.credit_spend_source_backfill',
-    '1879_credit_spend_source_backfill.sql');
+    '1883_credit_spend_source_backfill.sql');
   EXECUTE pg_catalog.format(
     'CREATE POLICY credit_spend_source_backfill_classify ON %s FOR UPDATE TO %I '
     'USING (CURRENT_USER = %L::name AND pg_catalog.current_setting(%L, true) = %L) '
     'WITH CHECK (CURRENT_USER = %L::name AND pg_catalog.current_setting(%L, true) = %L)',
     target, owner_role, owner_role, 'opengeni.credit_spend_source_backfill',
-    '1879_credit_spend_source_backfill.sql', owner_role,
-    'opengeni.credit_spend_source_backfill', '1879_credit_spend_source_backfill.sql');
+    '1883_credit_spend_source_backfill.sql', owner_role,
+    'opengeni.credit_spend_source_backfill', '1883_credit_spend_source_backfill.sql');
 END
 $migration$;
