@@ -220,9 +220,11 @@ skips sandbox enrollments, and machine routes list machines only.
   it, the refusal stays in `last_delete_error`, and the
   `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
   `delete_failed`, resolves; the info-level
-  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after more
-  become fenced. This happens after a credential or environment move, such
-  as staging's move off the shared Modal environment `main`. The migration
+  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the
+  first ones appear or more become fenced. This happens after a credential
+  or environment move, such as staging's move off the shared Modal
+  environment `main`. Only the owner's routines move a fenced checkpoint;
+  re-registering its provider object is refused until then. The migration
   owner lists them, with their binding key, object and workspace, through
   `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
   limit)` (paged by id; call it from a read-write session, since it opens a

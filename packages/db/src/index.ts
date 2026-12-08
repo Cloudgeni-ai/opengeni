@@ -71252,11 +71252,18 @@ export async function registerSandboxCheckpointArtifact(
               "Modal checkpoint object was already deleted",
             );
           }
+          if (input.registrationIdentity === "provider_object" && row.state === "delete_fenced") {
+            // A fenced checkpoint leaves that state only through the owner's
+            // resolve routine, so an operator who listed it to delete its
+            // object can never race a revival into a live checkpoint. The
+            // owner requeues it when this deployment owns the binding again.
+            throw new SandboxCheckpointArtifactRegistrationConflictError(
+              "Modal checkpoint object is fenced until its owner resolves it",
+            );
+          }
           if (
             input.registrationIdentity === "provider_object" &&
-            (row.state === "delete_pending" ||
-              row.state === "delete_failed" ||
-              row.state === "delete_fenced")
+            (row.state === "delete_pending" || row.state === "delete_failed")
           ) {
             await scopedDb.execute(sql`
               update sandbox_checkpoint_artifacts set
@@ -71268,7 +71275,7 @@ export async function registerSandboxCheckpointArtifact(
                 last_delete_error = null,
                 updated_at = now()
               where id = ${row.id}
-                and state in ('delete_pending', 'delete_failed', 'delete_fenced')
+                and state in ('delete_pending', 'delete_failed')
             `);
             return { id: row.id, state: "candidate", objectId: row.object_id };
           }

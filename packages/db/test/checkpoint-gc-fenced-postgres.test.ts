@@ -16,6 +16,7 @@ import {
   countSandboxCheckpointArtifactsByState,
   createDb,
   registerSandboxCheckpointArtifact,
+  SandboxCheckpointArtifactRegistrationConflictError,
   settleSandboxCheckpointArtifactGc,
 } from "../src/index";
 
@@ -394,7 +395,7 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
   for (const deleted of main.slice(1)) expect((await row(deleted.id)).state).toBe("deleted");
 });
 
-test("the owner of the binding registering the same provider object revives a fenced checkpoint", async () => {
+test("registering the same provider object never revives a fenced checkpoint, only a failed one", async () => {
   const ids = await tenant();
   const data = receipt(`im-${crypto.randomUUID()}`);
   const { key, value } = binding("main");
@@ -417,12 +418,27 @@ test("the owner of the binding registering the same provider object revives a fe
     await tx`UPDATE sandbox_checkpoint_artifacts SET state = 'delete_fenced',
       delete_fence_refusals = 5, last_delete_error = ${FENCE} WHERE id = ${registered.id}`;
   });
+  // An operator may have listed it to delete its object: it stays fenced
+  // until the owner resolves it.
+  await expect(registerSandboxCheckpointArtifact(app.db, input)).rejects.toBeInstanceOf(
+    SandboxCheckpointArtifactRegistrationConflictError,
+  );
+  expect(await row(registered.id)).toMatchObject({
+    state: "delete_fenced",
+    delete_fence_refusals: 5,
+  });
+
+  // A failed one with refusals behind it is revived and starts its count again.
+  await shared.admin.begin(async (tx) => {
+    await tx`SELECT set_config('opengeni.sandbox_recovery_protocol_v2','1',true)`;
+    await tx`UPDATE sandbox_checkpoint_artifacts SET state = 'delete_failed',
+      delete_after = now(), delete_fence_refusals = 4 WHERE id = ${registered.id}`;
+  });
   expect(await registerSandboxCheckpointArtifact(app.db, input)).toEqual({
     id: registered.id,
     state: "candidate",
     objectId: data.descriptor.snapshotId,
   });
-  // A revived checkpoint starts its refusal count again.
   expect(await row(registered.id)).toMatchObject({
     state: "candidate",
     last_delete_error: null,

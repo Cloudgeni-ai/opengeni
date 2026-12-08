@@ -265,8 +265,12 @@ describe("turn-capacity Prometheus alerts", () => {
     expect(failed).toContain('state="delete_failed"');
     expect(failed).not.toContain("delete_fenced");
     const expression = alertExpression(template, "OpenGeniSandboxCheckpointDeletionFenced");
-    expect(expression).toStartWith("delta(opengeni:sandbox_checkpoint_artifacts:fresh_max{");
-    expect(expression).toContain('state="delete_fenced"}[1h]) > 0');
+    const fenced = `opengeni:sandbox_checkpoint_artifacts:fresh_max{${DEPLOYMENT_SCOPE},state="delete_fenced"}`;
+    // First sample (the backfill, or the first fence after a release that
+    // reported no series) or growth over the last hour.
+    const normalized = expression.replace(/\s+/g, " ");
+    expect(normalized).toContain(`( ${fenced} > 0 unless ${fenced} offset 1h ) or`);
+    expect(normalized).toContain(`or ( ${fenced} > ${fenced} offset 1h )`);
     for (const selector of metricSelectors(expression)) {
       expect(selector).toContain(DEPLOYMENT_SCOPE);
     }

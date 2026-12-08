@@ -48,9 +48,10 @@
 --     the artifact ids, so artifacts fenced after the operator listed them
 --     are never forgotten unseen.
 -- Both require a note, kept in last_delete_error. Named ids must all be
--- fenced artifacts of that binding, or nothing changes and it raises. A
--- provider-object re-registration by the owner of the binding also revives a
--- fenced artifact, as it does a failed one.
+-- fenced artifacts of that binding, or nothing changes and it raises. Nothing
+-- else moves a fenced artifact: a provider-object re-registration, which
+-- revives a failed artifact, is refused for a fenced one, so an artifact an
+-- operator listed for deletion cannot become live before they delete it.
 --
 -- Existing delete_failed artifacts whose last error is that refusal and that
 -- had at least 5 attempts become delete_fenced here, inside the owner-visible
