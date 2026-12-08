@@ -432,6 +432,46 @@ and choose **Connect GitHub** to install the App on the repositories you
 choose. Make the App public only if accounts outside its owner should
 install it.
 
+### Slack on a self-hosted install
+
+The Opengeni Slack bot needs your own Slack app, which calls back to this
+deployment. Slack must be able to reach `https://opengeni.example.com/v1/integrations/slack/`
+from the internet (the VM stacks limited to `allowed_cidrs` can't use it).
+
+1. Turn on integrations in `my-values.yaml` and run the install command
+   (step 5) again; the chart adds the key it needs to the Secret:
+
+   ```yaml
+   config:
+     OPENGENI_INTEGRATIONS_ENABLED: "true"
+   ```
+
+2. Create the app. The quick way, as a workspace admin who also
+   administers the organization: open **Capabilities → Slack** and choose
+   **Create Slack app**. Slack opens with this deployment's manifest filled
+   in (or choose **Copy manifest** and paste it under **Create New App → From
+   a manifest** on <https://api.slack.com/apps>). By hand, run
+   `OPENGENI_PUBLIC_BASE_URL=https://opengeni.example.com bun run slack:manifest`
+   in a checkout of this repository and paste its output instead. Slack
+   warns that the Request URL isn't verified yet; that's expected.
+3. On the app's **Basic Information** page, copy the **Client ID**,
+   **Client Secret** and **Signing Secret** into the Secret and restart:
+
+   ```bash
+   kubectl -n opengeni patch secret opengeni-runtime --type merge -p "$(jq -n \
+     --arg id '<Client ID>' --arg secret '<Client Secret>' --arg signing '<Signing Secret>' \
+     '{stringData: {OPENGENI_SLACK_CLIENT_ID: $id, OPENGENI_SLACK_CLIENT_SECRET: $secret,
+       OPENGENI_SLACK_SIGNING_SECRET: $signing}}')"
+   kubectl -n opengeni rollout restart deployment \
+     -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
+   ```
+
+4. In Slack, open **Event Subscriptions** and choose **Retry** next to the
+   Request URL. Then choose **Set up** on Opengeni's Slack page to install
+   the bot in your Slack workspace. **Create Slack app** goes away once the
+   app is set (`OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED`, on in the
+   self-host profile).
+
 ### Sandboxes
 
 The machine that runs Opengeni never runs agents' commands. They run in a

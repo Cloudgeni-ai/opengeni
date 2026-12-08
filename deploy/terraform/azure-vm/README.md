@@ -382,6 +382,9 @@ does not hold up as a place for sandboxes (see
   shows on the Opengeni VM, after `sudo -i`; it needs an `opengeni_ref` and
   images from main after it landed, otherwise create the GitHub App by hand
   (`docs/self-hosting.md#github-on-a-self-hosted-install`).
+- Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
+  Opengeni VM answers only for `allowed_cidrs`, so the Slack bot doesn't
+  work here and the VM doesn't offer **Create Slack app**.
 - Hosts are fixed VMs; compute-control grows only a GCP managed instance
   group today, so add hosts by raising `host_count`.
 - The Opengeni VM is one machine: no failover, and its disk holds

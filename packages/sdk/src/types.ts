@@ -1456,6 +1456,17 @@ export type AvailableOpenGeniSlackBots = {
   connections: ConnectionMetadata[];
   organizationSharedConnectionIds: string[];
 };
+/** "Create Slack app" for a self-hosted install's admins; `open` only while
+ * the deployment has no Slack app and opted in. */
+export type OpenGeniSlackAppSetup = {
+  open: boolean;
+  /** Slack's create-from-manifest page with this deployment's manifest. */
+  createUrl: string | null;
+  /** The same manifest as JSON text, to paste into Slack by hand. */
+  manifest: string | null;
+  /** Deployment settings still to set, such as OPENGENI_SLACK_CLIENT_ID. */
+  missingSettings: string[];
+};
 export type UpdateOpenGeniSlackBotOrganizationAccess = {
   enabled: boolean;
   workspaceIds?: string[] | null;

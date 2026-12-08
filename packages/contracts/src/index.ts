@@ -16233,6 +16233,18 @@ export const AvailableOpenGeniSlackBots = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AvailableOpenGeniSlackBots = z.infer<typeof AvailableOpenGeniSlackBots>;
+/** "Create Slack app" for a self-hosted install's admins. `open` only while
+ * the deployment opted in and has no Slack app: `createUrl` opens Slack's
+ * create-from-manifest page with this deployment's manifest. */
+export const OpenGeniSlackAppSetup = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    open: primitives.boolean,
+    createUrl: z.string().url().nullable(),
+    manifest: z.string().nullable(),
+    missingSettings: z.array(z.string()),
+  }),
+);
+export type OpenGeniSlackAppSetup = z.infer<typeof OpenGeniSlackAppSetup>;
 export const UpdateOpenGeniSlackBotOrganizationAccess = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

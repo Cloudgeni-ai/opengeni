@@ -13,6 +13,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     slackAccessMode: "limited",
     microsoftTeamsToolsEnabled: false,
     githubAppManifestSetupEnabled: false,
+    slackAppManifestSetupEnabled: false,
+    managedAuthSignUpMicrosoftOnly: false,
     microsoftTeamsAllowedWorkspaceIds: [],
     billingLegacyAccountIds: [...DEFAULT_BILLING_LEGACY_ACCOUNT_IDS],
     orgAgentsAccountIds: [],

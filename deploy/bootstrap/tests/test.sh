@@ -114,6 +114,8 @@ if command -v helm >/dev/null && command -v jq >/dev/null; then
   has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "only ADMIN_EMAIL may sign up"
   has 'OPENGENI_PUBLIC_BASE_URL: "https://opengeni.example.com"' || fail "the stack's address is the public one"
   has 'OPENGENI_API_TRUSTED_PROXY_HOPS: "1"' || fail "the API trusts Caddy's X-Forwarded-For"
+  has 'OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "false"' ||
+    fail "Slack can't reach the stack, so no Create Slack app"
   has 'OPENGENI_AUTH_REQUIRED: "true"' && fail "accounts need no access key"
   has 'kind: Ingress' && fail "Caddy, not an Ingress, is the TLS front"
   has 'generate-secrets' && fail "the stack, not the chart, makes the Secrets"

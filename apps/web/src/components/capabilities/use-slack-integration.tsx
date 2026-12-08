@@ -10,6 +10,7 @@ import {
 import { OPENGENI_SLACK_BOT_REQUESTED_SCOPES } from "@opengeni/contracts/slack-bot-scopes";
 import type {
   MemorySlackPublicationConfiguration,
+  OpenGeniSlackAppSetup,
   SlackChannelRoute,
   SlackReactionChannel,
 } from "@opengeni/sdk";
@@ -33,6 +34,7 @@ import { SlackReactionChannelsDialog } from "@/components/capabilities/slack-rea
 import { useSlackInstallationDiscovery } from "@/components/capabilities/use-slack-installation-discovery";
 import type { IntegrationAdapter } from "@/components/capabilities/use-api-integration-accounts";
 import { ConfirmDialog } from "@opengeni/react/ui/confirm-dialog";
+import { copyText } from "@opengeni/react/ui/copy-field";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
@@ -155,6 +157,44 @@ export function canInstallOpenGeniSlackBot(
   // The workspace Slack bot is workspace configuration (capabilities:manage);
   // Members with connections:write connect their own Slack instead.
   return hasWorkspacePermission(accessContext, workspaceId, "capabilities:manage");
+}
+
+/**
+ * What "Create Slack app" tells an admin: before, that Slack isn't set up;
+ * after, which settings take the new app's values. `missingSettings` comes
+ * from the server, so only what this deployment still lacks is named.
+ */
+export function slackAppSetupNotice(
+  missingSettings: readonly string[],
+  started: boolean,
+): NonNullable<IntegrationViewModel["notice"]> {
+  if (!started)
+    return {
+      tone: "muted",
+      title: "Slack isn't set up on this server yet",
+      description: "Create its Slack app here. Slack opens with this server's settings filled in.",
+    };
+  const slackSettings = missingSettings.filter((name) => name.startsWith("OPENGENI_SLACK_"));
+  const steps = [
+    slackSettings.length > 0
+      ? `Copy the app's Client ID, Client Secret and Signing Secret (under Basic Information) into ${joinNames(slackSettings)}.`
+      : null,
+    missingSettings.includes("OPENGENI_INTEGRATIONS_ENABLED")
+      ? 'Set OPENGENI_INTEGRATIONS_ENABLED to "true".'
+      : null,
+    "Restart Opengeni, then in Slack choose Retry next to the Request URL under Event Subscriptions.",
+  ];
+  return {
+    tone: "waiting",
+    title: "Finish setting up Slack",
+    description: steps.filter((step) => step !== null).join(" "),
+  };
+}
+
+function joinNames(names: readonly string[]): string {
+  return names.length < 2
+    ? names.join("")
+    : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /**
@@ -360,6 +400,40 @@ export function useSlackIntegration({
       !readOnly,
   );
   const canMutateInstalledBot = canInstallBot && bindingActive;
+  // A self-hosted install without a Slack app offers its admins "Create Slack
+  // app" instead of a Set up that can only fail.
+  const [appSetup, setAppSetup] = useState<OpenGeniSlackAppSetup | null>(null);
+  const [appSetupStarted, setAppSetupStarted] = useState(false);
+  const hasBotConnection = botConnection !== null;
+  useEffect(() => {
+    setAppSetup(null);
+    setAppSetupStarted(false);
+    if (!sheetOpen || !loaded || readOnly || !canInstallBot || hasBotConnection) return;
+    let current = true;
+    void Promise.resolve()
+      .then(() => client.getOpenGeniSlackAppSetup(workspaceId))
+      .then((result) => {
+        if (current && result.open && result.createUrl) setAppSetup(result);
+      })
+      .catch(() => {
+        /* Without it the sheet keeps the ordinary Set up. */
+      });
+    return () => {
+      current = false;
+    };
+  }, [client, sheetOpen, loaded, readOnly, canInstallBot, hasBotConnection, workspaceId]);
+  function createSlackApp() {
+    if (!appSetup?.createUrl) return;
+    window.open(appSetup.createUrl, "_blank", "noopener,noreferrer");
+    setAppSetupStarted(true);
+  }
+  function copySlackAppManifest() {
+    if (!appSetup?.manifest) return;
+    void copyText(appSetup.manifest).then((copied) =>
+      copied ? toast.success("Manifest copied") : toast.error("Couldn't copy the manifest"),
+    );
+    setAppSetupStarted(true);
+  }
   // Reaction summon, knowledge destination, and decision publication are
   // gated on the same integration-administration authority as the bot sheet.
   const canManageReaction = isAdmin && bindingActive;
@@ -1020,7 +1094,18 @@ export function useSlackIntegration({
           }
         : !botConnection
           ? canInstallBot
-            ? { kind: "setup", onSetup: () => void installBot(), busy: botBusy, disabled: readOnly }
+            ? appSetup
+              ? {
+                  kind: "actions",
+                  primary: { label: "Create Slack app", onClick: createSlackApp },
+                  secondary: { label: "Copy manifest", onClick: copySlackAppManifest },
+                }
+              : {
+                  kind: "setup",
+                  onSetup: () => void installBot(),
+                  busy: botBusy,
+                  disabled: readOnly,
+                }
             : { kind: "locked" }
           : {
               kind: botHealthy ? "connected" : "repair",
@@ -1054,49 +1139,51 @@ export function useSlackIntegration({
             description:
               "Its connection could not be verified. Ask your organization owner to arrange connection recovery before setting it up again.",
           }
-        : botConnection
-          ? quarantine
-            ? {
-                tone: "failed",
-                title: "The existing Slack connection needs attention",
-                description:
-                  quarantine === "legacy_conflicting_installations"
-                    ? "Older installations conflict. Ask your organization owner to arrange connection recovery. Repeating setup will not resolve this conflict."
-                    : "This installation could not be verified. Ask your organization owner to arrange connection recovery.",
-              }
-            : !binding && !readOnly
+        : !botConnection && appSetup
+          ? slackAppSetupNotice(appSetup.missingSettings, appSetupStarted)
+          : botConnection
+            ? quarantine
               ? {
-                  tone: "waiting",
-                  title: "This Slack connection could not be verified",
+                  tone: "failed",
+                  title: "The existing Slack connection needs attention",
                   description:
-                    "Ask your organization owner to review the installation before reconnecting it.",
+                    quarantine === "legacy_conflicting_installations"
+                      ? "Older installations conflict. Ask your organization owner to arrange connection recovery. Repeating setup will not resolve this conflict."
+                      : "This installation could not be verified. Ask your organization owner to arrange connection recovery.",
                 }
-              : !botHealthy
+              : !binding && !readOnly
                 ? {
                     tone: "waiting",
-                    title: "Slack needs your permission again",
-                    description: "Reconnect Slack to restore the connection.",
-                    ...(canMutateInstalledBot && !readOnly
-                      ? { action: { label: "Reconnect Slack", onClick: () => void installBot() } }
-                      : {}),
+                    title: "This Slack connection could not be verified",
+                    description:
+                      "Ask your organization owner to review the installation before reconnecting it.",
                   }
-                : !hasOpenGeniSlackBotIdentityScope(botConnection.grantedScopes)
+                : !botHealthy
                   ? {
                       tone: "waiting",
-                      title: SLACK_AGENT_IDENTITY_MISSING.title,
-                      description: SLACK_AGENT_IDENTITY_MISSING.description,
+                      title: "Slack needs your permission again",
+                      description: "Reconnect Slack to restore the connection.",
                       ...(canMutateInstalledBot && !readOnly
-                        ? {
-                            action: {
-                              label: SLACK_AGENT_IDENTITY_MISSING.action,
-                              onClick: () => void installBot(),
-                              disabled: botBusy,
-                            },
-                          }
+                        ? { action: { label: "Reconnect Slack", onClick: () => void installBot() } }
                         : {}),
                     }
-                  : undefined
-          : undefined;
+                  : !hasOpenGeniSlackBotIdentityScope(botConnection.grantedScopes)
+                    ? {
+                        tone: "waiting",
+                        title: SLACK_AGENT_IDENTITY_MISSING.title,
+                        description: SLACK_AGENT_IDENTITY_MISSING.description,
+                        ...(canMutateInstalledBot && !readOnly
+                          ? {
+                              action: {
+                                label: SLACK_AGENT_IDENTITY_MISSING.action,
+                                onClick: () => void installBot(),
+                                disabled: botBusy,
+                              },
+                            }
+                          : {}),
+                      }
+                    : undefined
+            : undefined;
 
     return {
       id: "slack",

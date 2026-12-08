@@ -95,6 +95,11 @@ config:
   # button in the chat's repository picker that makes one with GitHub's
   # manifest flow (docs/self-hosting.md). It goes away once an App is set.
   OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED: "true"
+  # Likewise, until you add your own Slack app, workspace admins who also
+  # administer the organization get "Create Slack app" on the Slack page,
+  # which opens Slack with this install's manifest filled in
+  # (docs/self-hosting.md#slack-on-a-self-hosted-install).
+  OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "true"
 
 # `helm test opengeni -n opengeni --logs` checks the deployment end to end.
 smokeTest:

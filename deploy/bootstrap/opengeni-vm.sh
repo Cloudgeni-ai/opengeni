@@ -328,6 +328,9 @@ stack_values() {
       OPENGENI_PUBLIC_BASE_URL: "https://\($app)", OPENGENI_WEB_BASE_URL: "https://\($app)", OPENGENI_WEB_ALLOWED_HOSTS: $app,
       OPENGENI_COMPUTE_IMAGE: "opengeni", OPENGENI_COMPUTE_DESKTOP_IMAGE: "opengeni-desktop",
       OPENGENI_ALLOWED_USER_EMAILS: $admin,
+      # Slack must reach /v1/integrations/slack/*, which only allowed_cidrs
+      # may, so the stack does not offer "Create Slack app".
+      OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "false",
       # Caddy is the one proxy in front, and it sets X-Forwarded-For.
       OPENGENI_API_TRUSTED_PROXY_HOPS: "1"
     }

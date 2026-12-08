@@ -102,6 +102,7 @@ describe("self-host profile", () => {
     expect(config.OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS).toBe("false");
     expect(config.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBe("true");
     expect(config.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBe("true");
+    expect(config.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBe("true");
 
     const api = find(manifests, "Deployment", "t-opengeni-api");
     const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
@@ -410,6 +411,7 @@ describe("self-host profile", () => {
       );
       expect(config?.data?.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBeUndefined();
       expect(config?.data?.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
+      expect(config?.data?.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
       const ingress = manifests.find(
         (m) => m.kind === "Ingress" && m.metadata.name === "t-opengeni",
       );

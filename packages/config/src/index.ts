@@ -1013,6 +1013,10 @@ const SettingsSchema = z.object({
     .trim()
     .regex(/^\/[a-z0-9_-]{1,31}$/u)
     .default("/opengeni"),
+  // Lets a workspace admin create this deployment's Slack app from the app
+  // (Slack's create-from-manifest page) while none is configured.
+  // Self-hosted installs set it; the hosted service configures its app.
+  slackAppManifestSetupEnabled: EnvBoolean.default(false),
   fikenClientId: z.string().optional(),
   fikenClientSecret: z.string().optional(),
   googleDriveWorkspaceEventsEnabled: EnvBoolean.optional(),
@@ -6698,6 +6702,44 @@ export function servedSandboxBackends(settings: Settings): z.infer<typeof Sandbo
 }
 
 /**
+ * Whether this deployment offers its admins "Create Slack app": only when it
+ * opted in and none of the Slack app's settings is configured yet, so a
+ * configured app is never replaced from the browser.
+ */
+export function slackAppManifestSetupOpen(
+  settings: Pick<
+    Settings,
+    "slackAppManifestSetupEnabled" | "slackClientId" | "slackClientSecret" | "slackSigningSecret"
+  >,
+): boolean {
+  return (
+    settings.slackAppManifestSetupEnabled === true &&
+    !settings.slackClientId?.trim() &&
+    !settings.slackClientSecret?.trim() &&
+    !settings.slackSigningSecret?.trim()
+  );
+}
+
+/**
+ * The deployment settings the Opengeni Slack app still needs, in setup order.
+ * The integrations state secret is not listed: startup already refuses
+ * integrations without one, and the chart generates it.
+ */
+export function slackAppMissingSettings(
+  settings: Pick<
+    Settings,
+    "slackClientId" | "slackClientSecret" | "slackSigningSecret" | "integrationsEnabled"
+  >,
+): string[] {
+  return [
+    ...(settings.slackClientId?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_ID"]),
+    ...(settings.slackClientSecret?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_SECRET"]),
+    ...(settings.slackSigningSecret?.trim() ? [] : ["OPENGENI_SLACK_SIGNING_SECRET"]),
+    ...(settings.integrationsEnabled ? [] : ["OPENGENI_INTEGRATIONS_ENABLED"]),
+  ];
+}
+
+/**
  * Whether a managed deployment lets its organization admins create its GitHub
  * App in the app: only when it opted in and no App is configured yet, so a
  * configured App can never be replaced from the browser.
@@ -6918,6 +6960,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     slackAccessMode: optional("OPENGENI_SLACK_ACCESS_MODE"),
     slackBotDisplayName: optional("OPENGENI_SLACK_BOT_DISPLAY_NAME"),
     slackCommand: optional("OPENGENI_SLACK_COMMAND"),
+    slackAppManifestSetupEnabled: optional("OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED"),
     fikenClientId: optional("OPENGENI_FIKEN_OAUTH_CLIENT_ID"),
     fikenClientSecret: optional("OPENGENI_FIKEN_OAUTH_CLIENT_SECRET"),
     googleDriveWorkspaceEventsEnabled: optional("OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED"),

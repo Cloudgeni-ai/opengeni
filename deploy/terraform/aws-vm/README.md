@@ -188,6 +188,9 @@ has the apply order, identities and EKS notes as tested.
   **Create app** needs an `opengeni_ref` and images from main after it
   landed; with the pinned build in `terraform.tfvars.example`, create the
   GitHub App by hand (`docs/self-hosting.md#github-on-a-self-hosted-install`).
+- Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
+  stack answers only for `allowed_cidrs`, so the Slack bot doesn't work here
+  and the stack doesn't offer **Create Slack app**.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,
