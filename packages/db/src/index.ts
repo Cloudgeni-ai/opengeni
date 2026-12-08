@@ -48824,32 +48824,6 @@ export async function getSessionHistoryItems(
   });
 }
 
-/** One stored history item of a session by its row id, or null. */
-export async function getSessionHistoryItemById(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  historyItemId: string,
-): Promise<Record<string, unknown> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        item: schema.sessionHistoryItems.item,
-        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-      })
-      .from(schema.sessionHistoryItems)
-      .where(
-        and(
-          eq(schema.sessionHistoryItems.workspaceId, workspaceId),
-          eq(schema.sessionHistoryItems.sessionId, sessionId),
-          eq(schema.sessionHistoryItems.id, historyItemId),
-        ),
-      )
-      .limit(1);
-    return row ? fromPostgresLosslessJson(row.item, row.itemCodecVersion) : null;
-  });
-}
-
 /**
  * The LIVE conversation-truth read path: only active rows, position-ordered.
  * After a client-side context compaction this returns [retained user messages,
