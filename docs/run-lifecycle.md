@@ -5949,11 +5949,11 @@ contract cleanup. Known targets should be read with exact-ID `session_get`, whos
 projection independently bounds every aggregate and the complete pretty-printed
 response to 64 KiB; the REST session detail contract remains unchanged.
 
-A session's activity lives on its event cursor row (migration 1875):
+A session's activity lives on its event cursor row (migration 1878):
 `session_event_cursors.activity_at` records semantic monitoring activity time,
 while `activity_xid` records the writing transaction's allocation order; raw
 stream volume advances neither. Event appends stamp them there and never write
-the sessions row (1878); session-row mutations mirror their `updated_at` and
+the sessions row (1881); session-row mutations mirror their `updated_at` and
 `activity_xid` onto the cursor. A batch containing only raw message, reasoning,
 sandbox-command-output, or PTY
 deltas advances `last_sequence` but does not advance `updated_at` or

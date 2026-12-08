@@ -299,7 +299,7 @@ export async function appendSessionCommandOutputs(
         duplicateReason: null,
       });
     // The cursor trigger advanced the sequence; event appends never write the
-    // sessions row (1878).
+    // sessions row (1881).
     return events;
   });
 }

@@ -102329,7 +102329,7 @@ export async function appendSessionEvents(
           rowProjection: "event",
           workspaceId,
           controlLock: "none",
-          // This append changes no session state, and since 1878 it no longer
+          // This append changes no session state, and since 1881 it no longer
           // writes the sessions row: the cursor row is its ordering mutex, so
           // the session needs only the FK-compatible identity hold.
           sessionLock: sessionEventRawLaneEnabled() ? "key_share" : "no_key_update",
@@ -102372,7 +102372,7 @@ export async function appendSessionEvents(
           )
           .returning();
         // The cursor trigger advances the sequence and the session's activity;
-        // event appends never write the sessions row (1878).
+        // event appends never write the sessions row (1881).
         return inserted.map(mapEvent);
       });
     },
@@ -103999,7 +103999,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 },
               );
               // The cursor trigger advanced the sequence and activity; event
-              // appends never write the sessions row (1878).
+              // appends never write the sessions row (1881).
               return {
                 events: inserted.map(mapEvent),
                 accepted: fence.allowed,
@@ -104261,7 +104261,7 @@ export async function appendSessionEventToSandboxGroup(
           )
           .returning();
         // The cursor trigger advances each session's sequence and activity;
-        // event appends never write the sessions row (1878).
+        // event appends never write the sessions row (1881).
         return inserted.map(mapEvent);
       }),
   );

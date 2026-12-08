@@ -1,9 +1,9 @@
 -- deployment-mode: rolling
--- contract-step: #8600 (migration 1875) moved every list, filter and activity read to the event cursor, and #8602 removed the last fence on the event trigger advancing sessions.last_sequence; the previous release must contain both before this ships
+-- contract-step: #8600 (migration 1878) moved every list, filter and activity read to the event cursor, and #8602 removed the last fence on the event trigger advancing sessions.last_sequence; the previous release must contain both before this ships
 -- Event appends stop writing the wide sessions row. Until now every semantic
 -- event statement also ran UPDATE sessions SET last_sequence, updated_at: a
 -- non-HOT write of the widest row, firing every sessions row trigger and
--- taking its row lock even when the caller held only KEY SHARE. Since 1875 the
+-- taking its row lock even when the caller held only KEY SHARE. Since 1878 the
 -- session's activity lives on its compact event cursor row, stamped by this
 -- same trigger, and the cursor has always been the sequence authority.
 --
@@ -14,7 +14,7 @@
 --   normalize_legacy_session_event_sequence_from_cursor, and any write of it is
 --   still clamped to the cursor by prevent_session_event_projection_regression.
 --   sessions.updated_at is now the time of the session row's own last change;
---   activity is read from the cursor (1875).
+--   activity is read from the cursor (1878).
 -- * Live list invalidation followed activity through the sessions update
 --   triggers. The cursor now raises the same per-session hint itself when its
 --   activity or unread boundary moves. A session write that mirrors activity
@@ -23,7 +23,7 @@
 --
 -- Rolling: the previous release reads activity and sequence from the cursor
 -- and treats sessions.last_sequence only as a value that may lag it. Rollback
--- re-applies 1875's function body.
+-- re-applies 1878's function body.
 SET LOCAL lock_timeout = '5s';
 
 CREATE OR REPLACE FUNCTION advance_session_event_cursors_for_inserted_events() RETURNS trigger
@@ -133,8 +133,8 @@ BEGIN
         last_meaningful_sequence = greatest(last_meaningful_sequence, coalesce(inserted_group.last_meaningful_sequence, 0)),
         revision = revision + 1,
         updated_at = pg_catalog.now(),
-        -- The session's activity (1875). sessions.updated_at and last_sequence
-        -- are no longer written by event appends (1878).
+        -- The session's activity (1878). sessions.updated_at and last_sequence
+        -- are no longer written by event appends (1881).
         activity_at = CASE WHEN inserted_group.advances_updated_at
           THEN greatest(coalesce(activity_at, '-infinity'::timestamptz), statement_timestamp())
           ELSE activity_at END,
