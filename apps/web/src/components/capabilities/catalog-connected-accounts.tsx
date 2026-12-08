@@ -387,7 +387,7 @@ export function CatalogConnectedAccounts({
                     <StatusBadge status="needs_reconnect" variant="dot">
                       Sign-in not finished
                     </StatusBadge>
-                  ) : (
+                  ) : repairInHeader && accounts.length === 1 ? null : (
                     <StatusBadge status={ACCOUNT_STATUS[account.status]} variant="dot" />
                   )}
                   {reconnect || renamable || removable ? (

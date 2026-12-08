@@ -698,7 +698,8 @@ function Overview({
   const description = scheduledTaskDescription(task);
   return (
     <>
-      <DetailSection className="pt-6">
+      {/* Nothing to say here (a paused one of yours): no empty band above Message. */}
+      <DetailSection className="pt-6 empty:hidden">
         {accessNotices}
         {task.blocker ? (
           <ScheduleBlockerNotice
