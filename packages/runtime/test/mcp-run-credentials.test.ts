@@ -7,6 +7,7 @@ import { RunMcpCredentials } from "../src/mcp-run-credentials";
 import { normalizeRunCredentialsResolution } from "../src/sandbox/run-credentials";
 import {
   buildOpenGeniAgent,
+  hostSupportRemoteMcpRoutes,
   prepareAgentTools,
   selectedSessionRemoteMcpTargets,
 } from "../src/index";
@@ -85,6 +86,46 @@ describe("attempt-local MCP credentials", () => {
     const credentials = new RunMcpCredentials([native]);
     credentials.replace(material());
     expect(credentials.has(native.id)).toBe(false);
+  });
+
+  test("support only offers unique accepted customer OAuth routes, never falling back on ambiguity", () => {
+    const connectionRef = {
+      providerDomain: "product.example",
+      kind: "oauth2" as const,
+      subjectScope: "subject" as const,
+    };
+    const configs = ["first-account", "second-account", "deployment-account"].map((id, index) => ({
+      ...target,
+      id,
+      connectionRef,
+      ...(index < 2 ? { origin: "customer" as const } : {}),
+    }));
+    const tools = configs.map(({ id }) => ({ kind: "mcp" as const, id }));
+    const bindings = configs.map(({ id }) => ({
+      serverId: id,
+      canonicalServerId: target.id,
+      subjectScope: "subject" as const,
+      kind: "oauth2" as const,
+    }));
+    const settings = testSettings({ mcpServers: configs });
+    expect(hostSupportRemoteMcpRoutes(settings, [], [tools[0]!, tools[2]!], bindings)).toEqual({
+      targets: [{ id: "first-account", url: target.url, connectionRef }],
+      mandatoryIds: ["first-account"],
+    });
+    const ambiguous = hostSupportRemoteMcpRoutes(settings, [], tools, bindings);
+    expect(ambiguous).toEqual({ targets: [], mandatoryIds: ["first-account", "second-account"] });
+    const credentials = new RunMcpCredentials(ambiguous.targets, {
+      requireAttestedHeadersFor: ambiguous.mandatoryIds,
+    });
+    credentials.replace(material(target.url, new Date(Date.now() + 60_000).toISOString()));
+    expect(() => credentials.requestInit(configs[0]!, target.url)).toThrow(/renewal required/);
+    const rewritten = hostSupportRemoteMcpRoutes(
+      settings,
+      [{ ...target, url: "https://old.example/mcp" }],
+      [tools[0]!],
+      bindings,
+    );
+    expect(rewritten).toEqual({ targets: [], mandatoryIds: [target.id, "first-account"] });
   });
 
   test("native request boundary drops stale provider grants without overriding any headers", () => {

@@ -4,15 +4,27 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
-import type { RunCredentialsResolution, Session, SessionTurn } from "@opengeni/contracts";
+import type { RunCredentialsResolution, Session, SessionTurn, ToolRef } from "@opengeni/contracts";
+import { expandMcpAccountRoutes, freezeConnectionAccounts } from "@opengeni/core";
 import {
   bootstrapWorkspace,
+  claimSessionWorkForAttempt,
+  createConnection,
   createDb,
   createSession,
+  deleteWorkspaceCredentialProvider,
   encryptEnvironmentValue,
+  submitHumanPromptInTransaction,
   upsertWorkspaceCredentialProvider,
+  withWorkspaceSubjectSessionActivityRls,
   type DbClient,
 } from "@opengeni/db";
+import {
+  hostSupportRemoteMcpRoutes,
+  prepareAgentTools,
+  RunMcpCredentials,
+} from "@opengeni/runtime";
+import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { verifyCredentialProviderRequest } from "../../../packages/sdk/src/workspace-integrations";
@@ -210,6 +222,239 @@ describe("workspace credential provider", () => {
     ]);
     reply = () => Response.json({ status: "not_applicable" });
     expect(await resolver!.resolve({ purpose: "provision", forceRefresh: false })).toBeNull();
+  });
+
+  test("an admitted support turn uses renewable headers on its native account route, with no fallback", async () => {
+    const supportOrigin = { kind: "host_support" as const, id: "support-test" };
+    const authorizations: Array<string | null> = [];
+    let supportActive = true;
+    const product = startTestMcpServer({
+      validateAuthorization: (value) => {
+        authorizations.push(value);
+        return (
+          value === "Bearer owner-token" || (supportActive && value === "Bearer support-token")
+        );
+      },
+    });
+    const canonicalId = "product";
+    const owner = "user:owner";
+    // A person's own workspace requires no standing sharing grant.
+    await shared!.admin`
+      insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
+      values (${scope.accountId}, ${owner}, 'active', ${scope.workspaceId})
+      on conflict (account_id, subject_id) do update
+        set personal_workspace_id = excluded.personal_workspace_id
+    `;
+    const connection = await createConnection(client.db, {
+      ...scope,
+      subjectId: owner,
+      providerDomain: "product.example",
+      kind: "oauth2",
+      credentialEncrypted: "unused-test-credential",
+    });
+    const connectionId = connection.id;
+    const connectionRef = {
+      connectionId,
+      providerDomain: "product.example",
+      kind: "oauth2" as const,
+      subjectScope: "subject" as const,
+    };
+    const productSettings = {
+      ...settings,
+      mcpServers: [
+        {
+          id: canonicalId,
+          url: product.url,
+          connectionRef,
+          origin: "customer" as const,
+          cacheToolsList: false,
+        },
+      ],
+    };
+    const choose: ToolRef[] = [{ kind: "mcp", id: canonicalId }];
+    const authority = await freezeConnectionAccounts({
+      ...scope,
+      db: client.db,
+      settings: productSettings,
+      tools: choose,
+      resources: [],
+      source: { kind: "subject", subjectId: owner, accountId: scope.accountId },
+      authoritySelections: [{ serverId: canonicalId, connectionId }],
+    });
+    const binding = authority.mcpAccountBindings![0]!;
+    const boundSettings = expandMcpAccountRoutes({
+      settings: productSettings,
+      tools: choose,
+      bindings: [binding],
+    });
+    const work = await createSession(client.db, {
+      ...scope,
+      initialMessage: "hello",
+      resources: [],
+      metadata: {},
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    let nativeResolutions = 0;
+    const attemptId = crypto.randomUUID();
+    const run = async (credentials: RunMcpCredentials, exercise: boolean) => {
+      const prepared = await prepareAgentTools(boundSettings.settings, boundSettings.tools, {
+        ...scope,
+        sessionId: work.id,
+        credentialSubjectId: owner,
+        connectionApprovalPreflight: true,
+        runMcpCredentials: credentials,
+        resolveCredential: async () => {
+          nativeResolutions++;
+          return { status: "ok", connectionId, headers: { Authorization: "Bearer owner-token" } };
+        },
+      });
+      try {
+        if (!exercise) {
+          expect(prepared.mcpServers).toHaveLength(0);
+          return;
+        }
+        expect(prepared.mcpServers).toHaveLength(1);
+        const server = prepared.mcpServers[0]!;
+        const tool = (await server.listTools()).find(({ name }) =>
+          name.endsWith("__search_documents"),
+        );
+        expect(tool).toBeDefined();
+        await server.callTool(tool!.name, { query: "works" });
+        if (credentials.requiresAttestedHeaders(binding.serverId)) {
+          // Expiry is not the hard cutoff: the product rejects an otherwise
+          // valid bearer on each call as soon as the host ends support.
+          supportActive = false;
+          expect(await server.callTool(tool!.name, { query: "after cutoff" })).toMatchObject({
+            isError: true,
+          });
+        }
+      } finally {
+        await prepared.close();
+        credentials.close();
+      }
+    };
+    try {
+      await withWorkspaceSubjectSessionActivityRls(
+        client.db,
+        scope.workspaceId,
+        owner,
+        async (db) =>
+          submitHumanPromptInTransaction(db, {
+            ...scope,
+            sessionId: work.id,
+            subjectId: owner,
+            actor: { type: "human", subjectId: owner, hostSupportOrigin: supportOrigin },
+            operationKey: crypto.randomUUID(),
+            delivery: "send",
+            text: "support input",
+            resources: [],
+            model: "test-model",
+            reasoningEffort: "medium",
+            latencyMode: "standard",
+            reasoningEffortFallback: "medium",
+            source: "user",
+            mcpAccountBindings: authority.mcpAccountBindings,
+            personalConnectionDelegations: authority.personalConnectionDelegations,
+            connectionAccountIntent: authority.connectionAccountIntent,
+          }),
+      );
+      const claim = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
+        sessionId: work.id,
+        workflowId: `session-${work.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+        hostSupportProtocol: 1,
+      });
+      if (claim.action !== "claimed") throw new Error(`Support turn not claimed: ${claim.reason}`);
+      expect(claim.turn.initiatorContext.hostSupportOrigins).toEqual([supportOrigin]);
+      expect(claim.turn.mcpAccountBindings).toEqual([binding]);
+      const routes = hostSupportRemoteMcpRoutes(boundSettings.settings, [], boundSettings.tools, [
+        binding,
+      ]);
+      const target = { id: binding.serverId, url: product.url };
+      expect(routes.mandatoryIds).toEqual([binding.serverId]);
+      expect(routes.targets).toEqual([{ ...target, connectionRef: binding.connectionRef }]);
+      const createCredentials = () =>
+        new RunMcpCredentials(routes.targets, { requireAttestedHeadersFor: routes.mandatoryIds });
+      const bindInput = {
+        ...scope,
+        db: client.db,
+        session: { ...session, id: work.id },
+        settings: boundSettings.settings,
+        effectiveTools: boundSettings.tools,
+        turn: {
+          ...(claim.turn as unknown as SessionTurn),
+          mcpAccountBindings: claim.turn.mcpAccountBindings,
+        },
+        attemptId,
+        effectiveSandboxBackend: "none" as const,
+      };
+      const first = { purpose: "provision" as const, forceRefresh: false };
+
+      // The same selected account still uses its native token on ordinary work.
+      await run(new RunMcpCredentials(routes.targets), true);
+      expect(nativeResolutions).toBeGreaterThan(0);
+      expect(new Set(authorizations)).toEqual(new Set(["Bearer owner-token"]));
+      nativeResolutions = 0;
+      authorizations.length = 0;
+
+      const resolver = await bindRunCredentialResolver(bindInput);
+      expect(resolver).not.toBeNull();
+      reply = () =>
+        Response.json({
+          status: "ok",
+          mcp: [
+            {
+              url: product.url,
+              headers: { Authorization: "Bearer support-token" },
+              expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            },
+          ],
+        });
+      const credentials = createCredentials();
+      credentials.replace(await resolver!.resolve(first));
+      expect(requests.at(-1)).toMatchObject({
+        attemptId,
+        mcpServers: [target],
+        initiatorContext: { context: { hostSupportOrigins: [supportOrigin] } },
+      });
+      await run(credentials, true);
+      expect(new Set(authorizations)).toEqual(new Set(["Bearer support-token"]));
+      expect(product.calls).toHaveLength(2);
+      authorizations.length = 0;
+
+      reply = () => new Response("unavailable", { status: 503 });
+      const failed = createCredentials();
+      failed.replace(await resolver!.resolve(first));
+      await run(failed, false);
+      expect(await deleteWorkspaceCredentialProvider(client.db, scope)).toBe(true);
+      try {
+        expect(await bindRunCredentialResolver(bindInput)).toBeNull();
+        await run(createCredentials(), false);
+      } finally {
+        await upsertWorkspaceCredentialProvider(client.db, {
+          ...scope,
+          url: `http://127.0.0.1:${receiver.port}/credentials`,
+          secretEncrypted: encryptEnvironmentValue(
+            environmentsEncryptionKeyBytes(settings)!,
+            secret,
+          ),
+          enabled: true,
+          timeoutMs: 2000,
+          createdBySubjectId: null,
+        });
+      }
+      expect(authorizations).toEqual([]);
+      expect(nativeResolutions).toBe(0);
+    } finally {
+      supportActive = false;
+      product.close();
+    }
   });
 
   test("a disabled provider pauses credentials without deployment fallback", async () => {

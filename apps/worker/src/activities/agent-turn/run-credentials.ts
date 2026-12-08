@@ -16,6 +16,7 @@ import {
   type NormalizedRunCredentialMaterial,
   type RunCredentialCommandSession,
   type CodemodeTokenWriterSession,
+  hostSupportRemoteMcpRoutes,
   RunMcpCredentials,
   selectedSessionRemoteMcpTargets,
   softRunCredentialWriteFailure,
@@ -214,8 +215,7 @@ async function prepareRunCredentialsObserved(
     (resource) => resource.kind !== "repository" || repositoryHasExplicitGitConnection(resource),
   );
   // Credential targets follow the same accepted-account narrowing as execution.
-  // A canonical connection without an accepted account does not execute, and
-  // account-qualified aliases never inherit an attachment's product headers.
+  // A canonical connection without an accepted account does not execute.
   const accountRoutes = expandMcpAccountRoutes({
     settings: runSettings,
     tools: deps.turnTools,
@@ -288,18 +288,28 @@ async function prepareRunCredentialsObserved(
         ),
       )
     : null;
+  const attachments = session.mcpServers ?? [];
+  const localServers = (deps.localMcpServerIds ?? []).map((id) => ({ id }));
+  const supportRoutes = hostSupport
+    ? hostSupportRemoteMcpRoutes(
+        accountRoutes.settings,
+        attachments,
+        accountRoutes.tools,
+        turn.mcpAccountBindings ?? [],
+        localServers,
+      )
+    : null;
   const runMcpCredentials = new RunMcpCredentials(
-    selectedSessionRemoteMcpTargets(
-      accountRoutes.settings,
-      session.mcpServers ?? [],
-      accountRoutes.tools,
-      (deps.localMcpServerIds ?? []).map((id) => ({ id })),
-    ),
+    supportRoutes?.targets ??
+      selectedSessionRemoteMcpTargets(
+        accountRoutes.settings,
+        attachments,
+        accountRoutes.tools,
+        localServers,
+      ),
     {
       ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-      ...(hostSupport
-        ? { requireAttestedHeadersFor: (session.mcpServers ?? []).map(({ id }) => id) }
-        : {}),
+      ...(supportRoutes ? { requireAttestedHeadersFor: supportRoutes.mandatoryIds } : {}),
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;

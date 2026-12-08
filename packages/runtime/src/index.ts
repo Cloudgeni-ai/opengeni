@@ -130,7 +130,11 @@ export {
 import { instrumentedModelFetch } from "./model-provider-client";
 import { inferenceResidencyRequirement, sideFeatureRouteRunnable } from "./inference-residency";
 import type { ModelProviderApi, ResolvedModelProvider, Settings } from "@opengeni/config";
-import { isRunMcpCredentialError, RunMcpCredentials } from "./mcp-run-credentials";
+import {
+  isRunMcpCredentialError,
+  RunMcpCredentials,
+  type RunMcpCredentialTarget,
+} from "./mcp-run-credentials";
 import {
   mcpToolRecommendsApproval,
   normalizeCredentialProviderMcpUrl,
@@ -271,6 +275,7 @@ import {
   type GitCredentialTransport,
   type HumanInputResponse,
   type McpServerConnectionRef,
+  type McpConnectionAccountBinding,
   type Permission,
   type FirstPartyMcpToolName,
   type LatencyMode,
@@ -7272,7 +7277,7 @@ export async function prepareAgentTools(
     settings.mcpServers.filter(
       (config) =>
         refs.some((tool) => tool.id === config.id) &&
-        !config.connectionRef &&
+        (!config.connectionRef || options.runMcpCredentials?.requiresAttestedHeaders(config.id)) &&
         !localRegistry.has(config.id) &&
         !isFirstPartyMcpServer(settings, config) &&
         !isCodexAppsMcpServer(config),
@@ -7391,6 +7396,7 @@ export async function prepareAgentTools(
         if (firstParty && !config.connectionRef) {
           options.runMcpCredentials?.excludePlatformTarget(config.id);
         }
+        const attested = options.runMcpCredentials?.requiresAttestedHeaders(config.id) === true;
         const baseFetch = isCodexAppsMcpServer(config)
           ? codexAppsSanitizingFetch(
               // The generic network guard forces manual redirects. Core Apps
@@ -7478,22 +7484,24 @@ export async function prepareAgentTools(
           return response;
         };
         const optional = tool.optional === true;
-        const fetchImpl = isCodexAppsMcpServer(config)
-          ? codexAppsAuthFetch(guardedFetch, settings, options)
-          : config.connectionRef
-            ? connectionBrokerFetch(
-                guardedFetch,
-                config,
-                options,
-                resolvedMcpConnectionIds,
-                resolvedMcpToolConnectionIds,
-                optional,
-                setupAuthNeededReasons,
-                destinationPolicyFailure,
-              )
-            : firstParty
-              ? firstPartyAuthFetch(guardedFetch, settings, options)
-              : guardedFetch;
+        const fetchImpl = attested
+          ? guardedFetch
+          : isCodexAppsMcpServer(config)
+            ? codexAppsAuthFetch(guardedFetch, settings, options)
+            : config.connectionRef
+              ? connectionBrokerFetch(
+                  guardedFetch,
+                  config,
+                  options,
+                  resolvedMcpConnectionIds,
+                  resolvedMcpToolConnectionIds,
+                  optional,
+                  setupAuthNeededReasons,
+                  destinationPolicyFailure,
+                )
+              : firstParty
+                ? firstPartyAuthFetch(guardedFetch, settings, options)
+                : guardedFetch;
         // A server is connected BEST-EFFORT (a connect OR tools-list failure drops
         // it — its tools go unavailable for the turn — instead of failing the turn)
         // in two cases:
@@ -7515,7 +7523,7 @@ export async function prepareAgentTools(
         // auth misses are logged, not published: Apps is discovered on every
         // turn, so a setup card would repeat on each one (see codexAppsAuthFetch).
         const bestEffort = isCodexAppsMcpServer(config) || optional || !!config.connectionRef;
-        const remoteRequestInit = await mcpServerRequestInit(settings, config);
+        const remoteRequestInit = attested ? {} : await mcpServerRequestInit(settings, config);
         const createRemoteServer = () =>
           new MCPServerStreamableHttp({
             url,
@@ -7543,54 +7551,53 @@ export async function prepareAgentTools(
         // First-party bridges are ordinary in-process MCP servers selected by
         // adapter-owned matchers. Adding another provider extends this registry;
         // generic transport/catalog code never branches on provider identity.
-        const bridge = createLocalMcpBridgeFromAdapters<
-          BuiltInMcpBridgeConfig,
-          BuiltInMcpBridgeContext
-        >(
-          BUILT_IN_MCP_BRIDGE_ADAPTERS,
-          {
-            url: config.url,
-            ...(config.connectionRef ? { connectionRef: config.connectionRef } : {}),
-          },
-          {
-            createRemoteServer,
-            workspaceId: options.workspaceId ?? "",
-            ...(options.credentialSubjectId ? { subjectId: options.credentialSubjectId } : {}),
-            serverId: config.id,
-            resolveCredential: async (request) =>
-              await resolveConnectionForRequest(
-                options,
-                request.serverId,
-                request.connectionRef,
-                request.destinationUrl,
-                request.toolName,
-                request.forceRefresh === true,
-                "acceptedTransports" in request ? request.acceptedTransports : undefined,
-              ),
-            ...(options.recordNangoUsage ? { recordNangoUsage: options.recordNangoUsage } : {}),
-            ...(options.nangoIntegrationDefinitions
-              ? { nangoIntegrationDefinitions: options.nangoIntegrationDefinitions }
-              : {}),
-            ...(settings.nangoApiBaseUrl ? { nangoApiBaseUrl: settings.nangoApiBaseUrl } : {}),
-            onAuthNeeded: async (payload) => {
-              await publishAuthNeeded(options, payload);
-            },
-            onResolvedConnectionId: (connectionId) =>
-              recordResolvedMcpConnectionId(resolvedMcpConnectionIds, config, connectionId),
-            fetchImpl: mcpFetchImpl,
-            ...(options.slackRateLimit ? { slackRateLimit: options.slackRateLimit } : {}),
-            ...(options.materializeGmailFile
-              ? { materializeGmailFile: options.materializeGmailFile }
-              : {}),
-            ...(options.readGmailFile ? { readGmailFile: options.readGmailFile } : {}),
-            ...(options.materializeConnectorFile
-              ? { materializeConnectorFile: options.materializeConnectorFile }
-              : {}),
-            ...(settings.gmailWatchTopicName
-              ? { watchTopicName: settings.gmailWatchTopicName }
-              : {}),
-          },
-        );
+        const bridge = attested
+          ? undefined
+          : createLocalMcpBridgeFromAdapters<BuiltInMcpBridgeConfig, BuiltInMcpBridgeContext>(
+              BUILT_IN_MCP_BRIDGE_ADAPTERS,
+              {
+                url: config.url,
+                ...(config.connectionRef ? { connectionRef: config.connectionRef } : {}),
+              },
+              {
+                createRemoteServer,
+                workspaceId: options.workspaceId ?? "",
+                ...(options.credentialSubjectId ? { subjectId: options.credentialSubjectId } : {}),
+                serverId: config.id,
+                resolveCredential: async (request) =>
+                  await resolveConnectionForRequest(
+                    options,
+                    request.serverId,
+                    request.connectionRef,
+                    request.destinationUrl,
+                    request.toolName,
+                    request.forceRefresh === true,
+                    "acceptedTransports" in request ? request.acceptedTransports : undefined,
+                  ),
+                ...(options.recordNangoUsage ? { recordNangoUsage: options.recordNangoUsage } : {}),
+                ...(options.nangoIntegrationDefinitions
+                  ? { nangoIntegrationDefinitions: options.nangoIntegrationDefinitions }
+                  : {}),
+                ...(settings.nangoApiBaseUrl ? { nangoApiBaseUrl: settings.nangoApiBaseUrl } : {}),
+                onAuthNeeded: async (payload) => {
+                  await publishAuthNeeded(options, payload);
+                },
+                onResolvedConnectionId: (connectionId) =>
+                  recordResolvedMcpConnectionId(resolvedMcpConnectionIds, config, connectionId),
+                fetchImpl: mcpFetchImpl,
+                ...(options.slackRateLimit ? { slackRateLimit: options.slackRateLimit } : {}),
+                ...(options.materializeGmailFile
+                  ? { materializeGmailFile: options.materializeGmailFile }
+                  : {}),
+                ...(options.readGmailFile ? { readGmailFile: options.readGmailFile } : {}),
+                ...(options.materializeConnectorFile
+                  ? { materializeConnectorFile: options.materializeConnectorFile }
+                  : {}),
+                ...(settings.gmailWatchTopicName
+                  ? { watchTopicName: settings.gmailWatchTopicName }
+                  : {}),
+              },
+            );
         const innerServer = bridge ?? createRemoteServer();
         if (bridge) options.runMcpCredentials?.excludeLocalTarget(config.id);
         const server = configureMcpOperationRecovery(
@@ -7602,13 +7609,25 @@ export async function prepareAgentTools(
             aggregateToolBudget,
             `${config.id}:${index}`,
             firstParty && !bestEffort,
-            buildConnectorAttachmentAuthority(config, options, resolvedMcpToolConnectionIds, url),
+            attested
+              ? undefined
+              : buildConnectorAttachmentAuthority(
+                  config,
+                  options,
+                  resolvedMcpToolConnectionIds,
+                  url,
+                ),
             tool.eager !== true,
-            options.connectionApprovalPreflight &&
-              config.connectionRef &&
-              !isCodexAppsMcpServer(config)
-              ? connectionApprovalPreflight(options, config.id, config.connectionRef, url)
-              : undefined,
+            attested && config.connectionRef
+              ? async (_toolName, _args, preflightOptions) => {
+                  preflightOptions?.signal?.throwIfAborted();
+                  options.runMcpCredentials!.assertAvailable(config.id);
+                }
+              : options.connectionApprovalPreflight &&
+                  config.connectionRef &&
+                  !isCodexAppsMcpServer(config)
+                ? connectionApprovalPreflight(options, config.id, config.connectionRef, url)
+                : undefined,
             undefined,
             firstParty && config.id === "opengeni" && !config.connectionRef && !bridge
               ? inputWaitYield
@@ -8177,6 +8196,79 @@ export function selectedSessionRemoteMcpTargets(
     }
     return [{ id: target.id, url }];
   });
+}
+
+/** Authorize only already-admitted exact remote routes, with no OAuth lookup
+ * or fallback for an attested route. Unmatched mandatory IDs still fail closed. */
+export function hostSupportRemoteMcpRoutes(
+  settings: Settings,
+  attachments: readonly { id: string; url: string }[],
+  tools: readonly ToolRef[],
+  bindings: readonly Pick<
+    McpConnectionAccountBinding,
+    "serverId" | "canonicalServerId" | "subjectScope" | "kind"
+  >[],
+  localServers: readonly Pick<LocalMcpServerRegistration, "id">[] = [],
+): { targets: RunMcpCredentialTarget[]; mandatoryIds: string[] } {
+  const targets: RunMcpCredentialTarget[] = selectedSessionRemoteMcpTargets(
+    settings,
+    attachments,
+    tools,
+    localServers,
+  );
+  const mandatoryIds = new Set(attachments.map(({ id }) => id));
+  for (const config of settings.mcpServers) {
+    const { connectionRef } = config;
+    const binding = bindings.find(({ serverId }) => serverId === config.id);
+    const attachmentId = binding?.canonicalServerId ?? config.id;
+    const attachmentsForId = attachments.filter(({ id }) => id === attachmentId);
+    if (!tools.some(({ kind, id }) => kind === "mcp" && id === config.id)) continue;
+    const acceptedCustomerAccount =
+      config.origin === "customer" &&
+      (binding || bindings.some(({ canonicalServerId }) => canonicalServerId === config.id));
+    if (!attachmentsForId.length && !acceptedCustomerAccount) continue;
+    if (attachmentsForId.length) mandatoryIds.add(config.id);
+    if (
+      localServers.some(({ id }) => id === config.id) ||
+      isFirstPartyMcpServer(settings, config) ||
+      isCodexAppsMcpServer(config) ||
+      BUILT_IN_MCP_BRIDGE_ADAPTERS.some((adapter) =>
+        adapter.matches({ url: config.url, ...(connectionRef ? { connectionRef } : {}) }),
+      )
+    )
+      continue;
+    mandatoryIds.add(config.id);
+    if (!connectionRef) {
+      // Expansion may keep a canonical tool if its OAuth configuration was
+      // removed after admission. Stop it using new static auth as a fallback.
+      if (acceptedCustomerAccount) {
+        const targetIndex = targets.findIndex(({ id }) => id === config.id);
+        if (targetIndex !== -1) targets.splice(targetIndex, 1);
+      }
+      continue;
+    }
+    const url = normalizedCredentialTargetUrl(config.url);
+    if (
+      !url ||
+      !acceptedCustomerAccount ||
+      binding?.subjectScope !== "subject" ||
+      binding.kind !== "oauth2" ||
+      settings.mcpServers.filter(({ id }) => id === config.id).length !== 1 ||
+      (attachmentsForId.length &&
+        (attachmentsForId.length !== 1 ||
+          normalizedCredentialTargetUrl(attachmentsForId[0]!.url) !== url))
+    )
+      continue;
+    targets.push({ id: config.id, url, connectionRef });
+  }
+  // The signed callback grants material by URL, not account ID. Never choose
+  // a default when distinct selected accounts resolve to the same endpoint.
+  return {
+    targets: targets.filter(
+      ({ url }) => targets.filter((candidate) => candidate.url === url).length === 1,
+    ),
+    mandatoryIds: [...mandatoryIds],
+  };
 }
 
 function normalizedCredentialTargetUrl(value: string): string | null {

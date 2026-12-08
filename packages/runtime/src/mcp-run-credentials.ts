@@ -53,9 +53,9 @@ export class RunMcpCredentials {
       requireAttestedHeadersFor?: readonly string[];
     } = {},
   ) {
-    this.#targets = targets
-      .filter((target) => !target.connectionRef)
-      .map(({ id, url }) => ({ id, url }));
+    this.#targets = targets.filter(
+      (target) => !target.connectionRef || options.requireAttestedHeadersFor?.includes(target.id),
+    );
     this.#signal = options.signal;
     this.#attestedTargets = new Set(options.requireAttestedHeadersFor);
     this.#now = options.now ?? Date.now;
@@ -151,12 +151,12 @@ export class RunMcpCredentials {
     this.prepare(material)();
   }
 
-  /** Refuse credentials for native, omitted, local, or rewritten server routes. */
+  /** Narrow to the same selected remote route; native routes normally own their auth. */
   assertRemoteTargets(targets: readonly RunMcpCredentialTarget[]): void {
     this.#remoteTargets = this.#targets.filter((original) =>
       targets.some(
         (target) =>
-          !target.connectionRef &&
+          (!target.connectionRef || this.requiresAttestedHeaders(target.id)) &&
           target.id === original.id &&
           normalizedUrl(target.url) !== null &&
           normalizedUrl(target.url) === normalizedUrl(original.url),
@@ -204,6 +204,10 @@ export class RunMcpCredentials {
     return this.#managed.has(id) || this.#attestedTargets.has(id);
   }
 
+  requiresAttestedHeaders(id: string): boolean {
+    return this.#attestedTargets.has(id);
+  }
+
   assertAvailable(id: string): void {
     this.#assertOpen();
     if (!this.has(id)) return;
@@ -220,10 +224,9 @@ export class RunMcpCredentials {
     init?: RequestInit,
   ): RequestInit | undefined {
     this.#assertOpen();
-    // Native connection authority and attribution own all authentication on
-    // this route. Even a stale or manually supplied provider grant must never
-    // replace its bearer or inject alternate authentication headers.
-    if (target.connectionRef) {
+    // Only an exact attested route can switch auth. Ordinary native OAuth
+    // remains owned by the connection broker, even if a stale grant exists.
+    if (target.connectionRef && !this.requiresAttestedHeaders(target.id)) {
       this.excludeLocalTarget(target.id);
       this.assertAvailable(target.id);
       return init;

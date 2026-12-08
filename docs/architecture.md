@@ -3667,6 +3667,11 @@ Gateway calls also recheck the caller. Shared turns never borrow credentials;
 empty realtime creates capture none. Session-local definitions govern continued
 turns and existing-session schedules. Retries retain selection.
 
+For host support, the frozen turn origin selects the existing renewable MCP
+header provider instead of native OAuth on eligible product routes. Selection
+still uses the accepted account snapshot; the runtime never falls back to the
+user's connection. The product enforces revocation on every request.
+
 Host callback/registry APIs and flags are removed; host references fail closed.
 Historical replay guards grant no access. Cleanup and verification are tracked in
 [MCP connection cutover](remote-mcp-credentials.md) and

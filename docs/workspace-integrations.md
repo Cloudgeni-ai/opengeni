@@ -363,10 +363,16 @@ defaults on composer and omitted-tools Send follow-ups. Optional and deferred
 servers remain selected; frozen scheduled selections are not widened.
 A reused id at a different endpoint cannot receive credentials for your URL.
 Deployment MCPs, workspace connectors and local bridges are not eligible.
-Servers with `connectionRef` use native connection authentication only: they
-never enter the provider's target list or receive provider headers, including
-historical turns without account-binding snapshots. Provider headers cannot
-replace an authorized native account or disclose native-denied selections.
+Ordinary turns use native authentication for `connectionRef` servers. They
+do not send those servers to the provider, including historical turns without
+account-binding snapshots. [Host support turns](product-integration.md#host-support-in-a-users-chat)
+are the exception: a selected, customer-configured remote MCP with an accepted
+per-user OAuth account can receive the provider's expiring attempt headers
+instead of the user's token. This also works when the server is configured in
+the workspace and the session selects it with `connectionAccounts`. The
+provider must authorize the exact URL; duplicate account routes for that URL
+are not eligible. No provider grant means no request to the server. In-process
+bridges and first-party routes do not use the provider.
 Provider headers override same-named static headers
 case-insensitively while valid; renewal replaces the turn-local material.
 Header values are secret material: never placed in session events, history,

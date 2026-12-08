@@ -1,6 +1,7 @@
 import type {
   ConnectionCredentialsPort,
   CredentialAuthNeededPayload,
+  McpConnectionAccountBinding,
   SandboxBackend,
   RunCredentialsRequest,
   Session,
@@ -11,6 +12,7 @@ import { readFrozenHostSupportOrigins } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
 import { getSessionRootId, type Database } from "@opengeni/db";
 import {
+  hostSupportRemoteMcpRoutes,
   normalizeRunCredentialsResolution,
   selectedSessionRemoteMcpTargets,
   type NormalizedRunCredentialMaterial,
@@ -38,7 +40,10 @@ export type RunCredentialResolutionContext = {
   accountId: string;
   workspaceId: string;
   session: Session;
-  turn: SessionTurn & { initiatingHumanSubjectId?: string | null };
+  turn: SessionTurn & {
+    initiatingHumanSubjectId?: string | null;
+    mcpAccountBindings?: readonly McpConnectionAccountBinding[] | null;
+  };
   attemptId: string;
   effectiveSandboxBackend: SandboxBackend;
   /** Enables the workspace's configured HTTP credential provider. */
@@ -139,6 +144,9 @@ export async function bindRunCredentialResolver(
   // Connected Machines own their credentials. Even provider lookup/callback
   // must not be performed for a turn executing on the user's machine.
   if (input.effectiveSandboxBackend === "selfhosted") return null;
+  const support = readFrozenHostSupportOrigins(input.turn.initiatorContext).length > 0;
+  const attachments = input.session.mcpServers ?? [];
+  const localServers = (input.localMcpServerIds ?? []).map((id) => ({ id }));
   const workspaceResolver = input.settings
     ? await workspaceCredentialProviderResolver(
         input.db,
@@ -146,16 +154,23 @@ export async function bindRunCredentialResolver(
         { accountId: input.accountId, workspaceId: input.workspaceId },
         input.turn.initiatingHumanSubjectId ?? null,
         {
-          mcpServers: selectedSessionRemoteMcpTargets(
-            input.settings,
-            input.session.mcpServers ?? [],
-            input.effectiveTools,
-            (input.localMcpServerIds ?? []).map((id) => ({ id })),
-          ),
+          mcpServers: support
+            ? hostSupportRemoteMcpRoutes(
+                input.settings,
+                attachments,
+                input.effectiveTools,
+                input.turn.mcpAccountBindings ?? [],
+                localServers,
+              ).targets
+            : selectedSessionRemoteMcpTargets(
+                input.settings,
+                attachments,
+                input.effectiveTools,
+                localServers,
+              ),
         },
       )
     : null;
-  const support = readFrozenHostSupportOrigins(input.turn.initiatorContext).length > 0;
   const resolver = support
     ? workspaceResolver
     : (workspaceResolver ??
