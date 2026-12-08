@@ -154,6 +154,23 @@ export * from "./subscription-account-actions";
 export * from "./sandbox-provider-command";
 import { z } from "zod";
 import {
+  ConnectionResponse as ConnectionResponseLeaf,
+} from "./connection-response";
+import {
+  DEFAULT_FIRST_PARTY_MCP_TOOLS as DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF,
+} from "./first-party-mcp-tools";
+import {
+  SessionSkills as SessionSkillsLeaf,
+} from "./session-skills";
+import {
+  OPENGENI_API_CONTRACT_HEADER,
+  OPENGENI_API_CONTRACT_REVISION,
+} from "./api-contract";
+export * from "./api-contract";
+export * from "./connection-response";
+export * from "./first-party-mcp-tools";
+export * from "./session-skills";
+import {
   FIRST_PARTY_ATTEMPT_TOOL_FAMILY_NAMES,
   FIRST_PARTY_FUNCTION_TOOL_FAMILY_NAMES,
   AnalyticsModelProvider,
@@ -1648,24 +1665,8 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_S
  * a Slack bot available, and an attended bot send follows the person's own
  * Slack send permission.
  */
-export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
-  (name) =>
-    !retiredLearningTools.has(name) &&
-    !retiredSecretTools.has(name) &&
-    !retiredSessionTools.has(name) &&
-    firstPartyMcpToolAliasTarget(name) === undefined &&
-    !name.startsWith("social_") &&
-    !name.startsWith("x_") &&
-    !name.startsWith("reddit_") &&
-    (!name.startsWith("slack_bot_") ||
-      name === "slack_bot_list_channels" ||
-      name === "slack_bot_prepare_message" ||
-      name === "slack_bot_send_prepared_message") &&
-    // Only chats started from Slack in an installation with Slack agents get these.
-    !name.startsWith("slack_agent_") &&
-    !name.startsWith("fiken_") &&
-    !name.startsWith("atlassian_"),
-) satisfies readonly FirstPartyMcpToolName[];
+export const DEFAULT_FIRST_PARTY_MCP_TOOLS: readonly FirstPartyMcpToolName[] =
+  DEFAULT_FIRST_PARTY_MCP_TOOLS_LEAF;
 
 export function prefixedMcpToolName(registryId: string, toolName: string): string {
   return `${registryId}__${toolName}`;
@@ -15808,35 +15809,7 @@ export const SessionSkill = /* @__PURE__ */ defineSkillContractSchema(() =>
 export type SessionSkill = z.infer<typeof SessionSkill>;
 export type SessionSkillInput = z.input<typeof SessionSkill>;
 
-export const SessionSkills = /* @__PURE__ */ defineSkillContractSchema(() =>
-  z
-    .array(SessionSkill)
-    .max(INLINE_SKILLS_MAX)
-    .transform((skills, ctx) => {
-      const selected = new Map<string, { fingerprint: string; skill: SessionSkill }>();
-      for (const skill of skills) {
-        const key = skill.name.toLowerCase();
-        const fingerprint = JSON.stringify({
-          description: skill.description ?? null,
-          files: [...skill.files]
-            .sort((left, right) => left.path.localeCompare(right.path))
-            .map(({ path, content }) => ({ path, content })),
-        });
-        const existing = selected.get(key);
-        if (!existing) {
-          selected.set(key, { fingerprint, skill });
-          continue;
-        }
-        if (existing.fingerprint !== fingerprint) {
-          ctx.addIssue({
-            code: "custom",
-            message: `conflicting session skill definitions: ${skill.name}`,
-          });
-        }
-      }
-      return [...selected.values()].map(({ skill }) => skill);
-    }),
-);
+export const SessionSkills = SessionSkillsLeaf;
 
 /** No header synthesis: stored files must still pass the canonical contract. */
 export const StoredSessionSkills = /* @__PURE__ */ defineSkillContractSchema(() =>
@@ -16431,11 +16404,7 @@ export const UpdateConnectionRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type UpdateConnectionRequest = z.infer<typeof UpdateConnectionRequest>;
 
-export const ConnectionResponse = /* @__PURE__ */ defineSchema(() =>
-  z.object({
-    connection: ConnectionMetadata,
-  }),
-);
+export const ConnectionResponse = ConnectionResponseLeaf;
 export type ConnectionResponse = z.infer<typeof ConnectionResponse>;
 
 export const ListConnectionsResponse = /* @__PURE__ */ defineSchema(() =>
@@ -24970,8 +24939,6 @@ export type WorkspaceModelCatalogResponse = z.infer<typeof WorkspaceModelCatalog
  * that rollout boundary. Mutating clients send this value in
  * `x-opengeni-api-contract`; the API rejects any other value before routing.
  */
-export const OPENGENI_API_CONTRACT_REVISION = "2026-09-plugins-and-skills-v1" as const;
-export const OPENGENI_API_CONTRACT_HEADER = "x-opengeni-api-contract" as const;
 /** Bounded request/response identifier shared by browser, ingress, and API diagnostics. */
 export const OPENGENI_CORRELATION_HEADER = "x-opengeni-correlation-id" as const;
 
