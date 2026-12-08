@@ -60,6 +60,7 @@
 //   /dev/onboarding                          → DEV-only production onboarding components
 //   /dev/connect-return                      → DEV-only browser pages a desktop sign-in ends on
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
+//   /dev/workbench                           → DEV-only workbench preview (src/dev/workbench)
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
 import { useEffect } from "react";
@@ -766,6 +767,15 @@ const uiKitRoute = import.meta.env.DEV
       getParentRoute: () => rootRoute,
       path: "dev/ui-kit",
       component: lazyRouteComponent(() => import("@/dev/ui-kit"), "UiKitRoute"),
+    })
+  : null;
+// DEV-only workbench preview (src/dev/workbench): the production rail, chat
+// header, conversation and dock with fixtures, for comparing layout proposals.
+const workbenchPreviewRoute = import.meta.env.DEV
+  ? createRoute({
+      getParentRoute: () => rootRoute,
+      path: "dev/workbench",
+      component: lazyRouteComponent(() => import("@/dev/workbench"), "WorkbenchPreviewRoute"),
     })
   : null;
 // Opengeni Console: the organization surface for products that embed
@@ -1533,6 +1543,7 @@ const routeTree = rootRoute.addChildren([
     : []),
   ...(import.meta.env.DEV && composerStackPreviewRoute ? [composerStackPreviewRoute] : []),
   ...(import.meta.env.DEV && uiKitRoute ? [uiKitRoute] : []),
+  ...(import.meta.env.DEV && workbenchPreviewRoute ? [workbenchPreviewRoute] : []),
   consoleRoute.addChildren([
     consoleIndexRoute,
     consoleSessionsRoute,

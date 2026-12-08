@@ -254,7 +254,8 @@ export function RootRouteComponent() {
       pathname === "/dev/own-subscription-plan" ||
       pathname === "/dev/subscription-plans" ||
       pathname === "/dev/session-timeline" ||
-      pathname === "/dev/ui-kit");
+      pathname === "/dev/ui-kit" ||
+      pathname === "/dev/workbench");
   const isPublicAuthRoute =
     pathname === "/reset-password" ||
     pathname === "/account-deletion-requested" ||
