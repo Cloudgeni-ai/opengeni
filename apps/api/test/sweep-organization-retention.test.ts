@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   runOrganizationRetentionSweep,
   type OrganizationRetentionSweepPorts,
-} from "./sweep-organization-retention";
+} from "../src/sweep-organization-retention";
 
 const organizationId = "00000000-0000-4000-8000-000000000001";
 const firstMembershipId = "00000000-0000-4000-8000-000000000002";

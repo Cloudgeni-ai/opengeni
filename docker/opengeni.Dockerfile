@@ -463,10 +463,14 @@ RUN bun artifact-runtime-doctor.js doctor --json
 # Load the native image library on the shipped base (see the worker image).
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
-# The Better Auth rotation command (bun run auth:reencrypt-tokens) is only run
-# by hand, so prove here that it loads; importing it never runs it.
-RUN bun -e "const m = await import('/app/apps/api/src/reencrypt-managed-auth-tokens.ts'); \
-  if (typeof m.runReencryptManagedAuthTokens !== 'function') throw new Error('auth:reencrypt-tokens');"
+# Operator and Job commands (migrations, rotation, retention, catalog imports)
+# often run only by hand, so prove here that every bundled command loads on the
+# shipped base. Each runs only as the main module, so importing never runs it.
+RUN bun -e "const entries = await Bun.file('/app/command-entries.json').json(); \
+  if (!entries.length) throw new Error('no command entries'); \
+  for (const { command, path } of entries) await import('/app/' + path).catch((error) => { \
+    throw new Error(command + ' does not load: ' + error); }); \
+  process.exit(0);"
 # "The agent ships inside the control-plane": the SIGNED opengeni-agent Linux
 # musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by the
 # CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image under

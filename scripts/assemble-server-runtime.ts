@@ -93,9 +93,11 @@ export const DATABASE_COMMAND_RUNNERS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Make a bundled command entry run when executed. A source entry guarded by
- * `import.meta.main` either keeps that guard in its own output, or has a
- * registered runner that the entry calls; anything else would silently no-op.
+ * Make a bundled command entry run when executed. Every command source runs
+ * only as the main module (`import.meta.main`), so the image build can import
+ * each one to prove it loads without running it. The guard either survives in
+ * the entry's own output, or the entry calls a registered runner; anything
+ * else would silently no-op.
  */
 export function finalizeCommandEntry(input: {
   command: string;
@@ -103,8 +105,12 @@ export function finalizeCommandEntry(input: {
   output: string;
   runner?: string;
 }): string {
-  const guarded = input.source.includes("import.meta.main");
-  if (!guarded || input.output.includes("import.meta.main")) return input.output;
+  if (!/\bif\s*\(\s*import\.meta\.main\s*\)/.test(input.source)) {
+    throw new Error(
+      `Command ${input.command} must run only as the main module (import.meta.main): the image build imports every command`,
+    );
+  }
+  if (input.output.includes("import.meta.main")) return input.output;
   if (!input.runner) {
     throw new Error(
       `Bundled command ${input.command} lost its import.meta.main entry; register an exported runner`,
@@ -126,7 +132,6 @@ const operatorCommands = [
   "backfill-organization-memberships",
   "backfill-connection-authority",
   "verify-resource-classification",
-  "sweep-organization-retention",
   "admission-settings",
 ] as const;
 
@@ -150,6 +155,12 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
 export const API_PROCESS_SCRIPT_COMMANDS = [
   // Run by hand during a Better Auth secret rotation (docs/deployment.md).
   { script: "auth:reencrypt-tokens", path: "apps/api/src/reencrypt-managed-auth-tokens.ts" },
+  // Removes retained organization data (docs/organization-tenancy.md); it
+  // drops app SQL databases through the API's own site-sql module.
+  {
+    script: "db:sweep-organization-retention",
+    path: "apps/api/src/sweep-organization-retention.ts",
+  },
 ] as const;
 
 /**
@@ -184,6 +195,18 @@ export const API_RUNTIME_COMMAND_ENTRIES: readonly (readonly [command: string, p
   ...databaseCommands.map((name) => [name, `packages/db/src/${name}.ts`] as const),
   ...operatorCommands.map((name) => [name, `scripts/${name}.ts`] as const),
   ...API_RUNTIME_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),
+];
+
+/**
+ * Every bundled command in the API image, written to `/app/command-entries.json`.
+ * The image build imports each one on the shipped base, so a command that
+ * can't load (a missing native package, a bundling regression) fails the build
+ * instead of the first operator who runs it.
+ */
+export const API_COMMAND_ENTRIES_MANIFEST = "command-entries.json";
+export const API_IMAGE_COMMAND_ENTRIES: readonly (readonly [command: string, path: string])[] = [
+  ...API_RUNTIME_COMMAND_ENTRIES,
+  ...API_PROCESS_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),
 ];
 
 /** Where the API bundle carries the agents baked into the image (apps/api/src/routes/install.ts). */
@@ -347,6 +370,10 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
           API_RUNTIME_PACKAGE_SCRIPTS.map((command) => [command, manifest.scripts[command]]),
         ),
       }),
+    );
+    await writeFile(
+      join(destination, API_COMMAND_ENTRIES_MANIFEST),
+      JSON.stringify(API_IMAGE_COMMAND_ENTRIES.map(([command, path]) => ({ command, path }))),
     );
     await separateBakedAgents(root, destination);
   }
