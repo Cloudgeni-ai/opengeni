@@ -85,7 +85,7 @@ export function billingInboxCopy(
         body:
           details.lastHourSpendMicros === undefined
             ? "Credits were used faster than usual."
-            : `${dollars(details.lastHourSpendMicros)} used in one hour.`,
+            : `${dollars(details.lastHourSpendMicros)} used in the last hour.`,
       };
     case "topup_success":
       return {

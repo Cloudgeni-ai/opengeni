@@ -59,7 +59,7 @@ function spikeNotice(page: Page) {
   return page
     .getByRole("list", { name: "Billing notifications" })
     .getByRole("listitem")
-    .filter({ hasText: "$26.10 used in one hour." });
+    .filter({ hasText: "$26.10 used in the last hour." });
 }
 
 async function openSpikeFromInbox(page: Page) {

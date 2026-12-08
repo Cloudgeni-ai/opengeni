@@ -147,7 +147,7 @@ test("the iOS inbox keeps spending warnings without purchase remedies", async ()
     await capture(page, "inbox-unmarked");
     await page.goto(`${origin}${inbox}&client=ios`);
     await page.getByText("Spending is higher than usual", { exact: true }).waitFor();
-    await page.getByText("$18.50 used in one hour.", { exact: true }).waitFor();
+    await page.getByText("$18.50 used in the last hour.", { exact: true }).waitFor();
     // Where the credits went is not a purchase prompt: the spike still opens usage.
     await page.getByRole("link", { name: "See usage" }).waitFor();
     await page.getByText("No credits were added.", { exact: true }).waitFor();
