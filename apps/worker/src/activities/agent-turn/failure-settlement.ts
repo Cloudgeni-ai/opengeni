@@ -82,6 +82,7 @@ import {
   postClaimDatabaseRecoveryFailure,
   providerRecoveryResult,
   providerRecoveryCode,
+  isProviderUnreachableFailure,
   providerRecoveryLimit,
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   modelSocketFallbackRecoveryLimit,
@@ -101,6 +102,7 @@ import {
   compactionFailureReason,
   compactionFailureReasonFromError,
 } from "./errors";
+import { workerConnectivity } from "./worker-connectivity";
 import { selectRejectedProviderArtifactHistoryIds } from "./history";
 import { waitForTurnFinalizerStep, turnFinalizerCancellationSignal } from "./quiescence";
 import {
@@ -1517,7 +1519,11 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     (earlyRecoverableSetup ||
       (failure.retryable && eventing.publish && eventing.turnStartedPublished))
   ) {
-    const recoveryCode = providerRecoveryCode(error, failure);
+    // Only an unreachable endpoint asks whether this machine is offline.
+    const workerOffline = isProviderUnreachableFailure(error, failure)
+      ? (await workerConnectivity()) === "offline"
+      : false;
+    const recoveryCode = providerRecoveryCode(error, failure, { workerOffline });
     const internalMcpWait = recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE;
     // A recovery that interrupts a running tool is followed by a successful
     // model response before the tool runs again, which resets the in-memory

@@ -15,9 +15,10 @@ A task-router transport failure can leave command outcome uncertain. An empty HT
 | Boundary | Current owner | What it establishes |
 | --- | --- | --- |
 | HTTP model client and SDK retry policy | `packages/runtime/src/model-provider-client.ts`, `model-provider-transport.ts`, `provider-quota.ts` | Provider routing; quota veto before SDK retries; observable HTTP evidence |
+| Closed model failure class | `packages/runtime/src/model-provider-failure.ts` | One closed class per failed model request with its deciding evidence; the only place provider wording is read, behind fixture tests |
 | Responses semantic failure | `packages/runtime/src/responses-terminal-error.ts`, `model-provider-routing.ts` | Failed SSE terminals even after HTTP 200; closed code classification |
 | Claude native protocol | `packages/runtime/src/anthropic-messages.ts` | HTTP and SSE errors, complete message protocol, request/Retry-After evidence |
-| Worker recovery and failure payload | `apps/worker/src/activities/agent-turn/errors.ts`, `failure-settlement.ts` | Safety/quota veto, bounded request recovery, truthful durable failure |
+| Worker recovery and failure payload | `apps/worker/src/activities/agent-turn/errors.ts`, `failure-settlement.ts`, `worker-connectivity.ts` | Maps the closed class to policy without reading error text; safety/quota veto, bounded request recovery, truthful durable failure; the worker's own connectivity decides an offline wait |
 | Sandbox loss vs transport | `packages/runtime/src/sandbox/provider-errors.ts` | Stage-specific loss evidence; a routed path/process 404 does not establish sandbox death |
 | Modal mutations and command observation | `packages/runtime/src/sandbox/providers/modal*.ts`, patched Modal SDK | Exact creation/command identity, observation after a lost reply, no blind command replay |
 | Stock web failure banner | `apps/web/src/lib/failed-session-copy.ts`, `components/session/failed-session-banner.tsx` | Readable headline, capability-aware remedies, recorded diagnostics in Details |
