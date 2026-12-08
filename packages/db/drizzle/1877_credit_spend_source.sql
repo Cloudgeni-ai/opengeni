@@ -14,11 +14,15 @@
 --                 session started); its source is still the root origin, so
 --                 a worker of a scheduled task counts as schedule
 --
--- The source is the origin of the root request: the first turn in the debit
--- turn's causal chain (initiator_context via[0]); for a worker without one,
--- the first turn of its root session; otherwise the turn itself, by the
--- surface frozen on it; turns without a surface fall back to the scheduled
--- run, funding origin, Site and initiator they were admitted with. A debit
+-- The source is the origin of the root request. A scheduled or automation
+-- run is its own root (it keeps its creator's chain for authority only).
+-- Otherwise the root comes from the debit turn's causal chain
+-- (initiator_context via) or, for a worker turn without one, the chain its
+-- worker session was created with: the latest scheduled or automation turn
+-- in it, else the first visible turn; for a worker with neither, the first
+-- turn of its root session; otherwise the turn itself. A root is classified
+-- by the surface frozen on it; turns without a surface fall back to the
+-- scheduled run, funding origin, Site and initiator they were admitted with. A debit
 -- that names only its chat (metadata sessionId, or agentSessionId for a
 -- model call an agent made through the API, which names its turn as
 -- agentTurnId when it knows it) starts from that chat's
@@ -146,9 +150,12 @@ BEGIN
       turn_uuid := turn_key::uuid;
       worker := coalesce(facts.worker, false);
       -- A scheduled or automation turn starts its own request: it keeps its
-      -- creator's chain for authority, not as the origin of its spend.
+      -- creator's chain for authority, not as the origin of its spend
+      -- (surface-less legacy runs by the same signals the classifier uses).
       IF (facts.surface IN ('scheduled', 'automation')
-          OR (facts.surface IS NULL AND facts.source = 'scheduled_task')) IS NOT TRUE THEN
+          OR (facts.surface IS NULL AND (facts.source = 'scheduled_task'
+            OR (jsonb_typeof(facts.context) = 'object' AND facts.context ? 'scheduledRunIds'))))
+          IS NOT TRUE THEN
         IF worker THEN
           root_session := facts.root_session_id;
           IF jsonb_typeof(facts.session_context) = 'object'
@@ -226,9 +233,13 @@ BEGIN
         WHERE turn.workspace_id = NEW.workspace_id AND turn.account_id = NEW.account_id
           AND turn.id = ANY (hop_ids) AND turn.id IS DISTINCT FROM turn_uuid
         ORDER BY (turn.surface IN ('scheduled', 'automation')
-            OR (turn.surface IS NULL AND turn.source = 'scheduled_task')) IS TRUE DESC,
+            OR (turn.surface IS NULL AND (turn.source = 'scheduled_task'
+              OR (jsonb_typeof(turn.initiator_context) = 'object'
+                AND turn.initiator_context ? 'scheduledRunIds')))) IS TRUE DESC,
           CASE WHEN (turn.surface IN ('scheduled', 'automation')
-              OR (turn.surface IS NULL AND turn.source = 'scheduled_task')) IS TRUE
+              OR (turn.surface IS NULL AND (turn.source = 'scheduled_task'
+                OR (jsonb_typeof(turn.initiator_context) = 'object'
+                  AND turn.initiator_context ? 'scheduledRunIds')))) IS TRUE
             THEN -array_position(hop_ids, turn.id) ELSE array_position(hop_ids, turn.id) END
         LIMIT 1;
       IF FOUND THEN
