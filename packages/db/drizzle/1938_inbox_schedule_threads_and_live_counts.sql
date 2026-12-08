@@ -67,6 +67,7 @@ DECLARE
   v_thread_task uuid;
   v_thread_mode text;
   v_thread_run_at timestamptz;
+  v_thread_run_id uuid;
   v_thread text;
   v_newer uuid;
   v_newer_run_at timestamptz;
@@ -441,10 +442,11 @@ BEGIN
       v_thread_task := NULL;
       v_thread_mode := NULL;
       v_thread_run_at := NULL;
+      v_thread_run_id := NULL;
       IF v_target = v_recipient AND NEW.turn_id IS NOT NULL
         AND NOT starts_with(coalesce(NEW.payload ->> 'key', ''), 'connection-card:') THEN
-        SELECT run.task_id, task.run_mode, run.created_at
-          INTO v_thread_task, v_thread_mode, v_thread_run_at
+        SELECT run.task_id, task.run_mode, run.created_at, run.id
+          INTO v_thread_task, v_thread_mode, v_thread_run_at, v_thread_run_id
         FROM session_turns turn
         JOIN scheduled_task_runs run
           ON run.workspace_id = turn.workspace_id AND run.id = turn.scheduled_task_run_id
@@ -453,8 +455,8 @@ BEGIN
           AND turn.session_id = NEW.session_id
           AND run.trigger_type IN ('scheduled', 'manual', 'initial');
         IF v_thread_task IS NULL THEN
-          SELECT run.task_id, task.run_mode, run.created_at
-          INTO v_thread_task, v_thread_mode, v_thread_run_at
+          SELECT run.task_id, task.run_mode, run.created_at, run.id
+          INTO v_thread_task, v_thread_mode, v_thread_run_at, v_thread_run_id
           FROM sessions session
           JOIN scheduled_task_runs run
             ON run.workspace_id = session.workspace_id
@@ -504,6 +506,7 @@ BEGIN
         -- Never earlier than a newer run whose note it took over (below).
         thread_run_at = CASE WHEN v_thread IS NOT NULL
           THEN greatest(item.thread_run_at, v_thread_run_at) END,
+        thread_run_id = CASE WHEN v_thread IS NOT NULL THEN v_thread_run_id END,
         superseded_by_item_id = NULL,
         thread_aware = true
       FROM opengeni_private.inbox_items prior
@@ -542,6 +545,8 @@ BEGIN
             AND item.kind = 'notification'
             AND item.id <> v_item.id
             AND item.thread_key = v_thread
+            -- A run's own notes stay side by side, never late.
+            AND item.thread_run_id IS DISTINCT FROM v_thread_run_id
             AND item.thread_run_at > v_thread_run_at
           UNION ALL
           SELECT item.id, legacy_run.run_at, item.created_at
@@ -619,24 +624,26 @@ BEGIN
                     AND run.trigger_type IN ('scheduled', 'manual', 'initial')))
             )
           RETURNING item.title, item.body, item.seen_version < item.content_version AS unread,
-            item.snoozed_until, item.thread_earlier_count
+            item.snoozed_until, item.thread_earlier_count, item.thread_run_at
         )
         SELECT coalesce(bool_or(replaced.unread
               AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
             max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()
               AND replaced.title = v_item.title AND replaced.body = v_item.body),
-            coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer
-          INTO v_repeat, v_snooze, v_replaced
+            coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer,
+            greatest(max(replaced.thread_run_at), v_newer_run_at)
+          INTO v_repeat, v_snooze, v_replaced, v_newer_run_at
         FROM replaced;
         -- A repeat keeps the snooze of the note it repeats; a changed or
         -- time-sensitive note breaks through.
         IF v_urgent THEN
           v_snooze := NULL;
         END IF;
-        -- A time-sensitive note from an older run that replaced a newer
-        -- run's note takes that run's time, so a run between the two that
-        -- reports later is still late and can't bury the alert.
-        IF v_newer_run_at IS NOT NULL THEN
+        -- The current note stands for the newest run it replaced: a
+        -- time-sensitive note from an older run that replaced a newer run's
+        -- note takes that run's time, so a run between the two that reports
+        -- later is still late and can't bury the alert.
+        IF v_newer_run_at > v_thread_run_at THEN
           UPDATE opengeni_private.inbox_items item
           SET thread_run_at = greatest(item.thread_run_at, v_newer_run_at)
           WHERE item.id = v_item.id;

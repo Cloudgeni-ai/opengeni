@@ -509,6 +509,33 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect((await openNotes(owner)).map((entry) => entry.title)).toEqual(["Recovered"]);
   });
 
+  test("a run's own follow-up after its late time-sensitive note stays open and alerts", async () => {
+    if (!client) return;
+    const owner = await person("late-follow-up");
+    const task = await schedule(owner, "new_session_per_run");
+    const slow = await run(owner, task.id, "slow");
+    const middle = await run(owner, task.id, "middle");
+    const fast = await run(owner, task.id, "fast");
+    await note(owner, fast.chat.id, fast.turnId, { key: "r", title: "All clear" });
+    await note(owner, slow.chat.id, slow.turnId, {
+      key: "r",
+      title: "Outage",
+      urgency: "time_sensitive",
+    });
+    await note(owner, slow.chat.id, slow.turnId, { key: "r2", title: "Outage resolved" });
+    // The middle run still reports late, behind the slow run's notes.
+    await note(owner, middle.chat.id, middle.turnId, { key: "r", title: "Deploy OK, slow" });
+    expect((await openNotes(owner)).map((entry) => entry.title).sort()).toEqual([
+      "Outage",
+      "Outage resolved",
+    ]);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "All clear",
+      "Outage",
+      "Outage resolved",
+    ]);
+  });
+
   test("a late note doesn't replace a newer run's note from before threads began", async () => {
     if (!client) return;
     const owner = await person("late-legacy");
@@ -520,7 +547,8 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     // The newer run posted before 1938 was live: no thread or run time recorded.
     await owned!.admin`
       update opengeni_private.inbox_items
-      set thread_key = null, posted_turn_id = null, thread_aware = null, thread_run_at = null
+      set thread_key = null, posted_turn_id = null, thread_aware = null,
+        thread_run_at = null, thread_run_id = null
       where id = ${legacy!.id}`;
     await note(owner, older.chat.id, older.turnId, { key: "r", title: "Deploy failed" });
     const open = await openNotes(owner);
