@@ -37,3 +37,16 @@ print(o.get("backend","temporal"), o.get("drain","auto"))' || echo "temporal aut
   read -r deployed_orch deployed_drain <<<"$v"
   deployed_tag=$(kubectl -n "$APP_NAMESPACE" get deploy opengeni-worker-control -o jsonpath='{.spec.template.spec.containers[0].image}' | sed -E 's/@.*//; s/.*://')
 }
+
+# Roll the fake model only when its code changed (a restart cuts in-flight
+# model streams, which the product sees as provider errors and retries).
+fake_model_rollout() {
+  local sum cur
+  sum=$(sha256sum "$HARNESS_DIR/fake-model/server.ts" | cut -c1-16)
+  cur=$(kubectl -n "$LOADTEST_NAMESPACE" get deployment fake-model -o jsonpath='{.spec.template.metadata.annotations.loadtest/code-checksum}' 2>/dev/null || true)
+  if [ "$sum" != "$cur" ]; then
+    kubectl -n "$LOADTEST_NAMESPACE" patch deployment fake-model --type merge \
+      -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"loadtest/code-checksum\":\"$sum\"}}}}}" >/dev/null
+  fi
+  kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/fake-model --timeout=300s >/dev/null
+}

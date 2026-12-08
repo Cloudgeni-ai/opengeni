@@ -345,10 +345,15 @@ const titleGen: Scenario = {
   type: "title", perHour: 0, // started by checkTitle for each plain chat
   async start() {},
   async check(o) {
-    const rows = (await app`select title, title_source, created_at, updated_at from sessions where id = ${o.session_id}`) as Json[];
+    const rows = (await app`select title, title_source, created_at,
+        (select min(occurred_at) from session_events e where e.session_id = sessions.id and e.type = 'session.title_set') as title_at,
+        (select count(*) from session_events e where e.session_id = sessions.id and e.type = 'session.title_set')::int as title_sets
+      from sessions where id = ${o.session_id}`) as Json[];
     const r = rows[0];
     if (!r) return { status: "failed", detail: { reason: "session gone" } };
-    if (r.title && r.title_source && r.title_source !== "user") return { status: "completed", latency: ms(r.updated_at)! - ms(o.started_at)!, detail: { source: r.title_source } };
+    // Latency: session created → first generated title event.
+    if (r.title && r.title_source && r.title_source !== "user" && r.title_at)
+      return { status: "completed", latency: ms(r.title_at)! - ms(r.created_at)!, metrics: { titleMs: ms(r.title_at)! - ms(r.created_at)!, titleSets: r.title_sets }, detail: { source: r.title_source } };
     return { nextCheckMs: 20_000 };
   },
 };
@@ -568,7 +573,7 @@ const archiveRestore: Scenario = {
   },
   async check(o) {
     if (!o.session_id) return { status: "failed", detail: { reason: "no session" } };
-    const s = ((await app`select archived_at, content_archive_state, content_archived_at, content_restore_requested_at, (select count(*) from session_events e where e.session_id = sessions.id)::int as events from sessions where id = ${o.session_id}`) as Json[])[0];
+    const s = ((await app`select archived_at, content_archive_state, content_archived_at, content_restore_requested_at, updated_at, (select count(*) from session_events e where e.session_id = sessions.id)::int as events from sessions where id = ${o.session_id}`) as Json[])[0];
     if (!s) return { status: "failed", detail: { reason: "session gone" } };
     if (!o.detail.archiveAt) {
       const f = await turnFacts(o.session_id, null);
@@ -580,13 +585,15 @@ const archiveRestore: Scenario = {
       // Wait for the content archive (sessionArchiveRequestWorkflow) when the product does one; restore after at most 30 min.
       if (s.content_archive_state !== "archived" && now() - o.detail.archiveAt < 30 * MIN) return { nextCheckMs: 60_000, detail: { contentState: s.content_archive_state } };
       const r = await api("unarchive", "PUT", `/v1/workspaces/${o.ws}/sessions/${o.session_id}/archive`, { archived: false });
-      return { detail: { restoreAt: now(), restoreStatus: r.status, contentArchived: s.content_archive_state === "archived", contentArchivedMs: s.content_archived_at ? ms(s.content_archived_at)! - o.detail.archiveAt : null }, nextCheckMs: 30_000 };
+      return { detail: { restoreAt: now(), restoreStatus: r.status, contentArchived: s.content_archive_state === "archived", contentArchivedMs: s.content_archived_at ? ms(s.content_archived_at)! - o.detail.archiveAt : null }, nextCheckMs: 3_000 };
     }
     // Restored: not archived and no content archive state (content_restore_requested_at stays as history).
-    if (s.archived_at || s.content_archive_state) return { nextCheckMs: 15_000, metrics: { contentState: s.content_archive_state } };
+    if (s.archived_at || s.content_archive_state) return { nextCheckMs: 3_000, metrics: { contentState: s.content_archive_state } };
     const r = await api("events_after_restore", "GET", `/v1/workspaces/${o.ws}/sessions/${o.session_id}/events?limit=200`);
     const n = Array.isArray(r.json) ? r.json.length : Array.isArray(r.json?.events) ? r.json.events.length : null;
-    return { status: r.status === 200 && n !== null && n > 0 ? "completed" : "failed", latency: now() - o.detail.restoreAt, metrics: { eventsAfter: n, eventsBefore: o.detail.eventsBefore, contentArchivedMs: o.detail.contentArchivedMs ?? null } };
+    // Restore latency: the row's last update (restore completion) after the restore request; else the check time.
+    const restoredAt = ms(s.updated_at)! >= o.detail.restoreAt ? ms(s.updated_at)! : now();
+    return { status: r.status === 200 && n !== null && n > 0 ? "completed" : "failed", latency: restoredAt - o.detail.restoreAt, metrics: { restoreMs: restoredAt - o.detail.restoreAt, eventsAfter: n, eventsBefore: o.detail.eventsBefore, contentArchivedMs: o.detail.contentArchivedMs ?? null } };
   },
 };
 
@@ -784,12 +791,18 @@ async function checkSchedules() {
     const paused = (t.paused as Array<[number, number | null]>) ?? [];
     const want = nominals(t.spec, ms(t.created_at)!, from, horizon).filter((n) => !paused.some(([a, b]) => n >= a && n < (b ?? Infinity)));
     const runs = (await app`select scheduled_at, fired_at, status, session_id, trigger_type from scheduled_task_runs where task_id = ${t.task_id} and fired_at >= ${new Date(from - 30 * MIN)}`) as Json[];
+    // scheduled_at is not set by every engine (null on Temporal): match a scheduled run to the nominal
+    // time by scheduled_at when present, else by fired_at in [n - 10 s, n + 4 min) (intervals are >= 5 min).
+    const used = new Set<Json>();
     for (const n of want) {
-      const mine = runs.filter((r) => r.scheduled_at && Math.abs(ms(r.scheduled_at)! - n) < 1000);
+      const mine = runs.filter((r) => r.trigger_type === "scheduled" && !used.has(r) &&
+        (r.scheduled_at ? Math.abs(ms(r.scheduled_at)! - n) < 1000 : ms(r.fired_at)! >= n - 10_000 && ms(r.fired_at)! < n + 4 * MIN));
+      mine.forEach((r) => used.add(r));
       const id = `${RUN}-schedfire-${t.task_id}-${n}`;
       const type = `schedule.${String(t.kind).replace(/#\d+$/, "")}`;
       const delay = mine[0] ? ms(mine[0].fired_at)! - n : null;
       // overlap policies legitimately skip (skip) or coalesce (buffer_one, steer) fires while busy
+      // (a skipped fire is recorded as a run with status "skipped"; a coalesced one may leave no run).
       const tolerated = !mine.length && String(t.kind).startsWith("overlap_") ? "policy" : null;
       await soak`insert into occurrences (id, run, type, ws, cohort, task_id, started_at, due_at, deadline_at, status, completed_at, latency_ms, double, metrics, detail, engine)
         values (${id}, ${RUN}, ${type}, ${t.ws}, ${cohortOf(t.ws)}, ${t.task_id}, ${new Date(n)}, ${new Date(n)}, ${new Date(n + 10 * MIN)},

@@ -59,7 +59,6 @@ kubectl -n "$LOADTEST_NAMESPACE" scale deployment/soak-exerciser --replicas=1 >/
 kubectl -n "$LOADTEST_NAMESPACE" create configmap fake-model-code --from-file=server.ts="$HARNESS_DIR/fake-model/server.ts" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kapply "$HARNESS_DIR/k8s/fake-model.yaml" >/dev/null
-kubectl -n "$LOADTEST_NAMESPACE" rollout restart deployment/fake-model >/dev/null
-kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/fake-model --timeout=300s >/dev/null
+fake_model_rollout
 kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/soak-exerciser --timeout=300s >/dev/null
 log "soak exerciser running (run=${SOAK_RUN:-soak-a} rate=${SOAK_RATE:-1} engine=$deployed_orch code=$sum)"

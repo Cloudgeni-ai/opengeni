@@ -137,8 +137,7 @@ if [ "${SKIP_PLATFORM:-0}" != 1 ]; then
   kubectl -n "$LOADTEST_NAMESPACE" create configmap fake-model-code --from-file=server.ts="$HARNESS_DIR/fake-model/server.ts" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kapply "$HARNESS_DIR/k8s/fake-model.yaml" "$HARNESS_DIR/k8s/prometheus.yaml" >/dev/null
-  kubectl -n "$LOADTEST_NAMESPACE" rollout restart deployment/fake-model >/dev/null
-  kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/fake-model --timeout=300s >/dev/null
+  fake_model_rollout
 
   log "NATS (official chart)"
   helm repo add nats https://nats-io.github.io/k8s/helm/charts >/dev/null 2>&1 || true

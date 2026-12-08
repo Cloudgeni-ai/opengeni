@@ -45,7 +45,7 @@ q "select m.key as metric, $g as grp, string_agg(distinct o.type, ',') as types,
     and m.key in ('apiAcceptMs','apiMs','queuedMs','dispatchMs','startToModelMs','modelLedgerMs','ttfeMs','turnMs',
                   'timerLatenessMs','wakeToTurnMs','fireDelayMs','nominalToTurnStartMs','cancelToStopMs','responseToResumeMs',
                   'expiryLatenessMs','parentWakeMs','childDispatchMs','childTurnMs','continuationDelayMs','contentArchivedMs',
-                  'firstByteMs','deletionMs','retries','answerApiMs','pauseApiMs')
+                  'firstByteMs','deletionMs','restoreMs','titleMs','retries','answerApiMs','pauseApiMs')
     or (m.key like 'phase\\_%' and $W and o.status in ('completed','failed') and jsonb_typeof(m.value) = 'number'))
   group by 1, 2 order by 1, 2" | md
 echo "### API latency (exerciser client side, ms)"; echo
