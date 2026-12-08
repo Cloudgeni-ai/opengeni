@@ -15,7 +15,11 @@ import {
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
 import { UnsupportedLatencyModeError } from "@opengeni/config";
-import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
+import {
+  searchSessionMessagesForSubject,
+  SessionMessageSearchCursorError,
+  withDatabaseQueryCancellation,
+} from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
 import { GoalStoppedWithFailedChatError } from "@opengeni/db";
@@ -1240,14 +1244,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
-  app.get("/v1/workspaces/:workspaceId/sessions", async (c) => {
-    const workspaceId = c.req.param("workspaceId");
-    const authorization = await requireAccessGrantAuthorization(
-      c,
-      deps,
-      workspaceId,
-      "sessions:read",
-    );
+  const readSessionList = async (
+    c: Context,
+    workspaceId: string,
+    authorization: Awaited<ReturnType<typeof requireAccessGrantAuthorization>>,
+  ) => {
     const grant = authorization.grant;
     let authorizationScope;
     try {
@@ -1424,6 +1425,30 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     // than a /sessions/page path is deliberate: an older API safely ignores it
     // and returns its historical array instead of treating "page" as a UUID.
     return c.json([...page.pinned, ...page.sessions].map(decorate));
+  };
+  app.get("/v1/workspaces/:workspaceId/sessions", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const signal = c.req.raw.signal;
+    try {
+      signal.throwIfAborted();
+      // First-use authorization may admit a member; only the read that
+      // follows it is cancellable. The database joins its protocol cancel
+      // before returning a transaction's connection to the pool.
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:read",
+      );
+      const response = await withDatabaseQueryCancellation(db, signal, () =>
+        readSessionList(c, workspaceId, authorization),
+      );
+      return signal.aborted ? new Response(null, { status: 499 }) : response;
+    } catch (error) {
+      // A superseded search is a client disconnect, not a server failure.
+      if (signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
   });
 
   app.get("/v1/workspaces/:workspaceId/agent-topology", async (c) => {
