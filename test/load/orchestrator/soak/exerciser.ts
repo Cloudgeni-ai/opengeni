@@ -563,7 +563,12 @@ const cancelTurn: Scenario = {
     if (!end) return { nextCheckMs: 5_000 };
     const ledger = await ledgerOf(o.id);
     const stopMs = o.detail.stoppedAt ? o.detail.stoppedAt - o.detail.pausedAt : null;
-    return { status: end.type === "turn.completed" ? "completed" : "failed", latency: stopMs, metrics: { cancelToStopMs: stopMs, starts: rows.filter((e) => e.type === "turn.started").length, ledgerSteps: ledger.steps }, double: (ledger.steps[0] ?? 0) > 2 };
+    // Pause + resume makes two attempts; a worker shutdown (rolling deploy) or
+    // a dead worker adds sequential ones. Double = more than one completed
+    // attempt, or more first-step model calls than attempts.
+    const f = await turnFacts(o.session_id, null);
+    const attempts = f?.attempts ?? 2;
+    return { status: end.type === "turn.completed" ? "completed" : "failed", latency: stopMs, metrics: { cancelToStopMs: stopMs, starts: rows.filter((e) => e.type === "turn.started").length, attempts, ledgerSteps: ledger.steps }, double: (f?.completed_attempts ?? 0) > 1 || (ledger.steps[0] ?? 0) > Math.max(attempts, 2) };
   },
 };
 
@@ -925,6 +930,15 @@ const PROM_QUERIES: Record<string, string> = {
   stage_p95_s: "histogram_quantile(0.95, sum by (backend, stage, le) (rate(opengeni_orchestrator_stage_seconds_bucket[5m])))",
   temporal_owned_sessions: "max by (state) (opengeni_orchestrator_temporal_owned_sessions)",
   temporal_owned_work: "max by (kind) (opengeni_orchestrator_temporal_owned_work)",
+  // Inputs of the chart's OverdueWork, CoordinatorMissing, EngineNotRunning and
+  // ListenDisconnected alerts (PR head 4afdcca and later; empty before).
+  postgres_overdue_work: "max by (kind) (opengeni_orchestrator_postgres_overdue_work)",
+  unattended_due_sessions: "max(opengeni_orchestrator_unattended_due_sessions)",
+  engine_not_running: "sum by (component) (opengeni_orchestrator_engine_not_running)",
+  listen_connected: "min by (component) (opengeni_orchestrator_listen_connected)",
+  postgres_owned_work: "max by (kind) (opengeni_orchestrator_postgres_owned_work)",
+  hints_per_s: "sum(rate(opengeni_orchestrator_hints_total[5m]))",
+  hint_statements_per_s: "sum(rate(opengeni_orchestrator_hint_statements_total[5m]))",
   ...(env.PROM_SAMPLES ? (JSON.parse(env.PROM_SAMPLES) as Record<string, string>) : {}),
 };
 async function promSample() {
