@@ -106,6 +106,7 @@ if (origin && window.location.origin === origin) {
     ...(windowBarHeight > 0 ? { windowBarHeight } : {}),
     zoomFactor: () => webFrame.getZoomFactor(),
     captureWindow: () => ipcRenderer.invoke(DESKTOP_IPC.captureWindow),
+    inboxChanged: () => ipcRenderer.send(DESKTOP_IPC.inboxChanged),
     accounts: {
       list: () => ipcRenderer.invoke(DESKTOP_IPC.accountsList) as Promise<DesktopAccountsSnapshot>,
       switchTo: (accountId) => ipcRenderer.invoke(DESKTOP_IPC.accountsSwitch, accountId),

@@ -1735,6 +1735,22 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+A schedule's notes to that person form one thread (`schedule:<task id>`,
+migration 1925): the thread is the posting turn's scheduled run, or any turn of
+a chat the schedule started for one run. When a note from another run opens, it
+resolves the thread's open notes from earlier runs with `superseded_by_item_id`
+set, so one current note stays open, counts and alerts. The replaced notes stay
+in their chats and the inbox lists them on the current note as `thread.earlier`.
+One run's own notes, connection cards and notes to other members never
+supersede each other. A note that repeats the title and message it replaced
+alerts no phone; any other carries the thread as its push collapse key, so the
+phone keeps one notification per schedule. Every inbox change hints only its
+recipient's open apps (`workspace.inbox.changed` on the workspace live
+stream), and `GET /v1/inbox` returns `attention: {needsYou, updates}`, which
+the web rail, the desktop Dock and the phone count with the same
+`inboxResponseAttention` rule (the phone leaves out billing notices, which it
+does not list).
+
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission, while account
 choices retain the schedule's own captured authority. Separate-agent modes are

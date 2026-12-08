@@ -4,6 +4,7 @@ import type { ClaimedNativePushDelivery } from "@opengeni/db";
 import {
   createApnsSender,
   createFcmSender,
+  nativeApnsGrouping,
   nativeCallPushBody,
   nativePushAlert,
   nativePushInterruptionLevel,
@@ -288,6 +289,30 @@ describe("native push presentation", () => {
     const notice = nativeFcmMessage({ token: "fcm-token-123", payload });
     expect(notice.android).toEqual({ priority: "HIGH", collapse_key: payload.sessionId });
     expect(notice.data.opengeniCall).toBeUndefined();
+  });
+
+  test("one schedule's notes replace each other on the phone across its chats (1925)", () => {
+    const base = delivery().payload;
+    const schedule = { ...base, rule: "agent" as const, collapseKey: "schedule:task-1" };
+    // iOS: one group and one replaced alert per schedule, whichever chat posted.
+    expect(nativeApnsGrouping(schedule)).toEqual({
+      threadId: "schedule:task-1",
+      collapseId: "schedule:task-1",
+    });
+    expect(nativeApnsGrouping({ ...schedule, sessionId: crypto.randomUUID() })).toEqual(
+      nativeApnsGrouping(schedule),
+    );
+    // Android: the same.
+    expect(
+      nativeFcmMessage({ token: "fcm-token-123", payload: schedule }).android.collapse_key,
+    ).toBe("schedule:task-1");
+    // Any other push keeps grouping by its chat, and a notice stays on its own.
+    expect(nativeApnsGrouping({ ...base, rule: "agent" })).toEqual({
+      threadId: base.sessionId,
+      collapseId: `${base.sessionId}:agent`,
+    });
+    const { sessionId: _none, ...notice } = base;
+    expect(nativeApnsGrouping(notice)).toEqual({ threadId: "notices" });
   });
 
   test("the end of a ring settled elsewhere is a silent Android message that replaces the ring", () => {

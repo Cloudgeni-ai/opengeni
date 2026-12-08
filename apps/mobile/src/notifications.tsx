@@ -6,6 +6,7 @@ import type {
   OpenGeniClient,
 } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
@@ -176,18 +177,9 @@ export async function syncInboxBadge(inbox: {
   items: readonly InboxEntry[];
   notices?: readonly InboxEntry[] | undefined;
 }): Promise<void> {
-  const now = Date.now();
-  // Notices about something other than a chat count too while unread.
-  const awake = [...inbox.items, ...(inbox.notices ?? [])].filter(
-    (item) => item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now,
-  );
-  const count = awake.filter(
-    (item) =>
-      item.kind === "question" ||
-      item.kind === "approval" ||
-      item.kind === "goal_paused" ||
-      item.unread,
-  ).length;
+  // Counted as the web rail and the desktop Dock count, notices included;
+  // billing notices, which the app does not show, are left out.
+  const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
   for (const notification of presented) {

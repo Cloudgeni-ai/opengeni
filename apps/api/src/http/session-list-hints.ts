@@ -35,6 +35,17 @@ export type AppBadgesChangedHint = {
   workspaceId: string;
 };
 
+/**
+ * The viewer's own inbox changed, in this or any other of their workspaces:
+ * read it again. It names no item and carries no count; only the inbox's
+ * owner receives it. Also sent when the stream (re)connects, as changes
+ * made while it was away were not hinted.
+ */
+export type InboxChangedHint = {
+  type: "workspace.inbox.changed";
+  workspaceId: string;
+};
+
 /** Authorized hint IDs; a plain array has no Site conversations. */
 export type SessionListHintIds = string[] | { sessionIds: string[]; siteSessionIds: string[] };
 
@@ -50,7 +61,9 @@ export function subscribeSessionListHints(options: {
    * badge changes send no hint.
    */
   authorizeBadgeApps?: (appIds: string[] | null) => Promise<boolean>;
-  write: (hint: SessionListHint | DraftsChangedHint | AppBadgesChangedHint) => Promise<unknown>;
+  write: (
+    hint: SessionListHint | DraftsChangedHint | AppBadgesChangedHint | InboxChangedHint,
+  ) => Promise<unknown>;
   fail: (error: unknown) => void;
   intervalMs: number;
   /**
@@ -65,6 +78,10 @@ export function subscribeSessionListHints(options: {
   badgeMinIntervalMs?: number;
   /** Up to this much random delay, so viewers don't all re-read at once. */
   badgeJitterMs?: number;
+  /** How long the viewer's inbox changes coalesce before one hint. */
+  inboxFlushDelayMs?: number;
+  /** The least time between two inbox hints to one stream. */
+  inboxMinIntervalMs?: number;
 }): () => void {
   let stopped = false;
   let connected = false;
@@ -80,6 +97,8 @@ export function subscribeSessionListHints(options: {
   let badgeAppsOverflow = false;
   let badgeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastBadgeFlushAt = Number.NEGATIVE_INFINITY;
+  let inboxTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastInboxFlushAt = Number.NEGATIVE_INFINITY;
   let tail = Promise.resolve();
   const emit = (available: boolean, sessionIds: string[] | null, siteSessionIds: string[] = []) =>
     options.write({
@@ -114,9 +133,17 @@ export function subscribeSessionListHints(options: {
       // LISTEN has committed: reconciliation now covers any missed history.
       // A disconnected source immediately restores the legacy polling path.
       enqueue(() => emit(available, null));
+      // The viewer's inbox may have changed while nothing was listening.
+      if (available) scheduleInbox();
       return;
     }
     const change = event.change;
+    // The viewer's own inbox spans their workspaces: hinted on every stream
+    // of theirs, whichever workspace the item is in, and never to anyone else.
+    if (change.inbox === true) {
+      if (connected && change.subjectId === options.subjectId) scheduleInbox();
+      return;
+    }
     if (
       !connected ||
       change.workspaceId !== options.workspaceId ||
@@ -162,6 +189,21 @@ export function subscribeSessionListHints(options: {
     if (all) ids.clear();
     else if (change.sessionId) ids.add(change.sessionId);
   });
+  function scheduleInbox() {
+    if (inboxTimer) return;
+    const delay = Math.max(
+      options.inboxFlushDelayMs ?? INBOX_HINT_FLUSH_DELAY_MS,
+      lastInboxFlushAt + (options.inboxMinIntervalMs ?? INBOX_HINT_MIN_INTERVAL_MS) - Date.now(),
+    );
+    inboxTimer = setTimeout(() => {
+      inboxTimer = null;
+      if (stopped || !connected) return;
+      lastInboxFlushAt = Date.now();
+      enqueue(() =>
+        options.write({ type: "workspace.inbox.changed", workspaceId: options.workspaceId }),
+      );
+    }, delay);
+  }
   const flushDrafts = () => {
     if (!draftIds.size && !newSessionDraft) return;
     const observedGeneration = generation;
@@ -246,6 +288,8 @@ export function subscribeSessionListHints(options: {
     draftTimer = null;
     if (badgeTimer) clearTimeout(badgeTimer);
     badgeTimer = null;
+    if (inboxTimer) clearTimeout(inboxTimer);
+    inboxTimer = null;
     badgeAppIds.clear();
     unsubscribe();
     ids.clear();
@@ -266,3 +310,12 @@ export const BADGE_HINT_MIN_INTERVAL_MS = 5_000;
 export const BADGE_HINT_JITTER_MS = 1_000;
 /** App ids checked per badge hint; past it the viewer's read access is checked instead. */
 export const BADGE_HINT_MAX_APPS = 256;
+
+/**
+ * Coalesces a burst of the viewer's inbox changes (an agent's note and its
+ * replaced notes, a page marking several items read) into one hint, at most
+ * one per {@link INBOX_HINT_MIN_INTERVAL_MS}, so counts follow within about a
+ * second at the cost of one inbox read.
+ */
+export const INBOX_HINT_FLUSH_DELAY_MS = 250;
+export const INBOX_HINT_MIN_INTERVAL_MS = 1_000;

@@ -201,6 +201,24 @@ export function nativePushInterruptionLevel(
  * What the app reads on tap: enough to open the session in the right account,
  * or for a notice about something other than a chat, the address to open.
  */
+/**
+ * How iOS groups and replaces an alert. A chat-less notice (1503) groups
+ * with the other notices and shows on its own; one session's alerts of a
+ * rule replace each other; one schedule's notes (1925) group and replace
+ * each other across the chats its runs post from.
+ */
+export function nativeApnsGrouping(payload: ClaimedNativePushDelivery["payload"]): {
+  threadId: string;
+  collapseId?: string;
+} {
+  const collapseId =
+    payload.collapseKey ?? (payload.sessionId ? `${payload.sessionId}:${payload.rule}` : undefined);
+  return {
+    threadId: payload.collapseKey ?? payload.sessionId ?? "notices",
+    ...(collapseId ? { collapseId: collapseId.slice(0, 64) } : {}),
+  };
+}
+
 export function nativePushData(payload: NativePushPayload) {
   return {
     ...(payload.url ? { url: payload.url } : {}),
@@ -297,7 +315,9 @@ export function nativeFcmMessage(
     token: delivery.token,
     android: {
       priority: "HIGH",
-      collapse_key: ring ? delivery.payload.callId : delivery.payload.sessionId,
+      collapse_key: ring
+        ? delivery.payload.callId
+        : (delivery.payload.collapseKey ?? delivery.payload.sessionId),
       ...(Number.isFinite(ringSeconds) ? { ttl: `${ringSeconds}s` } : {}),
     },
     data: {
@@ -407,7 +427,7 @@ export function createApnsSender(input: {
               alert,
               sound: "default",
               // A chat-less notice (1503) groups with the other notices.
-              "thread-id": delivery.payload.sessionId ?? "notices",
+              "thread-id": nativeApnsGrouping(delivery.payload).threadId,
               "interruption-level": nativePushInterruptionLevel(delivery.payload),
               ...(category ? { category } : {}),
             },
@@ -434,15 +454,10 @@ export function createApnsSender(input: {
           "apns-topic": delivery.appId,
           "apns-push-type": "alert",
           "apns-priority": "10",
-          // Each chat-less notice (1503) shows on its own; one session's pushes collapse.
-          ...(delivery.payload.sessionId
-            ? {
-                "apns-collapse-id": `${delivery.payload.sessionId}:${delivery.payload.rule}`.slice(
-                  0,
-                  64,
-                ),
-              }
-            : {}),
+          ...(() => {
+            const { collapseId } = nativeApnsGrouping(delivery.payload);
+            return collapseId ? { "apns-collapse-id": collapseId } : {};
+          })(),
           "content-type": "application/json",
         };
     return await new Promise<NativePushSendResult>((resolve) => {

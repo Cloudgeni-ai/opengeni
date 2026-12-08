@@ -63,6 +63,53 @@ describe("InboxStore", () => {
     expect(store.snapshot.data).toBe(good);
     expect(store.snapshot.error).toBeInstanceOf(Error);
   });
+
+  test("a live hint re-reads once per change, and a change during a read reads again after it", async () => {
+    let reads = 0;
+    let release!: () => void;
+    let gate: Promise<void> | null = null;
+    const store = new InboxStore({
+      listInbox: async () => {
+        reads += 1;
+        if (gate) await gate;
+        return { items: [], needsYouCount: 0, unreadCount: 0 } as ListInboxResponse;
+      },
+    });
+    await store.refresh();
+    expect(reads).toBe(1);
+    // The revision a reader mounts with is not a change; each new one is, once.
+    expect(store.takeHint(0)).toBe(false);
+    expect(store.takeHint(1)).toBe(true);
+    expect(store.takeHint(1)).toBe(false);
+    store.invalidate();
+    await Bun.sleep(0);
+    expect(reads).toBe(2);
+    // A change hinted while a read is in flight may predate it: one more read follows.
+    gate = new Promise((resolve) => (release = resolve));
+    void store.refresh();
+    await Bun.sleep(0);
+    expect(reads).toBe(3);
+    store.invalidate();
+    store.invalidate();
+    gate = null;
+    release();
+    await Bun.sleep(25);
+    expect(reads).toBe(4);
+  });
+
+  test("the rail counts what the server's attention counts, billing notices included", async () => {
+    const response = {
+      items: [
+        { kind: "question", sourceKey: "q", unread: false, snoozedUntil: null },
+        { kind: "notification", sourceKey: "daily", unread: true, snoozedUntil: null },
+        { kind: "notification", sourceKey: "connection-card:x", unread: false, snoozedUntil: null },
+      ],
+      billingNotifications: [{ read: false }],
+      needsYouCount: 1,
+      unreadCount: 1,
+    } as unknown as ListInboxResponse;
+    expect(inboxAttentionCount(response)).toBe(4);
+  });
 });
 
 describe("notices about something other than a chat", () => {

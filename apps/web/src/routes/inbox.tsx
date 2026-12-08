@@ -71,9 +71,9 @@ import {
   hasInbox,
   inboxItemSessionId,
   inboxLinkAppPath,
-  isNeedsYouKind,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { cn } from "@opengeni/react/app/lib/utils";
 import { BillingInboxSection } from "../components/billing-inbox";
 
@@ -383,8 +383,11 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const awake = scoped.filter((item) => !isSnoozed(item, now));
   // Most important first: what waits on the person, then what agents wanted
   // them to know, then replies.
-  const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
-  const fromAgents = awake.filter((item) => item.kind === "notification");
+  // A connection card the agent waits on needs the person, as an approval does.
+  const needsYou = awake.filter((item) => item.needsYou ?? inboxEntryNeedsYou(item));
+  const fromAgents = awake.filter(
+    (item) => item.kind === "notification" && !(item.needsYou ?? inboxEntryNeedsYou(item)),
+  );
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
   const billingNotifications = scope === "all" ? allBillingNotifications : [];
@@ -534,6 +537,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       parts.push(item.body || KIND_WORD.approval);
     }
     if (item.sessionAvailable !== false) parts.push(item.sessionTitle ?? "Untitled session");
+    // A schedule's note replaced its earlier runs' notes; they stay in their chats.
+    if (item.thread?.earlierCount) parts.push(`${item.thread.earlierCount} earlier`);
     if (scope === "all" && workspacesWithItems.size > 1) {
       const name = workspaceNames.get(item.workspaceId);
       if (name) parts.push(name);

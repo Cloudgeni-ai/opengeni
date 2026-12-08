@@ -1,0 +1,682 @@
+-- deployment-mode: rolling
+-- A schedule's notes replace each other in the inbox, and inbox changes are
+-- pushed to the person's open apps.
+--
+-- A daily schedule that notifies its owner left one inbox note per run (one
+-- left 14 near-identical notes): each run posts from a new chat, or under a
+-- new key, so nothing updated in place. Now a note the person's own schedule
+-- posts carries `thread_key` = `schedule:<task id>` (the posting turn's
+-- scheduled run, or any turn of a chat the schedule started for one run), and
+-- when it opens it supersedes the thread's open notes from earlier turns:
+-- they are resolved with `superseded_by_item_id` set, so only the current
+-- note stays open, counts and alerts the phone. Notes posted by the same
+-- turn never replace each other, nor do connection cards (which wait on the
+-- person) or notes sent to another member. A superseding note whose title
+-- and message repeat a replaced one alerts no phone; any other carries the
+-- thread as its push `collapseKey`, so the phone shows one notification per
+-- schedule. The replaced notes stay in their chats, and
+-- `list_inbox_items_v3` lists them on the current note as a `{thread}`
+-- element of its choices (the 1113 pattern: same signature and grants;
+-- older readers keep only `{id, label}` choices).
+--
+-- `inbox_items_live_hint_v1` hints every inbox change on the session-list
+-- channel as `{inbox: true}` for its recipient only. Older API readers
+-- parse it as a change of no session and do nothing.
+--
+-- Bodies are the latest definitions (inbox projection 1553, list 1113) plus
+-- the 1925 hunks; same signatures, so owners and grants stay. Rolling: the
+-- columns are nullable without defaults (catalog-only), the previous release
+-- never reads them, and it ignores the new list element and hint. 1926 adds
+-- the thread index concurrently; until then the thread's open notes are
+-- found through the recipient's open-items index.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '1min';
+
+ALTER TABLE opengeni_private.inbox_items
+  ADD COLUMN thread_key text,
+  ADD COLUMN posted_turn_id uuid,
+  ADD COLUMN superseded_by_item_id uuid;
+COMMENT ON COLUMN opengeni_private.inbox_items.thread_key IS
+  'For a notification the recipient''s own schedule posted: schedule:<task id>. Its open notes from other turns are superseded when one opens (1925). Null otherwise.';
+COMMENT ON COLUMN opengeni_private.inbox_items.posted_turn_id IS
+  'The turn that last posted a notification (1925); null for other kinds and older items.';
+COMMENT ON COLUMN opengeni_private.inbox_items.superseded_by_item_id IS
+  'The later note of the same thread that resolved this one (1925); null otherwise.';
+
+CREATE OR REPLACE FUNCTION opengeni_private.project_inbox_for_session_event_v1() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path FROM CURRENT
+    AS $_$
+DECLARE
+  v_recipient text;
+  v_question jsonb;
+  v_count integer;
+  v_approval jsonb;
+  v_new boolean;
+  v_choices jsonb;
+  v_sub_agent boolean;
+  v_reply text;
+  v_reply_title text;
+  v_reply_sequence integer;
+  v_target text;
+  v_sender_label text;
+  v_shared boolean;
+  v_approval_title text;
+  v_approval_source text;
+  v_server_question jsonb;
+  v_held record;
+  v_held_recipient text;
+  v_held_sequence integer;
+  v_thread_task uuid;
+  v_thread_mode text;
+  v_thread text;
+  v_item record;
+  v_repeat boolean;
+BEGIN
+  -- 1553: a sub-agent's question goes first to the agent that started it
+  -- (held_for_agent). It reaches the person (inbox item and phone push) when
+  -- the agent's turn that received it ends with it still open, when an agent
+  -- turn fails or is cancelled before seeing it, or when the same sub-agent's
+  -- pause also asks the person something.
+  IF (NEW.type IN ('turn.completed', 'turn.failed', 'turn.cancelled', 'turn.superseded')
+      AND NEW.turn_id IS NOT NULL)
+    OR NEW.type IN ('session.requiresAction', 'session.humanInput.requested') THEN
+    BEGIN
+      FOR v_held IN
+        UPDATE session_human_input_requests request
+        SET held_for_agent = false, updated_at = now()
+        FROM (
+          -- Pauses whose notice the agent this event is about received; the
+          -- key names the exact pause,
+          -- child-requires-action:<session>:<turn>:<generation>.
+          SELECT
+            split_part(keyed.dedupe_key, ':', 2)::uuid AS session_id,
+            split_part(keyed.dedupe_key, ':', 3)::uuid AS turn_id,
+            split_part(keyed.dedupe_key, ':', 4)::integer AS turn_generation
+          FROM (
+            SELECT notice.dedupe_key
+            FROM session_system_updates notice
+            WHERE NEW.type LIKE 'turn.%'
+              AND notice.workspace_id = NEW.workspace_id
+              AND notice.session_id = NEW.session_id
+              AND notice.delivered_turn_id = NEW.turn_id
+              AND notice.kind = 'child_requires_action'
+              AND notice.dedupe_key ~
+                '^child-requires-action:[0-9a-f-]{36}:[0-9a-f-]{36}:[0-9]{1,9}$'
+            UNION
+            SELECT notice.dedupe_key
+            FROM session_system_updates notice
+            WHERE NEW.type IN ('turn.failed', 'turn.cancelled')
+              AND notice.workspace_id = NEW.workspace_id
+              AND notice.session_id = NEW.session_id
+              AND notice.state = 'pending'
+              AND notice.kind = 'child_requires_action'
+              AND notice.dedupe_key ~
+                '^child-requires-action:[0-9a-f-]{36}:[0-9a-f-]{36}:[0-9]{1,9}$'
+            OFFSET 0
+          ) keyed
+          UNION
+          -- This sub-agent's pause asks the person too: the whole pause goes to them.
+          SELECT asked.session_id, asked.turn_id, asked.turn_generation
+          FROM session_human_input_requests asked
+          WHERE NEW.type IN ('session.requiresAction', 'session.humanInput.requested')
+            AND asked.workspace_id = NEW.workspace_id
+            AND asked.session_id = NEW.session_id
+            AND asked.status = 'pending'
+            AND asked.held_for_agent
+            AND NOT EXISTS (
+              SELECT 1 FROM session_human_input_requests mine
+              WHERE mine.workspace_id = NEW.workspace_id
+                AND mine.session_id = NEW.session_id
+                AND mine.id::text = NEW.payload #>> '{request,id}'
+                AND mine.held_for_agent
+            )
+        ) released
+        WHERE request.workspace_id = NEW.workspace_id
+          AND request.session_id = released.session_id
+          AND request.turn_id = released.turn_id
+          AND request.turn_generation = released.turn_generation
+          AND request.status = 'pending'
+          AND request.held_for_agent
+        RETURNING request.id, request.session_id, request.turn_id, request.questions
+      LOOP
+        SELECT opengeni_private.session_person_v1(session.workspace_id, session.id,
+            session.owner_subject_id, session.created_by_subject_id)
+          INTO v_held_recipient
+        FROM sessions session WHERE session.id = v_held.session_id;
+        SELECT event.sequence INTO v_held_sequence
+        FROM session_events event
+        WHERE event.workspace_id = NEW.workspace_id
+          AND event.session_id = v_held.session_id
+          AND event.turn_id = v_held.turn_id
+          AND event.type = 'session.humanInput.requested'
+          AND event.payload #>> '{request,id}' = v_held.id::text
+        ORDER BY event.sequence DESC
+        LIMIT 1;
+        v_question := v_held.questions -> 0;
+        v_count := greatest(jsonb_array_length(v_held.questions), 1);
+        v_choices := '[]'::jsonb;
+        IF v_count = 1 AND v_question ->> 'kind' = 'single_select'
+          AND jsonb_typeof(v_question -> 'options') = 'array'
+          AND jsonb_array_length(v_question -> 'options') BETWEEN 2 AND 4 THEN
+          SELECT coalesce(jsonb_agg(jsonb_build_object(
+              'id', option.value ->> 'id', 'label', left(option.value ->> 'label', 40))
+              ORDER BY option.ordinality), '[]'::jsonb)
+            INTO v_choices
+          FROM jsonb_array_elements(v_question -> 'options') WITH ORDINALITY AS option(value, ordinality)
+          WHERE option.value ->> 'id' IS NOT NULL AND option.value ->> 'label' IS NOT NULL;
+        END IF;
+        IF v_held_recipient IS NOT NULL THEN
+          PERFORM opengeni_private.open_inbox_item_v1(
+            NEW.account_id, NEW.workspace_id, v_held.session_id, v_held_recipient, 'question',
+            v_held.id::text,
+            coalesce(v_question ->> 'prompt', 'The agent has a question for you'),
+            CASE WHEN v_count > 1 THEN (v_count - 1)::text || CASE WHEN v_count = 2
+              THEN ' more question' ELSE ' more questions' END ELSE '' END,
+            'normal', v_choices);
+          IF v_held_sequence IS NOT NULL THEN
+            PERFORM opengeni_private.mark_inbox_item_event_v1(
+              v_held.session_id, 'question', v_held.id::text, v_held_sequence);
+          END IF;
+        END IF;
+        PERFORM opengeni_private.enqueue_native_push_v2(
+          v_held.session_id, 'needs_input', 'held-question:' || v_held.id::text, NULL,
+          left(coalesce(v_question ->> 'prompt', 'The agent has a question for you.'), 240),
+          'session.humanInput.requested',
+          jsonb_strip_nulls(jsonb_build_object('sequence', v_held_sequence)));
+        -- Lists re-read the session: it now waits on the person.
+        PERFORM pg_notify('opengeni_session_lists', json_build_object(
+          'schema', TG_TABLE_SCHEMA, 'workspaceId', NEW.workspace_id,
+          'sessionId', v_held.session_id, 'subjectId', NULL, 'all', false)::text);
+      END LOOP;
+    EXCEPTION WHEN OTHERS THEN
+      -- Lists still show the question once the turn has ended.
+      RAISE WARNING 'held question release skipped for event %: %', NEW.id, SQLSTATE;
+    END;
+  END IF;
+  BEGIN
+    IF NEW.type = 'turn.started' THEN
+      -- Only a turn's first start: a resume after an approval or an answer
+      -- continues the same turn, whose cards are not posted again.
+      IF NEW.turn_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM session_events earlier
+        WHERE earlier.workspace_id = NEW.workspace_id AND earlier.turn_id = NEW.turn_id
+          AND earlier.type = 'turn.started' AND earlier.id <> NEW.id) THEN
+        RETURN NULL;
+      END IF;
+      -- The agent works again: it no longer waits on the chat's connection
+      -- cards, and one it still needs is posted again by this turn.
+      UPDATE opengeni_private.inbox_items item
+      SET status = 'withdrawn', resolved_at = now(), updated_at = now()
+      WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+        AND starts_with(item.source_key, 'connection-card:')
+        AND item.status IN ('open', 'dismissed');
+      RETURN NULL;
+    END IF;
+    SELECT opengeni_private.session_person_v1(session.workspace_id, session.id,
+        session.owner_subject_id, session.created_by_subject_id),
+      session.parent_session_id IS NOT NULL,
+      session.visibility = 'workspace_shared'
+      INTO v_recipient, v_sub_agent, v_shared
+    FROM sessions session WHERE session.id = NEW.session_id;
+    IF NEW.type IN ('session.notification.posted', 'session.notification.withdrawn')
+      AND NEW.turn_id IS NOT NULL THEN
+      SELECT opengeni_private.session_person_v1(NEW.workspace_id, NULL,
+        turn.initiating_human_subject_id, turn.initiating_human_subject_id)
+      INTO v_recipient FROM session_turns turn
+      WHERE turn.id = NEW.turn_id AND turn.session_id = NEW.session_id
+        AND turn.workspace_id = NEW.workspace_id;
+    END IF;
+    IF v_recipient IS NULL THEN
+      RETURN NULL;
+    END IF;
+
+    CASE NEW.type
+    WHEN 'session.humanInput.requested' THEN
+      -- 1553: held for the agent that started this sub-agent; see above.
+      IF EXISTS (
+        SELECT 1 FROM session_human_input_requests request
+        WHERE request.workspace_id = NEW.workspace_id
+          AND request.session_id = NEW.session_id
+          AND request.id::text = NEW.payload #>> '{request,id}'
+          AND request.held_for_agent
+      ) THEN
+        RETURN NULL;
+      END IF;
+      v_question := NEW.payload #> '{request,questions,0}';
+      v_count := coalesce(jsonb_array_length(NEW.payload #> '{request,questions}'), 1);
+      v_choices := '[]'::jsonb;
+      IF v_count = 1 AND v_question ->> 'kind' = 'single_select'
+        AND jsonb_typeof(v_question -> 'options') = 'array'
+        AND jsonb_array_length(v_question -> 'options') BETWEEN 2 AND 4 THEN
+        SELECT coalesce(jsonb_agg(jsonb_build_object(
+            'id', option.value ->> 'id', 'label', left(option.value ->> 'label', 40))
+            ORDER BY option.ordinality), '[]'::jsonb)
+          INTO v_choices
+        FROM jsonb_array_elements(v_question -> 'options') WITH ORDINALITY AS option(value, ordinality)
+        WHERE option.value ->> 'id' IS NOT NULL AND option.value ->> 'label' IS NOT NULL;
+      END IF;
+      PERFORM opengeni_private.open_inbox_item_v1(
+        NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'question',
+        NEW.payload #>> '{request,id}',
+        coalesce(v_question ->> 'prompt', 'The agent has a question for you'),
+        CASE WHEN v_count > 1 THEN (v_count - 1)::text || CASE WHEN v_count = 2
+          THEN ' more question' ELSE ' more questions' END ELSE '' END,
+        'normal', v_choices);
+      PERFORM opengeni_private.mark_inbox_item_event_v1(
+        NEW.session_id, 'question', NEW.payload #>> '{request,id}', NEW.sequence);
+    WHEN 'session.requiresAction' THEN
+      FOR v_approval IN SELECT value FROM jsonb_array_elements(
+        CASE WHEN jsonb_typeof(NEW.payload -> 'approvals') = 'array'
+          THEN NEW.payload -> 'approvals' ELSE '[]'::jsonb END)
+      LOOP
+        IF v_approval ->> 'id' IS NOT NULL THEN
+          v_approval_title := opengeni_private.inbox_approval_title_v1(v_approval);
+          v_approval_source := opengeni_private.inbox_approval_source_v1(v_approval);
+          v_server_question := opengeni_private.inbox_server_question_v1(v_approval);
+          IF v_server_question IS NOT NULL THEN
+            -- The tool's MCP server asks the person mid-call: the item is
+            -- its question, under the call it belongs to. A question asked
+            -- again after an answer has no display details; it keeps the
+            -- call's title the item already shows.
+            IF jsonb_typeof(v_approval -> 'display') IS DISTINCT FROM 'object' THEN
+              SELECT coalesce(nullif(item.body, ''), v_approval_title) INTO v_approval_source
+              FROM opengeni_private.inbox_items item
+              WHERE item.session_id = NEW.session_id AND item.kind = 'approval'
+                AND item.source_key = v_approval ->> 'id'
+                AND item.recipient_subject_id = v_recipient;
+              IF NOT FOUND THEN
+                v_approval_source := v_approval_title;
+              END IF;
+            ELSE
+              v_approval_source := v_approval_title;
+            END IF;
+            v_approval_title := opengeni_private.inbox_server_question_text_v1(v_approval);
+          -- A later pause of the same turn names its remaining approvals
+          -- without display details; keep what the open item already says.
+          ELSIF jsonb_typeof(v_approval -> 'display') IS DISTINCT FROM 'object' THEN
+            SELECT item.title, item.body INTO v_approval_title, v_approval_source
+            FROM opengeni_private.inbox_items item
+            WHERE item.session_id = NEW.session_id AND item.kind = 'approval'
+              AND item.source_key = v_approval ->> 'id'
+              AND item.recipient_subject_id = v_recipient
+              AND item.status IN ('open', 'dismissed');
+            IF NOT FOUND THEN
+              v_approval_title := opengeni_private.inbox_approval_title_v1(v_approval);
+              v_approval_source := opengeni_private.inbox_approval_source_v1(v_approval);
+            END IF;
+          END IF;
+          PERFORM opengeni_private.open_inbox_item_v1(
+            NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'approval',
+            v_approval ->> 'id',
+            v_approval_title, v_approval_source,
+            'normal');
+          -- A new question reopens an item the person set aside for an
+          -- earlier one.
+          UPDATE opengeni_private.inbox_items item
+          SET server_question = v_server_question,
+            status = CASE WHEN item.status = 'dismissed' AND v_server_question IS NOT NULL
+              AND (item.server_question ->> 'round') IS DISTINCT FROM
+                (v_server_question ->> 'round')
+              THEN 'open' ELSE item.status END
+          WHERE item.session_id = NEW.session_id AND item.kind = 'approval'
+            AND item.source_key = v_approval ->> 'id'
+            AND item.recipient_subject_id = v_recipient
+            AND item.server_question IS DISTINCT FROM v_server_question;
+          PERFORM opengeni_private.mark_inbox_item_event_v1(
+            NEW.session_id, 'approval', v_approval ->> 'id', NEW.sequence);
+        END IF;
+      END LOOP;
+    WHEN 'user.humanInputResponse' THEN
+      PERFORM opengeni_private.close_inbox_items_v1(
+        NEW.session_id, ARRAY['question'], NEW.payload ->> 'requestId', 'resolved');
+    WHEN 'user.approvalDecision' THEN
+      PERFORM opengeni_private.close_inbox_items_v1(
+        NEW.session_id, ARRAY['approval'], NEW.payload ->> 'approvalId', 'resolved');
+    WHEN 'turn.completed', 'turn.failed', 'turn.cancelled', 'turn.superseded' THEN
+      -- A finished turn can no longer take an answer or a decision,
+      -- except Opengeni's own secret approval cards, which outlive it.
+      UPDATE opengeni_private.inbox_items item
+      SET status = 'resolved', resolved_at = now(), updated_at = now()
+      WHERE item.session_id = NEW.session_id
+        AND item.kind IN ('question', 'approval')
+        AND item.status IN ('open', 'dismissed')
+        AND NOT (item.kind = 'question' AND EXISTS (
+          SELECT 1 FROM session_human_input_requests request
+          WHERE request.session_id = NEW.session_id
+            AND request.id::text = item.source_key
+            AND request.origin = 'secret_use_approval'
+            AND request.status = 'pending'));
+      -- For people who keep replies in their inbox, a finished reply in a
+      -- top-level session refreshes that session's one reply item. It stays,
+      -- read or not, until the person clears it; a later reply brings a
+      -- cleared one back.
+      IF NEW.type = 'turn.completed' AND NEW.turn_id IS NOT NULL
+        AND NOT coalesce(v_sub_agent, false)
+        AND opengeni_private.session_hands_back_v1(NEW.session_id, NEW.turn_id)
+        AND NOT opengeni_private.session_replies_muted_v1(NEW.session_id)
+        AND EXISTS (
+          SELECT 1 FROM opengeni_private.inbox_settings settings
+          WHERE settings.account_id = NEW.account_id
+            AND settings.subject_id = v_recipient
+            AND settings.replies
+        ) THEN
+        SELECT event.payload ->> 'text', event.sequence INTO v_reply, v_reply_sequence
+        FROM session_events event
+        WHERE event.workspace_id = NEW.workspace_id
+          AND event.session_id = NEW.session_id
+          AND event.type = 'agent.message.completed'
+          AND event.turn_id = NEW.turn_id
+          AND event.sequence < NEW.sequence
+          -- 1289: the answer, as the chat and the phone push show it.
+          AND coalesce(event.payload ->> 'phase', '') <> 'commentary'
+          AND nullif(btrim(event.payload ->> 'text'), '') IS NOT NULL
+        ORDER BY event.sequence DESC
+        LIMIT 1;
+        -- 1289: an answer that is the no-reply token is nothing for the
+        -- person, so a quiet turn opens no item.
+        IF v_reply IS NOT NULL AND NOT opengeni_private.no_reply_text_v1(v_reply) THEN
+          v_reply := regexp_replace(v_reply, '^\s+|\s+$', '', 'g');
+          v_reply_title := btrim(regexp_replace(
+            split_part(v_reply, E'\n', 1), '^[#>*\-\s]+|[*_`]', '', 'g'));
+          UPDATE opengeni_private.inbox_items item SET status = 'resolved'
+          WHERE item.session_id = NEW.session_id AND item.kind = 'reply'
+            AND item.status = 'dismissed';
+          PERFORM opengeni_private.open_inbox_item_v1(
+            NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'reply', 'reply',
+            left(coalesce(nullif(v_reply_title, ''), 'The agent replied'), 160),
+            left(regexp_replace(substr(v_reply, char_length(split_part(v_reply, E'\n', 1)) + 1),
+              '^\s+|\s+$', '', 'g'), 600),
+            'normal');
+          PERFORM opengeni_private.mark_inbox_item_event_v1(
+            NEW.session_id, 'reply', 'reply', v_reply_sequence);
+        END IF;
+      END IF;
+    WHEN 'goal.paused' THEN
+      -- Only an agent's pause in a top-level session waits on the person; a
+      -- person's own pause does not, and a sub-agent's waits on its parent.
+      -- ...and only for people who asked to see paused goals in their inbox.
+      IF NEW.payload ->> 'actor' = 'agent' AND NOT coalesce(v_sub_agent, false)
+        AND EXISTS (
+          SELECT 1 FROM opengeni_private.inbox_settings settings
+          WHERE settings.account_id = NEW.account_id
+            AND settings.subject_id = v_recipient
+            AND settings.paused_goals
+        ) THEN
+        PERFORM opengeni_private.open_inbox_item_v1(
+          NEW.account_id, NEW.workspace_id, NEW.session_id, v_recipient, 'goal_paused',
+          'goal', coalesce(nullif(btrim(NEW.payload ->> 'rationale'), ''),
+            'The goal is paused until you step in'),
+          '', 'normal');
+        PERFORM opengeni_private.mark_inbox_item_event_v1(
+          NEW.session_id, 'goal_paused', 'goal', NEW.sequence);
+      END IF;
+    WHEN 'goal.resumed', 'goal.cleared', 'goal.completed', 'goal.set' THEN
+      PERFORM opengeni_private.close_inbox_items_v1(
+        NEW.session_id, ARRAY['goal_paused'], 'goal', 'resolved');
+    WHEN 'session.notification.posted' THEN
+      v_target := coalesce(nullif(NEW.payload ->> 'recipientSubjectId', ''), v_recipient);
+      IF v_target <> v_recipient THEN
+        -- Another member: only while they belong to this workspace and allow it.
+        IF NOT EXISTS (
+            SELECT 1 FROM workspace_memberships membership
+            WHERE membership.workspace_id = NEW.workspace_id
+              AND membership.subject_id = v_target)
+          OR NOT opengeni_private.member_notifications_allowed_v1(NEW.workspace_id, v_target)
+        THEN
+          RETURN NULL;
+        END IF;
+        v_sender_label := left(coalesce(nullif(btrim(NEW.payload #>> '{sender,label}'), ''),
+          'A teammate'), 200);
+      END IF;
+      v_new := opengeni_private.open_inbox_item_v1(
+        NEW.account_id, NEW.workspace_id, NEW.session_id, v_target, 'notification',
+        NEW.payload ->> 'key', NEW.payload ->> 'title', NEW.payload ->> 'body',
+        coalesce(NEW.payload ->> 'urgency', 'normal'));
+      -- 1925: a note the person's own schedule posts belongs to the
+      -- schedule's thread: the posting turn's scheduled run, else the run
+      -- that started this chat for itself alone. A connection card waits on
+      -- the person and never joins one.
+      v_thread_task := NULL;
+      v_thread_mode := NULL;
+      IF v_target = v_recipient AND NEW.turn_id IS NOT NULL
+        AND NOT starts_with(coalesce(NEW.payload ->> 'key', ''), 'connection-card:') THEN
+        SELECT run.task_id, task.run_mode INTO v_thread_task, v_thread_mode
+        FROM session_turns turn
+        JOIN scheduled_task_runs run
+          ON run.workspace_id = turn.workspace_id AND run.id = turn.scheduled_task_run_id
+        JOIN scheduled_tasks task ON task.workspace_id = run.workspace_id AND task.id = run.task_id
+        WHERE turn.id = NEW.turn_id AND turn.workspace_id = NEW.workspace_id
+          AND turn.session_id = NEW.session_id;
+        IF v_thread_task IS NULL THEN
+          SELECT run.task_id, task.run_mode INTO v_thread_task, v_thread_mode
+          FROM scheduled_task_runs run
+          JOIN scheduled_tasks task ON task.workspace_id = run.workspace_id AND task.id = run.task_id
+          WHERE run.workspace_id = NEW.workspace_id AND run.session_id = NEW.session_id
+            AND task.run_mode = 'new_session_per_run'
+          ORDER BY run.created_at DESC
+          LIMIT 1;
+        END IF;
+      END IF;
+      v_thread := CASE WHEN v_thread_task IS NOT NULL THEN 'schedule:' || v_thread_task::text END;
+      UPDATE opengeni_private.inbox_items item SET
+        subtitle = left(coalesce(btrim(NEW.payload ->> 'subtitle'), ''), 120),
+        facts = CASE WHEN jsonb_typeof(NEW.payload -> 'facts') = 'array'
+          AND jsonb_array_length(NEW.payload -> 'facts') <= 4
+          THEN NEW.payload -> 'facts' ELSE '[]'::jsonb END,
+        link = CASE WHEN jsonb_typeof(NEW.payload -> 'link') = 'object'
+          THEN NEW.payload -> 'link' END,
+        event_sequence = NEW.sequence,
+        sender_subject_id = CASE WHEN v_target <> v_recipient THEN v_recipient END,
+        sender_label = v_sender_label,
+        thread_key = v_thread,
+        posted_turn_id = NEW.turn_id,
+        superseded_by_item_id = NULL
+      WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+        AND item.source_key = NEW.payload ->> 'key'
+        AND item.recipient_subject_id = v_target
+      RETURNING item.id, item.status, item.title, item.body INTO v_item;
+      -- 1925: the thread's current note replaces its open notes from other
+      -- turns (a run's own notes stay side by side). They are resolved, not
+      -- removed: each stays in its chat and is listed on this note. Notes
+      -- from before 1925 have no thread; those in chats this schedule
+      -- started for one run each are replaced too. One note at a time per
+      -- thread, so concurrent runs cannot both stay open.
+      v_repeat := false;
+      IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
+        PERFORM pg_advisory_xact_lock(hashtextextended(
+          'inbox-thread:' || NEW.account_id::text || ':' || v_target || ':' || v_thread, 0));
+        WITH replaced AS (
+          UPDATE opengeni_private.inbox_items item
+          SET status = 'resolved', resolved_at = now(), updated_at = now(),
+            superseded_by_item_id = v_item.id,
+            thread_key = v_thread
+          WHERE item.account_id = NEW.account_id
+            AND item.recipient_subject_id = v_target
+            AND item.status = 'open'
+            AND item.kind = 'notification'
+            AND item.id <> v_item.id
+            AND item.sender_subject_id IS NULL
+            AND NOT starts_with(item.source_key, 'connection-card:')
+            AND (
+              (item.thread_key = v_thread
+                AND item.posted_turn_id IS DISTINCT FROM NEW.turn_id
+                -- A chat started for one run is that run, whatever its turns.
+                AND NOT (v_thread_mode = 'new_session_per_run'
+                  AND item.session_id = NEW.session_id))
+              OR (v_thread_mode = 'new_session_per_run'
+                AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
+                AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
+                AND item.workspace_id = NEW.workspace_id
+                AND EXISTS (
+                  SELECT 1 FROM scheduled_task_runs run
+                  WHERE run.workspace_id = item.workspace_id
+                    AND run.session_id = item.session_id
+                    AND run.task_id = v_thread_task))
+            )
+          RETURNING item.title, item.body
+        )
+        SELECT coalesce(bool_or(replaced.title = v_item.title AND replaced.body = v_item.body),
+            false)
+          INTO v_repeat
+        FROM replaced;
+      END IF;
+      -- An update in place is silent; only a new notification alerts the phone.
+      -- 1925: so is a thread's note that only repeats the one it replaced;
+      -- another replaces the thread's earlier notification on the phone.
+      IF v_new AND NOT v_repeat THEN
+        PERFORM opengeni_private.enqueue_native_push_v3(
+          NEW.session_id, 'agent',
+          CASE WHEN v_target = v_recipient THEN NEW.id::text
+            ELSE NEW.id::text || ':' || v_target END,
+          NEW.payload ->> 'title',
+          coalesce(nullif(NEW.payload ->> 'body', ''), NEW.payload ->> 'title'), NEW.type,
+          jsonb_strip_nulls(jsonb_build_object(
+            'subtitle', CASE WHEN v_target = v_recipient
+              THEN nullif(btrim(NEW.payload ->> 'subtitle'), '')
+              ELSE left('From ' || v_sender_label || coalesce(
+                ' · ' || nullif(btrim(NEW.payload ->> 'subtitle'), ''), ''), 160) END,
+            'facts', CASE WHEN jsonb_typeof(NEW.payload -> 'facts') = 'array'
+              THEN NEW.payload -> 'facts' END,
+            'urgency', NEW.payload ->> 'urgency',
+            'sequence', CASE WHEN v_target = v_recipient OR coalesce(v_shared, false)
+              THEN NEW.sequence END,
+            'collapseKey', v_thread)),
+          v_target,
+          -- Another member's private session would not open for them.
+          v_target = v_recipient OR coalesce(v_shared, false));
+      END IF;
+    WHEN 'session.notification.withdrawn' THEN
+      IF nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL THEN
+        PERFORM opengeni_private.close_inbox_items_v1(
+          NEW.session_id, ARRAY['notification'], NEW.payload ->> 'key', 'withdrawn');
+      ELSE
+        UPDATE opengeni_private.inbox_items item
+        SET status = 'withdrawn', resolved_at = now(), updated_at = now()
+        WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+          AND item.source_key = NEW.payload ->> 'key'
+          AND item.recipient_subject_id = NEW.payload ->> 'recipientSubjectId'
+          AND item.status IN ('open', 'dismissed');
+      END IF;
+    ELSE
+      NULL;
+    END CASE;
+  EXCEPTION WHEN OTHERS THEN
+    -- The inbox must never abort the lifecycle transaction that caused it.
+    RAISE WARNING 'inbox projection skipped for event %: %', NEW.id, SQLSTATE;
+  END;
+  RETURN NULL;
+END
+$_$;
+
+-- The person's open items, as 1113 listed them, plus a `{thread}` element of
+-- a schedule's current note's choices: the thread, how many notes it
+-- replaced and the newest 20 of them.
+CREATE OR REPLACE FUNCTION opengeni_private.list_inbox_items_v3(p_account_id uuid, p_subject_id text)
+RETURNS TABLE (
+  id uuid, workspace_id uuid, session_id uuid, kind text,
+  source_key text, title text, subtitle text, body text, facts jsonb, link jsonb,
+  event_sequence integer, choices jsonb, urgency text, status text,
+  unread boolean, snoozed_until timestamptz, created_at timestamptz, updated_at timestamptz,
+  resolved_at timestamptz, sender_subject_id text, sender_label text
+)
+LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
+  SELECT item.id, item.workspace_id, item.session_id, item.kind,
+    item.source_key, item.title, item.subtitle, item.body, item.facts, item.link,
+    item.event_sequence,
+    coalesce(item.choices, '[]'::jsonb)
+      || CASE WHEN item.server_question IS NULL THEN '[]'::jsonb
+        ELSE jsonb_build_array(jsonb_build_object('serverQuestion', item.server_question)) END
+      || CASE WHEN item.thread_key IS NULL THEN '[]'::jsonb
+        ELSE jsonb_build_array(jsonb_build_object('thread', jsonb_build_object(
+          'key', item.thread_key,
+          'earlierCount', thread.earlier_count,
+          'earlier', thread.earlier))) END,
+    item.urgency, item.status,
+    item.seen_version < item.content_version, item.snoozed_until, item.created_at,
+    item.updated_at, item.resolved_at, item.sender_subject_id, item.sender_label
+  FROM opengeni_private.inbox_items item
+  LEFT JOIN LATERAL (
+    SELECT count(*)::integer AS earlier_count,
+      coalesce(jsonb_agg(jsonb_build_object(
+          'id', earlier.id, 'title', earlier.title, 'subtitle', earlier.subtitle,
+          'sessionId', earlier.session_id, 'eventSequence', earlier.event_sequence,
+          'createdAt', earlier.created_at)
+        ORDER BY earlier.created_at DESC) FILTER (WHERE earlier.position <= 20),
+        '[]'::jsonb) AS earlier
+    FROM (
+      SELECT replaced.*, row_number() OVER (ORDER BY replaced.created_at DESC) AS position
+      FROM opengeni_private.inbox_items replaced
+      WHERE replaced.account_id = item.account_id
+        AND replaced.recipient_subject_id = item.recipient_subject_id
+        AND replaced.thread_key = item.thread_key
+        AND replaced.status = 'resolved'
+        AND replaced.superseded_by_item_id IS NOT NULL
+    ) earlier
+  ) thread ON item.thread_key IS NOT NULL
+  WHERE item.account_id = p_account_id
+    AND item.recipient_subject_id = p_subject_id
+    AND item.status = 'open'
+  ORDER BY item.updated_at DESC
+  LIMIT 500
+$list$;
+
+DO $inbox_schedule_threads$
+DECLARE
+  data_schema text := current_schema();
+BEGIN
+  EXECUTE format(
+    'ALTER FUNCTION opengeni_private.project_inbox_for_session_event_v1() SET search_path = pg_catalog, %I, pg_temp',
+    data_schema
+  );
+  EXECUTE format(
+    'ALTER FUNCTION opengeni_private.list_inbox_items_v3(uuid,text) SET search_path = pg_catalog, %I, pg_temp',
+    data_schema
+  );
+  -- Every change to what the person's inbox shows or counts hints their
+  -- open apps to read it again. It names only the recipient and carries no
+  -- content. An invoker: pg_notify needs no privilege, and the inbox's
+  -- writers run as its owner.
+  EXECUTE pg_catalog.format($definition$
+    CREATE FUNCTION opengeni_private.inbox_items_live_hint_v1()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, %1$I, pg_temp
+    AS $body$
+    DECLARE
+      v_item record;
+    BEGIN
+      IF TG_OP = 'DELETE' THEN
+        v_item := OLD;
+      ELSE
+        v_item := NEW;
+      END IF;
+      PERFORM pg_notify('opengeni_session_lists', json_build_object(
+        'schema', %1$L::text, 'workspaceId', v_item.workspace_id, 'sessionId', NULL,
+        'subjectId', v_item.recipient_subject_id, 'all', false, 'inbox', true)::text);
+      RETURN NULL;
+    EXCEPTION WHEN OTHERS THEN
+      -- A hint never decides the write; apps still read the inbox on their own.
+      RAISE WARNING 'inbox live hint skipped: %%', SQLSTATE;
+      RETURN NULL;
+    END
+    $body$
+  $definition$, data_schema);
+END
+$inbox_schedule_threads$;
+
+REVOKE ALL ON FUNCTION opengeni_private.inbox_items_live_hint_v1() FROM PUBLIC;
+
+CREATE TRIGGER inbox_items_live_hint_insert_v1
+  AFTER INSERT OR DELETE ON opengeni_private.inbox_items
+  FOR EACH ROW
+  EXECUTE FUNCTION opengeni_private.inbox_items_live_hint_v1();
+
+CREATE TRIGGER inbox_items_live_hint_update_v1
+  AFTER UPDATE ON opengeni_private.inbox_items
+  FOR EACH ROW
+  WHEN (NEW.status IS DISTINCT FROM OLD.status
+    OR NEW.content_version IS DISTINCT FROM OLD.content_version
+    OR NEW.seen_version IS DISTINCT FROM OLD.seen_version
+    OR NEW.snoozed_until IS DISTINCT FROM OLD.snoozed_until)
+  EXECUTE FUNCTION opengeni_private.inbox_items_live_hint_v1();

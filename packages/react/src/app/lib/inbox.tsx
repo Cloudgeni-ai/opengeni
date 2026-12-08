@@ -1,7 +1,11 @@
-// The person's inbox, shared by the rail entry and the Inbox page. One poll
-// (30 s, faster while the page is open, and on focus) keeps both in step;
-// any action refreshes immediately.
-import { accessContextHasInbox } from "@opengeni/contracts";
+// The person's inbox, shared by the rail entry and the Inbox page. The live
+// stream's "your inbox changed" hint, one poll (30 s, faster while the page
+// is open, and on focus) keep both in step; any action refreshes immediately.
+import {
+  accessContextHasInbox,
+  inboxBadgeCount,
+  inboxResponseAttention,
+} from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
 import type {
   BillingCreditNotification,
@@ -10,12 +14,14 @@ import type {
   ListInboxResponse,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
+import { OpenGeniContext } from "../../session-context";
 import { userErrorText } from "../../ui/api-error";
 import { inboxBillingAccountIds } from "./inbox-billing";
+import { desktopBridge } from "./desktop";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
 
@@ -108,6 +114,33 @@ export class InboxStore {
     await this.read();
   };
 
+  /** Whether a change was hinted while a read was in flight, which may predate it. */
+  private changedDuringRead = false;
+  /** The live hint revision this store last acted on, shared by every reader. */
+  private hintRevision: number | undefined;
+
+  /** True once per new live hint revision, whichever reader sees it first. */
+  takeHint(revision: number | undefined): boolean {
+    if (revision === undefined || revision === this.hintRevision) return false;
+    const first = this.hintRevision === undefined;
+    this.hintRevision = revision;
+    // The revision a reader mounts with is not a change it has missed.
+    return !first || revision > 0;
+  }
+
+  /**
+   * The inbox changed on the server: read it again. A read already in flight
+   * may have started before the change, so another follows it.
+   */
+  invalidate = (): void => {
+    if (!this.active) return;
+    if (this.inFlight) {
+      this.changedDuringRead = true;
+      return;
+    }
+    void this.read();
+  };
+
   private read(): Promise<readonly InboxEntry[] | null> {
     if (!this.active) return Promise.resolve(null);
     if (this.inFlight) return this.inFlight;
@@ -139,6 +172,10 @@ export class InboxStore {
       })
       .finally(() => {
         if (this.inFlight === read) this.inFlight = null;
+        if (this.changedDuringRead && this.inFlight === null) {
+          this.changedDuringRead = false;
+          void this.read();
+        }
       });
     this.inFlight = read;
     return read;
@@ -246,6 +283,8 @@ export class InboxStore {
         items,
         needsYouCount: awake.filter((item) => isNeedsYouKind(item.kind)).length,
         unreadCount: awake.filter((item) => item.unread).length,
+        // Kept current only where the server sent it (older servers don't).
+        ...(data.attention ? { attention: inboxResponseAttention({ ...data, items }, now) } : {}),
       },
     });
   }
@@ -289,6 +328,14 @@ export function useInbox(
     () => store.snapshot,
     () => EMPTY,
   );
+  // The live stream hints each change to the person's inbox: read it again.
+  const inboxRevision = useContext(OpenGeniContext)?.inboxRevision;
+  useEffect(() => {
+    if (!enabled || !store.takeHint(inboxRevision)) return;
+    // The desktop app's Dock badge follows too.
+    desktopBridge?.inboxChanged?.();
+    if (document.visibilityState !== "hidden") store.invalidate();
+  }, [enabled, inboxRevision, store]);
   useEffect(() => {
     if (!enabled) return;
     const refresh = () => {
@@ -362,17 +409,14 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
-/** Rail attention only; API chat counts keep their historical meaning. */
+/**
+ * The rail's number: `inboxBadgeCount` over the listed inbox, as the API's
+ * `attention` and the desktop Dock count it (open items and notices, unread
+ * billing notices). API chat counts keep their historical meaning.
+ */
 export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
   if (!data) return 0;
-  const now = Date.now();
-  return (
-    data.items.filter(
-      (item) =>
-        (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now) &&
-        (isNeedsYouKind(item.kind) || item.unread),
-    ).length + (data.billingNotifications?.filter((notice) => !notice.read).length ?? 0)
-  );
+  return inboxBadgeCount(inboxResponseAttention(data));
 }
 
 /**

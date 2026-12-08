@@ -1,5 +1,6 @@
 import { Notification, powerMonitor } from "electron";
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
+import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
@@ -20,7 +21,8 @@ export interface InboxNotifierDeps {
 
 interface AccountInbox {
   seen: Map<string, string> | null;
-  needsYou: number;
+  /** What its badge counts, as the web rail and the phone count it. */
+  badge: number;
   banners: Map<string, Notification>;
 }
 
@@ -79,11 +81,12 @@ export class InboxNotifier {
       if ((caught as { status?: number }).status === 401) this.deps.unauthorized(accountId);
       return;
     }
-    const state = this.inboxes.get(accountId) ?? { seen: null, needsYou: 0, banners: new Map() };
+    const state = this.inboxes.get(accountId) ?? { seen: null, badge: 0, banners: new Map() };
     this.inboxes.set(accountId, state);
     const diff = diffInbox(state.seen, inbox, Date.now());
     state.seen = diff.seen;
-    state.needsYou = inbox.needsYouCount;
+    // The inbox the app shows, counted as the web rail counts it.
+    state.badge = inboxBadgeCount(inboxResponseAttention(inbox));
     for (const id of diff.retract) {
       state.banners.get(id)?.close();
       state.banners.delete(id);
@@ -136,7 +139,7 @@ export class InboxNotifier {
 
   private updateBadge(): void {
     let count = 0;
-    for (const inbox of this.inboxes.values()) count += inbox.needsYou;
+    for (const inbox of this.inboxes.values()) count += inbox.badge;
     this.deps.setBadge(count);
   }
 }
