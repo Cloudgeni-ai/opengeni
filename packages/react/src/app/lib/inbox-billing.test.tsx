@@ -382,6 +382,10 @@ describe("billing presentation", () => {
       key(lowBefore),
       key(topup),
     ]);
+    // Credits added never end, or dismiss, used-up credits on their own.
+    const usedBefore = at("exhausted", 5);
+    expect(shown([usedBefore, topup])).toEqual([key(usedBefore), key(topup)]);
+    expect(billingNoticesDismissedWith(topup, [usedBefore, topup]).map(key)).toEqual([key(topup)]);
   });
 
   test("the real hook shows only current notices: weeks of old spikes are one fresh row or none", async () => {
@@ -491,6 +495,9 @@ describe("billing presentation", () => {
     // A balance above zero (low, or topped up) after used-up credits resolves them.
     expect(blocking([at(1, "exhausted", 2), at(2, "low_balance", 3)]).exhausted).toBe(false);
     expect(blocking([at(1, "exhausted", 2), at(2, "unusual_spend", 3)]).exhausted).toBe(true);
+    // Credits added alone don't: the charge may have gone to debt, leaving zero.
+    // The server drops used-up credits once its balance check sees credits again.
+    expect(blocking([at(1, "exhausted", 2), at(2, "topup_success", 3)]).exhausted).toBe(true);
     // Another organization's recovery never resolves this one.
     expect(
       blocking([

@@ -26,9 +26,11 @@ export type BillingNoticeGroup = {
 
 /**
  * A newer notice that shows a state is over: credits added after a failed
- * top-up, low credits or used-up credits; a balance (low, but above zero)
- * after credits ran out; used-up credits after low credits. A resolved notice
- * is no longer current (see currentBillingNotices).
+ * top-up or low credits; a balance (low, but above zero) after credits ran
+ * out; used-up credits after low credits. Credits added don't end used-up
+ * credits on their own: a charge can go to usage debt and leave the balance
+ * at zero, so the server ends them once its balance check sees credits
+ * again. A resolved notice is no longer current (see currentBillingNotices).
  * Mirrored by the server's dismissal (dismissBillingCreditNotification in
  * @opengeni/db): dismissing a resolving notice dismisses what it resolved, so
  * a resolved notice never returns.
@@ -37,7 +39,7 @@ const RESOLVED_BY: Partial<
   Record<BillingCreditNotification["kind"], BillingCreditNotification["kind"][]>
 > = {
   topup_failed: ["topup_success"],
-  exhausted: ["topup_success", "low_balance"],
+  exhausted: ["low_balance"],
   low_balance: ["topup_success", "exhausted"],
 };
 

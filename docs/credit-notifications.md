@@ -134,8 +134,8 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
 - `POST /v1/billing/notifications/:notificationId/dismiss` (same account query,
   `billing:read`) dismisses that notice and every earlier notice of the same
   kind for that person, plus the earlier notices it ended (credits added end a
-  failed top-up, low credits or used-up credits; a low, non-zero balance ends
-  used-up credits; used-up credits end low credits), so they never return
+  failed top-up or low credits; a low, non-zero balance ends used-up credits;
+  used-up credits end low credits), so they never return
   (`dismissed_at` on their delivery row, migration
   `1893_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
   leave the listing above and the inbox; a later notice of that kind still

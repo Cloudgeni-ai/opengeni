@@ -369,6 +369,33 @@ test("the inbox read leaves out used-up and low credits once over, and a failed 
   expect(await listed(false)).toEqual([spend, exhausted, low, failed]);
 });
 
+test("credits added that leave the balance at zero neither hide nor dismiss used-up credits", async () => {
+  if (!client) return;
+  const a = await account();
+  const raise = (kind: "exhausted" | "topup_success") =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: a.accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 0, amountMicros: 10_000_000 },
+    });
+  const current = async () =>
+    (await listBillingCreditNotifications(client!.db, { ...a, currentOnly: true })).map(
+      (notice) => notice.id,
+    );
+  await withRlsContext(client.db, { accountId: a.accountId }, async (tx) => {
+    await tx.execute(sql`insert into billing_credit_alert_settings(account_id,low_active,exhausted_active)
+      values(${a.accountId}::uuid,true,true)
+      on conflict(account_id) do update set low_active=true,exhausted_active=true`);
+  });
+  const exhausted = await raise("exhausted");
+  // The charge went to usage debt: still used up.
+  const added = await raise("topup_success");
+  expect(await current()).toEqual([added, exhausted]);
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: added });
+  expect(await current()).toEqual([exhausted]);
+});
+
 test("the inbox read shows only the current balance incident as the detector runs", async () => {
   if (!client) return;
   const a = await account();
