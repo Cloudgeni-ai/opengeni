@@ -25,12 +25,11 @@ import { publishDurableSessionEvents } from "./session-event-fanout";
 import { backgroundCommandWakeSender } from "@opengeni/core";
 import type { WakeSessionWorkflowSignal } from "./activities/types";
 import {
+  sandboxComputePolicy,
   effectiveSandboxLifecycle,
   sandboxProviderMaxRemainingLifetimeMs,
   sandboxArchiveCaptureTimeoutMs,
   sandboxLifecycleTransitionWaitMs,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
   sandboxWarmRateMicrosPerSecond,
   type Settings,
@@ -1448,9 +1447,7 @@ async function resumeBoxForTurnOnce(
     captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
     // A new box counts against the organization's running-box limit for its
     // plan; at the limit the turn parks (organization_sandbox_capacity).
-    sandboxPlanLimits: sandboxPlanLimits(settings),
-    subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-    sandboxFleetLimits: sandboxFleetLimits(settings),
+    computePolicy: sandboxComputePolicy(settings),
     // The person who started the turn: their other organizations count
     // toward the per-person bounds.
     ...(ids.actingSubjectId ? { actingSubjectId: ids.actingSubjectId } : {}),
@@ -1840,11 +1837,7 @@ async function resumeBoxForTurnOnce(
             }
           : {}),
         backendOverride: ids.backend as never,
-        createIdentity: {
-          accountId: ids.accountId,
-          workspaceId: ids.workspaceId,
-          sandboxGroupId: ids.sandboxGroupId,
-        },
+        admission: acquired.createAdmission,
         ...(ids.environment ? { environment: ids.environment } : {}),
         ...(services.sandboxMetrics ? { metrics: services.sandboxMetrics } : {}),
         ...(services.logicalFallbackSettings

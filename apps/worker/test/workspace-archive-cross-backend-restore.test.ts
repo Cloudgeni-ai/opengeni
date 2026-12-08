@@ -17,6 +17,16 @@ import {
 import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
 import { testSettings } from "@opengeni/testing/settings";
 import { putVersion1TarArchiveOrInline } from "../src/sandbox-archive-storage";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 // The validator the remote providers run before extracting a workspace tar.
 const { validateWorkspaceTarArchive } = (await import(
@@ -140,6 +150,7 @@ test.skipIf(process.platform !== "linux")(
     const source = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: "cross-backend-source",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
       environment: {},
     });
@@ -180,6 +191,7 @@ test.skipIf(process.platform !== "linux")(
         establishSandboxSessionFromEnvelope(testSettings({ sandboxBackend: "modal" }), envelope, {
           sessionId: "cross-backend-restored",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "modal",
           environment: {},
           clientFactory: remoteClientFactory(remoteRoot, hydrated, tamper, ephemeral) as never,

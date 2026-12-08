@@ -2,6 +2,7 @@
 "@opengeni/config": minor
 "@opengeni/core": minor
 "@opengeni/db": minor
+"@opengeni/orchestrator": minor
 "@opengeni/worker-bundle": minor
 "@opengeni/api-router": minor
 ---

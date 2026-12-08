@@ -202,6 +202,7 @@
     "@opengeni/github": "workspace:*",
     "@opengeni/interaction": "workspace:*",
     "@opengeni/observability": "workspace:*",
+    "@opengeni/orchestrator": "workspace:*",
     "@opengeni/react": "workspace:*",
     "@opengeni/runtime": "workspace:*",
     "@opengeni/sdk": "workspace:*",

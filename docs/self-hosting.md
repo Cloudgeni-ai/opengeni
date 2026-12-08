@@ -33,6 +33,9 @@ that runs Opengeni (see [Sandboxes](#sandboxes)).
 - The Opengeni version to install, from the
   [releases page](https://github.com/Cloudgeni-ai/opengeni/releases).
 
+To set up the machines on AWS or Azure with Terraform instead, see
+[cloud setup](../deploy/README.md#cloud-setup).
+
 ## Install on one VM
 
 Run these on the VM, as a user that can use `sudo`.
@@ -412,8 +415,9 @@ sandbox, chosen with `OPENGENI_SANDBOX_BACKEND`:
   open ports. Use a separate machine (or VM) for this: agents can do anything
   on it that its user can.
 - **Opengeni compute** (`compute`): Opengeni's own Firecracker sandboxes on
-  hosts you run, one fresh sandbox per chat. Its host setup is not packaged
-  for self-hosting yet; see [compute operations](../compute/docs/operations.md).
+  hosts you run, one fresh sandbox per chat. Set up the hosts as
+  [compute hosts](../deploy/README.md#compute-hosts) describes; see also
+  [compute operations](../compute/docs/operations.md).
 - **None** (`none`): chat only; agents cannot run commands.
 
 Use compute whenever the machine has `/dev/kvm` (bare metal, or a cloud VM

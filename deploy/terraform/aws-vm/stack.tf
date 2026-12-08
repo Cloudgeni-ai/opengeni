@@ -164,6 +164,7 @@ resource "aws_s3_object" "stack_env" {
     bedrock_region = local.bedrock_region
     bedrock_model  = var.bedrock == null ? "" : var.bedrock.default_model
     bedrock_models = var.bedrock == null ? "" : join(",", var.bedrock.models)
+    app_config     = ""
     agent_roles    = length(var.agent_role_arns) > 0 ? "true" : ""
   })
 }

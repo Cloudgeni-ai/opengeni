@@ -42,14 +42,15 @@ describe("rankChatSearch", () => {
       currentWorkspaceId: "w-here",
       local: [chat("a", "Deploy checklist")],
       remote: [
-        { session: chat("b", "Deploy checklist"), workspaceId: "w-other", fromServer: true },
-        { session: chat("c", "Weekly notes"), workspaceId: "w-sibling", fromServer: false },
+        { row: chat("b", "Deploy checklist"), workspaceId: "w-other" },
+        { row: chat("c", "Deploy notes, weekly"), workspaceId: "w-sibling" },
       ],
       workspaces: ALL,
     });
     expect(result.chats.map((hit) => [hit.session.id, hit.workspaceId])).toEqual([
       ["a", "w-here"],
       ["b", "w-other"],
+      ["c", "w-sibling"],
     ]);
   });
 
@@ -73,15 +74,16 @@ describe("rankChatSearch", () => {
     ).toEqual([]);
   });
 
-  test("keeps the server's first-message matches and drops sub-agent chats", () => {
+  test("keeps the server's first-message matches and lists sub-agent chats apart", () => {
     const result = rankChatSearch({
       query: "invoice",
       currentWorkspaceId: "w-here",
       local: [chat("child", "Invoice worker", { parentSessionId: "parent" } as Partial<Session>)],
-      remote: [{ session: chat("d", "Untitled chat"), workspaceId: "w-other", fromServer: true }],
+      remote: [{ row: chat("d", "Untitled chat"), workspaceId: "w-other" }],
       workspaces: ALL,
     });
     expect(result.chats.map((hit) => hit.session.id)).toEqual(["d"]);
+    expect(result.subagentChats.map((hit) => hit.session.id)).toEqual(["child"]);
   });
 
   test("an empty query shows nothing", () => {
@@ -93,6 +95,6 @@ describe("rankChatSearch", () => {
         remote: [],
         workspaces: ALL,
       }),
-    ).toEqual({ chats: [], workspaces: [] });
+    ).toEqual({ chats: [], subagentChats: [], workspaces: [] });
   });
 });

@@ -141,12 +141,25 @@ run "a_new_model_key_reaches_the_stack" {
   }
 
   assert {
-    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET_VERSION='${google_secret_manager_secret_version.model[0].version}'") && strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET='${google_secret_manager_secret.model[0].id}'")
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET_VERSION='${google_secret_manager_secret_version.model[0].secret_data_wo_version}'") && strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET='${google_secret_manager_secret.model[0].id}'")
     error_message = "the key's version is in the stack's settings, so a new key is applied"
   }
   assert {
     condition     = google_secret_manager_secret_iam_member.stack_model[0].role == "roles/secretmanager.secretAccessor"
     error_message = "the stack reads the model key"
+  }
+}
+
+run "a_changed_model_key_is_known_at_plan" {
+  command = plan
+
+  variables {
+    model = { base_url = "https://models.example/v1", name = "m", api_key = "k2" }
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET_VERSION='${parseint(substr(sha256("k2"), 0, 8), 16)}'")
+    error_message = "a new key's settings are known at plan, so one apply converges"
   }
 }
 

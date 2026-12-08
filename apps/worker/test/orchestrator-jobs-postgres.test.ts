@@ -8,21 +8,23 @@ import {
   createOrchestratorPgBoss,
   ORCHESTRATOR_JOB_QUEUES,
   ORCHESTRATOR_STEP_POLICIES,
-  ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS,
-  ORCHESTRATOR_WORKFLOW_ENTRIES,
-  orchestratorJobsSchema,
   orchestratorStepJobOptions,
   type OrchestratorStepPolicy,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator/jobs";
+import {
+  ORCHESTRATOR_WORKFLOW_ENTRIES,
+  orchestratorJobsSchema,
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { JOB_WORKFLOW_DEFINITIONS, JOB_WORKFLOW_TYPES } from "../src/orchestrator/jobs/definitions";
 import {
-  openPostgresJobsRuntime,
-  type PostgresJobsRuntime,
-} from "../src/orchestrator/jobs/runtime";
+  JOB_WORKFLOW_DEFINITIONS,
+  JOB_WORKFLOW_TYPES,
+  jobStepDefinition,
+} from "../src/orchestrator/jobs/definitions";
+import { openPostgresJobsRuntime, type PostgresJobsRuntime } from "@opengeni/orchestrator/jobs";
 import {
   POSTGRES_INTERNAL_JOB_SCHEDULES,
   registerPostgresInternalSchedules,
@@ -95,6 +97,7 @@ async function runtime(
     settings: { dbSchema: shared!.schema },
     db: client!.db,
     role: options.role ?? "control",
+    definitions: jobStepDefinition,
     log,
     idlePollMs: options.idlePollMs ?? 100,
     shutdownGraceMs: 2_000,
@@ -529,7 +532,7 @@ describe("job engine on PostgreSQL", () => {
       role: "api",
     });
     await thief.start();
-    const { OrchestratorJobs } = await import("@opengeni/db/orchestrator-jobs");
+    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
     const jobs = new OrchestratorJobs(thief, client!.db, { dbSchema: shared!.schema });
     await jobs.startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
@@ -576,11 +579,13 @@ describe("job engine on PostgreSQL", () => {
   // task's dispatch) looked stuck.
   test("the next supervise pass retries a step whose worker died past its expiry", async () => {
     if (skip()) return;
+    // orchestratorPgBossOptions: superviseIntervalSeconds = monitorIntervalSeconds = 30.
+    const monitorIntervalSeconds = 30;
     const schema = orchestratorJobsSchema(shared!.schema);
     const workflowId = unique("recording-transcript");
     const dead = createOrchestratorPgBoss({ db: client!.db, dbSchema: shared!.schema, role: "api" });
     await dead.start();
-    const { OrchestratorJobs } = await import("@opengeni/db/orchestrator-jobs");
+    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
     await new OrchestratorJobs(dead, client!.db, { dbSchema: shared!.schema }).startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
       workflowId,
@@ -606,7 +611,7 @@ describe("job engine on PostgreSQL", () => {
     );
     await shared!.admin.unsafe(
       `update ${schema}.queue set monitor_claim_on = now() - make_interval(secs => $2), monitor_on = now() - make_interval(secs => $2) where name = $1`,
-      [ORCHESTRATOR_JOB_QUEUES.control, ORCHESTRATOR_SUPERVISE_INTERVAL_SECONDS + 15],
+      [ORCHESTRATOR_JOB_QUEUES.control, monitorIntervalSeconds + 15],
     );
     const supervisor = createOrchestratorPgBoss({
       db: client!.db,
@@ -628,7 +633,7 @@ describe("job engine on PostgreSQL", () => {
 
   test("signalWithStart coalesces requests into a run that has not started yet", async () => {
     if (skip()) return;
-    const { OrchestratorJobs } = await import("@opengeni/db/orchestrator-jobs");
+    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
     const sender = createOrchestratorPgBoss({
       db: client!.db,
       dbSchema: shared!.schema,
@@ -763,7 +768,7 @@ describe("job engine on PostgreSQL", () => {
     // it, on the database as the migrations leave it (no extra grant).
     const { bootstrapWorkspace, createScheduledTask } = await import("@opengeni/db");
     const { databaseClockMs, saveScheduledTaskOrchestration, withScheduledTaskScope } =
-      await import("@opengeni/db/orchestrator-schedules");
+      await import("@opengeni/orchestrator/testing");
     const scope = (
       await bootstrapWorkspace(client!.db, {
         accountExternalSource: "test",

@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isCancellation } from "@temporalio/workflow";
-import type { OrchestratorQuiescenceProof, OrchestratorSessionCounters } from "@opengeni/db";
+import type {
+  AttachedTurn,
+  OrchestratorQuiescenceProof,
+  SessionLoopHost as EngineSessionLoopHost,
+  TurnOutcome,
+} from "@opengeni/orchestrator";
 import type * as activities from "../activities";
 import type { PeekSessionWorkInput } from "../activities/types";
 
@@ -51,13 +56,6 @@ import { workflowFailureMessage } from "../workflows/activities";
  *   processed, re-attaches to it instead of dispatching again.
  */
 
-export type SessionLoopInput = {
-  accountId: string;
-  workspaceId: string;
-  sessionId: string;
-  capacityWakeJitterMaxMs?: number;
-};
-
 export type TurnDispatchStart = {
   attemptId: string;
   turn: activities.RunAgentTurnInput;
@@ -72,77 +70,16 @@ export type TurnDispatchStart = {
   baseline?: SessionWakeCounters;
 };
 
-export type TurnOutcome =
-  | { kind: "result"; result: activities.RunAgentTurnResult }
-  | { kind: "failure"; error: unknown };
-
-export type AttachedTurn = TurnDispatchStart & { dispatchId: string };
-
-export type WaitOptions = {
-  /**
-   * The deadline is durable (re-derived by the next peek, or recorded as
-   * the hold): the host may park the loop instead of waiting in memory.
-   */
-  park?: { holdUntilMs?: number };
-  /**
-   * The loop only waits for this turn's outcome (or a control signal): the
-   * host may park the loop while the turn runs, releasing its lease and
-   * slot. The turn's settlement or a signal wakes the session, and the next
-   * claim re-attaches to the turn.
-   */
-  parkTurn?: { dispatchId: string };
-  signal?: AbortSignal;
+/** The session workflow's payloads in the engine's host contract. */
+type SessionWorkflowPayloads = {
+  start: TurnDispatchStart;
+  turnResult: activities.RunAgentTurnResult;
+  peekInput: PeekSessionWorkInput;
+  peekResult: PeekSessionWorkResult;
+  goalResult: activities.MaybeContinueGoalResult;
 };
 
-export type SessionLoopHost = {
-  input: SessionLoopInput;
-  workflowId: string;
-  /** `pg:` run id of this claim. */
-  runId: string;
-  counters(): OrchestratorSessionCounters;
-  pendingProofs(): OrchestratorQuiescenceProof[];
-  /** Resolve true when `predicate` holds, false at the timeout. */
-  wait(
-    predicate: () => boolean,
-    timeoutMs: number | undefined,
-    options?: WaitOptions,
-  ): Promise<boolean>;
-  control<T>(name: ControlActivityName, input: unknown): Promise<T>;
-  /** Fenced peek: `{ kind: "deleted" }` once this loop no longer owns the session. */
-  peek(input: PeekSessionWorkInput): Promise<PeekSessionWorkResult>;
-  maybeContinueGoal(input: unknown): Promise<activities.MaybeContinueGoalResult>;
-  turn: {
-    dispatch(start: TurnDispatchStart): Promise<string>;
-    outcome(dispatchId: string): Promise<TurnOutcome>;
-    cancel(dispatchId: string): Promise<void>;
-    processed(dispatchId: string): Promise<void>;
-  };
-  /** Compare-and-set close; false when a signal landed and the loop must go on. */
-  close(options?: { remove?: boolean }): Promise<boolean>;
-  /** True when the last peek's `deleted` came from the ownership fence. */
-  fenced(): boolean;
-  removeProof(key: string): Promise<void>;
-  /**
-   * The decision a settlement already applied for this exact attempt, read
-   * when this loop's settlement answers `stale` (see
-   * appliedSessionAttemptInterruptionDecision): the loop that settled it may
-   * have stopped before it cancelled the turn.
-   */
-  appliedSettlement?(attemptId: string): Promise<"paused" | "continue" | null>;
-  /** A turn this session dispatched whose outcome no loop processed yet. */
-  attached?: AttachedTurn;
-  /** A recorded post-turn hold still running at claim time. */
-  holdUntilMs?: number | null;
-  /**
-   * This claim was made due by the row's durable timer (no signal since it
-   * was set): the deadline it fired at. A parked capacity wait resumed by it
-   * spreads the wake as a timer, as the Temporal timer branch does.
-   */
-  resumedByTimerAtMs?: number;
-  now(): number;
-  random(): number;
-  warn(message: string, fields?: Record<string, unknown>): void;
-};
+export type SessionLoopHost = EngineSessionLoopHost<SessionWorkflowPayloads>;
 
 export type ControlActivityName =
   | "enqueueGoalRetryWake"
@@ -654,7 +591,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
     trigger: activities.RunAgentTurnInput["trigger"],
     admissionFence?: activities.FailSessionAttemptInput["admissionFence"],
     admissionWakeRevision?: number,
-    reattach?: AttachedTurn,
+    reattach?: AttachedTurn<TurnDispatchStart>,
   ): Promise<boolean> {
     const { accountId, workspaceId, sessionId } = input;
     const preDispatchRetryWakeBaseline: SessionWakeCounters = reattach?.baseline ?? {
@@ -695,18 +632,19 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       await host.turn.processed(dispatchId);
     };
     const turnOutcome = host.turn.outcome(dispatchId);
-    let outcome: TurnOutcome;
+    let outcome: TurnOutcome<activities.RunAgentTurnResult>;
     for (;;) {
       const stopControlWait = new AbortController();
-      const racedOutcome: TurnOutcome | { kind: "control" } = await Promise.race([
-        turnOutcome,
-        host
-          .wait(() => interruptionWakeups() !== interruptionBaseline, undefined, {
-            signal: stopControlWait.signal,
-            parkTurn: { dispatchId },
-          })
-          .then(() => ({ kind: "control" as const })),
-      ]).finally(() => stopControlWait.abort());
+      const racedOutcome: TurnOutcome<activities.RunAgentTurnResult> | { kind: "control" } =
+        await Promise.race([
+          turnOutcome,
+          host
+            .wait(() => interruptionWakeups() !== interruptionBaseline, undefined, {
+              signal: stopControlWait.signal,
+              parkTurn: { dispatchId },
+            })
+            .then(() => ({ kind: "control" as const })),
+        ]).finally(() => stopControlWait.abort());
       if (
         racedOutcome.kind === "failure" &&
         isTurnActivityFenceCancellation(racedOutcome.error) &&

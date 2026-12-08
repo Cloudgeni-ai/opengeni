@@ -953,63 +953,19 @@ jobs:
           retention-days: 14
 
   # The same real-service shards on the Postgres orchestrator
-  # (docs/postgres-orchestrator.md): OPENGENI_ORCHESTRATOR=postgres and no
-  # Temporal server. Informational while the engine is rolled out: no gate
-  # (test, release-image-validation, required-results) depends on it, and a
-  # failure does not fail the run.
+  # (docs/postgres-orchestrator.md): OPENGENI_ORCHESTRATOR=postgres, so the
+  # session scenarios run on the Postgres engine instead of Temporal. A
+  # reusable workflow, so PR CI (pr-ci.yml) runs the same job for a PR's
+  # impacted set; both aggregates (test, release-image-validation) require it.
   integration-shards-postgres-orchestrator:
-    name: Real-service shard ${{ matrix.number }}/${{ matrix.total }} (Postgres orchestrator)
+    name: Real-service shards (Postgres orchestrator)
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.integration_count != '0' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.integration_matrix) }}
-    steps:
-      - name: Check out exact candidate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-
-      - name: Set up Bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Download exact impact plan
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-impact-plan
-
-      - name: Run real-service tests on the Postgres orchestrator without Temporal
-        timeout-minutes: 31
-        run: >-
-          bun scripts/ci/profile-command.ts
-          --name integration-postgres-orchestrator-${{ matrix.number }}
-          --output ci-profile/integration-postgres-orchestrator-${{ matrix.number }}.json
-          --timeout-seconds 1800
-          -- bun scripts/ci/run-test-shard.ts --plan impact-plan.json --tier integration
-          --shard ${{ matrix.index }} --shards ${{ matrix.total }}
-          --orchestrator postgres
-          --file-profile ci-profile/integration-postgres-orchestrator-${{ matrix.number }}-files.json
-
-      - name: Upload integration resource profile
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-profile-integration-postgres-orchestrator-${{ matrix.number }}
-          path: |
-            ci-profile/integration-postgres-orchestrator-${{ matrix.number }}.json
-            ci-profile/integration-postgres-orchestrator-${{ matrix.number }}-files.json
-          if-no-files-found: ignore
-          retention-days: 14
+    uses: ./.github/workflows/ci-integration-shards-postgres-orchestrator.yml
+    with:
+      ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event.pull_request.head.sha || github.sha }}
+      plan_artifact: ci-impact-plan
+      matrix: ${{ needs.plan.outputs.integration_matrix }}
 
   # Short randomized fault injection of the Postgres orchestrator
   # (test/fault-injection/README.md): real API, control and turn worker
@@ -1555,7 +1511,7 @@ jobs:
     name: Typecheck and unit tests
     # An intermediate batch member runs no lanes and is never red; with no
     # result here canary admission refuses it (docs/merge-batcher.md).
-    needs: [plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
+    needs: [plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection, images, batch-receipt]
     if: ${{ always() && !(needs.batch-receipt.result == 'success' && needs.batch-receipt.outputs.kind == 'intermediate') && !(github.event_name == 'pull_request' && github.head_ref == 'main' && github.base_ref == 'production') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1864,6 +1820,10 @@ jobs:
           terraform -chdir=deploy/terraform/gcp-vm init -backend=false
           terraform -chdir=deploy/terraform/gcp-vm validate
           terraform -chdir=deploy/terraform/gcp-vm test
+          terraform -chdir=deploy/terraform/azure-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/azure-vm init -backend=false
+          terraform -chdir=deploy/terraform/azure-vm validate
+          terraform -chdir=deploy/terraform/azure-vm test
           bash deploy/bootstrap/tests/test.sh
 
   artifact-runtime:
@@ -1885,7 +1845,7 @@ jobs:
     # skipped lane fails this job. A batch candidate has no approval to order,
     # so it skips this gate and builds the API image alongside the lanes; the
     # final aggregates still require every lane and image.
-    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection]
+    needs: [automation-admission, plan, source-contracts, unit-shards, integration-shards, integration-shards-postgres-orchestrator, e2e-shards, test-suite, browser-acceptance, browserd-real-e2e, package-contracts, deployment, artifact-runtime, orchestrator-fault-injection]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

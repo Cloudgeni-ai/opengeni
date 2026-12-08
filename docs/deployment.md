@@ -443,6 +443,13 @@ or limited, and self-hosted backends are exempt. Without subscription plans
 organization ever gets a plan row there, so `none` is every organization's
 ordinary tier.
 
+Plan and fleet limits are applied by lease admission, so they need
+`OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: without it a turn's box is created per
+run outside any lease, where no limit can apply. Startup refuses a deployment
+that sets `OPENGENI_SUBSCRIPTION_PLANS_ENABLED`,
+`OPENGENI_SANDBOX_PLAN_LIMITS_JSON` or `OPENGENI_SANDBOX_FLEET_LIMITS_JSON`
+with ownership off.
+
 - Admission checks the fleet only when it elects a new box (cold to warming) or wakes a sleeping compute sandbox no turn holds, for every holder kind; joining a running box, so a turn already on a warm awake box, is never refused. A refusal is `sandbox_capacity_unpaid_busy` (HTTP 429 for terminals, viewers and Browser/ComputerSessions); an agent turn fails with the same message instead of retrying. The young-organization running limit is the organization's running limit, so a turn beyond it waits for its box like any running-box limit; a spent young box time fails the turn with its reason (`sandbox_compute_unavailable`).
 - The running cap counts under one transaction advisory lock, so concurrent admissions cannot overshoot it. Boxes are marked unpaid (`sandbox_leases.compute_unpaid`) when elected.
 - Pressure reads the live count of starting or warm boxes on managed providers (`opengeni_private.sandbox_fleet_warm_boxes_v1()`) at most every 15 seconds per process. Managed compute spend is watched outside the application, so this count is the in-application proxy for it. Self-hosted (Connected Machine) boxes cost the deployment nothing and are exempt, so they never count toward pressure. Migration 1492 created that function withheld and 1575 grants it; 1574 leaves sleeping compute sandboxes out of it. A runtime whose database does not grant it yet reads the count of every lease (`opengeni_private.count_sandbox_leases_by_liveness()`, the source of `opengeni:sandbox_leases:fresh_max`), self-hosted ones included.
@@ -1188,13 +1195,17 @@ Temporal remains the default everywhere; nothing changes until you set:
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | (environment) | 1–10000 | 512 |
 
-With the defaults, the only new work a worker or API process does is to read
-the one-row `orchestrator_cutover_marker` table at startup and every 30 s
-while it is empty; until a row appears everything runs exactly as before. If
-the row appears (another process ran the Postgres engine on this database),
-the process starts the Postgres engine in place to fence and drain it: its
-session engine, and on workers its job lanes and the user schedule tick. A
-failed start is retried every 30 s, and each failure is logged with its cause.
+With the defaults, the only new work a worker or API process does is one
+statement at startup and every 30 s that checks the one-row
+`orchestrator_cutover_marker` table and the per-workspace list
+`orchestrator_workspace_engines`; while both are empty everything runs
+exactly as before. If the marker appears (another process ran the Postgres
+engine on this database), the process starts the Postgres engine in place to
+fence and drain it: its session engine, and on workers its job lanes and the
+user schedule tick. A workspace on the list starts the same engine for that
+workspace only, and it stops again once the list is empty
+([per-workspace selection](postgres-orchestrator.md#31-per-workspace-selection)).
+A failed start is retried every 30 s, and each failure is logged with its cause.
 `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` is how long a turn on the Postgres
 engine may go without a lease renewal (every 10 s) before it is declared lost
 and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops

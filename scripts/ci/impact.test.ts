@@ -356,12 +356,12 @@ describe("fail-closed change impact", () => {
   test("Postgres orchestrator changes run its Temporal handover cases in the service tier", () => {
     const suite = "test/integration/postgres-orchestrator-temporal.integration.ts";
     for (const path of [
-      "apps/api/src/orchestrator/scheduled-task-handover.ts",
+      "packages/orchestrator/src/schedules/handover.ts",
       "apps/api/src/orchestrator/workflow-client.ts",
-      "apps/worker/src/orchestrator/schedules/tick.ts",
+      "packages/orchestrator/src/schedules/tick.ts",
       "apps/worker/src/orchestrator/runtime.ts",
-      "packages/core/src/orchestrator/scheduled-task-fires.ts",
-      "packages/db/src/orchestrator-schedules.ts",
+      "packages/orchestrator/src/schedules/fires.ts",
+      "packages/orchestrator/src/sql/schedules.ts",
       "packages/config/src/index.ts",
       "test/integration/helpers/orchestrator.ts",
       suite,
@@ -1380,6 +1380,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts": { result: "success" },
       "unit-shards": { result: "success" },
       "integration-shards": { result: "success" },
+      "integration-shards-postgres-orchestrator": { result: "success" },
       "e2e-shards": { result: "success" },
       "artifact-runtime": { result: "success" },
       "test-suite": { result: "success" },
@@ -1418,6 +1419,21 @@ describe("workflow fail-closed contracts", () => {
     ).toBe(false);
     expect(
       requiredResult(
+        { ...full, "integration-shards-postgres-orchestrator": { result: "failure" } },
+        {
+          event: "pull_request",
+          mode: "full",
+          unit: 1,
+          integration: 1,
+          e2e: 1,
+          browser: 1,
+          artifactRuntime: true,
+          build: 1,
+        },
+      ),
+    ).toBe(false);
+    expect(
+      requiredResult(
         { ...full, "browserd-real-e2e": { result: "skipped" } },
         {
           event: "pull_request",
@@ -1438,6 +1454,7 @@ describe("workflow fail-closed contracts", () => {
           ...full,
           "unit-shards": { result: "skipped" },
           "integration-shards": { result: "skipped" },
+          "integration-shards-postgres-orchestrator": { result: "skipped" },
           "e2e-shards": { result: "skipped" },
           "artifact-runtime": { result: "skipped" },
           "test-suite": { result: "skipped" },
@@ -1503,6 +1520,7 @@ describe("workflow fail-closed contracts", () => {
     for (const name of [
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",
@@ -1528,6 +1546,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts",
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",
@@ -1582,6 +1601,7 @@ describe("workflow fail-closed contracts", () => {
       "source-contracts",
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "artifact-runtime",
       "test-suite",
@@ -1641,6 +1661,7 @@ describe("workflow fail-closed contracts", () => {
     for (const name of [
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",

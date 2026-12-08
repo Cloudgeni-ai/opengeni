@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createDb, recordOrchestratorCutoverMarker, type DbClient } from "@opengeni/db";
-import { orchestratorJobsSchema } from "@opengeni/db/orchestrator-jobs";
+import { createDb, type DbClient } from "@opengeni/db";
+import { recordOrchestratorCutoverMarker } from "@opengeni/orchestrator";
+import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,

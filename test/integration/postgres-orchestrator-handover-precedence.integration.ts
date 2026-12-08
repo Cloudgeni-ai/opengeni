@@ -1,26 +1,24 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import {
-  OrchestratorJobs,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { Client, Connection, ScheduleNotFoundError } from "@temporalio/client";
 import { temporalOverlapPolicy, temporalScheduleSpec } from "../../apps/api/src/index";
-import { runScheduledTaskHandoverSweep } from "../../apps/api/src/orchestrator/scheduled-task-handover";
+import { runScheduledTaskHandoverSweep } from "@opengeni/orchestrator/testing";
 import {
   createTemporalSchedulePort,
   type ScheduledTaskTemporalPort,
-} from "../../apps/api/src/orchestrator/scheduled-task-temporal-port";
+} from "@opengeni/orchestrator/schedules";
 
 // The schedule handover with two kinds of API on one database
 // (docs/postgres-orchestrator.md §3): OPENGENI_ORCHESTRATOR=postgres set on
@@ -36,6 +34,7 @@ const SCHEMA = "og_handover_precedence";
 const TASK_QUEUE = `handover-precedence-${crypto.randomUUID()}`;
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
+let services: TestServices | null = null;
 let client: DbClient | null = null;
 let boss: PgBoss | null = null;
 let jobs: OrchestratorJobs | null = null;
@@ -45,8 +44,11 @@ let port: ScheduledTaskTemporalPort | null = null;
 let scope: { accountId: string; workspaceId: string; subjectId: string };
 
 beforeAll(async () => {
-  const temporalHost = process.env.OPENGENI_TEST_TEMPORAL_HOST?.trim();
-  if (!temporalHost) throw new Error("set OPENGENI_TEST_TEMPORAL_HOST to a running Temporal");
+  // A running Temporal, or the suite's own (the CI shards start their own:
+  // scripts/ci/run-test-shard.ts passes no OPENGENI_* settings through).
+  const externalTemporalHost = process.env.OPENGENI_TEST_TEMPORAL_HOST?.trim();
+  services = externalTemporalHost ? null : await startTestServices({ temporal: true });
+  const temporalHost = externalTemporalHost || services!.temporalHost;
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-handover-precedence", SCHEMA);
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
@@ -84,6 +86,7 @@ afterAll(async () => {
   await connection?.close();
   await client?.close();
   await shared?.release();
+  await services?.down();
 }, 120_000);
 
 async function upsertSchedule(subject: ScheduledTask): Promise<void> {
@@ -103,7 +106,7 @@ async function upsertSchedule(subject: ScheduledTask): Promise<void> {
   };
   const policies = {
     overlap: temporalOverlapPolicy(subject.overlapPolicy),
-    catchupWindow: "24h",
+    catchupWindow: "24h" as const,
     pauseOnFailure: false,
   };
   try {

@@ -6773,6 +6773,7 @@ describe("workflow contracts", () => {
       "source-contracts",
       "unit-shards",
       "integration-shards",
+      "integration-shards-postgres-orchestrator",
       "e2e-shards",
       "test-suite",
       "browser-acceptance",

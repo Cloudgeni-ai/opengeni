@@ -1,36 +1,34 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
-import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/core";
-import { advanceScheduledTaskFires } from "@opengeni/core/orchestrator-schedules";
+import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
+import { advanceScheduledTaskFires } from "@opengeni/orchestrator/testing";
 import {
   bootstrapWorkspace,
   createDb,
-  createOrchestratorSessionRouter,
   createScheduledTask,
   deleteScheduledTask,
-  orchestratorPostgresOwnedWork,
-  orchestratorTemporalScheduleDrainCount,
-  readOrchestratorSession,
-  recordOrchestratorCutoverMarker,
-  signalOrchestratorSession,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
-import { resolveOrchestratorEngines } from "@opengeni/config";
 import {
-  ORCHESTRATOR_JOB_QUEUES,
-  OrchestratorJobs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
-  PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+  createOrchestratorSessionRouter,
+  orchestratorPostgresOwnedWork,
+  orchestratorTemporalScheduleDrainCount,
+  recordOrchestratorCutoverMarker,
+  signalOrchestratorSession,
+} from "@opengeni/orchestrator";
+import { readOrchestratorSession } from "@opengeni/orchestrator/testing";
+import { resolveOrchestratorEngines } from "@opengeni/config";
+import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
   lockScheduledTaskOrchestration,
   readScheduledTaskOrchestration,
   saveScheduledTaskOrchestration,
   withScheduledTaskScope,
-} from "@opengeni/db/orchestrator-schedules";
+} from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -50,12 +48,12 @@ import {
   moveScheduledTaskSchedule,
   runScheduledTaskHandoverSweep,
   type ScheduledTaskHandoverContext,
-} from "../../apps/api/src/orchestrator/scheduled-task-handover";
-import { createOrchestratedScheduleSynchronizer } from "../../apps/api/src/orchestrator/scheduled-task-sync";
+} from "@opengeni/orchestrator/testing";
+import { createOrchestratedScheduleSynchronizer } from "@opengeni/orchestrator/testing";
 import {
   createTemporalSchedulePort,
   type ScheduledTaskTemporalPort,
-} from "../../apps/api/src/orchestrator/scheduled-task-temporal-port";
+} from "@opengeni/orchestrator/schedules";
 import {
   createOrchestratorApiWorkflowClient,
   type ApiWorkflowClientBundle,
@@ -66,8 +64,8 @@ import {
   scheduledTaskRemovalOf,
 } from "../../apps/api/src/temporal-schedule-cleanup";
 import { createOrchestratorWorkerRuntime } from "../../apps/worker/src/orchestrator/runtime";
-import { runScheduledTaskTick } from "../../apps/worker/src/orchestrator/schedules";
-import { fixedTurnAdmission } from "../../apps/worker/src/orchestrator/turn-runner";
+import { runScheduledTaskTick } from "@opengeni/orchestrator/testing";
+import { fixedTurnAdmission } from "@opengeni/orchestrator";
 import { orchestratorTestBackend } from "./helpers/orchestrator";
 
 // The transitional cases of the Postgres orchestrator that need a real
@@ -542,7 +540,7 @@ suite("scheduled task handover with a real Temporal server", () => {
       ...scope,
       name: "Handed-over one-off",
       status: "active",
-      schedule: { type: "once", runAt },
+      schedule: { type: "once", runAt, timeZone: "UTC" },
       temporalScheduleId: `scheduled-task-${crypto.randomUUID()}`,
       runMode: "new_session_per_run",
       overlapPolicy: "skip",
@@ -853,22 +851,32 @@ suite("API workflow client while Temporal runs", () => {
       },
       handoverSweepIntervalMs: 0,
     });
+    const workspaceId = "11111111-1111-4111-8111-111111111111";
+    const deletionId = `transient-object-deletion-${workspaceId}-${createHash("sha256")
+      .update(JSON.stringify(["c"]))
+      .digest("hex")}`;
     try {
       await api.shared!.admin.unsafe(
         `delete from ${orchestratorJobsSchema(api.shared!.schema)}.job`,
       );
       await composed.client.scheduleTransientObjectDeletion!({
-        workspaceId: "11111111-1111-4111-8111-111111111111",
+        workspaceId,
         objectKeys: ["c"],
         deleteAfter: new Date(Date.now() + 60_000),
       });
-      expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
+      // A Temporal workflow (started through this client's own Temporal
+      // connection, which routes listed workspaces to Postgres, §3.1), no job.
+      expect(await temporalStarted(deletionId)).toBe(true);
       expect(Array.from(await jobRows())).toEqual([]);
       // Schedules go through the orchestrated synchronizer, which hands
       // Postgres-owned tasks back to Temporal.
       expect(composed.client.syncScheduledTask).toBeFunction();
     } finally {
       await composed.close();
+      await temporal!.workflow
+        .getHandle(deletionId)
+        .terminate("test cleanup")
+        .catch(() => undefined);
     }
   });
 

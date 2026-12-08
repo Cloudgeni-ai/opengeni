@@ -6,19 +6,24 @@ import {
   orchestratorWorkflowEntry,
   type OrchestratorJobData,
   type PgBoss,
-} from "@opengeni/db/orchestrator-jobs";
+} from "@opengeni/orchestrator/jobs";
 import type { AttributeValue, Attributes, Observability } from "@opengeni/observability";
 import type { DocumentServices } from "@opengeni/documents";
-import { nudgeScheduledTaskFire } from "@opengeni/db/orchestrator-schedules";
+import { nudgeScheduledTaskFire } from "@opengeni/orchestrator/schedules";
 import { startInternalMaintenanceCadences, type WorkflowStarter } from "../../internal-maintenance";
 import { createWorkerWorkflowStarts } from "../../workflow-starts";
-import type { ScheduledTaskTickHandle } from "../schedules";
-import type { JobActivities } from "./definitions";
+import type { ScheduledTaskTickHandle } from "@opengeni/orchestrator/schedules";
+import type { JobActivities } from "@opengeni/orchestrator/jobs";
+import {
+  startOrchestratorStuckWorkChecker,
+  type OrchestratorStuckWorkChecker,
+} from "@opengeni/orchestrator";
+import { jobStepDefinition } from "./definitions";
 import {
   openPostgresJobsRuntime,
   type PostgresJobsRuntime,
   type PostgresJobsRuntimeOptions,
-} from "./runtime";
+} from "@opengeni/orchestrator/jobs";
 
 /**
  * Deployment-wide maintenance that ran on Temporal Schedules (interval,
@@ -120,6 +125,7 @@ export async function openPostgresWorkerJobs(input: {
     settings: input.settings,
     db: input.db,
     role: input.role,
+    definitions: jobStepDefinition,
     log,
     ...input.runtime,
     onWorkflowDone: async (data, outcome) => {
@@ -141,6 +147,7 @@ export async function openPostgresWorkerJobs(input: {
   });
   const primary = input.engines.primary === "postgres";
   let tick: ScheduledTaskTickHandle | undefined;
+  let stuck: OrchestratorStuckWorkChecker | undefined;
   return {
     runtime,
     primary,
@@ -148,11 +155,24 @@ export async function openPostgresWorkerJobs(input: {
     run: async (activities) => {
       runtime.runLanes(activities);
       if (input.role !== "control" || tick) return;
-      const { startScheduledTaskTick } = await import("../schedules");
+      const { startScheduledTaskTick } = await import("@opengeni/orchestrator/schedules");
       tick = startScheduledTaskTick({
         db: input.db,
         jobs: runtime.jobs,
         logger: scheduleLogger(log),
+      });
+      // The stuck-work safety net for user schedules and pg-boss jobs
+      // (docs/postgres-orchestrator.md §5): control workers of this engine only.
+      stuck = startOrchestratorStuckWorkChecker({
+        db: input.db,
+        observability: log,
+        schedules: { wakeTick: () => tick?.wake() },
+        jobs: {
+          queues: Object.values(ORCHESTRATOR_JOB_QUEUES),
+          localQueues: runtime.laneQueues,
+          supervise: (queue) => runtime.boss.supervise(queue),
+          wakeLanes: () => runtime.wakeLanes(),
+        },
       });
     },
     startInternalSchedules: async ({ observability, documentServices }) => {
@@ -170,6 +190,7 @@ export async function openPostgresWorkerJobs(input: {
       });
     },
     close: async () => {
+      await stuck?.close();
       await tick?.close();
       await runtime.close();
     },

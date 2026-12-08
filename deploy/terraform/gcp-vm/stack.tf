@@ -151,14 +151,17 @@ resource "google_storage_bucket_object" "stack_env" {
     host_secrets  = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
     access_secret = google_secret_manager_secret.access_key.id
     model_secret  = var.model == null ? "" : google_secret_manager_secret.model[0].id
-    # A new key version changes this file, so the stack applies it.
-    model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].version
+    # A new key changes this file, so the stack applies it. The write-only
+    # version number is known at plan time; the replaced version's own
+    # number is not, which failed the first apply after a key change.
+    model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].secret_data_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = ""
     bedrock_model  = ""
     bedrock_models = ""
     agent_roles    = ""
+    app_config     = ""
   })
 }
 

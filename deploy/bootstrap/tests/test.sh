@@ -17,6 +17,25 @@ for f in "$here"/cloud/*.sh; do
   [ "$defined" = "$contract" ] || fail "$(basename "$f") defines [$defined], want [$contract] (helpers other than imds belong inside a contract function)"
 done
 
+# opengeni-vm.sh's APP_CONFIG: over the chart values' config, nothing else.
+eval "$(sed -n '/^with_app_config() {/,/^}/p' "$here/opengeni-vm.sh")"
+values='{"config":{"A":"1","B":"2"},"web":{}}'
+[ "$(APP_CONFIG='{"B":"3","C":"4"}' with_app_config <<<"$values" | jq -c .)" = '{"config":{"A":"1","B":"3","C":"4"},"web":{}}' ] ||
+  fail "APP_CONFIG is merged over the chart values' config"
+[ "$(APP_CONFIG='' with_app_config <<<"$values" | jq -c .)" = "$(jq -c . <<<"$values")" ] || fail "an empty APP_CONFIG changes nothing"
+if APP_CONFIG='["A"]' with_app_config <<<"$values" >/dev/null 2>&1; then fail "an APP_CONFIG that is not an object fails the run"; fi
+
+# sandbox-host.sh's block_args: the host's public address and each BLOCK range.
+eval "$(sed -n '/^block_args() {/,/^}/p' "$here/sandbox-host.sh")"
+[ "$(PUBLIC_IP=203.0.113.7 BLOCK='168.63.129.16/32 192.0.2.0/24' block_args)" = " --block 203.0.113.7/32 --block 168.63.129.16/32 --block 192.0.2.0/24" ] ||
+  fail "block_args blocks the public address and every BLOCK range"
+[ -z "$(PUBLIC_IP='' BLOCK='' block_args)" ] || fail "block_args adds nothing without a public address or BLOCK"
+
+# Azure's state_disk before the data disk is attached (no LUN links here):
+# nothing, and success, so sandbox-host.sh (set -e) keeps waiting.
+out=$(env -i bash -ec '. "$1"; state_disk' _ "$here/cloud/azure.sh") || fail "azure.sh state_disk fails while the disk is not attached"
+[ -z "$out" ] || fail "azure.sh state_disk names a disk where none is attached"
+
 # sync.sh against a scratch directory and a fake adapter whose bucket is a
 # local directory.
 w=$(mktemp -d)

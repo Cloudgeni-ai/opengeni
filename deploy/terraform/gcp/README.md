@@ -103,12 +103,23 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
    `control_workload_identity = { namespace = "<ns>", service_account = "<release>-compute-control" }`.
    Hosts need internet egress: either `assign_external_ip = true` or Cloud
    NAT on the subnet.
-2. Create compute-control's Secrets: the database password, the API keys,
-   the agent-link key, the API certificate and the hosts' authority
-   (`host_authority_pem` and `host_authority_key_pem` outputs).
-   [compute/docs/operations.md](../../../compute/docs/operations.md), The
-   control service, gives the commands.
-3. Install the chart with these values beside your own:
+2. Put the hosts' authority, which `gcp-compute` made, in a Secret:
+
+   ```sh
+   kubectl -n <ns> create secret generic compute-hosts-tls \
+     --from-file=ca.crt=<(terraform output -raw host_authority_pem) \
+     --from-file=ca.key=<(terraform output -raw host_authority_key_pem)
+   ```
+
+3. The other Secrets. With the self-host profile (values.self-host.yaml,
+   `generatedSecrets`), the chart creates them: the database password, the
+   API keys (with the `opengeni` key in the runtime Secret), the agent-link
+   key and the API certificate. With the managed profile
+   (values.gcp-managed.example.yaml: External Secrets and Cloud SQL), make
+   them yourself as [compute/docs/operations.md](../../../compute/docs/operations.md),
+   The control service, steps 1, 2, 5 and 6 show, and put the `opengeni` key
+   in your runtime secret store as `OPENGENI_COMPUTE_API_KEY`.
+4. Install the chart with these values beside your own:
 
    ```yaml
    config:
@@ -125,7 +136,7 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
    computeControl:
      enabled: true
      image: {tag: "<compute release tag>"}
-     database: {existingSecret: compute-db}
+     database: {existingSecret: compute-db}   # Cloud SQL: also host: <address>, provision: false
      keys: {existingSecret: compute-keys}
      link: {existingSecret: compute-link}
      apiTls: {secretName: compute-api-tls}
