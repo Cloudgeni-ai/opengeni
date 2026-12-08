@@ -443,7 +443,7 @@ export function planSecretWrites(plan, existing) {
       }
       if (listed.length > 0 && runtimeKey !== undefined && !listed.includes(runtimeKey)) {
         throw new Error(
-          `OPENGENI_COMPUTE_API_KEY in ${runtime.secret} is not a ${team} key in Secret ${keys.secret}: ${fix}.`,
+          `OPENGENI_COMPUTE_API_KEY in ${runtime.secret} is not one of the ${team} keys in Secret ${keys.secret}: ${fix}.`,
         );
       }
       const own = runtimeKey ?? listed[0] ?? randomHex();

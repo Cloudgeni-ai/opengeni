@@ -590,7 +590,7 @@ describe("generated secrets", () => {
         "compute-keys": { keys: "opengeni one" },
         runtime: { OPENGENI_COMPUTE_API_KEY: "two" },
       }),
-    ).toThrow("is not a opengeni key");
+    ).toThrow("is not one of the opengeni keys");
     // Mid-rotation: the list holds the old and the new key, the runtime the new.
     const rotating = planSecretWrites(compute, {
       "compute-keys": { keys: "opengeni old\nopengeni new\noperator op" },
