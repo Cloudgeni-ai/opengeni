@@ -26,6 +26,8 @@ export type CapabilityCatalogRowProps = Omit<
    * row itself opens it.
    */
   statusLine?: string | undefined;
+  /** The host shows the fix next to the row, so the row shows no glyph of its own. */
+  hideIndicator?: boolean;
   onOpen: () => void;
 };
 
@@ -81,11 +83,13 @@ export function CapabilityCatalogRow({
   statusLabel,
   showStatusLabel = false,
   statusLine,
+  hideIndicator = false,
   onOpen,
   className = "",
   ...props
 }: CapabilityCatalogRowProps) {
-  const quiet = statusLine !== undefined && (status === "added" || status === "available");
+  const quiet =
+    statusLine !== undefined && (hideIndicator || status === "added" || status === "available");
   return (
     <button
       {...props}

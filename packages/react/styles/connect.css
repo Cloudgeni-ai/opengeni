@@ -107,6 +107,7 @@
 .og-connection-installed h2 { font-size: 16px; line-height: 24px; font-weight: 600; letter-spacing: -0.2px; margin: 0 0 8px; }
 .og-connection-installed h2 span { margin-left: 4px; opacity: .55; font-weight: 400; }
 .og-connection-installed > .og-connection-catalog { gap: 0; }
+.og-connection-installed-action { flex-shrink: 0; padding-inline-end: 16px; }
 .og-capability-catalog-status-line { color: var(--og-color-fg-muted, inherit); }
 .og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line { color: var(--og-color-status-idle, var(--og-color-fg-muted, inherit)); }
 .og-capability-catalog-row[data-row-status="attention"] .og-capability-catalog-status-line { color: var(--og-color-status-waiting, var(--og-color-fg-muted, inherit)); }
