@@ -292,8 +292,8 @@ describe("organization admins administer the organization", () => {
     expect(await asKey(full, sessions(acme.accountId))).toBe(200);
     expect(await asKey(limited, sessions(acme.accountId))).toBe(403);
 
-    // Billing and roles stay with the owner: the admin can't set a usage
-    // allowance, change someone's role, or make anyone an owner.
+    // Billing and owners stay with the owner: the admin can't set a usage
+    // allowance, make anyone an owner, or act on someone who is already an admin.
     expect(
       await status(admin, at(acme.workspaceId, "/allowance"), {
         method: "PUT",
@@ -303,25 +303,33 @@ describe("organization admins administer the organization", () => {
     const [memberMembership] = await shared.admin<{ id: string; authorization_revision: number }[]>`
       select id, authorization_revision from organization_memberships
       where account_id = ${acme.accountId} and subject_id = ${member.subjectId}`;
-    const changeRole = (person: Person, role: "admin" | "owner") =>
+    const revision = async () => {
+      const [row] = await shared.admin<{ role: string; authorization_revision: number }[]>`
+        select role, authorization_revision from organization_memberships
+        where id = ${memberMembership!.id}`;
+      return { role: row!.role, revision: Number(row!.authorization_revision) };
+    };
+    const changeRole = async (person: Person, role: "admin" | "member" | "owner") =>
       app.request(`/v1/organizations/${acme.accountId}/members/${memberMembership!.id}`, {
         method: "PATCH",
         headers: browser(person.cookie),
         body: JSON.stringify({
           kind: "change_role",
           role,
-          expectedAuthorizationRevision: Number(memberMembership!.authorization_revision),
+          expectedAuthorizationRevision: (await revision()).revision,
           operationId: crypto.randomUUID(),
         }),
       });
-    // PostgreSQL refuses the admin's role changes without revealing why; the
-    // owner's identical request (same revision) succeeds.
-    for (const role of ["admin", "owner"] as const) {
-      expect((await changeRole(admin, role)).status).toBe(409);
-    }
-    const [unchanged] = await shared.admin<{ role: string }[]>`
-      select role from organization_memberships where id = ${memberMembership!.id}`;
-    expect(unchanged!.role).toBe("member");
-    expect((await changeRole(owner, "admin")).status).toBe(200);
+    // An admin cannot make anyone an owner; PostgreSQL refuses without revealing why.
+    expect((await changeRole(admin, "owner")).status).toBe(409);
+    expect((await revision()).role).toBe("member");
+    // An admin makes a member an admin (migration 1922), but cannot take it
+    // back: the person is now an admin, and only an owner acts on admins.
+    expect((await changeRole(admin, "admin")).status).toBe(200);
+    expect((await revision()).role).toBe("admin");
+    expect((await changeRole(admin, "member")).status).toBe(403);
+    expect((await revision()).role).toBe("admin");
+    expect((await changeRole(owner, "member")).status).toBe(200);
+    expect((await revision()).role).toBe("member");
   });
 });

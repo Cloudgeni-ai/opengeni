@@ -28,7 +28,7 @@ let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 
 beforeAll(async () => {
-  const acquired = await acquireSharedTestDatabase("migration-1895-admins-grant-admin");
+  const acquired = await acquireSharedTestDatabase("migration-1922-admins-grant-admin");
   if (!acquired) throw new Error("admin role tests require PostgreSQL");
   shared = acquired;
   client = createDb(shared.appUrl);
