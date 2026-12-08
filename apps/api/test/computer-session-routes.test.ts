@@ -158,6 +158,10 @@ describe("ComputerSession route discipline", () => {
     expect(placement).toContain("new NatsControlRpc(");
     expect(placement).toContain("attachedEndPlacementInstanceId(");
     expect(placement).toContain("device.connectionGeneration");
+    // A profile or machine that isn't connected refuses with the code that
+    // shows the person the Chrome setup card.
+    expect(placement).toContain('throw attachedBrowserUnavailableError("disconnected")');
+    expect(placement).toContain('throw attachedBrowserUnavailableError("machine_unavailable")');
     expect(source).toContain('operation === "computer.end" && expectedPlacementInstanceId');
   });
 

@@ -978,6 +978,8 @@ export const ErrorCode = /* @__PURE__ */ defineSchema(() =>
     "action_timeout",
     "tab_not_responding",
     "tab_crashed",
+    /** A person's own Chrome can't be reached now (HTTP 409): the profile is disconnected or its computer is offline. The person reconnects it; agents show them the Chrome setup card. */
+    "attached_browser_unavailable",
     /** EU-only refusal (HTTP 422): content from an EU-only workspace may only reach other EU-only workspaces, and EU-only inference refuses a model-backed feature with no EU route (details.code "region_restricted"). */
     "region_restricted",
     /** The resource or route no longer exists (HTTP 410). */
@@ -5262,6 +5264,9 @@ export async function verifyEnrollmentBearer(
 export const OPENGENI_BROWSER_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch";
 
+/** The refusal code for a person's own Chrome that isn't connected now. */
+export const ATTACHED_BROWSER_UNAVAILABLE_CODE = "attached_browser_unavailable";
+
 /**
  * A tool refusal the person can fix themselves, such as a missing machine,
  * extension or permission. Every tool that hits one posts the same setup card
@@ -5286,10 +5291,10 @@ export type UserSetupBlocker = {
 
 export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
   {
-    code: "attached_browser_unavailable",
+    code: ATTACHED_BROWSER_UNAVAILABLE_CODE,
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "Their own Chrome isn't connected yet, so you can't use it.",
+    problem: "Their own Chrome isn't connected right now, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
     nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },
