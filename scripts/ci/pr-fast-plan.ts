@@ -13,6 +13,7 @@ import {
   changeDistances,
   createFileDependencyGraph,
   importClosure,
+  TEST_FILE,
   type FileDependencyGraph,
 } from "./test-dependency-graph";
 import {
@@ -35,6 +36,16 @@ export const PR_UNIT_MENTION_CAP = PR_UNIT_FILE_CAP / 2;
  * fast job's 15-minute timeout.
  */
 export const PR_AUTHORED_UNIT_CAP = 120;
+/**
+ * A changed file that at most this many unit files depend on directly is
+ * covered by those few tests: they all run, beyond the ranked sample. A
+ * changed hub (the database client, config, an access index) reaches hundreds
+ * of tests and stays with the sample. Replaying 40 merges from December 2026
+ * added about 4 files per PR (median 1, at most 26).
+ */
+export const PR_DIRECT_TEST_FAN_IN = 5;
+/** At most this many such direct tests run; the rest go to the sample. */
+export const PR_DIRECT_UNIT_CAP = 40;
 /**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
@@ -109,6 +120,12 @@ export type PrSelectionSignals = {
    * when it reaches none.
    */
   manifestDistance?: (path: string) => number | undefined;
+  /**
+   * The fewest unit files that depend directly on any changed file this test
+   * itself depends on directly (imports or names by path); undefined when it
+   * depends on none directly. PR_DIRECT_TEST_FAN_IN or fewer pins the test.
+   */
+  directTestFanIn?: (path: string) => number | undefined;
 };
 
 /**
@@ -636,7 +653,19 @@ export function selectPrFastPlan<T extends Input>(
   const pinned = [...new Set([...pinnedInventory, ...closureSuites])].filter(
     (path) => !authored.includes(path),
   );
-  const taken = new Set([...authored, ...pinned]);
+  // A changed module's own few tests, nearest first: those depending on the
+  // least shared changed file.
+  const fanIn = (path: string) => signals?.directTestFanIn?.(path) ?? Number.POSITIVE_INFINITY;
+  const directAll = docs
+    ? []
+    : inventory
+        .filter(
+          (path) =>
+            !changed.has(path) && !pinned.includes(path) && fanIn(path) <= PR_DIRECT_TEST_FAN_IN,
+        )
+        .sort((a, b) => fanIn(a) - fanIn(b) || byPath(a, b));
+  const direct = directAll.slice(0, PR_DIRECT_UNIT_CAP);
+  const taken = new Set([...authored, ...pinned, ...direct]);
   const candidates = docs ? [] : inventory.filter((path) => !taken.has(path) && !changed.has(path));
   const distance = (path: string) => signals?.distance(path) ?? Number.POSITIVE_INFINITY;
   const mention = (path: string) => signals?.mention(path) ?? 0;
@@ -691,7 +720,7 @@ export function selectPrFastPlan<T extends Input>(
     sampled.push(path);
     sampleSeconds += cost(path);
   }
-  const unitTests = [...authored, ...pinned, ...sampled];
+  const unitTests = [...authored, ...pinned, ...direct, ...sampled];
   const selected = new Set(unitTests);
   const reachable = mentioned.length + near.length;
   const estimatedSeconds = unitTests.reduce((sum, path) => sum + cost(path), 0);
@@ -723,6 +752,8 @@ export function selectPrFastPlan<T extends Input>(
       authoredDeferred: authoredAll.slice(PR_AUTHORED_UNIT_CAP),
       inventoryTests: pinnedInventory,
       closureSuites,
+      directCount: direct.length,
+      directDeferredCount: directAll.length - direct.length,
       mentionedCount: mentioned.length,
       relatedCount: reachable,
       sampledCount: sampled.length,
@@ -754,6 +785,7 @@ export function prSelectionSignals(
     const manifestOwned = changeDistances(graph, manifestReachRoots(graph, manifests));
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
+    const directTestFanIn = changedTestFanIn(graph, plan.changedFiles);
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -773,6 +805,7 @@ export function prSelectionSignals(
         harnessDistance: (path) => harness.get(path),
         promptChanged,
         manifestDistance: (path) => manifestOwned.get(path),
+        directTestFanIn,
       },
     };
   } catch (error) {
@@ -781,6 +814,33 @@ export function prSelectionSignals(
       warning: `::warning title=PR test ranking unavailable::Selected by touched packages only: ${message.replaceAll("\n", " ")}`,
     };
   }
+}
+
+/**
+ * For each test, the fewest test files depending directly on any changed
+ * file it depends on directly; undefined when it depends on no changed file
+ * directly (signals.directTestFanIn). A changed test is not counted.
+ */
+export function changedTestFanIn(
+  graph: Pick<FileDependencyGraph, "dependencies">,
+  changedFiles: readonly string[],
+): (path: string) => number | undefined {
+  const changed = new Set(changedFiles.filter((path) => !TEST_FILE.test(path)));
+  const tests = new Map<string, number>();
+  for (const [from, targets] of graph.dependencies) {
+    if (!TEST_FILE.test(from)) continue;
+    for (const target of targets) {
+      if (changed.has(target)) tests.set(target, (tests.get(target) ?? 0) + 1);
+    }
+  }
+  return (path) => {
+    let fewest: number | undefined;
+    for (const target of graph.dependencies.get(path) ?? []) {
+      const count = tests.get(target);
+      if (count !== undefined && (fewest === undefined || count < fewest)) fewest = count;
+    }
+    return fewest;
+  };
 }
 
 /**

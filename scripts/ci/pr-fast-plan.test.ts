@@ -10,11 +10,14 @@ import {
   PR_LANE_DEFINITIONS,
   PR_AUTHORED_UNIT_CAP,
   PR_CLOSURE_SUITE_DISTANCE,
+  PR_DIRECT_TEST_FAN_IN,
+  PR_DIRECT_UNIT_CAP,
   PR_UNIT_FILE_CAP,
   PR_UNIT_MENTION_CAP,
   PR_UNIT_SAMPLE_SECONDS,
   PR_UNIT_SECONDS,
   browserLaneMatrix,
+  changedTestFanIn,
   changedManifestWorkspaces,
   closureSuiteTests,
   deferredAuthoredUnitWarning,
@@ -166,6 +169,77 @@ test("the sample spends an estimated-seconds budget: equal ties go to a touched 
     reason: "ranked-sample-cap",
   });
   expect(budgeted.unitTests[0]).toBe("packages/a/test/zz-plain.test.ts");
+});
+test("a changed module's own few tests run beyond the sample; a hub's stay with it", () => {
+  // #8534: activity-services.ts, which three tests import, and the database
+  // client, which thousands do, both changed. Its own test lost the sample.
+  const graph = {
+    dependencies: new Map<string, ReadonlySet<string>>([
+      ["packages/a/test/own.test.ts", new Set(["packages/a/src/leaf.ts", "packages/a/src/hub.ts"])],
+      ["packages/a/test/changed.test.ts", new Set(["packages/a/src/leaf.ts"])],
+      ...Array.from(
+        { length: PR_DIRECT_TEST_FAN_IN + 1 },
+        (_, i) => [`packages/b/test/hub${i}.test.ts`, new Set(["packages/a/src/hub.ts"])] as const,
+      ),
+      ["packages/b/src/user.ts", new Set(["packages/a/src/leaf.ts"])],
+      ["packages/b/test/far.test.ts", new Set(["packages/b/src/user.ts"])],
+    ]),
+  };
+  const changedFiles = [
+    "packages/a/src/leaf.ts",
+    "packages/a/src/hub.ts",
+    "packages/a/test/changed.test.ts",
+  ];
+  const fanIn = changedTestFanIn(graph, changedFiles);
+  // A test file depending on a changed file counts, a source file does not.
+  expect(fanIn("packages/a/test/own.test.ts")).toBe(2);
+  expect(fanIn("packages/b/test/hub0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN + 2);
+  expect(fanIn("packages/b/test/far.test.ts")).toBeUndefined();
+  const unitTests = [...graph.dependencies.keys()].filter((path) => path.endsWith(".test.ts"));
+  const selected = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles, unitTests },
+    dirs,
+    () => true,
+    // Every hub test outranks it and one fills the sample.
+    {
+      distance: (path) => (path.endsWith("own.test.ts") ? 9 : path.endsWith("far.test.ts") ? 2 : 1),
+      mention: () => 0,
+      directTestFanIn: fanIn,
+    },
+    () => PR_UNIT_SAMPLE_SECONDS.full,
+  );
+  expect(selected.unitTests.slice(0, 2)).toEqual([
+    "packages/a/test/changed.test.ts",
+    "packages/a/test/own.test.ts",
+  ]);
+  expect(selected.unitTests.filter((path) => path.includes("/hub"))).toHaveLength(1);
+  expect(selected.prAdmissionUnits).toMatchObject({ directCount: 1, directDeferredCount: 0 });
+  // Without the signal the sample alone decides, as before.
+  const sampleOnly = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles, unitTests },
+    dirs,
+    () => true,
+    { distance: (path) => (path.endsWith("own.test.ts") ? 9 : 1), mention: () => 0 },
+    () => PR_UNIT_SAMPLE_SECONDS.full,
+  );
+  expect(sampleOnly.unitTests).not.toContain("packages/a/test/own.test.ts");
+  // Past the cap the rest go to the sample.
+  const many = Array.from(
+    { length: PR_DIRECT_UNIT_CAP + 3 },
+    (_, i) => `packages/a/test/own${String(i).padStart(2, "0")}.test.ts`,
+  );
+  const capped = selectPrFastPlan(
+    { ...plan, mode: "full", changedFiles, unitTests: many },
+    dirs,
+    () => true,
+    { distance: () => 1, mention: () => 0, directTestFanIn: () => 1 },
+    () => PR_UNIT_SAMPLE_SECONDS.full,
+  );
+  expect(capped.prAdmissionUnits).toMatchObject({
+    directCount: PR_DIRECT_UNIT_CAP,
+    directDeferredCount: 3,
+  });
+  expect(capped.unitTests.slice(0, PR_DIRECT_UNIT_CAP)).toEqual(many.slice(0, PR_DIRECT_UNIT_CAP));
 });
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(

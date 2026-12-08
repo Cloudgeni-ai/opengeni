@@ -30,8 +30,10 @@ the PR instead of failing a batch of PRs:
   dependency-patch change that makes Batch run everything no longer defers
   them. Closure suites that lock an aggregate (the composed system prompt)
   always run for a prompt edit (any module the prompt composition imports),
-  and otherwise when the change is near them in the dependency graph. Then a
-  sample of at most 40 files
+  and otherwise when the change is near them in the dependency graph. A
+  changed file that at most 5 tests import or name directly has those tests
+  run too (up to 40), so a module's own few tests are not lost among a
+  shared module's hundreds. Then a sample of at most 40 files
   and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
   symbol or phrase the diff changed, then tests by dependency distance to the
   change (imports, and files a test names by path outside comments, such as a
