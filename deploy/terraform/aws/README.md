@@ -59,6 +59,16 @@ Existing VPC deployments previously admitted `10.0.0.0/8`. The plan destroys tha
 
 The two rules are independent, so the old one may be removed a moment before the new one exists. Established connections are kept, but a new connection opened in that moment can be refused; apply outside peak traffic.
 
+### Upgrading from the old version defaults
+
+`eks.kubernetes_version` now defaults to 1.36 (was 1.31) and
+`postgres.engine_version` to `"16"` (was `"16.3"`). A stack that relied on
+the old defaults would plan a version change: EKS upgrades one minor version
+per apply, and RDS may schedule a minor upgrade. Before applying, set both
+to what the stack runs now (`aws eks describe-cluster`, and the RDS
+instance's `engine_version_actual`), then raise the Kubernetes version one
+minor version per apply when you choose to.
+
 ## Opengeni with sandbox hosts on EKS
 
 Tested end to end in eu-north-1 on EKS 1.36: the chart's small profile
@@ -75,22 +85,29 @@ worked.
   `compute_control.service_account` is compute-control's own. With a
   release named `opengeni` the defaults fit; otherwise they are
   `<release>-opengeni` and `<release>-opengeni-compute-control`. Set
-  `bedrock = {}` for Claude on Bedrock, and pass aws-vm's
-  `control_archive_policy` output as `compute_control.policies.archive`.
+  `bedrock = {}` for Claude on Bedrock and turn the provider on in the
+  chart (`config.OPENGENI_BEDROCK_REGION`, and `OPENGENI_OPENAI_MODEL`
+  and `OPENGENI_OPENAI_ALLOWED_MODELS` as `bedrock/<model id>`;
+  [docs/amazon-bedrock.md](../../../docs/amazon-bedrock.md)).
   In the chart, put `runtime_role_arn` on
   `serviceAccount.annotations."eks.amazonaws.com/role-arn"` and
   `compute_control_role_arn` on the same annotation under
   `computeControl.serviceAccount`. Pods read the annotation when they
   start, so restart compute-control if you add it later.
-- **Order.** The chart needs `computeControl.archive`, which aws-vm
-  creates, and aws-vm needs compute-control's hosts URL, which the chart's
-  load balancer gives. Apply this root, then aws-vm with your own name for
-  the hosts endpoint (or a placeholder), then the chart with
-  `computeControl.hostsService` as a Network Load Balancer
-  (`service.beta.kubernetes.io/aws-load-balancer-type: nlb`,
-  `loadBalancerSourceRanges` = the hosts' addresses). Finally set
-  `existing_control.url` to that name and apply aws-vm again; hosts pick it
-  up in place.
+- **Order.** The chart needs `computeControl.archive` and the archive
+  policy, which aws-vm creates, and aws-vm needs compute-control's hosts
+  URL, which the chart's load balancer gives:
+  1. Apply this root.
+  2. Apply aws-vm with `existing_control`: your own name for the hosts
+     endpoint, or a placeholder URL.
+  3. Apply this root again with `compute_control.policies.archive` set to
+     aws-vm's `control_archive_policy` output.
+  4. Install the chart with both role annotations, `computeControl.archive`
+     and `computeControl.hostsService` as a Network Load Balancer
+     (`service.beta.kubernetes.io/aws-load-balancer-type: nlb`,
+     `loadBalancerSourceRanges` = aws-vm's `host_public_ips`).
+  5. Set `existing_control.url` to the load balancer's name (or point your
+     name at it) and apply aws-vm again; hosts pick it up in place.
 - **`dial_cidrs`.** compute-control dials the hosts from the nodes'
   outbound addresses. With this root's VPC, those are the nodes' public
   IPs, which change whenever a node is replaced. For anything kept, run the

@@ -29,7 +29,14 @@ data "aws_partition" "current" {}
 
 data "aws_availability_zones" "available" {
   count = var.network.create_vpc && var.network.availability_zones == null && var.region != "us-east-1" ? 1 : 0
-  state = "available"
+  # Regular zones only (no Local or Wavelength Zones), without the zones
+  # EKS cannot place a control plane in. No state filter: a zone that is
+  # briefly impaired must not shift the list and replace the subnets.
+  exclude_zone_ids = ["use1-az3", "usw1-az2", "cac1-az3"]
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
+  }
 }
 
 locals {
@@ -58,13 +65,20 @@ resource "aws_subnet" "public" {
   count                   = var.network.create_vpc ? length(var.network.public_subnet_cidrs) : 0
   vpc_id                  = aws_vpc.this[0].id
   cidr_block              = var.network.public_subnet_cidrs[count.index]
-  availability_zone       = local.availability_zones[count.index]
+  availability_zone       = try(local.availability_zones[count.index], null)
   map_public_ip_on_launch = true
   tags = merge(local.tags, {
     Name                                          = "${var.name_prefix}-public-${count.index + 1}"
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
     "kubernetes.io/role/elb"                      = "1"
   })
+
+  lifecycle {
+    precondition {
+      condition     = length(local.availability_zones) >= length(var.network.public_subnet_cidrs)
+      error_message = "Fewer availability zones than public subnets: set network.availability_zones, one zone per entry of network.public_subnet_cidrs."
+    }
+  }
 }
 
 resource "aws_route_table" "public" {

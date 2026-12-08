@@ -62,6 +62,15 @@ run "other_regions_take_their_own_zones" {
   }
 }
 
+run "too_few_zones_is_a_clear_error" {
+  command = plan
+  variables {
+    region  = "eu-north-1"
+    network = { public_subnet_cidrs = ["10.42.0.0/20", "10.42.16.0/20", "10.42.32.0/20", "10.42.48.0/20"] }
+  }
+  expect_failures = [aws_subnet.public]
+}
+
 run "bedrock_adds_invoke_and_discovery" {
   command = plan
   variables { bedrock = {} }
