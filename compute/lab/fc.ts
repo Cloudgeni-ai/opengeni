@@ -52,6 +52,14 @@ export type BootOptions = {
   memMib?: number;
   freePageReporting?: boolean;
   bootArgs?: string;
+  /** Firecracker's drive `cache_type`; unset leaves its default, `Unsafe`. */
+  cacheType?: "Unsafe" | "Writeback";
+  /** Boot the disk already in the VM's directory instead of a fresh copy of base.ext4. */
+  keepDisk?: boolean;
+  /** How base.ext4 is copied: `always` shares its extents, `never` copies every block. */
+  reflink?: "always" | "never";
+  /** Have the VMM write its metrics to `metrics.json` in the VM's directory. */
+  metrics?: boolean;
 };
 
 export type MemorySample = {
@@ -74,8 +82,11 @@ export class Vm {
   readonly cgroup: string;
   proc?: Subprocess;
 
-  constructor(readonly id: string) {
-    this.dir = `${LAB}/vms/${id}`;
+  constructor(
+    readonly id: string,
+    root = LAB,
+  ) {
+    this.dir = `${root}/vms/${id}`;
     this.apiSock = `${this.dir}/api.sock`;
     this.vsock = `${this.dir}/v.sock`;
     this.cgroup = `${CGROUP_ROOT}/${id}`;
@@ -121,10 +132,16 @@ export class Vm {
   /** Cold boot from a copy-on-write clone of base.ext4. Returns ms until the agent answers. */
   async boot(opts: BootOptions = {}): Promise<number> {
     const t0 = now();
-    rmSync(this.dir, { recursive: true, force: true });
-    mkdirSync(this.dir, { recursive: true });
-    sh(`cp --reflink=always ${LAB}/base.ext4 ${this.dir}/rootfs.ext4`);
+    if (!opts.keepDisk) {
+      rmSync(this.dir, { recursive: true, force: true });
+      mkdirSync(this.dir, { recursive: true });
+      sh(`cp --reflink=${opts.reflink ?? "always"} ${LAB}/base.ext4 ${this.dir}/rootfs.ext4`);
+    }
     await this.spawnVmm();
+    if (opts.metrics) {
+      writeFileSync(`${this.dir}/metrics.json`, "");
+      await this.api("PUT", "/metrics", { metrics_path: `${this.dir}/metrics.json` });
+    }
     await this.api("PUT", "/boot-source", {
       kernel_image_path: `${LAB}/vmlinux`,
       boot_args: opts.bootArgs ?? DEFAULT_BOOT_ARGS,
@@ -134,6 +151,7 @@ export class Vm {
       path_on_host: `${this.dir}/rootfs.ext4`,
       is_root_device: true,
       is_read_only: false,
+      ...(opts.cacheType ? { cache_type: opts.cacheType } : {}),
     });
     await this.api("PUT", "/machine-config", {
       vcpu_count: opts.vcpus ?? 2,
@@ -164,6 +182,17 @@ export class Vm {
         await sleep(20);
       }
     }
+  }
+
+  /**
+   * The root drive's block counters since the previous call (Firecracker
+   * writes deltas): requests, flushes and bytes. Needs `metrics` at boot.
+   */
+  async blockMetrics(): Promise<Record<string, number>> {
+    await this.api("PUT", "/actions", { action_type: "FlushMetrics" });
+    const lines = readFileSync(`${this.dir}/metrics.json`, "utf8").trim().split("\n");
+    const last = JSON.parse(lines[lines.length - 1] ?? "{}");
+    return last.block_rootfs ?? last.block ?? {};
   }
 
   /** Run a bash script inside the guest over vsock. */
