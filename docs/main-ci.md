@@ -14,6 +14,11 @@ the PR instead of failing a batch of PRs:
 
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
+- Real-service tests on the Postgres orchestrator: the PR's impacted
+  real-service (integration) tests run with `--orchestrator postgres` in
+  `ci-integration-shards-postgres-orchestrator.yml`, sharded as Batch shards
+  them (at most six). Batch and main run the same reusable workflow on their
+  own impacted set, and both aggregates require it.
 - Unit tests: the PR's own added or changed test files always run (up to 120;
   more get a warning), whatever the plan's mode, so a workflow, root-file or
   dependency-patch change that makes Batch run everything no longer defers
