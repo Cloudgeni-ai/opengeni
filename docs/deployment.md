@@ -4738,10 +4738,10 @@ and credential renewal and refuse unsigned requests.
    runtime Secret.
 
 The chart decides between steps 2 and 3 by looking up the live Deployments,
-their pods and the runtime Secret, so the identity running `helm upgrade`
-needs to get Secrets and Deployments and list Pods in the namespace
-(`nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and
-`selfhosted.controlSignatures`, all `auto`). Renders without cluster access
+their pods and the runtime Secret (`nats.authCallout.legacyControlUser`,
+`nats.authCallout.xkey` and `selfhosted.controlSignatures`, all `auto`), so
+the identity running `helm upgrade` needs to get Secrets and Deployments and
+list Pods in the namespace. Renders without cluster access
 (`helm template`, Argo CD, Flux with offline rendering) look like a fresh
 install, so set `legacyControlUser: true`, `xkey: false` and
 `controlSignatures: false` for the first sync and, after it has rolled out,
