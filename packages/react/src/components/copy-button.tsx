@@ -128,6 +128,7 @@ export function CopyHoverFrame({
   label,
   align = "end",
   trailing,
+  touchActions = "always",
 }: {
   children: ReactNode;
   className?: string | undefined;
@@ -136,19 +137,44 @@ export function CopyHoverFrame({
   align?: "start" | "end" | undefined;
   /** Optional footer meta (e.g. sent/finished clock) — immediately after the copy control. */
   trailing?: ReactNode | undefined;
+  /**
+   * Touch has no hover, so the footer would sit under every message.
+   * `tap` folds it away on coarse pointers until the person taps the message;
+   * `always` keeps it shown (the latest reply).
+   */
+  touchActions?: "always" | "tap" | undefined;
 }) {
+  const [revealed, setRevealed] = useState(false);
   if (copyText.trim().length === 0) {
     return <div className={className}>{children}</div>;
   }
+  const onTap =
+    touchActions === "tap"
+      ? (event: MouseEvent<HTMLDivElement>) => {
+          if (
+            typeof window === "undefined" ||
+            !window.matchMedia("(pointer: coarse)").matches ||
+            (event.target as Element).closest(
+              "a,button,input,textarea,select,summary,[role=button],[data-og-message-footer]",
+            ) ||
+            (window.getSelection()?.toString().length ?? 0) > 0
+          ) {
+            return;
+          }
+          setRevealed((open) => !open);
+        }
+      : undefined;
   return (
-    <div className={cn("group/copy", className)}>
+    <div className={cn("group/copy", className)} onClick={onTap}>
       {children}
       {/* Sit under the body — top-right overlay collided with the first line. */}
       <div
         data-og-annotation-chrome=""
+        data-og-message-footer=""
         className={cn(
           "flex h-6 items-center gap-1.5 pointer-coarse:h-11",
           align === "end" ? "justify-end" : "justify-start",
+          touchActions === "tap" && !revealed && "pointer-coarse:hidden",
         )}
       >
         <CopyButton
