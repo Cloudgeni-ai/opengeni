@@ -38,7 +38,8 @@ function chat(turns: Array<{ at: number; outputs: number[] }>) {
         callId,
         name: "exec_command",
         status: "completed",
-        output: { type: "text", text: `${index}`.repeat(bytes) },
+        // A distinct letter per output, so each one is found only whole.
+        output: { type: "text", text: "abcdefgh"[turnIndex * 2 + index]!.repeat(bytes) },
       });
     });
   });
@@ -100,9 +101,9 @@ describe("the retired earlierTurnToolOutput setting", () => {
   test("earlier turns' outputs reach the model whole after an idle gap", async () => {
     const unset = await modelInput({});
     // The regression guard: #8559 cleared these outputs here, behind a note.
-    expect(unset).toContain("0".repeat(40 * KB));
-    expect(unset).toContain("1".repeat(30 * KB));
-    expect(unset).toContain("0".repeat(60 * KB));
+    expect(unset).toContain("a".repeat(40 * KB));
+    expect(unset).toContain("b".repeat(30 * KB));
+    expect(unset).toContain("c".repeat(60 * KB));
     expect(unset).not.toContain("is left out to save context");
     // A run setting an older worker would have carried changes nothing.
     expect(await modelInput({ earlierTurnToolOutput: "clear" })).toBe(unset);
