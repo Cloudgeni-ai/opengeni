@@ -94,4 +94,58 @@ cmp -s "$w/opengeni-sync" "$w/bucket/bootstrap/sync.sh" || fail "the new runner 
 rm "$w/bucket/bootstrap/sync.sh"
 sync || fail "a missing runner in the bucket keeps the machine's"
 [ "$(runs)" = "opengeni-vm d 1 sandbox-host e 1" ] || fail "the roles still run without the bucket's runner"
+
+# The stack's chart values, rendered with the chart as opengeni-vm.sh
+# installs it.
+if command -v helm >/dev/null && command -v jq >/dev/null; then
+  eval "$(sed -n '/^stack_values() {/,/^}/p' "$here/opengeni-vm.sh")"
+  cloud_env() { echo '{}'; }
+  app=opengeni.example.com relay=relay.example.com files=files.example.com nats=nats.example.com
+  OG_TAG=canary CC_TAG=sha-test ARCHIVE=gs://bucket/fleet STACK_IP=10.0.0.2 HOSTS_PORT=30843
+  SANDBOX_IMAGE=ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa DESKTOP_IMAGE=ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa MODEL_URL="" MODEL_NAME="" BEDROCK_REGION=""
+  BEDROCK_MODEL="" BEDROCK_MODELS="" AGENT_ROLES="" runtime_sum=0 ADMIN_EMAIL=admin@example.com
+  chart=$here/../helm/opengeni
+  stack_values >"$w/values.json" || fail "stack_values"
+  helm template og "$chart" -n opengeni -f "$chart/values.single-node.example.yaml" \
+    -f "$chart/values.self-host.yaml" -f "$w/values.json" >"$w/rendered.yaml" ||
+    fail "the chart renders with the stack's values"
+  has() { grep -qF -- "$1" "$w/rendered.yaml"; }
+  has 'OPENGENI_PRODUCT_ACCESS_MODE: "managed"' || fail "people have accounts"
+  has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "only ADMIN_EMAIL may sign up"
+  has 'OPENGENI_PUBLIC_BASE_URL: "https://opengeni.example.com"' || fail "the stack's address is the public one"
+  has 'OPENGENI_API_TRUSTED_PROXY_HOPS: "1"' || fail "the API trusts Caddy's X-Forwarded-For"
+  has 'OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "false"' ||
+    fail "Slack can't reach the stack, so no Create Slack app"
+  has 'OPENGENI_AUTH_REQUIRED: "true"' && fail "accounts need no access key"
+  has 'kind: Ingress' && fail "Caddy, not an Ingress, is the TLS front"
+  has 'generate-secrets' && fail "the stack, not the chart, makes the Secrets"
+  [ "$(grep -c 'type: NodePort' "$w/rendered.yaml")" = 1 ] && has 'nodePort: 30843' ||
+    fail "only the hosts' port is published on the machine"
+  has 'OPENGENI_ALLOWED_USER_EMAIL_DOMAINS' && fail "no domain sign-up unless asked for"
+  has 'OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID' && fail "no Microsoft sign-in unless asked for"
+  # Sign-up by company domain, and only with Microsoft.
+  ALLOWED_EMAIL_DOMAINS=example.com,example.org MICROSOFT_CLIENT_ID=00000000-0000-0000-0000-000000000001
+  MICROSOFT_TENANT_ID=00000000-0000-0000-0000-000000000002 MICROSOFT_SIGNUP_ONLY=true
+  stack_values >"$w/values.json" || fail "stack_values with Microsoft"
+  helm template og "$chart" -n opengeni -f "$chart/values.single-node.example.yaml" \
+    -f "$chart/values.self-host.yaml" -f "$w/values.json" >"$w/rendered.yaml" ||
+    fail "the chart renders with domain and Microsoft sign-up"
+  has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "ADMIN_EMAIL stays listed"
+  has 'OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: "example.com,example.org"' || fail "domains reach the app"
+  has 'OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "00000000-0000-0000-0000-000000000001"' &&
+    has 'OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "00000000-0000-0000-0000-000000000002"' &&
+    has 'OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"' || fail "Microsoft settings reach the app"
+fi
+
+# The setup code the stack accepts from its secret: what the app accepts
+# (16+ characters after trimming), narrowed to printable ASCII without spaces.
+eval "$(sed -n -e '/^trim()/p' -e '/^valid_setup_code() {/,/^}/p' "$here/opengeni-vm.sh")"
+[ "$(printf ' \tcode-1234567890abc \r\n' | trim)" = "code-1234567890abc" ] || fail "trim keeps only the code"
+for ok in 0123456789abcdef01234567 'aB3!_-~+/=.:@#%^&*'; do
+  valid_setup_code "$ok" || fail "setup code [$ok] is refused"
+done
+for bad in '' abcdefghijklmno "abcdefghijklmno$(printf '\302\240')" 'abcdefgh ijklmnop' \
+  "$(printf 'abcdefghijklmnopq\nx')" "$(printf '\303\261')bcdefghijklmnopq"; do
+  valid_setup_code "$bad" && fail "setup code [$bad] is accepted"
+done
 echo "bootstrap tests passed"

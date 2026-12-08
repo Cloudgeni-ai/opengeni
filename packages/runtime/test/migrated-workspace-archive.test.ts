@@ -6,6 +6,16 @@ import { captureHostWorkspaceArchive } from "../src/sandbox/host-archive-spool";
 import { establishSandboxSessionFromEnvelope } from "../src/sandbox/index";
 import { testSettings } from "@opengeni/testing/settings";
 import { workspaceArchiveObjectKey } from "@opengeni/contracts";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 for (const corruptDestination of [false, true]) {
   test(`Docker-format archive hydrates a remote provider with real tar/content verification (corrupt=${corruptDestination})`, async () => {
@@ -51,6 +61,7 @@ for (const corruptDestination of [false, true]) {
         {
           sessionId: crypto.randomUUID(),
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "modal",
           loadHostWorkspaceArchive: async () => captured.spool,
           clientFactory: () => ({

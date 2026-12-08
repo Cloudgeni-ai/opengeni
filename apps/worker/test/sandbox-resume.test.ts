@@ -67,6 +67,16 @@ import {
   SandboxExecReadinessTimeoutError,
   SandboxLeaseInstanceLostError,
 } from "../src/sandbox-resume";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -530,6 +540,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const seed = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: groupId,
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     });
     let verifiedArchive: Awaited<ReturnType<typeof captureVerifiedWorkspaceArchive>>;
@@ -1231,7 +1242,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const admissions = await Promise.all(
       Array.from({ length: 10 }, (_, index) =>
         acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: groupId,
@@ -1290,7 +1301,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const { accountId, workspaceId, groupId } = await freshWorkspace();
     const keeperId = sandboxLeaseHolderIdForAttempt("keeper-null-resume");
     const acquired = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1377,7 +1388,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     await admin`delete from sandbox_lease_holders
                 where lease_id = (select id from sandbox_leases where workspace_id=${workspaceId} and sandbox_group_id=${groupId})`;
     const reacquire = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,
@@ -1670,6 +1681,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const seed = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: groupId,
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     });
     let verifiedArchive: Awaited<ReturnType<typeof captureVerifiedWorkspaceArchive>>;
@@ -1774,6 +1786,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const seed = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: parent.id,
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     });
     let legacy: Awaited<ReturnType<typeof captureVerifiedWorkspaceArchive>>;
@@ -1941,6 +1954,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
     const seed = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: session.id,
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     });
     let verifiedArchive: Awaited<ReturnType<typeof captureVerifiedWorkspaceArchive>>;
@@ -2233,6 +2247,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
       const seed = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: groupId,
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "local",
       });
       let verifiedArchive: Awaited<ReturnType<typeof captureVerifiedWorkspaceArchive>>;
@@ -2443,7 +2458,7 @@ describe("P1.2 resumeBoxForTurn — stateless resume-by-id (local backend, real 
       sessionState: { providerState: { sandboxId: instanceId } },
     };
     await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: groupId,

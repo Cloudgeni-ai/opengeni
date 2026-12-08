@@ -1467,8 +1467,17 @@ describe("fiken OAuth", () => {
       refresh_token: "fixture-oauth-refresh-token",
       token_endpoint: "https://fiken.no/oauth/token",
       client_id: "fiken-client-id",
+      // Only for earlier releases' refresh; this release reads the binding.
       client_secret: "fiken-client-secret",
       token_endpoint_auth_method: "client_secret_basic",
+    });
+    const [binding] = await shared!.admin<Array<{ oauth_client: unknown }>>`
+      select oauth_client from connections where id = ${connectionId}`;
+    expect(binding!.oauth_client).toEqual({
+      source: "operator",
+      key: "fiken",
+      clientId: "fiken-client-id",
+      tokenEndpoint: "https://fiken.no/oauth/token",
     });
 
     // The first-party tools resolve the oauth2 row and send its bearer.

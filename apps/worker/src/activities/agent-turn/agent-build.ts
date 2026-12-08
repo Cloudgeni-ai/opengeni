@@ -1102,13 +1102,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(codemodeToken ? { codemodeAvailable: true } : {}),
         ...(codeSearchAvailable ? { codeSearchAvailable: true } : {}),
-        // Managed boxes receive the bearer through their protected per-session
+        // Managed boxes receive the bearer through their protected per-attempt
         // token file. Connected Machines use transient per-exec delivery above,
         // so they must not run the file-seeding lifecycle hook.
         ...(activeSandboxBackend !== "selfhosted" && codemodeToken
           ? {
               codemodeTokenSeed: codemodeToken,
               codemodeTokenSessionId: input.sessionId,
+              codemodeTokenAttemptId: input.attemptId,
               ...(codemodeClientDownload ? { codemodeClientDownload } : {}),
             }
           : {}),

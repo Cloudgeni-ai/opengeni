@@ -117,12 +117,15 @@ resource "azurerm_user_assigned_identity" "stack" {
   tags                = local.tags
 }
 
-# The deployment access key (OPENGENI_ACCESS_KEY): the Opengeni VM generates
-# it on first install and keeps it here, so the operator can read it and a
-# re-run keeps it. Write-only, so it never lands in Terraform state.
-resource "azurerm_key_vault_secret" "access_key" {
+# The setup code that creating the first account (for admin_email) asks for:
+# the Opengeni VM generates it on first install and keeps it here, so the
+# operator can read it and a re-run keeps it. Without it, code in a sandbox
+# (whose traffic leaves from a host address the VM admits) could create the
+# first account before the operator. Write-only, so it never lands in
+# Terraform state.
+resource "azurerm_key_vault_secret" "setup_code" {
   count            = local.stack_count
-  name             = "access-key"
+  name             = "setup-code"
   key_vault_id     = azurerm_key_vault.main.id
   value_wo         = ""
   value_wo_version = 1
@@ -139,19 +142,30 @@ resource "azurerm_key_vault_secret" "model" {
   depends_on       = [time_sleep.deployer_roles]
 }
 
+resource "azurerm_key_vault_secret" "microsoft" {
+  count        = local.stack && var.microsoft_sign_in != null ? 1 : 0
+  name         = "microsoft-client-secret"
+  key_vault_id = azurerm_key_vault.main.id
+  # Write-only: the client secret never lands in Terraform state.
+  value_wo         = var.microsoft_sign_in.client_secret
+  value_wo_version = parseint(substr(sha256(var.microsoft_sign_in.client_secret), 0, 8), 16)
+  depends_on       = [time_sleep.deployer_roles]
+}
+
 # The Opengeni VM reads its settings, uses the archive (compute-control
 # reads stored copies' pointers and its sweep deletes; its own host writes
-# them), writes each host's first certificate and the access key, and reads
-# the model key.
+# them), writes each host's first certificate and the setup code, and reads
+# the model key and the Microsoft client secret.
 resource "azurerm_role_assignment" "stack" {
   for_each = !local.stack ? {} : merge(
     {
       config       = { scope = azurerm_storage_container.config.id, role = "Storage Blob Data Reader" }
       archive      = { scope = azurerm_storage_container.archive.id, role = "Storage Blob Data Contributor" }
-      "access-key" = { scope = azurerm_key_vault_secret.access_key[0].resource_versionless_id, role = "Key Vault Secrets Officer" }
+      "setup-code" = { scope = azurerm_key_vault_secret.setup_code[0].resource_versionless_id, role = "Key Vault Secrets Officer" }
     },
     { for name, s in azurerm_key_vault_secret.host : "certificate/${name}" => { scope = s.resource_versionless_id, role = "Key Vault Secrets Officer" } },
     { for s in azurerm_key_vault_secret.model : "model" => { scope = s.resource_versionless_id, role = "Key Vault Secrets User" } },
+    { for s in azurerm_key_vault_secret.microsoft : "microsoft" => { scope = s.resource_versionless_id, role = "Key Vault Secrets User" } },
     var.azure_openai == null ? {} : { "azure-openai" = { scope = var.azure_openai.account_id, role = "Cognitive Services OpenAI User" } },
   )
   scope                = each.value.scope
@@ -169,16 +183,17 @@ resource "azurerm_storage_blob" "stack_env" {
   storage_container_id = azurerm_storage_container.config.id
   type                 = "Block"
   source_content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
-    archive       = local.archive
-    domain        = local.domain
-    stack_ip      = local.stack_ip
-    hosts_port    = local.hosts_port
-    admin_cidrs   = join(" ", local.admin_cidrs)
-    opengeni_ref  = var.opengeni_ref
-    images        = var.images
-    host_secrets  = join(" ", [for name, s in azurerm_key_vault_secret.host : "${name}=${s.name}"])
-    access_secret = azurerm_key_vault_secret.access_key[0].name
-    model_secret  = var.model == null ? "" : azurerm_key_vault_secret.model[0].name
+    archive           = local.archive
+    domain            = local.domain
+    stack_ip          = local.stack_ip
+    hosts_port        = local.hosts_port
+    admin_cidrs       = join(" ", local.admin_cidrs)
+    opengeni_ref      = var.opengeni_ref
+    images            = var.images
+    host_secrets      = join(" ", [for name, s in azurerm_key_vault_secret.host : "${name}=${s.name}"])
+    setup_code_secret = azurerm_key_vault_secret.setup_code[0].name
+    admin_email       = var.admin_email
+    model_secret      = var.model == null ? "" : azurerm_key_vault_secret.model[0].name
     # A new key changes this file, so the Opengeni VM applies it.
     model_version  = var.model == null ? "" : azurerm_key_vault_secret.model[0].value_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
@@ -188,6 +203,13 @@ resource "azurerm_storage_blob" "stack_env" {
     bedrock_models = ""
     agent_roles    = ""
     app_config     = local.app_config
+    # Sign-up by company domain and Sign in with Microsoft.
+    allowed_email_domains = join(",", var.allowed_email_domains)
+    microsoft_client_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.client_id)
+    microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
+    microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
+    microsoft_secret      = var.microsoft_sign_in == null ? "" : azurerm_key_vault_secret.microsoft[0].name
+    microsoft_version     = var.microsoft_sign_in == null ? "" : azurerm_key_vault_secret.microsoft[0].value_wo_version
   })
 }
 
