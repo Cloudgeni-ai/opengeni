@@ -102,7 +102,7 @@ run "refuses_an_admin_email_the_app_refuses" {
   command = plan
 
   variables {
-    admin_email = "jørgen@example.com"
+    admin_email = "ädmin@example.com"
   }
 
   expect_failures = [var.admin_email]

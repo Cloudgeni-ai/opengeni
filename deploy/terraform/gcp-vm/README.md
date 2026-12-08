@@ -140,15 +140,19 @@ certificate with an instance identity token, so nothing is issued by hand.
   sends no email, so nothing would prove a colleague owns the address they
   sign up with (`docs/self-hosting.md#email`); this module does not set up
   email yet. `allowed_cidrs` limits who reaches the URL at all. To change
-  the setup code before the first account exists, add a new version (at
-  least 16 characters) to its secret; within 5 minutes the machine applies
-  it. Installs made with the
+  the setup code before the first account exists, add a new version (16 or
+  more letters, digits or symbols, no spaces) to its secret; within 5
+  minutes the machine applies it. A value the app would refuse is replaced
+  by the current code. Installs made with the
   earlier access key start again with no accounts after this upgrade, and
   their chats are not carried over.
 - GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
   GitHub App's webhooks to it. Repositories still connect and agents still
   work on them; events such as new pull requests don't reach Opengeni. Run
   the command **Create app** shows on the stack machine, with `sudo`.
+  **Create app** needs an `opengeni_ref` and images from main after it
+  landed; with the pinned build in `terraform.tfvars.example`, create the
+  GitHub App by hand (`docs/self-hosting.md#github-on-a-self-hosted-install`).
 - Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
   reboots, its sandboxes are back in under a minute, but compute-control
   accepts the host again only about 2 minutes later. For autoscaled hosts

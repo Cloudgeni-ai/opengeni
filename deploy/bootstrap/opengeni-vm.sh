@@ -18,6 +18,13 @@ install -d -m 700 /root/stack
 exec >>/var/log/opengeni-stack-init.log 2>&1
 log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
+trim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+# The setup code the app accepts: 16 or more printable ASCII characters, no
+# spaces (stricter than the app, so the app never refuses it at startup).
+valid_setup_code() {
+  local LC_ALL=C
+  [[ $1 =~ ^[!-~]{16,}$ ]]
+}
 . /etc/opengeni/cloud.sh
 
 HELM_VERSION=v3.22.1
@@ -66,8 +73,10 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  code=$(secret_get "$SETUP_CODE_SECRET" | tr -d '[:space:]')
-  [ "${#code}" -ge 16 ] && [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
+  # Any new value runs the full bootstrap, which applies it or, if the app
+  # would refuse it, puts the current code back in the secret.
+  code=$(secret_get "$SETUP_CODE_SECRET" | trim)
+  [ -n "$code" ] && [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
   log "the setup code changed in its secret"
 fi
 
@@ -150,12 +159,12 @@ gen better-auth
 # The setup code lives in its secret: a new install generates it (as the
 # chart does), and a value the operator puts there replaces it (the app
 # restarts). A failed read fails the run (sync retries), so it can't undo a
-# change. A value the app would refuse (under 16 characters) is ignored, so
-# the running install keeps its last good code.
-code=$(secret_get "$SETUP_CODE_SECRET" | tr -d '[:space:]')
-if [ -n "$code" ] && [ "${#code}" -lt 16 ]; then
-  log "the setup code in its secret is shorter than 16 characters: keeping the current one"
-  code=$(cat "$sec/setup-code" 2>/dev/null)
+# change. A value the app would refuse is replaced by the current code (or a
+# new one on a fresh install), so the app always starts.
+code=$(secret_get "$SETUP_CODE_SECRET" | trim)
+if [ -n "$code" ] && ! valid_setup_code "$code"; then
+  log "the setup code in its secret isn't 16 or more letters, digits or symbols without spaces: ignoring it"
+  code=""
 fi
 rotated=""
 if [ -n "$code" ]; then

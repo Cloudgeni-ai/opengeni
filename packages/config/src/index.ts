@@ -4692,7 +4692,7 @@ function parseModelCostPolicyJsonOnce(raw: string): Record<string, ModelCostClas
       cause: error,
     });
   }
-  return withRetiredModelIdsRenamed(z.record(z.string().min(1), ModelCostClass).parse(parsed));
+  return z.record(z.string().min(1), ModelCostClass).parse(parsed);
 }
 
 export function parseModelNotesJson(raw: string): Record<string, string> {
@@ -4704,29 +4704,55 @@ export function parseModelNotesJson(raw: string): Record<string, string> {
       cause: error,
     });
   }
-  return withRetiredModelIdsRenamed(z.record(z.string().min(1), ModelNote).parse(parsed));
+  return z.record(z.string().min(1), ModelNote).parse(parsed);
 }
 
-let retiredModelIds: Map<string, string> | undefined;
+/** Alias → canonical id per effective OpenRouter catalog, keyed by its source text. */
+const openRouterAliasRenames = new Map<string, Map<string, string>>();
+
+function openRouterAliasRenamesFor(settings: Settings): Map<string, string> {
+  const sourceKey =
+    settings.resolvedOpenRouterModelsJson !== undefined
+      ? `resolved:${settings.resolvedOpenRouterModelsJson}`
+      : `managed:${settings.modelCatalogSource === "code" ? (settings.managedModelsJson ?? "") : ""}`;
+  const known = openRouterAliasRenames.get(sourceKey);
+  if (known) return known;
+  const models = configuredOpenRouterCatalogModels(settings);
+  const canonical = new Set(
+    models.flatMap((model) => [
+      `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`,
+      workspaceOpenRouterProductId(model.upstreamModelId),
+    ]),
+  );
+  const renames = new Map<string, string>();
+  for (const model of models) {
+    for (const alias of model.aliases) {
+      const pairs = [
+        [alias, `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`],
+        [workspaceOpenRouterProductId(alias), workspaceOpenRouterProductId(model.upstreamModelId)],
+      ] as const;
+      // An id the catalog still lists as a model of its own keeps its entries.
+      for (const [from, to] of pairs) if (!canonical.has(from)) renames.set(from, to);
+    }
+  }
+  if (openRouterAliasRenames.size >= 16) openRouterAliasRenames.clear();
+  openRouterAliasRenames.set(sourceKey, renames);
+  return renames;
+}
 
 /**
  * Saved per-model settings keep working when the catalog replaces a model: an
- * entry under a retired id (a catalog alias) applies to its successor, and an
- * entry under the successor's own id wins.
+ * entry under an alias of a model in the effective OpenRouter catalog applies
+ * to that model, and an entry under the model's own id wins.
  */
-function withRetiredModelIdsRenamed<T>(entries: Record<string, T>): Record<string, T> {
-  retiredModelIds ??= new Map(
-    OPENGENI_OPENROUTER_MODELS.flatMap((model) =>
-      model.aliases.flatMap((alias) => [
-        [alias, `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`] as const,
-        [
-          workspaceOpenRouterProductId(alias),
-          workspaceOpenRouterProductId(model.upstreamModelId),
-        ] as const,
-      ]),
-    ),
-  );
-  const renamed = retiredModelIds;
+function withCatalogAliasesResolved<T>(
+  settings: Settings,
+  entries: Record<string, T>,
+): Record<string, T> {
+  if (!Object.keys(entries).some((key) => key.includes(OPENROUTER_MODEL_ID_PREFIX))) {
+    return entries;
+  }
+  const renamed = openRouterAliasRenamesFor(settings);
   if (!Object.keys(entries).some((key) => renamed.has(key))) return entries;
   const out: Record<string, T> = Object.create(null);
   for (const [key, value] of Object.entries(entries)) if (!renamed.has(key)) out[key] = value;
@@ -4737,10 +4763,16 @@ function withRetiredModelIdsRenamed<T>(entries: Record<string, T>): Record<strin
   return { ...out };
 }
 
-export function configuredModelNotes(
-  settings: Pick<Settings, "modelNotesJson">,
-): Record<string, string> {
-  return parseModelNotesJson(settings.modelNotesJson);
+/** The deployment's cost policy, with entries under catalog aliases moved to their model. */
+export function configuredModelCostPolicy(settings: Settings): Record<string, ModelCostClass> {
+  return withCatalogAliasesResolved(
+    settings,
+    parseModelCostPolicyJson(settings.modelCostPolicyJson),
+  );
+}
+
+export function configuredModelNotes(settings: Settings): Record<string, string> {
+  return withCatalogAliasesResolved(settings, parseModelNotesJson(settings.modelNotesJson));
 }
 
 export const GatewayCatalogModel = z
@@ -10330,7 +10362,7 @@ function configuredCostForModel(
   if (credentialSource.kind === "workspace_connection") return "workspace";
   if (credentialSource.kind === "organization_connection") return "organization";
   if (credentialSource.kind === "connected_subscription") return "subscription";
-  return parseModelCostPolicyJson(settings.modelCostPolicyJson)[productModelId] ?? "credits";
+  return configuredModelCostPolicy(settings)[productModelId] ?? "credits";
 }
 
 function builtinCredentialSource(settings: Settings): CredentialSourceV1 {
@@ -11403,10 +11435,7 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
   ) {
     return false;
   }
-  return (
-    (parseModelCostPolicyJson(settings.modelCostPolicyJson)[canonicalModelId] ?? "credits") ===
-    "credits"
-  );
+  return (configuredModelCostPolicy(settings)[canonicalModelId] ?? "credits") === "credits";
 }
 
 function resolvedExecutionLimits(
@@ -15619,8 +15648,8 @@ export function validateModelCatalogSettings(
   settings: Settings,
   source: NodeJS.ProcessEnv = process.env,
 ): ConfiguredModel[] {
-  const costPolicy = parseModelCostPolicyJson(settings.modelCostPolicyJson);
-  const notes = parseModelNotesJson(settings.modelNotesJson);
+  const costPolicy = configuredModelCostPolicy(settings);
+  const notes = configuredModelNotes(settings);
   const registryProviders = parseModelProvidersJson(settings.modelProvidersJson);
   const builtinId = builtinProviderId(settings);
   // A Bedrock application profile chosen as a default or allowed model must
