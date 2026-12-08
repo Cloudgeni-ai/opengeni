@@ -245,6 +245,8 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
     let refuse = false;
     let refuseDiscovery = false;
     let unreadable = false;
+    // The public URL can lag the bucket (a cache, a CDN): it serves an older copy.
+    let serveStale = false;
     const bucket = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -252,6 +254,10 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
         const path = new URL(request.url).pathname;
         if (request.method === "GET") {
           if (unreadable) return new Response("", { status: 503 });
+          if (serveStale && path.endsWith("/jwks.json"))
+            return new Response(JSON.stringify({ keys: [] }), {
+              headers: { "content-type": "application/json" },
+            });
           const body = written.get(path);
           return body === undefined
             ? new Response("", { status: 404 })
@@ -335,7 +341,7 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       const stale = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
       expect(stale.status).toBe(409);
       expect(stale.text).toContain(`did not list the next key ${after.next_key_id}`);
-      expect(stale.text).toContain("rotate after");
+      expect(stale.text).toContain("Rotate after");
       expect(written.get(jwks)).toContain(after.next_key_id);
       expect((await keys()).key_id).toBe(after.key_id);
 
@@ -347,6 +353,7 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       const unknown = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
       expect(unknown.status).toBe(409);
       expect(unknown.text).toContain(`could not read`);
+      expect((await keys()).next_published_at).toBeNull();
       expect((await keys()).key_id).toBe(after.key_id);
       // That write may have repaired a lost key: once the URL answers again,
       // the next key still waits a day from the write.
@@ -354,6 +361,22 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       const retried = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
       expect(retried.status).toBe(409);
       expect(retried.text).toContain("Rotate after");
+      expect((await keys()).key_id).toBe(after.key_id);
+
+      // A complete write the public URL doesn't serve yet starts nothing: the
+      // day starts when the key first shows there, however old the write.
+      await shared.admin`update organization_identity_issuers
+        set next_published_at = null where account_id = ${accountId}::uuid`;
+      serveStale = true;
+      const lagging = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(lagging.status).toBe(409);
+      expect(lagging.text).toContain(`does not list the next key ${after.next_key_id} yet`);
+      expect(written.get(jwks)).toContain(after.next_key_id);
+      expect((await keys()).next_published_at).toBeNull();
+      serveStale = false;
+      const visible = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(visible.status).toBe(409);
+      expect(visible.text).toContain("Rotate after");
       expect((await keys()).key_id).toBe(after.key_id);
 
       // A partial write that restores the lost key but fails on the

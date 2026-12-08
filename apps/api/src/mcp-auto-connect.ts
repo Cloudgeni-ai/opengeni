@@ -758,16 +758,24 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
                 `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
             });
           }
-          if (publication.restarted) {
+          if (!publication.nextPublishedAt) {
+            throw new HTTPException(409, {
+              message:
+                publication.listed.after === false
+                  ? `Not rotated: Opengeni wrote the issuer documents, but ${jwksUri} does not list the next key ${nextKeyId} yet. Check that this URL is publicly readable and serves the bucket's copy; the key signs a day after it first shows there.`
+                  : `Not rotated: Opengeni wrote the issuer documents, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable; the key signs a day after it first shows there.`,
+            });
+          }
+          if (publication.listed.before !== true) {
             const after = new Date(
-              (publication.restarted.nextPublishedAt ?? new Date()).getTime() +
+              publication.nextPublishedAt.getTime() +
                 IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
             );
             throw new HTTPException(409, {
               message:
-                publication.restarted.listed === false
-                  ? `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Check that this URL is publicly readable, then rotate after ${after.toISOString()}.`
-                  : `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate after ${after.toISOString()}.`,
+                publication.listed.before === false
+                  ? `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Rotate after ${after.toISOString()}.`
+                  : `Not rotated: Opengeni could not read ${jwksUri} to check that it listed the next key ${nextKeyId}, so it wrote the documents again. Rotate after ${after.toISOString()}.`,
             });
           }
         } else {

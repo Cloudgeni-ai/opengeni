@@ -120,22 +120,25 @@ export async function identityIssuerListsKey(
   }
 }
 
-/** A publication, and whether it restarted the next key's day. */
+/** A publication, and what clouds were seen to read around it. */
 export type RecordedIssuerPublication = IssuerPublication & {
+  /** When the next key counts as published after this call; null until clouds can be shown to see it. */
+  nextPublishedAt: Date | null;
   /**
-   * The public copy did not list (false) or could not be read to check
-   * (null) a next key already recorded as published, so this write may have
-   * restored it: its day starts again from a complete write.
+   * Whether the public `jwks.json` listed the next key before and after the
+   * write: false when it did not, null when it could not be read, true when
+   * it did or no check was needed.
    */
-  restarted: { listed: false | null; nextPublishedAt: Date | null } | null;
+  listed: { before: boolean | null; after: boolean | null };
 };
 
 /**
- * Publishes, then records that the next key reached the static location, so
- * it may start signing a day later. Every write to the bucket goes through
- * here: one that may restore a lost next key first forgets when it was
- * published, so a partial or failed write leaves it unpublished and only a
- * complete one starts its day again. Organization admins only.
+ * Publishes, then records that the next key is published, so it may start
+ * signing a day later. Every write to the bucket goes through here. A write
+ * that may restore a lost next key first forgets when it was published, and
+ * the day starts only once the public `jwks.json` is seen to list the key
+ * after a complete write: a partial write, or a copy clouds can't read yet,
+ * leaves it unpublished. Organization admins only.
  */
 export async function publishOrganizationIdentityIssuerAndRecord(
   db: Database,
@@ -160,26 +163,27 @@ export async function publishOrganizationIdentityIssuerAndRecord(
   const unrecorded = !key.nextPublishedAt || listedBefore !== true;
   const publication = await publishOrganizationIdentityIssuer(settings, key);
   let nextPublishedAt = unrecorded ? null : key.nextPublishedAt;
+  let listedAfter: boolean | null = true;
   if (publication.published && nextKeyId && unrecorded) {
-    const recorded = await markOrganizationIdentityNextKeyPublished(
-      db,
-      { accountId: key.accountId },
-      nextKeyId,
-      authorize,
-    );
-    nextPublishedAt = recorded?.nextPublishedAt ?? null;
+    listedAfter = await identityIssuerListsKey(settings, key.accountId, nextKeyId);
+    if (listedAfter === true) {
+      const recorded = await markOrganizationIdentityNextKeyPublished(
+        db,
+        { accountId: key.accountId },
+        nextKeyId,
+        authorize,
+      );
+      nextPublishedAt = recorded?.nextPublishedAt ?? null;
+    }
   }
-  return {
-    ...publication,
-    restarted: listedBefore === true ? null : { listed: listedBefore, nextPublishedAt },
-  };
+  return { ...publication, nextPublishedAt, listed: { before: listedBefore, after: listedAfter } };
 }
 
 /**
  * Publishes after a key is created or used for a new trust, without failing
- * the caller. It records like an admin's publish; for anyone else, a write
- * that would need the record is skipped and the admin publishes again from
- * the organization's issuer.
+ * the caller. An organization admin's write records like their publish.
+ * Anyone else's only writes when it can't restore a lost next key under an
+ * old record, and records nothing: an admin's publish or rotate does.
  */
 export async function publishOrganizationIdentityIssuerQuietly(
   db: Database,
@@ -187,18 +191,35 @@ export async function publishOrganizationIdentityIssuerQuietly(
   key: OrganizationIdentityIssuerKey,
   authorize: AuthorizeOrganizationConnectorAdministration,
 ): Promise<void> {
-  try {
-    const result = await publishOrganizationIdentityIssuerAndRecord(db, settings, key, authorize);
-    if (result.message) {
-      console.warn("[identity-issuer] issuer documents not published", {
-        accountId: key.accountId,
-        message: result.message,
-      });
-    }
-  } catch (error) {
-    console.warn("[identity-issuer] issuer documents not published or not recorded", {
+  if (!settings.identityIssuerBucket) return;
+  const warn = (message: string) =>
+    console.warn("[identity-issuer] issuer documents not published", {
       accountId: key.accountId,
-      error: error instanceof Error ? error.message : String(error),
+      message,
     });
+  try {
+    const admin = await authorize().then(
+      () => true,
+      () => false,
+    );
+    if (admin) {
+      const result = await publishOrganizationIdentityIssuerAndRecord(db, settings, key, authorize);
+      if (result.message) warn(result.message);
+      return;
+    }
+    if (
+      key.nextKeyId &&
+      key.nextPublishedAt &&
+      (await identityIssuerListsKey(settings, key.accountId, key.nextKeyId)) !== true
+    ) {
+      warn(
+        "The public copy does not list the next key; an organization owner or admin publishes the issuer again.",
+      );
+      return;
+    }
+    const result = await publishOrganizationIdentityIssuer(settings, key);
+    if (result.message) warn(result.message);
+  } catch (error) {
+    warn(error instanceof Error ? error.message : String(error));
   }
 }
