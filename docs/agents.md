@@ -421,7 +421,10 @@ work runs as can select the model (the caller, or the automation's owner);
 when the workspace has since dropped it, its provider isn't connected for
 them, or their plan can't run it, the ordinary default applies instead, so a
 chat or a run is never refused for it. The result is frozen on the chat or
-the run like any other default. The agent's reasoning level goes with
+the run like any other default. A new Slack chat normally names the person's
+last model; with an agent that has its own model or reasoning level it names
+none, so the agent's apply (a model the person chose in their new-chat draft
+still wins). The agent's reasoning level goes with
 whichever model that work runs on: its own model, or the ordinary default
 (`withAgentReasoningEffort`). A level the model doesn't offer comes down to
 the highest it offers at or below it, else the level the work would have had
