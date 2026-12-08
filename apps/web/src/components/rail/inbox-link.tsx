@@ -5,6 +5,8 @@ import { CountBadge } from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasInbox, inboxAttentionCount, useInbox } from "@opengeni/react/app/lib/inbox";
+import { billingGroupNeedsYou } from "@opengeni/react/app/lib/inbox-billing";
+import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { cn } from "@opengeni/react/app/lib/utils";
 
 /**
@@ -20,10 +22,14 @@ export function InboxLink({ hiddenUnlessNeeded = false }: { hiddenUnlessNeeded?:
 
 function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }) {
   const rail = useRail();
+  const { workspaces } = useAppContext();
+  const showPurchasePrompts = useShowPurchasePrompts();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const active = pathname === `/workspaces/${rail.workspaceId}/inbox`;
   const { data } = useInbox({ workspaceId: rail.workspaceId });
-  const count = inboxAttentionCount(data);
+  const count = inboxAttentionCount(data, (group) =>
+    billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
+  );
   if (hiddenUnlessNeeded && count === 0 && !active) return null;
   return (
     <Link

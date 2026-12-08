@@ -131,19 +131,50 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   organization usage view `?section=insights&view=credits` ("See usage"); a
   spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage
   billing stays a quiet second action, and emails list both links.
+- `POST /v1/billing/notifications/:notificationId/dismiss` (same account query,
+  `billing:read`) dismisses that notice and every earlier notice of the same
+  kind for that person, plus the earlier notices it ended (credits added end a
+  failed top-up or low credits; a low, non-zero balance ends used-up credits;
+  used-up credits end low credits), so they never return
+  (`dismissed_at` on their delivery row, migration
+  `1930_billing_notice_dismissal.sql`), and marks them read. Dismissed notices
+  leave the listing above and the inbox; a later notice of that kind still
+  arrives. Other recipients and email delivery are unaffected.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.
   Existing chat unread/needs-you counts keep their historical meaning.
-- The web Inbox renders these in a separate Billing section for the current
-  organization's authorized owner/admin. Unread billing notices contribute to
-  the rail's attention badge, not chat counts. Manage billing validates an
-  accessible same-organization destination; it and the row's Mark as read menu
-  acknowledge through the billing SDK. Failed acknowledgements stay unread.
-  The workspace-only view omits billing, and identity/credential/grant changes
-  retire the old inbox cache and its pending responses.
+- The web Inbox shows only notices that are still current
+  (`currentBillingNotices` in `@opengeni/react`): a spending spike and credits
+  added for 24 hours; low credits and a reached top-up limit for 7 days;
+  a failed top-up and used-up credits until a later notice ends them. A notice
+  a later one ended (as listed for dismissal above) stops showing at once. The
+  listing APIs and email are unchanged; nothing is deleted.
+- `GET /v1/inbox` also leaves out notices whose state the server knows is over.
+  Used-up and low credits show only for the current incident: while the
+  organization's latest per-minute balance check still finds it so (a manual
+  purchase, plan refill or grant creates no notice of its own), and only the
+  newest crossing, unless a later notice ended it. A failed top-up stops
+  showing once a later credit purchase went through.
+  `GET /v1/billing/notifications` still lists every undismissed notice.
+- The web Inbox shows these to the current organization's authorized
+  owner/admin as ordinary inbox rows, with repeats of one kind collapsed into
+  one row (the latest copy and date, and a count). A failed top-up or used-up
+  credits (blocking) sit at the top of Needs you while the person can act on
+  them there (purchase prompts shown, a same-organization billing destination).
+  Every other notice sits in a Billing section last, below replies. Rows are
+  read once shown, like an agent's note. A usage notice opens its usage view
+  ("See usage", also the row itself) with Manage billing as a quiet second
+  action; other notices open billing, after validating an accessible
+  same-organization destination. Every row has an always-visible dismiss
+  button (no hover needed, touch-sized on phones); dismissing a row dismisses
+  its latest notice, which covers the earlier repeats. Each row adds one to the
+  rail's attention badge while unread, or while it sits in Needs you; chat
+  counts are unchanged. The workspace-only view omits billing, and
+  identity/credential/grant changes retire the old inbox cache and its pending
+  responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,
   `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
-  `getBillingCreditDailySpend`.
+  `getBillingCreditDailySpend`, `dismissBillingCreditNotification`.
 - Contracts are root-exported and available at
   `@opengeni/contracts/billing-credit-notifications`; the credit spend read's
   schemas are at `@opengeni/contracts/billing-credit-spend`, so pages that only
