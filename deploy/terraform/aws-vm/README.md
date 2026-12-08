@@ -39,11 +39,12 @@ cp terraform.tfvars.example terraform.tfvars   # fill it in
 terraform init
 terraform apply
 terraform output url                           # about 10 minutes later
-eval "$(terraform output -raw access_key_command)"   # the access key
+eval "$(terraform output -raw setup_code_command)"   # the setup code
 ```
 
-The web app asks for the access key once; API clients send it as
-`x-opengeni-access-key`. Each machine's sync logs to
+Open the url, choose Create account with `admin_email` and a password, and
+enter the setup code. The code is asked for only while no account exists.
+Each machine's sync logs to
 `/var/log/opengeni-sync.log`, the stack's install to
 `/var/log/opengeni-stack-init.log`, each host to
 `/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
@@ -108,9 +109,7 @@ endpoint is off. No AWS keys are stored.
   The stack role may then `sts:AssumeRole` exactly those, and the workspace
   AWS IAM role setting is turned on. Each role's trust policy must allow
   `terraform output stack_role_arn` with the workspace's external ID; a
-  workspace admin then sets the role ARN for the workspace. This needs an
-  Opengeni release with workspace AWS IAM roles (#8572); the commit in
-  `terraform.tfvars.example` predates it.
+  workspace admin then sets the role ARN for the workspace.
 
 ## Control plane on EKS, sandbox hosts from this module
 
@@ -164,11 +163,16 @@ in the cluster's VPC instead is not supported by this module yet.
 
 ## Limits
 
-- One access key: whoever has the key is the one built-in person.
-  `allowed_cidrs` limits who reaches the URL at all; per-person sign-in
-  needs further configuration (email delivery, sign-in providers). To
-  rotate the key, put a new value in its secret; within 5 minutes the
-  machine applies it and restarts the app.
+- Sign-in: with `admin_email`, only that address can sign up and sign in,
+  because the stack sends no email, so nothing would prove a colleague owns
+  the address they sign up with (`docs/self-hosting.md#email`). This module
+  does not set up email yet. `allowed_cidrs` limits who reaches the URL at
+  all. Without `admin_email` (installs made before it), everyone shares one
+  access key (`access_key_command`; API clients send it as
+  `x-opengeni-access-key`). To change the setup code or rotate the key, put
+  a new value in its secret; within 5 minutes the machine applies it and
+  restarts the app. Setting `admin_email` on an existing install starts it
+  with no accounts, and its chats are not carried over.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

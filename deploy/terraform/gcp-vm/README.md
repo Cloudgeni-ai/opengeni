@@ -57,15 +57,17 @@ gcloud auth application-default login          # or GOOGLE_APPLICATION_CREDENTIA
 terraform init
 terraform apply
 terraform output url                           # answers about 4 minutes later
-eval "$(terraform output -raw access_key_command)"   # the access key
+eval "$(terraform output -raw setup_code_command)"   # the setup code
 ```
+
+Open the url, choose Create account with `admin_email` and a password, and
+enter the setup code. The code is asked for only while no account exists.
 
 A host builds the sandbox image when a chat first asks for it, which takes
 a few minutes. If a chat right after install fails with "no such image:
 opengeni", ask again about 4 minutes later.
 
-The web app asks for the access key once. API clients send it as
-`x-opengeni-access-key`. Each machine's sync logs to
+Each machine's sync logs to
 `/var/log/opengeni-sync.log`, the stack's install to
 `/var/log/opengeni-stack-init.log`, and each host to
 `/var/log/compute-host-init.log`. `/var/log/opengeni-init.times` has the
@@ -113,8 +115,8 @@ one.
 Each machine has its own service account with only what it needs. A host
 can read its own bundle, configuration and certificate secret, and write
 archives under `fleet/` in the bucket. The stack can read and write the
-hosts' certificate secrets and the access key. No service account keys are
-created. On a machine that runs sandboxes, the host agent drops guest
+hosts' certificate secrets and the setup code (or access key). No service
+account keys are created. On a machine that runs sandboxes, the host agent drops guest
 traffic to the metadata server (IPv4 and IPv6), so no sandbox can use a
 machine's service account. Machines boot with Shielded VM (secure boot,
 vTPM, integrity monitoring). Guest attributes are on: the host agent
@@ -134,11 +136,16 @@ certificate with an instance identity token, so nothing is issued by hand.
 
 ## Limits
 
-- One access key: whoever has the key is the one built-in person.
-  `allowed_cidrs` limits who reaches the URL at all. Per-person sign-in
-  needs further configuration (email delivery, sign-in providers). To
-  rotate the key, add a new version to its secret; within 5 minutes the
-  machine applies it and restarts the app.
+- Sign-in: with `admin_email`, only that address can sign up and sign in,
+  because the stack sends no email, so nothing would prove a colleague owns
+  the address they sign up with (`docs/self-hosting.md#email`). This module
+  does not set up email yet. `allowed_cidrs` limits who reaches the URL at
+  all. Without `admin_email` (installs made before it), everyone shares one
+  access key (`access_key_command`; API clients send it as
+  `x-opengeni-access-key`). To change the setup code or rotate the key, add
+  a new version to its secret; within 5 minutes the machine applies it and
+  restarts the app. Setting `admin_email` on an existing install starts it
+  with no accounts, and its chats are not carried over.
 - Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
   reboots, its sandboxes are back in under a minute, but compute-control
   accepts the host again only about 2 minutes later. For autoscaled hosts

@@ -2610,6 +2610,10 @@ const SettingsSchema = z.object({
   gitCommitterName: z.string().optional(),
   gitCommitterEmail: z.string().optional(),
   githubAppManifestBaseUrl: z.string().optional(),
+  // Lets an organization admin create this deployment's GitHub App from the
+  // app (GitHub's manifest flow) in managed mode while none is configured.
+  // Self-hosted installs set it; the hosted service configures its App.
+  githubAppManifestSetupEnabled: EnvBoolean.default(false),
   githubAppManifestStateSecret: z.string().optional(),
   /** The browser-state secret being retired: still accepted when reading a
    * signed state, never used to sign. Unset outside a rotation. */
@@ -5684,10 +5688,12 @@ export const OPENGENI_GATEWAY_MODELS = {
 
 export const OPENGENI_OPENROUTER_MODELS: readonly OpenRouterCatalogModel[] = [
   OpenRouterCatalogModel.parse({
-    upstreamModelId: "nvidia/nemotron-3-super-120b-a12b:free",
-    label: "Nemotron 3 Super 120B",
-    shortLabel: "Nemotron 3 Super",
-    aliases: [],
+    upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Nemotron 3 Ultra",
+    shortLabel: "Nemotron 3 Ultra",
+    // OpenRouter retired the free Nemotron 3 Super (it answers 404), so chats
+    // and defaults that still name it run on its successor.
+    aliases: ["openrouter/nvidia/nemotron-3-super-120b-a12b:free"],
     capabilities: {
       reasoning: {
         upstream: "supported",
@@ -7342,6 +7348,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     gitCommitterName: optional("OPENGENI_GIT_COMMITTER_NAME"),
     gitCommitterEmail: optional("OPENGENI_GIT_COMMITTER_EMAIL"),
     githubAppManifestBaseUrl: optional("OPENGENI_GITHUB_APP_MANIFEST_BASE_URL"),
+    githubAppManifestSetupEnabled: optional("OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED"),
     githubAppManifestStateSecret: optional("OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET"),
     githubAppManifestStateSecretPrevious: optional(
       "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",

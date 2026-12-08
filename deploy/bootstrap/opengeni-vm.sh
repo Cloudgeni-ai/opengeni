@@ -4,8 +4,12 @@
 # interrupted install.
 # Steps: tools, the hosts' authority and each host's first certificate,
 # k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
+# Sign-in: with ADMIN_EMAIL, people have their own accounts (the chart's
+# values.self-host.yaml) and the first one, for ADMIN_EMAIL, needs the setup
+# code kept in ACCESS_SECRET. Without it, everyone shares the deployment
+# access key kept there (installs made before accounts existed).
 # REFRESH=1 (the sync timer, when nothing changed) only refreshes the hosts'
-# first certificates, unless the access key changed in its secret.
+# first certificates, unless the value in ACCESS_SECRET changed.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/opengeni-stack-init.lock
@@ -25,6 +29,10 @@ CC_IMAGE=ghcr.io/cloudgeni-ai/opengeni-compute-control:$CC_TAG
 ns=opengeni release=og full=og-opengeni
 app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
 ha=/root/stack/ha sec=/root/stack/secrets
+ADMIN_EMAIL=${ADMIN_EMAIL:-}
+# The file under $sec that holds ACCESS_SECRET's value.
+signin=access-key
+[ -z "$ADMIN_EMAIL" ] || signin=setup-code
 
 # The hosts' authority, made here so its key never leaves this machine, and
 # each host's first certificate, handed over in the host's own secret. A
@@ -60,8 +68,8 @@ issue_certificates() {
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
   key=$(secret_get "$ACCESS_SECRET")
-  [ -n "$key" ] && [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ] || exit 0
-  log "the access key changed in its secret"
+  [ -n "$key" ] && [ "$key" != "$(cat "$sec/$signin" 2>/dev/null)" ] || exit 0
+  log "the $signin changed in its secret"
 fi
 
 mark start
@@ -135,19 +143,21 @@ for n in postgres app-db compute-db delegation stream relay enrollment nats-cont
 [ -s "$sec/garage-key-id" ] || echo "GK$(openssl rand -hex 16)" >"$sec/garage-key-id"
 for n in garage-secret garage-rpc; do gen "$n"; done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
-# The deployment access key lives in its secret: a new install generates
+[ -z "$ADMIN_EMAIL" ] || gen better-auth
+# The access key or setup code lives in its secret: a new install generates
 # it, and a value the operator puts there replaces it (the app restarts). A
 # failed read fails the run (sync retries), so it can't undo a rotation.
 key=$(secret_get "$ACCESS_SECRET")
 rotated=""
 if [ -n "$key" ]; then
-  if [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ]; then
-    [ -s "$sec/access-key" ] && rotated=1
-    printf %s "$key" >"$sec/access-key"
+  if [ "$key" != "$(cat "$sec/$signin" 2>/dev/null)" ]; then
+    [ -s "$sec/$signin" ] && rotated=1
+    printf %s "$key" >"$sec/$signin"
   fi
 else
-  [ -s "$sec/access-key" ] || openssl rand -hex 32 | tr -d '\n' >"$sec/access-key"
-  secret_put "$ACCESS_SECRET" "$sec/access-key"
+  # A setup code is typed once, so it is shorter (as the chart makes it).
+  [ -s "$sec/$signin" ] || openssl rand -hex "$([ "$signin" = setup-code ] && echo 12 || echo 32)" | tr -d '\n' >"$sec/$signin"
+  secret_put "$ACCESS_SECRET" "$sec/$signin"
 fi
 if [ ! -s "$sec/nats-seed" ]; then
   docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen account -pubout >"$sec/nats-keys"
@@ -175,7 +185,13 @@ pg=$full-postgres
 rm -rf "$sec/k8s"
 put() { mkdir -p "$sec/k8s/$1" && printf '%s' "$3" >"$sec/k8s/$1/$2"; }
 put opengeni-runtime OPENGENI_DELEGATION_SECRET "$(cat "$sec/delegation")"
-put opengeni-runtime OPENGENI_ACCESS_KEY "$(cat "$sec/access-key")"
+if [ -n "$ADMIN_EMAIL" ]; then
+  put opengeni-runtime OPENGENI_BETTER_AUTH_SECRET "$(cat "$sec/better-auth")"
+  # Asked for only while no account exists.
+  put opengeni-runtime OPENGENI_FIRST_ACCOUNT_SETUP_CODE "$(cat "$sec/setup-code")"
+else
+  put opengeni-runtime OPENGENI_ACCESS_KEY "$(cat "$sec/access-key")"
+fi
 put opengeni-runtime OPENGENI_STREAM_TOKEN_SECRET "$(cat "$sec/stream")"
 put opengeni-runtime OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET "$(cat "$sec/relay")"
 put opengeni-runtime OPENGENI_ENROLLMENT_SIGNING_SECRET "$(cat "$sec/enrollment")"
@@ -240,12 +256,16 @@ log "chart values"
 # Bedrock and workspace AWS roles use the instance role from the api and
 # worker pods (IMDSv2, hop limit 2), in AWS_REGION unless set otherwise.
 # The adapter's cloud_env reaches the app and compute-control (archives).
-jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
+# With ADMIN_EMAIL, values.self-host.yaml comes before these: Caddy (below)
+# stays the TLS front instead of the profile's Ingress, and this script
+# makes the Secrets instead of the chart.
+stack_values() {
+  jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
   --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
   --argjson cloud "$(cloud_env)" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
   --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
-  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" '
+  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" --arg admin "$ADMIN_EMAIL" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
   def pod: {"opengeni.ai/runtime-secret": $rsum};
   {
@@ -261,7 +281,6 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
     garage: {enabled: true, publicEndpoint: "https://\($files)", sandboxEndpoint: "https://\($files)"},
     selfhosted: {enabled: true, relayUrl: "wss://\($relay)", natsUrl: "wss://\($nats)"},
     config: ({
-      OPENGENI_AUTH_REQUIRED: "true",
       OPENGENI_SANDBOX_BACKEND: "compute",
       OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
       OPENGENI_SANDBOX_LAZY_PROVISION: "true",
@@ -269,7 +288,11 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       OPENGENI_SANDBOX_PREPARATION_PROFILES: "none",
       OPENGENI_PUBLIC_BASE_URL: "https://\($app)", OPENGENI_WEB_BASE_URL: "https://\($app)", OPENGENI_WEB_ALLOWED_HOSTS: $app,
       OPENGENI_COMPUTE_IMAGE: "opengeni", OPENGENI_COMPUTE_DESKTOP_IMAGE: "opengeni-desktop"
-    } + (if $mname != "" then {
+    } + (if $admin != "" then {
+      # Caddy is the one proxy in front, and it sets X-Forwarded-For.
+      OPENGENI_ALLOWED_USER_EMAILS: $admin, OPENGENI_API_TRUSTED_PROXY_HOPS: "1"
+    } else {OPENGENI_AUTH_REQUIRED: "true"} end)
+    + (if $mname != "" then {
       OPENGENI_OPENAI_PROVIDER: "openai", OPENGENI_OPENAI_BASE_URL: $murl, OPENGENI_OPENAI_MODEL: $mname,
       OPENGENI_OPENAI_ALLOWED_MODELS: $mname, OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED: "false"
     } else {} end)
@@ -291,12 +314,21 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       hostsService: {type: "NodePort", nodePort: $port},
       extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
     }
-  }' >/root/stack/values.json
+  } + (if $admin != "" then {ingress: {enabled: false}, generatedSecrets: {enabled: false}} else {} end)'
+}
+stack_values >/root/stack/values.json
 
 log "helm upgrade --install"
 chart=/root/stack/src/deploy/helm/opengeni
 profile=()
 [ -s "$chart/values.single-node.example.yaml" ] && profile=(-f "$chart/values.single-node.example.yaml")
+if [ -n "$ADMIN_EMAIL" ]; then
+  [ -s "$chart/values.self-host.yaml" ] || {
+    log "admin_email needs an opengeni_ref whose chart has values.self-host.yaml"
+    exit 1
+  }
+  profile+=(-f "$chart/values.self-host.yaml")
+fi
 # A run cut off during an upgrade (a reboot, the timeout) leaves the release
 # pending, which refuses every later upgrade: go back to the last good one.
 case "$(helm status "$release" -n "$ns" -o json 2>/dev/null | jq -r .info.status)" in

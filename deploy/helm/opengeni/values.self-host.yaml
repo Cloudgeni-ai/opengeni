@@ -84,6 +84,10 @@ config:
   # sign-in is set up (docs/self-hosting.md), not only those on the hosted
   # service's Enterprise plan.
   OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true"
+  # Until you add your own GitHub App, organization admins get a "Create app"
+  # button in the chat's repository picker that makes one with GitHub's
+  # manifest flow (docs/self-hosting.md). It goes away once an App is set.
+  OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED: "true"
 
 # `helm test opengeni -n opengeni --logs` checks the deployment end to end.
 smokeTest:

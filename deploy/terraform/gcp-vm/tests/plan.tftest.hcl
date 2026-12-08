@@ -80,6 +80,37 @@ run "stack_takes_config_from_the_bucket" {
     condition     = output.access_key_command == "gcloud secrets versions access latest --project my-project --secret opengeni-access-key"
     error_message = "the operator can read the access key"
   }
+  assert {
+    condition     = output.setup_code_command == null && strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL=''")
+    error_message = "without admin_email the stack keeps the access key"
+  }
+}
+
+run "admin_email_signs_in_with_accounts" {
+  command = apply
+
+  variables {
+    admin_email = "admin@example.com"
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL='admin@example.com'") && output.access_key_command == null
+    error_message = "with admin_email the stack sets up accounts and there is no access key"
+  }
+  assert {
+    condition     = output.setup_code_command == "gcloud secrets versions access latest --project my-project --secret opengeni-access-key"
+    error_message = "the operator can read the setup code"
+  }
+}
+
+run "refuses_more_than_one_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = "a@example.com,b@example.com"
+  }
+
+  expect_failures = [var.admin_email]
 }
 
 run "each_machine_reads_only_its_own_settings" {

@@ -101,10 +101,11 @@ resource "google_secret_manager_secret_version" "model" {
   secret_data_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
-# The deployment access key (OPENGENI_ACCESS_KEY): the stack generates it on
-# first install and keeps it here, so the operator can read it and a re-run
-# keeps it. Without it, code in a sandbox (whose traffic leaves from a host
-# address the stack admits) would reach the API as the local admin.
+# The first account's setup code (with admin_email) or the deployment access
+# key (OPENGENI_ACCESS_KEY, without): the stack generates it on first install
+# and keeps it here, so the operator can read it and a re-run keeps it.
+# Without it, code in a sandbox (whose traffic leaves from a host address the
+# stack admits) could sign up first, or reach the API as the local admin.
 resource "google_secret_manager_secret" "access_key" {
   secret_id = "${var.name_prefix}-access-key"
   replication {
@@ -150,6 +151,7 @@ resource "google_storage_bucket_object" "stack_env" {
     images        = var.images
     host_secrets  = join(" ", [for name, id in local.host_secrets : "${name}=${id}"])
     access_secret = google_secret_manager_secret.access_key.id
+    admin_email   = var.admin_email
     model_secret  = var.model == null ? "" : google_secret_manager_secret.model[0].id
     # A new key version changes this file, so the stack applies it.
     model_version  = var.model == null ? "" : google_secret_manager_secret_version.model[0].version

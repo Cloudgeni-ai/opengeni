@@ -956,7 +956,7 @@ export function ManagedAuthPanel(props: {
           <p className="mt-2 text-center text-xs text-fg-subtle">
             {emailVerificationRequired
               ? "We'll email you a link before you can sign in."
-              : "This local stack signs you in immediately; no verification email is sent."}
+              : "You're signed in right away; no verification email is sent."}
           </p>
         ) : null}
       </form>

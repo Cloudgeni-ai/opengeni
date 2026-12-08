@@ -13,8 +13,13 @@ output "stack_service_account" {
 }
 
 output "access_key_command" {
-  description = "Prints the access key the web app and API ask for (x-opengeni-access-key)."
-  value       = "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.access_key.secret_id}"
+  description = "Without admin_email: prints the access key the web app and API ask for (x-opengeni-access-key)."
+  value       = var.admin_email == "" ? "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.access_key.secret_id}" : null
+}
+
+output "setup_code_command" {
+  description = "With admin_email: prints the setup code that creating the first account (for admin_email) asks for."
+  value       = var.admin_email != "" ? "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.access_key.secret_id}" : null
 }
 
 output "host_names" {

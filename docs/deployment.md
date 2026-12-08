@@ -827,6 +827,15 @@ theirs: during that rollout, a non-MCP sign-in started on a new replica whose
 callback lands on an old replica returns with an invalid-state error once, and
 the person starts it again.
 
+## GitHub App on a self-hosted install
+
+A self-hosted install can create its GitHub App from the app: with
+`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED=true` (the self-host profile sets
+it), an organization owner or admin gets **Create app** in the repository
+picker while no `OPENGENI_GITHUB_APP_ID` or private key is configured. It
+uses GitHub's manifest flow and shows the settings to add, as in local mode.
+See [GitHub on a self-hosted install](self-hosting.md#github-on-a-self-hosted-install).
+
 ## Personal GitHub OAuth
 
 Personal GitHub is disabled by default. Managed staging and production must use

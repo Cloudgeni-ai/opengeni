@@ -28,6 +28,7 @@ import {
   createSignedState,
   discoverGitHubInstallationBindingCandidates,
   envLinesFromGitHubManifestConversion,
+  githubAppSettingsFromManifestConversion,
   GitHubAppApiError,
   GitHubAppConfigurationError,
   GitHubInstallationAuthorityError,
@@ -52,9 +53,11 @@ import {
   githubAppActionPolicyActor,
   githubActionPolicyGroupApplies,
   hasPermission,
+  holdsOrganizationAdministration,
   listGitHubActionPolicyActors,
   personalGitHubActionPolicyActor,
   requireAccessGrant,
+  requireAccessContext,
   requireAccessGrantAuthorization,
   externalActorContinuationForAuthorization,
   updateGitHubActionPolicyGroup,
@@ -197,10 +200,19 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? await listWorkspaceGitHubInstallationBindings(deps, grant.workspaceId)
         : [];
     const status = githubBindingStatus(missing.length === 0, installations);
-    const setupMode = settings.productAccessMode === "managed" ? "platform" : "operator";
     const canManage =
       !externalActorContinuationForAuthorization(access) &&
       hasPermission(grant.permissions, "github:manage");
+    // A managed deployment's own App is the platform's, except while a
+    // self-hosted install that opted in has none yet: then its organization
+    // admins see the operator setup that creates one.
+    const setupMode =
+      settings.productAccessMode !== "managed" ||
+      (canManage &&
+        githubAppManifestSetupOpen(settings) &&
+        holdsOrganizationAdministration(await requireAccessContext(c, deps), grant.accountId))
+        ? "operator"
+        : "platform";
     const returnPath = githubSessionReturnPath(c.req.query("returnPath"), grant.workspaceId);
     const connectState =
       missing.length === 0 && slug && canManage
@@ -524,14 +536,24 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "github:manage");
     requireLegacyOAuthActor(access);
     const grant = access.grant;
+    if (
+      settings.productAccessMode === "managed" &&
+      !holdsOrganizationAdministration(await requireAccessContext(c, deps), grant.accountId)
+    ) {
+      throw new MissingPermissionRefusal("account:admin");
+    }
     const payload = await parseRequestJson(c, GitHubAppManifestCreate);
-    const baseUrl = (settings.githubAppManifestBaseUrl ?? new URL(c.req.url).origin).replace(
-      /\/+$/,
-      "",
-    );
+    // A managed deployment sits behind a TLS proxy, so the request's own
+    // origin may be the internal http one: GitHub is sent the public address.
+    const baseUrl = (
+      settings.githubAppManifestBaseUrl ??
+      (settings.productAccessMode === "managed" ? settings.publicBaseUrl : undefined) ??
+      new URL(c.req.url).origin
+    ).replace(/\/+$/, "");
     const state = createSignedState(githubStateSecret, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
+      intent: "app_manifest",
     });
     setGitHubStateCookie(c, deps, state);
     const appName = payload.appName?.trim() || "Opengeni";
@@ -563,11 +585,24 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!state || !verifySignedState(state, githubStateSecret)) {
       throw new HTTPException(400, { message: "invalid or expired GitHub manifest state" });
     }
+    if (
+      settings.productAccessMode === "managed" &&
+      readSignedState(state, githubStateSecret)?.intent !== "app_manifest"
+    ) {
+      throw new HTTPException(400, { message: "invalid or expired GitHub manifest state" });
+    }
     try {
       const conversion = await convertGitHubAppManifest(code);
       const envLines = envLinesFromGitHubManifestConversion(conversion);
       setGitHubStateCookie(c, deps, state);
-      return c.html(githubSuccessHtml(envLines));
+      return c.html(
+        githubSuccessHtml(
+          envLines,
+          settings.productAccessMode === "managed"
+            ? githubAppSettingsFromManifestConversion(conversion)
+            : undefined,
+        ),
+      );
     } catch (error) {
       const message = error instanceof GitHubAppApiError ? error.message : String(error);
       throw new HTTPException(502, { message });
@@ -922,11 +957,24 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
 }
 
 function assertOperatorGitHubAppSetup(settings: ApiRouteDeps["settings"]): void {
-  if (settings.productAccessMode === "managed") {
+  if (settings.productAccessMode === "managed" && !githubAppManifestSetupOpen(settings)) {
     throw new HTTPException(404, {
       message: "GitHub App creation is unavailable in platform-managed deployments",
     });
   }
+}
+
+/**
+ * Whether a managed deployment lets its organization admins create its GitHub
+ * App in the app: only when it opted in and no App is configured yet, so a
+ * configured App can never be replaced from the browser.
+ */
+function githubAppManifestSetupOpen(settings: ApiRouteDeps["settings"]): boolean {
+  return (
+    settings.githubAppManifestSetupEnabled === true &&
+    !settings.githubAppId?.trim() &&
+    !settings.githubAppPrivateKey?.trim()
+  );
 }
 
 function redirectToGitHubInstallation(

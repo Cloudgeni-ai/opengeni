@@ -36,12 +36,23 @@ variable "labels" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH."
+  description = "Addresses that may open Opengeni (HTTPS) and SSH."
   type        = list(string)
 
   validation {
     condition     = length(var.allowed_cidrs) > 0 && !contains(var.allowed_cidrs, "0.0.0.0/0")
     error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
+  }
+}
+
+variable "admin_email" {
+  description = "Your email address. People then sign in with their own accounts, and you create the first one with the setup code (setup_code_command). Empty: everyone shares one access key instead (access_key_command), as installs made before this setting do; switching an existing install over starts with no accounts and its chats are not carried over."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.admin_email == "" || can(regex("^[^@\\s,'\"]+@[^@\\s,'\"]+\\.[^@\\s,'\"]+$", var.admin_email))
+    error_message = "admin_email must be one email address, for example you@example.com."
   }
 }
 

@@ -96,13 +96,19 @@ Run these on the VM, as a user that can use `sudo`.
    If the ClusterIssuer is refused with a webhook error, cert-manager is still
    starting: wait a minute and apply it again.
 
-3. Download the chart. It contains the profiles used below.
+3. Download the newest chart. It contains the profiles used below.
 
    ```bash
-   printf 'Opengeni release version (for example 0.23.26): '; read -r OPENGENI_VERSION
    helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni \
-     --version "$OPENGENI_VERSION" --untar --untardir "opengeni-$OPENGENI_VERSION"
+     --untar --untardir opengeni-chart
+   CHART=opengeni-chart/opengeni
+   helm show chart "$CHART" | grep '^version'   # note it for upgrades
+   ls "$CHART/values.self-host.yaml"
    ```
+
+   If `values.self-host.yaml` is missing, that release predates this guide:
+   delete `opengeni-chart` and pull again with `--devel`, which takes the
+   newest build of the main branch instead.
 
 4. Write your settings to `my-values.yaml`. These two are the only required
    ones:
@@ -121,7 +127,6 @@ Run these on the VM, as a user that can use `sudo`.
 5. Install:
 
    ```bash
-   CHART="opengeni-$OPENGENI_VERSION/opengeni"
    helm upgrade --install opengeni "$CHART" \
      --namespace opengeni --create-namespace \
      -f "$CHART/values.single-node.example.yaml" \
@@ -364,9 +369,20 @@ can connect its Entra ID tenant for single sign-on.
 
 The GitHub **Install** button in Opengeni installs a GitHub App that calls
 back to this deployment, so create your own App once (the hosted Opengeni App
-calls back to the hosted service and can't be used). On GitHub, open
-**Settings → Developer settings → GitHub Apps → New GitHub App** (under your
-organization's settings for an organization App) and set:
+calls back to the hosted service and can't be used).
+
+The quick way, as an organization owner or admin: in a chat's composer, open
+the repository picker, type your GitHub organization's login under
+**Organization** (leave it empty for an App on your own GitHub account) and
+choose **Create app**. GitHub opens with every setting filled in; create it,
+and Opengeni shows a command that adds the App to the `opengeni-runtime`
+Secret and restarts Opengeni. Run it, reload Opengeni and choose
+**Install** in the same picker. The button is there only until an App is set
+up (`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED`, on in the self-host profile).
+
+To create it by hand instead, open **Settings → Developer settings → GitHub
+Apps → New GitHub App** on GitHub (under your organization's settings for an
+organization App) and set:
 
 | Field | Value |
 | --- | --- |
@@ -469,10 +485,11 @@ Before an upgrade, read the release notes for the new version on the
 [releases page](https://github.com/Cloudgeni-ai/opengeni/releases), and
 [back up](#back-up).
 
-1. Download the new chart (step 3 of the install, with the new version).
-2. Run the same install command (step 5) with the new `CHART` path. Always
-   pass all three values files, in the same order: the chart refuses an
-   upgrade that would leave out the profile and delete the database.
+1. Delete `opengeni-chart` and download the new chart (step 3 of the
+   install; `--version <version>` picks a given one).
+2. Run the same install command (step 5). Always pass all three values
+   files, in the same order: the chart refuses an upgrade that would leave
+   out the profile and delete the database.
 3. Run the [check](#check-that-it-works).
 
 Database changes run before the new version starts, and almost all of them

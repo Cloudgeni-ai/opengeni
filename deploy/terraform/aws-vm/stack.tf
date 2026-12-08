@@ -129,10 +129,11 @@ resource "aws_secretsmanager_secret_version" "model" {
   secret_string_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
-# The deployment access key (OPENGENI_ACCESS_KEY): the stack generates it on
-# first install and keeps it here, so the operator can read it and a re-run
-# keeps it. Without it, code in a sandbox (whose traffic leaves from a host
-# address the stack admits) would reach the API as the local admin.
+# The first account's setup code (with admin_email) or the deployment access
+# key (OPENGENI_ACCESS_KEY, without): the stack generates it on first install
+# and keeps it here, so the operator can read it and a re-run keeps it.
+# Without it, code in a sandbox (whose traffic leaves from a host address the
+# stack admits) could sign up first, or reach the API as the local admin.
 resource "aws_secretsmanager_secret" "access_key" {
   count                   = local.stack_count
   name_prefix             = "${var.name_prefix}-access-key-"
@@ -156,6 +157,7 @@ resource "aws_s3_object" "stack_env" {
     images        = var.images
     host_secrets  = join(" ", [for name, arn in local.host_secrets : "${name}=${arn}"])
     access_secret = aws_secretsmanager_secret.access_key[0].arn
+    admin_email   = var.admin_email
     model_secret  = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
     # A new key version changes this file, so the stack applies it.
     model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].version_id
