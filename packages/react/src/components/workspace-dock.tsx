@@ -13,6 +13,8 @@ import {
   useState,
 } from "react";
 import {
+  CheckIcon,
+  ChevronDownIcon,
   ChevronsLeftRightIcon,
   FileTextIcon,
   GitCompareArrowsIcon,
@@ -43,6 +45,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu";
 
@@ -69,9 +72,17 @@ export type WorkspaceTab = {
    * rarely used panel, such as Settings or Debug) until the person opens it.
    */
   inMenu?: boolean | undefined;
+  /** With `launcher`, the shortcut shown beside the tool (e.g. "⌥⌘D"). */
+  shortcut?: string | undefined;
 };
 
 export type WorkspaceDockProps = {
+  /**
+   * One tool at a time: the empty panel is a short list of its tools with
+   * their shortcuts, and an open tool shows its name (to switch) and a close
+   * button instead of a tab strip. Omitted: the tab strip, as before.
+   */
+  launcher?: boolean | undefined;
   /** The chat / primary pane shown beside the dock. */
   primary: ReactNode;
   tabs: WorkspaceTab[];
@@ -234,6 +245,7 @@ export function WorkspaceDock({
   headerAccessoryPinned = false,
   tabScope,
   landing = false,
+  launcher = false,
   onStripEmptied,
   autoSaveId = "og.session.dock",
   defaultSize = 34,
@@ -395,6 +407,11 @@ export function WorkspaceDock({
   const closeTab = useCallback(
     (id: string) => {
       setOpened((ids) => ids.filter((value) => value !== id));
+      // One tool at a time: closing it shows the list of tools again.
+      if (launcher) {
+        onStripEmptied?.();
+        return;
+      }
       const strip = shownTabs.filter((tab) => tab.id !== id);
       if (strip.length === 0 && onStripEmptied) {
         onStripEmptied();
@@ -405,7 +422,7 @@ export function WorkspaceDock({
       const next = strip[Math.max(0, index - 1)] ?? tabs.find((tab) => tab.id !== id);
       if (next) setTab(next.id);
     },
-    [current, onStripEmptied, setOpened, setTab, shownTabs, tabs],
+    [current, launcher, onStripEmptied, setOpened, setTab, shownTabs, tabs],
   );
   const setCollapsed = useCallback(
     (next: boolean) => {
@@ -611,6 +628,7 @@ export function WorkspaceDock({
             closableIds={closableIds}
             onMeasure={measureStrip}
             landing={showLanding}
+            launcher={launcher}
             current={current}
             onTab={setTab}
             onClose={closeTab}
@@ -691,6 +709,7 @@ export function WorkspaceDock({
       closableIds={closableIds}
       onMeasure={measureStrip}
       landing={showLanding}
+      launcher={launcher}
       current={current}
       onTab={setTab}
       onClose={closeTab}
@@ -895,6 +914,7 @@ function DockChrome({
   closableIds,
   onMeasure,
   landing = false,
+  launcher = false,
   current,
   onTab,
   onClose,
@@ -917,6 +937,8 @@ function DockChrome({
   onMeasure: (room: StripRoom) => void;
   /** Show the empty view (nothing has content yet) instead of a tab. */
   landing?: boolean | undefined;
+  /** One tool at a time: a launcher list and a tool switcher, no strip. */
+  launcher?: boolean | undefined;
   current: string;
   onTab: (id: string) => void;
   /** Close an opened optional tab (back to the "+" menu). */
@@ -1149,7 +1171,19 @@ function DockChrome({
           </div>
         </div>
         {leading ? <div className="flex shrink-0 items-center">{leading}</div> : null}
-        {shownTabs.length > 0 ? (
+        {launcher && !landing && active ? (
+          <DockToolSwitcher
+            tabs={tabs.filter((tab) => tab.optional)}
+            current={active}
+            onSwitch={(id) => {
+              if (id === active.id) return;
+              onClose(active.id);
+              onTab(id);
+            }}
+            onClose={() => onClose(active.id)}
+          />
+        ) : null}
+        {!launcher && shownTabs.length > 0 ? (
           <div
             ref={stripRef}
             className="relative flex min-w-0 items-center gap-0.5 overflow-x-auto py-1.5 [scrollbar-width:none] max-[1023px]:py-0.5 pointer-coarse:py-0.5 data-[overflow]:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]"
@@ -1254,7 +1288,7 @@ function DockChrome({
             })}
           </div>
         ) : null}
-        {hasMenu ? (
+        {hasMenu && !launcher ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -1335,7 +1369,12 @@ function DockChrome({
         ) : null}
       </div>
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-        {landing ? (
+        {landing && launcher ? (
+          <DockLauncher
+            choices={tabs.filter((tab) => tab.optional)}
+            onPick={(id) => onTab(id)}
+          />
+        ) : landing ? (
           <DockLanding
             choices={menuTabs}
             onPick={(id) => {
@@ -1380,6 +1419,113 @@ function DockChrome({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/** The open tool's name, to switch tools, and its close button (back to the list). */
+function DockToolSwitcher({
+  tabs,
+  current,
+  onSwitch,
+  onClose,
+}: {
+  tabs: WorkspaceTab[];
+  current: WorkspaceTab;
+  onSwitch: (id: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-0.5" data-dock-tool-switcher="">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            data-dock-tool-current={current.id}
+            className="flex min-h-7 min-w-0 items-center gap-1.5 rounded-full px-2.5 text-[12.5px] font-medium text-og-fg hover:bg-og-surface-2 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent data-[state=open]:bg-og-surface-2 max-[1023px]:min-h-11 pointer-coarse:min-h-11"
+          >
+            {current.icon ? (
+              <span aria-hidden className="flex size-3.5 shrink-0 [&>svg]:size-3.5">
+                {current.icon}
+              </span>
+            ) : null}
+            <span className="truncate">{current.label}</span>
+            {current.badge ? <span className="shrink-0">{current.badge}</span> : null}
+            <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-og-fg-subtle" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="min-w-[14rem]">
+          {tabs.map((tab) => (
+            <DropdownMenuItem key={tab.id} onSelect={() => onSwitch(tab.id)}>
+              <span
+                aria-hidden
+                className="flex size-4 shrink-0 items-center justify-center text-og-fg-subtle [&>svg]:size-4"
+              >
+                {tab.icon}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{tab.label}</span>
+              {tab.id === current.id ? (
+                <CheckIcon aria-hidden className="size-3.5" />
+              ) : tab.shortcut ? (
+                <DropdownMenuShortcut>{tab.shortcut}</DropdownMenuShortcut>
+              ) : null}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <button
+        type="button"
+        aria-label={`Close ${tabName(current)}`}
+        title={`Close ${tabName(current)}`}
+        data-dock-tool-close=""
+        onClick={onClose}
+        // Phones have one close (the overlay's); the tool's name switches tools.
+        className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-og-fg-subtle hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent max-[1023px]:hidden"
+      >
+        <XIcon aria-hidden className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/** The empty panel: its tools, one line each, with their shortcuts. */
+function DockLauncher({
+  choices,
+  onPick,
+}: {
+  choices: WorkspaceTab[];
+  onPick: (id: string) => void;
+}) {
+  return (
+    <div
+      data-dock-launcher=""
+      className="flex h-full min-h-0 items-center justify-center px-6 pb-10 animate-in fade-in-0 duration-200 motion-reduce:animate-none"
+    >
+      <ul className="flex w-full max-w-[17rem] flex-col gap-0.5">
+        {choices.map((tab) => (
+          <li key={tab.id}>
+            <button
+              type="button"
+              data-dock-landing-tab={tab.id}
+              onClick={() => onPick(tab.id)}
+              className="flex h-9 w-full items-center gap-3 rounded-[10px] px-3 text-og-sm text-og-fg transition-colors hover:bg-og-surface-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent motion-reduce:transition-none pointer-coarse:h-11"
+            >
+              <span
+                aria-hidden
+                className="flex size-4 shrink-0 items-center justify-center text-og-fg-muted [&>svg]:size-4"
+              >
+                {tab.icon}
+              </span>
+              <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
+              {tab.shortcut ? (
+                <kbd className="shrink-0 font-sans text-og-xs tracking-wide text-og-fg-subtle max-[1023px]:hidden pointer-coarse:hidden">
+                  {tab.shortcut}
+                </kbd>
+              ) : null}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

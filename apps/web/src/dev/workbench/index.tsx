@@ -244,20 +244,24 @@ export function workbenchTabs(): WorkspaceTab[] {
   return [
     {
       id: "changes",
+      shortcut: "⌥⌘D",
       label: "Changes",
       icon: <GitCompareArrowsIcon />,
       optional: true,
       content: <DiffView diff={changesFixture} className="h-full overflow-auto" />,
     },
-    { id: "files", label: "Files", icon: <FilesIcon />, optional: true, content: placeholderPanel("Files") },
+    { id: "files",
+      shortcut: "⌥⌘E", label: "Files", icon: <FilesIcon />, optional: true, content: placeholderPanel("Files") },
     {
       id: "terminal",
+      shortcut: "⌥⌘T",
       label: "Terminal",
       icon: <SquareTerminalIcon />,
       optional: true,
       content: placeholderPanel("Terminal"),
     },
-    { id: "browser", label: "Browser", icon: <GlobeIcon />, optional: true, content: placeholderPanel("Browser") },
+    { id: "browser",
+      shortcut: "⌥⌘O", label: "Browser", icon: <GlobeIcon />, optional: true, content: placeholderPanel("Browser") },
     { id: "desktop", label: "Desktop", icon: <MonitorIcon />, optional: true, content: placeholderPanel("Desktop") },
     {
       id: "artifacts",
@@ -290,6 +294,7 @@ function SessionWorkbench({ scene }: { scene: string }) {
           landing={active === undefined}
           onStripEmptied={() => setActive(undefined)}
           tabScope="workbench-preview"
+          launcher
           defaultSize={38}
         />
       </div>
