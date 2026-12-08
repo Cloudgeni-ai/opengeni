@@ -36,6 +36,7 @@ import {
   getSession,
   getSessionBotIdentity,
   getSlackAgentForSession,
+  getSlackBotDeleteOperation,
   getSlackBotPostOperation,
   availableSlackBotConnectionMetadata,
   hasAvailableSlackBot,
@@ -2403,11 +2404,29 @@ export class OpenGeniSlackBotClient {
     // server's refused attempt is the same request and is simply retried, and a
     // completed delete replays without Slack and without the conversation id.
     if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
-      return await this.deleteConversationMessage({
+      // The ledger keys a UUID case-insensitively, so the request is hashed
+      // with its canonical spelling and a retry spelled differently replays.
+      // A previous-release attempt hashed the caller's own spelling; that
+      // attempt is still the same request.
+      let operationId = input.operationId.toLowerCase();
+      if (operationId !== input.operationId) {
+        const existing = await getSlackBotDeleteOperation(
+          this.db,
+          this.context.workspaceId,
+          this.connection.id,
+          operationId,
+        );
+        if (existing?.requestDigest === this.deleteRequestDigest(input)) {
+          operationId = input.operationId;
+        }
+      }
+      const deleted = await this.deleteConversationMessage({
         ...input,
+        operationId,
         openConversation: async (headers) =>
           (await this.openConversationWith(headers, input.channelId)).channelId,
       });
+      return { ...deleted, receipt: this.receipt("message.delete", input.operationId) };
     }
     return await this.deleteConversationMessage(input);
   }

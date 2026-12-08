@@ -3999,6 +3999,23 @@ describe("Opengeni Slack bot connection", () => {
     await expect(
       bot.deleteMessage({ operationId: directDeleteId, channelId: "C_MEMBER", timestamp: "4.000" }),
     ).rejects.toThrow("different Slack delete request");
+    // A previous-release attempt that hashed an upper-case spelling is the
+    // same request on this release.
+    const spelledDeleteId = "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D";
+    await expect(
+      bot["deleteConversationMessage"]({
+        operationId: spelledDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "8.000",
+      }),
+    ).rejects.toThrow("channel_not_found");
+    expect(
+      await bot.deleteMessage({
+        operationId: spelledDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "8.000",
+      }),
+    ).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
     // A channel delete and a person's delete racing on one operationId share
     // one ledger row, so Slack is asked to delete once.
     const racedDeleteId = crypto.randomUUID();
@@ -4011,17 +4028,17 @@ describe("Opengeni Slack bot connection", () => {
     expect(slack.calls.filter((call) => call.method === "chat.delete")).toHaveLength(
       deletesBeforeRace + 1,
     );
-    // A completed delete of a direct message replays from the ledger alone;
-    // another person or message under the same operationId is refused, also
-    // without asking Slack.
-    const freshDeleteId = crypto.randomUUID();
+    // A completed delete of a direct message replays from the ledger alone,
+    // however the operationId is spelled; another person or message under the
+    // same operationId is refused, also without asking Slack.
+    const freshDeleteId = "0f9e8d7c-6b5a-4c3d-8e2f-1a0b9c8d7e6f";
     await bot.deleteMessage({
       operationId: freshDeleteId,
       channelId: "U0MEMBER1",
       timestamp: "6.000",
     });
     const callsBeforeReplay = slack.calls.length;
-    for (const replayId of [directDeleteId, freshDeleteId]) {
+    for (const replayId of [directDeleteId, freshDeleteId, freshDeleteId.toUpperCase()]) {
       const replayed = await bot.deleteMessage({
         operationId: replayId,
         channelId: "U0MEMBER1",
@@ -4049,8 +4066,12 @@ describe("Opengeni Slack bot connection", () => {
     const directLedger = await shared!.admin<Array<{ slack_channel_id: string | null }>>`
       select slack_channel_id from slack_bot_delete_operations
       where workspace_id = ${workspace.workspaceId}
-        and operation_id in (${directDeleteId}, ${freshDeleteId})`;
-    expect(directLedger.map((row) => row.slack_channel_id)).toEqual(["U0MEMBER1", "U0MEMBER1"]);
+        and operation_id in (${directDeleteId}, ${freshDeleteId}, ${spelledDeleteId})`;
+    expect(directLedger.map((row) => row.slack_channel_id)).toEqual([
+      "U0MEMBER1",
+      "U0MEMBER1",
+      "U0MEMBER1",
+    ]);
 
     const audits = await shared!.admin<
       Array<{ action: string; metadata: Record<string, unknown> }>
