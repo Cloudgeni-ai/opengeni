@@ -790,6 +790,17 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
       swapped: false,
       reason: HOST_SUPPORT_DEVICE_REFUSAL,
     });
+    const managed = {
+      ...services,
+      settings: testSettings({ ...services.settings, sandboxBackend: "modal" }),
+    };
+    expect((await listFleet(managed, supportFleet)).sandboxes).toMatchObject([
+      { id: session.sandboxGroupId, isSessionGroup: true, kind: "modal", active: true },
+    ]);
+    expect(await swapActiveSandbox(managed, supportFleet, "session")).toMatchObject({
+      swapped: true,
+      activeSandboxId: null,
+    });
     expect((await readActiveSandbox(db, targetWorkspaceId, session.id))?.activeSandboxId).toBe(
       machine.sandboxId,
     );
