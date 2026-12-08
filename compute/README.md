@@ -317,7 +317,8 @@ do not survive a restore. When the guest runs a notice handler, the agent
 tries to tell it so, along with the correct time; a failed notice is logged,
 not retried. Each sandbox has its own namespace, NAT and firewall: the
 internet is allowed; the host, private and link-local ranges (including the
-cloud metadata address) and other sandboxes are not. A host may list exact
+cloud metadata address), Azure's WireServer (168.63.129.16) and other
+sandboxes are not. A host may list exact
 private destinations and TCP ports sandboxes may also open (`--reach`, such
 as a private Opengeni's API), or offer them by name to only the sandboxes
 whose create asks for that name (`--offer`, and a create's `reach`, which

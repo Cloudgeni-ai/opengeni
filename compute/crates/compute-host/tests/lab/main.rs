@@ -725,14 +725,19 @@ impl Drop for NamespaceListener {
 }
 
 /// Every destination a guest must never reach, whatever the host's trust:
-/// the cloud metadata service (also as an IPv4-mapped IPv6 address), each
-/// host address, the host's end of a sandbox link, a listening address
-/// inside another sandbox's namespace, the gateway's IPv6 link-local
-/// address and the IPv6 internet.
+/// the cloud metadata service (also as an IPv4-mapped IPv6 address),
+/// Azure's `WireServer` on its name server, HTTP and host agent ports (the
+/// lab runs on Azure in CI, where it answers), each host address, the
+/// host's end of a sandbox link, a listening address inside another
+/// sandbox's namespace, the gateway's IPv6 link-local address and the IPv6
+/// internet.
 fn forbidden(port: u16) -> Vec<String> {
     let mut blocked: Vec<String> = vec![
         "169.254.169.254:80".into(),
         "[::ffff:169.254.169.254]:80".into(),
+        "168.63.129.16:53".into(),
+        "168.63.129.16:80".into(),
+        "168.63.129.16:32526".into(),
     ];
     blocked.extend(
         host_addresses()
