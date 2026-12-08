@@ -1,6 +1,7 @@
 import type { ScheduledTaskScheduleSpec } from "@opengeni/contracts";
 import { sql, type SQL } from "drizzle-orm";
 import {
+  rawRows,
   withRlsContext,
   withWorkspaceRls,
   WorkspaceNotFoundError,
@@ -87,12 +88,6 @@ type OrchestrationRow = {
   handover: ScheduledTaskHandoverState | null;
 };
 
-function rows<T>(result: unknown): T[] {
-  if (Array.isArray(result)) return result as T[];
-  const found = (result as { rows?: T[] } | null)?.rows;
-  return Array.isArray(found) ? found : [];
-}
-
 const epochMs = (column: SQL) => sql`round(extract(epoch from ${column}) * 1000)::float8`;
 const timestamp = (ms: number | null) =>
   ms === null
@@ -137,18 +132,13 @@ function fromRow(row: OrchestrationRow): ScheduledTaskOrchestration {
 }
 
 /** Run `fn` in a transaction scoped to the task's workspace (RLS). */
-export async function withScheduledTaskScope<T>(
-  db: Database,
-  scope: { accountId: string; workspaceId: string },
-  fn: (tx: Database) => Promise<T>,
-): Promise<T> {
-  return await withRlsContext(db, scope, fn);
-}
+export const withScheduledTaskScope = withRlsContext;
 
 /** The database clock, so every process ticks on the same time. */
 export async function databaseClockMs(tx: Database): Promise<number> {
-  const [row] = rows<{ now: number }>(
-    await tx.execute(sql`select ${epochMs(sql`clock_timestamp()`)} as now`),
+  const [row] = await rawRows<{ now: number }>(
+    tx,
+    sql`select ${epochMs(sql`clock_timestamp()`)} as now`,
   );
   return Number(row!.now);
 }
@@ -158,12 +148,13 @@ export async function lockScheduledTaskOrchestration(
   tx: Database,
   taskId: string,
 ): Promise<ScheduledTaskOrchestration | null> {
-  const [row] = rows<OrchestrationRow>(
-    await tx.execute(sql`
+  const [row] = await rawRows<OrchestrationRow>(
+    tx,
+    sql`
       select ${SELECT_COLUMNS} from ${FROM_ROWS}
       where o.task_id = ${taskId}::uuid
       for update of o
-    `),
+    `,
   );
   return row ? fromRow(row) : null;
 }
@@ -173,10 +164,9 @@ export async function readScheduledTaskOrchestration(
   tx: Database,
   taskId: string,
 ): Promise<ScheduledTaskOrchestration | null> {
-  const [row] = rows<OrchestrationRow>(
-    await tx.execute(sql`
-      select ${SELECT_COLUMNS} from ${FROM_ROWS} where o.task_id = ${taskId}::uuid
-    `),
+  const [row] = await rawRows<OrchestrationRow>(
+    tx,
+    sql`select ${SELECT_COLUMNS} from ${FROM_ROWS} where o.task_id = ${taskId}::uuid`,
   );
   return row ? fromRow(row) : null;
 }
@@ -206,7 +196,7 @@ export async function lockScheduledTaskFire(
   nowMs: number;
   task: ScheduledTaskFireTarget;
 } | null> {
-  const [row] = rows<
+  const [row] = await rawRows<
     OrchestrationRow & {
       now_ms: number;
       task_visible: boolean;
@@ -214,7 +204,8 @@ export async function lockScheduledTaskFire(
       task_manual: boolean;
     }
   >(
-    await tx.execute(sql`
+    tx,
+    sql`
       with timeout as materialized (
         select set_config('lock_timeout', ${`${Math.max(1, Math.trunc(lockTimeoutMs))}ms`}, true)
           as lock_timeout
@@ -231,7 +222,7 @@ export async function lockScheduledTaskFire(
       from locked
       left join scheduled_tasks t
         on t.id = locked.task_id::uuid and t.workspace_id = locked.workspace_id::uuid
-    `),
+    `,
   );
   if (!row) return null;
   return {
@@ -312,12 +303,13 @@ export async function scheduledTaskIdForSchedule(
   workspaceId: string,
   temporalScheduleId: string,
 ): Promise<string | null> {
-  const [found] = rows<{ id: string }>(
-    await tx.execute(sql`
+  const [found] = await rawRows<{ id: string }>(
+    tx,
+    sql`
       select id::text as id from scheduled_tasks
       where workspace_id = ${workspaceId}::uuid and temporal_schedule_id = ${temporalScheduleId}
       limit 1
-    `),
+    `,
   );
   return found?.id ?? null;
 }
@@ -335,8 +327,9 @@ export async function compareAndSetScheduledTaskOwner(
     handover: ScheduledTaskHandoverState | null;
   },
 ): Promise<boolean> {
-  const updated = rows<{ task_id: string }>(
-    await tx.execute(sql`
+  const updated = await rawRows<{ task_id: string }>(
+    tx,
+    sql`
       with flipped as (
         update scheduled_task_orchestration
         set backend = ${input.to},
@@ -358,7 +351,7 @@ export async function compareAndSetScheduledTaskOwner(
         returning task_id
       )
       select flipped.task_id::text as task_id from flipped
-    `),
+    `,
   );
   return updated.length === 1;
 }
@@ -436,13 +429,12 @@ export async function claimDueScheduledTaskFiresWithNextDue(
   db: Database,
   input: { limit: number; leaseSeconds: number },
 ): Promise<{ claimed: ScheduledTaskRef[]; nextDueInMs: number | null }> {
-  const query = scheduledTaskFireClaimQuery(input);
-  const returned = rows<{
+  const returned = await rawRows<{
     account_id: string | null;
     workspace_id: string | null;
     task_id: string | null;
     next_due_in_ms: number | string | null;
-  }>(await db.execute(query));
+  }>(db, scheduledTaskFireClaimQuery(input));
   const claimed: ScheduledTaskRef[] = [];
   let nextDueInMs: number | null = null;
   for (const row of returned) {
@@ -477,8 +469,9 @@ export async function listScheduledTaskHandoverCandidates(
   },
 ): Promise<ScheduledTaskRef[]> {
   const excluded = input.excludeWorkspaceIds ?? [];
-  const listed = rows<{ account_id: string; workspace_id: string; task_id: string }>(
-    await db.execute(sql`
+  const listed = await rawRows<{ account_id: string; workspace_id: string; task_id: string }>(
+    db,
+    sql`
       select account_id::text as account_id, workspace_id::text as workspace_id,
         task_id::text as task_id
       from scheduled_task_orchestration_claims
@@ -491,7 +484,7 @@ export async function listScheduledTaskHandoverCandidates(
         }
       order by task_id
       limit ${input.limit}
-    `),
+    `,
   );
   return listed.map((row) => ({
     accountId: row.account_id,
@@ -511,8 +504,9 @@ export async function listWorkspaceScheduledTasksNotOnPostgres(
 ): Promise<ScheduledTaskRef[]> {
   // A listed workspace that does not exist (or no longer) has no tasks.
   const listed = await withWorkspaceRls(db, input.workspaceId, async (tx) =>
-    rows<{ account_id: string; task_id: string }>(
-      await tx.execute(sql`
+    rawRows<{ account_id: string; task_id: string }>(
+      tx,
+      sql`
         select t.account_id::text as account_id, t.id::text as task_id
         from scheduled_tasks t
         left join scheduled_task_orchestration_claims c on c.task_id = t.id
@@ -522,7 +516,7 @@ export async function listWorkspaceScheduledTasksNotOnPostgres(
           and (${input.after}::uuid is null or t.id > ${input.after}::uuid)
         order by t.id
         limit ${input.limit}
-      `),
+      `,
     ),
   ).catch((error: unknown) => {
     if (error instanceof WorkspaceNotFoundError) return [];
@@ -545,8 +539,9 @@ export async function nudgeScheduledTaskFire(
   task: ScheduledTaskRef,
 ): Promise<boolean> {
   return await withScheduledTaskScope(db, task, async (tx) => {
-    const nudged = rows<{ task_id: string }>(
-      await tx.execute(sql`
+    const nudged = await rawRows<{ task_id: string }>(
+      tx,
+      sql`
         update scheduled_task_orchestration_claims claims
         set next_fire_at = least(coalesce(claims.next_fire_at, now()), now()), updated_at = now()
         from scheduled_task_orchestration o
@@ -555,7 +550,7 @@ export async function nudgeScheduledTaskFire(
           and o.backend = 'postgres'
           and o.buffered_fire_at is not null
         returning claims.task_id::text as task_id
-      `),
+      `,
     );
     return nudged.length === 1;
   });

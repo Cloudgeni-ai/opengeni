@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
+  ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
   orchestratorPostgresOverdueWork,
   orchestratorPostgresOwnedWork,
   recordOrchestratorCutoverMarker,
@@ -16,7 +17,6 @@ import {
 import { createScheduledTaskSynchronizer } from "@opengeni/orchestrator/schedules";
 import {
   createOrchestratorWorkerRuntime,
-  ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
   ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
 } from "../src/orchestrator/runtime";
 
@@ -365,8 +365,8 @@ describe("Postgres orchestrator rollout visibility", () => {
       await recordOrchestratorCutoverMarker(db);
       await waitFor(
         () =>
-          seen.lines.filter((line) => line.message.includes("could not start in place")).length >=
-          2,
+          seen.lines.filter((line) => line.message.includes("could not start in this process"))
+            .length >= 2,
         { timeoutMs: 10_000 },
       );
       await signaler.wakeSessionWorkflow({} as never);

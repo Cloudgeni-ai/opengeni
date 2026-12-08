@@ -18,7 +18,7 @@ import {
   requestOrchestratorTurnCancel,
   markOrchestratorTurnDispatchProcessed,
   orchestratorTemporalEngineQuiet,
-  removeIdleOrchestratorSession,
+  removeIdleOrchestratorSessions,
   sweepOrchestratorTurnDispatches,
   flushOrchestratorHints,
   orchestratorHintStats,
@@ -2002,11 +2002,10 @@ describe("Postgres orchestrator", () => {
           where session_id = ${gone.sessionId}::uuid returning session_id`,
       );
       expect(
-        await removeIdleOrchestratorSession(db, {
-          sessionId: gone.sessionId,
-          updatedAtMs: stale!.updatedAtMs,
-        }),
-      ).toBe(false);
+        await removeIdleOrchestratorSessions(db, [
+          { sessionId: gone.sessionId, updatedAtMs: stale!.updatedAtMs },
+        ]),
+      ).toBe(0);
       const gauges: string[] = [];
       const worker = postgresTestWorker(
         database,

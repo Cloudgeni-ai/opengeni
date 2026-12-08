@@ -67,7 +67,7 @@ export type OrchestratorStuckWorkKind = (typeof ORCHESTRATOR_STUCK_WORK_KINDS)[n
  * (the normal path got there first, the repair waits for healthy database
  * access, or this process has no safe repair for it).
  */
-export const ORCHESTRATOR_STUCK_WORK_ACTIONS = [
+const STUCK_WORK_ACTIONS = [
   "hint",
   "release",
   "mark_lost",
@@ -77,7 +77,7 @@ export const ORCHESTRATOR_STUCK_WORK_ACTIONS = [
   "supervise",
   "none",
 ] as const;
-export type OrchestratorStuckWorkAction = (typeof ORCHESTRATOR_STUCK_WORK_ACTIONS)[number];
+export type OrchestratorStuckWorkAction = (typeof STUCK_WORK_ACTIONS)[number];
 
 const SESSION_KINDS: readonly OrchestratorStuckWorkKind[] = [
   "session_due_unclaimed",
@@ -99,7 +99,7 @@ const JOB_KINDS: readonly OrchestratorStuckWorkKind[] = ["job_overdue", "job_act
  * never measured: a running turn or loop with a live lease, a parked timer
  * in the future, a saturated queue with live workers.
  */
-export const ORCHESTRATOR_STUCK_WORK_DEFAULTS = {
+const STUCK_WORK_DEFAULTS = {
   checkEveryMs: 60_000,
   /** Random delay after the slot start, so the fleet does not query in lockstep. */
   checkJitterMs: 2_000,
@@ -178,14 +178,10 @@ export type OrchestratorStuckWorkCheckerOptions = {
    */
   healthyBeforeExpiryMs?: number;
   checkEveryMs?: number;
-  checkJitterMs?: number;
   electionHoldMs?: number;
   /** Elect one checker per slot (default true; a test drives one checker). */
   elect?: boolean;
   graceMs?: Partial<Record<OrchestratorStuckWorkKind, number>>;
-  limit?: number;
-  superviseTimeoutMs?: number;
-  random?: () => number;
 };
 
 /** One stuck item and what was done about it (also the log line). */
@@ -229,21 +225,15 @@ const CHECK_DURATION_METRIC = "opengeni_orchestrator_stuck_check_duration_second
 const CHECK_STATEMENTS_METRIC = "opengeni_orchestrator_stuck_check_statements";
 const CHECK_SUCCESS_METRIC = "opengeni_orchestrator_stuck_check_last_success_timestamp_seconds";
 
-type Resolved = {
-  db: Database;
-  observability: OrchestratorObservability | undefined;
-  sessions: OrchestratorStuckWorkCheckerOptions["sessions"];
-  schedules: OrchestratorStuckWorkCheckerOptions["schedules"];
-  jobs: OrchestratorStuckWorkCheckerOptions["jobs"];
+type Resolved = Pick<
+  OrchestratorStuckWorkCheckerOptions,
+  "db" | "observability" | "sessions" | "schedules" | "jobs"
+> & {
   healthyBeforeExpiryMs: number;
   checkEveryMs: number;
-  checkJitterMs: number;
   electionHoldMs: number;
   elect: boolean;
   grace: Record<OrchestratorStuckWorkKind, number>;
-  limit: number;
-  superviseTimeoutMs: number;
-  random: () => number;
   scope: string;
   kinds: OrchestratorStuckWorkKind[];
 };
@@ -271,21 +261,12 @@ function resolve(options: OrchestratorStuckWorkCheckerOptions): Resolved {
     .filter(Boolean)
     .join("+");
   return {
-    db: options.db,
-    observability: options.observability,
-    sessions: options.sessions,
-    schedules: options.schedules,
-    jobs: options.jobs,
+    ...options,
     healthyBeforeExpiryMs: options.healthyBeforeExpiryMs ?? 60_000,
-    checkEveryMs: options.checkEveryMs ?? ORCHESTRATOR_STUCK_WORK_DEFAULTS.checkEveryMs,
-    checkJitterMs: options.checkJitterMs ?? ORCHESTRATOR_STUCK_WORK_DEFAULTS.checkJitterMs,
-    electionHoldMs: options.electionHoldMs ?? ORCHESTRATOR_STUCK_WORK_DEFAULTS.electionHoldMs,
+    checkEveryMs: options.checkEveryMs ?? STUCK_WORK_DEFAULTS.checkEveryMs,
+    electionHoldMs: options.electionHoldMs ?? STUCK_WORK_DEFAULTS.electionHoldMs,
     elect: options.elect !== false,
-    grace: { ...ORCHESTRATOR_STUCK_WORK_DEFAULTS.graceMs, ...options.graceMs },
-    limit: options.limit ?? ORCHESTRATOR_STUCK_WORK_DEFAULTS.limit,
-    superviseTimeoutMs:
-      options.superviseTimeoutMs ?? ORCHESTRATOR_STUCK_WORK_DEFAULTS.superviseTimeoutMs,
-    random: options.random ?? Math.random,
+    grace: { ...STUCK_WORK_DEFAULTS.graceMs, ...options.graceMs },
     scope: scope || "none",
     kinds,
   };
@@ -326,7 +307,7 @@ export function startOrchestratorStuckWorkChecker(
   let running: Promise<OrchestratorStuckWorkReport | undefined> | null = null;
   const run = (): Promise<OrchestratorStuckWorkReport | undefined> => {
     if (running) return running;
-    running = runOrchestratorStuckWorkCheck(config, state)
+    running = checkOnce(config, state)
       .catch((error: unknown) => {
         recordCheckFailure(config, state, error);
         return undefined;
@@ -342,7 +323,9 @@ export function startOrchestratorStuckWorkChecker(
     // Aligned to the wall clock, so every control worker tries in the same
     // slot and the election admits one; jittered within the slot.
     const delay =
-      config.checkEveryMs - (now % config.checkEveryMs) + config.random() * config.checkJitterMs;
+      config.checkEveryMs -
+      (now % config.checkEveryMs) +
+      Math.random() * STUCK_WORK_DEFAULTS.checkJitterMs;
     timer = setTimeout(() => {
       void run().finally(arm);
     }, delay);
@@ -352,8 +335,7 @@ export function startOrchestratorStuckWorkChecker(
   return {
     runNow: async () => {
       await running?.catch(() => undefined);
-      const report = await runOrchestratorStuckWorkCheck(config, state);
-      return report;
+      return await checkOnce(config, state);
     },
     close: async () => {
       closed = true;
@@ -363,20 +345,11 @@ export function startOrchestratorStuckWorkChecker(
   };
 }
 
-/**
- * One check, outside the timer (tests and `runNow`). `state` carries the
- * health and outbox observations between checks of one checker.
- */
-export async function runOrchestratorStuckWorkCheck(
-  options: OrchestratorStuckWorkCheckerOptions | Resolved,
-  state: CheckerState = {
-    healthySinceMs: null,
-    lastSuccessAtMs: null,
-    outboxStalledSinceMs: null,
-    outboxDueAtMs: null,
-  },
+/** One check. `state` carries the health and outbox observations between checks. */
+async function checkOnce(
+  config: Resolved,
+  state: CheckerState,
 ): Promise<OrchestratorStuckWorkReport> {
-  const config = "scope" in options && "grace" in options ? options : resolve(options);
   const started = performance.now();
   const counted = countingDatabase(config.db);
   const cases: OrchestratorStuckWorkCase[] = [];
@@ -456,7 +429,7 @@ function healthyFor(config: Resolved, state: CheckerState, ms: number): boolean 
 
 /** A longer gap between successful checks restarts the healthy period. */
 function healthGapMs(config: Resolved): number {
-  return 2 * config.checkEveryMs + config.checkJitterMs + config.electionHoldMs;
+  return 2 * config.checkEveryMs + STUCK_WORK_DEFAULTS.checkJitterMs + config.electionHoldMs;
 }
 
 function recordCheckSuccess(config: Resolved, state: CheckerState): void {
@@ -514,7 +487,8 @@ async function checkSessions(
   healthy: boolean,
 ): Promise<OrchestratorStuckWorkCase[]> {
   const sessions = config.sessions!;
-  const { limit, grace } = config;
+  const { grace } = config;
+  const { limit } = STUCK_WORK_DEFAULTS;
   const cases: OrchestratorStuckWorkCase[] = [];
   const wakeHint = (sessionId: string, taskQueue: string) =>
     sendOrchestratorHint(db, ORCHESTRATOR_WAKE_CHANNEL, { sessionId, taskQueue, leased: false });
@@ -745,7 +719,7 @@ async function checkSchedules(
   db: Database,
 ): Promise<OrchestratorStuckWorkCase[]> {
   const graceMs = config.grace.schedule_fire_overdue;
-  const overdue = await findStuckScheduleFires(db, { graceMs, limit: config.limit });
+  const overdue = await findStuckScheduleFires(db, { graceMs, limit: STUCK_WORK_DEFAULTS.limit });
   if (overdue.length === 0) return [];
   const cleared = new Set(
     await clearStuckScheduleClaims(db, {
@@ -792,7 +766,7 @@ async function checkJobs(
   const overdue = await findStuckOverdueJobs(db, {
     queues: jobs.queues,
     graceMs: config.grace.job_overdue,
-    limit: config.limit,
+    limit: STUCK_WORK_DEFAULTS.limit,
   });
   let wokeLanes = false;
   for (const row of overdue) {
@@ -823,7 +797,7 @@ async function checkJobs(
   const expired = await findStuckActiveJobs(db, {
     queues: jobs.queues,
     graceMs: config.grace.job_active_expired,
-    limit: config.limit,
+    limit: STUCK_WORK_DEFAULTS.limit,
   });
   if (expired.length > 0) {
     let repaired = new Set<string>();
@@ -831,7 +805,7 @@ async function checkJobs(
       const supervise = jobs.supervise;
       for (const queue of new Set(expired.map((row) => row.queue))) {
         try {
-          await withTimeout(supervise(queue), config.superviseTimeoutMs);
+          await withTimeout(supervise(queue), STUCK_WORK_DEFAULTS.superviseTimeoutMs);
         } catch (error) {
           config.observability?.warn?.(
             `Postgres orchestrator stuck-work supervise of ${queue} failed: ${describeOrchestratorError(error)}`,
@@ -902,7 +876,7 @@ function initializeCounters(config: Resolved): void {
   try {
     // Every series exists from the start, so `increase()` sees the first repair.
     for (const kind of config.kinds) {
-      for (const action of ORCHESTRATOR_STUCK_WORK_ACTIONS) {
+      for (const action of STUCK_WORK_ACTIONS) {
         increment({
           name: STUCK_WORK_METRIC,
           help: STUCK_WORK_HELP,

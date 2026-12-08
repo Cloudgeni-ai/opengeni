@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
-import { nestedPostgresSqlState, rawRows, type Database } from "@opengeni/db";
+import { sql, type SQL } from "drizzle-orm";
+import { rawRows, type Database } from "@opengeni/db";
+import { orchestratorJobRows } from "../sql/sessions";
 
 /**
  * Detection and repair statements of the stuck-work checker
@@ -440,35 +441,8 @@ const jobRow = (row: JobSql): StuckJobRow => ({
   overdueMs: Number(row.overdue_ms),
 });
 
-/**
- * The pg-boss job table of this connection's data schema (migration 1887:
- * opengeni_jobs for public, otherwise `<schema>_jobs`), or null when it is
- * not there.
- */
-async function jobTable(db: Database): Promise<ReturnType<typeof sql.raw> | null> {
-  const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
-    db,
-    sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
-      from (select case when current_schema() = 'public' then 'opengeni_jobs'
-        else current_schema() || '_jobs' end as name) s`,
-  );
-  if (!schema?.present) return null;
-  return sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
-}
-
-async function jobRows(
-  db: Database,
-  query: (table: ReturnType<typeof sql.raw>) => ReturnType<typeof sql>,
-) {
-  const table = await jobTable(db);
-  if (!table) return [];
-  try {
-    return (await rawRows<JobSql>(db, query(table))).map(jobRow);
-  } catch (error) {
-    if (nestedPostgresSqlState(error) === "42P01") return [];
-    throw error;
-  }
-}
+const jobRows = async (db: Database, query: (table: SQL) => SQL) =>
+  (await orchestratorJobRows<JobSql>(db, query)).map(jobRow);
 
 /**
  * The orchestrator's queue names (`ORCHESTRATOR_JOB_QUEUE_NAMES`, passed in so

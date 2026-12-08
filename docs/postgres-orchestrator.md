@@ -493,13 +493,17 @@ when the Postgres engine runs.
   for a Postgres primary), `requestOrchestratorWorkspaceEngine`,
   `listOrchestratorWorkspaceEngines`, `orchestratorWorkspaceWork` and
   `orchestratorEngineActivation` (the dormant check).
+- A Temporal-primary process's dormant engine (§3): `startOrchestratorActivation`
+  (the 30 s check, the start in place and the stop after the list empties;
+  the worker and the API pass how they open the engine), and the reports both
+  share: `reportOrchestratorOverdueWork`, `orchestratorOwnedWorkText`,
+  `temporalDrainConnectError` (code in `src/activation.ts`).
 - Status and drain checks: `orchestratorCoordinatorStatus`,
   `orchestratorTemporalDrainCounts`, `orchestratorPostgresOwnedWork`,
   `orchestratorPostgresOverdueWork`, `orchestratorTurnBacklog`.
 - Stuck work (§5): `startOrchestratorStuckWorkChecker`,
-  `runOrchestratorStuckWorkCheck`, `ORCHESTRATOR_STUCK_WORK_KINDS`,
-  `ORCHESTRATOR_STUCK_WORK_ACTIONS`, `ORCHESTRATOR_STUCK_WORK_DEFAULTS`
-  (code in `src/stuck/`: `checker.ts` and the statements in `sql.ts`).
+  `ORCHESTRATOR_STUCK_WORK_KINDS` (code in `src/stuck/`: `checker.ts` and
+  the statements in `sql.ts`).
 
 **`@opengeni/orchestrator/jobs`: background workflows.**
 `openPostgresJobsRuntime({ definitions, activities, … })` runs the lanes of a
@@ -517,7 +521,7 @@ jobs.
 | Area | Location |
 | --- | --- |
 | Settings | `packages/config` (`resolveOrchestratorEngines`) |
-| Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/` |
+| Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
 | Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
 | Migrations | `packages/db/drizzle/1886_*` (sessions), `1887_*` (pg-boss), `1888_*` (schedules), `1889_*` (per-workspace list) |
@@ -632,8 +636,8 @@ lock (`pg_try_advisory_xact_lock`) and checks; the others skip the slot
 grace several times the normal path's own cadence, so long legitimate work
 is never measured: a loop or turn with a live lease, a timer in the future,
 a parked `'infinity'` wait, a queue whose workers are busy, a job within its
-deadline or a schedule a tick holds. Defaults are in
-`ORCHESTRATOR_STUCK_WORK_DEFAULTS`.
+deadline or a schedule a tick holds. The defaults are at the top of
+`src/stuck/checker.ts`.
 
 **No repair runs work.** Each repair is the state change the normal path
 makes, as a compare-and-set on what the detection observed, or an

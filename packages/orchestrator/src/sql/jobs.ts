@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
-import type { Database } from "@opengeni/db";
+import { rawRows, type Database } from "@opengeni/db";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
@@ -549,15 +549,16 @@ export class OrchestratorJobs {
       await tx.execute(
         sql`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`opengeni-job:${request.workflowId}`}, 0))`,
       );
-      const queued = rowsOf<{ found: number }>(
-        await tx.execute(sql`
+      const queued = await rawRows<{ found: number }>(
+        tx,
+        sql`
           select 1 as found
           from ${sql.identifier(this.schema)}.job_common
           where name = ${queue}
             and state < 'active'
             and data->>'workflowId' = ${request.workflowId}
           limit 1
-        `),
+        `,
       );
       if (queued.length > 0) return false;
       const data: OrchestratorJobData = {
@@ -662,10 +663,9 @@ export class OrchestratorJobs {
 
   /** Readiness: the job schema is reachable and at the version this release expects. */
   async check(): Promise<void> {
-    const rows = rowsOf<{ version: number }>(
-      await this.db.execute(
-        sql`select version from ${sql.identifier(this.schema)}.version limit 1`,
-      ),
+    const rows = await rawRows<{ version: number }>(
+      this.db,
+      sql`select version from ${sql.identifier(this.schema)}.version limit 1`,
     );
     const version = Number(rows[0]?.version);
     if (version !== ORCHESTRATOR_JOBS_SCHEMA_VERSION) {
@@ -680,15 +680,17 @@ export class OrchestratorJobs {
     workflowId: string,
     handle: Database = this.db,
   ): Promise<OrchestratorWorkflowStatus | null> {
-    const rows = (await handle.execute(sql`
+    const [latest] = await rawRows<{ state: string; output: OrchestratorWorkflowOutcome | null }>(
+      handle,
+      sql`
       select state::text as state, output
       from ${sql.identifier(this.schema)}.job_common
       where name = any(${sql.raw(`array[${ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => `'${name}'`).join(",")}]`)})
         and singleton_key = ${workflowId}
       order by created_on desc
       limit 1
-    `)) as unknown as Array<{ state: string; output: OrchestratorWorkflowOutcome | null }>;
-    const latest = rowsOf<{ state: string; output: OrchestratorWorkflowOutcome | null }>(rows)[0];
+    `,
+    );
     if (!latest) return null;
     if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
       return "RUNNING";
@@ -697,12 +699,6 @@ export class OrchestratorJobs {
       return "COMPLETED";
     return "FAILED";
   }
-}
-
-function rowsOf<T>(result: unknown): T[] {
-  if (Array.isArray(result)) return result as T[];
-  const rows = (result as { rows?: T[] } | null)?.rows;
-  return Array.isArray(rows) ? rows : [];
 }
 
 /** Construct (not start) a pg-boss instance for one process role. */

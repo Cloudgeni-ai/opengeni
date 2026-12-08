@@ -242,22 +242,7 @@ export class PostgresSessionCoordinator {
   private readonly options: Required<
     Pick<
       PostgresSessionCoordinatorOptions,
-      | "maxConcurrentLoops"
-      | "leaseMs"
-      | "renewEveryMs"
-      | "renewRetryMs"
-      | "turnLeaseMs"
-      | "claimPollMs"
-      | "dispatchPollMs"
-      | "parkAfterMs"
-      | "parkTurnAfterMs"
-      | "parkedTurnRecheckMs"
-      | "hintClaimJitterMs"
-      | "retentionIdleMs"
-      | "statusEveryMs"
-      | "sweepEveryMs"
-      | "dispatchRetentionMs"
-      | "wakeOutboxPollMs"
+      keyof typeof ORCHESTRATOR_DEFAULTS | "parkedTurnRecheckMs"
     >
   >;
   private readonly loops = new Map<string, LoopState>();
@@ -315,25 +300,19 @@ export class PostgresSessionCoordinator {
     this.turnTaskQueue = config.turnTaskQueue ?? `${config.taskQueue}-turns`;
     this.activities = config.activities as ActivityRecord;
     this.owner = config.owner ?? defaultOrchestratorOwner("control");
+    // Each tuning option the caller set (not undefined) overrides its default.
+    const tuned = Object.fromEntries(
+      Object.entries(config).filter(
+        ([key, value]) =>
+          value !== undefined && (key in ORCHESTRATOR_DEFAULTS || key === "parkedTurnRecheckMs"),
+      ),
+    );
     this.options = {
-      maxConcurrentLoops: config.maxConcurrentLoops ?? ORCHESTRATOR_DEFAULTS.maxConcurrentLoops,
-      leaseMs: config.leaseMs ?? ORCHESTRATOR_DEFAULTS.leaseMs,
-      renewEveryMs: config.renewEveryMs ?? ORCHESTRATOR_DEFAULTS.renewEveryMs,
-      renewRetryMs: config.renewRetryMs ?? ORCHESTRATOR_DEFAULTS.renewRetryMs,
-      turnLeaseMs: config.turnLeaseMs ?? ORCHESTRATOR_DEFAULTS.turnLeaseMs,
-      claimPollMs: config.claimPollMs ?? ORCHESTRATOR_DEFAULTS.claimPollMs,
-      dispatchPollMs: config.dispatchPollMs ?? ORCHESTRATOR_DEFAULTS.dispatchPollMs,
-      parkAfterMs: config.parkAfterMs ?? ORCHESTRATOR_DEFAULTS.parkAfterMs,
-      parkTurnAfterMs: config.parkTurnAfterMs ?? ORCHESTRATOR_DEFAULTS.parkTurnAfterMs,
-      hintClaimJitterMs: config.hintClaimJitterMs ?? ORCHESTRATOR_DEFAULTS.hintClaimJitterMs,
-      parkedTurnRecheckMs:
-        config.parkedTurnRecheckMs ??
-        defaultParkedTurnRecheckMs(config.turnLeaseMs ?? ORCHESTRATOR_DEFAULTS.turnLeaseMs),
-      retentionIdleMs: config.retentionIdleMs ?? ORCHESTRATOR_DEFAULTS.retentionIdleMs,
-      statusEveryMs: config.statusEveryMs ?? ORCHESTRATOR_DEFAULTS.statusEveryMs,
-      sweepEveryMs: config.sweepEveryMs ?? ORCHESTRATOR_DEFAULTS.sweepEveryMs,
-      dispatchRetentionMs: config.dispatchRetentionMs ?? ORCHESTRATOR_DEFAULTS.dispatchRetentionMs,
-      wakeOutboxPollMs: config.wakeOutboxPollMs ?? ORCHESTRATOR_DEFAULTS.wakeOutboxPollMs,
+      ...ORCHESTRATOR_DEFAULTS,
+      parkedTurnRecheckMs: defaultParkedTurnRecheckMs(
+        config.turnLeaseMs ?? ORCHESTRATOR_DEFAULTS.turnLeaseMs,
+      ),
+      ...tuned,
     };
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
       throw new Error("orchestrator lease must outlive at least two renewals");
@@ -657,17 +636,6 @@ export class PostgresSessionCoordinator {
       await abandon(1_000);
       return;
     }
-    if (row.accountId === null) {
-      // Unreachable: a Postgres-owned row always records its account (check
-      // constraint). Leave it for an operator rather than guess.
-      this.recordSessionFailure(
-        "Postgres orchestrator claimed a session without an account",
-        row.sessionId,
-        "no account recorded",
-      );
-      await abandon(60_000);
-      return;
-    }
     let attached: AttachedTurn | undefined;
     let attachedSettledAtMs: number | null = null;
     try {
@@ -770,16 +738,12 @@ export class PostgresSessionCoordinator {
         // a new run. Close the same way; a signal that raced the failure
         // (counters moved) keeps the row due, so that new run starts at once.
         this.recordSessionFailure("Postgres session run failed", state.sessionId, outcome);
-        try {
-          this.config.onRunFailed?.({
-            sessionId: state.sessionId,
-            workflowId: state.row.workflowId,
-            runId: state.runId,
-            error: outcome,
-          });
-        } catch {
-          // Diagnostics only.
-        }
+        this.config.onRunFailed?.({
+          sessionId: state.sessionId,
+          workflowId: state.row.workflowId,
+          runId: state.runId,
+          error: outcome,
+        });
         const closed = await releaseOrchestratorSession(this.db, {
           sessionId: state.sessionId,
           epoch: state.epoch,
