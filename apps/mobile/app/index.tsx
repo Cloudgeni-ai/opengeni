@@ -135,6 +135,10 @@ function Home() {
   const [lists, setLists] = useState<SessionLists>(
     () => cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS,
   );
+  // Whether this workspace's chats are known (cached or loaded), so the
+  // welcome line shows only for a workspace that truly has none, and never
+  // flashes in before the list arrives.
+  const [listKnown, setListKnown] = useState(() => cachedLists(workspaceId).home !== undefined);
   // Only a pull shows the refresh spinner; focus refreshes are quiet so the
   // composer never jumps when you come back to this screen.
   const [pulling, setPulling] = useState(false);
@@ -153,6 +157,7 @@ function Home() {
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
       setLists(next);
+      setListKnown(true);
       setListError(null);
     } catch (caught) {
       setListError(caught instanceof Error ? caught.message : String(caught));
@@ -162,6 +167,7 @@ function Home() {
   // A workspace switch shows that workspace's last list at once.
   useEffect(() => {
     setLists(cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS);
+    setListKnown(cachedLists(workspaceId).home !== undefined);
     if (!workspaceId) return;
     // A chat open above this screen keeps its row here current, so coming back
     // shows the list already in order instead of reordering under a tap.
@@ -215,6 +221,9 @@ function Home() {
     [t, lists],
   );
   const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+  const hasChats = sections.pinned.length + sections.recent.length > 0;
+  // Home opens on the person's chats: the welcome line is for an empty workspace.
+  const welcome = listKnown && !hasChats;
   useEffect(() => {
     if (workspaceId && (lists.pinned.length > 0 || lists.sessions.length > 0)) {
       rememberLists(workspaceId, { home: lists });
@@ -447,32 +456,34 @@ function Home() {
           }
           contentContainerStyle={{
             paddingHorizontal: 16,
-            paddingTop: 40,
+            paddingTop: welcome ? 40 : 12,
             paddingBottom: 48,
           }}
         >
-          <Text
-            accessibilityRole="header"
-            maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
-            style={{
-              ...fontStyle(theme, 600),
-              fontSize: 24,
-              lineHeight: 32,
-              letterSpacing: -0.6,
-              color: c.fg,
-              textAlign: "center",
-            }}
-          >
-            What can I help with?
-          </Text>
-          <View style={{ marginTop: 28 }}>
+          {welcome ? (
+            <Text
+              accessibilityRole="header"
+              maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
+              style={{
+                ...fontStyle(theme, 600),
+                fontSize: 24,
+                lineHeight: 32,
+                letterSpacing: -0.6,
+                color: c.fg,
+                textAlign: "center",
+              }}
+            >
+              What can I help with?
+            </Text>
+          ) : null}
+          <View style={{ marginTop: welcome ? 28 : 0 }}>
             <SessionComposer
               value={draft}
               onChangeText={setDraft}
               onSend={() => void create()}
               canSend={canCreate}
               sending={creating}
-              placeholder="Ask anything, or describe what you need..."
+              placeholder="Ask anything"
               voice={voice}
               call={
                 workspaceId
@@ -550,7 +561,7 @@ function Home() {
             </Text>
           ) : null}
           {sections.pinned.length > 0 ? (
-            <View style={{ marginTop: 48 }}>
+            <View style={{ marginTop: 28 }}>
               <SectionLabel>Pinned</SectionLabel>
               <SessionRowList
                 sessions={sections.pinned}
@@ -562,7 +573,7 @@ function Home() {
             </View>
           ) : null}
           {sections.recent.length > 0 ? (
-            <View style={{ marginTop: sections.pinned.length > 0 ? 28 : 48 }}>
+            <View style={{ marginTop: 28 }}>
               <SectionLabel>Recent</SectionLabel>
               <SessionRowList
                 sessions={sections.recent}
@@ -573,7 +584,7 @@ function Home() {
               />
             </View>
           ) : null}
-          {sections.pinned.length + sections.recent.length > 0 ? <AllSessionsRow /> : null}
+          {hasChats ? <AllSessionsRow /> : null}
         </ScrollView>
       </TabScreen>
       <ModelPickerSheet
