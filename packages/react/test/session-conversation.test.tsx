@@ -161,9 +161,10 @@ test("an embedded local draft sends a plain message without touching the server 
     expect(sends.mock.calls[0]?.[0]).not.toHaveProperty("model");
     const input = view.container.querySelector("textarea")!;
     expect(input.value).toBe("");
-    await actRun(() =>
-      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })),
-    );
+    await actRun(() => {
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    });
     expect(recalls).not.toHaveBeenCalled();
     expect(draftCalls).toEqual([]);
   } finally {
