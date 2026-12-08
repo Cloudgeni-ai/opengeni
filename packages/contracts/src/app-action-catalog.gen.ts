@@ -7410,8 +7410,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces",
     "request": [],
+    "query": [
+      "cursor",
+      "limit",
+      "view"
+    ],
     "response": [
-      "Workspace"
+      "Workspace",
+      "WorkspaceListPage"
     ]
   },
   {

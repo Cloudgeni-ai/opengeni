@@ -7437,6 +7437,21 @@ export type Workspace = {
   updatedAt: string;
 };
 
+/**
+ * One page of the caller's workspaces, newest first. Pass `nextCursor` back
+ * as `cursor` for the next page; null means there are no more.
+ */
+export type WorkspaceListPage = {
+  workspaces: Workspace[];
+  nextCursor: string | null;
+};
+
+export type WorkspaceListPageOptions = {
+  /** Workspaces per page, 1 to 200; the API's default is 100. */
+  limit?: number;
+  cursor?: string;
+};
+
 export type WorkspaceDefaultExecutionTarget =
   | { kind: "managed" }
   | { kind: "machine"; targetSandboxId: string };
