@@ -67,7 +67,7 @@ export const recordingEventTypeValues = [
   "recording.speakers.updated",
   // Migration 0954.
   "recording.notes.updated",
-  // Migration 1886.
+  // Migration 1918.
   "recording.images.updated",
   "recording.deleted",
 ] as const;
@@ -513,7 +513,7 @@ export const recordingShares = pgTable(
   ],
 );
 
-// Migration 1886. Images pinned to a moment of a meeting; their bytes are in
+// Migration 1918. Images pinned to a moment of a meeting; their bytes are in
 // object storage at `objectKey`, pending until the API confirmed the upload.
 export const recordingImageSourceValues = ["camera", "screenshot", "upload"] as const;
 export const recordingImageStateValues = ["pending", "uploaded"] as const;

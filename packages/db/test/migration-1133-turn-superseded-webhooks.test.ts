@@ -32,7 +32,7 @@ test("1133 lists turn.superseded wherever the turn types are listed", () => {
     migration,
   )?.[1];
   // App data types came later (1519_app_change_events, its own test), and so
-  // did meeting images (1886_recording_images).
+  // did meeting images (1918_recording_images).
   const later = new Set<string>(["recording.images.updated"]);
   for (const type of WORKSPACE_WEBHOOK_EVENT_TYPES) {
     if (!type.startsWith("app.") && !later.has(type)) {

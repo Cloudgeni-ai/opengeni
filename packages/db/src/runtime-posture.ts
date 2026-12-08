@@ -2470,7 +2470,7 @@ export const FORCE_RLS_TABLES = [
   "promotion_machine_proofs",
   "recording_chunks",
   "recording_events",
-  // 1886_recording_images: images pinned to a moment of a meeting.
+  // 1918_recording_images: images pinned to a moment of a meeting.
   "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
@@ -2945,7 +2945,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
   "recording_chunks",
-  // 1886_recording_images: images of a meeting (the recorder adds and removes them).
+  // 1918_recording_images: images of a meeting (the recorder adds and removes them).
   "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
