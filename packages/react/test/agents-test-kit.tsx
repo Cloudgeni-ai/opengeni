@@ -240,11 +240,11 @@ export function fakeAgentsClient(
       request: { events?: { triggers: Record<string, unknown>[] } },
     ) {
       calls.push(["updateScheduledTask", workspaceId, id, request]);
-      const task = (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id) as {
-        events?: { triggers: Record<string, unknown>[] };
-      };
+      const tasks = options.tasks ?? [];
+      const at = tasks.findIndex((entry) => (entry as { id: string }).id === id);
+      const task = tasks[at] as { events?: { triggers: Record<string, unknown>[] } };
       // Saved events keep what the server adds to each trigger (its source's kind).
-      return request.events
+      const saved = request.events
         ? {
             ...task,
             events: {
@@ -257,6 +257,12 @@ export function fakeAgentsClient(
             },
           }
         : task;
+      // The fake keeps it, as the server does: a later read sees this save.
+      if (at >= 0) tasks[at] = saved;
+      return saved;
+    },
+    async getScheduledTask(_workspaceId: string, id: string) {
+      return (options.tasks ?? []).find((entry) => (entry as { id: string }).id === id);
     },
     async deleteScheduledTask(workspaceId: string, id: string) {
       calls.push(["deleteScheduledTask", workspaceId, id]);

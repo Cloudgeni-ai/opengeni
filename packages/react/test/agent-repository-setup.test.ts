@@ -120,7 +120,12 @@ test("leaving a repository out changes only that repository, event by event", ()
       {
         sourceId: "source-gh",
         eventTypes: ["pull_request.opened"],
-        conditions: [DRAFT, { field: FIELD, op: "not_in", value: ["acme/web", "acme/infra"] }],
+        // The saved exclusion stays as it is; the new one sits beside it.
+        conditions: [
+          DRAFT,
+          { field: FIELD, op: "not_equals", value: "acme/web" },
+          { field: FIELD, op: "not_in", value: ["acme/infra"] },
+        ],
         includeOwnEvents: false,
       },
     ],
@@ -170,15 +175,53 @@ test("each event keeps its own exclusions when one repository changes", () => {
   expect(conditions("put_back_all")).toEqual([[], []]);
 });
 
-test("an event that already leaves out as many repositories as a condition holds takes no more", () => {
-  const names = Array.from(
-    { length: AGENT_REPOSITORIES_LEFT_OUT_MAX },
-    (_, index) => `acme/r${index}`,
-  );
-  const full = trigger("full", "pull requests", [[{ field: FIELD, op: "not_in", value: names }]]);
-  expect(agentTriggerCanLeaveOut(full.task, "acme/api")).toBe(false);
+test("exclusion lists are changed in place, each within the size the API allows", () => {
+  const names = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `acme/${prefix}${index}`);
+  // Two lists of 26: together more than one list may hold.
+  const two = trigger("two", "pull requests", [
+    [
+      { field: FIELD, op: "not_in", value: names("a", 26) },
+      { field: FIELD, op: "not_in", value: names("b", 26) },
+    ],
+  ]);
+  const reset = agentTriggerEventsWith(two.task, { putBack: "acme/a0" }).triggers[0]!.conditions;
+  expect(reset.map((condition) => (condition.value as string[]).length)).toEqual([25, 26]);
+  expect(reset[1]).toEqual({ field: FIELD, op: "not_in", value: names("b", 26) });
+  // A full list takes no more: the repository goes into a list of its own.
+  const full = trigger("full", "pull requests", [
+    [{ field: FIELD, op: "not_in", value: names("r", AGENT_REPOSITORIES_LEFT_OUT_MAX) }],
+  ]);
+  expect(agentTriggerCanLeaveOut(full.task, "acme/api")).toBe(true);
+  expect(
+    agentTriggerEventsWith(full.task, { leaveOut: "acme/api" }).triggers[0]!.conditions,
+  ).toEqual([
+    { field: FIELD, op: "not_in", value: names("r", AGENT_REPOSITORIES_LEFT_OUT_MAX) },
+    { field: FIELD, op: "not_in", value: ["acme/api"] },
+  ]);
+  // No list has room and the event has as many conditions as it may: refused.
+  const packed = trigger("packed", "pull requests", [
+    Array.from({ length: 16 }, (_, index) => ({
+      field: FIELD,
+      op: "not_in" as const,
+      value: names(`p${index}-`, AGENT_REPOSITORIES_LEFT_OUT_MAX),
+    })),
+  ]);
+  expect(agentTriggerCanLeaveOut(packed.task, "acme/api")).toBe(false);
   // One it already leaves out changes nothing, so it fits.
-  expect(agentTriggerCanLeaveOut(full.task, "acme/r0")).toBe(true);
+  expect(agentTriggerCanLeaveOut(packed.task, "acme/p0-0")).toBe(true);
+});
+
+test("a repository left out of one of two events that read the same is still different", () => {
+  // Opens and closes are both "pull requests"; only opens leave acme/api out.
+  const same = trigger("same", "pull requests", [
+    [{ field: FIELD, op: "not_in", value: ["acme/api"] }],
+    [],
+  ]);
+  const [api, web] = agentRepositorySetups(REPOSITORIES, [same]);
+  expect(same.short("acme/api")).toBe(same.short());
+  expect([api!.different, api!.resettable, api!.note]).toEqual([true, true, "Some events off"]);
+  expect([web!.different, web!.resettable, web!.note]).toEqual([false, false, ""]);
 });
 
 test("a trigger narrowed by any repository condition is a repository's own, where the server would fire it", () => {

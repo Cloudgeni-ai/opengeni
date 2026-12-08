@@ -6,6 +6,7 @@
  * narrowed to chosen repositories). Nothing is stored beyond the triggers
  * themselves. Pure.
  */
+import { EVENT_TRIGGER_CONDITIONS_MAX } from "@opengeni/contracts";
 import type { ScheduledTask, UpdateScheduledTaskRequest } from "@opengeni/sdk";
 
 import { AGENT_TRIGGER_REPOSITORY_FIELD } from "./agent-trigger-model";
@@ -73,10 +74,56 @@ export function agentTriggerLeftOutAnywhere(task: Pick<Task, "events">): string[
   return [...new Set(leftOutOfEach(task).flat())];
 }
 
-/** Whether one more repository can be left out: no GitHub event that would gain it is already full. */
+/**
+ * One GitHub event's conditions with a repository left out: unchanged when
+ * a condition already excludes it, else added to the first `not_in` with
+ * room, else as a condition of its own. Null when neither fits (every list
+ * is full and the event has as many conditions as it may).
+ */
+function conditionsLeavingOut(
+  conditions: readonly Condition[],
+  fullName: string,
+): Condition[] | null {
+  const saved = conditions.map((condition) => ({ ...condition }));
+  const excluded = conditions.filter(leavesOut);
+  if (excluded.some((condition) => repositoryConditionNames(condition).includes(fullName))) {
+    return saved;
+  }
+  const roomy = conditions.findIndex(
+    (condition) =>
+      leavesOut(condition) &&
+      condition.op === "not_in" &&
+      repositoryConditionNames(condition).length < AGENT_REPOSITORIES_LEFT_OUT_MAX,
+  );
+  if (roomy >= 0) {
+    return saved.map((condition, index) =>
+      index === roomy
+        ? { ...condition, value: [...repositoryConditionNames(condition), fullName] }
+        : condition,
+    );
+  }
+  if (conditions.length >= EVENT_TRIGGER_CONDITIONS_MAX) return null;
+  return [...saved, { field: AGENT_TRIGGER_REPOSITORY_FIELD, op: "not_in", value: [fullName] }];
+}
+
+/**
+ * One GitHub event's conditions with a repository put back: it is removed
+ * from each exclusion that names it, in place, and an exclusion left empty is
+ * dropped. Every other condition, and every other repository, stays as saved.
+ */
+function conditionsPuttingBack(conditions: readonly Condition[], fullName: string): Condition[] {
+  return conditions.flatMap((condition) => {
+    const names = leavesOut(condition) ? repositoryConditionNames(condition) : [];
+    if (!names.includes(fullName)) return [{ ...condition }];
+    const rest = names.filter((name) => name !== fullName);
+    return rest.length > 0 ? [{ ...condition, op: "not_in", value: rest }] : [];
+  });
+}
+
+/** Whether one more repository can be left out of every GitHub event of the trigger. */
 export function agentTriggerCanLeaveOut(task: Pick<Task, "events">, fullName: string): boolean {
-  return leftOutOfEach(task).every(
-    (names) => names.includes(fullName) || names.length < AGENT_REPOSITORIES_LEFT_OUT_MAX,
+  return gitHubListens(task).every(
+    (listen) => conditionsLeavingOut(listen.conditions, fullName) !== null,
   );
 }
 
@@ -97,10 +144,11 @@ export type AgentRepositoryChange =
   | "put_back_all";
 
 /**
- * A trigger's events for a save that changes one repository: each GitHub
- * event keeps its own exclusions and only the named repository is added to
- * or removed from them, so an event that leaves out another repository still
- * does. An event the change doesn't touch is sent exactly as saved.
+ * A trigger's events for a save that changes one repository: only the named
+ * repository is added to or removed from each GitHub event, in the condition
+ * that holds it, so every other exclusion stays exactly as saved (an event
+ * may hold several exclusion lists, each within the size the API allows). An
+ * event the change doesn't touch is sent as saved.
  *
  * Only the triggers are sent. The run policy (runs per hour, run once, one
  * run per subject, the quiet period) is left out on purpose: the server keeps
@@ -111,38 +159,29 @@ export function agentTriggerEventsWith(
   task: Pick<Task, "events">,
   change: AgentRepositoryChange,
 ): NonNullable<UpdateScheduledTaskRequest["events"]> {
+  const changed = (conditions: readonly Condition[]): Condition[] => {
+    if (change === "put_back_all") {
+      return conditions.filter((condition) => !leavesOut(condition)).map((each) => ({ ...each }));
+    }
+    if ("putBack" in change) return conditionsPuttingBack(conditions, change.putBack);
+    // No room is refused before the save (agentTriggerCanLeaveOut); as saved otherwise.
+    return (
+      conditionsLeavingOut(conditions, change.leaveOut) ??
+      conditions.map((condition) => ({ ...condition }))
+    );
+  };
   return {
-    triggers: (task.events?.triggers ?? []).map((trigger) => {
-      const saved = trigger.conditions.map((condition) => ({ ...condition }));
-      const before = [
-        ...new Set(trigger.conditions.filter(leavesOut).flatMap(repositoryConditionNames)),
-      ];
-      const after =
-        change === "put_back_all"
-          ? []
-          : "putBack" in change
-            ? before.filter((name) => name !== change.putBack)
-            : before.includes(change.leaveOut)
-              ? before
-              : [...before, change.leaveOut];
-      const changed = trigger.sourceKind === "github" && after.length !== before.length;
-      return {
-        sourceId: trigger.sourceId,
-        eventTypes: [...trigger.eventTypes],
-        conditions: changed
-          ? [
-              ...saved.filter((condition) => !leavesOut(condition)),
-              ...(after.length > 0
-                ? [{ field: AGENT_TRIGGER_REPOSITORY_FIELD, op: "not_in" as const, value: after }]
-                : []),
-            ]
-          : saved,
-        includeOwnEvents: trigger.includeOwnEvents,
-        ...(trigger.arguments && Object.keys(trigger.arguments).length > 0
-          ? { arguments: { ...trigger.arguments } }
-          : {}),
-      };
-    }),
+    triggers: (task.events?.triggers ?? []).map((trigger) => ({
+      sourceId: trigger.sourceId,
+      eventTypes: [...trigger.eventTypes],
+      conditions: (trigger.sourceKind === "github"
+        ? changed(trigger.conditions)
+        : trigger.conditions.map((condition) => ({ ...condition }))) as typeof trigger.conditions,
+      includeOwnEvents: trigger.includeOwnEvents,
+      ...(trigger.arguments && Object.keys(trigger.arguments).length > 0
+        ? { arguments: { ...trigger.arguments } }
+        : {}),
+    })),
   };
 }
 
@@ -167,7 +206,11 @@ export interface AgentRepositorySetup<R extends AgentRepositoryTrigger = AgentRe
   different: boolean;
   /** A shared trigger excludes it from at least one event, so Reset has something to put back. */
   resettable: boolean;
-  /** What a different repository's row says: "Mentions only", "Off". Empty when it follows all repositories. */
+  /**
+   * What a different repository's row says: "Mentions only", "Off", or "Some
+   * events off" when only part of a trigger leaves it out and its words don't
+   * change. Empty when it follows all repositories.
+   */
   note: string;
 }
 
@@ -212,10 +255,17 @@ export function agentRepositorySetups<R extends AgentRepositoryTrigger>(
     const resettable = sharedTriggers.some(({ task }) =>
       agentTriggerLeftOutAnywhere(task).includes(fullName),
     );
-    // A shared trigger can also leave it out of only some of its events.
-    const different =
-      own.length > 0 ||
-      shared.some(({ trigger, leftOut }) => leftOut || trigger.short(fullName) !== trigger.short());
+    // Left out of a shared trigger, or of only some of its events, or with a
+    // trigger of its own. Never read from the words: two events can share them.
+    const different = own.length > 0 || resettable;
+    // Every shared trigger still reaches it and reads the same here as for
+    // all repositories, yet some event of one leaves it out: the words can't
+    // say which, so the note says only that.
+    const partlyOff =
+      own.length === 0 &&
+      shared.every(
+        ({ trigger, leftOut }) => !leftOut && trigger.short(fullName) === trigger.short(),
+      );
     const starts = [
       ...shared.filter((entry) => !entry.leftOut).map((entry) => entry.trigger),
       ...own,
@@ -226,12 +276,14 @@ export function agentRepositorySetups<R extends AgentRepositoryTrigger>(
       own,
       different,
       resettable,
-      note: different
-        ? noteOf(
-            starts.map((trigger) => trigger.short(fullName)),
-            "Off",
-          )
-        : "",
+      note: !different
+        ? ""
+        : partlyOff
+          ? "Some events off"
+          : noteOf(
+              starts.map((trigger) => trigger.short(fullName)),
+              "Off",
+            ),
     };
   });
 }

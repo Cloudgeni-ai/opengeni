@@ -1553,7 +1553,26 @@ test("the agent page's Repositories: one repository's change keeps other exclusi
     },
     agentConfig: { agentId: agent.id },
   };
-  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks: [both] });
+  // Someone else's shared trigger that leaves acme/web out: this viewer can't change it.
+  const theirs = {
+    ...both,
+    id: "eeeeeeee-eeee-4eee-8eee-000000000022",
+    name: "Reviewer: Review when labelled",
+    ownerSubjectId: "user-kari",
+    events: {
+      ...both.events,
+      once: false,
+      completedAt: null,
+      triggers: [
+        listen(
+          ["pull_request.labeled"],
+          [{ field: "data.repository.full_name", op: "not_in", value: ["acme/web"] }],
+        ),
+      ],
+    },
+  };
+  const tasks: object[] = [both, theirs];
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks });
   const container = await render(
     <AgentsTestHost
       context={appContext(client, {
@@ -1563,6 +1582,7 @@ test("the agent page's Repositories: one repository's change keeps other exclusi
         githubRepos: [
           { id: 1, fullName: "acme/api" },
           { id: 2, fullName: "acme/infra" },
+          { id: 3, fullName: "acme/web" },
         ],
       })}
     >
@@ -1573,6 +1593,10 @@ test("the agent page's Repositories: one repository's change keeps other exclusi
   const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   const row = (name: string) =>
     section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
+  // acme/web is left out only of a trigger this viewer can't change: nothing to reset.
+  await act(async () => button(section, "Set up acme/web").click());
+  expect(button(row("acme/web"), "Reset to default").disabled).toBe(true);
+  await act(async () => button(section, "Set up acme/web").click());
   const saved = () =>
     client.calls
       .filter((call) => call[0] === "updateScheduledTask")
@@ -1606,6 +1630,39 @@ test("the agent page's Repositories: one repository's change keeps other exclusi
     ],
   ]);
   expect(Object.keys(saved()[1]!)).toEqual(["triggers"]);
+
+  // Meanwhile another tab left acme/web out of the same trigger. This page
+  // hasn't loaded that, yet its next change keeps it: it starts from the
+  // trigger as the server has it.
+  const server = tasks[0] as typeof both;
+  tasks[0] = {
+    ...server,
+    events: {
+      ...server.events,
+      triggers: server.events.triggers.map((each) => ({
+        ...each,
+        conditions: [
+          ...each.conditions.filter(
+            (condition) => (condition as { field: string }).field !== "data.repository.full_name",
+          ),
+          { field: "data.repository.full_name", op: "not_in", value: ["acme/api", "acme/web"] },
+        ],
+      })),
+    },
+  };
+  await act(async () => row("acme/infra").querySelector<HTMLElement>("[role='switch']")!.click());
+  await flush();
+  expect(
+    saved()[2]!.triggers.map(
+      (each) =>
+        (each.conditions as { field: string; value: unknown }[]).find(
+          (condition) => condition.field === "data.repository.full_name",
+        )?.value,
+    ),
+  ).toEqual([
+    ["acme/api", "acme/web", "acme/infra"],
+    ["acme/api", "acme/web", "acme/infra"],
+  ]);
 });
 
 test("an agent with no GitHub trigger shows no Repositories section", async () => {

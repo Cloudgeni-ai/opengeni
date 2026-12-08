@@ -770,14 +770,22 @@ repositories that include this one, each with **Open**; **Reset to default**,
 which puts the repository back into every shared trigger the viewer may
 change, including one that excludes it from only some of its events; and
 **Add trigger**, which opens the Add trigger dialog with this repository
-already chosen. A change touches one repository only: each GitHub event keeps
-the other repositories it excludes (`agentTriggerEventsWith`). The save sends
-the triggers alone, never the run policy, because the server keeps an absent
-field and sending `once` again would re-arm a run-once trigger that already
-ran. Nothing is stored beyond the triggers: whoever may remove a trigger may
+already chosen. A change touches one repository only: it is added to or
+removed from the exclusion list that holds it, in place, so each GitHub event
+keeps the other repositories it excludes and no list outgrows 50 names
+(`agentTriggerEventsWith`; a full list gets a second one beside it). The
+change is applied to the trigger as freshly read from the server, not as the
+page loaded it, so a change made meanwhile in another tab to a different
+repository is kept; the update itself is still a whole-trigger replacement
+with no revision check, so two saves in the same instant can still lose one.
+The save sends the triggers alone, never the run policy, because the server
+keeps an absent field and sending `once` again would re-arm a run-once
+trigger that already ran. Reset is offered only when the viewer may change a
+trigger it would touch. Nothing is stored beyond the triggers: whoever may remove a trigger may
 change where it works. A repository that is left out
 somewhere or has a trigger of its own shows a dot and what starts it there
-("Mentions only", "Off"); one that follows All repositories shows nothing.
+("Mentions only", "Off", or "Some events off" when only part of a trigger
+leaves it out); one that follows All repositories shows nothing.
 The trigger's own sentence says "except in acme/infra". Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
