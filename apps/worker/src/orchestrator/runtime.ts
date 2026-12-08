@@ -32,6 +32,7 @@ import {
   PostgresTurnRunner,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
+  orchestratorProcessLeads,
   repeatOrchestratorCheck,
   reportOrchestratorOverdueWork,
   startOrchestratorActivation,
@@ -273,10 +274,12 @@ async function createActiveOrchestratorWorkerRuntime(
     /** The Temporal worker connection is already up (an engine started in place). */
     temporalWorkerConnected?: boolean;
     /**
-     * Started only because workspaces are listed to run on Postgres (§3.1):
-     * the process never writes the cutover marker, which would start the
-     * engine in every process for good.
+     * Started in place by the dormant check (the marker or listed
+     * workspaces): the process never writes the cutover marker, so a cleared
+     * marker stays cleared (§3).
      */
+    inPlace?: boolean;
+    /** Started only because workspaces are listed to run on Postgres (§3.1). */
     workspacesOnly?: boolean;
   },
   engines: OrchestratorEngines,
@@ -284,7 +287,7 @@ async function createActiveOrchestratorWorkerRuntime(
   const { role, settings, db, observability } = input;
   const transitional = engines.temporal;
   const workspacesOnly = input.workspacesOnly === true;
-  if (role === "control" && !workspacesOnly) {
+  if (role === "control" && !input.inPlace) {
     const marker = await recordOrchestratorCutoverMarker(db);
     if (engines.primary === "postgres" && (!marker.existed || !marker.temporalEngineSeen)) {
       await reportMissingDrainPhase({ settings, db, marker, observability });
@@ -306,7 +309,7 @@ async function createActiveOrchestratorWorkerRuntime(
     if (!transitional || seenTimer || runtimeClosed) return;
     if (!temporalClientConnected || !temporalWorkerConnected) return;
     const seen = () =>
-      void recordOrchestratorTemporalEngineSeen(db, { createMarker: !workspacesOnly }).catch(
+      void recordOrchestratorTemporalEngineSeen(db, { createMarker: !input.inPlace }).catch(
         (error: unknown) => {
           observability?.warn?.(
             `Postgres orchestrator could not record that the Temporal engine runs: ${describeOrchestratorError(error)}`,
@@ -375,7 +378,9 @@ async function createActiveOrchestratorWorkerRuntime(
 
   // The drain check's gauge (docs/postgres-orchestrator.md §3): Temporal is
   // removable once every state reads 0. Not while only listed workspaces run
-  // on Postgres: Temporal stays the primary.
+  // on Postgres: Temporal stays the primary. One control worker reports it
+  // (the oldest live one; its two visibility counts and schedule listing
+  // would otherwise repeat in every control worker).
   if (role === "control" && temporalClient && observability?.setGauge && !workspacesOnly) {
     const client = temporalClient;
     const setGauge = observability.setGauge.bind(observability);
@@ -388,6 +393,7 @@ async function createActiveOrchestratorWorkerRuntime(
       });
     const drainGauge = async () => {
       try {
+        if (input.process && !(await orchestratorProcessLeads(db, input.process))) return;
         const counts = await orchestratorTemporalDrainCounts(db, { taskQueue: baseQueue });
         emit("start_owed", counts.startOwed);
         emit("handover_pending", counts.handoverPending);
@@ -763,7 +769,7 @@ async function createDormantOrchestratorWorkerRuntime(
     logAttributes: { role: input.role },
     open: async (by) =>
       await createActiveOrchestratorWorkerRuntime(
-        { ...input, temporalWorkerConnected, workspacesOnly: by === "workspaces" },
+        { ...input, temporalWorkerConnected, inPlace: true, workspacesOnly: by === "workspaces" },
         { ...engines, postgres: true },
       ),
     started: (runtime) => resolveActivated(runtime),

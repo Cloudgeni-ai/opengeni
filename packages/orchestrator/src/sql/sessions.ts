@@ -1148,6 +1148,39 @@ export async function recordOrchestratorCutoverMarker(
   return { existed: row?.existed === true, temporalEngineSeen: row?.temporal_engine_seen === true };
 }
 
+export type OrchestratorCutoverMarkerClear =
+  | { cleared: true }
+  | { cleared: false; reason: "absent" | "postgres_primary" }
+  | { cleared: false; reason: "owned_work"; owned: OrchestratorPostgresOwnedWork };
+
+/**
+ * Remove the cutover marker after a rollback to Temporal, so processes
+ * stop the Postgres engine at their next check. Refuses while a
+ * Postgres-primary process ran within `postgresPrimaryWithinMs` or Postgres
+ * owns open work. Operator-only: the runtime role cannot delete it.
+ */
+export async function clearOrchestratorCutoverMarker(
+  db: Database,
+  input: { postgresPrimaryWithinMs?: number } = {},
+): Promise<OrchestratorCutoverMarkerClear> {
+  const withinMs = input.postgresPrimaryWithinMs ?? 2 * 60_000;
+  return await db.transaction(async (tx) => {
+    const [marker] = await rawRows<{ primary: boolean }>(
+      tx,
+      sql`select coalesce(postgres_primary_seen_at > now() - ${withinMs} * interval '1 millisecond', false) as primary
+        from orchestrator_cutover_marker for update`,
+    );
+    if (!marker) return { cleared: false, reason: "absent" } as const;
+    if (marker.primary) return { cleared: false, reason: "postgres_primary" } as const;
+    const owned = await orchestratorPostgresOwnedWork(tx);
+    if (orchestratorPostgresOwnedTotal(owned) > 0) {
+      return { cleared: false, reason: "owned_work", owned } as const;
+    }
+    await rawRows(tx, sql`delete from orchestrator_cutover_marker returning singleton`);
+    return { cleared: true } as const;
+  });
+}
+
 /**
  * A Postgres-primary process runs the schedule handover sweep (refreshed on
  * every pass): Temporal-primary sweeps defer to it (docs/postgres-orchestrator.md §3).
@@ -1478,9 +1511,10 @@ export async function recordOrchestratorTemporalEngineSeen(
   db: Database,
   options: {
     /**
-     * Create the marker when it does not exist (default). A process running
-     * the Postgres engine only for listed workspaces (§3.1) passes false: the
-     * marker would start the engine in every process, for good.
+     * Create the marker when it does not exist (default). A process that
+     * started the engine in place (for the marker or listed workspaces)
+     * passes false: only a process whose settings run the engine keeps the
+     * marker alive, so a cleared marker stays cleared.
      */
     createMarker?: boolean;
   } = {},

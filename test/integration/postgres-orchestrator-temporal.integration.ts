@@ -12,8 +12,10 @@ import {
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
+import { clearOrchestratorCutoverMarker } from "@opengeni/orchestrator/operator";
 import {
   createOrchestratorSessionRouter,
+  orchestratorEngineActivation,
   orchestratorPostgresOwnedWork,
   orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
@@ -1024,7 +1026,7 @@ suite("in-place activation of a control worker, with Temporal", () => {
     await apiBoss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
   });
 
-  test("the marker appearing mid-run starts the job lanes too, and the Temporal engine is recorded only once its worker is connected", async () => {
+  test("the marker appearing mid-run starts the job lanes too, the Temporal engine is recorded only once its worker is connected, and marker clear stops it again", async () => {
     const db = inPlace.client!.db;
     const schema = inPlace.shared!.schema;
     const admin = inPlace.shared!.admin;
@@ -1117,6 +1119,23 @@ suite("in-place activation of a control worker, with Temporal", () => {
       expect(await seenAt()).toBeNull();
       runtime!.worker.temporalWorkerConnected!();
       await waitFor(async () => (await seenAt()) !== null, { timeoutMs: 10_000 });
+      // The operator clears the marker once the job finished (nothing left on
+      // Postgres): the engine and its job lanes stop at the next check, and
+      // this process, which only started in place, never writes it again.
+      const operator = createDb(inPlace.shared!.adminUrl, { max: 1, searchPath: schema });
+      try {
+        await waitFor(async () => (await clearOrchestratorCutoverMarker(operator.db)).cleared, {
+          timeoutMs: 20_000,
+        });
+      } finally {
+        await operator.close();
+      }
+      await waitFor(() => lines.some((line) => line.includes("stopping it in this process")), {
+        timeoutMs: 10_000,
+      });
+      expect(closed).toBe(1);
+      await Bun.sleep(500);
+      expect((await orchestratorEngineActivation(db)).marker).toBe(false);
     } finally {
       target.shutdown();
       await running;

@@ -207,6 +207,27 @@ export async function deregisterOrchestratorProcess(
   }
 }
 
+/**
+ * Whether `process` is the oldest live control process running the engine,
+ * the one that reports deployment-wide gauges. Sticky: a newer process never
+ * takes over from a live one, so no other process keeps a stale value. True
+ * when the process is not registered yet (or before migration 1899).
+ */
+export async function orchestratorProcessLeads(
+  db: Database,
+  process: OrchestratorProcess,
+): Promise<boolean> {
+  const [row] = await rawRows<{ leads: boolean }>(
+    db,
+    sql`select not exists (select 1 from orchestrator_processes p, orchestrator_processes me
+        where me.process_id = ${process.processId}
+          and p.role = 'control' and p.engine_running and p.process_id <> me.process_id
+          and p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
+          and (p.started_at, p.process_id) < (me.started_at, me.process_id)) as leads`,
+  );
+  return row?.leads !== false;
+}
+
 export type OrchestratorProcessRow = OrchestratorProcess & {
   engineRunning: boolean;
   listReadAtMs: number | null;

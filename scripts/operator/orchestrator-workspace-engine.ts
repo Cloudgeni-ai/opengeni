@@ -6,6 +6,12 @@
  *
  *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal
  *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts status [workspaceId]
+ *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts marker clear
+ *
+ * `marker clear` removes the cutover marker after a rollback to Temporal
+ * (docs/postgres-orchestrator.md §3), so DRAIN=auto processes stop the
+ * Postgres engine again; it refuses while Postgres is primary anywhere or
+ * still owns work.
  *
  * Preconditions: every API and worker runs this release with
  * OPENGENI_ORCHESTRATOR_DRAIN=auto (the default). Processes of this release
@@ -19,14 +25,18 @@ import { createDb, type Database } from "@opengeni/db";
 import {
   listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
+  orchestratorOwnedWorkText,
   orchestratorProcessAcknowledged,
   orchestratorWorkspaceWork,
   type OrchestratorWorkspaceEngineRow,
 } from "@opengeni/orchestrator";
-import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
+import {
+  clearOrchestratorCutoverMarker,
+  requestOrchestratorWorkspaceEngine,
+} from "@opengeni/orchestrator/operator";
 
 const USAGE =
-  "usage: orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal | status [workspaceId]";
+  "usage: orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal | status [workspaceId] | marker clear";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function runWorkspaceEngineCommand(
@@ -35,6 +45,11 @@ export async function runWorkspaceEngineCommand(
   print: (line: string) => void = console.log,
 ): Promise<void> {
   const [command, workspaceId, engine] = argv;
+  if (command === "marker") {
+    if (workspaceId !== "clear" || argv.length !== 2) throw new Error(USAGE);
+    await clearMarker(db, print);
+    return;
+  }
   if (workspaceId !== undefined && !UUID.test(workspaceId)) throw new Error(USAGE);
   if (command === "move") {
     if (!workspaceId || (engine !== "postgres" && engine !== "temporal")) throw new Error(USAGE);
@@ -75,6 +90,25 @@ export async function runWorkspaceEngineCommand(
     return;
   }
   throw new Error(USAGE);
+}
+
+async function clearMarker(db: Database, print: (line: string) => void): Promise<void> {
+  const result = await clearOrchestratorCutoverMarker(db);
+  if (result.cleared) {
+    print(
+      "Cutover marker cleared. Processes with OPENGENI_ORCHESTRATOR_DRAIN=auto stop the Postgres engine at their next check (within 30 s) unless workspaces are listed; processes with DRAIN=true keep it until they run with DRAIN=auto.",
+    );
+    return;
+  }
+  if (result.reason === "absent") {
+    print("There is no cutover marker: nothing to clear.");
+    return;
+  }
+  throw new Error(
+    result.reason === "postgres_primary"
+      ? `Refusing to clear the cutover marker: a process ran with OPENGENI_ORCHESTRATOR=postgres in the last 2 minutes. Roll out OPENGENI_ORCHESTRATOR=temporal everywhere first ("Rollback" in docs/postgres-orchestrator.md §3).`
+      : `Refusing to clear the cutover marker: Postgres still owns ${orchestratorOwnedWorkText(result.owned)}. Wait until the Postgres-owned drain check reads 0 (docs/postgres-orchestrator.md §3).`,
+  );
 }
 
 async function printStatus(

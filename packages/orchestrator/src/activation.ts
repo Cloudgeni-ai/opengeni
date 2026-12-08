@@ -52,8 +52,8 @@ export type OrchestratorActivation<R> = {
  * place through `open` once the marker exists or a workspace is listed. Each
  * check also registers the process (orchestrator_processes, engine not
  * running), so moves to Postgres wait until its engine runs.
- * Started for listed workspaces only, it stops again once the list is empty
- * and Postgres owns nothing. Mode `drain_disabled`
+ * It stops again once the marker is gone (marker clear, §3), the list is
+ * empty and Postgres owns nothing. Mode `drain_disabled`
  * (OPENGENI_ORCHESTRATOR_DRAIN=false) never starts it and logs an error
  * while Postgres still owns open work.
  */
@@ -83,7 +83,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   const attributes = { surface: SURFACE, ...input.logAttributes };
   const every = `every ${Math.round(recheckMs / 1000)} s`;
   let active: R | undefined;
-  let activatedBy: "marker" | "workspaces" | undefined;
   let activating: Promise<void> | null = null;
   let closed = false;
   let consecutiveFailures = 0;
@@ -121,7 +120,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           return;
         }
         active = runtime;
-        activatedBy = by;
         consecutiveFailures = 0;
         observability?.warn?.(
           `${by === "marker" ? "Postgres orchestrator cutover marker appeared" : "Workspaces are listed to run on the Postgres orchestrator"}: started it in ${where}`,
@@ -137,35 +135,32 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       }
     });
 
-  // Started for listed workspaces only: the marker makes it permanent; an
-  // empty list with nothing left on Postgres stops it.
+  // No marker (never written or cleared), no listed workspace and nothing
+  // left on Postgres stops it.
   const recheckActive = () =>
     guarded(async () => {
-      if (activatedBy === "workspaces") {
-        try {
-          const activation = await orchestratorEngineActivation(db, { warn });
-          consecutiveFailures = 0;
-          listed = new Set(activation.workspaceIds);
-          markerSeen = activation.marker;
-          if (activation.marker) activatedBy = "marker";
-          else if (
-            activation.workspaceIds.length === 0 &&
-            orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
-          ) {
-            const runtime = active!;
-            observability?.warn?.(
-              `No workspace is listed to run on the Postgres orchestrator and it owns no work: stopping it in ${where}`,
-              attributes,
-            );
-            await input.beforeStop?.();
-            active = undefined;
-            activatedBy = undefined;
-            await runtime.close();
-            return;
-          }
-        } catch (error) {
-          reportFailure("workspace list check", error);
+      try {
+        const activation = await orchestratorEngineActivation(db, { warn });
+        consecutiveFailures = 0;
+        listed = new Set(activation.workspaceIds);
+        markerSeen = activation.marker;
+        if (
+          !activation.marker &&
+          activation.workspaceIds.length === 0 &&
+          orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
+        ) {
+          const runtime = active!;
+          observability?.warn?.(
+            `No cutover marker and no workspace is listed to run on the Postgres orchestrator, and it owns no work: stopping it in ${where}`,
+            attributes,
+          );
+          await input.beforeStop?.();
+          active = undefined;
+          await runtime.close();
+          return;
         }
+      } catch (error) {
+        reportFailure("workspace list check", error);
       }
       await input.whileActive?.();
     });

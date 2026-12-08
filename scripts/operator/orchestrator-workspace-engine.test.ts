@@ -4,11 +4,16 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "@opengeni/db";
+import { sql } from "drizzle-orm";
 import {
   deregisterOrchestratorProcess,
   orchestratorEngineActivation,
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
+import {
+  recordOrchestratorCutoverMarker,
+  recordOrchestratorPostgresPrimarySeen,
+} from "@opengeni/orchestrator/testing";
 import { runWorkspaceEngineCommand } from "./orchestrator-workspace-engine";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
@@ -88,12 +93,57 @@ describe("orchestrator-workspace-engine", () => {
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
     expect(lines).toHaveLength(2);
-    await expect(runWorkspaceEngineCommand(operator!.db, ["move", "not-a-uuid", "postgres"])).rejects.toThrow(
-      "usage",
-    );
-    await expect(runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "mysql"])).rejects.toThrow(
-      "usage",
-    );
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", "not-a-uuid", "postgres"]),
+    ).rejects.toThrow("usage");
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "mysql"]),
+    ).rejects.toThrow("usage");
     await expect(runWorkspaceEngineCommand(operator!.db, ["drop"])).rejects.toThrow("usage");
+  });
+
+  test("marker clear refuses while Postgres is primary or owns work, then clears", async () => {
+    if (!client) return;
+    const db = client.db;
+    const admin = (statement: string) =>
+      shared!.admin.unsafe(statement.replaceAll("$schema", shared!.schema));
+    await admin(
+      `delete from $schema.orchestrator_sessions; delete from $schema.orchestrator_cutover_marker`,
+    );
+    const lines: string[] = [];
+    const print = (line: string) => void lines.push(line);
+    await runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print);
+    expect(lines).toEqual(["There is no cutover marker: nothing to clear."]);
+    await recordOrchestratorCutoverMarker(db);
+    await recordOrchestratorPostgresPrimarySeen(db);
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print),
+    ).rejects.toThrow("a process ran with OPENGENI_ORCHESTRATOR=postgres in the last 2 minutes");
+    await admin(`update $schema.orchestrator_cutover_marker set postgres_primary_seen_at = null`);
+    const sessionId = crypto.randomUUID();
+    await signalOrchestratorSession(db, {
+      sessionId,
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      workflowId: `session-${sessionId}`,
+      taskQueue: "opengeni-runs-ts",
+      kind: "queueChanged",
+      start: true,
+    });
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print),
+    ).rejects.toThrow("Postgres still owns 1 sessions");
+    // The runtime role cannot delete the marker.
+    await expect(
+      (async () => await db.execute(sql`delete from orchestrator_cutover_marker`))(),
+    ).rejects.toThrow();
+    await admin(`delete from $schema.orchestrator_sessions`);
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print);
+    expect(lines[0]).toStartWith("Cutover marker cleared.");
+    expect((await orchestratorEngineActivation(db)).marker).toBe(false);
+    await expect(runWorkspaceEngineCommand(operator!.db, ["marker", "drop"])).rejects.toThrow(
+      "usage",
+    );
   });
 });

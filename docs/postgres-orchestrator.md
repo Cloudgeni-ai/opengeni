@@ -412,7 +412,18 @@ select
 **Rollback** flips `OPENGENI_ORCHESTRATOR` back to `temporal`. The marker
 keeps the Postgres engine draining what it owns (`DRAIN=auto`); do not set
 `DRAIN=false` until the Postgres-owned drain check is 0. Schedules move back
-once no Postgres-primary API ran a sweep for two minutes.
+once no Postgres-primary API ran a sweep for two minutes. Then
+`orchestrator-workspace-engine.ts marker clear` removes the marker; it
+refuses while a Postgres-primary process ran in the last two minutes or the
+Postgres-owned drain check is above 0. `DRAIN=auto` processes stop the
+engine at their next check unless workspaces are listed (§3.1); `DRAIN=true`
+processes keep it until rolled out with `DRAIN=auto`. Only processes whose
+settings run the engine write the marker, so a cleared marker stays cleared
+until one starts again. Without the marker the missing-drain-phase warning
+(above) relies on the database evidence only.
+
+The Temporal-owned drain gauges come from one control worker: the oldest live
+one in `orchestrator_processes` running the engine.
 
 **Image rollback below this release.** Older releases run nothing Postgres
 owns. First roll out `OPENGENI_ORCHESTRATOR=temporal` with `DRAIN=auto` and

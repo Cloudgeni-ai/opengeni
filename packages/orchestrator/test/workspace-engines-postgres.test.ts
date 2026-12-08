@@ -10,6 +10,7 @@ import {
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,
   orchestratorProcessAcknowledged,
+  orchestratorProcessLeads,
   orchestratorTemporalPeekFence,
   type OrchestratorProcess,
   forgetSettledOrchestratorWorkspaces,
@@ -227,6 +228,29 @@ describe("orchestrator workspace engines", () => {
     expect(await seen()).toBeLessThan(5_000);
     await deregisterOrchestratorProcess(db, control);
     expect(await seen()).toBeNull();
+    await clear();
+  });
+
+  test("the oldest live control process with the engine leads, and a newer one never takes over", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const first = proc("control");
+    const second = proc("control");
+    const api = proc("api");
+    // Not registered yet: it reports (as every process did before the registry).
+    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
+    await Bun.sleep(20);
+    await registerOrchestratorProcess(db, second, { engineRunning: true, listReadAtMs: "now" });
+    await registerOrchestratorProcess(db, api, { engineRunning: true, listReadAtMs: "now" });
+    // Re-registration keeps the start time.
+    await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
+    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    expect(await orchestratorProcessLeads(db, second)).toBe(false);
+    // Once the leader is gone, the next oldest takes over.
+    await deregisterOrchestratorProcess(db, first);
+    expect(await orchestratorProcessLeads(db, second)).toBe(true);
     await clear();
   });
 
