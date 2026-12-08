@@ -52,8 +52,12 @@ const AGENT_REPOSITORIES_FOLD_AT = 8;
 /** The "All repositories" row's key among the open rows. */
 const ALL = "*";
 const CHANGE_REASON = "Only whoever added this trigger can change where it works.";
-const TRIGGER_NARROWED =
-  "This trigger now covers chosen repositories only. Check its setup here and try again.";
+/** The trigger was narrowed to chosen repositories since the page loaded; its row was refreshed. */
+class TriggerNarrowedError extends Error {
+  constructor() {
+    super("This trigger now covers chosen repositories only. Check its setup here and try again.");
+  }
+}
 const LEFT_OUT_FULL = `This trigger can't leave out more repositories (at most ${AGENT_REPOSITORIES_LEFT_OUT_MAX} in a list). Narrow it to chosen repositories instead.`;
 
 export function AgentRepositories({
@@ -115,7 +119,7 @@ export function AgentRepositories({
     const current = await client.getScheduledTask(workspaceId, task.id);
     if (!agentTriggerIsShared(current)) {
       onChanged(current);
-      throw new Error(TRIGGER_NARROWED);
+      throw new TriggerNarrowedError();
     }
     if (
       typeof how === "object" &&
@@ -151,9 +155,18 @@ export function AgentRepositories({
   /** Puts one repository, or every repository, back into each shared trigger the viewer may change. */
   const reset = (fullName: string | null) =>
     void run(`reset ${fullName ?? ALL}`, async () => {
+      // Every trigger gets its turn: one that fails doesn't keep the rest
+      // excluded. A trigger narrowed since the page loaded has nothing to put
+      // back (its row is refreshed), so it is passed over without a word.
+      let failure: unknown;
       for (const { task } of resets(fullName)) {
-        await change(task, fullName === null ? "put_back_all" : { putBack: fullName });
+        try {
+          await change(task, fullName === null ? "put_back_all" : { putBack: fullName });
+        } catch (error) {
+          if (!(error instanceof TriggerNarrowedError)) failure ??= error;
+        }
       }
+      if (failure !== undefined) throw failure;
     });
 
   const cog = (key: string, name: string, note: string, different: boolean) => (

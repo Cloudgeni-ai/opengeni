@@ -527,46 +527,60 @@ test("chosen repositories narrow only GitHub triggers; none chosen covers every 
   ]);
 });
 
-test("the full form's GitHub triggers start narrowed once, when first seen on GitHub", () => {
+test("the full form's GitHub triggers start narrowed when they come onto GitHub", () => {
   const github = { ...newEventTriggerDraft("github-source"), eventTypes: ["pull_request.opened"] };
   const unpicked = newEventTriggerDraft("");
   const events = { triggers: [github, unpicked], once: false, maxRunsPerHour: 20 };
-  const isGitHub = (trigger: { sourceId: string }) => trigger.sourceId === "github-source";
+  const onGitHub = (trigger: { sourceId: string }) => trigger.sourceId === "github-source";
   const repositoryOf = (trigger: { conditions: Parameters<typeof eventConditionFromDraft>[0][] }) =>
     trigger.conditions.map(eventConditionFromDraft);
+  const narrowed = [
+    { field: "data.repository.full_name", op: "equals" as const, value: "acme/api" },
+  ];
+  const none = new Set<string>();
 
   // None chosen: nothing to narrow, and nothing is marked seen.
-  expect(agentTriggerStartRepositoryEvents(events, isGitHub, [], new Set())).toEqual({
-    events,
-    seeded: [],
-  });
+  const unchosen = agentTriggerStartRepositoryEvents(events, onGitHub, [], none);
+  expect(unchosen.events).toBe(events);
+  expect(unchosen.seeded).toBe(none);
 
-  const first = agentTriggerStartRepositoryEvents(events, isGitHub, ["acme/api"], new Set());
-  expect(first.seeded).toEqual([github.key]);
-  expect(repositoryOf(first.events.triggers[0]!)).toEqual([
-    { field: "data.repository.full_name", op: "equals", value: "acme/api" },
-  ]);
+  const first = agentTriggerStartRepositoryEvents(events, onGitHub, ["acme/api"], none);
+  expect([...first.seeded]).toEqual([github.key]);
+  expect(repositoryOf(first.events.triggers[0]!)).toEqual(narrowed);
   expect(first.events.triggers[1]!.conditions).toEqual([]);
 
   // The person removes the condition: it stays removed.
-  const seen = new Set(first.seeded);
-  const again = agentTriggerStartRepositoryEvents(events, isGitHub, ["acme/api"], seen);
-  expect(again).toEqual({ events, seeded: [] });
+  const again = agentTriggerStartRepositoryEvents(events, onGitHub, ["acme/api"], first.seeded);
   expect(again.events).toBe(events);
+  expect(again.seeded).toBe(first.seeded);
 
   // A trigger whose GitHub source is picked later is narrowed then.
   const picked = { ...events, triggers: [github, { ...unpicked, sourceId: "github-source" }] };
-  const later = agentTriggerStartRepositoryEvents(picked, isGitHub, ["acme/api"], seen);
-  expect(later.seeded).toEqual([unpicked.key]);
+  const later = agentTriggerStartRepositoryEvents(picked, onGitHub, ["acme/api"], first.seeded);
+  expect([...later.seeded]).toEqual([github.key, unpicked.key]);
   expect(later.events.triggers[0]!.conditions).toEqual([]);
-  expect(repositoryOf(later.events.triggers[1]!)).toEqual([
-    { field: "data.repository.full_name", op: "equals", value: "acme/api" },
-  ]);
+  expect(repositoryOf(later.events.triggers[1]!)).toEqual(narrowed);
+
+  // Another source and back: the change cleared the conditions, so it is narrowed again.
+  const away = { ...events, triggers: [{ ...github, sourceId: "slack-source" }, unpicked] };
+  const left = agentTriggerStartRepositoryEvents(away, onGitHub, ["acme/api"], first.seeded);
+  expect(left.events).toBe(away);
+  expect([...left.seeded]).toEqual([]);
+  const back = agentTriggerStartRepositoryEvents(events, onGitHub, ["acme/api"], left.seeded);
+  expect(repositoryOf(back.events.triggers[0]!)).toEqual(narrowed);
+
+  // While its source isn't known yet, what was seen is kept and nothing new is narrowed.
+  const unknown = agentTriggerStartRepositoryEvents(events, () => null, ["acme/api"], first.seeded);
+  expect(unknown.events).toBe(events);
+  expect(unknown.seeded).toBe(first.seeded);
+  expect(agentTriggerStartRepositoryEvents(events, () => null, ["acme/api"], none).seeded).toBe(
+    none,
+  );
 
   // A trigger that already names repositories keeps its own condition.
-  const own = agentTriggerRepositoryEvents(events, isGitHub, ["acme/web"]);
-  const kept = agentTriggerStartRepositoryEvents(own, isGitHub, ["acme/api"], new Set());
-  expect(kept.seeded).toEqual([github.key]);
+  const own = agentTriggerRepositoryEvents(events, onGitHub, ["acme/web"]);
+  const kept = agentTriggerStartRepositoryEvents(own, onGitHub, ["acme/api"], none);
+  expect([...kept.seeded]).toEqual([github.key]);
   expect(kept.events).toBe(own);
 });
 

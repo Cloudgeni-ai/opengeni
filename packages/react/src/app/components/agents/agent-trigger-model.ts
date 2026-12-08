@@ -321,35 +321,44 @@ export function agentTriggerRepositoryEvents(
 
 /**
  * The full form opened from Add trigger with repositories chosen: each GitHub
- * trigger is narrowed to them the first time it is seen on GitHub (`seeded`
- * holds the keys already seen), so a trigger whose source is picked later is
+ * trigger is narrowed to them when it comes onto GitHub (`seeded` holds the
+ * keys already narrowed there), so a trigger whose source is picked later is
  * narrowed too, and a condition the person removes afterwards stays removed.
+ * A trigger that leaves GitHub is forgotten: its source change cleared its
+ * conditions, so coming back to GitHub narrows it again. `onGitHub` answers
+ * null while the trigger's source isn't known yet; that keeps what was seen.
  * A trigger that already names repositories keeps its own condition.
  */
 export function agentTriggerStartRepositoryEvents(
   events: EventTriggersDraft,
-  isGitHub: (trigger: EventTriggerDraft) => boolean,
+  onGitHub: (trigger: EventTriggerDraft) => boolean | null,
   repositories: readonly string[],
   seeded: ReadonlySet<string>,
-): { events: EventTriggersDraft; seeded: string[] } {
-  if (repositories.length === 0) return { events, seeded: [] };
-  const fresh = events.triggers.filter((trigger) => isGitHub(trigger) && !seeded.has(trigger.key));
-  const narrow = new Set(
-    fresh
-      .filter(
-        (trigger) =>
-          !trigger.conditions.some(
-            (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
-          ),
+): { events: EventTriggersDraft; seeded: ReadonlySet<string> } {
+  if (repositories.length === 0) return { events, seeded };
+  const next = new Set<string>();
+  const narrow = new Set<string>();
+  for (const trigger of events.triggers) {
+    const there = onGitHub(trigger);
+    if (there === null ? !seeded.has(trigger.key) : !there) continue;
+    next.add(trigger.key);
+    if (
+      there &&
+      !seeded.has(trigger.key) &&
+      !trigger.conditions.some(
+        (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
       )
-      .map((trigger) => trigger.key),
-  );
+    ) {
+      narrow.add(trigger.key);
+    }
+  }
+  const same = next.size === seeded.size && [...next].every((key) => seeded.has(key));
   return {
     events:
       narrow.size > 0
         ? agentTriggerRepositoryEvents(events, (trigger) => narrow.has(trigger.key), repositories)
         : events,
-    seeded: fresh.map((trigger) => trigger.key),
+    seeded: same ? seeded : next,
   };
 }
 

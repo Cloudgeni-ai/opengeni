@@ -773,10 +773,11 @@ change, including one that excludes it from only some of its events; and
 already chosen. The dialog's **Open full form** carries the chosen
 repositories in history state (`agentTriggerFullFormState`, beside the note
 and chat choice, never in the address), and the form narrows each GitHub
-trigger to them the first time it is on GitHub
+trigger to them when it comes onto GitHub
 (`agentTriggerStartRepositoryEvents`): the condition shows on the trigger, one
 removed there stays removed, and a trigger that already names repositories
-keeps its own. A change touches one repository only: it is added to or
+keeps its own. Changing a trigger's source clears its conditions, so one
+switched away from GitHub and back is narrowed again. A change touches one repository only: it is added to or
 removed from the exclusion list that holds it, in place, so each GitHub event
 keeps the other repositories it excludes and no list outgrows 50 names
 (`agentTriggerEventsWith`; a full list gets a second one beside it). The
@@ -785,7 +786,9 @@ page loaded it, so a change made meanwhile in another tab to a different
 repository is kept. A trigger that was narrowed to chosen repositories
 meanwhile is no longer shared, so it is not changed: leaving a repository out
 of it could exclude the only one it covers. The row shows it as it is now and
-the person is asked to try again. The update itself is still a whole-trigger replacement
+the person is asked to try again. Reset passes over such a trigger, and over
+one whose save fails, and still puts the repository back into the rest; a
+failure is reported once the others are done. The update itself is still a whole-trigger replacement
 with no revision check, so two saves in the same instant can still lose one.
 The save sends the triggers alone, never the run policy, because the server
 keeps an absent field and sending `once` again would re-arm a run-once

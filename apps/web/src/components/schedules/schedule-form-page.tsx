@@ -824,25 +824,29 @@ function AgentScheduleForm({
     });
   }, [formSources]);
   // Opened from Add trigger with repositories chosen: each GitHub trigger
-  // starts narrowed to them, when it is first seen on GitHub. The condition
-  // shows on the trigger, and removing it there covers every repository.
+  // starts narrowed to them, when it comes onto GitHub. The condition shows
+  // on the trigger, and removing it there covers every repository. Changing
+  // the trigger's source away and back clears its conditions, so it is
+  // narrowed again.
   const startRepositories =
     mode.kind === "create" && agent ? mode.agentTriggerStart?.repositories : undefined;
-  const narrowedTriggers = useRef(new Set<string>());
+  const narrowedTriggers = useRef<ReadonlySet<string>>(new Set());
   useEffect(() => {
     if (!startRepositories?.length) return;
     const onGitHub = (trigger: ScheduleDraft["events"]["triggers"][number]) =>
-      formSources?.find((source) => source.id === trigger.sourceId)?.kind === "github" ||
-      (!trigger.sourceId && trigger.templateSource?.kind === "github");
-    const before = new Set(narrowedTriggers.current);
+      !trigger.sourceId
+        ? trigger.templateSource?.kind === "github"
+        : formSources
+          ? formSources.find((source) => source.id === trigger.sourceId)?.kind === "github"
+          : null;
+    const before = narrowedTriggers.current;
     const started = agentTriggerStartRepositoryEvents(
       draft.events,
       onGitHub,
       startRepositories,
       before,
     );
-    if (started.seeded.length === 0) return;
-    for (const key of started.seeded) narrowedTriggers.current.add(key);
+    narrowedTriggers.current = started.seeded;
     if (started.events === draft.events) return;
     setDraft((current) => ({
       ...current,

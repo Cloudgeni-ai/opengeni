@@ -1607,6 +1607,101 @@ test("the agent page's Repositories: a trigger narrowed since the page loaded is
   expect(row("acme/api").querySelector("[role='switch']")).toBeNull();
 });
 
+test("the agent page's Repositories: Reset passes over a trigger narrowed meanwhile and still reaches the rest", async () => {
+  const agent = makeAgent({ name: "Reviewer" });
+  const apiOut = { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] };
+  const trigger = (id: string, name: string, eventType: string) => ({
+    id,
+    name,
+    status: "active",
+    ownerSubjectId: "user-me",
+    schedule: { type: "manual" },
+    events: {
+      triggers: [
+        {
+          sourceId: GITHUB_SOURCE.id,
+          sourceKind: "github",
+          eventTypes: [eventType],
+          conditions: [apiOut] as object[],
+          includeOwnEvents: false,
+          arguments: null,
+        },
+      ],
+      maxRunsPerHour: 20,
+      once: false,
+    },
+    agentConfig: { agentId: agent.id },
+  });
+  const opens = trigger(
+    "eeeeeeee-eeee-4eee-8eee-000000000041",
+    "Reviewer: When a pull request opens",
+    "pull_request.opened",
+  );
+  const labelled = trigger(
+    "eeeeeeee-eeee-4eee-8eee-000000000042",
+    "Reviewer: When a pull request is labelled",
+    "pull_request.labeled",
+  );
+  const tasks: object[] = [opens, labelled];
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        clientConfig: { eventTriggers: { enabled: true } },
+        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+        githubCatalogReady: true,
+        githubRepos: [
+          { id: 1, fullName: "acme/api" },
+          { id: 2, fullName: "acme/web" },
+        ],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  const row = (name: string) =>
+    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
+  await act(async () => button(section, "Set up acme/api").click());
+
+  // Another tab narrows the first trigger to acme/web. Reset still puts
+  // acme/api back into the second one.
+  tasks[0] = {
+    ...opens,
+    events: {
+      ...opens.events,
+      triggers: opens.events.triggers.map((each) => ({
+        ...each,
+        conditions: [{ field: "data.repository.full_name", op: "equals", value: "acme/web" }],
+      })),
+    },
+  };
+  await act(async () => button(row("acme/api"), "Reset to default").click());
+  await flush();
+  const saved = client.calls
+    .filter((call) => call[0] === "updateScheduledTask")
+    .map((call) => [call[2], call[3]]);
+  expect(saved).toEqual([
+    [
+      labelled.id,
+      {
+        events: {
+          triggers: [
+            {
+              sourceId: GITHUB_SOURCE.id,
+              eventTypes: ["pull_request.labeled"],
+              conditions: [],
+              includeOwnEvents: false,
+            },
+          ],
+        },
+      },
+    ],
+  ]);
+  expect(row("acme/api").querySelector("[data-agent-repository-note]")?.textContent ?? "").toBe("");
+});
+
 test("the agent page's Repositories: one repository's change keeps other exclusions and never re-arms a run-once trigger", async () => {
   const agent = makeAgent({ name: "Reviewer" });
   const listen = (eventTypes: string[], conditions: object[]) => ({
