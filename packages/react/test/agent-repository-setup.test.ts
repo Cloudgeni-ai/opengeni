@@ -185,7 +185,8 @@ test("exclusion lists are changed in place, each within the size the API allows"
       { field: FIELD, op: "not_in", value: names("b", 26) },
     ],
   ]);
-  const reset = agentTriggerEventsWith(two.task, { putBack: "acme/a0" }).triggers[0]!.conditions;
+  const reset =
+    agentTriggerEventsWith(two.task, { putBack: "acme/a0" }).triggers[0]!.conditions ?? [];
   expect(reset.map((condition) => (condition.value as string[]).length)).toEqual([25, 26]);
   expect(reset[1]).toEqual({ field: FIELD, op: "not_in", value: names("b", 26) });
   // A full list takes no more: the repository goes into a list of its own.
