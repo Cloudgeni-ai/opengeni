@@ -756,6 +756,12 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
                 `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
             });
           }
+          // A write is not proof: only what the public URL serves is what clouds see.
+          if (listed === null) {
+            throw new HTTPException(409, {
+              message: `Not rotated: Opengeni wrote the issuer documents again, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable, then rotate again.`,
+            });
+          }
         } else if (listed !== true) {
           throw new HTTPException(409, {
             message:

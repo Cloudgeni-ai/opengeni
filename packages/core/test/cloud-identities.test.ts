@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { awsStsRegion } from "../src/domain/cloud-identities";
+import { WorkspaceIdentityUnavailableError } from "@opengeni/db";
+import { AwsStsError, CloudIdentityExchangeError } from "@opengeni/runtime";
+import {
+  AwsRegionError,
+  awsStsRegion,
+  cloudIdentityFailureIsTransient,
+} from "../src/domain/cloud-identities";
 
 const saved = {
   AWS_REGION: process.env.AWS_REGION,
@@ -11,6 +17,28 @@ afterEach(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
+});
+
+describe("cloudIdentityFailureIsTransient", () => {
+  test("outages and platform blips pass; refused trust and setup problems need an admin", () => {
+    const transient = [
+      new CloudIdentityExchangeError("azure", "network"),
+      new CloudIdentityExchangeError("gcp", "refused", { status: 503 }),
+      new AwsStsError("slow", "refused", { code: "Throttling", status: 400 }),
+      new AwsStsError("down", "network"),
+      Object.assign(new Error("deadline"), { name: "TimeoutError" }),
+      new Error("connection terminated unexpectedly"),
+    ];
+    const needsAdmin = [
+      new CloudIdentityExchangeError("azure", "refused", { status: 400, code: "AADSTS700213" }),
+      new AwsStsError("denied", "refused", { code: "AccessDenied", status: 403 }),
+      new AwsStsError("no identity", "identity"),
+      new AwsRegionError(undefined),
+      new WorkspaceIdentityUnavailableError("no issuer key"),
+    ];
+    for (const error of transient) expect(cloudIdentityFailureIsTransient(error)).toBe(true);
+    for (const error of needsAdmin) expect(cloudIdentityFailureIsTransient(error)).toBe(false);
+  });
 });
 
 describe("awsStsRegion", () => {

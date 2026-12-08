@@ -243,12 +243,14 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
     // A stand-in for the public bucket: it keeps what Opengeni writes, or refuses.
     const written = new Map<string, string>();
     let refuse = false;
+    let unreadable = false;
     const bucket = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
         const path = new URL(request.url).pathname;
         if (request.method === "GET") {
+          if (unreadable) return new Response("", { status: 503 });
           const body = written.get(path);
           return body === undefined
             ? new Response("", { status: 404 })
@@ -332,6 +334,16 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
       expect(stale.text).toContain(`did not list the next key ${after.next_key_id}`);
       expect(stale.text).toContain("rotate after");
       expect(written.get(jwks)).toContain(after.next_key_id);
+      expect((await keys()).key_id).toBe(after.key_id);
+
+      // A public URL that can't be read proves nothing, even after a
+      // successful write and a full day: the active key stays.
+      await shared.admin`update organization_identity_issuers
+        set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
+      unreadable = true;
+      const unknown = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
+      expect(unknown.status).toBe(409);
+      expect(unknown.text).toContain(`could not read`);
       expect((await keys()).key_id).toBe(after.key_id);
     } finally {
       bucket.stop(true);

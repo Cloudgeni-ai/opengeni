@@ -141,11 +141,42 @@ describe("AWS Secrets Manager", () => {
     const longId = items[2]!.externalItemId;
     expect(longId.length).toBeLessThanOrEqual(300);
     expect(longId).not.toBe(items[1]!.externalItemId);
+    // Listed names read with one call.
+    const listed = requests.length;
     const fields = await provider.readFields(ctx(), "eu-north-1", longId, ["value"]);
     expect(fields[0]!.material).toEqual({ type: "text", value: "value of token" });
-    const lookup = JSON.parse(requests.at(-2)!.body!) as Record<string, unknown>;
-    expect(lookup.Filters).toEqual([{ Key: "name", Values: [long.slice(0, 200)] }]);
+    expect(requests.length - listed).toBe(1);
     expect(JSON.parse(requests.at(-1)!.body!)).toEqual({ SecretId: long });
+  });
+
+  test("a long name not listed in this process is found by its prefix, with its page", async () => {
+    const prefix = `ops/${"b".repeat(320)}/`;
+    const names = [`${prefix}one`, `${prefix}two`];
+    const { requests, send } = cloud((request) => {
+      const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+      return body.SecretId
+        ? { status: 200, body: { SecretString: `value of ${String(body.SecretId).slice(-3)}` } }
+        : { status: 200, body: { SecretList: names.map((Name) => ({ Name })) } };
+    });
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["eu-north-1"],
+      send,
+    });
+    const { createHash } = await import("node:crypto");
+    // The IDs a mirror made in another process.
+    const id = (name: string) =>
+      `${name.slice(0, 200)}#${createHash("sha256").update(name).digest("hex").slice(0, 32)}`;
+    const first = await provider.readFields(ctx(), "eu-north-1", id(names[0]!), ["value"]);
+    expect(first[0]!.material).toEqual({ type: "text", value: "value of one" });
+    expect(JSON.parse(requests[0]!.body!).Filters).toEqual([
+      { Key: "name", Values: [names[0]!.slice(0, 200)] },
+    ]);
+    // The lookup's page taught the second name: one call.
+    const before = requests.length;
+    const second = await provider.readFields(ctx(), "eu-north-1", id(names[1]!), ["value"]);
+    expect(second[0]!.material).toEqual({ type: "text", value: "value of two" });
+    expect(requests.length - before).toBe(1);
   });
 });
 
@@ -291,6 +322,17 @@ describe("Google Secret Manager", () => {
     });
     const fields = await provider.readFields(ctx(), "my-project", "der-key", ["value"]);
     expect(fields[0]!.material).toEqual({ type: "text", value: binary });
+    // Text keeps a leading byte-order mark.
+    const bom = createCloudSecretStoreProvider({
+      kind: "gcpsecretmanager",
+      vaults: ["my-project"],
+      send: cloud(() => ({
+        status: 200,
+        body: { payload: { data: Buffer.from("\uFEFFtext").toString("base64") } },
+      })).send,
+    });
+    const text = await bom.readFields(ctx(), "my-project", "bom", ["value"]);
+    expect(text[0]!.material).toEqual({ type: "text", value: "\uFEFFtext" });
   });
 
   test("a version without a payload is not found", async () => {

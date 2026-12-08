@@ -4361,9 +4361,14 @@ APIs ignore the new table and columns: an older worker gives Azure and GCP
 identities nothing and, where external IDs are turned on, tries a web
 identity AWS role with its external ID, which the role refuses, so the turn
 shows a notice and runs without AWS keys. An older API cannot connect the
-new sources. Deploy the web app last: one older than the API may not show
-cloud secret store connections. Rolling back the images is safe; settings
-saved meanwhile stay and work again after the next upgrade.
+new sources and skips their connections when listing. An older web app
+cannot open the Secrets page once a cloud secret store connection exists, so
+deploy the web app in the same rollout as the API (open tabs reload onto the
+new build after the deploy, see `OPENGENI_DEPLOYMENT_REVISION`), and connect
+cloud secret stores only once it is out. Before rolling the web app or the
+API back below this release, disconnect the cloud secret store connections,
+which also unlinks their vaults. Other settings saved meanwhile stay and work
+again after the next upgrade.
 
 Nothing new is configured: Opengeni signs workspace tokens with the
 organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and

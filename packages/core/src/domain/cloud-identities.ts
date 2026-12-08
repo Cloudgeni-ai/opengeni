@@ -340,7 +340,8 @@ function sentence(text: string): string {
 
 /**
  * Whether an identity exchange failed for a reason that passes on its own:
- * the cloud was unreachable, slow or overloaded. Refused trust is not.
+ * the cloud was unreachable, slow or overloaded, or a database or platform
+ * blip. Refused trust and known setup problems need an admin.
  */
 export function cloudIdentityFailureIsTransient(error: unknown): boolean {
   if (error instanceof Error && error.name === "TimeoutError") return true;
@@ -353,7 +354,11 @@ export function cloudIdentityFailureIsTransient(error: unknown): boolean {
         error.details.code === "Throttling")
     );
   }
-  return false;
+  return !(
+    error instanceof AwsRoleNotUsableError ||
+    error instanceof AwsRegionError ||
+    error instanceof WorkspaceIdentityUnavailableError
+  );
 }
 
 /**

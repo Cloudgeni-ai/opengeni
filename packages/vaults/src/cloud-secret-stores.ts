@@ -79,6 +79,22 @@ function digest(name: string): string {
   return createHash("sha256").update(name).digest("hex").slice(0, 32);
 }
 
+/**
+ * Full AWS names behind shortened item IDs, as listed. An ID is derived from
+ * its name alone, so the mapping is the same for every account; reads still
+ * use the reading workspace's own identity.
+ */
+const longNames = new Map<string, string>();
+const MAX_LONG_NAMES = 5_000;
+
+function rememberLongName(name: string): void {
+  if (name.length <= MAX_ITEM_ID_CHARS) return;
+  const id = itemIdOf(name);
+  longNames.delete(id);
+  longNames.set(id, name);
+  if (longNames.size > MAX_LONG_NAMES) longNames.delete(longNames.keys().next().value!);
+}
+
 /** Key vault names are DNS labels: one vault, whatever the capitalization. */
 function canonicalVault(kind: CloudSecretStoreKind, vault: string): string {
   return kind === "azurekeyvault" ? vault.toLowerCase() : vault;
@@ -289,6 +305,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         items: list.flatMap((secret) => {
           const name = str(secret.Name);
           if (!name) return [];
+          rememberLongName(name);
           const meta = item(name, iso(secret.LastChangedDate) ?? iso(secret.CreatedDate));
           // A lookup by prefix needs the full name, to read a shortened item ID.
           return [namePrefix ? { ...meta, name } : meta];
@@ -335,12 +352,17 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     };
   };
 
-  /** The full AWS name behind a shortened item ID. */
+  /**
+   * The full AWS name behind a shortened item ID: known from listing, or found
+   * by listing its prefix, which also learns the other long names on that page.
+   */
   const awsFullName = async (
     ctx: VaultProviderContext,
     vault: string,
     itemId: string,
   ): Promise<string> => {
+    const known = longNames.get(itemId);
+    if (known) return known;
     const [prefix, hash] = itemId.split("#");
     if (!prefix || !hash) return itemId;
     let cursor: string | undefined;
@@ -422,7 +444,9 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     }
     // Text when the bytes are UTF-8; a binary secret stays base64, as with AWS.
     try {
-      return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(data, "base64"));
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        Buffer.from(data, "base64"),
+      );
     } catch {
       return data;
     }
