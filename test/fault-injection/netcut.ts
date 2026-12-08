@@ -105,7 +105,13 @@ export type NetworkCutResult = {
   lateCurrentWrites: number;
   /** Events of the cut-off attempt after the rescuer's first event (atMs: from the restore). */
   lateEvents: Array<{ sequence: number; type: string; association: string | null; atMs: number }>;
-  stream: { turnCompleted: number; replies: number; gaps: number; zombieReplyVisible: boolean; ended: boolean };
+  stream: {
+    turnCompleted: number;
+    replies: number;
+    gaps: number;
+    zombieReplyVisible: boolean;
+    ended: boolean;
+  };
   /**
    * Long cut, from the cut: the victim's dispatch declared lost (lease expiry
    * noticed), the replacement dispatch started on the rescuer, and the
@@ -185,7 +191,9 @@ class Victim {
     closeSync(log);
     const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
-      if (readFileSync(this.logFile).subarray(offset).toString().includes("fault worker turn ready")) {
+      if (
+        readFileSync(this.logFile).subarray(offset).toString().includes("fault worker turn ready")
+      ) {
         this.ip = spawnText([
           "docker",
           "inspect",
@@ -196,7 +204,8 @@ class Victim {
         this.options.timeline.record("netcut.victim_ready", { container: this.name, ip: this.ip });
         return;
       }
-      if (this.proc.exitCode !== null) throw new Error(`victim exited during startup, see ${this.logFile}`);
+      if (this.proc.exitCode !== null)
+        throw new Error(`victim exited during startup, see ${this.logFile}`);
       await Bun.sleep(500);
     }
     throw new Error("victim was not ready in time");
@@ -446,9 +455,19 @@ export async function runNetworkCut(options: NetworkCutOptions): Promise<number>
       recovery: summarizeRecovery(results),
     };
     writeFileSync(join(options.runDir, "netcut.json"), JSON.stringify(summary, null, 2));
-    console.log(JSON.stringify({ recovery: summary.recovery, stats, violations: summary.violations }, null, 2));
+    console.log(
+      JSON.stringify(
+        { recovery: summary.recovery, stats, violations: summary.violations },
+        null,
+        2,
+      ),
+    );
     const ok = failures === 0 && checker.violations.length === 0;
-    console.log(ok ? "PASS: network cut" : `FAIL: ${failures} cases failed, ${checker.violations.length} violations`);
+    console.log(
+      ok
+        ? "PASS: network cut"
+        : `FAIL: ${failures} cases failed, ${checker.violations.length} violations`,
+    );
     return ok ? 0 : 1;
   } finally {
     await victim.stop().catch(() => undefined);
@@ -459,7 +478,12 @@ function summarizeRecovery(results: NetworkCutResult[]) {
   const stat = (values: Array<number | null>) => {
     const list = values.filter((value): value is number => value !== null).sort((a, b) => a - b);
     if (list.length === 0) return null;
-    return { n: list.length, min: list[0], median: list[Math.floor(list.length / 2)], max: list[list.length - 1] };
+    return {
+      n: list.length,
+      min: list[0],
+      median: list[Math.floor(list.length / 2)],
+      max: list[list.length - 1],
+    };
   };
   const short = results.filter((result) => result.case === "short");
   const long = results.filter((result) => result.case === "long");
@@ -537,7 +561,9 @@ async function runCase(
     `${cluster.apiBase(live)}/v1/workspaces/${client.workspaceId}/sessions/${sessionId}/events/stream`,
   );
   const ledgerCalls = (): LedgerEntry[] =>
-    readLedger(cluster.ledgerDir).filter((entry) => entry.key === key && entry.ev === "model.start");
+    readLedger(cluster.ledgerDir).filter(
+      (entry) => entry.key === key && entry.ev === "model.start",
+    );
   const victimStart = await until(
     () => ledgerCalls().find((entry) => entry.proc === "turn-victim"),
     120_000,
@@ -555,7 +581,13 @@ async function runCase(
   // running its model call while the rescuer re-runs the turn (a zombie whose
   // writes must be fenced), so that overlap is expected, not double execution.
   const faultId = 1_000_000 + iteration * 2 + (which === "long" ? 1 : 0);
-  timeline.record("fault.netcut", { id: faultId, target: "turn-victim", phase: "start", method, cutMs });
+  timeline.record("fault.netcut", {
+    id: faultId,
+    target: "turn-victim",
+    phase: "start",
+    method,
+    cutMs,
+  });
   cluster.signal(rescuer, "SIGCONT");
   await Bun.sleep(cutMs);
   const restoreAt = Date.now();
@@ -564,22 +596,29 @@ async function runCase(
   timeline.record("fault.netcut", { id: faultId, target: "turn-victim", phase: "end" });
 
   type Turn = { id: string; status: string; finished_at: Date | null };
-  const terminal = await until(async () => {
-    const [turn] = await admin<Turn[]>`
+  const terminal = await until(
+    async () => {
+      const [turn] = await admin<Turn[]>`
       select id::text, status, finished_at from session_turns
       where session_id = ${sessionId}::uuid order by created_at limit 1`;
-    return turn && turn.finished_at ? turn : null;
-  }, 240_000, 250);
+      return turn && turn.finished_at ? turn : null;
+    },
+    240_000,
+    250,
+  );
   const [turn] = terminal
     ? [terminal]
-    : await admin<Turn[]>`select id::text, status, finished_at from session_turns where session_id = ${sessionId}::uuid order by created_at limit 1`;
+    : await admin<
+        Turn[]
+      >`select id::text, status, finished_at from session_turns where session_id = ${sessionId}::uuid order by created_at limit 1`;
   const completedAt = terminal?.finished_at?.getTime() ?? null;
   // Give the victim time to finish its call and try its late writes.
   const victimEnd = await until(
     () =>
       readLedger(cluster.ledgerDir).find(
         (entry) =>
-          entry.nonce === victimStart.nonce && (entry.ev === "model.end" || entry.ev === "model.abandon"),
+          entry.nonce === victimStart.nonce &&
+          (entry.ev === "model.end" || entry.ev === "model.abandon"),
       ),
     90_000,
     500,
@@ -589,12 +628,16 @@ async function runCase(
   // following until then, so its last events are on the stream too.
   const victimQuiesced =
     which === "long"
-      ? await until(async () => {
-          const [row] = await admin<Array<{ quiesced_at: Date | null }>>`
+      ? await until(
+          async () => {
+            const [row] = await admin<Array<{ quiesced_at: Date | null }>>`
             select quiesced_at from session_turn_attempts
             where session_id = ${sessionId}::uuid and temporal_activity_id = ${victimStart.activityId ?? ""}`;
-          return row?.quiesced_at ?? null;
-        }, 180_000, 500)
+            return row?.quiesced_at ?? null;
+          },
+          180_000,
+          500,
+        )
       : null;
   await Bun.sleep(Math.max(5_000, turnLeaseMs / 2));
   await stream.stop();
@@ -606,7 +649,9 @@ async function runCase(
   const calls = ledgerCalls();
   const procOf = (activityId: string | null) =>
     calls.find((call) => call.activityId && call.activityId === activityId)?.proc ?? null;
-  const replies = await admin<Array<{ text: string; association: string | null; attempt_id: string | null; sequence: string }>>`
+  const replies = await admin<
+    Array<{ text: string; association: string | null; attempt_id: string | null; sequence: string }>
+  >`
     select payload->>'text' as text, turn_association as association, turn_attempt_id::text as attempt_id, sequence::text
     from session_events where session_id = ${sessionId}::uuid and type = 'agent.message.completed'
       and payload->>'text' like ${`%ACK ${key} %`}`;
@@ -616,7 +661,8 @@ async function runCase(
   const committedNonces = new Set(committed.map((reply) => /ACK \S+ (\S+)/u.exec(reply.text)?.[1]));
   const committedBy =
     committed.length > 0
-      ? (calls.find((call) => call.nonce === /ACK \S+ (\S+)/u.exec(committed[0]!.text)?.[1])?.proc ?? "unknown")
+      ? (calls.find((call) => call.nonce === /ACK \S+ (\S+)/u.exec(committed[0]!.text)?.[1])
+          ?.proc ?? "unknown")
       : null;
   const victimAttempt = attempts.find((attempt) => attempt.activity_id === victimStart.activityId);
   // A late write is an event of the cut-off attempt committed as `current`
@@ -624,7 +670,9 @@ async function runCase(
   // the old attempt (its quiescence receipt) has no association and is not
   // a write of the attempt; it is listed in lateEvents for the record.
   const late = victimAttempt
-    ? await admin<Array<{ late_rejected: string; first_rejected: Date | null; late_current: string }>>`
+    ? await admin<
+        Array<{ late_rejected: string; first_rejected: Date | null; late_current: string }>
+      >`
         select count(*) filter (where turn_association = 'late_rejected')::text as late_rejected,
           min(created_at) filter (where turn_association = 'late_rejected') as first_rejected,
           count(*) filter (where turn_association = 'current'
@@ -634,7 +682,9 @@ async function runCase(
         from session_events where session_id = ${sessionId}::uuid and turn_attempt_id = ${victimAttempt.id}::uuid`
     : [];
   const lateEvents = victimAttempt
-    ? await admin<Array<{ sequence: string; type: string; association: string | null; created_at: Date }>>`
+    ? await admin<
+        Array<{ sequence: string; type: string; association: string | null; created_at: Date }>
+      >`
         select sequence::text, type, turn_association as association, created_at
         from session_events where session_id = ${sessionId}::uuid and turn_attempt_id = ${victimAttempt.id}::uuid
           and sequence > coalesce((select min(e2.sequence) from session_events e2
@@ -651,10 +701,15 @@ async function runCase(
     where session_id = ${sessionId}::uuid order by queued_at`;
   const lostIndex = dispatches.findIndex((dispatch) => dispatch.state === "lost");
   const lost = lostIndex >= 0 ? dispatches[lostIndex] : undefined;
-  const redispatch = lostIndex >= 0 ? dispatches.slice(lostIndex + 1).find((dispatch) => dispatch.started_at) : undefined;
+  const redispatch =
+    lostIndex >= 0
+      ? dispatches.slice(lostIndex + 1).find((dispatch) => dispatch.started_at)
+      : undefined;
 
   // The client's view.
-  const streamTurn = stream.events.filter((event) => !turn || !event.turnId || event.turnId === turn.id);
+  const streamTurn = stream.events.filter(
+    (event) => !turn || !event.turnId || event.turnId === turn.id,
+  );
   const sequences = stream.events.map((event) => event.sequence);
   let gaps = 0;
   for (let index = 1; index < sequences.length; index += 1) {
@@ -676,19 +731,25 @@ async function runCase(
       and (turn_association is null or turn_association = 'current')`;
   const streamEnded = sequences.length > 0 && Math.max(...sequences) >= Number(dbMax?.max ?? 0) - 0;
 
-  if (!turn || turn.status !== "completed") failures.push(`turn ended ${turn?.status ?? "missing"}`);
+  if (!turn || turn.status !== "completed")
+    failures.push(`turn ended ${turn?.status ?? "missing"}`);
   if (committedNonces.size !== 1) failures.push(`${committedNonces.size} committed replies`);
-  if (lateCurrent > 0) failures.push(`${lateCurrent} late writes of the cut-off attempt were accepted`);
+  if (lateCurrent > 0)
+    failures.push(`${lateCurrent} late writes of the cut-off attempt were accepted`);
   if (which === "short") {
     if (attempts.length !== 1) failures.push(`short cut caused ${attempts.length} attempts`);
-    if (committedBy !== "turn-victim") failures.push(`short cut: reply committed by ${committedBy}`);
+    if (committedBy !== "turn-victim")
+      failures.push(`short cut: reply committed by ${committedBy}`);
   } else {
     if (attempts.length < 2) failures.push("long cut: the turn was not recovered");
     if (!victimQuiesced) failures.push("long cut: the cut-off attempt never quiesced");
-    if (committedBy !== "turn-rescuer") failures.push(`long cut: reply committed by ${committedBy}`);
+    if (committedBy !== "turn-rescuer")
+      failures.push(`long cut: reply committed by ${committedBy}`);
   }
-  if (streamCompleted !== 1) failures.push(`client stream saw turn.completed ${streamCompleted} times`);
-  if (streamReplies.length !== 1) failures.push(`client stream saw ${streamReplies.length} replies`);
+  if (streamCompleted !== 1)
+    failures.push(`client stream saw turn.completed ${streamCompleted} times`);
+  if (streamReplies.length !== 1)
+    failures.push(`client stream saw ${streamReplies.length} replies`);
   if (gaps > 0) failures.push(`client stream out of order ${gaps} times`);
   if (!streamEnded) failures.push("client stream did not reach the last event");
   if (zombieReplyVisible) failures.push("the cut-off worker's reply reached the client");
@@ -731,7 +792,9 @@ async function runCase(
     takeoverMs: rescuerStart ? rescuerStart.t - cutAt : null,
     cutToCompletedMs: completedAt ? completedAt - cutAt : null,
     restoreToCompletedMs: completedAt ? completedAt - restoreAt : null,
-    restoreToFencedMs: late[0]?.first_rejected ? late[0].first_rejected.getTime() - restoreAt : null,
+    restoreToFencedMs: late[0]?.first_rejected
+      ? late[0].first_rejected.getTime() - restoreAt
+      : null,
     restoreToQuiescedMs: victimQuiesced ? victimQuiesced.getTime() - restoreAt : null,
     failures,
   };

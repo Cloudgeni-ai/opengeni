@@ -23,7 +23,14 @@ export type WorkloadConfig = {
   turnMs: [number, number];
   waitSeconds: [number, number];
   /** Relative weights of actor actions. */
-  weights: { message: number; burst: number; wait: number; pause: number; cancel: number; job: number };
+  weights: {
+    message: number;
+    burst: number;
+    wait: number;
+    pause: number;
+    cancel: number;
+    job: number;
+  };
   /** Most unanswered messages an actor keeps in flight. */
   maxInFlight: number;
 };
@@ -129,7 +136,8 @@ export class Workload {
     const session: ActorSession = {
       key: sessionKey,
       id: null,
-      workspaceId: this.api.workspaces.length > 1 ? rng.pick(this.api.workspaces) : this.api.workspaceId,
+      workspaceId:
+        this.api.workspaces.length > 1 ? rng.pick(this.api.workspaces) : this.api.workspaceId,
       createdAt: Date.now(),
       cancelled: false,
       pauses: [],
@@ -182,7 +190,10 @@ export class Workload {
       });
     } catch (error) {
       firstMessage.error = error instanceof Error ? error.message : String(error);
-      this.timeline.record("workload.create_unknown", { session: sessionKey, error: firstMessage.error });
+      this.timeline.record("workload.create_unknown", {
+        session: sessionKey,
+        error: firstMessage.error,
+      });
       return;
     }
     const sessionId = session.id;
@@ -336,7 +347,10 @@ export class Workload {
           schedule:
             schedule === "manual"
               ? { type: "manual" }
-              : { type: "once", runAt: new Date(Date.now() + rng.int(8_000, 30_000)).toISOString() },
+              : {
+                  type: "once",
+                  runAt: new Date(Date.now() + rng.int(8_000, 30_000)).toISOString(),
+                },
           prompt: `${directive.key} ${formatDirective(directive)}`,
           targetSessionId: session.id,
           overlapPolicy: "allow_concurrent",
@@ -357,9 +371,18 @@ export class Workload {
           select id::text from scheduled_tasks where name = ${name} and deleted_at is null order by created_at`;
         for (const extra of tasks.slice(1)) {
           await this.api
-            .call("DELETE", `/scheduled-tasks/${extra.id}`, undefined, undefined, session.workspaceId)
+            .call(
+              "DELETE",
+              `/scheduled-tasks/${extra.id}`,
+              undefined,
+              undefined,
+              session.workspaceId,
+            )
             .catch(() => undefined);
-          this.timeline.record("workload.job_duplicate_task_deleted", { key: directive.key, task: extra.id });
+          this.timeline.record("workload.job_duplicate_task_deleted", {
+            key: directive.key,
+            task: extra.id,
+          });
         }
         if (tasks[0]) message.taskId = tasks[0].id;
         if (schedule === "manual") {

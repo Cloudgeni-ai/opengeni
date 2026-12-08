@@ -47,7 +47,12 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
     const workspaceId = movable[index % movable.length]!;
     const [row] = await this.sql<Array<{ engine: string; state: string }>>`
       select engine, state from orchestrator_workspace_engines where workspace_id = ${workspaceId}::uuid`;
-    await this.moveTo(workspaceId, row?.engine === "postgres" ? "temporal" : "postgres", fault.id, row);
+    await this.moveTo(
+      workspaceId,
+      row?.engine === "postgres" ? "temporal" : "postgres",
+      fault.id,
+      row,
+    );
   }
 
   async moveTo(
@@ -58,7 +63,14 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
   ): Promise<void> {
     const started = Date.now();
     const proc = Bun.spawn(
-      ["bun", "--no-env-file", "scripts/operator/orchestrator-workspace-engine.ts", "move", workspaceId, engine],
+      [
+        "bun",
+        "--no-env-file",
+        "scripts/operator/orchestrator-workspace-engine.ts",
+        "move",
+        workspaceId,
+        engine,
+      ],
       {
         cwd: this.options.repoRoot,
         env: {
@@ -87,6 +99,7 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
       ms: Date.now() - started,
       output: (code === 0 ? stdout : `${stdout}${stderr}`).trim().slice(0, 600),
     });
-    if (code !== 0) throw new Error(`workspace move exited ${code}: ${stderr.trim().slice(0, 300)}`);
+    if (code !== 0)
+      throw new Error(`workspace move exited ${code}: ${stderr.trim().slice(0, 300)}`);
   }
 }

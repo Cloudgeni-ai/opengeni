@@ -42,9 +42,16 @@ export class ApiClient {
   async addWorkspaces(count: number, prefix: string): Promise<string[]> {
     const created: string[] = [];
     for (let index = 1; index <= count; index += 1) {
-      const result = await this.raw("POST", "/v1/workspaces", { name: `${prefix} ${index}` }, 120_000);
+      const result = await this.raw(
+        "POST",
+        "/v1/workspaces",
+        { name: `${prefix} ${index}` },
+        120_000,
+      );
       if (result.status !== 201) {
-        throw new Error(`creating workspace ${index} failed: HTTP ${result.status} ${JSON.stringify(result.body).slice(0, 300)}`);
+        throw new Error(
+          `creating workspace ${index} failed: HTTP ${result.status} ${JSON.stringify(result.body).slice(0, 300)}`,
+        );
       }
       created.push((result.body as { id: string }).id);
     }

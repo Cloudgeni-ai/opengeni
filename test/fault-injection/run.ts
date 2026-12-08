@@ -99,7 +99,11 @@ const PROFILES: Record<string, Profile> = {
     // A calm window of 12 minutes every hour: no fault starts, so the
     // stuck-work checker is observed without faults (its graces are 2 to 10
     // minutes).
-    faults: { gapMs: [10_000, 40_000], weights: ALL_FAULTS, calm: { everyMs: 3_600_000, lengthMs: 12 * 60_000 } },
+    faults: {
+      gapMs: [10_000, 40_000],
+      weights: ALL_FAULTS,
+      calm: { everyMs: 3_600_000, lengthMs: 12 * 60_000 },
+    },
     stuckSuspectMs: 10 * 60_000,
     settleBoundMs: 180_000,
   },
@@ -146,7 +150,9 @@ async function main(): Promise<number> {
   const profileName = argument("profile") ?? "short";
   const profile = PROFILES[profileName];
   if (!profile) throw new Error(`unknown profile ${profileName}`);
-  const durationMs = argument("duration") ? parseDuration(argument("duration")!) : profile.durationMs;
+  const durationMs = argument("duration")
+    ? parseDuration(argument("duration")!)
+    : profile.durationMs;
   const cutover = flag("cutover");
   const moves = flag("moves");
   const turnLeaseMs = Number(argument("turn-lease-ms") ?? 15_000);
@@ -156,7 +162,9 @@ async function main(): Promise<number> {
   const runDir = resolve(argument("run-dir") ?? join(repoRoot, ".fault-runs"), runName);
   mkdirSync(join(runDir, "logs"), { recursive: true });
   mkdirSync(join(runDir, "violations"), { recursive: true });
-  console.log(`fault injection: seed=${seed} scenario=${scenario} profile=${profileName} duration=${durationMs} ms cutover=${cutover} moves=${moves}`);
+  console.log(
+    `fault injection: seed=${seed} scenario=${scenario} profile=${profileName} duration=${durationMs} ms cutover=${cutover} moves=${moves}`,
+  );
   const replay = [
     "bun test/fault-injection/run.ts",
     `--seed ${seed} --scenario ${scenario} --profile ${profileName} --duration ${durationMs}ms`,
@@ -170,7 +178,14 @@ async function main(): Promise<number> {
   console.log(`replay: ${replay}`);
   console.log(`run directory: ${runDir}`);
   const timeline = new Timeline(join(runDir, "timeline.jsonl"), flag("verbose"));
-  timeline.record("run.start", { seed, scenario, profile: profileName, durationMs, cutover, moves });
+  timeline.record("run.start", {
+    seed,
+    scenario,
+    profile: profileName,
+    durationMs,
+    cutover,
+    moves,
+  });
   const allocatePort = await portAllocator(argument("ports"));
 
   const servicesMode = argument("services") ?? (process.env.FAULT_PG_URL ? "external" : "compose");
@@ -179,7 +194,8 @@ async function main(): Promise<number> {
   if (servicesMode === "external") {
     const serverUrl = argument("pg-url") ?? process.env.FAULT_PG_URL;
     const natsUrl = argument("nats-url") ?? process.env.FAULT_NATS_URL;
-    if (!serverUrl || !natsUrl) throw new Error("external services need FAULT_PG_URL and FAULT_NATS_URL");
+    if (!serverUrl || !natsUrl)
+      throw new Error("external services need FAULT_PG_URL and FAULT_NATS_URL");
     services = await externalServices({
       serverUrl,
       natsUrl,
@@ -190,7 +206,8 @@ async function main(): Promise<number> {
   } else {
     services = await composeServices({ temporal: cutover || moves });
   }
-  if ((cutover || moves) && !services.temporalHost) throw new Error("--cutover and --moves need Temporal");
+  if ((cutover || moves) && !services.temporalHost)
+    throw new Error("--cutover and --moves need Temporal");
 
   const rng = new Rng(seed);
   const docker = scenario === "netcut" ? networkCutDocker() : undefined;
@@ -233,7 +250,12 @@ async function main(): Promise<number> {
       }
     }
     for (const api of cluster.list("api")) await cluster.start(api);
-    await Promise.all(cluster.list().filter((entry) => entry.kind !== "api").map((entry) => cluster.start(entry)));
+    await Promise.all(
+      cluster
+        .list()
+        .filter((entry) => entry.kind !== "api")
+        .map((entry) => cluster.start(entry)),
+    );
     const client = new ApiClient(cluster, rng.fork("api"));
     await client.init();
     // Per-workspace moves: more workspaces next to the default one, which
@@ -254,7 +276,9 @@ async function main(): Promise<number> {
 
     // `--faults kill,pause` limits the plan to those types; `--faults none`
     // runs the workload alone (a baseline).
-    const only = argument("faults")?.split(",").map((entry) => entry.trim());
+    const only = argument("faults")
+      ?.split(",")
+      .map((entry) => entry.trim());
     const weights: Partial<Record<FaultType, number>> = {
       ...profile.faults.weights,
       cutover_flip: cutover ? 2 : 0,
@@ -284,7 +308,14 @@ async function main(): Promise<number> {
     for (const fault of plan) planned[fault.type] = (planned[fault.type] ?? 0) + 1;
     console.log(`fault plan: ${plan.length} faults ${JSON.stringify(planned)}`);
 
-    const workload = new Workload(client, admin, rng.fork("workload"), profile.workload, timeline, "");
+    const workload = new Workload(
+      client,
+      admin,
+      rng.fork("workload"),
+      profile.workload,
+      timeline,
+      "",
+    );
     const checker = new InvariantChecker(admin, workload, timeline, cluster.ledgerDir, {
       turnLeaseMs,
       sessionLeaseMs,
@@ -313,14 +344,17 @@ async function main(): Promise<number> {
 
     // Supervisor: restart processes that died on their own (a crash is
     // recorded); faults restart their own victims.
-    let supervising = true;
+    const loops = { supervising: true, checking: true };
     const supervisor = (async () => {
-      while (supervising) {
+      while (loops.supervising) {
         await Bun.sleep(2_000);
         for (const entry of cluster.list()) {
           if (entry.state === "down" && !executor.holds(entry.name)) {
             await cluster.start(entry).catch((error) =>
-              timeline.record("process.restart_failed", { proc: entry.name, error: String(error) }),
+              timeline.record("process.restart_failed", {
+                proc: entry.name,
+                error: String(error),
+              }),
             );
           }
         }
@@ -328,22 +362,33 @@ async function main(): Promise<number> {
     })();
     // Continuous checks while faults run.
     const suspects: Array<{ at: number; kind: string; detail: string }> = [];
-    let checking = true;
     const continuous = (async () => {
       let lastFencing = startedAt;
-      while (checking) {
+      while (loops.checking) {
         await Bun.sleep(60_000);
-        if (!checking) break;
+        if (!loops.checking) break;
         try {
           const now = Date.now();
           await checker.checkFencing(lastFencing - 10 * 60_000);
           lastFencing = now;
           for (const finding of await checker.checkStuck(profile.stuckSuspectMs, false)) {
             suspects.push({ at: now, kind: finding.kind, detail: finding.detail });
-            timeline.record("invariant.stuck_suspect", { kind: finding.kind, detail: finding.detail, session: finding.sessionId, turn: finding.turnId });
+            timeline.record("invariant.stuck_suspect", {
+              kind: finding.kind,
+              detail: finding.detail,
+              session: finding.sessionId,
+              turn: finding.turnId,
+            });
           }
-          for (const entry of attributeStuckCases(stuckLog.scan(), causeWindows(timeline.events), stuckLookbackMs)) {
-            timeline.record("engine.stuck_work", { ...entry, blamed: entry.blamed.map((cause) => `${cause.type}#${cause.id ?? cause.target}`) });
+          for (const entry of attributeStuckCases(
+            stuckLog.scan(),
+            causeWindows(timeline.events),
+            stuckLookbackMs,
+          )) {
+            timeline.record("engine.stuck_work", {
+              ...entry,
+              blamed: entry.blamed.map((cause) => `${cause.type}#${cause.id ?? cause.target}`),
+            });
           }
           const elapsed = Math.round((now - startedAt) / 60_000);
           console.log(
@@ -389,15 +434,22 @@ async function main(): Promise<number> {
       }
       await Bun.sleep(5_000);
     }
-    checking = false;
-    supervising = false;
+    loops.checking = false;
+    loops.supervising = false;
     await Promise.allSettled([continuous, supervisor, stuckProbe.stop()]);
     if (settledAt === null) await checker.checkStuck(0, true);
-    timeline.record("run.settled", { settledAt, settleMs: settledAt ? settledAt - faultsStoppedAt : null });
+    timeline.record("run.settled", {
+      settledAt,
+      settleMs: settledAt ? settledAt - faultsStoppedAt : null,
+    });
     const stats = await checker.checkFinal();
     // Stuck-work checker cases: a repair no fault explains is a violation.
     stuckLog.scan();
-    const stuckCases = attributeStuckCases(stuckLog.cases, causeWindows(timeline.events), stuckLookbackMs);
+    const stuckCases = attributeStuckCases(
+      stuckLog.cases,
+      causeWindows(timeline.events),
+      stuckLookbackMs,
+    );
     for (const entry of stuckCases) {
       if (entry.repair && entry.cause !== "fault") checker.reportRepairWithoutFault(entry);
     }
@@ -409,7 +461,9 @@ async function main(): Promise<number> {
         JSON.stringify(await checker.dump(violation), null, 1),
       );
     }
-    const crashes = cluster.list().map((entry) => ({ proc: entry.name, unexpectedExits: entry.unexpectedExits }));
+    const crashes = cluster
+      .list()
+      .map((entry) => ({ proc: entry.name, unexpectedExits: entry.unexpectedExits }));
     const strict = flag("strict");
     const failing = checker.violations.filter((violation) => strict || !violation.known);
     const known = checker.violations.filter((violation) => !strict && violation.known);
@@ -476,7 +530,9 @@ async function main(): Promise<number> {
     return exitCode;
   } catch (error) {
     console.error(error);
-    timeline.record("run.error", { error: error instanceof Error ? (error.stack ?? error.message) : String(error) });
+    timeline.record("run.error", {
+      error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    });
     exitCode = 2;
     return 2;
   } finally {

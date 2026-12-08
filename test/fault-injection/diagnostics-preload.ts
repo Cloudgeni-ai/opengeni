@@ -6,8 +6,14 @@
  * an allowlisted summary. Test-only: nothing in the product imports it.
  */
 function describe(reason: unknown, depth = 0): unknown {
-  if (!(reason instanceof Error) || depth > 4) return typeof reason === "object" ? String(reason) : reason;
-  const error = reason as Error & { code?: unknown; errno?: unknown; cause?: unknown; query?: unknown };
+  if (!(reason instanceof Error) || depth > 4)
+    return typeof reason === "object" ? String(reason) : reason;
+  const error = reason as Error & {
+    code?: unknown;
+    errno?: unknown;
+    cause?: unknown;
+    query?: unknown;
+  };
   return {
     name: error.name,
     code: error.code,

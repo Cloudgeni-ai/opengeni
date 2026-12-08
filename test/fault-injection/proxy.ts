@@ -167,7 +167,10 @@ export async function startProxyRoute(options: {
           }
           const params = startupBuffer.subarray(8, length).toString("utf8").split("\0");
           for (let index = 0; index + 1 < params.length; index += 2) {
-            if (params[index] === "application_name" && params[index + 1] === LISTEN_APPLICATION_NAME) {
+            if (
+              params[index] === "application_name" &&
+              params[index + 1] === LISTEN_APPLICATION_NAME
+            ) {
               pipe.listen = true;
               stats.listenConnections += 1;
             }

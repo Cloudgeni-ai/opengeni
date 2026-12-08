@@ -25,6 +25,7 @@ model's ledger. Nothing in the engine is changed or hooked.
 | `stuck-log.ts` | The engine's stuck-work checker cases from the worker logs, attributed to faults |
 | `netcut.ts` | The mid-turn network cut of a containerized turn worker |
 | `services.ts` | External services (a fresh database per run on a server you run) or the integration suites' compose services |
+| `diagnostics-preload.ts` | Preloaded into every process (`bun --preload`): writes the full reason of an unhandled rejection or uncaught exception to the process log before the process's own fatal handler runs, keeping the runtime's default exit when the process has no handler |
 
 ## Faults
 
@@ -108,13 +109,28 @@ Each violation is written to `violations/NNN-<kind>.json` with a minimal
 timeline: the harness events around it, the ledger calls for its message,
 and the session's turns, attempts, events, orchestrator row and dispatches.
 
-A known behaviour is reported under `knownFindings` without failing the run
-(`--strict` fails on it): `rerun_after_committed_reply`, a turn whose
-attempt committed its reply and was then interrupted before the turn
-settled (a pause, a lost lease, a worker death) is run again by its next
-attempt, so the model runs twice and the session shows two replies. Fencing
-holds in that case (each reply belongs to the attempt that was current when
-it was written). See `RESULTS.md`.
+Known behaviours are reported under `knownFindings` without failing the run
+(`--strict` fails on them). See `RESULTS.md` for each.
+
+- `rerun_after_committed_reply`: a turn whose attempt committed its reply
+  and was then interrupted before the turn settled (a pause, a lost lease,
+  a worker death) is run again by its next attempt, so the model runs twice
+  and the session shows two replies. Fencing holds (each reply belongs to
+  the attempt that was current when it was written).
+- `wait_timeout_after_failed_wait`: a turn's `wait_for_input` call armed
+  the session's wait, but the model saw the call fail (an interrupted
+  attempt's "side-effect outcome is unknown", or a failed write whose
+  commit landed), so it answered instead of waiting. The wait belongs to the
+  logical turn and still fires, and the session wakes for one more turn.
+- `once_due_before_saved`: a run-once scheduled task whose `runAt` was no
+  more than 2 s after the task was saved (a slow create under faults) never
+  runs: Temporal discards a time before its scheduler starts, the Postgres
+  engine one before the save, and the API accepts any `runAt`.
+
+An unexpected process exit is listed in the summary
+(`unexpectedProcessExits`) and its reason is in the process log (see
+`diagnostics-preload.ts`). A failed run on external services keeps its
+database and prints its name; drop it by hand afterwards.
 
 ## Running
 

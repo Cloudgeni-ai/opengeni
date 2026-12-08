@@ -40,7 +40,8 @@ export type AttributedCase = StuckCase & {
   blamed: Cause[];
 };
 
-const LINE = /Postgres orchestrator stuck work: kind=(\S+) action=(\S+)(?: reason=(\S+))? overdue_ms=(-?\d+) persistent=(true|false)(.*)$/u;
+const LINE =
+  /Postgres orchestrator stuck work: kind=(\S+) action=(\S+)(?: reason=(\S+))? overdue_ms=(-?\d+) persistent=(true|false)(.*)$/u;
 
 export function parseStuckLine(proc: string, line: string): StuckCase | null {
   if (!line.includes("Postgres orchestrator stuck work:")) return null;
@@ -143,7 +144,8 @@ export class StuckCheckerProbe {
       while (this.running) {
         const wait = 60_000 - (Date.now() % 60_000) + 3_000;
         const until = Date.now() + wait;
-        while (this.running && Date.now() < until) await Bun.sleep(Math.min(500, until - Date.now()));
+        while (this.running && Date.now() < until)
+          await Bun.sleep(Math.min(500, until - Date.now()));
         if (!this.running) break;
         try {
           const held = await this.query();

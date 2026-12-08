@@ -145,7 +145,10 @@ export function planFaults(
         break;
       case "workspace_move":
         fault.target = "workspace";
-        fault.scope = { kind: "workspace", index: rng.int(0, Math.max(0, (profile.movableWorkspaces ?? 1) - 1)) };
+        fault.scope = {
+          kind: "workspace",
+          index: rng.int(0, Math.max(0, (profile.movableWorkspaces ?? 1) - 1)),
+        };
         break;
     }
     plan.push(fault);
@@ -194,7 +197,11 @@ export class RestartFlipActuator implements CutoverActuator {
     const primary = this.cluster.defaultPrimary;
     for (const process of targets) {
       if (process.primary === primary) continue;
-      this.timeline.record("fault.cutover_flip.process", { proc: process.name, primary, back: true });
+      this.timeline.record("fault.cutover_flip.process", {
+        proc: process.name,
+        primary,
+        back: true,
+      });
       await this.restartWith(process, primary);
     }
   }
@@ -379,7 +386,12 @@ export class FaultExecutor {
   /** Undo everything: heal routes, continue stopped processes, start dead ones. */
   async healAll(): Promise<void> {
     for (const process of this.cluster.list()) {
-      process.route.set({ latencyMs: 0, partitioned: false, refuse: false, dropNotifications: false });
+      process.route.set({
+        latencyMs: 0,
+        partitioned: false,
+        refuse: false,
+        dropNotifications: false,
+      });
       if (process.state === "stopped") this.cluster.signal(process, "SIGCONT");
     }
     await Promise.all(

@@ -18,7 +18,8 @@ export class Timeline {
     const event = { t: Date.now(), ...fields, kind };
     this.events.push(event);
     appendFileSync(this.file, `${JSON.stringify(event)}\n`);
-    if (this.echo) console.log(`[${new Date(event.t).toISOString()}] ${kind} ${JSON.stringify(fields)}`);
+    if (this.echo)
+      console.log(`[${new Date(event.t).toISOString()}] ${kind} ${JSON.stringify(fields)}`);
     return event;
   }
 

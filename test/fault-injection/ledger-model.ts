@@ -197,10 +197,7 @@ export class LedgerModel implements Model {
       step = {
         id: `fi-${directive.key}-${nonce}`,
         inputTokens: 10,
-        chunks: [
-          ...Array.from({ length: chunkCount - 1 }, () => "."),
-          ` ${text}`,
-        ],
+        chunks: [...Array.from({ length: chunkCount - 1 }, () => "."), ` ${text}`],
         outputText: `${".".repeat(chunkCount - 1)} ${text}`,
         delayMs: Math.floor(directive.ms / chunkCount),
       };

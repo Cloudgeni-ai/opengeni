@@ -139,7 +139,14 @@ const TERMINAL = new Set(["completed", "failed", "cancelled", "superseded", "wit
 const ONCE_SAVE_MARGIN_MS = 2_000;
 
 /** Faults that can cost a process its leases while they last. */
-const LEASE_FAULTS = new Set(["pause", "pg_partition", "pg_outage", "kill", "cutover_flip", "netcut"]);
+const LEASE_FAULTS = new Set([
+  "pause",
+  "pg_partition",
+  "pg_outage",
+  "kill",
+  "cutover_flip",
+  "netcut",
+]);
 
 type FaultWindow = { target: string; from: number; to: number; type: string };
 
@@ -308,7 +315,9 @@ export class InvariantChecker {
       const attempt = reply.attempt_id ? attemptById.get(reply.attempt_id) : undefined;
       if (!attempt || replyTurns.size !== 1) return false;
       if (index === ordered.length - 1) return true;
-      return attempt.outcome !== "completed" && generationOf(ordered[index + 1]!) > attempt.generation;
+      return (
+        attempt.outcome !== "completed" && generationOf(ordered[index + 1]!) > attempt.generation
+      );
     });
     if (!rerun && replyTurns.size === 2) {
       const wake = await this.failedWaitWake(ordered[ordered.length - 1]!.turn_id);
@@ -370,13 +379,17 @@ export class InvariantChecker {
       where u.delivered_turn_id = ${turnId}::uuid and u.kind = 'session_wait_timeout'
       limit 1`;
     const row = rows[0];
-    return row ? { wakeTurnId: turnId, waitTurnId: row.wait_turn_id, output: String(row.output ?? "") } : null;
+    return row
+      ? { wakeTurnId: turnId, waitTurnId: row.wait_turn_id, output: String(row.output ?? "") }
+      : null;
   }
 
   /** Agent waits with a deadline that no later turn followed yet. */
   private async openWaits(
     ids: string[],
-  ): Promise<Array<{ session_id: string; turn_id: string | null; sequence: string; deadline: number }>> {
+  ): Promise<
+    Array<{ session_id: string; turn_id: string | null; sequence: string; deadline: number }>
+  > {
     const rows = await this.sql<
       Array<{ session_id: string; turn_id: string | null; sequence: string; deadline: Date }>
     >`
@@ -443,7 +456,11 @@ export class InvariantChecker {
       for (const turn of turns) {
         // While faults run, a turn of a session the workload just paused may
         // legitimately wait; once settling (`olderThanMs` 0) every turn must end.
-        if (!final && olderThanMs > 0 && this.interrupted(turn.session_id, turn.created_at.getTime(), Date.now())) {
+        if (
+          !final &&
+          olderThanMs > 0 &&
+          this.interrupted(turn.session_id, turn.created_at.getTime(), Date.now())
+        ) {
           continue;
         }
         findings.push({
@@ -476,7 +493,14 @@ export class InvariantChecker {
       }
     }
     const sessions = await this.sql<
-      Array<{ session_id: string; backend: string; lease_owner: string | null; lease_expires_at: Date | null; next_wake_at: string | null; epoch: string }>
+      Array<{
+        session_id: string;
+        backend: string;
+        lease_owner: string | null;
+        lease_expires_at: Date | null;
+        next_wake_at: string | null;
+        epoch: string;
+      }>
     >`
       select session_id::text, backend, lease_owner, lease_expires_at, next_wake_at::text, epoch::text
       from orchestrator_sessions
@@ -534,14 +558,23 @@ export class InvariantChecker {
     // (`olderThanMs` 0) every unsettled move is pending work; while faults
     // run, a move is late only once it could settle for `olderThanMs`.
     const settleableSince = this.options.movesSettleableSince?.() ?? 0;
-    const movesCheckable = olderThanMs === 0 || (settleableSince !== null && settleableSince < cutoff.getTime());
-    const moves = !movesCheckable ? [] : await this.sql<
-      Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>
-    >`
+    const movesCheckable =
+      olderThanMs === 0 || (settleableSince !== null && settleableSince < cutoff.getTime());
+    const moves = !movesCheckable
+      ? []
+      : await this.sql<
+          Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>
+        >`
       select workspace_id::text, engine, requested_at, effective_at from orchestrator_workspace_engines
       where state <> 'settled' and effective_at < ${olderThanMs === 0 ? new Date(8.64e15) : cutoff}`.catch(
-      () => [] as Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>,
-    );
+          () =>
+            [] as Array<{
+              workspace_id: string;
+              engine: string;
+              requested_at: Date;
+              effective_at: Date;
+            }>,
+        );
     for (const row of moves) {
       findings.push({
         invariant: "no_stuck_work",
@@ -629,7 +662,8 @@ export class InvariantChecker {
     stats.attempts = attempts.length;
     stats.retriedTurns = [...attemptsByTurn.values()].filter((list) => list.length > 1).length;
     stats.turns = turns.length;
-    for (const turn of turns) stats.turnsByStatus[turn.status] = (stats.turnsByStatus[turn.status] ?? 0) + 1;
+    for (const turn of turns)
+      stats.turnsByStatus[turn.status] = (stats.turnsByStatus[turn.status] ?? 0) + 1;
 
     // --- acceptance: accepted messages exist exactly once -----------------
     const messagesByKey = new Map<string, MessageRow[]>();
@@ -751,7 +785,16 @@ export class InvariantChecker {
         if (replyTurn !== turn.id) stats.timerTurns += 1;
       }
       if (nonces.size > 1) {
-        await this.reportDoubleReply(key, message.session_id, turn.id, keyReplies, attemptById, attemptsByTurn, from, to);
+        await this.reportDoubleReply(
+          key,
+          message.session_id,
+          turn.id,
+          keyReplies,
+          attemptById,
+          attemptsByTurn,
+          from,
+          to,
+        );
       }
       const replyExpected =
         turn.status === "completed" && !(directive.kind === "wait" && interrupted);
@@ -785,7 +828,11 @@ export class InvariantChecker {
             turnId: reply.turn_id,
             detail: `committed reply nonce ${nonce} has no model call in the ledger`,
           });
-        } else if (attempt?.activity_id && call.activityId && attempt.activity_id !== call.activityId) {
+        } else if (
+          attempt?.activity_id &&
+          call.activityId &&
+          attempt.activity_id !== call.activityId
+        ) {
           this.report({
             invariant: "no_double_execution",
             kind: "reply_from_other_attempt",
@@ -802,10 +849,19 @@ export class InvariantChecker {
     }
 
     // --- jobs: each accepted job runs once and its turn answers once -------
-    const jobs = this.workload.messages.filter((message) => message.via === "job" && message.taskId);
+    const jobs = this.workload.messages.filter(
+      (message) => message.via === "job" && message.taskId,
+    );
     const runs = jobs.length
       ? await this.sql<
-          Array<{ id: string; task_id: string; status: string; error: string | null; trigger_event_id: string | null; created_at: Date }>
+          Array<{
+            id: string;
+            task_id: string;
+            status: string;
+            error: string | null;
+            trigger_event_id: string | null;
+            created_at: Date;
+          }>
         >`select id::text, task_id::text, status, error, trigger_event_id::text, created_at
           from scheduled_task_runs where task_id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
       : [];
@@ -874,7 +930,8 @@ export class InvariantChecker {
       }
       if (!["dispatched", "succeeded", "completed"].includes(run.status)) {
         this.report({
-          invariant: run.status === "queued" || run.status === "running" ? "no_stuck_work" : "no_lost_turn",
+          invariant:
+            run.status === "queued" || run.status === "running" ? "no_stuck_work" : "no_lost_turn",
           kind: `job_run_${run.status}`,
           key: job.key,
           sessionId: job.sessionId ?? undefined,
@@ -902,7 +959,16 @@ export class InvariantChecker {
           });
         }
       } else if (nonces.size > 1) {
-        await this.reportDoubleReply(job.key, job.sessionId ?? "", replyTurn?.id ?? keyReplies[0]!.turn_id, keyReplies, attemptById, attemptsByTurn, from, Date.now());
+        await this.reportDoubleReply(
+          job.key,
+          job.sessionId ?? "",
+          replyTurn?.id ?? keyReplies[0]!.turn_id,
+          keyReplies,
+          attemptById,
+          attemptsByTurn,
+          from,
+          Date.now(),
+        );
       } else if (replyTurn && replyTurn.status !== "completed") {
         this.report({
           invariant: "no_lost_turn",
@@ -952,12 +1018,16 @@ export class InvariantChecker {
       for (let index = 0; index < list.length; index += 1) {
         for (const other of list.slice(index + 1)) {
           const a = list[index]!;
-          if (a.start.activityId === other.start.activityId && a.start.pid === other.start.pid) continue;
+          if (a.start.activityId === other.start.activityId && a.start.pid === other.start.pid)
+            continue;
           const overlapFrom = Math.max(a.start.t, other.start.t);
           const overlapTo = Math.min(endOf(a), endOf(other));
           if (overlapFrom >= overlapTo) continue;
           stats.zombieModelCalls += 1;
-          if (faulted(a.start.proc, a.start.t, overlapTo) || faulted(other.start.proc, other.start.t, overlapTo)) {
+          if (
+            faulted(a.start.proc, a.start.t, overlapTo) ||
+            faulted(other.start.proc, other.start.t, overlapTo)
+          ) {
             continue;
           }
           this.report({
@@ -994,18 +1064,25 @@ export class InvariantChecker {
       rows = {
         session: await this.sql`select id, status, admission_block, updated_at
           from sessions where id = ${violation.sessionId}::uuid`,
-        turns: await this.sql`select id, status, source, trigger_event_id, created_at, started_at, finished_at, execution_generation, active_attempt_id, cancel_reason
+        turns: await this
+          .sql`select id, status, source, trigger_event_id, created_at, started_at, finished_at, execution_generation, active_attempt_id, cancel_reason
           from session_turns where session_id = ${violation.sessionId}::uuid order by created_at`,
-        attempts: await this.sql`select id, turn_id, execution_generation, state, outcome, temporal_workflow_run_id, temporal_activity_id, started_at, closed_at
+        attempts: await this
+          .sql`select id, turn_id, execution_generation, state, outcome, temporal_workflow_run_id, temporal_activity_id, started_at, closed_at
           from session_turn_attempts where session_id = ${violation.sessionId}::uuid order by started_at`,
-        events: await this.sql`select sequence, type, turn_id, turn_attempt_id, turn_generation, turn_association, occurred_at,
+        events: await this
+          .sql`select sequence, type, turn_id, turn_attempt_id, turn_generation, turn_association, occurred_at,
             case when type like 'agent.message.completed' or type like 'turn.%' or type like 'session.%' then left(payload::text, 240) end as payload
           from session_events where session_id = ${violation.sessionId}::uuid
             and type not in ('agent.message.delta', 'turn.startup.phase.started', 'turn.startup.phase.completed')
           order by sequence`,
-        orchestrator: await this.sql`select * from orchestrator_sessions where session_id = ${violation.sessionId}::uuid`,
-        dispatches: await this.sql`select id, state, coordinator_epoch, worker_lease_owner, queued_at, started_at, finished_at, outcome_processed_at, cancel_requested_at
-          from orchestrator_turn_dispatches where session_id = ${violation.sessionId}::uuid order by queued_at`.catch(() => []),
+        orchestrator: await this
+          .sql`select * from orchestrator_sessions where session_id = ${violation.sessionId}::uuid`,
+        dispatches: await this
+          .sql`select id, state, coordinator_epoch, worker_lease_owner, queued_at, started_at, finished_at, outcome_processed_at, cancel_requested_at
+          from orchestrator_turn_dispatches where session_id = ${violation.sessionId}::uuid order by queued_at`.catch(
+          () => [],
+        ),
       };
     }
     return {

@@ -92,7 +92,11 @@ export class Cluster {
     return join(this.config.runDir, "ledger");
   }
 
-  async add(name: string, kind: ProcessKind, primary: Primary = this.defaultPrimary): Promise<ManagedProcess> {
+  async add(
+    name: string,
+    kind: ProcessKind,
+    primary: Primary = this.defaultPrimary,
+  ): Promise<ManagedProcess> {
     const route = await startProxyRoute({
       name,
       listenHost: this.config.host,
@@ -198,8 +202,20 @@ export class Cluster {
     process.expectingExit = false;
     const command =
       process.kind === "api"
-        ? ["bun", "--no-env-file", "--preload", "./test/fault-injection/diagnostics-preload.ts", "apps/api/src/index.ts"]
-        : ["bun", "--no-env-file", "--preload", "./test/fault-injection/diagnostics-preload.ts", "test/fault-injection/worker.ts"];
+        ? [
+            "bun",
+            "--no-env-file",
+            "--preload",
+            "./test/fault-injection/diagnostics-preload.ts",
+            "apps/api/src/index.ts",
+          ]
+        : [
+            "bun",
+            "--no-env-file",
+            "--preload",
+            "./test/fault-injection/diagnostics-preload.ts",
+            "test/fault-injection/worker.ts",
+          ];
     const logFd = openSync(process.logFile, "a");
     const startOffset = fileSize(process.logFile);
     const proc = Bun.spawn(command, {
@@ -286,7 +302,10 @@ export class Cluster {
     if (!proc) return;
     if (process.state === "stopped") this.signal(process, "SIGCONT");
     this.signal(process, "SIGTERM");
-    const done = await Promise.race([proc.exited.then(() => true), Bun.sleep(graceMs).then(() => false)]);
+    const done = await Promise.race([
+      proc.exited.then(() => true),
+      Bun.sleep(graceMs).then(() => false),
+    ]);
     if (!done) await this.kill(process);
   }
 
@@ -303,7 +322,10 @@ export class Cluster {
       idleTimeout: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
-        const body = request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+        const body =
+          request.method === "GET" || request.method === "HEAD"
+            ? undefined
+            : await request.arrayBuffer();
         for (let attempt = 0; attempt < 20; attempt += 1) {
           const live = this.liveApis();
           if (live.length === 0) {
