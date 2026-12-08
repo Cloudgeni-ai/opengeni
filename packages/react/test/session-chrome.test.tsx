@@ -478,6 +478,36 @@ describe("SessionChrome", () => {
     expect(panel?.textContent).not.toContain("realtime_delegation");
   });
 
+  test("host queue read-only hides edits, removal and reordering without disabling Steer", async () => {
+    const steered: string[] = [];
+    mounted = await renderComponent(
+      <SessionChrome
+        queueReadOnly
+        queue={queue({
+          steerTurn: async (id) => {
+            steered.push(id);
+            return true;
+          },
+        })}
+        composer={composer()}
+      />,
+    );
+    await flush(250);
+    const panel = mounted.container.querySelector('[data-og-session-chrome-panel="queue"]')!;
+    expect(panel.textContent).toContain("second queued prompt");
+    const rows = panel.querySelectorAll("[data-queue-turn-id]");
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      const buttons = [...row.querySelectorAll<HTMLButtonElement>("button")];
+      expect(buttons.map((button) => button.dataset.analyticsAction)).toEqual(["steer"]);
+    }
+    const first = rows[0]!;
+    const steer = first.querySelector<HTMLButtonElement>('button[data-analytics-action="steer"]')!;
+    expect(steer.disabled).toBe(false);
+    await act(async () => steer.click());
+    expect(steered).toEqual([first.getAttribute("data-queue-turn-id")!]);
+  });
+
   test("keeps accepted Steer out of queue chrome", async () => {
     const steeringTurn = fakeTurn({
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",

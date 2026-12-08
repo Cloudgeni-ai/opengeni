@@ -37,7 +37,7 @@ export type UseSessionConversationOptions = ClientOverride<ChatClient> & {
    * Queue choice back).
    */
   composerOptions?:
-    | Pick<
+    | (Pick<
         UseComposerOptions,
         | "sendExtras"
         | "sendBlocked"
@@ -48,7 +48,10 @@ export type UseSessionConversationOptions = ClientOverride<ChatClient> & {
         | "initialDraft"
         | "busySend"
         | "offerQueue"
-      >
+      > & {
+        /** Keep the draft in memory and send without using the server draft. Default: durable. */
+        draftPersistence?: "durable" | "local" | undefined;
+      })
     | undefined;
   /**
    * The first prompt, when the host sent it before this conversation could
@@ -123,6 +126,7 @@ export function useSessionConversation(
     status === "cancelled" || (detail.session ? sessionArchived(detail.session) : false);
   const importedArchive = detail.session?.importedArchive?.readOnly === true;
   const host = options.composerOptions;
+  const session = detail.session;
   const resolveExtras = () =>
     typeof host?.sendExtras === "function" ? host.sendExtras() : host?.sendExtras;
   const releaseSentFiles = (input: SendMessageInput) =>
@@ -134,6 +138,15 @@ export function useSessionConversation(
   const composer = useComposer(sessionId, {
     ...eventOptions,
     initialDraft: host?.initialDraft,
+    draftPersistence: host?.draftPersistence,
+    initialPolicy:
+      host?.draftPersistence === "local" && session
+        ? {
+            model: session.model,
+            reasoningEffort: session.reasoningEffort,
+            latencyMode: session.latencyMode,
+          }
+        : undefined,
     busySend: host?.busySend,
     offerQueue: host?.offerQueue,
     effectiveControl: queue.effectiveControl ?? detail.session?.effectiveControl,
@@ -179,7 +192,6 @@ export function useSessionConversation(
   // prompt until the turn's own work row, one loading state, never a gap.
   // A session without control state yet shows no startup row rather than
   // guessing whether it is active.
-  const session = detail.session;
   const sessionControl = session?.effectiveControl;
   const timeline = useSessionStartupTimeline(conversation, {
     session:

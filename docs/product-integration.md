@@ -296,6 +296,16 @@ What users see is the UI's decision, not the proxy's: component props
 permissions do not allow. See
 [Product relay](design/product-relay.md) for the design.
 
+For a host view that should not edit another view's draft or queued prompts,
+pass `composerOptions={{ draftPersistence: "local" }}` and
+`chromeProps={{ queueReadOnly: true }}` to `SessionConversation` (or under
+`OpenGeniChat`'s `conversationProps`). The local draft lives in memory; Send
+and Steer use the regular message routes, not the server draft. Queued prompts
+can still be steered, but not recalled, edited, removed, or reordered in that
+view. These are UI choices, not an authorization boundary: enforce host
+permissions in the relay too. Without these props, draft syncing and queue
+controls are unchanged.
+
 The handler is JavaScript. A Django, Rails, Go, PHP, or Java backend implements
 the same relay in its own framework instead of running a Node sidecar: see
 [Proxy from any backend](../docs-site/integrate/proxy-from-any-backend.mdx)

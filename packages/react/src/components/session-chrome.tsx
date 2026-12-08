@@ -132,6 +132,8 @@ export type SessionChromeProps = {
    */
   wait?: SessionChromeWait | null | undefined;
   queue: UseTurnQueueResult;
+  /** Disallow editing, removing, or reordering queued prompts without disabling Steer. */
+  queueReadOnly?: boolean | undefined;
   /** Open and focus an existing queued prompt without changing its delivery. */
   queueFocusTarget?: { turnId: string; requestId: number } | undefined;
   /** Needed for queue edit → composer checkout. Omit with `readOnly`. */
@@ -686,6 +688,7 @@ function SessionChromeView({
   sessionStatus,
   wait,
   queue,
+  queueReadOnly = false,
   queueFocusTarget,
   composer,
   onComposerFocus,
@@ -744,9 +747,11 @@ function SessionChromeView({
     stoppingKind === "current"
       ? t("sessionChrome.currentWorkStopping")
       : t("sessionChrome.previousWorkStopping");
-  const canMutateQueue = !readOnly && composer !== undefined;
+  const canControlQueue = !readOnly && composer !== undefined;
+  const canMutateQueue = canControlQueue && !queueReadOnly;
+  const canEditQueue = canMutateQueue && composer?.draftPersistence !== "local";
   // One Send: nothing to choose, so waiting messages offer no Steer.
-  const canSteerQueued = canMutateQueue && composer?.singleSend !== true;
+  const canSteerQueued = canControlQueue && composer?.singleSend !== true;
   const steerAll = useSteerAllQueued({
     messages: composer?.optimisticMessages,
     optimisticQueued,
@@ -1068,10 +1073,10 @@ function SessionChromeView({
 
   useEffect(() => {
     if (active !== "queue" || !replaceDraftFor) return;
-    if (!queuedTurns.some((turn) => turn.id === replaceDraftFor)) {
+    if (!canEditQueue || !queuedTurns.some((turn) => turn.id === replaceDraftFor)) {
       setReplaceDraftFor(null);
     }
-  }, [active, queuedTurns, replaceDraftFor]);
+  }, [active, canEditQueue, queuedTurns, replaceDraftFor]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -1162,13 +1167,13 @@ function SessionChromeView({
         onRetryOptimistic={composer?.retryOptimisticMessage}
         onRestoreOptimistic={composer?.restoreOptimisticMessage}
         onRemoveOptimistic={composer?.removeOptimisticMessage}
-        readOnly={!canMutateQueue}
+        readOnly={!canControlQueue}
         mutationFor={queue.mutationFor}
-        upRecallTurnId={queuedRecall?.turnId ?? null}
-        replaceDraftFor={replaceDraftFor}
+        upRecallTurnId={canEditQueue ? (queuedRecall?.turnId ?? null) : null}
+        replaceDraftFor={canEditQueue ? replaceDraftFor : null}
         onCancelReplace={() => setReplaceDraftFor(null)}
         onConfirmReplace={
-          canMutateQueue && composer && replaceDraftFor
+          canEditQueue && composer && replaceDraftFor
             ? () => {
                 const turnId = replaceDraftFor;
                 setReplaceDraftFor(null);
@@ -1186,7 +1191,7 @@ function SessionChromeView({
             : undefined
         }
         onEdit={
-          canMutateQueue && composer
+          canEditQueue && composer
             ? (turn) => {
                 requestQueueDraftEdit(
                   composer,
