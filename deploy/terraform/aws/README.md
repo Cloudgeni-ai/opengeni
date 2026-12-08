@@ -58,3 +58,55 @@ Existing VPC deployments previously admitted `10.0.0.0/8`. The plan destroys tha
 - Pods that don't carry the cluster security group: nodes added by Karpenter or self-managed node groups with their own security groups, Security Groups for Pods, or VPC CNI custom networking with per-subnet security groups. Add those node or pod security groups.
 
 The two rules are independent, so the old one may be removed a moment before the new one exists. Established connections are kept, but a new connection opened in that moment can be refused; apply outside peak traffic.
+
+## Opengeni with sandbox hosts on EKS
+
+Tested end to end in eu-north-1 on EKS 1.36: the chart's small profile
+with in-cluster Postgres, S3 files and Claude on Bedrock through IRSA,
+compute-control in the chart, and one sandbox host from
+[`../aws-vm`](../aws-vm/README.md) with `existing_control`. A turn ran in a
+Firecracker microVM, and from inside it IMDS (IPv4 and IPv6), the VPCs'
+DNS, the host, the nodes, pods, Services and the cluster's private API
+endpoint were all closed, while the internet and Opengeni's public URL
+worked.
+
+- **Identities.** `kubernetes_workload_identity.service_account` is the
+  chart's service account for the API and workers, and
+  `compute_control.service_account` is compute-control's own. With a
+  release named `opengeni` the defaults fit; otherwise they are
+  `<release>-opengeni` and `<release>-opengeni-compute-control`. Set
+  `bedrock = {}` for Claude on Bedrock, and pass aws-vm's
+  `control_archive_policy` output as `compute_control.policies.archive`.
+  In the chart, put `runtime_role_arn` on
+  `serviceAccount.annotations."eks.amazonaws.com/role-arn"` and
+  `compute_control_role_arn` on the same annotation under
+  `computeControl.serviceAccount`. Pods read the annotation when they
+  start, so restart compute-control if you add it later.
+- **Order.** The chart needs `computeControl.archive`, which aws-vm
+  creates, and aws-vm needs compute-control's hosts URL, which the chart's
+  load balancer gives. Apply this root, then aws-vm with your own name for
+  the hosts endpoint (or a placeholder), then the chart with
+  `computeControl.hostsService` as a Network Load Balancer
+  (`service.beta.kubernetes.io/aws-load-balancer-type: nlb`,
+  `loadBalancerSourceRanges` = the hosts' addresses). Finally set
+  `existing_control.url` to that name and apply aws-vm again; hosts pick it
+  up in place.
+- **`dial_cidrs`.** compute-control dials the hosts from the nodes'
+  outbound addresses. With this root's VPC, those are the nodes' public
+  IPs, which change whenever a node is replaced. For anything kept, run the
+  nodes in private subnets behind a NAT gateway (`network.create_vpc =
+  false`) and use the NAT's Elastic IPs.
+- **Ingress.** ingress-nginx's Service with `externalTrafficPolicy: Local`
+  behind an NLB without cross-zone balancing drops traffic to the zone
+  with no controller pod. Run the controller as a DaemonSet (or one
+  replica per zone), and raise `proxy-read-timeout` and
+  `proxy-send-timeout` to 3600 for the relay's and NATS's websockets.
+- **Postgres.** In-cluster Postgres keeps its data on a zonal EBS volume.
+  Draining its node, with no other node in that zone, stopped the app
+  (HTTP 503) until the node came back; it recovered 33 s after uncordon,
+  and sandboxes kept their files. Use `postgres.mode = "managed"` for
+  anything kept, or at least two nodes per zone.
+- **Sandboxes reach** compute-control's hosts endpoint, since they leave
+  through their host's address. It accepts only hosts' certificates.
+- `eks.public_access_cidrs` narrows who reaches the public Kubernetes API
+  (default: everyone, still behind IAM).
