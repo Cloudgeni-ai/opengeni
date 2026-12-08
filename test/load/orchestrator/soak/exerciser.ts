@@ -21,7 +21,10 @@
  * opensandbox; "none" disables them), SOAK_PG_WORKSPACES (comma list: the
  * Phase B cohort moved to Postgres), ENGINE_SQL (query returning the engine of
  * workspace $1; default: the deployment's OPENGENI_ORCHESTRATOR value),
- * SOAK_ONLY / SOAK_SKIP (comma lists of scenario types).
+ * SOAK_ONLY / SOAK_SKIP (comma lists of scenario types). For `once`:
+ * SOAK_ONCE_TENANT (tenant name or workspace id) and SOAK_ONCE_SECONDS (timer
+ * length), e.g. a 24-hour wait.days on a Postgres workspace:
+ *   SOAK_ONCE_TENANT=lt-tenant-000 SOAK_ONCE_SECONDS=86400 bun soak/exerciser.ts once wait.days
  */
 type Json = Record<string, any>;
 const env = process.env;
@@ -69,7 +72,9 @@ const tenants: Tenant[] = (JSON.parse(await Bun.file(env.SOAK_TENANTS ?? "/tenan
 if (!tenants.length) throw new Error("no tenants");
 const tokenOf = new Map(tenants.map((t) => [t.workspaceId, t.token]));
 const cohortOf = (ws: string) => tenants.find((t) => t.workspaceId === ws)?.cohort ?? "control";
-const tenant = () => pick(tenants);
+const onceTenant = env.SOAK_ONCE_TENANT ? tenants.find((t) => t.name === env.SOAK_ONCE_TENANT || t.workspaceId === env.SOAK_ONCE_TENANT) : undefined;
+if (env.SOAK_ONCE_TENANT && !onceTenant) throw new Error(`unknown tenant ${env.SOAK_ONCE_TENANT}`);
+const tenant = () => onceTenant ?? pick(tenants);
 
 // ── API ─────────────────────────────────────────────────────────────────────
 let contract: string | null = null;
@@ -441,7 +446,7 @@ function timer(type: string, perHour: number, minS: number, maxS: number): Scena
     async start() {
       const t = tenant();
       const id = `${RUN}-${type.replace(/\W/g, "")}-${uuid().slice(0, 13)}`;
-      const seconds = between(minS, maxS);
+      const seconds = env.SOAK_ONCE_SECONDS ? Number(env.SOAK_ONCE_SECONDS) : between(minS, maxS);
       const s = await createSession(t.workspaceId, directive(id, { steps: [{ tool: TOOLS.wait, toolArgs: { reason: `Soak timer ${seconds}s.`, timeoutSeconds: seconds, reply: "Waiting." } }, { text: "Woke up.", streamMs: 500 }] }, `timer ${seconds}s`));
       await begin({ id, type, ws: t.workspaceId, session: s.id, dueAt: now() + seconds * 1000, deadlineMs: seconds * 1000 + 30 * MIN, detail: { seconds }, firstCheckMs: 30_000 });
     },
