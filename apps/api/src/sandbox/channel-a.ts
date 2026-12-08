@@ -18,11 +18,10 @@
 // (the agent-loop-free leaf) — enforced by sandbox-access-import-guard.test.ts.
 
 import {
+  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
@@ -1103,9 +1102,7 @@ async function withChannelAOperation<T>(
       captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
       // A direct operation that would start a new box counts against the
       // organization's running-box limit (429 at the limit).
-      sandboxPlanLimits: sandboxPlanLimits(settings),
-      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(settings),
+      computePolicy: sandboxComputePolicy(settings),
       // The person behind the operation (an agent attempt's initiating
       // human): their other organizations count toward the per-person bounds.
       actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
@@ -1327,6 +1324,7 @@ async function withChannelAOperation<T>(
           environment,
           expectedEpoch,
           acquiredLease: acquired.lease,
+          createAdmission: acquired.createAdmission,
           fallbackEnvelope: envelope,
           dataPlaneUrl: acquired.lease.dataPlaneUrl,
           ...(services.objectStorage !== undefined

@@ -1205,6 +1205,7 @@ import {
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
 } from "@opengeni/contracts";
 import {
+  admitSandboxCreate,
   environmentsEncryptionKeyBytes,
   sandboxPlanLimitForStanding,
   sandboxPlanTierUnpaid,
@@ -1219,6 +1220,8 @@ import {
   WORKSPACE_OPPER_CONNECTION_ROLE,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
+  type SandboxComputePolicy,
+  type SandboxCreateAdmission,
   type SandboxFleetLimits,
   type SandboxPlanLimit,
   type SandboxPlanLimits,
@@ -51341,18 +51344,23 @@ export interface LiveModalSandboxLeaseAttribution {
 /**
  * The named, explicit opt-out from the organization plan limits. Only a test
  * fixture that exercises lease mechanics without plan bounds may use it;
- * every product caller passes the deployment's limits (sandboxPlanLimits).
+ * every product caller passes the deployment's compute policy
+ * (sandboxComputePolicy(settings)).
  */
 export type SandboxPlanLimitsOptOut = "unbounded_test_fixture";
 
 /**
- * acquireLease input. `sandboxPlanLimits` is required, so no caller can start
- * or keep a box outside the plan, standing and fleet bounds by omission.
+ * acquireLease input. `computePolicy` is required and complete, so no caller
+ * can start or keep a box outside the plan, standing and fleet bounds by
+ * omission.
  */
-export type AcquireLeaseInput = Omit<AcquireLeaseAdmissionInput, "sandboxPlanLimits"> & {
-  /** Organization-wide limits by plan tier (sandboxPlanLimits(settings)), or
-   * the named test-fixture opt-out. */
-  sandboxPlanLimits: SandboxPlanLimits | SandboxPlanLimitsOptOut;
+export type AcquireLeaseInput = Omit<
+  AcquireLeaseAdmissionInput,
+  "sandboxPlanLimits" | "subscriptionPlansEnabled" | "sandboxFleetLimits"
+> & {
+  /** The deployment's compute policy for this request
+   * (sandboxComputePolicy(settings)), or the named test-fixture opt-out. */
+  computePolicy: SandboxComputePolicy | SandboxPlanLimitsOptOut;
 };
 
 interface AcquireLeaseAdmissionInput {
@@ -51429,13 +51437,13 @@ interface AcquireLeaseAdmissionInput {
   /** Whether this deployment has subscription plans
    * (settings.subscriptionPlansEnabled). Without them a plan-less
    * organization (`none`) is not unpaid: none of the unpaid-only bounds or
-   * fleet limits apply to it (sandboxPlanTierUnpaid). Omitted = on. */
-  subscriptionPlansEnabled?: boolean;
+   * fleet limits apply to it (sandboxPlanTierUnpaid). */
+  subscriptionPlansEnabled: boolean;
   /** Fleet-wide bounds on unpaid compute (OPENGENI_SANDBOX_FLEET_LIMITS_JSON),
    * applied with sandboxPlanLimits to a new box of an unpaid organization:
    * the young-organization running limit, the unpaid running cap and box-time
-   * budget, and fleet pressure. Omitted = none. */
-  sandboxFleetLimits?: SandboxFleetLimits;
+   * budget, and fleet pressure. */
+  sandboxFleetLimits: SandboxFleetLimits;
   /** The person on whose behalf the box is held (`user:<id>`): the viewer,
    * the terminal or browser user, or the human who started the turn. With
    * sandboxPlanLimits, their other organizations count toward the per-person
@@ -51467,7 +51475,16 @@ export type AcquireLeaseResult =
   // `sandboxPlanTier` is the organization's plan tier when the admission
   // resolved it (sandboxPlanLimits given): the spawner creates the box with
   // that tier's resource ceilings (settingsForSandboxPlanTier).
-  | { role: "spawner"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
+  //
+  // `createAdmission` is the only permission to create its provider box
+  // (establishSandboxSessionFromEnvelope requires it for a create).
+  | {
+      role: "spawner";
+      lease: LeaseSnapshot;
+      createAdmission: SandboxCreateAdmission;
+      sandboxPlanTier?: string;
+      sandboxPaidHistory?: true;
+    }
   // Box live or being built by someone else: attach (and, for warming, wait).
   | { role: "attached"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
   // Re-armed a draining lease back to warm (box never torn down).
@@ -52248,9 +52265,9 @@ export async function resolveSandboxComputeStanding(
     actingSubjectId?: string | null;
     onFallback?: SandboxComputeStandingFallback | undefined;
     /** Whether this deployment has subscription plans
-     * (settings.subscriptionPlansEnabled; default on). Without them a
+     * (settings.subscriptionPlansEnabled). Without them a
      * plan-less organization (`none`) is not unpaid (sandboxPlanTierUnpaid). */
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxComputeStanding> {
   const plans = { subscriptionPlansEnabled: input.subscriptionPlansEnabled };
@@ -52384,7 +52401,7 @@ async function cachedSandboxPersonStanding(
     accountId: string;
     subjectId: string;
     limits: SandboxPlanLimits;
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxPersonStanding> {
   const key = `${input.accountId}\u0000${input.subjectId}`;
@@ -52414,7 +52431,7 @@ async function readSandboxPersonStanding(
     accountId: string;
     subjectId: string;
     limits: SandboxPlanLimits;
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxPersonStanding> {
   const subjectId = input.subjectId;
@@ -54169,12 +54186,17 @@ async function lockSandboxLeaseAdmission(
 // §4.1 — the get-or-create critical section. ONE transaction:
 // lock the existing lease (or materialize it under the absent-row fence) -> branch -> bump.
 // The single most load-bearing function: the sole double-spawn guard.
+/** One admission attempt; acquireLease issues the spawner's create admission. */
+type AcquireLeaseOnceResult =
+  | Exclude<AcquireLeaseResult, { role: "spawner" }>
+  | Omit<Extract<AcquireLeaseResult, { role: "spawner" }>, "createAdmission">;
+
 async function acquireLeaseOnce(
   db: Database,
   input: AcquireLeaseAdmissionInput,
   standing: SandboxComputeStanding | null = null,
   fleet: SandboxFleetAdmission | null = null,
-): Promise<AcquireLeaseResult> {
+): Promise<AcquireLeaseOnceResult> {
   if (input.kind === "process") {
     throw new Error("Process lease holders are created only by atomic retained-process promotion");
   }
@@ -55292,11 +55314,22 @@ export async function acquireLease(
   db: Database,
   request: AcquireLeaseInput,
 ): Promise<AcquireLeaseResult> {
-  const { sandboxPlanLimits: requestedPlanLimits, ...rest } = request;
+  const { computePolicy, ...rest } = request;
+  // Checked at run time too: an untyped caller must not be admitted unbounded.
+  if (computePolicy === undefined || computePolicy === null) {
+    throw new Error("acquireLease requires a computePolicy");
+  }
+  // The test-fixture opt-out keeps today's defaults for the unbounded path:
+  // no plan limits (so no standing and no fleet admission) and plans on.
   const input: AcquireLeaseAdmissionInput =
-    requestedPlanLimits === "unbounded_test_fixture"
-      ? rest
-      : { ...rest, sandboxPlanLimits: requestedPlanLimits };
+    computePolicy === "unbounded_test_fixture"
+      ? { ...rest, subscriptionPlansEnabled: true, sandboxFleetLimits: {} }
+      : {
+          ...rest,
+          sandboxPlanLimits: computePolicy.planLimits,
+          subscriptionPlansEnabled: computePolicy.subscriptionPlansEnabled,
+          sandboxFleetLimits: computePolicy.fleetLimits,
+        };
   const captureWaitMs = input.captureWaitMs ?? 0;
   if (!Number.isSafeInteger(captureWaitMs) || captureWaitMs < 0 || captureWaitMs > 60 * 60_000) {
     throw new Error("Sandbox lease archive capture wait is invalid");
@@ -55350,7 +55383,20 @@ export async function acquireLease(
       result.reason === "organization_sandbox_capacity" ||
       now >= waitBudget.deadline
     ) {
-      return result;
+      if (result.role !== "spawner") return result;
+      // The holder that won cold->warming is the one licensed to create the
+      // provider box, after admission under this request's compute policy.
+      return {
+        ...result,
+        createAdmission: admitSandboxCreate({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sandboxGroupId: input.sandboxGroupId,
+          leaseId: result.lease.id,
+          leaseEpoch: result.lease.leaseEpoch,
+          bounded: computePolicy !== "unbounded_test_fixture",
+        }),
+      };
     }
     await waitForSandboxTransition(
       Math.min(delayMs, Math.max(1, waitBudget.deadline - now)),
