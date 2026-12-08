@@ -7,6 +7,7 @@ import {
   type AccessGrant,
   type GitHubInstallationBindingCandidate,
 } from "@opengeni/contracts";
+import { githubAppManifestSetupOpen } from "@opengeni/config";
 import { withHtmlPageSecurity } from "../http/html-page-security";
 import { PersonalGitHubConnectionMetadata } from "@opengeni/contracts/personal-github";
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
@@ -962,19 +963,6 @@ function assertOperatorGitHubAppSetup(settings: ApiRouteDeps["settings"]): void 
       message: "GitHub App creation is unavailable in platform-managed deployments",
     });
   }
-}
-
-/**
- * Whether a managed deployment lets its organization admins create its GitHub
- * App in the app: only when it opted in and no App is configured yet, so a
- * configured App can never be replaced from the browser.
- */
-function githubAppManifestSetupOpen(settings: ApiRouteDeps["settings"]): boolean {
-  return (
-    settings.githubAppManifestSetupEnabled === true &&
-    !settings.githubAppId?.trim() &&
-    !settings.githubAppPrivateKey?.trim()
-  );
 }
 
 function redirectToGitHubInstallation(

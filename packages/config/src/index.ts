@@ -6611,6 +6611,21 @@ export function servedSandboxBackends(settings: Settings): z.infer<typeof Sandbo
   return SandboxBackend.options.filter((backend) => sandboxBackendServed(settings, backend));
 }
 
+/**
+ * Whether a managed deployment lets its organization admins create its GitHub
+ * App in the app: only when it opted in and no App is configured yet, so a
+ * configured App can never be replaced from the browser.
+ */
+export function githubAppManifestSetupOpen(
+  settings: Pick<Settings, "githubAppManifestSetupEnabled" | "githubAppId" | "githubAppPrivateKey">,
+): boolean {
+  return (
+    settings.githubAppManifestSetupEnabled === true &&
+    !settings.githubAppId?.trim() &&
+    !settings.githubAppPrivateKey?.trim()
+  );
+}
+
 /** The actionable create-time error for a backend this deployment does not serve. */
 export function unservedSandboxBackendMessage(
   settings: Settings,
