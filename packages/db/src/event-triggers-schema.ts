@@ -209,7 +209,7 @@ export const scheduledTaskEventSettings = pgTable("scheduled_task_event_settings
   completedAt: timestamp("completed_at", { withTimezone: true }),
   armedAt: timestamp("armed_at", { withTimezone: true }).notNull().defaultNow(),
   dispatchDueAt: timestamp("dispatch_due_at", { withTimezone: true }),
-  // Migration 1893: when a claim's runs must have started by, else it is claimed again.
+  // Migration 1898: when a claim's runs must have started by, else it is claimed again.
   dispatchStartDeadlineAt: timestamp("dispatch_start_deadline_at", { withTimezone: true }),
   throttledSince: timestamp("throttled_since", { withTimezone: true }),
   throttleNotified: boolean("throttle_notified").notNull().default(false),
@@ -361,7 +361,7 @@ export const eventSourceFeeds = pgTable("event_source_feeds", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// Migration 1892: how far the GitHub webhook reconciler has settled the
+// Migration 1897: how far the GitHub webhook reconciler has settled the
 // App's failed deliveries, one row per App, deployment-wide.
 export const githubWebhookReconciliations = pgTable("github_webhook_reconciliations", {
   appId: text("app_id").primaryKey(),

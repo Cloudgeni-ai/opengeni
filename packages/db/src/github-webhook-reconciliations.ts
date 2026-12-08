@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { rawRows, type Database } from "./database";
 
-// Migration 1892. The GitHub webhook reconciler's position per GitHub App:
+// Migration 1897. The GitHub webhook reconciler's position per GitHub App:
 // one replica at a time runs a pass (a lease with a claim generation), passes
 // are spaced by next_run_at, and settled_before is the time before which
 // every delivery GitHub recorded is settled, so a pass reads back only that
