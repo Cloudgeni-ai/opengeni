@@ -89,6 +89,11 @@ worked.
   chart (`config.OPENGENI_BEDROCK_REGION`, and `OPENGENI_OPENAI_MODEL`
   and `OPENGENI_OPENAI_ALLOWED_MODELS` as `bedrock/<model id>`;
   [docs/amazon-bedrock.md](../../../docs/amazon-bedrock.md)).
+  For agents working in AWS accounts, list the roles in `agent_role_arns`
+  (the runtime role may `sts:AssumeRole` exactly those) and set
+  `config.OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true`; each role trusts
+  `runtime_role_arn` with the workspace's external ID
+  ([docs/credentials.md](../../../docs/credentials.md#aws-iam-roles)).
   In the chart, put `runtime_role_arn` on
   `serviceAccount.annotations."eks.amazonaws.com/role-arn"` and
   `compute_control_role_arn` on the same annotation under
@@ -127,3 +132,84 @@ worked.
   through their host's address. It accepts only hosts' certificates.
 - `eks.public_access_cidrs` narrows who reaches the public Kubernetes API
   (default: everyone, still behind IAM).
+- **Storage class.** EKS has no default StorageClass, so in-cluster
+  Postgres's volume stays `Pending`: mark `gp2` default
+  (`storageclass.kubernetes.io/is-default-class: "true"`) or set the
+  chart's Postgres storage class.
+- **Install without `--wait`.** Migrations run as a Helm hook, and
+  `helm upgrade --wait` waits for pods that need them, so it never ends.
+
+### Sandbox hosts as an EKS node group
+
+Tested in eu-north-1 on EKS 1.35 and 1.36 with an `r8i-flex.large`
+managed node group. Sandboxes there reached Opengeni's public URL and the
+relay through the ingress's load balancer, since the Service has a name,
+not an address, and kube-proxy doesn't short-circuit it. IMDS, the VPC's
+DNS, kubelet, the host agent, other nodes, pods, Services and the
+Kubernetes API were all closed. Conditions:
+
+- **Nodes.** A launch template with `CpuOptions.NestedVirtualization =
+  enabled` (C8i, M8i, R8i), a data disk for `/var/lib/compute`, a label
+  and a `NoSchedule` taint for the pool, and the host installed on each
+  node by a privileged DaemonSet (`bootstrap/`'s `install.sh` through
+  `nsenter`). Huge pages need a kubelet restart after they are set.
+- **Sharing nodes with pods.** The scheduler doesn't see sandboxes. With
+  the nested memory profile the huge pages are a fixed carve-out: kubelet
+  takes them out of the node's allocatable memory whether or not sandboxes
+  run. With `--memory-profile bare-metal` nothing is reserved, so pods are
+  scheduled into memory sandboxes use. On a `c8i.xlarge` with two loaded
+  1.5 GiB sandboxes, the node still showed 156 MiB requested, and a pod
+  requesting 3 GiB was placed there at once. A pod that grew to 4.5 GiB
+  was killed by the kernel's OOM killer and the sandboxes kept running
+  (Firecracker runs at `oom_score_adj` -206; small-request pods near
+  1000, but Guaranteed pods at -997 outlast sandboxes). The host refuses
+  sandboxes beyond its own budget (`--memory-total-mib`) as host full. To
+  share nodes, give the DaemonSet memory and CPU requests equal to that
+  budget, a fixed reservation the scheduler sees. On 1.36 a pod's requests
+  can be resized in place, and the scheduler then turned the 3 GiB pod
+  away, but the agent doesn't resize its pod to its bookings yet. The
+  bare-metal profile also needs a compute release with the AL2023
+  `mkswap` fix.
+- **First certificates.** Off GCP, each new node's first host certificate
+  is issued by hand from its CSR (`compute-control
+  issue-host-certificate`), including every node an upgrade or scale-out
+  adds. Each node's public address also goes into the hosts load
+  balancer's `loadBalancerSourceRanges`.
+- **Drain on shutdown.** `kubectl drain`, cordon and node group upgrades
+  don't move sandboxes: they ignore DaemonSet pods. A node removed
+  without a drain left its host lost, a wake waited until `POST
+  /v1/hosts/<name>/gone`, and the sandbox came back from an archive taken
+  six minutes before the node went, without its programs. Give the
+  DaemonSet a `preStop` hook
+  that drains the host through compute-control while the node shuts down,
+  and `terminationGracePeriodSeconds` under 120 (EKS's kubelet waits
+  2m30s for pods at shutdown, the last 30 s for critical ones):
+
+  ```sh
+  # Only at machine shutdown, so a DaemonSet rollout never drains the host.
+  nsenter -t 1 -m -- busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+    org.freedesktop.login1.Manager PreparingForShutdown | grep -q true || exit 0
+  # 7 tries of at most 15 s fit the grace period.
+  for i in $(seq 1 7); do
+    r=$(curl -sS --cacert /etc/compute-api/ca.crt -m 10 -X POST -H "X-API-Key: $OPERATOR_KEY" \
+      -H 'content-type: application/json' -d '{"awake":true}' \
+      "https://<release>-opengeni-compute-control.<namespace>.svc:8080/v1/hosts/$NODE_NAME/drain")
+    case $r in *'"left":0'*) exit 0;; esac
+    sleep 5
+  done
+  ```
+
+  With it, a managed node group upgrade from 1.35 to 1.36 moved a sandbox
+  that was running a program to another host, its program still running
+  after a pause of about two minutes. The hook needs the operator key on
+  the nodes (a Secret in the DaemonSet's namespace), the `ca.crt` of the
+  Secret named in `computeControl.apiTls.secretName` mounted at
+  `/etc/compute-api`, and `dnsPolicy: ClusterFirstWithHostNet`. The
+  Service is `opengeni-compute-control` for a release named `opengeni`.
+  With `networkPolicy.enabled`, also let the nodes' subnet reach
+  compute-control on 8080 (an extra NetworkPolicy): the hook calls from
+  the node's address, and without it every try fails and the node shuts
+  down undrained. With `computeControl.apiTls.host` set, call that name.
+- **No autoscaler scale-in.** Cluster Autoscaler and Karpenter see the
+  pool's nodes as empty. Keep the pool at a fixed size, or turn off their
+  scale-down for it.

@@ -7450,6 +7450,21 @@ export type Workspace = {
   updatedAt: string;
 };
 
+/**
+ * One page of the caller's workspaces, newest first. Pass `nextCursor` back
+ * as `cursor` for the next page; null means there are no more.
+ */
+export type WorkspaceListPage = {
+  workspaces: Workspace[];
+  nextCursor: string | null;
+};
+
+export type WorkspaceListPageOptions = {
+  /** Workspaces per page, 1 to 200; the API's default is 100. */
+  limit?: number;
+  cursor?: string;
+};
+
 export type WorkspaceDefaultExecutionTarget =
   | { kind: "managed" }
   | { kind: "machine"; targetSandboxId: string };
@@ -7524,9 +7539,8 @@ export type WorkspaceSettings = {
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
   /**
-   * Earlier turns' tool output in the model's copy of a chat: `clear` replaces
-   * larger outputs of earlier turns with a note on how to read them again;
-   * absent or null follows the deployment default (`keep`).
+   * @deprecated No longer has any effect: chats always keep every earlier
+   * turn's tool output.
    */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
@@ -7652,7 +7666,7 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
-  /** null returns the workspace to the deployment default. */
+  /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
   earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;

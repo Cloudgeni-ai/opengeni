@@ -367,6 +367,9 @@ jobs:
           test -f win-arm64-unpacked/Opengeni.exe
           test -f win-unpacked/resources/audio-capture/opengeni-audio-capture.exe
           test -f win-arm64-unpacked/resources/audio-capture/opengeni-audio-capture.exe
+          # Nothing in the app may need the Visual C++ Redistributable, which a
+          # clean Windows installation doesn't have.
+          bun ../scripts/windows-runtime-imports.ts win-unpacked win-arm64-unpacked
 
       - name: Verify signatures
         if: env.SIGN == 'true'

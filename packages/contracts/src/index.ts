@@ -978,6 +978,8 @@ export const ErrorCode = /* @__PURE__ */ defineSchema(() =>
     "action_timeout",
     "tab_not_responding",
     "tab_crashed",
+    /** A person's own Chrome can't be reached now (HTTP 409): the profile is disconnected or its computer is offline. The person reconnects it; agents show them the Chrome setup card. */
+    "attached_browser_unavailable",
     /** EU-only refusal (HTTP 422): content from an EU-only workspace may only reach other EU-only workspaces, and EU-only inference refuses a model-backed feature with no EU route (details.code "region_restricted"). */
     "region_restricted",
     /** The resource or route no longer exists (HTTP 410). */
@@ -1641,8 +1643,9 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
 export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
 
 /**
- * Connector-wide tools are explicit-only except prepared bot sending. Ordinary
- * chats may select the bot's explicit channel without borrowing a personal
+ * Connector-wide tools are explicit-only except prepared bot sending and the
+ * channel and people lists it needs to choose a destination. Ordinary chats may
+ * select the bot's explicit channel or person without borrowing a personal
  * account; accepted turn/task policies and permission ceilings remain fixed.
  * The first-party MCP lists the selected bot tools only while the workspace has
  * a Slack bot available, and an attended bot send follows the person's own
@@ -1659,6 +1662,7 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("reddit_") &&
     (!name.startsWith("slack_bot_") ||
       name === "slack_bot_list_channels" ||
+      name === "slack_bot_list_users" ||
       name === "slack_bot_prepare_message" ||
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.
@@ -2522,6 +2526,19 @@ export const Workspace = /* @__PURE__ */ defineSchema(() =>
 );
 export type Workspace = z.infer<typeof Workspace>;
 
+/**
+ * One page of `GET /v1/workspaces?view=page`: the caller's workspaces, newest
+ * first. `nextCursor` is opaque; pass it back as `cursor` for the next page,
+ * and stop at null.
+ */
+export const WorkspaceListPage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaces: z.array(Workspace),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+);
+export type WorkspaceListPage = z.infer<typeof WorkspaceListPage>;
+
 export const WorkspaceTranscriptionTarget = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -2986,10 +3003,8 @@ export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
 export type CodexCompactionMode = z.infer<typeof CodexCompactionMode>;
 
 /**
- * What the model's copy of a chat keeps of earlier turns' tool output:
- * `keep` (the default) keeps every output; `clear` replaces larger outputs of
- * earlier turns with a note on how to read them again, at turn starts where
- * the prompt cache has likely expired. Stored history is never changed.
+ * @deprecated No longer has any effect: chats always keep every earlier
+ * turn's tool output. Still accepted so existing callers keep working.
  */
 export const EarlierTurnToolOutputMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["keep", "clear"]),
@@ -3641,9 +3656,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       codexCompactionDefault: CodexCompactionMode.optional(),
       // Read leniently; each exact-model preference is resolved independently.
       modelCompactionThresholds: z.unknown().optional(),
-      // Earlier turns' tool output in the model's copy of a chat. Absent or
-      // null follows the deployment default (keep). Read leniently so a value
-      // a newer release wrote never fails the bag.
+      // Deprecated and ignored: chats always keep every earlier turn's tool
+      // output. A stored value is left as is and read leniently so it never
+      // fails the bag.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional().catch(undefined),
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
@@ -3776,8 +3791,8 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
 }
 
 /**
- * The workspace's choice for earlier turns' tool output, or `fallback` (the
- * deployment default) when unset, null or unreadable.
+ * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
+ * nothing reads it. Kept so existing imports keep compiling.
  */
 export function resolveWorkspaceEarlierTurnToolOutput(
   settings: unknown,
@@ -3890,7 +3905,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       maxNestedAgentDepth: NestedAgentDepthValue.nullable().optional(),
       codexCompactionDefault: CodexCompactionMode.optional(),
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
-      // null returns the workspace to the deployment default.
+      // Deprecated: accepted (keep, clear or null) and stored, but ignored.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
@@ -5262,6 +5277,9 @@ export async function verifyEnrollmentBearer(
 export const OPENGENI_BROWSER_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch";
 
+/** The refusal code for a person's own Chrome that isn't connected now. */
+export const ATTACHED_BROWSER_UNAVAILABLE_CODE = "attached_browser_unavailable";
+
 /**
  * A tool refusal the person can fix themselves, such as a missing machine,
  * extension or permission. Every tool that hits one posts the same setup card
@@ -5286,10 +5304,10 @@ export type UserSetupBlocker = {
 
 export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
   {
-    code: "attached_browser_unavailable",
+    code: ATTACHED_BROWSER_UNAVAILABLE_CODE,
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "Their own Chrome isn't connected yet, so you can't use it.",
+    problem: "Their own Chrome isn't connected right now, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
     nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },

@@ -1,11 +1,13 @@
 import type { Settings } from "@opengeni/config";
 import {
   claimEventSourceFeed,
+  EventFeedLeaseLostError,
   finishEventSourceFeedStep,
   getEventSource,
   listDueEventSourceFeeds,
   setEventStreamTriggerStatus,
   type Database,
+  type EventFeedClaim,
   type EventSourceFeedRecord,
   type EventSourceRecord,
   type EventStatusReason,
@@ -33,6 +35,11 @@ import { errorMessage } from "@opengeni/contracts/values";
  * and the feed retries every 15 minutes; while the app isn't answering, less
  * often the longer it lasts, up to 6 hours. The first good read unblocks them.
  * Other failures retry with backoff and block after an hour.
+ *
+ * Each claim counts the feed's claim generation up, and a read records,
+ * advances the cursor and finishes only under the latest claim: a read that
+ * outlived its lease while another pump took the feed over stops without
+ * writing, so it can never put an older cursor back.
  */
 
 export type EventSourceFeedPumpDeps = {
@@ -61,6 +68,8 @@ export type EventSourceFeedReadContext = {
   deps: EventSourceFeedPumpDeps;
   source: EventSourceRecord;
   feed: EventSourceFeedRecord;
+  /** The read's claim; record deliveries under it. */
+  claim: EventFeedClaim;
   now: Date;
 };
 
@@ -115,11 +124,13 @@ export async function runEventSourceFeedStep(
   const claimed = await claimEventSourceFeed(deps.db, workspaceId, sourceId, LEASE_MS);
   if (!claimed) return;
   const { feed } = claimed;
+  const claim: EventFeedClaim = { generation: feed.claimGeneration, leaseMs: LEASE_MS };
   const now = deps.now?.() ?? new Date();
   const source = await getEventSource(deps.db, workspaceId, sourceId);
   const adapter = source ? FEED_ADAPTERS[source.kind] : undefined;
   if (!claimed.wanted || !source || !adapter) {
     await finishEventSourceFeedStep(deps.db, workspaceId, sourceId, {
+      claimGeneration: claim.generation,
       cursor: null,
       gapPending: false,
       nextActionAt: new Date(now.getTime() + IDLE_RECHECK_MS),
@@ -128,13 +139,17 @@ export async function runEventSourceFeedStep(
     return;
   }
   try {
-    const outcome = await adapter.read({ deps, source, feed, now });
-    await finishEventSourceFeedStep(deps.db, workspaceId, sourceId, {
+    const outcome = await adapter.read({ deps, source, feed, claim, now });
+    const finished = await finishEventSourceFeedStep(deps.db, workspaceId, sourceId, {
       ...outcome,
+      claimGeneration: claim.generation,
       outcome: { kind: "success" },
     });
+    // Another read took the feed over meanwhile; it reports how reading goes.
+    if (!finished) return;
     await setTriggers(deps, source, { blocked: false });
   } catch (error) {
+    if (error instanceof EventFeedLeaseLostError) return;
     await handleReadFailure(deps, adapter, source, feed, error, now);
   }
 }
@@ -150,6 +165,7 @@ async function handleReadFailure(
   const message = errorMessage(error);
   const finish = (nextActionAt: Date) =>
     finishEventSourceFeedStep(deps.db, source.workspaceId, source.id, {
+      claimGeneration: feed.claimGeneration,
       nextActionAt,
       outcome: { kind: "failure", error: message },
     });
@@ -175,7 +191,7 @@ async function handleReadFailure(
       `${adapter.appName} hasn't answered for over an hour`,
     );
   }
-  await finish(blockedRetryAt(feed.failingSince, now, reason.code));
+  if (!(await finish(blockedRetryAt(feed.failingSince, now, reason.code)))) return;
   await setTriggers(deps, source, { blocked: true, reason });
 }
 

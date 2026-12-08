@@ -249,6 +249,11 @@ export const workspaces = pgTable(
   },
   (table) => ({
     account: index("workspaces_account_idx").on(table.accountId),
+    accountCreated: index("workspaces_account_created_idx").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
     accountSlug: uniqueIndex("workspaces_account_slug_idx")
       .on(table.accountId, table.slug)
       .where(sql`${table.slug} is not null`),
@@ -11601,6 +11606,11 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     }),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    // When nothing could settle this open turn request any more: its turn
+    // finished, or its attempt closed lease_lost_recoverable. The database sets
+    // it in that same transaction and refuses an open, unmarked request of a
+    // finished turn at commit (migration 1899).
+    orphanedAt: timestamp("orphaned_at", { withTimezone: true }),
   },
   (table) => ({
     workspaceAccount: foreignKey({

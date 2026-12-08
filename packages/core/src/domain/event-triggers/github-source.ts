@@ -12,7 +12,12 @@ import {
   type EventSourceRecord,
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
-import { readDelivery, retainedSourceHeaders, sha256Hex } from "./delivery-intake";
+import {
+  bodyDigestDedupe,
+  readDelivery,
+  retainedSourceHeaders,
+  sha256Hex,
+} from "./delivery-intake";
 import {
   githubDeliveryInstallationId,
   githubDeliveryRepositoryId,
@@ -243,7 +248,13 @@ export async function receiveGitHubWebhook(input: {
   }
 }
 
-/** Record one verified delivery at every bound workspace's GitHub source. */
+/**
+ * Record one verified delivery at every bound workspace's GitHub source. A
+ * workspace whose recording fails doesn't keep the others from theirs; the
+ * delivery then fails as a whole (GitHub sees a 500), so GitHub's record
+ * shows it failed and the reconciler asks for it again. The workspaces that
+ * stored it already skip it then by its delivery id.
+ */
 async function deliverToGitHubEventSources(
   input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
   routeSecret: Uint8Array,
@@ -257,37 +268,71 @@ async function deliverToGitHubEventSources(
   const bodySha256 = sha256Hex(input.body);
   const githubDeliveryId = input.headers.get("x-github-delivery")?.trim();
   let deliveries = 0;
+  const failures: unknown[] = [];
   for (const route of routes) {
-    const allowed = await areGitHubRepositoriesAllowedForWorkspace(
-      input.db,
-      route.workspaceId,
-      installationId,
-      [repositoryId],
+    try {
+      deliveries += await deliverToGitHubEventSource(input, route, {
+        installationId,
+        repositoryId,
+        bodySha256,
+        githubDeliveryId,
+        receivedAt,
+      });
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures,
+      `GitHub delivery was not recorded for ${failures.length} of ${routes.length} workspaces: ${errorMessage(failures[0])}`,
     );
-    if (!allowed) continue;
-    const source = await getEventSource(input.db, route.workspaceId, route.sourceId);
-    if (!source || source.kind !== "github") continue;
-    const outcome = readDelivery({
-      source,
-      settings: input.settings,
-      headers: input.headers,
-      body: input.body,
-      receivedAt,
-      refire: false,
-    });
-    await recordEventDelivery(input.db, {
-      accountId: source.accountId,
-      workspaceId: source.workspaceId,
-      sourceId: source.id,
-      ...outcome,
-      dedupeKey: githubDeliveryId ? `github:${githubDeliveryId}` : `sha256:${bodySha256}`,
-      body: input.body,
-      bodyBytes: input.body.byteLength,
-      bodySha256,
-      headers: retainedSourceHeaders(source, input.headers),
-      match: eventMatchesTrigger,
-    });
-    deliveries += 1;
   }
   return deliveries;
+}
+
+async function deliverToGitHubEventSource(
+  input: { db: Database; settings: Settings; headers: Headers; body: Uint8Array },
+  route: { workspaceId: string; sourceId: string },
+  delivery: {
+    installationId: number;
+    repositoryId: number;
+    bodySha256: string;
+    githubDeliveryId: string | undefined;
+    receivedAt: Date;
+  },
+): Promise<number> {
+  const { installationId, repositoryId, bodySha256, githubDeliveryId, receivedAt } = delivery;
+  const allowed = await areGitHubRepositoriesAllowedForWorkspace(
+    input.db,
+    route.workspaceId,
+    installationId,
+    [repositoryId],
+  );
+  if (!allowed) return 0;
+  const source = await getEventSource(input.db, route.workspaceId, route.sourceId);
+  if (!source || source.kind !== "github") return 0;
+  const outcome = readDelivery({
+    source,
+    settings: input.settings,
+    headers: input.headers,
+    body: input.body,
+    receivedAt,
+    refire: false,
+  });
+  await recordEventDelivery(input.db, {
+    accountId: source.accountId,
+    workspaceId: source.workspaceId,
+    sourceId: source.id,
+    ...outcome,
+    ...(githubDeliveryId
+      ? { dedupeKey: `github:${githubDeliveryId}` }
+      : bodyDigestDedupe(bodySha256)),
+    body: input.body,
+    bodyBytes: input.body.byteLength,
+    bodySha256,
+    headers: retainedSourceHeaders(source, input.headers),
+    match: eventMatchesTrigger,
+  });
+  return 1;
 }

@@ -28,11 +28,20 @@ each cloud's resources around them.
 | Azure | `terraform/azure-vm` | `terraform/azure` (AKS) | `terraform/azure-vm` with `existing_control` |
 
 Compute hosts inside the cluster, as a nested-virtualization node pool,
-are not supported. Sandboxes there can't reach the ingress's load balancer
-address: the node forwards it to pod addresses, which sandboxes may not
-reach, so the relay and file transfers fail. Kubelet also doesn't see the
-sandboxes, so autoscaling and node upgrades remove a node without moving
-them. Run hosts as separate machines.
+work on EKS with conditions and are not supported on GKE or AKS. There,
+sandboxes can't reach the ingress's load balancer address: the node
+forwards it to pod addresses, which sandboxes may not reach, so the relay
+and file transfers fail. EKS's load balancers give the Service a name, not
+an address, so sandboxes reach it through the load balancer. On every
+cloud, kubelet doesn't see the sandboxes: a removed node's sandboxes wait
+until someone declares the host gone (`POST /v1/hosts/<name>/gone`), then
+come back from their last archive, without their programs. Nor does the
+scheduler: pods sharing the nodes need the host DaemonSet's requests set to its
+sandbox budget. On EKS a hook that drains the host as the node
+shuts down moves them, programs and all, and the pool must not be scaled
+in by an autoscaler (conditions in
+[`terraform/aws/README.md`](terraform/aws/README.md#sandbox-hosts-as-an-eks-node-group)).
+Otherwise run hosts as separate machines.
 
 ## Questions to ask
 
