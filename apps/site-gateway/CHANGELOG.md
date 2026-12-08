@@ -1,5 +1,13 @@
 # @opengeni/site-gateway
 
+## 0.3.23
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+
 ## 0.3.22
 
 ### Patch Changes

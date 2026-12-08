@@ -1,5 +1,13 @@
 # @opengeni/storage
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/config@6.47.0
+
 ## 6.46.1
 
 ### Patch Changes
