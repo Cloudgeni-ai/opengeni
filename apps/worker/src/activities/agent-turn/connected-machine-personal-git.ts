@@ -77,8 +77,14 @@ const PASS_REFRESH_LEAD_MS = 3 * 60_000;
  */
 const PASS_MIN_REMAINING_MS = 2 * 60_000;
 const EMPTY_RECHECK_MS = 60_000;
-const FAILURE_RECHECK_MS = 30_000;
+const FAILURE_RECHECK_MS = 10_000;
 const DEFAULT_PREPARE_TIMEOUT_MS = 15_000;
+/**
+ * Linux refuses to start a program with any one environment string over
+ * 128 KiB; past this budget the essential rules ride `GIT_CONFIG_COUNT`
+ * entries (one variable each) instead, which Git before 2.31 ignores.
+ */
+const MAX_GIT_CONFIG_PARAMETERS_BYTES = 64 * 1024;
 const PASS_REFUSED_MESSAGE =
   "Opengeni: the Your GitHub credentials this command started with were refused. They last a few minutes from the start of a command, so run the git command again on its own.";
 
@@ -94,8 +100,9 @@ function gitConfigParameter([key, value]: GitConfigEntry): string {
 }
 
 /**
- * `essential` rules in `GIT_CONFIG_PARAMETERS`, in order; `guards` as
- * `GIT_CONFIG_COUNT` entries, which Git before 2.31 ignores.
+ * `essential` rules in `GIT_CONFIG_PARAMETERS`, in order, while they fit its
+ * budget; `guards` (and essentials that don't fit) as `GIT_CONFIG_COUNT`
+ * entries, which Git before 2.31 ignores.
  */
 function gitConfigEnvironment(
   essential: readonly GitConfigEntry[],
@@ -103,13 +110,16 @@ function gitConfigEnvironment(
   extra: Record<string, string> = {},
 ): Record<string, string> {
   if (essential.length === 0) return {};
+  const parameters = essential.map(gitConfigParameter).join(" ");
+  const fits = Buffer.byteLength(parameters) <= MAX_GIT_CONFIG_PARAMETERS_BYTES;
   const environment: Record<string, string> = {
     ...extra,
-    GIT_CONFIG_PARAMETERS: essential.map(gitConfigParameter).join(" "),
+    ...(fits ? { GIT_CONFIG_PARAMETERS: parameters } : {}),
   };
-  if (guards.length === 0) return environment;
-  environment.GIT_CONFIG_COUNT = String(guards.length);
-  guards.forEach(([key, value], index) => {
+  const counted = fits ? guards : [...essential, ...guards];
+  if (counted.length === 0) return environment;
+  environment.GIT_CONFIG_COUNT = String(counted.length);
+  counted.forEach(([key, value], index) => {
     environment[`GIT_CONFIG_KEY_${index}`] = key;
     environment[`GIT_CONFIG_VALUE_${index}`] = value;
   });
@@ -386,6 +396,17 @@ export function createPersonalGitExecEnvironment(
   };
 
   const prepare = async (): Promise<Readonly<Record<string, string>>> => {
+    // Without an origin the machine can reach, the minted routes (a local
+    // sandbox's Docker or loopback address) must not reach it either.
+    if (!deps.brokerOrigin) {
+      const environment = unavailable(new Error("personal GitHub Git broker is unavailable"));
+      cached = {
+        environment,
+        freshUntil: Number.POSITIVE_INFINITY,
+        usableUntil: Number.POSITIVE_INFINITY,
+      };
+      return environment;
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const bindings = await Promise.race([
@@ -422,12 +443,20 @@ export function createPersonalGitExecEnvironment(
       cached = { environment, freshUntil, usableUntil };
       return environment;
     } catch (error) {
+      // A failed refresh keeps a pass that still has time left; the next
+      // command after the recheck window waits for a fresh mint.
+      const previous = cached;
+      if (previous && previous.usableUntil > now() && hasPass(previous.environment)) {
+        deps.onError?.(error);
+        cached = {
+          ...previous,
+          freshUntil: Math.min(previous.usableUntil, now() + FAILURE_RECHECK_MS),
+        };
+        return previous.environment;
+      }
       const environment = unavailable(error);
-      cached = {
-        environment,
-        freshUntil: now() + FAILURE_RECHECK_MS,
-        usableUntil: Number.POSITIVE_INFINITY,
-      };
+      const recheckAt = now() + FAILURE_RECHECK_MS;
+      cached = { environment, freshUntil: recheckAt, usableUntil: recheckAt };
       return environment;
     } finally {
       if (timer) clearTimeout(timer);
@@ -449,6 +478,10 @@ export function createPersonalGitExecEnvironment(
     }
     return await refresh();
   };
+}
+
+function hasPass(environment: Readonly<Record<string, string>>): boolean {
+  return Object.keys(environment).some((name) => name.startsWith(PERSONAL_GIT_PASS_ENV_PREFIX));
 }
 
 /** One provider from several; later providers' variables win, Git config entries add up. */

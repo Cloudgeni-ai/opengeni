@@ -407,6 +407,69 @@ describe("the per-command provider", () => {
     }
   });
 
+  test("without an origin the machine can reach, nothing is minted and Git stops", async () => {
+    let mints = 0;
+    const environment = await createPersonalGitExecEnvironment({
+      mint: async () => {
+        mints += 1;
+        return [binding("pass-A", routes)];
+      },
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: null,
+      setupUrl: SETUP_URL,
+    })();
+    expect(mints).toBe(0);
+    expect(JSON.stringify(environment)).not.toContain("pass-A");
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/octocat/private"], environment).stdout,
+    ).toContain(".invalid/v1/git/personal/");
+  });
+
+  test("a failed refresh keeps a pass that still has time left, then waits for a fresh mint", async () => {
+    let clock = 1_000_000;
+    let mints = 0;
+    const provider = createPersonalGitExecEnvironment({
+      mint: async () => {
+        mints += 1;
+        if (mints === 2) throw new Error("personal GitHub Git connection is unavailable");
+        return [binding(`pass-${mints}`, routes, new Date(clock + 5 * 60_000).toISOString())];
+      },
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+      now: () => clock,
+    });
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    clock += 130_000; // refresh due; the background refresh fails
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mints).toBe(2);
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    clock += 60_000; // under two minutes left: wait for a fresh pass
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-3");
+  });
+
+  test("many repositories never put one environment string past the kernel's limit", () => {
+    const many = Array.from({ length: 150 }, (_, index) => ({
+      repositoryUri: `https://github.com/octocat/repository-${index}`,
+      brokerUri: `${ORIGIN}/v1/git/personal/${String(index).padStart(43, "x")}`,
+    }));
+    const environment = personalGitBrokerExecEnvironment([binding("pass-A", many)]);
+    for (const [name, value] of Object.entries(environment)) {
+      expect(Buffer.byteLength(`${name}=${value}`)).toBeLessThan(128 * 1024);
+    }
+    const started = Bun.spawnSync(["sh", "-c", "true"], {
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...environment },
+    });
+    expect(started.exitCode).toBe(0);
+    expect(
+      git(
+        ["ls-remote", "--get-url", "https://github.com/octocat/repository-149"],
+        environment,
+      ).stdout.trim(),
+    ).toBe(many[149]!.brokerUri);
+  });
+
   test("following the prompt, commits in the clone are authored by the person", () => {
     const environment = personalGitBrokerExecEnvironment([binding("pass-A", routes)]);
     const repository = mkdtempSync(join(scratch, "commit-"));
