@@ -2507,6 +2507,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2972,6 +2974,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",

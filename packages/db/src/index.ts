@@ -728,6 +728,12 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  claimScheduledTaskFire,
+  markScheduledTaskTemporalSpecSynced,
+  SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
+  type ScheduledTaskFireClaim,
+} from "./scheduled-task-fire-state";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,

@@ -170,6 +170,7 @@ export * from "./domain/scheduled-tasks";
 export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
+export * from "./domain/scheduled-task-clock";
 export * from "./domain/automation-templates";
 export * from "./domain/agents";
 export * from "./agent-templates";
