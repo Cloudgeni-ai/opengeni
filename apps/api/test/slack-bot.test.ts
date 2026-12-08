@@ -4000,7 +4000,7 @@ describe("Opengeni Slack bot connection", () => {
       bot.deleteMessage({ operationId: directDeleteId, channelId: "C_MEMBER", timestamp: "4.000" }),
     ).rejects.toThrow("different Slack delete request");
     // A previous-release attempt that hashed an upper-case spelling is the
-    // same request on this release.
+    // same request on this release, in any spelling.
     const spelledDeleteId = "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D";
     await expect(
       bot["deleteConversationMessage"]({
@@ -4011,11 +4011,15 @@ describe("Opengeni Slack bot connection", () => {
     ).rejects.toThrow("channel_not_found");
     expect(
       await bot.deleteMessage({
-        operationId: spelledDeleteId,
+        operationId: spelledDeleteId.toLowerCase(),
         channelId: "U0MEMBER1",
         timestamp: "8.000",
       }),
-    ).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
+    ).toMatchObject({
+      channelId: "U0MEMBER1",
+      deleted: true,
+      receipt: { operationId: spelledDeleteId.toLowerCase() },
+    });
     // A channel delete and a person's delete racing on one operationId share
     // one ledger row, so Slack is asked to delete once.
     const racedDeleteId = crypto.randomUUID();
@@ -4038,11 +4042,22 @@ describe("Opengeni Slack bot connection", () => {
       timestamp: "6.000",
     });
     const callsBeforeReplay = slack.calls.length;
-    for (const replayId of [directDeleteId, freshDeleteId, freshDeleteId.toUpperCase()]) {
+    for (const replayId of [
+      directDeleteId,
+      freshDeleteId,
+      freshDeleteId.toUpperCase(),
+      spelledDeleteId,
+      spelledDeleteId.toLowerCase(),
+    ]) {
       const replayed = await bot.deleteMessage({
         operationId: replayId,
         channelId: "U0MEMBER1",
-        timestamp: replayId === directDeleteId ? "4.000" : "6.000",
+        timestamp:
+          replayId === directDeleteId
+            ? "4.000"
+            : replayId.toLowerCase() === freshDeleteId
+              ? "6.000"
+              : "8.000",
       });
       expect(replayed).toMatchObject({
         channelId: "U0MEMBER1",
