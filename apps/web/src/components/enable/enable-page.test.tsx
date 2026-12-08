@@ -124,6 +124,7 @@ mock.module("@opengeni/react/app/components/agents/agent-trigger-dialog", () => 
   addAgentSuggestedTrigger: addTrigger,
   agentTriggerSaveError: () => "error",
   agentTriggerRunsAs: () => "Runs as you",
+  agentTriggerFullFormState: () => ({}),
   AgentTriggerDialog: ({ open }: { open: boolean }) =>
     open ? <div data-testid="trigger-dialog" /> : null,
 }));

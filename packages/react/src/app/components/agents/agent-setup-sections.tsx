@@ -27,7 +27,11 @@ import { toast } from "../../lib/toast";
 import { usePersonName } from "../../lib/use-person-name";
 import { AgentCanUse as AgentCanUseSection } from "./agent-can-use";
 import { AgentSkills as AgentSkillsSection } from "./agent-skills";
-import { AgentTriggerDialog } from "./agent-trigger-dialog";
+import {
+  AgentTriggerDialog,
+  agentTriggerFullFormState,
+  type AgentTriggerFullFormStart,
+} from "./agent-trigger-dialog";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { githubConnectedOf } from "../../lib/github-connect";
 import {
@@ -38,7 +42,6 @@ import {
   agentUsesGitHub,
   suggestionMentionHint,
   type AgentTriggerOffer,
-  type AgentTriggerChat,
 } from "./agent-trigger-model";
 import {
   agentTriggerAccess,
@@ -214,11 +217,7 @@ export function AgentWhenItWorks({
   // The full form starts at the suggestion, or at the source picked in the dialog.
   const openFullForm = (
     offer: AgentTriggerOffer | undefined,
-    start: {
-      sourceId?: string | undefined;
-      note?: string | undefined;
-      chat?: AgentTriggerChat | undefined;
-    } = {},
+    start: AgentTriggerFullFormStart = {},
   ) =>
     void navigate({
       to: "/workspaces/$workspaceId/automations/new",
@@ -230,14 +229,7 @@ export function AgentWhenItWorks({
         ...(start.sourceId ? { source: start.sourceId } : {}),
         returnTo: "agent",
       },
-      // The note stays out of the address, so links and analytics never carry it.
-      ...(start.note || start.chat
-        ? {
-            state: {
-              agentTriggerStart: { note: start.note, chat: start.chat },
-            },
-          }
-        : {}),
+      ...agentTriggerFullFormState(start),
     });
   const addSource = (kind?: string) =>
     void navigate({

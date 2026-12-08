@@ -13,6 +13,9 @@ import {
   AGENT_TRIGGER_REPOSITORIES_MAX,
 } from "./agent-trigger-model";
 
+// For the full automation form, which starts with the repositories chosen here.
+export { agentTriggerStartRepositoryEvents } from "./agent-trigger-model";
+
 export function AgentTriggerRepositories({
   repositories,
   value,

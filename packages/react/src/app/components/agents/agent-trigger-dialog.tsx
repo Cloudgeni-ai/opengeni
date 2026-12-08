@@ -117,16 +117,32 @@ export interface AgentTriggerDialogProps {
   onCreated: (task: ScheduledTask) => void;
   /**
    * The full New automation form, for settings this dialog doesn't show,
-   * starting at the source picked here when there is one, with the note and
-   * chat choice.
+   * starting at the source picked here when there is one, with the note,
+   * chat choice and chosen repositories.
    */
-  onOpenFullForm: (start: {
-    sourceId?: string | undefined;
-    note?: string | undefined;
-    chat?: AgentTriggerChat | undefined;
-  }) => void;
+  onOpenFullForm: (start: AgentTriggerFullFormStart) => void;
   /** The "Add a source" page, at the kind a trigger needs. */
   onAddSource: (choice?: EventSourceChoice) => void;
+}
+
+/** What the dialog had when it handed over to the full form. */
+export interface AgentTriggerFullFormStart {
+  sourceId?: string | undefined;
+  note?: string | undefined;
+  chat?: AgentTriggerChat | undefined;
+  /** Chosen `owner/name`s the form's GitHub triggers are narrowed to; none covers all. */
+  repositories?: readonly string[] | undefined;
+}
+
+/**
+ * The full form's history state: the note, chat choice and repositories stay
+ * out of the address, so links and analytics never carry them.
+ */
+export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
+  const repositories = start.repositories?.length ? [...start.repositories] : undefined;
+  return start.note || start.chat || repositories
+    ? { state: { agentTriggerStart: { note: start.note, chat: start.chat, repositories } } }
+    : {};
 }
 
 export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
@@ -592,6 +608,8 @@ function AgentTriggerDialogBody({
                 sourceId: fullFormSourceId,
                 note: draft.instructions.trim() || undefined,
                 chat,
+                // The repository this was opened for, or the ones chosen here.
+                repositories: chosenRepositories,
               }),
             )
           }

@@ -52,6 +52,8 @@ const AGENT_REPOSITORIES_FOLD_AT = 8;
 /** The "All repositories" row's key among the open rows. */
 const ALL = "*";
 const CHANGE_REASON = "Only whoever added this trigger can change where it works.";
+const TRIGGER_NARROWED =
+  "This trigger now covers chosen repositories only. Check its setup here and try again.";
 const LEFT_OUT_FULL = `This trigger can't leave out more repositories (at most ${AGENT_REPOSITORIES_LEFT_OUT_MAX} in a list). Narrow it to chosen repositories instead.`;
 
 export function AgentRepositories({
@@ -105,10 +107,16 @@ export function AgentRepositories({
    * Saves one trigger with one repository left out or put back; only its
    * triggers are sent. The change is applied to the trigger as the server has
    * it now, not as this page loaded it, so another tab's or person's change
-   * to a different repository since then is kept.
+   * to a different repository since then is kept. A trigger narrowed to
+   * chosen repositories since then is not changed: leaving one out of it could
+   * exclude the only repository it covers, so the row shows it as it is now.
    */
   const change = async (task: ScheduledTask, how: AgentRepositoryChange) => {
     const current = await client.getScheduledTask(workspaceId, task.id);
+    if (!agentTriggerIsShared(current)) {
+      onChanged(current);
+      throw new Error(TRIGGER_NARROWED);
+    }
     if (
       typeof how === "object" &&
       "leaveOut" in how &&

@@ -319,6 +319,40 @@ export function agentTriggerRepositoryEvents(
   };
 }
 
+/**
+ * The full form opened from Add trigger with repositories chosen: each GitHub
+ * trigger is narrowed to them the first time it is seen on GitHub (`seeded`
+ * holds the keys already seen), so a trigger whose source is picked later is
+ * narrowed too, and a condition the person removes afterwards stays removed.
+ * A trigger that already names repositories keeps its own condition.
+ */
+export function agentTriggerStartRepositoryEvents(
+  events: EventTriggersDraft,
+  isGitHub: (trigger: EventTriggerDraft) => boolean,
+  repositories: readonly string[],
+  seeded: ReadonlySet<string>,
+): { events: EventTriggersDraft; seeded: string[] } {
+  if (repositories.length === 0) return { events, seeded: [] };
+  const fresh = events.triggers.filter((trigger) => isGitHub(trigger) && !seeded.has(trigger.key));
+  const narrow = new Set(
+    fresh
+      .filter(
+        (trigger) =>
+          !trigger.conditions.some(
+            (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
+          ),
+      )
+      .map((trigger) => trigger.key),
+  );
+  return {
+    events:
+      narrow.size > 0
+        ? agentTriggerRepositoryEvents(events, (trigger) => narrow.has(trigger.key), repositories)
+        : events,
+    seeded: fresh.map((trigger) => trigger.key),
+  };
+}
+
 const NAME_MAX_LENGTH = 200;
 
 /**
