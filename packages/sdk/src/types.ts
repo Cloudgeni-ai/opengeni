@@ -4519,8 +4519,8 @@ export type ScheduledTaskAccountPlanSignedOutAccount = {
   connectionId: string;
   label: string;
   scope: "personal" | "shared";
-  /** `needs_reauth`: the sign-in expired or was revoked. `error`: its refresh failed. */
-  status: "needs_reauth" | "error";
+  /** `needs_reauth`: someone must sign in again. Readers tolerate new values. */
+  status: "needs_reauth" | (string & {});
 };
 
 /**
