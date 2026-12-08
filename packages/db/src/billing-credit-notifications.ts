@@ -415,8 +415,19 @@ export async function evaluateBillingCreditAlerts(
 
 export async function listBillingCreditNotifications(
   db: Database,
-  input: { accountId: string; subjectId: string },
+  input: {
+    accountId: string;
+    subjectId: string;
+    /**
+     * Leave out notices whose state is over: used-up or low credits once the
+     * organization's latest balance check no longer finds it so (a purchase,
+     * plan refill or grant), and a failed top-up once a later credit purchase
+     * went through. The inbox reads this; the billing listing reads all.
+     */
+    currentOnly?: boolean;
+  },
 ): Promise<BillingCreditNotification[]> {
+  const currentOnly = input.currentOnly ?? false;
   return withAccountRls(db, input.accountId, async (tx) => {
     const rows = await rawRows<{
       id: string;
@@ -431,7 +442,13 @@ export async function listBillingCreditNotifications(
       select n.id,n.kind,n.details,n.created_at::text,d.read_at is not null as read,r.personal_workspace_id
       from billing_credit_notifications n join billing_credit_notification_deliveries d on d.notification_id=n.id
       join billing_credit_notification_recipients r on r.account_id=d.account_id and r.subject_id=d.subject_id
+      left join billing_credit_alert_settings s on s.account_id=n.account_id
       where n.account_id=${input.accountId}::uuid and d.subject_id=${input.subjectId} and d.dismissed_at is null
+      and (not ${currentOnly}::boolean or (
+        not (n.kind='exhausted' and s.exhausted_active is false)
+        and not (n.kind='low_balance' and s.low_active is false)
+        and not (n.kind='topup_failed' and exists(select 1 from credit_ledger_entries e
+          where e.account_id=n.account_id and e.type='credit_topup' and e.amount_micros>0 and e.created_at>n.created_at))))
       order by n.created_at desc,n.id desc limit 100`,
     );
     return rows.map((row) => ({

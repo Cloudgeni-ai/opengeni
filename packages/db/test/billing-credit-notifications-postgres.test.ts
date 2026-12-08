@@ -328,6 +328,48 @@ test("dismissing used-up credits or credits added also dismisses the earlier low
   expect(await listed()).toEqual([lowAfter, spend]);
 });
 
+test("the inbox read leaves out used-up and low credits once over, and a failed top-up after a purchase", async () => {
+  if (!client) return;
+  const a = await account();
+  const raise = (kind: "exhausted" | "low_balance" | "topup_failed" | "unusual_spend") =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: a.accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 0 },
+    });
+  const listed = async (currentOnly: boolean) =>
+    (await listBillingCreditNotifications(client!.db, { ...a, currentOnly })).map(
+      (notice) => notice.id,
+    );
+  const balance = (low: boolean, exhausted: boolean) =>
+    withRlsContext(client!.db, { accountId: a.accountId }, async (tx) => {
+      await tx.execute(sql`insert into billing_credit_alert_settings(account_id,low_active,exhausted_active)
+        values(${a.accountId}::uuid,${low},${exhausted})
+        on conflict(account_id) do update set low_active=excluded.low_active,exhausted_active=excluded.exhausted_active`);
+    });
+  const failed = await raise("topup_failed");
+  const low = await raise("low_balance");
+  const exhausted = await raise("exhausted");
+  const spend = await raise("unusual_spend");
+  // Before any balance check, and while the credits are still used up, all stay.
+  expect(await listed(true)).toEqual([spend, exhausted, low, failed]);
+  await balance(true, true);
+  expect(await listed(true)).toEqual([spend, exhausted, low, failed]);
+  // A plan refill or purchase ends "used up"; above the threshold, "low" too.
+  await balance(true, false);
+  expect(await listed(true)).toEqual([spend, low, failed]);
+  await balance(false, false);
+  expect(await listed(true)).toEqual([spend, failed]);
+  // Only a credit purchase after the failed top-up ends it.
+  await ledger(a.accountId, 10_000_000, "credit_topup", 1);
+  expect(await listed(true)).toEqual([spend, failed]);
+  await ledger(a.accountId, 10_000_000, "credit_topup");
+  expect(await listed(true)).toEqual([spend]);
+  // The billing listing still reads every undismissed notice.
+  expect(await listed(false)).toEqual([spend, exhausted, low, failed]);
+});
+
 test("pending plan expiry is exhausted before maintenance writes an expiry debit", async () => {
   if (!client) return;
   const a = await account();

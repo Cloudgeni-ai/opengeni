@@ -149,6 +149,11 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   a failed top-up and used-up credits until a later notice ends them. A notice
   a later one ended (as listed for dismissal above) stops showing at once. The
   listing APIs and email are unchanged; nothing is deleted.
+- `GET /v1/inbox` also leaves out notices whose state the server knows is over:
+  used-up or low credits once the organization's latest per-minute balance
+  check no longer finds it so (a manual purchase, plan refill or grant creates
+  no notice of its own), and a failed top-up once a later credit purchase went
+  through. `GET /v1/billing/notifications` still lists every undismissed notice.
 - The web Inbox shows these to the current organization's authorized
   owner/admin as ordinary inbox rows, with repeats of one kind collapsed into
   one row (the latest copy and date, and a count). A failed top-up or used-up
