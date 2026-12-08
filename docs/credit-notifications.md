@@ -114,9 +114,11 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   (scheduled tasks, automations, event triggers), app (API keys, SDK/embedding
   hosts, MCP clients, Sites and Site platform usage), other (Opengeni's own
   work, spend without a chat, unknown origin, and debits not yet backfilled).
-  A worker (child session) counts under its root's source: the first hop of
-  its turn's chain, else the chain its session was created with, else its root
-  session's first turn; `workerMicros` is that part. The source is how work
+  A worker (child session) counts under its root's source: from its turn's
+  causal chain, else the chain its session was created with, the latest
+  scheduled or automation turn (each run starts a new request, even when it
+  keeps its creator's chain), else the first turn; else its root session's
+  first turn; `workerMicros` is that part. The source is how work
   entered, not the funding origin (`usage_origin`), so `app` is not Billing's
   API usage, nor Insights' per-turn `source` (where workers are `agent`). A
   model call an agent makes through the API counts like the turn that made it
