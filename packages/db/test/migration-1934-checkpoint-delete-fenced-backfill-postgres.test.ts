@@ -98,13 +98,20 @@ afterAll(async () => {
 
 describe.skipIf(!realDatabase)("1934 retires checkpoints stuck behind the deletion fence", () => {
   test("fences exactly the failed deletions that kept hitting the fence", async () => {
-    const rows = await owned!.admin<{ id: string; state: string; delete_after: Date | null }[]>`
-      SELECT id, state, delete_after FROM sandbox_checkpoint_artifacts
+    const rows = await owned!.admin<
+      { id: string; state: string; delete_after: Date | null; delete_fence_refusals: number }[]
+    >`
+      SELECT id, state, delete_after, delete_fence_refusals FROM sandbox_checkpoint_artifacts
       WHERE id IN ${owned!.admin(Object.values(artifacts))}`;
     const byLabel = Object.fromEntries(
       Object.entries(artifacts).map(([label, id]) => [label, rows.find((row) => row.id === id)!]),
     );
-    expect(byLabel.retryingTheFence).toMatchObject({ state: "delete_fenced", delete_after: null });
+    expect(byLabel.retryingTheFence).toMatchObject({
+      state: "delete_fenced",
+      delete_after: null,
+      delete_fence_refusals: 11,
+    });
+    expect(byLabel.fencedOnce!.delete_fence_refusals).toBe(0);
     expect(byLabel.fencedOnce!.state).toBe("delete_failed");
     expect(byLabel.otherError!.state).toBe("delete_failed");
     expect(byLabel.pending!.state).toBe("delete_pending");

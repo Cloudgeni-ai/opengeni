@@ -71057,14 +71057,6 @@ export type SandboxCheckpointArtifactState =
   | "delete_fenced"
   | "deleted";
 
-/**
- * A checkpoint whose deletion this deployment's credential refuses (its Modal
- * binding belongs to another workspace or environment) becomes delete_fenced
- * on the settle that reaches this many delete attempts, and GC stops claiming
- * it (migration 1934 holds the same number).
- */
-export const SANDBOX_CHECKPOINT_DELETE_FENCE_ATTEMPTS = 5;
-
 export type SandboxCheckpointArtifactRegistration = {
   id: string;
   state: SandboxCheckpointArtifactState;

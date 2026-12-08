@@ -89,7 +89,6 @@ import {
   markSandboxCheckpointArtifactDeletePending,
   persistDrainSnapshot,
   pruneDeletedSandboxCheckpointArtifacts,
-  SANDBOX_CHECKPOINT_DELETE_FENCE_ATTEMPTS,
   registerSandboxCheckpointArtifact,
   recordRetainedProcessReconciliationProof,
   replaceWorkspaceArchiveCaptureAfterProof,
@@ -2056,6 +2055,15 @@ export async function forgetColdSandboxesOfArchivedChats(
   return result;
 }
 
+/**
+ * A deletion the credential fence refused (the checkpoint's Modal binding is
+ * not this deployment's) counts apart from other failures: the settle stops
+ * retrying it after a few refusals in a row (delete_fenced, migration 1934).
+ */
+export function checkpointDeleteFailureOutcome(error: unknown): "delete_refused" | "delete_failed" {
+  return error instanceof ModalCheckpointBindingFencedError ? "delete_refused" : "delete_failed";
+}
+
 export async function gcSandboxCheckpointArtifacts(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
@@ -2103,33 +2111,25 @@ export async function gcSandboxCheckpointArtifacts(
       }
     } catch (error) {
       failed += 1;
-      // A credential that does not own the checkpoint's binding will refuse
-      // every retry; after a few attempts the settle stops GC claiming it
-      // (delete_fenced) until an operator resolves it.
-      const fenced =
-        error instanceof ModalCheckpointBindingFencedError &&
-        claim.deleteAttempts >= SANDBOX_CHECKPOINT_DELETE_FENCE_ATTEMPTS;
+      const outcome = checkpointDeleteFailureOutcome(error);
       const retryAfterMs = Math.min(
         6 * 60 * 60_000,
         5_000 * 2 ** Math.min(claim.deleteAttempts, 17),
       );
-      const settled = await settleSandboxCheckpointArtifactGc(db, {
+      await settleSandboxCheckpointArtifactGc(db, {
         artifactId: claim.id,
         claimId,
         deleted: false,
         error: errorMessage(error),
         retryAfterMs,
       }).catch(() => false);
-      recordSandboxCheckpointArtifactOutcome(
-        observability,
-        fenced && settled ? "delete_fenced" : "delete_failed",
-      );
+      recordSandboxCheckpointArtifactOutcome(observability, outcome);
       observability.warn("sandbox reaper: checkpoint artifact delete failed", {
         artifactId: claim.id,
         providerBackend: claim.providerBackend,
         objectKind: claim.objectKind,
         attempt: claim.deleteAttempts,
-        fenced: fenced && settled,
+        refused: outcome === "delete_refused",
         error: errorMessage(error),
       });
     }

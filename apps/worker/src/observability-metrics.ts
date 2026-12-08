@@ -1888,7 +1888,7 @@ export type SandboxCheckpointArtifactOutcome =
   | "claimed"
   | "deleted"
   | "delete_failed"
-  | "delete_fenced"
+  | "delete_refused"
   | "tombstone_pruned";
 
 export function recordSandboxCheckpointArtifactOutcome(

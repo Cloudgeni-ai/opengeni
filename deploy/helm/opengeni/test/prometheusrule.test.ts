@@ -256,6 +256,26 @@ describe("turn-capacity Prometheus alerts", () => {
     expect(alert).toContain("warned every group member");
   });
 
+  test("shows fenced checkpoint growth at info level, separate from deletion failures", async () => {
+    const template = await readFile(
+      new URL("../templates/prometheusrule.yaml", import.meta.url),
+      "utf8",
+    );
+    const failed = alertExpression(template, "OpenGeniSandboxCheckpointDeletionFailed");
+    expect(failed).toContain('state="delete_failed"');
+    expect(failed).not.toContain("delete_fenced");
+    const expression = alertExpression(template, "OpenGeniSandboxCheckpointDeletionFenced");
+    expect(expression).toStartWith("delta(opengeni:sandbox_checkpoint_artifacts:fresh_max{");
+    expect(expression).toContain('state="delete_fenced"}[1h]) > 0');
+    for (const selector of metricSelectors(expression)) {
+      expect(selector).toContain(DEPLOYMENT_SCOPE);
+    }
+    const alert = ruleBlock(template, "alert", "OpenGeniSandboxCheckpointDeletionFenced");
+    expect(alert).toContain("severity: info");
+    expect(alert).toContain("list_fenced_sandbox_checkpoint_artifacts_v1");
+    expect(alert).toContain("resolve_fenced_sandbox_checkpoint_artifacts_v1");
+  });
+
   test("alerts on bounded runtime, tool, lifecycle, API, and recovery failures", async () => {
     const template = await readFile(
       new URL("../templates/prometheusrule.yaml", import.meta.url),

@@ -1,5 +1,6 @@
 -- deployment-mode: rolling
--- online-safety-exception: unbatched-data: the backfill touches only delete_failed checkpoints refused by the credential fence, 66 rows on staging and none in production
+-- online-safety-exception: unbatched-data: the backfill touches only delete_failed checkpoints, a small retry backlog found through sandbox_checkpoint_artifacts_state_idx, whose last error is the credential fence refusal
+-- online-safety-exception: explicit-lock: the ACCESS EXCLUSIVE lock the column and constraint change needs anyway is taken first in short 300ms attempts with retries, so queued checkpoint work never waits long behind it
 -- A checkpoint whose Modal environment this deployment's credential no longer
 -- owns now stops in a terminal state, delete_fenced, instead of being retried
 -- forever.
@@ -15,34 +16,49 @@
 -- was refused, re-claimed and refused again for good, and the
 -- delete_failed alert never resolved.
 --
--- Now, when the settle reports that exact refusal and the artifact has had
--- at least 5 delete attempts (10s, 20s, 40s and 80s of backoff, a few minutes
--- in all, so one misconfigured pod during a rollout does not retire anything
--- quickly), the artifact becomes delete_fenced: delete_after is cleared and the
--- refusal stays in last_delete_error. The claim, due probe and GC index cover
--- only the states they name, so a fenced artifact is never claimed again; the
--- inventory counts it under its own state. Any other error, or a success,
--- settles exactly as before.
+-- Now the settle counts consecutive refusals in a new column,
+-- delete_fence_refusals: that exact refusal adds one, any other failure
+-- resets it to 0. On the 5th refusal in a row (after 10s, 20s, 40s and 80s of
+-- backoff, a few minutes in all, so one misconfigured pod during a rollout
+-- does not retire anything at once, and earlier failures of other kinds do
+-- not count) the artifact becomes delete_fenced: delete_after is cleared and
+-- the refusal stays in last_delete_error. The claim, due probe and GC index
+-- cover only the states they name, so a fenced artifact is never claimed
+-- again; the inventory counts it under its own state. Any other error, or a
+-- success, settles exactly as before.
 --
--- The fence itself is unchanged. A fenced artifact leaves the state only
--- through opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1,
--- which only the owner (the migration principal) can run:
---   'requeue' hands the artifacts of one binding back to GC (delete_pending,
---     attempts reset), for when this deployment's credential owns that
---     binding again; GC then deletes them through the fence as usual.
---   'deleted' records that an operator deleted the objects with the
+-- The fence itself is unchanged. The owner (the migration principal) lists
+-- fenced artifacts with
+-- opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1 (binding key,
+-- object, workspace, when fenced; paged by id), and a fenced artifact leaves
+-- the state only through
+-- opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1, which
+-- likewise only the owner can run:
+--   'requeue' hands fenced artifacts of one binding back to GC
+--     (delete_pending, counters reset), for when this deployment's
+--     credential owns that binding again; GC then deletes them through the
+--     fence as usual. Artifact ids may narrow it; null takes them all.
+--   'deleted' records that an operator deleted the named objects with the
 --     credential that owns them (for example a reviewed ops job), so the
---     ledger forgets them through the normal tombstone prune.
--- Both require a note, kept in last_delete_error, and can be narrowed to
--- named artifact ids. A provider-object re-registration by the owner of the
--- binding also revives a fenced artifact, as it does a failed one.
+--     ledger forgets them through the normal tombstone prune. It requires
+--     the artifact ids, so artifacts fenced after the operator listed them
+--     are never forgotten unseen.
+-- Both require a note, kept in last_delete_error. Named ids must all be
+-- fenced artifacts of that binding, or nothing changes and it raises. A
+-- provider-object re-registration by the owner of the binding also revives a
+-- fenced artifact, as it does a failed one.
 --
--- Existing delete_failed artifacts with that refusal and at least 5 attempts
--- become delete_fenced here (staging's 66 checkpoints bound to "main";
--- production has none), inside the owner-visible window the RLS backfill
--- guard requires.
+-- Existing delete_failed artifacts whose last error is that refusal and that
+-- had at least 5 attempts become delete_fenced here, inside the owner-visible
+-- window the RLS backfill guard requires. Refusals were not counted apart
+-- before, so this uses the attempt count: staging's 66 checkpoints bound to
+-- "main" were refused on every one of their 11 attempts; production has no
+-- such rows.
 --
 -- Rolling:
+--   * The new column has a constant default, so adding it rewrites nothing
+--     and the previous release's inserts fill it. No release reads it outside
+--     these routines.
 --   * The state check is replaced in place NOT VALID (every existing row and
 --     every write of the previous release still passes it) and validated in
 --     1935 under SHARE UPDATE EXCLUSIVE.
@@ -51,10 +67,33 @@
 --     too. The previous release never writes delete_fenced; its inventory
 --     ignores states it does not know, and its publication, eviction and
 --     re-registration paths name only states that exclude delete_fenced.
---   * The resolve routine is new and owner-only; no release calls it.
+--   * The list and resolve routines are new and owner-only; no release calls
+--     them.
+--   * The table lock is taken in short 300ms attempts with retries, so
+--     queued capture, publication and restore work never waits long behind
+--     the migration.
+DO $lock$
+DECLARE
+  attempt integer;
+BEGIN
+  FOR attempt IN 1..30 LOOP
+    BEGIN
+      PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
+      LOCK TABLE sandbox_checkpoint_artifacts IN ACCESS EXCLUSIVE MODE;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      -- Nothing is held after the rollback to this block; wait and retry.
+      IF attempt = 30 THEN RAISE; END IF;
+      PERFORM pg_catalog.pg_sleep(pg_catalog.random() * least(0.05 * attempt, 0.4));
+    END;
+  END LOOP;
+END
+$lock$;
+
 SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE sandbox_checkpoint_artifacts
+  ADD COLUMN delete_fence_refusals integer DEFAULT 0 NOT NULL,
   DROP CONSTRAINT sandbox_checkpoint_artifacts_state_check,
   ADD CONSTRAINT sandbox_checkpoint_artifacts_state_check CHECK (
     state IN (
@@ -97,15 +136,19 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintenance_claim_checkpoint_settle_
       UPDATE %1$I.sandbox_checkpoint_artifacts SET
         state = CASE
           WHEN p_deleted THEN 'deleted'
-          WHEN fence_refusal AND delete_attempts >= 5 THEN 'delete_fenced'
+          WHEN fence_refusal AND delete_fence_refusals + 1 >= 5 THEN 'delete_fenced'
           ELSE 'delete_failed'
         END,
         deleted_at = CASE WHEN p_deleted THEN pg_catalog.now() ELSE null END,
         delete_after = CASE
           WHEN p_deleted THEN null
-          WHEN fence_refusal AND delete_attempts >= 5 THEN null
+          WHEN fence_refusal AND delete_fence_refusals + 1 >= 5 THEN null
           ELSE pg_catalog.now()
             + pg_catalog.make_interval(secs => greatest(1000, p_retry_after_ms) / 1000.0)
+        END,
+        delete_fence_refusals = CASE
+          WHEN fence_refusal THEN delete_fence_refusals + 1
+          ELSE 0
         END,
         delete_claim_id = null,
         delete_claimed_at = null,
@@ -131,6 +174,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
     DECLARE
       maintenance_claim uuid;
       changed integer;
+      named integer;
     BEGIN
       IF p_provider_binding_key IS NULL
         OR pg_catalog.octet_length(p_provider_binding_key) NOT BETWEEN 1 AND 1024
@@ -144,11 +188,18 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         RAISE EXCEPTION 'a note of 1 to 1000 characters is required' USING ERRCODE = '22023';
       END IF;
       IF p_artifact_ids IS NOT NULL
-        AND coalesce(pg_catalog.cardinality(p_artifact_ids), 0) NOT BETWEEN 1 AND 1000
+        AND (coalesce(pg_catalog.cardinality(p_artifact_ids), 0) NOT BETWEEN 1 AND 1000
+          OR pg_catalog.array_position(p_artifact_ids, NULL) IS NOT NULL)
       THEN
-        RAISE EXCEPTION 'artifact ids must be null or name 1 to 1000 artifacts'
+        RAISE EXCEPTION 'artifact ids must be null or name 1 to 1000 artifacts, none null'
           USING ERRCODE = '22023';
       END IF;
+      IF p_resolution = 'deleted' AND p_artifact_ids IS NULL THEN
+        RAISE EXCEPTION 'deleted needs the ids of the artifacts whose objects were deleted'
+          USING ERRCODE = '22023';
+      END IF;
+      SELECT pg_catalog.count(DISTINCT named_id)::integer INTO named
+      FROM pg_catalog.unnest(p_artifact_ids) named_id;
 
       maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
       PERFORM pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);
@@ -157,6 +208,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         delete_after = CASE p_resolution WHEN 'requeue' THEN pg_catalog.now() ELSE null END,
         deleted_at = CASE p_resolution WHEN 'deleted' THEN pg_catalog.now() ELSE null END,
         delete_attempts = CASE p_resolution WHEN 'requeue' THEN 0 ELSE artifact.delete_attempts END,
+        delete_fence_refusals = 0,
         last_delete_error = pg_catalog.left(
           CASE p_resolution
             WHEN 'requeue' THEN 'requeued after delete_fenced: '
@@ -169,6 +221,11 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         AND artifact.provider_binding_key = p_provider_binding_key
         AND (p_artifact_ids IS NULL OR artifact.id = ANY (p_artifact_ids));
       GET DIAGNOSTICS changed = ROW_COUNT;
+      IF p_artifact_ids IS NOT NULL AND changed <> named THEN
+        RAISE EXCEPTION '%% of the %% named artifacts are not fenced artifacts of that binding; nothing changed',
+          named - changed, named
+          USING ERRCODE = '22023';
+      END IF;
       IF maintenance_claim IS NOT NULL THEN
         DELETE FROM opengeni_private.maintenance_claim_capabilities claim
         WHERE claim.id = maintenance_claim;
@@ -177,9 +234,39 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
     END;
     $body$;
   $create$, data_schema);
+
+  EXECUTE pg_catalog.format($create$
+CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(p_after_id uuid, p_limit integer) RETURNS TABLE(artifact_id uuid, provider_binding_key text, object_kind text, object_id text, workspace_id uuid, fenced_at timestamp with time zone, last_delete_error text)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+    AS $body$
+    DECLARE
+      maintenance_claim uuid;
+    BEGIN
+      IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 1000 THEN
+        RAISE EXCEPTION 'limit must be between 1 and 1000' USING ERRCODE = '22023';
+      END IF;
+      maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
+      RETURN QUERY
+        SELECT artifact.id, artifact.provider_binding_key, artifact.object_kind,
+          artifact.object_id, artifact.workspace_id, artifact.updated_at,
+          artifact.last_delete_error
+        FROM %1$I.sandbox_checkpoint_artifacts artifact
+        WHERE artifact.state = 'delete_fenced'
+          AND (p_after_id IS NULL OR artifact.id > p_after_id)
+        ORDER BY artifact.id
+        LIMIT p_limit;
+      IF maintenance_claim IS NOT NULL THEN
+        DELETE FROM opengeni_private.maintenance_claim_capabilities claim
+        WHERE claim.id = maintenance_claim;
+      END IF;
+    END;
+    $body$;
+  $create$, data_schema);
 END $install$;
 
 REVOKE ALL ON FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(uuid, integer) FROM PUBLIC;
 
 SELECT pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);
 
@@ -193,6 +280,7 @@ SET CONSTRAINTS sandbox_checkpoint_artifact_refs_guard IMMEDIATE;
 UPDATE sandbox_checkpoint_artifacts SET
   state = 'delete_fenced',
   delete_after = null,
+  delete_fence_refusals = delete_attempts,
   updated_at = now()
 WHERE state = 'delete_failed'
   AND delete_attempts >= 5
