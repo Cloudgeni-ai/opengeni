@@ -37,15 +37,21 @@ export const PR_UNIT_MENTION_CAP = PR_UNIT_FILE_CAP / 2;
  */
 export const PR_AUTHORED_UNIT_CAP = 120;
 /**
- * A changed file that at most this many unit files depend on directly is
- * covered by those few tests: they all run, beyond the ranked sample. A
- * changed hub (the database client, config, an access index) reaches hundreds
- * of tests and stays with the sample. Replaying 40 merges from December 2026
- * added about 4 files per PR (median 1, at most 26).
+ * A changed file that at most this many unit test files depend on directly
+ * (not counting the PR's own changed tests) is covered by those few tests:
+ * they run beyond the ranked sample. A changed hub (the database client,
+ * config, an access index) reaches hundreds of tests and stays with the
+ * sample. Replaying 40 merges from December 2026 added about 4 files per PR
+ * (median 2.5, at most 26).
  */
 export const PR_DIRECT_TEST_FAN_IN = 5;
-/** At most this many such direct tests run; the rest go to the sample. */
+/**
+ * At most this many such direct tests run, within this many estimated
+ * seconds (as the sample is bounded, so the fast job keeps its 15-minute
+ * timeout); the rest go to the sample.
+ */
 export const PR_DIRECT_UNIT_CAP = 40;
+export const PR_DIRECT_UNIT_SECONDS = 120;
 /**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
@@ -121,9 +127,10 @@ export type PrSelectionSignals = {
    */
   manifestDistance?: (path: string) => number | undefined;
   /**
-   * The fewest unit files that depend directly on any changed file this test
-   * itself depends on directly (imports or names by path); undefined when it
-   * depends on none directly. PR_DIRECT_TEST_FAN_IN or fewer pins the test.
+   * The fewest unit test files that depend directly on any changed file this
+   * test itself depends on directly (imports or names by path), not counting
+   * changed tests; undefined when it depends on none directly.
+   * PR_DIRECT_TEST_FAN_IN or fewer pins the test.
    */
   directTestFanIn?: (path: string) => number | undefined;
 };
@@ -653,8 +660,16 @@ export function selectPrFastPlan<T extends Input>(
   const pinned = [...new Set([...pinnedInventory, ...closureSuites])].filter(
     (path) => !authored.includes(path),
   );
+  // Costed lazily: a source is read only once the sample reaches its group of
+  // equally related tests, not for each of thousands of candidates.
+  const costs = new Map<string, number>();
+  const cost = (path: string) => {
+    let value = costs.get(path);
+    if (value === undefined) costs.set(path, (value = Math.max(0, seconds(path))));
+    return value;
+  };
   // A changed module's own few tests, nearest first: those depending on the
-  // least shared changed file.
+  // least shared changed file. Any that do not fit go to the sample.
   const fanIn = (path: string) => signals?.directTestFanIn?.(path) ?? Number.POSITIVE_INFINITY;
   const directAll = docs
     ? []
@@ -664,19 +679,18 @@ export function selectPrFastPlan<T extends Input>(
             !changed.has(path) && !pinned.includes(path) && fanIn(path) <= PR_DIRECT_TEST_FAN_IN,
         )
         .sort((a, b) => fanIn(a) - fanIn(b) || byPath(a, b));
-  const direct = directAll.slice(0, PR_DIRECT_UNIT_CAP);
+  const direct: string[] = [];
+  let directSeconds = 0;
+  for (const path of directAll) {
+    if (direct.length >= PR_DIRECT_UNIT_CAP) break;
+    if (directSeconds + cost(path) > PR_DIRECT_UNIT_SECONDS) continue;
+    direct.push(path);
+    directSeconds += cost(path);
+  }
   const taken = new Set([...authored, ...pinned, ...direct]);
   const candidates = docs ? [] : inventory.filter((path) => !taken.has(path) && !changed.has(path));
   const distance = (path: string) => signals?.distance(path) ?? Number.POSITIVE_INFINITY;
   const mention = (path: string) => signals?.mention(path) ?? 0;
-  // Costed lazily: a source is read only once the sample reaches its group of
-  // equally related tests, not for each of thousands of candidates.
-  const costs = new Map<string, number>();
-  const cost = (path: string) => {
-    let value = costs.get(path);
-    if (value === undefined) costs.set(path, (value = Math.max(0, seconds(path))));
-    return value;
-  };
   // Equally related tests: a touched workspace's own first, then the cheapest.
   // Path order alone always gave a central module's change (the database
   // client, contracts, config) the alphabetically first apps/api tests.
@@ -785,7 +799,7 @@ export function prSelectionSignals(
     const manifestOwned = changeDistances(graph, manifestReachRoots(graph, manifests));
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
-    const directTestFanIn = changedTestFanIn(graph, plan.changedFiles);
+    const directTestFanIn = changedTestFanIn(graph, plan.changedFiles, discoverTestFiles().unit);
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -817,20 +831,24 @@ export function prSelectionSignals(
 }
 
 /**
- * For each test, the fewest test files depending directly on any changed
- * file it depends on directly; undefined when it depends on no changed file
- * directly (signals.directTestFanIn). A changed test is not counted.
+ * For each test, the fewest unit test files (`unitTests`, the repository's
+ * unit inventory) depending directly on any changed file it depends on
+ * directly; undefined when it depends on no changed file directly
+ * (signals.directTestFanIn). Changed files are not counted, so a PR adding
+ * tests for a module does not push its existing tests out.
  */
 export function changedTestFanIn(
   graph: Pick<FileDependencyGraph, "dependencies">,
   changedFiles: readonly string[],
+  unitTests: readonly string[],
 ): (path: string) => number | undefined {
-  const changed = new Set(changedFiles.filter((path) => !TEST_FILE.test(path)));
+  const changed = new Set(changedFiles);
+  const targets = new Set(changedFiles.filter((path) => !TEST_FILE.test(path)));
   const tests = new Map<string, number>();
-  for (const [from, targets] of graph.dependencies) {
-    if (!TEST_FILE.test(from)) continue;
-    for (const target of targets) {
-      if (changed.has(target)) tests.set(target, (tests.get(target) ?? 0) + 1);
+  for (const from of unitTests) {
+    if (changed.has(from)) continue;
+    for (const target of graph.dependencies.get(from) ?? []) {
+      if (targets.has(target)) tests.set(target, (tests.get(target) ?? 0) + 1);
     }
   }
   return (path) => {

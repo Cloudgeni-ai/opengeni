@@ -12,6 +12,7 @@ import {
   PR_CLOSURE_SUITE_DISTANCE,
   PR_DIRECT_TEST_FAN_IN,
   PR_DIRECT_UNIT_CAP,
+  PR_DIRECT_UNIT_SECONDS,
   PR_UNIT_FILE_CAP,
   PR_UNIT_MENTION_CAP,
   PR_UNIT_SAMPLE_SECONDS,
@@ -173,14 +174,24 @@ test("the sample spends an estimated-seconds budget: equal ties go to a touched 
 test("a changed module's own few tests run beyond the sample; a hub's stay with it", () => {
   // #8534: activity-services.ts, which three tests import, and the database
   // client, which thousands do, both changed. Its own test lost the sample.
+  const hubTests = Array.from(
+    { length: PR_DIRECT_TEST_FAN_IN + 1 },
+    (_, i) => `packages/b/test/hub${i}.test.ts`,
+  );
+  const mixedUnits = Array.from(
+    { length: PR_DIRECT_TEST_FAN_IN },
+    (_, i) => `packages/b/test/mixed${i}.test.ts`,
+  );
   const graph = {
     dependencies: new Map<string, ReadonlySet<string>>([
       ["packages/a/test/own.test.ts", new Set(["packages/a/src/leaf.ts", "packages/a/src/hub.ts"])],
       ["packages/a/test/changed.test.ts", new Set(["packages/a/src/leaf.ts"])],
-      ...Array.from(
-        { length: PR_DIRECT_TEST_FAN_IN + 1 },
-        (_, i) => [`packages/b/test/hub${i}.test.ts`, new Set(["packages/a/src/hub.ts"])] as const,
-      ),
+      ...hubTests.map((path) => [path, new Set(["packages/a/src/hub.ts"])] as const),
+      ...mixedUnits.map((path) => [path, new Set(["packages/a/src/mixed.ts"])] as const),
+      // Other tiers and changed tests do not count against a module.
+      ["packages/b/test/mixed.integration.ts", new Set(["packages/a/src/mixed.ts"])],
+      ["test/e2e/mixed.e2e.ts", new Set(["packages/a/src/mixed.ts"])],
+      ["packages/b/test/mixed-added.test.ts", new Set(["packages/a/src/mixed.ts"])],
       ["packages/b/src/user.ts", new Set(["packages/a/src/leaf.ts"])],
       ["packages/b/test/far.test.ts", new Set(["packages/b/src/user.ts"])],
     ]),
@@ -188,14 +199,18 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
   const changedFiles = [
     "packages/a/src/leaf.ts",
     "packages/a/src/hub.ts",
+    "packages/a/src/mixed.ts",
     "packages/a/test/changed.test.ts",
+    "packages/b/test/mixed-added.test.ts",
   ];
-  const fanIn = changedTestFanIn(graph, changedFiles);
-  // A test file depending on a changed file counts, a source file does not.
-  expect(fanIn("packages/a/test/own.test.ts")).toBe(2);
+  const unitInventory = [...graph.dependencies.keys()].filter((path) => path.endsWith(".test.ts"));
+  const fanIn = changedTestFanIn(graph, changedFiles, unitInventory);
+  // Only unit test files count, not a source file or the PR's own tests.
+  expect(fanIn("packages/a/test/own.test.ts")).toBe(1);
   expect(fanIn("packages/b/test/hub0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN + 2);
+  expect(fanIn("packages/b/test/mixed0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN);
   expect(fanIn("packages/b/test/far.test.ts")).toBeUndefined();
-  const unitTests = [...graph.dependencies.keys()].filter((path) => path.endsWith(".test.ts"));
+  const unitTests = unitInventory.filter((path) => !path.includes("/mixed"));
   const selected = selectPrFastPlan(
     { ...plan, mode: "full", changedFiles, unitTests },
     dirs,
@@ -223,23 +238,30 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
     () => PR_UNIT_SAMPLE_SECONDS.full,
   );
   expect(sampleOnly.unitTests).not.toContain("packages/a/test/own.test.ts");
-  // Past the cap the rest go to the sample.
+  // Past the file cap or the seconds budget the rest go to the sample.
   const many = Array.from(
     { length: PR_DIRECT_UNIT_CAP + 3 },
     (_, i) => `packages/a/test/own${String(i).padStart(2, "0")}.test.ts`,
   );
-  const capped = selectPrFastPlan(
-    { ...plan, mode: "full", changedFiles, unitTests: many },
-    dirs,
-    () => true,
-    { distance: () => 1, mention: () => 0, directTestFanIn: () => 1 },
-    () => PR_UNIT_SAMPLE_SECONDS.full,
-  );
+  const direct = (seconds: number) =>
+    selectPrFastPlan(
+      { ...plan, mode: "full", changedFiles, unitTests: many },
+      dirs,
+      () => true,
+      { distance: () => 1, mention: () => 0, directTestFanIn: () => 1 },
+      () => seconds,
+    );
+  const capped = direct(1);
   expect(capped.prAdmissionUnits).toMatchObject({
     directCount: PR_DIRECT_UNIT_CAP,
     directDeferredCount: 3,
   });
   expect(capped.unitTests.slice(0, PR_DIRECT_UNIT_CAP)).toEqual(many.slice(0, PR_DIRECT_UNIT_CAP));
+  const slow = direct(PR_DIRECT_UNIT_SECONDS / 4);
+  expect(slow.prAdmissionUnits).toMatchObject({
+    directCount: 4,
+    directDeferredCount: many.length - 4,
+  });
 });
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
