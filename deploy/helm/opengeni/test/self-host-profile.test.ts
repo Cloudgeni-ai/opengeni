@@ -4,9 +4,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { createControlRequestSigner, nkeys } from "@opengeni/events";
+
 import {
   natsAccountKeyPair,
   natsAccountPublicKey,
+  natsCurveKeyPair,
+  natsCurvePublicKey,
   planSecretWrites,
 } from "../files/generate-secrets.mjs";
 
@@ -452,6 +456,70 @@ describe("generated secrets", () => {
       expect(writes.runtime![key]?.length).toBeGreaterThanOrEqual(32);
     }
     expect(writes.runtime!.OPENGENI_FIRST_ACCOUNT_SETUP_CODE).toMatch(/^[0-9a-f]{24}$/u);
+    // One NATS login per component, a callout xkey pair and the control
+    // signing key; never the shared control login of earlier releases.
+    const runtime = writes.runtime!;
+    const componentPasswords = [
+      runtime.OPENGENI_NATS_API_PASSWORD,
+      runtime.OPENGENI_NATS_WORKER_PASSWORD,
+      runtime.OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD,
+      runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD,
+    ];
+    for (const password of componentPasswords) expect(password?.length).toBeGreaterThanOrEqual(32);
+    expect(new Set(componentPasswords).size).toBe(4);
+    expect(runtime.OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD).toBeUndefined();
+    const curve = nkeys.fromCurveSeed(
+      new TextEncoder().encode(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED!),
+    );
+    expect(curve.getPublicKey()).toBe(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY!);
+    expect(
+      createControlRequestSigner(runtime.OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY!).verificationKey,
+    ).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  });
+
+  test("NATS curve keys match the nkeys encoding", () => {
+    for (let index = 0; index < 8; index += 1) {
+      const { seed, publicKey } = natsCurveKeyPair();
+      expect(nkeys.fromCurveSeed(new TextEncoder().encode(seed)).getPublicKey()).toBe(publicKey);
+    }
+    const reference = nkeys.createCurve();
+    expect(natsCurvePublicKey(new TextDecoder().decode(reference.getSeed()))).toBe(
+      reference.getPublicKey(),
+    );
+    expect(() => natsCurvePublicKey(natsAccountKeyPair().seed)).toThrow("not a NATS curve seed");
+  });
+
+  test("an existing deployment's runtime Secret gains the new NATS keys and keeps the rest", () => {
+    const old = planSecretWrites(plan, {});
+    const runtime = { ...old.runtime!, OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD: "kept control" };
+    for (const key of [
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+    ])
+      delete runtime[key];
+    const writes = planSecretWrites(plan, { ...old, runtime });
+    expect(Object.keys(writes.runtime!).sort()).toEqual([
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+    ]);
+  });
+
+  test("an xkey public key without its seed is an error", () => {
+    expect(() =>
+      planSecretWrites(plan, {
+        runtime: {
+          OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY: natsCurveKeyPair().publicKey,
+        },
+      }),
+    ).toThrow("OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED");
   });
 
   test("existing values are never replaced, and missing keys reuse them", () => {

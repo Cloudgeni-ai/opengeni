@@ -2133,7 +2133,8 @@ const SettingsSchema = z.object({
   // presenting its `oge_` enrollment bearer as the connect auth-token; the server
   // issues an authorization request on $SYS.REQ.USER.AUTH to our responder, which
   // validates the bearer, claims one daemon generation, and returns a SIGNED NATS
-  // user JWT scoped to that exact process subtree (+ `_INBOX.>`). The exact scope
+  // user JWT scoped to that exact process subtree, answering requests only through
+  // a one-reply response permission. The exact scope
   // provides both workspace isolation and single-daemon routing authority. These
   // are deployment-level secrets in the opengeni-runtime secret
   // (Helm-clobbered configmap avoided), all OPTIONAL: when the callout plane is not
@@ -2147,7 +2148,7 @@ const SettingsSchema = z.object({
   // The TARGET ACCOUNT NAME the minted user is placed into (the server-config-mode
   // `auth_callout.account`, e.g. "APP"). The responder writes it as the minted user
   // JWT `aud` so nats-server binds the agent to this account — the SAME account the
-  // privileged control plane connects into, so exact process request/reply
+  // API and workers connect into, so exact process request/reply
   // routes. Optional; resolveNatsCalloutConfig defaults it to "APP".
   selfhostedNatsCalloutAccountName: z.string().optional(),
   // The callout RESPONDER's own NATS login (one of the `auth_callout.auth_users`
@@ -2155,12 +2156,31 @@ const SettingsSchema = z.object({
   // $SYS.REQ.USER.AUTH. Username/password.
   selfhostedNatsCalloutUser: z.string().optional(),
   selfhostedNatsCalloutPassword: z.string().optional(),
-  // The PRIVILEGED control-plane login (api/worker): a static account user that may
-  // request exact process RPC subjects + receive their inbox replies. The event bus + the
-  // selfhosted control RPC ride THIS connection. Username/password; when unset the
-  // bus connects anonymously (local dev / a NATS with no auth_callout).
+  // The responder's curve seed (`SX...`) when nats-server runs auth callout with
+  // an `xkey`: authorization requests (which carry agent bearers) and responses
+  // are sealed to it. Its public key (`X...`) is the server's `auth_callout.xkey`.
+  // Optional: without it the responder answers only unencrypted requests. NEVER logged.
+  selfhostedNatsCalloutXkeySeed: z.string().optional(),
+  // The shared control-plane login of releases before per-component NATS users.
+  // Still read as the fallback for any component whose own login below is unset,
+  // so a deployment keeps working until it adds the per-component logins.
   selfhostedNatsControlUser: z.string().optional(),
   selfhostedNatsControlPassword: z.string().optional(),
+  // Per-component NATS logins (packages/events/src/nats-permissions.ts lists what
+  // each may publish and subscribe). The API and the workers each sign in as their
+  // own user; the artifact outbox dispatcher reads its own in getArtifactOutboxSettings.
+  natsApiUser: z.string().optional(),
+  natsApiPassword: z.string().optional(),
+  natsWorkerUser: z.string().optional(),
+  natsWorkerPassword: z.string().optional(),
+  // The Ed25519 private key (PKCS#8 PEM, or its base64 body) the API and workers sign Connected
+  // Machine control requests with. Agents verify the signature once
+  // selfhostedControlSignaturesEnforced hands them the verification key. NEVER logged.
+  selfhostedControlSigningKey: z.string().optional(),
+  // Hand agents the control verification key at enrollment and credential
+  // renewal, so they refuse unsigned control requests. Turn on only once every
+  // API and worker process signs (it holds the signing key above).
+  selfhostedControlSignaturesEnforced: EnvBoolean.default(false),
   // --- selfhosted (Connected Machine) control/exec op deadlines ---------------
   // CONTROL ops (ping / fs / git / desktop / pty) keep a short request timeout so
   // liveness failures surface promptly. EXEC duration is a different concern: by
@@ -2957,6 +2977,8 @@ const ArtifactOutboxSettingsSchema = ArtifactServiceSettingsSchema.extend({
   natsUrl: SettingsSchema.shape.natsUrl,
   selfhostedNatsControlUser: SettingsSchema.shape.selfhostedNatsControlUser,
   selfhostedNatsControlPassword: SettingsSchema.shape.selfhostedNatsControlPassword,
+  natsArtifactOutboxUser: z.string().optional(),
+  natsArtifactOutboxPassword: z.string().optional(),
 });
 const ObjectStorageSettingsSchema = SettingsSchema.pick({
   objectStorageBackend: true,
@@ -3021,12 +3043,22 @@ export function getArtifactOutboxSettings(
       "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
       source,
     ),
+    natsArtifactOutboxUser: optionalEnvironmentValue("OPENGENI_NATS_ARTIFACT_OUTBOX_USER", source),
+    natsArtifactOutboxPassword: optionalEnvironmentValue(
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      source,
+    ),
   });
   dbSearchPath(settings);
   if (
     Boolean(settings.selfhostedNatsControlUser) !== Boolean(settings.selfhostedNatsControlPassword)
   ) {
     throw new Error("Artifact outbox NATS control user and password must be configured together");
+  }
+  if (Boolean(settings.natsArtifactOutboxUser) !== Boolean(settings.natsArtifactOutboxPassword)) {
+    throw new Error(
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_USER and OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD must be configured together",
+    );
   }
   return settings;
 }
@@ -7156,6 +7188,15 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     selfhostedNatsCalloutPassword: optional("OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD"),
     selfhostedNatsControlUser: optional("OPENGENI_SELFHOSTED_NATS_CONTROL_USER"),
     selfhostedNatsControlPassword: optional("OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD"),
+    selfhostedNatsCalloutXkeySeed: optional("OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED"),
+    natsApiUser: optional("OPENGENI_NATS_API_USER"),
+    natsApiPassword: optional("OPENGENI_NATS_API_PASSWORD"),
+    natsWorkerUser: optional("OPENGENI_NATS_WORKER_USER"),
+    natsWorkerPassword: optional("OPENGENI_NATS_WORKER_PASSWORD"),
+    selfhostedControlSigningKey: optional("OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY"),
+    selfhostedControlSignaturesEnforced: optional(
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED",
+    ),
     sandboxSelfhostedExecTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_EXEC_TIMEOUT_MS"),
     sandboxSelfhostedControlTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_CONTROL_TIMEOUT_MS"),
     sandboxLeaseReaperPeriodMs: optional("OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS"),
@@ -16008,6 +16049,8 @@ export interface NatsCalloutConfig {
   /** The responder's NATS login (an `auth_callout.auth_users` user). */
   user: string;
   password: string;
+  /** The responder's curve seed (`SX...`) when the server seals requests to it. */
+  xkeySeed?: string;
 }
 
 export function resolveNatsCalloutConfig(settings: Settings): NatsCalloutConfig | null {
@@ -16015,10 +16058,11 @@ export function resolveNatsCalloutConfig(settings: Settings): NatsCalloutConfig 
   const accountName = settings.selfhostedNatsCalloutAccountName?.trim() || "APP";
   const user = settings.selfhostedNatsCalloutUser?.trim();
   const password = settings.selfhostedNatsCalloutPassword?.trim();
+  const xkeySeed = settings.selfhostedNatsCalloutXkeySeed?.trim();
   if (!accountSeed || !user || !password) {
     return null;
   }
-  return { accountSeed, accountName, user, password };
+  return { accountSeed, accountName, user, password, ...(xkeySeed ? { xkeySeed } : {}) };
 }
 
 function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
@@ -16124,16 +16168,16 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
 }
 
 /**
- * The PRIVILEGED control-plane NATS login (api/worker). Present only when BOTH a
- * user and password are set; otherwise null and the bus connects anonymously (local
- * dev / a NATS without auth_callout). When the callout plane is on, this is the
- * static account user permitted to request exact generation-fenced agent RPC subjects.
+ * A static NATS login. Present only when BOTH a user and password are set;
+ * otherwise null and the connection is anonymous (local dev / a NATS without
+ * auth_callout).
  */
 export interface NatsControlPlaneAuth {
   user: string;
   password: string;
 }
 
+/** The shared login of releases before per-component users; see resolveNatsComponentAuth. */
 export function resolveNatsControlPlaneAuth(
   settings: Pick<Settings, "selfhostedNatsControlUser" | "selfhostedNatsControlPassword">,
 ): NatsControlPlaneAuth | null {
@@ -16143,6 +16187,72 @@ export function resolveNatsControlPlaneAuth(
     return null;
   }
   return { user, password };
+}
+
+function natsLogin(
+  user: string | undefined,
+  password: string | undefined,
+): NatsControlPlaneAuth | null {
+  const name = user?.trim();
+  const secret = password?.trim();
+  return name && secret ? { user: name, password: secret } : null;
+}
+
+/**
+ * The NATS login a component signs in with: its own user (limited to its own
+ * subjects, packages/events/src/nats-permissions.ts) when configured, otherwise
+ * the shared login of earlier releases, otherwise none (anonymous).
+ */
+export function resolveNatsComponentAuth(
+  settings: Pick<
+    Settings,
+    | "selfhostedNatsControlUser"
+    | "selfhostedNatsControlPassword"
+    | "natsApiUser"
+    | "natsApiPassword"
+    | "natsWorkerUser"
+    | "natsWorkerPassword"
+  >,
+  component: "api" | "worker",
+): NatsControlPlaneAuth | null {
+  const own =
+    component === "api"
+      ? natsLogin(settings.natsApiUser, settings.natsApiPassword)
+      : natsLogin(settings.natsWorkerUser, settings.natsWorkerPassword);
+  return own ?? resolveNatsControlPlaneAuth(settings);
+}
+
+/** The artifact outbox dispatcher's NATS login, with the same fallback. */
+export function resolveArtifactOutboxNatsAuth(
+  settings: Pick<
+    ArtifactOutboxSettings,
+    | "selfhostedNatsControlUser"
+    | "selfhostedNatsControlPassword"
+    | "natsArtifactOutboxUser"
+    | "natsArtifactOutboxPassword"
+  >,
+): NatsControlPlaneAuth | null {
+  return (
+    natsLogin(settings.natsArtifactOutboxUser, settings.natsArtifactOutboxPassword) ??
+    resolveNatsControlPlaneAuth(settings)
+  );
+}
+
+/**
+ * The Connected Machine control signing configuration: the PEM private key the
+ * API and workers sign with, and whether agents are handed its verification key.
+ */
+export function resolveControlSigning(
+  settings: Pick<Settings, "selfhostedControlSigningKey" | "selfhostedControlSignaturesEnforced">,
+): { privateKeyPem: string; enforced: boolean } | null {
+  const raw = settings.selfhostedControlSigningKey?.trim();
+  if (!raw) return null;
+  // Env files and secret stores often carry a PEM on one line with literal \n,
+  // or only its base64 body (shell-sourced .env files cannot hold spaces).
+  const privateKeyPem = raw.startsWith("-----BEGIN")
+    ? raw.replaceAll("\\n", "\n")
+    : `-----BEGIN PRIVATE KEY-----\n${raw}\n-----END PRIVATE KEY-----\n`;
+  return { privateKeyPem, enforced: settings.selfhostedControlSignaturesEnforced };
 }
 
 function splitCsv(raw: string): string[] {

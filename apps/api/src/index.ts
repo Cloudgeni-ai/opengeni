@@ -7,7 +7,8 @@ import {
   getSettings,
   resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
-  resolveNatsControlPlaneAuth,
+  resolveControlSigning,
+  resolveNatsComponentAuth,
   retryStartupDependency,
   startupRetryOptions,
   temporalConnectionOptions,
@@ -33,7 +34,11 @@ import {
   type Database,
   type EventOccurrenceToStart,
 } from "@opengeni/db";
-import { createNatsEventBus, type ResponderConnection } from "@opengeni/events";
+import {
+  createControlRequestSigner,
+  createNatsEventBus,
+  type ResponderConnection,
+} from "@opengeni/events";
 import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
 import {
   createObservability,
@@ -626,11 +631,17 @@ export async function startApi(options: StartApiOptions = {}) {
   } as const;
   // One reporter for startup and readiness, so a degraded posture logs once.
   const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "api");
-  // The PRIVILEGED control-plane NATS login (M-AUTH): when the server runs with
-  // auth_callout, api/worker authenticate as a static account user permitted to
-  // request exact generation-fenced agent RPC subjects. Null in local dev
-  // (anonymous connect — the bus default).
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  // The API's own NATS login (M-AUTH): when the server runs with auth_callout,
+  // the API signs in as a static user limited to its own subjects
+  // (packages/events/src/nats-permissions.ts). Null in local dev (anonymous
+  // connect — the bus default).
+  const controlPlaneAuth = resolveNatsComponentAuth(settings, "api");
+  // Connected Machine control requests sent from this process are signed when
+  // the deployment has a control signing key.
+  const controlSigning = resolveControlSigning(settings);
+  const controlRequestSigner = controlSigning
+    ? createControlRequestSigner(controlSigning.privateKeyPem)
+    : undefined;
   try {
     // Browser, Computer, Terminal, and Files can cold-create the home sandbox
     // directly from this API process. Resolve the same private-registry Modal
@@ -666,7 +677,10 @@ export async function startApi(options: StartApiOptions = {}) {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          {
+            ...observabilityEventBusOptions(observability),
+            ...(controlRequestSigner ? { controlRequestSigner } : {}),
+          },
         ),
       {
         ...retryOptions,
@@ -933,7 +947,7 @@ export async function startApi(options: StartApiOptions = {}) {
   // workspace-scoped user JWT. Gated on the selfhosted flag + a resolvable callout
   // config; without the callout plane it never starts (selfhosted agents simply
   // cannot connect — graceful). It runs on its OWN connection (the callout auth
-  // user), separate from the privileged control-plane bus.
+  // user), separate from the API's own event bus login.
   let authCalloutResponder: ResponderConnection | undefined;
   // Compute sandboxes run the same agent, so their heartbeats and Hellos are
   // ingested whenever the compute gateway serves them.

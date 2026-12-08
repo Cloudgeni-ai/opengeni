@@ -51,6 +51,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     temporalNamespace: "default",
     temporalTaskQueue: `opengeni-test-${crypto.randomUUID()}`,
     temporalTlsEnabled: false,
+    selfhostedControlSignaturesEnforced: false,
     temporalApiKey: undefined,
     temporalTlsServerName: undefined,
     temporalTlsRootCaCertificateBase64: undefined,
