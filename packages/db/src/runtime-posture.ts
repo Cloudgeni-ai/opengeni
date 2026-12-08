@@ -85,7 +85,7 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * and the idle pumps' read of when their work next comes due (1714), and
  * the control worker's content-free count of automations by trigger kind
  * and status (1746), and one keyset page of an organization's shared
- * workspaces (1894).
+ * workspaces (1917).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in

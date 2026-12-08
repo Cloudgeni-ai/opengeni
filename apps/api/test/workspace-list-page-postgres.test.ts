@@ -191,7 +191,7 @@ describe("workspace list pages", () => {
   test("every page source and the in-memory pager agree on order and cursors", async () => {
     if (!client) return;
     const org = await organization(5);
-    // 1894 creates the page capability withheld; organization pages read the
+    // 1917 creates the page capability withheld; organization pages read the
     // inventory until a later migration grants it.
     expect(await runtimeMayRunPage()).toBe(false);
     expect(await followDb({ kind: "subject", subjectId: org.subjectId }, 2)).toEqual(

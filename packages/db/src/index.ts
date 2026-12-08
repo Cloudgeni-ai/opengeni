@@ -3726,7 +3726,7 @@ export async function listWorkspacePage(
           sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_WORKSPACE_PAGE_ROUTINE})::oid, 'EXECUTE')
             as granted`,
         );
-        // Migration 1894 creates the page capability withheld; a later
+        // Migration 1917 creates the page capability withheld; a later
         // migration grants it. Until then each page reads the inventory.
         const inventory =
           page?.granted === true

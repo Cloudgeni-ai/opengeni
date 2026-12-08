@@ -663,7 +663,7 @@ function safePosture(): RuntimeDatabasePosture {
         hasDependents: false,
         configuration: ["search_path=pg_catalog, public, pg_temp"],
       },
-      // 1894 reads only workspaces and organization_memberships, present in
+      // 1917 reads only workspaces and organization_memberships, present in
       // every current posture, and creates it without runtime EXECUTE.
       {
         name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",

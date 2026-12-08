@@ -7891,7 +7891,7 @@ export class OpenGeniClient {
   /**
    * Every workspace the caller can read, in one request. It reads the
    * complete list rather than following pages: until the database grants the
-   * bounded organization page (migration 1894), each organization page reads
+   * bounded organization page (migration 1917), each organization page reads
    * the whole inventory, so paging the whole list would multiply that work.
    */
   async listWorkspaces(): Promise<Workspace[]> {
