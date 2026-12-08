@@ -217,7 +217,7 @@ export function AgentsPage({
         title="Agents"
         description={AGENTS_SUBTITLE}
         actions={
-          state.supported ? (
+          state.supported && !noAgents ? (
             <>
               {newAgentButton}
               {actions}
@@ -294,10 +294,13 @@ export function AgentsPage({
                   title="No agents yet"
                   description="Make one here, or from a chat with Make this an agent."
                   action={
-                    <Button type="button" size="sm" onClick={create}>
-                      <PlusIcon />
-                      New agent
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button type="button" size="sm" onClick={create}>
+                        <PlusIcon />
+                        New agent
+                      </Button>
+                      {noAgents ? actions : null}
+                    </div>
                   }
                 />
               )
