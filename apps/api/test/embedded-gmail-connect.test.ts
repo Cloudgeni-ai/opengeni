@@ -464,7 +464,6 @@ test.each([
         allowSubjectOwned: true,
       });
       expect(credential?.subjectId).toBe(identity.subjectId);
-      expect(credential?.credential).not.toHaveProperty("client_secret");
       expect(credential?.oauthClient).toEqual({
         source: "operator",
         key: "integrations:https://accounts.google.com",

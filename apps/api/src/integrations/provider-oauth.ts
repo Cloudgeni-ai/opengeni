@@ -48,6 +48,7 @@ import {
   encryptEnvironmentValue,
   getConnectionMetadata,
   integrationsOperatorOAuthClientKey,
+  legacyOperatorClientSecretCopy,
   loadConnectionCredentialForBroker,
   persistProviderOAuthConnection,
   getConnectAttempt,
@@ -550,9 +551,11 @@ export async function completeApiIntegrationProviderOAuth(
         scope: grantedScopes.join(" "),
         token_endpoint: definition.authentication.tokenUrl,
         client_id: client.clientId,
-        // The configured client's secret stays in settings: refresh reads the
-        // current one through the connection's oauth_client binding.
-        ...(client.clientSecret ? {} : { token_endpoint_auth_method: "none" }),
+        // Refresh reads the configured client's current secret through the
+        // connection's oauth_client binding; this copy only serves earlier releases.
+        ...(client.clientSecret
+          ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
+          : { token_endpoint_auth_method: "none" }),
       }),
     );
     const ownerSubjectId = state.ownership === "personal" ? state.subjectId : null;

@@ -5,11 +5,11 @@
 -- A connection names either a client this deployment configures, by key,
 -- with the client ID and token endpoint it was authorized with, or its own
 -- client stored with its credential. Refresh reads a configured client's
--- current secret from settings, so the connection keeps no copy of it and a
--- rotated secret needs no reconnect. Only the server's own connect flows and
--- the post-release backfill (`bun run db:backfill-connection-oauth-clients`)
--- write it; rows without a value are decided at refresh as before the
--- column existed, from what their stored credential proves.
+-- current secret from settings, never a stored copy, so a rotated secret
+-- needs no reconnect. Only the server's own connect flows and the
+-- post-release backfill (`bun run db:backfill-connection-oauth-clients`)
+-- write it; refresh decides a row without a value from what its stored
+-- credential proves.
 --
 -- Rolling: one nullable column, no default, no backfill here. The previous
 -- release never reads or writes it.

@@ -13,10 +13,12 @@
  *   OPENGENI_MIGRATIONS_DATABASE_URL=<migration owner URL> \
  *     bun run db:backfill-connection-oauth-clients -- --apply
  *
- * It must not run while a previous release still serves traffic: that release
- * refreshes from the copied secrets this drops. Until it runs, refresh decides
- * an unbound row the same way (connection-oauth-client.ts), so it only makes
- * that decision durable. It is idempotent: a rerun changes nothing.
+ * It must not run while a release from before migration 1886 still serves
+ * traffic: that release refreshes from the copied secrets this drops. Run it
+ * again after the release that stops writing the copy
+ * (`legacyOperatorClientSecretCopy`) has rolled out. Until it runs, refresh
+ * decides an unbound row the same way (connection-oauth-client.ts), so it only
+ * makes that decision durable. It is idempotent: a rerun changes nothing.
  *
  * The credential is encrypted with an application key, so this runs in the
  * application rather than as a SQL migration. connections forces row-level

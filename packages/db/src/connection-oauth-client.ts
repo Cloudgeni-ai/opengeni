@@ -7,8 +7,9 @@ import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/conf
  * only the server's own connect flows write.
  *
  * - `operator`: a client this deployment registered and configures in its
- *   settings. The connection names it by key and keeps no copy of its secret:
- *   every refresh reads the current secret, so rotating it needs no reconnect.
+ *   settings. The connection names it by key, and every refresh reads the
+ *   current secret from settings (never a stored copy), so rotating it needs
+ *   no reconnect.
  *   The token endpoint is the one the connect flow used, and a refresh posts
  *   the secret only there.
  * - `connection`: the connection's own client (dynamic registration, client ID
@@ -64,6 +65,23 @@ const KNOWN_ISSUER_TOKEN_ENDPOINT_ORIGINS: Readonly<Record<string, readonly stri
   "https://accounts.google.com": ["https://oauth2.googleapis.com"],
   "https://login.microsoftonline.com": ["https://login.microsoftonline.com"],
 };
+
+/**
+ * The copy of a configured client's secret that connect flows still write into
+ * the stored credential, for releases from before `connections.oauth_client`
+ * (expand/contract). Those releases refresh only from this copy; refresh in
+ * this release never reads it for a connection bound to a configured client,
+ * and the backfill removes it. The release after this one, once no earlier
+ * release serves, stops writing it.
+ */
+export function legacyOperatorClientSecretCopy(
+  clientSecret: string | undefined,
+  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod,
+): { client_secret?: string; token_endpoint_auth_method?: OAuthTokenEndpointAuthMethod } {
+  return clientSecret
+    ? { client_secret: clientSecret, token_endpoint_auth_method: tokenEndpointAuthMethod }
+    : {};
+}
 
 function trimmed(value: string | undefined): string | undefined {
   const text = value?.trim();

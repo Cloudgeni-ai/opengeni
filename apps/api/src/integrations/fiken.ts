@@ -37,6 +37,7 @@ import {
   getConnectionMetadata,
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
+  legacyOperatorClientSecretCopy,
   OPERATOR_OAUTH_CLIENT_KEYS,
   recordAuditEvent,
   setConnectionStatus,
@@ -1302,8 +1303,9 @@ export async function completeFikenOAuthCallback(
         ...(token.expiresAt ? { expires_at: token.expiresAt.toISOString() } : {}),
         token_endpoint: FIKEN_TOKEN_URL,
         client_id: fiken.clientId,
-        // The client secret stays in settings: refresh reads the current one
-        // through the connection's oauth_client binding.
+        // Refresh reads the current secret through the connection's
+        // oauth_client binding; this copy only serves earlier releases.
+        ...legacyOperatorClientSecretCopy(fiken.clientSecret, "client_secret_basic"),
       }),
     );
     const oauthClient: ConnectionOAuthClient = {

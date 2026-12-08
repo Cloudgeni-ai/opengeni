@@ -65,6 +65,7 @@ import {
   listConnectionsMetadata,
   loadIntegrationOAuthClient,
   integrationsOperatorOAuthClientKey,
+  legacyOperatorClientSecretCopy,
   normalizeBearerScheme,
   replaceIntegrationOAuthClientIfCurrent,
   storeIntegrationOAuthClient,
@@ -4409,14 +4410,17 @@ function credentialBundle(
       ? { refresh_scope: state.authorizeScopes.join(" ") }
       : {}),
     client_id: client.clientId,
-    // A configured client's secret stays in settings: refresh reads the
-    // current one through the connection's oauth_client binding.
-    ...(client.clientSecret && client.method !== "operator"
-      ? {
-          client_secret: client.clientSecret,
-          token_endpoint_auth_method: client.tokenEndpointAuthMethod,
-        }
-      : {}),
+    // The connection's own client keeps its secret here. A configured
+    // client's refresh reads the current secret through the connection's
+    // oauth_client binding; its copy here only serves earlier releases.
+    ...(client.method === "operator"
+      ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
+      : client.clientSecret
+        ? {
+            client_secret: client.clientSecret,
+            token_endpoint_auth_method: client.tokenEndpointAuthMethod,
+          }
+        : {}),
   };
 }
 

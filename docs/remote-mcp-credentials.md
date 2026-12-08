@@ -551,9 +551,9 @@ the server-written `connections.oauth_client` column
 - **A client this deployment configures** (`{"source":"operator"}`: Slack,
   Microsoft Dynamics, Fiken, personal GitHub, or an entry of
   `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON`). The connection names the client
-  by key, with its client ID and the token endpoint the connect flow used, and
-  stores no copy of its secret. Every refresh reads the current secret and
-  auth method from settings, so a rotated secret takes effect without a
+  by key, with its client ID and the token endpoint the connect flow used.
+  Every refresh reads the current secret and auth method from settings, never
+  from the stored credential, so a rotated secret takes effect without a
   reconnect, and sends them only to the recorded token endpoint (and, for a
   provider with a fixed token endpoint origin, only there). A client that is
   no longer configured fails the refresh as temporarily unavailable; a
@@ -578,11 +578,18 @@ configured client only when the stored token endpoint lies at that provider's
 fixed origin, or, for clients without one, when the stored secret is that
 client's current secret; otherwise its own client.
 
+Releases before migration 1886 refresh only from a copy of the configured
+client's secret in the stored credential. So that they keep working during a
+rolling update, connect flows in this release still write that copy
+(`legacyOperatorClientSecretCopy`); this release never reads it for a bound
+connection. The next release stops writing it.
+
 After a release with migration 1886 has fully rolled out (no older API or
-worker still serving), run the backfill once with the API's settings and the
+worker still serving), run the backfill with the API's settings and the
 migration owner's database URL. It binds every OAuth connection and removes
-the configured client secrets earlier releases copied into stored credentials.
-Without `--apply` it only reports counts, including
+the configured client secrets stored in credentials. Run it again after the
+release that stops writing the copy has rolled out, to remove the copies
+written in between. Without `--apply` it only reports counts, including
 `unprovenConfiguredClientIds`: connections whose stored client ID equals a
 configured client's but which nothing ties to that client. It is idempotent.
 
