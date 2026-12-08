@@ -630,13 +630,13 @@ process environment only:
 - `OPENGENI_PERSONAL_GIT_PASS_<n>`: the attempt's broker bearer (five minutes,
   exact attempt; the worker mints it on the first command and again before it
   expires, in the background while the current one still has more than a
-  minute left, and keeps it in memory only), with
-  `OPENGENI_PERSONAL_GIT_PASS_EXPIRES_<n>`, its expiry;
+  two minutes left, and keeps it in memory only);
 - `OPENGENI_PERSONAL_GIT_NAME` and `OPENGENI_PERSONAL_GIT_EMAIL`: the person's
   commit identity (their login and `<id>+<login>@users.noreply.github.com`).
-  The agent sets them as `user.name` and `user.email` in its own clone before
-  committing; they are not Git config for the command, which would also apply
-  to the machine's other repositories;
+  The agent passes them with `git -c user.name=… -c user.email=…` on the
+  commands that make commits. They are not Git config for every command,
+  which would also apply to the machine's other repositories, and are not
+  written to a clone's config, which other worktrees of a shared clone read;
 - Git config in `GIT_CONFIG_PARAMETERS` (Git's `-c` channel, in the form every
   Git version reads) that rewrites the chat's personal repositories to their
   broker routes for fetch and push (`insteadOf` and `pushInsteadOf`, so the
@@ -644,14 +644,15 @@ process environment only:
   `pushInsteadOf https://github.com/` to SSH), and a credential helper for
   each broker route that reads the bearer from the environment. An empty
   helper first clears the machine's own helpers for the broker origin, so the
-  bearer is never stored. Once the bearer has expired (a command that ran for
-  minutes before its `git push`), the helper says so and stops Git; the agent
-  runs the Git command again on its own;
+  bearer is never stored. When the broker refuses the bearer (typically one
+  that expired in a command that ran for minutes before its `git push`), the
+  helper says to run the Git command again on its own;
 - `GIT_CONFIG_COUNT` entries (Git 2.31 or later) with identity rules that keep
   sibling repositories (`<repo>-ops`, `<repo>.github.io`) off the broker
   route. Git config has no exact-match rewrite, so on a machine with its own
-  `insteadOf` for all of `https://github.com/` (to SSH, say) a sibling is
-  fetched over plain https instead. With more than eight personal repositories,
+  `insteadOf` or `pushInsteadOf` for all of `https://github.com/` (to SSH,
+  say) a sibling is fetched or pushed over plain https instead. With more than
+  eight personal repositories,
   or with Git before 2.31, the sibling rules are left out; a sibling
   repository then fails rather than using anyone's credentials.
 

@@ -144,19 +144,15 @@ describe("Your GitHub for Git on a Connected Machine", () => {
     expect(legacy.GIT_CONFIG_PARAMETERS!.length).toBeLessThan(4_096);
   });
 
-  test("a pass that expired during a long command stops Git with what to do", () => {
-    const expired = personalGitBrokerExecEnvironment([
-      binding(
-        "pass-old",
-        [{ repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE_A }],
-        new Date(Date.now() - 1_000).toISOString(),
-      ),
-    ]);
-    const filled = git(["credential", "fill"], expired, `url=${ROUTE_A}\n\n`);
-    expect(filled.exitCode).not.toBe(0);
-    expect(filled.stdout).not.toContain("password=");
-    expect(filled.stderr).toContain("have expired");
-    expect(filled.stderr).toContain("Run the git command again on its own");
+  test("a pass the broker refuses (expired during a long command) tells the agent what to do", () => {
+    // Git sends `erase` to the helper after the broker answers 401 to the pass.
+    const rejected = git(
+      ["credential", "reject"],
+      environment,
+      `url=${ROUTE_A}\nusername=x-access-token\npassword=pass-A\n\n`,
+    );
+    expect(rejected.stderr).toContain("were refused");
+    expect(rejected.stderr).toContain("run the git command again on its own");
   });
 
   test("routes use the origin the machine reaches, not the one the worker minted for sandboxes", () => {
@@ -432,12 +428,14 @@ describe("the per-command provider", () => {
       });
     expect(
       run(
-        'git config user.name "$OPENGENI_PERSONAL_GIT_NAME" && git config user.email "$OPENGENI_PERSONAL_GIT_EMAIL" && git commit -q --allow-empty -m change',
+        'git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit -q --allow-empty -m change',
       ).exitCode,
     ).toBe(0);
     expect(run("git log -1 --format=%an/%ae/%cn/%ce").stdout.toString().trim()).toBe(
       "octocat/1+octocat@users.noreply.github.com/octocat/1+octocat@users.noreply.github.com",
     );
+    // Nothing was written to the clone's config, which other worktrees share.
+    expect(run("git config --local --get user.email").stdout.toString()).toBe("");
   });
 
   test("a stalled mint times out to the unavailable environment", async () => {

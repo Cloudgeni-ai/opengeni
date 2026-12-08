@@ -12,9 +12,10 @@ import type { GitCredentialBindingSeed } from "../environment";
  *
  * - the short-lived, exact-attempt broker pass (`OPENGENI_PERSONAL_GIT_PASS_<n>`),
  * - the person's commit identity (`OPENGENI_PERSONAL_GIT_NAME`,
- *   `OPENGENI_PERSONAL_GIT_EMAIL`), which the agent sets in its own clones;
- *   it is not Git config, which would also apply to the machine's other
- *   repositories,
+ *   `OPENGENI_PERSONAL_GIT_EMAIL`), which the agent passes with `git -c` on
+ *   the commands that make commits; it is not Git config for every command,
+ *   which would also apply to the machine's other repositories, nor written to
+ *   a clone's config, which other worktrees of a shared clone read,
  * - Git config that sends the chat's personal repositories
  *   (`https://github.com/<owner>/<repo>` and its `.git` spelling) to their
  *   broker routes for fetch and push (`insteadOf` and `pushInsteadOf`, so a
@@ -34,8 +35,6 @@ import type { GitCredentialBindingSeed } from "../environment";
  */
 
 export const PERSONAL_GIT_PASS_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_";
-/** Unix seconds after which the pass of the same index is expired. */
-export const PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_EXPIRES_";
 export const PERSONAL_GIT_NAME_ENV = "OPENGENI_PERSONAL_GIT_NAME";
 export const PERSONAL_GIT_EMAIL_ENV = "OPENGENI_PERSONAL_GIT_EMAIL";
 
@@ -73,14 +72,15 @@ const MAX_GUARDED_REMOTE_SPELLINGS = 16;
 const PASS_REFRESH_LEAD_MS = 3 * 60_000;
 /**
  * Until this much is left, a command keeps the current pass while the next one
- * is minted in the background; after it, the command waits for the new pass.
+ * is minted in the background; after it, the command waits for the new pass,
+ * so every command starts with at least this long on its pass.
  */
-const PASS_MIN_REMAINING_MS = 60_000;
+const PASS_MIN_REMAINING_MS = 2 * 60_000;
 const EMPTY_RECHECK_MS = 60_000;
 const FAILURE_RECHECK_MS = 30_000;
 const DEFAULT_PREPARE_TIMEOUT_MS = 15_000;
-const PASS_EXPIRED_MESSAGE =
-  "Opengeni: the person’s Your GitHub credentials in this command have expired (they last a few minutes from the start of a command). Run the git command again on its own.";
+const PASS_REFUSED_MESSAGE =
+  "Opengeni: the Your GitHub credentials this command started with were refused. They last a few minutes from the start of a command, so run the git command again on its own.";
 
 type GitConfigEntry = readonly [key: string, value: string];
 
@@ -163,13 +163,13 @@ function shellMessage(message: string): string {
 }
 
 /**
- * Answers `get` with the pass from the environment. Once the pass has expired
- * (a long command), it says so and stops Git instead of sending a dead pass.
+ * Answers `get` with the pass from the environment. When the broker refuses it
+ * (Git then sends `erase`; typically a pass that expired during a long
+ * command), it says what to do, without comparing the machine's clock.
  */
 function passHelper(index: number): string {
   const pass = `${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`;
-  const expires = `${PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX}${index}`;
-  return `!f() { [ "$1" = get ] || return 0; if [ -n "\${${expires}:-}" ] && [ "$(date +%s)" -ge "\$${expires}" ]; then printf '%s\\n' ${shellMessage(PASS_EXPIRED_MESSAGE)} >&2; printf 'quit=1\\n'; return 0; fi; [ -n "\${${pass}:-}" ] || return 0; printf 'username=%s\\npassword=%s\\n' ${BROKER_USERNAME} "\$${pass}"; }; f`;
+  return `!f() { if [ "$1" = erase ]; then printf '%s\\n' ${shellMessage(PASS_REFUSED_MESSAGE)} >&2; return 0; fi; [ "$1" = get ] || return 0; [ -n "\${${pass}:-}" ] || return 0; printf 'username=%s\\npassword=%s\\n' ${BROKER_USERNAME} "\$${pass}"; }; f`;
 }
 
 /**
@@ -208,12 +208,6 @@ export function personalGitBrokerExecEnvironment(
       ) as Array<{ repositoryUri: string; brokerUri: string }>;
     if (bindingRoutes.length === 0) continue;
     passes[`${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`] = binding.token;
-    const expiresAt = binding.expiresAt ? Date.parse(binding.expiresAt) : Number.NaN;
-    if (Number.isFinite(expiresAt)) {
-      passes[`${PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX}${index}`] = String(
-        Math.floor(expiresAt / 1_000),
-      );
-    }
     if (
       !identity &&
       binding.identity?.name.trim() &&
