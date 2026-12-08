@@ -496,6 +496,10 @@ when the Postgres engine runs.
 - Status and drain checks: `orchestratorCoordinatorStatus`,
   `orchestratorTemporalDrainCounts`, `orchestratorPostgresOwnedWork`,
   `orchestratorPostgresOverdueWork`, `orchestratorTurnBacklog`.
+- Stuck work (§5): `startOrchestratorStuckWorkChecker`,
+  `runOrchestratorStuckWorkCheck`, `ORCHESTRATOR_STUCK_WORK_KINDS`,
+  `ORCHESTRATOR_STUCK_WORK_ACTIONS`, `ORCHESTRATOR_STUCK_WORK_DEFAULTS`
+  (code in `src/stuck/`: `checker.ts` and the statements in `sql.ts`).
 
 **`@opengeni/orchestrator/jobs`: background workflows.**
 `openPostgresJobsRuntime({ definitions, activities, … })` runs the lanes of a
@@ -560,6 +564,7 @@ the existing pools; pg-boss shares the pool.
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
 | A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle |
+| A stuck-work alert | the checker's log lines (below) | See "Stuck work" |
 
 **Benchmark.** `scripts/operator/bench-postgres-orchestrator.ts` runs a
 control and a turn process with production defaults against a PostgreSQL
@@ -596,7 +601,135 @@ lease update.
 **Tests.** Unit and package tests in `packages/orchestrator/test`,
 `apps/worker/test/orchestrator-*`, `apps/api/test/orchestrator-*`; on a real
 PostgreSQL (and Temporal) `test/integration/postgres-orchestrator*.integration.ts`,
-including the cutover suite.
+including the cutover suite. The stuck-work checker: sessions, turns, the
+wake outbox and the Temporal activation in
+`test/integration/postgres-orchestrator-stuck-work.integration.ts`;
+schedules, jobs and where it runs in
+`apps/worker/test/orchestrator-stuck-work-postgres.test.ts`; the alerts in
+`deploy/helm/opengeni/test/orchestrator-stuck-work-alert-promtool.test.ts`.
+
+### Stuck work
+
+A periodic checker inside the Postgres engine finds work that should be
+moving but is not, repairs it through the engine's own fenced path, counts
+it and logs it, so a lost NOTIFY, a dead process or a bug in a normal path
+does not leave work stuck until someone restarts something.
+
+**Where it runs.** Only where the Postgres engine runs, and it reads only
+Postgres-owned rows. The control worker's session part starts one for the
+session kinds of its control queue (after the coordinator starts), and the
+worker's job lanes start one for schedules and jobs (with the tick). A
+default Temporal worker is dormant and starts none; an in-place activation
+(the marker, §3, or a listed workspace, §3.1) starts it with the engine and
+the teardown after the list empties stops it. With workspaces listed, the
+Postgres-owned rows are exactly those workspaces' work. Turn workers and the
+API run none.
+
+**Cadence.** Every 60 s, aligned to the wall clock with up to 2 s of jitter.
+Per scope and slot, one control process wins a transaction-level advisory
+lock (`pg_try_advisory_xact_lock`) and checks; the others skip the slot
+(the wake-outbox check is per process, since the pump is). Each kind has a
+grace several times the normal path's own cadence, so long legitimate work
+is never measured: a loop or turn with a live lease, a timer in the future,
+a parked `'infinity'` wait, a queue whose workers are busy, a job within its
+deadline or a schedule a tick holds. Defaults are in
+`ORCHESTRATOR_STUCK_WORK_DEFAULTS`.
+
+**No repair runs work.** Each repair is the state change the normal path
+makes, as a compare-and-set on what the detection observed, or an
+idempotent hint. The normal claim, pickup, tick or lane then takes the work
+under the same fences as always (§2.0), so a normal path racing the checker
+wins or loses cleanly and work runs once. Repairs that take a lease over
+(release, mark lost) run only while the checker's own database access has
+been healthy for a full lease (invariant 5); before that the case is logged
+with reason `awaiting_health`.
+
+| Kind | Stuck when | Grace | Repair (action) | Why it is safe |
+| --- | --- | --- | --- | --- |
+| `session_due_unclaimed` | a session is due (`next_wake_at` past) with no lease and no claim took it (claims poll every second) | 2 min | re-send the wake hint and claim now (`hint`); skipped while this process has no free loop slot | the normal claim (`skip locked`, epoch + 1) does the rest |
+| `session_lease_expired` | a loop's lease expired and no takeover claimed it (sweep every 5 s) | 2 min | free the lease as `abandonOrchestratorSessionLease` does: no owner, due now (`release`) | compare-and-set on epoch, owner and the lease still expired; the old owner's writes are fenced on owner and epoch; the next claim bumps the epoch |
+| `turn_lease_expired` | a running turn's worker lease expired and no sweeper declared it lost | 2 min | the sweeper's own statement for these rows (`mark_lost`) | only a `running` row changes; completion needs `running` and the lease, so a late worker is refused; the loop turns `lost` into the usual heartbeat-timeout recovery, the turn never re-runs from here |
+| `turn_outcome_unwoken` | a turn settled, its outcome is unprocessed, and its session has no loop and is not due (the settle wake was lost) | 2 min | make the session due (`wake`) | only while it is still unleased, not due and unprocessed; processing the outcome is fenced on the next claim's epoch |
+| `turn_queued_unpicked` | a turn is queued on a turn queue where no worker holds a live lease | 10 min | re-send the queued hint (`hint`) | pickup is `skip locked` on the queued row |
+| `turn_cancel_unacknowledged` | a cancelled turn's worker still renews its lease | 10 min | re-send the cancel hint (`hint`) | the runner re-reads the row and aborts only if it asks for it |
+| `wake_outbox_stalled` | this process's wake-outbox pump made no successful pass while the outbox stayed due at two checks in a row | 5 min (for an in-flight pass) | NOTIFY the outbox channel so every coordinator pumps (`notify`) | delivery is the revision-fenced dispatcher activity |
+| `schedule_fire_overdue` | a Postgres-owned schedule's next fire is past with no live tick claim, or with a claim further ahead than any tick takes (600 s) | 2 min | drop the impossible claim and wake the local tick (`nudge`) | the tick locks the row, re-checks it, and starts each nominal time under a deterministic workflow id |
+| `job_overdue` | a pg-boss job waits past its start time on a queue with no live active job (no lane takes it) | 5 min | wake this process's lanes for their queues (`wake`) | the lanes fetch through pg-boss as always |
+| `job_active_expired` | an active pg-boss job is past its expiry or heartbeat deadline and the supervisor did not expire it | 2 min (pg-boss expires a queue every 30 s) | run pg-boss's own supervise pass for the queue (`supervise`) | pg-boss fails or retries it; settling is fenced to the fetched attempt, so the dead worker cannot complete it |
+
+`none` means nothing changed, with a reason in the log line: `resolved`
+(the normal path got there first), `awaiting_health`, `no_local_repair` (a
+turn-queue job is only woken by turn workers; a schedule needs a process
+with a tick), or `repair_failed`.
+
+**Metrics** (worker, Grafana board panels "Stuck work found and repaired"
+and "Stuck-work checker: oldest stuck item and cost"):
+
+- `opengeni_orchestrator_stuck_work_total{kind,action}`: stuck items found,
+  by what the checker did. Every series starts at 0.
+- `opengeni_orchestrator_stuck_work{kind}`, `..._persistent{kind}` (still
+  stuck one interval after the grace and not moved since) and
+  `..._oldest_seconds{kind}`: the last check's view. A process that lost
+  the slot reports 0, so the fleet `max` is the elected checker's view.
+- `opengeni_orchestrator_stuck_check_duration_seconds{scope}`,
+  `..._statements{scope}` and `..._last_success_timestamp_seconds{scope}`.
+
+**Logs.** One warning per stuck item (info when `resolved`):
+`Postgres orchestrator stuck work: kind=… action=… [reason=…] overdue_ms=…
+persistent=… <ids>`, with the session, workflow, dispatch, attempt, owner,
+epoch, task, workspace, job or queue ids that apply. The structured
+attributes are `op` (kind), `outcome` (action), `delayMs` and `reason`.
+
+**Alerts** (`deploy/helm/opengeni/templates/prometheusrule.yaml`):
+
+- `OpenGeniOrchestratorStuckWorkRepaired` (warning): any repair in the last
+  15 minutes, by kind and action.
+- `OpenGeniOrchestratorStuckWorkPersistent` (critical): items stuck across
+  checks for 3 minutes (the repair did not clear them, or there is no local
+  repair).
+- `OpenGeniOrchestratorStuckCheckStale` (warning): no process completed a
+  check for a scope in 5 minutes, for 5 minutes.
+
+**Runbook.** Every case is a bug in a normal path, even when repaired:
+find the log lines and root-cause it.
+
+| Kind | Look at |
+| --- | --- |
+| `session_due_unclaimed` | `claim_error`, `listen_connected`, `due_sessions`; control workers running the engine for that queue |
+| `session_lease_expired` | `takeover` and `sweep_error` events, control worker restarts, database failovers |
+| `turn_lease_expired` | `sweep_error`, `turn_renew_error`, turn worker restarts |
+| `turn_outcome_unwoken` | the settle path of that dispatch (its turn worker's logs) and the loop that last held the session |
+| `turn_queued_unpicked` | turn workers for that queue: running, ready, running the engine |
+| `turn_cancel_unacknowledged` | the owner's logs (`owner=`); a turn that ignores its abort signal |
+| `wake_outbox_stalled` | the coordinator's outbox pump errors; a pass wedged on a slow statement |
+| `schedule_fire_overdue` | the tick's errors, a worker with job lanes running; `reason=no_local_repair` means no process with a tick checked it |
+| `job_overdue` | lanes for that queue; with `reason=no_local_repair`, the turn workers |
+| `job_active_expired` | the worker that held the job; pg-boss supervise errors |
+
+If the persistent alert stays with `awaiting_health`, the checker's own
+database access keeps failing (see the stale alert and readiness). With
+`repair_failed`, the repair ran and the item is still there: escalate with
+the ids. A wedge inside a live process (a loop that renews its lease but
+makes no progress) is outside the checker; the turn alerts cover it.
+
+**Cost per run.** On PostgreSQL 17 with 20,000 sessions, 500 live loops,
+500 running turns and 20,000 processed dispatches, the session check is 6
+statements (median 26 to 35 ms, max 33 to 41 ms across test runs on a shared host), each on
+a partial index: `orchestrator_sessions_due_idx` (2 buffers),
+`orchestrator_sessions_leased_idx` (visits the live loops, 501 buffers) and
+`orchestrator_turn_dispatches_running_idx` (30 buffers). The job check is 4
+statements (2 on pg-boss's `job_i14`, each after a catalog lookup of the job
+table; median 4 ms), the schedule check 1 on
+`scheduled_task_orchestration_claims_due_idx` (1 ms); repairs add one
+statement per kind that has items. Once a minute per scope, fleet-wide.
+
+**Limits.** `job_overdue` on the turn queue and schedules on a process
+without a tick have no local repair: the checker runs on control workers,
+and turn lanes already poll every 1–2 s, so an overdue turn job means no
+turn worker runs its lane (the persistent alert is the signal). Schedules in
+a handover between engines (`handover_pending`) are not checked: the API's
+handover sweep retries them every 30 s, and the Postgres-owned drain check
+(§3) and `orchestrator-workspace-engine.ts status` (§3.1) count them.
 
 ## 6. Why our own engine
 

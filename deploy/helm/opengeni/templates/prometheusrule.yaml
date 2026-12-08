@@ -400,6 +400,62 @@ spec:
             headline: 'Session-recovery monitor not reporting'
             user_impact: 'No user-visible impact by itself; we just cannot see stuck sessions until it recovers.'
             next_step: 'Check that the worker-control pods are running and being scraped; restore the monitor before trusting session-recovery alerts.'
+        # The Postgres orchestrator's stuck-work checker
+        # (docs/postgres-orchestrator.md, "Stuck work"). Its series exist only
+        # where the Postgres engine runs, so a default (Temporal) release has
+        # nothing for these to match. Every case is a bug in the normal path:
+        # the checker's log line carries the ids.
+        - alert: OpenGeniOrchestratorStuckWorkRepaired
+          # Any repair in the last 15 minutes. Items the checker could not
+          # repair (action none) page through the persistent alert below.
+          expr: |
+            sum by (kind, action) (
+              increase(opengeni_orchestrator_stuck_work_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},action!="none"}[15m])
+            ) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The Postgres orchestrator found {{ "{{ $labels.kind }}" }} work that had stopped progressing and repaired it ({{ "{{ $labels.action }}" }}).'
+            headline: 'Stuck orchestrator work repaired: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} in 15 minutes'
+            user_impact: 'The affected sessions, schedules or background jobs were delayed by at least the kind''s grace period, then continued.'
+            next_step: 'Find the worker log lines "Postgres orchestrator stuck work: kind=..." for the ids and fix the normal path that missed them.'
+            description: The checker found work past its grace period that no loop, tick or lane had moved, and repaired it through the engine's normal fenced path (a wake, a lease release, a lost-turn sweep, a schedule nudge, a lane wake or a pg-boss supervise pass). Nothing ran twice; the delay is the cost.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        - alert: OpenGeniOrchestratorStuckWorkPersistent
+          # Items still stuck one check interval after their grace period at
+          # three checks in a row: the repair did not clear them, or there is
+          # no local repair (a turn-lane job, a schedule without a tick).
+          expr: |
+            max by (kind) (
+              opengeni_orchestrator_stuck_work_persistent{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 0
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Postgres orchestrator work of kind {{ "{{ $labels.kind }}" }} has stayed stuck across several stuck-work checks.'
+            headline: 'Orchestrator work stays stuck: {{ "{{ $labels.kind }}" }}'
+            value: '{{ "{{ printf `%.0f` $value }}" }} items still stuck'
+            user_impact: 'Some users'' sessions, schedules or background jobs are not progressing and will not recover on their own.'
+            next_step: 'Follow the runbook for this kind: the checker''s log lines give the ids, action and reason (no_local_repair, awaiting_health, repair_failed).'
+            description: Stuck work the checker could not move. no_local_repair means the process that would repair it (a turn worker, a tick) is missing; awaiting_health means the checker's database access has not been healthy for a full lease yet; repair_failed means its repair ran and the item is still stuck.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
+        - alert: OpenGeniOrchestratorStuckCheckStale
+          expr: |
+            time() - max by (scope) (
+              opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            ) > 300
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'No Postgres orchestrator worker has completed a stuck-work check for {{ "{{ $labels.scope }}" }} in over 5 minutes.'
+            headline: 'Orchestrator stuck-work checker not reporting'
+            value: 'last check {{ "{{ $value | humanizeDuration }}" }} ago'
+            user_impact: 'No user-visible impact by itself; stuck sessions, schedules or jobs would not be repaired or alerted on until it recovers.'
+            next_step: 'Check the control workers'' logs for "stuck-work check failed" and their database access.'
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
         # Readiness stays up when only a required runtime EXECUTE grant is
         # missing (an unsafe posture still fails readiness), so this alert is
         # what makes the broken feature visible.

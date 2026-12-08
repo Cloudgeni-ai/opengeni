@@ -102,3 +102,21 @@ export {
   type OrchestratorPostgresOwnedWork,
 } from "./sql/sessions";
 export type { OrchestratorObservability } from "./metrics";
+
+// The stuck-work checker: a periodic safety net that finds work the engine
+// should be moving but is not, repairs it through the fenced normal paths,
+// and reports it (docs/postgres-orchestrator.md §5, "Stuck work").
+export {
+  ORCHESTRATOR_STUCK_WORK_ACTIONS,
+  ORCHESTRATOR_STUCK_WORK_DEFAULTS,
+  ORCHESTRATOR_STUCK_WORK_KINDS,
+  runOrchestratorStuckWorkCheck,
+  startOrchestratorStuckWorkChecker,
+  type OrchestratorStuckWorkAction,
+  type OrchestratorStuckWorkCase,
+  type OrchestratorStuckWorkChecker,
+  type OrchestratorStuckWorkCheckerOptions,
+  type OrchestratorStuckWorkCoordinatorPort,
+  type OrchestratorStuckWorkKind,
+  type OrchestratorStuckWorkReport,
+} from "./stuck/checker";

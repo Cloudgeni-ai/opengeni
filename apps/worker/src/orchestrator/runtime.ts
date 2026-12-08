@@ -22,6 +22,7 @@ import {
   orchestratorTemporalScheduleDrainCount,
   recordOrchestratorCutoverMarker,
   recordOrchestratorTemporalEngineSeen,
+  startOrchestratorStuckWorkChecker,
   type OrchestratorBackend,
   type OrchestratorPostgresOwnedWork,
   type OrchestratorNotificationSource,
@@ -49,7 +50,7 @@ import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
 import { turnTaskQueue } from "../workflows/activities";
 import { runSessionLoop } from "./session-loop";
-import { PostgresSessionCoordinator } from "@opengeni/orchestrator";
+import { ORCHESTRATOR_DEFAULTS, PostgresSessionCoordinator } from "@opengeni/orchestrator";
 import {
   createTemporalSessionSignalPort,
   fenceTemporalSessionActivities,
@@ -461,6 +462,17 @@ async function createActiveOrchestratorWorkerRuntime(
         return {
           run: async () => {
             coordinator.start();
+            // The stuck-work safety net for this engine's sessions and turns
+            // (docs/postgres-orchestrator.md §5): only where the coordinator runs.
+            const stuck = startOrchestratorStuckWorkChecker({
+              db,
+              ...(observability ? { observability } : {}),
+              sessions: { taskQueue: baseQueue, turnTaskQueue: turnQueue, coordinator },
+              healthyBeforeExpiryMs: Math.max(
+                ORCHESTRATOR_DEFAULTS.leaseMs,
+                settings.orchestratorTurnLeaseMs,
+              ),
+            });
             const sweep =
               temporalClient && port
                 ? startOrchestratorMigrationSweep({
@@ -474,6 +486,7 @@ async function createActiveOrchestratorWorkerRuntime(
                   })
                 : undefined;
             await stopped;
+            await stuck.close();
             await sweep?.close();
             await coordinator.shutdown();
           },
