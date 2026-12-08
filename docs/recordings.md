@@ -1496,6 +1496,18 @@ Each change is a `recording.images.updated` event with `imageId`,
 `imageChange` (`added` or `removed`) and `imageCount`. Deleting the meeting
 deletes its images.
 
+Agents see them too. `meeting_read` counts them in the details (`images`) and
+puts a line for each in the transcript, before the first line at its moment
+or later, such as `[12:40] Image 2: screenshot of Safari, "Pull request #12"
+(github.com)`. A turn is never joined across one, and each part of a long
+transcript holds the images up to its own last line. With `images: true` the
+call also returns the pictures of the images in what it reads (at most 8,
+each at most 1,568 pixels on its long side, as JPEG), each after a line with
+its time, source, app, window title, address and up to 4,000 characters of
+the window's text; a picture costs the model about 1,000 to 2,000 tokens. The
+built-in summary reads with `images: true`, so the notes can use what was on
+screen or on the whiteboard where it matters.
+
 ## Recognizing people by voice
 
 Off by default. A workspace admin turns it on with
