@@ -696,6 +696,17 @@ $$;`;
           `DO $$ DECLARE ${assign} BEGIN CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f(); EXECUTE q; END $$;`,
         ),
       ).toEqual(["hot-table-lock-upgrade"]);
+    // …and before anything after it.
+    expect(
+      hotRules(
+        "DO $$ DECLARE q text := 'CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f()'; BEGIN EXECUTE q; CREATE POLICY p ON sessions USING (true); END $$;",
+      ),
+    ).toEqual(["hot-table-lock-upgrade"]);
+    expect(
+      hotRules(
+        "DO $$ DECLARE q text := 'CREATE POLICY p ON sessions USING (true)'; BEGIN EXECUTE q; CREATE POLICY p2 ON projects USING (true); END $$;",
+      ),
+    ).toEqual([]);
     expect(
       hotRules(
         `DO $$ BEGIN EXECUTE pg_catalog.format('CREATE POLICY p ON %I USING (true)', 'sessions'); ${trigger} END $$;`,

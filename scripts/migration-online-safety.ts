@@ -299,6 +299,8 @@ type TableLock = {
   /** UPDATE, DELETE, upserts and SELECT FOR UPDATE/SHARE also hold row locks that writers wait for. */
   rowLocks: boolean;
   operation: string;
+  /** From SQL held in a variable: it may run before or after any other lock in its block. */
+  floating?: boolean;
 };
 const UNKNOWN_TABLE: Relation = { name: "?", end: -1, qualified: true };
 
@@ -516,7 +518,7 @@ function tableLocks(
             push(relation(ts, k + 1), ROW_SHARE, "SELECT … FOR UPDATE/SHARE", true);
     }
   }
-  return [...locks, ...deferred];
+  return [...locks, ...deferred.map((lock) => ({ ...lock, floating: true }))];
 }
 
 /** The foreign keys of `table` that ALTER TABLE actions drop, by constraint or column. */
@@ -967,12 +969,40 @@ function analyze(
     if (hotLocksGoverned) {
       const fallbacks = constantRegclasses(statement);
       let upgraded = false;
-      for (const lock of tableLocks(
+      const statementLocks = tableLocks(
         ts,
         procedural,
         fallbacks.length === 1 ? fallbacks[0]! : null,
         schema,
-      )) {
+      );
+      // SQL held in a variable may run before or after the block's other
+      // locks on the same table, so either order counts.
+      for (const floating of statementLocks.filter((lock) => lock.floating)) {
+        const table =
+          floating.table !== UNKNOWN_TABLE && existing(floating.table)
+            ? hotTable(floating.table)
+            : null;
+        if (!table || upgraded) continue;
+        for (const other of statementLocks) {
+          if (other === floating || other.table === UNKNOWN_TABLE) continue;
+          if (!existing(other.table) || hotTable(other.table) !== table) continue;
+          const [low, high] = other.mode <= floating.mode ? [other, floating] : [floating, other];
+          const first = {
+            mode: low.mode,
+            blocksWriters: low.mode >= SHARE,
+            rowLocks: low.rowLocks,
+          };
+          if (!upgrades(first, high.mode)) continue;
+          upgraded = true;
+          add(
+            "hot-table-lock-upgrade",
+            number,
+            `${floating.operation} from SQL held in a variable may run before or after ${other.operation} in the same block, which would wait for ${LOCK_MODE_NAMES[high.mode]} on ${table} while holding ${heldDescription(first)} on it`,
+          );
+          break;
+        }
+      }
+      for (const lock of statementLocks) {
         if (lock.table === UNKNOWN_TABLE) {
           // It may lock any table; check every hot table this file holds.
           for (const [table, prior] of held)
