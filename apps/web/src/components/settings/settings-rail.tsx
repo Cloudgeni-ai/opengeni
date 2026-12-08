@@ -424,6 +424,7 @@ export function useSettingsRail(input: {
       searchOnly.push({
         id: tab.id,
         label: tab.searchLabel ?? tab.label,
+        ...(tab.searchKeywords ? { keywords: tab.searchKeywords } : {}),
         icon: tab.icon,
         link: tab.link,
         location: `${scope} · ${place.label}`,
@@ -472,8 +473,6 @@ export function useSettingsRail(input: {
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            // A tab that isn't its place's row is found under the tab's own name.
-            searchLabel: label ?? WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -503,6 +502,7 @@ export function useSettingsRail(input: {
       const tab = settingsTab(section);
       return tab ? [tab] : [];
     };
+    const usageTab = settingsTab("usage", "Your usage");
     const ownItems = [
       ...row("general"),
       ...row("access"),
@@ -541,7 +541,13 @@ export function useSettingsRail(input: {
               />
             ),
           },
-          settingsTab("usage", "Your usage"),
+          // Behind Spend, "spend" and "cost" find the Usage row, not Your usage.
+          listsInsights
+            ? usageTab && {
+                ...usageTab,
+                searchKeywords: ["budget", "limit", "monthly", "your usage"],
+              }
+            : usageTab,
         ]),
         "Workspace",
         searchOnly,

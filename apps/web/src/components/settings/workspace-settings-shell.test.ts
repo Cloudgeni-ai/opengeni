@@ -802,8 +802,7 @@ describe("settings rail", () => {
 
   test("settings search finds Usage (it opens Spend) and Your usage, each by its own name", async () => {
     workspacePermissions = ["workspace:admin"];
-    const view = await renderShell({ kind: "settings", section: "general" });
-    const search = async (value: string) => {
+    const search = async (view: Awaited<ReturnType<typeof renderShell>>, value: string) => {
       await act(async () => {
         const input = view.container.querySelector<HTMLInputElement>(
           'input[placeholder="Search settings"]',
@@ -829,19 +828,38 @@ describe("settings rail", () => {
           href: result.getAttribute("href"),
         }));
     };
+    const view = await renderShell({ kind: "settings", section: "general" });
     try {
-      expect(await search("your usage")).toEqual([
+      expect(await search(view, "your usage")).toEqual([
         { label: "Your usage", href: `${base}/settings` },
       ]);
       // Spend is the Usage row; the budget words find Your usage.
-      expect((await search("spend"))[0]).toEqual({ label: "Usage", href: `${base}/insights` });
-      expect((await search("spend")).map((result) => result.label)).not.toContain("Your usage");
-      expect(await search("budget")).toContainEqual({
+      expect((await search(view, "spend"))[0]).toEqual({
+        label: "Usage",
+        href: `${base}/insights`,
+      });
+      expect((await search(view, "spend")).map((result) => result.label)).not.toContain(
+        "Your usage",
+      );
+      expect(await search(view, "budget")).toContainEqual({
         label: "Your usage",
         href: `${base}/settings`,
       });
     } finally {
       await view.unmount();
+    }
+    // A member has no Spend: their Usage row is Your usage, found by the same words.
+    workspacePermissions = ["sessions:create"];
+    const member = await renderShell({ kind: "settings", section: "general" });
+    try {
+      for (const word of ["spend", "cost", "budget"]) {
+        expect(await search(member, word)).toContainEqual({
+          label: "Usage",
+          href: `${base}/settings`,
+        });
+      }
+    } finally {
+      await member.unmount();
     }
   });
 });

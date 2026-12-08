@@ -49,7 +49,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "connectors",
   ],
   "workspace:learning": ["knowledge", "skills", "instructions", "memory", "review", "learn"],
-  "workspace:usage": ["budget", "limit", "monthly", "your usage"],
+  "workspace:usage": ["budget", "spend", "limit", "monthly", "cost", "your usage"],
   "workspace:api-keys": ["token", "bearer", "sdk", "key"],
   "workspace:developer": ["webhooks", "credential provider", "events", "sdk", "integration"],
   "account:mine": [

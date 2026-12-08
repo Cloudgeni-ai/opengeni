@@ -23,6 +23,8 @@ export interface SettingsPlaceTab {
   label: string;
   /** The page's own name, for settings search: "Insights". Defaults to `label`. */
   searchLabel?: string;
+  /** Other words search finds the tab by when it isn't its place's row. Defaults to the page's. */
+  searchKeywords?: readonly string[];
   icon: LucideIcon;
   /** The router link, without children. */
   link: ReactElement;
