@@ -173,7 +173,16 @@ export class InvariantChecker {
     private readonly workload: WorkloadRecord,
     private readonly timeline: Timeline,
     private readonly ledgerDir: string,
-    private readonly options: { turnLeaseMs: number; sessionLeaseMs: number },
+    private readonly options: {
+      turnLeaseMs: number;
+      sessionLeaseMs: number;
+      /**
+       * Since when moves can settle: every process runs the deployment
+       * default primary (with a global Postgres primary anywhere the
+       * workspace list is ignored, docs/postgres-orchestrator.md §3.1).
+       */
+      movesSettleableSince?: () => number | null;
+    },
   ) {}
 
   private report(violation: Violation): boolean {
@@ -475,8 +484,11 @@ export class InvariantChecker {
       });
     }
     // Workspace moves (docs/postgres-orchestrator.md §3.1). While settling
-    // (`olderThanMs` 0) every unsettled move is pending work.
-    const moves = await this.sql<
+    // (`olderThanMs` 0) every unsettled move is pending work; while faults
+    // run, a move is late only once it could settle for `olderThanMs`.
+    const settleableSince = this.options.movesSettleableSince?.() ?? 0;
+    const movesCheckable = olderThanMs === 0 || (settleableSince !== null && settleableSince < cutoff.getTime());
+    const moves = !movesCheckable ? [] : await this.sql<
       Array<{ workspace_id: string; engine: string; requested_at: Date; effective_at: Date }>
     >`
       select workspace_id::text, engine, requested_at, effective_at from orchestrator_workspace_engines

@@ -22,9 +22,12 @@ import type { Timeline } from "./timeline";
  * - `pg_reset`: reset every database connection of one or all processes.
  * - `pg_outage`: the database is unreachable for everyone for `durationMs`
  *   (connections reset, new ones refused).
- * - `cutover_flip`: restart one process with the other primary engine
- *   (`OPENGENI_ORCHESTRATOR`), Temporal and Postgres both running (the
- *   global drain/fence flip), through a `CutoverActuator`.
+ * - `cutover_flip`: restart one process (or all, rolling) with the other
+ *   primary engine (`OPENGENI_ORCHESTRATOR`), Temporal and Postgres both
+ *   running (the global drain/fence flip), through a `CutoverActuator`. With
+ *   `--moves` a flip is a round trip: back to the default primary after
+ *   `durationMs` (a cutover rolled back), so the deployment default holds
+ *   most of the time and workspace moves can settle.
  * - `workspace_move`: move one workspace to the other engine with the
  *   operator script (docs/postgres-orchestrator.md §3.1), under load; the
  *   deployment default stays Temporal and other workspaces stay unlisted.
@@ -137,6 +140,8 @@ export function planFaults(
       case "cutover_flip":
         fault.target = rng.chance(0.15) ? "*" : anyProcess;
         fault.scope = { kind: "global" };
+        // How long a round-trip flip stays flipped.
+        fault.durationMs = rng.int(30_000, 180_000);
         break;
       case "workspace_move":
         fault.target = "workspace";
@@ -165,6 +170,8 @@ export class RestartFlipActuator implements CutoverActuator {
   constructor(
     private readonly cluster: Cluster,
     private readonly timeline: Timeline,
+    /** Flip back to the default primary after the fault's `durationMs`. */
+    private readonly roundTrip = false,
   ) {}
 
   private async restartWith(process: ManagedProcess, primary: Primary): Promise<void> {
@@ -181,6 +188,14 @@ export class RestartFlipActuator implements CutoverActuator {
       const next: Primary = process.primary === "postgres" ? "temporal" : "postgres";
       this.timeline.record("fault.cutover_flip.process", { proc: process.name, primary: next });
       await this.restartWith(process, next);
+    }
+    if (!this.roundTrip) return;
+    await Bun.sleep(fault.durationMs);
+    const primary = this.cluster.defaultPrimary;
+    for (const process of targets) {
+      if (process.primary === primary) continue;
+      this.timeline.record("fault.cutover_flip.process", { proc: process.name, primary, back: true });
+      await this.restartWith(process, primary);
     }
   }
 

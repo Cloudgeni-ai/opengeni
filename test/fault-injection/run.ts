@@ -288,11 +288,12 @@ async function main(): Promise<number> {
     const checker = new InvariantChecker(admin, workload, timeline, cluster.ledgerDir, {
       turnLeaseMs,
       sessionLeaseMs,
+      movesSettleableSince: () => cluster.allDefaultPrimarySince(),
     });
     const executor = new FaultExecutor(
       cluster,
       timeline,
-      cutover ? new RestartFlipActuator(cluster, timeline) : undefined,
+      cutover ? new RestartFlipActuator(cluster, timeline, moves) : undefined,
       mover,
     );
     // The engine's stuck-work checker, from the workers' logs.

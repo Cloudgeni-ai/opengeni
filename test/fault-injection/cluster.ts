@@ -61,11 +61,27 @@ export type ClusterConfig = {
 
 export class Cluster {
   readonly processes = new Map<string, ManagedProcess>();
+  /** Since when every process runs the default primary (null while one does not). */
+  private allDefaultSinceMs: number | null = Date.now();
   private balancer?: ReturnType<typeof Bun.serve>;
   balancerPort = 0;
   private closing = false;
 
   constructor(readonly config: ClusterConfig) {}
+
+  /**
+   * Since when every process has run the default primary, or null while one
+   * runs the other one (a cutover flip in progress).
+   */
+  allDefaultPrimarySince(): number | null {
+    return this.allDefaultSinceMs;
+  }
+
+  private notePrimaries(): void {
+    const allDefault = this.list().every((entry) => entry.primary === this.defaultPrimary);
+    if (!allDefault) this.allDefaultSinceMs = null;
+    else this.allDefaultSinceMs ??= Date.now();
+  }
 
   /** The primary engine processes start with (and return to after flips). */
   get defaultPrimary(): Primary {
@@ -178,6 +194,7 @@ export class Cluster {
     if (process.state === "up" || process.state === "starting") return;
     process.generation += 1;
     process.state = "starting";
+    this.notePrimaries();
     process.expectingExit = false;
     const command =
       process.kind === "api"

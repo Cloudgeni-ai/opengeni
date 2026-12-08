@@ -55,7 +55,11 @@ processes or all of them:
   `OPENGENI_ORCHESTRATOR_DRAIN=auto`, Temporal reachable); the workload uses
   the default workspace, which is never listed, and three more, one of which
   starts moving to Postgres right away. With `--cutover` too, global flips
-  move processes to the Postgres primary and back next to the moves.
+  run next to the moves as round trips: one process or all of them (rolling)
+  to the Postgres primary, held for 30 s to 3 minutes, then back (a cutover
+  rolled back). While any process runs the Postgres primary the workspace
+  list is ignored (docs/postgres-orchestrator.md §3.1), so a move is only
+  expected to settle once every process is back on the default.
 
 Flips and moves are operations, not faults, but they share the schedule so
 they race the faults and the workload. Faults on one process never overlap
