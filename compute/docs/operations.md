@@ -114,7 +114,11 @@ enabling it changes no session's backend.
    (`computeControl.hostsTls.secretName`) holds its certificate (`ca.crt`)
    and key (`ca.key`, PKCS#8). The GCP root makes it (outputs
    `host_authority_pem` and `host_authority_key_pem`); elsewhere
-   `compute-control new-host-authority --out <dir>` does:
+   `compute-control new-host-authority --out <dir>` does. Terraform then
+   keeps the key in its state; to keep it out, make the authority with
+   `new-host-authority` on GCP too and give the root its certificate as
+   `host_authority_pem`, and take `ca.key` from that directory rather
+   than from the output:
 
    ```sh
    umask 077   # ca.key is the trust root: readable by you alone
@@ -784,7 +788,9 @@ to hosts that offer them; other pools' teams reach none.
      Terraform keep the current `host_authority_pem` and
      `host_authority_key_pem`, set `previous_host_authority_pem` to that
      certificate, and `terraform apply
-     -replace=tls_private_key.authority`). Put both certificates in
+     -replace='tls_private_key.authority[0]'`; with the variable
+     `host_authority_pem`, set it to the new certificate and
+     `previous_host_authority_pem` to the current one). Put both certificates in
      `ca.crt`, the old one first, with the old key in `ca.key`. The service
      still issues from the old one and now trusts both; new hosts trust
      both. Wait a week, so every host has renewed and trusts the new one.
@@ -854,9 +860,14 @@ before users move to compute from Modal:
   each listed destination is one sandboxes are meant to reach.
 - **Hosts.** Hosts hold their sandboxes' disks and memory, encrypted at
   rest by the provider, and the host account can read and write every
-  archived sandbox in the bucket. A host is as trusted as every sandbox
-  in the fleet; run hosts in a project of their own, with no other
-  workloads, OS Login and no SSH from the internet.
+  archived sandbox in the bucket (and, unless the GCP root's
+  `host_objects_by_prefix` is on, every other object there: keep nothing
+  else in it). Through the service, though, a host reads and writes only
+  the pointers of the sandboxes the service says it owns, under the owner
+  epoch it was given, and may store images but never replace a stored
+  one, so it cannot point another host's sandbox at bytes it wrote. Run
+  hosts in a project of their own, with no other workloads, OS Login and
+  no SSH from the internet.
 - **Host identity.** Hosts and the service authenticate each other with
   certificates of the hosts' authority, which only the service issues. On
   GCP a host proves its instance name with the instance's identity token
@@ -896,9 +907,19 @@ before users move to compute from Modal:
   authority stops working at once. Keep such hosts' keys as you keep the
   service's.
 - **The authority's key** (`ca.key` in the service's Secret, and the
-  Terraform state that made it) is the hosts' trust root: whoever holds it
-  can act as any host or as the service. Keep it as the service's other
-  keys; it never reaches the service's database.
+  Terraform state that made it, unless `host_authority_pem` kept it out)
+  is the hosts' trust root: whoever holds it can act as any host or as
+  the service. Keep it as the service's other keys; it never reaches the
+  service's database. Whoever reads the state reads the key: restrict
+  the state bucket to the operator, or keep the key out of it.
+- **The VMM's and pager's limits.** Each VM's cgroup has a `memory.max`
+  of its guest memory plus 256 MiB plus 1/32 of the guest memory, so a
+  VMM taken over cannot take its neighbours' memory. A pager, once it has
+  become the VM's user, confines itself with Landlock to its own
+  directories and no TCP (best effort: a kernel without Landlock leaves
+  it confined by its user only, and it says so). SMT is on unless the GCP
+  root's `threads_per_core` is 1, which closes cross-thread side
+  channels at half the vCPUs.
 - **The service.** It holds the Opengeni and operator keys' digests, the
   host group's permissions (resize, reset, stop, start) and the bucket's
   objects. Opengeni reaches it inside the cluster; only the host endpoint
@@ -925,7 +946,10 @@ before users move to compute from Modal:
   6. the host image: kernel version and its KVM mitigations, SMT, and
      that the hosts' project runs nothing else.
 
-  Until it is done, keep Modal the default and compute opt-in.
+  The first review (December 2026), its findings, what was fixed and
+  what waits on decisions are in
+  [security-review-2026-12.md](security-review-2026-12.md). Until it is
+  signed off there, keep Modal the default and compute opt-in.
 
 ## Storage
 
