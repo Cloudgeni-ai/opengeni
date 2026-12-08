@@ -4717,9 +4717,14 @@ describe("API component integration", () => {
         deletedAt: expect.any(String),
       });
       expect(workflowClient.temporalSchedules.get(original.temporalScheduleId)).toEqual(original);
-      expect(workflowClient.deletedSchedules).toContainEqual({
-        temporalScheduleId: original.temporalScheduleId,
-      });
+      // The removal carries the cleanup row's workspace so either engine can
+      // route it (scheduleCleanupDeleteInput).
+      expect(workflowClient.deletedSchedules).toContainEqual(
+        expect.objectContaining({
+          temporalScheduleId: original.temporalScheduleId,
+          workspaceId,
+        }),
+      );
       workflowClient.deleteError = null;
       await waitFor(async () => {
         await drainTemporalScheduleCleanupOutbox({

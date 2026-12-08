@@ -10,8 +10,18 @@ import {
   type OrchestratorQuiescenceProof,
   type OrchestratorSessionSignalKind,
 } from "@opengeni/db";
+import {
+  createOrchestratorPgBoss,
+  OrchestratorJobs,
+  orchestratorJobsSchema,
+  type OrchestratorWorkflowOutcome,
+} from "@opengeni/db/orchestrator-jobs";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { PostgresSessionCoordinator } from "../../../apps/worker/src/orchestrator/coordinator";
+import {
+  openPostgresJobsRuntime,
+  temporalShapedWorkflowFacade,
+} from "../../../apps/worker/src/orchestrator/jobs/runtime";
 import {
   fixedTurnAdmission,
   PostgresTurnRunner,
@@ -429,6 +439,187 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
           throw new Error("the Postgres orchestrator keeps no per-run handles");
         return handle(workflowId);
       },
+    },
+  };
+}
+
+const jobTestLog = {
+  info: () => undefined,
+  warn: (message: string, attributes?: Record<string, unknown>) => {
+    if (process.env.OPENGENI_TEST_VERBOSE === "1") console.warn(message, attributes);
+  },
+};
+
+/**
+ * The Postgres counterpart of a Temporal worker for the non-session workflows
+ * (docs/postgres-orchestrator.md §2.3): a control process's pg-boss job lanes
+ * on the test database, taking jobs with `activities` once `run()` is called.
+ */
+export async function postgresJobWorker(
+  database: OrchestratorTestDatabase,
+  activities: Record<string, (...args: any[]) => Promise<unknown>>,
+): Promise<PostgresTestWorker> {
+  const runtime = await openPostgresJobsRuntime({
+    settings: { dbSchema: "" },
+    db: database.db,
+    role: "control",
+    log: jobTestLog,
+    idlePollMs: 100,
+    shutdownGraceMs: 2_000,
+  });
+  let release: () => void = () => undefined;
+  const stopped = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let running: Promise<void> | undefined;
+  return {
+    run: () => {
+      running ??= (async () => {
+        runtime.runLanes(activities);
+        await stopped;
+        await runtime.close();
+      })();
+      return running;
+    },
+    shutdown: () => release(),
+  };
+}
+
+const unfinishedJobStates = new Set(["created", "retry", "active"]);
+
+type JobHandle = {
+  workflowId: string;
+  firstExecutionRunId?: string | undefined;
+  describe: () => Promise<{ workflowId: string; status: { name: string } }>;
+  signal: (name: string, ...args: unknown[]) => Promise<void>;
+  result: () => Promise<unknown>;
+};
+
+export type PostgresJobClient = {
+  workflow: {
+    start: (type: string, start: StartOptions) => Promise<JobHandle>;
+    getHandle: (workflowId: string, runId?: string) => JobHandle;
+  };
+  /** Whether this client started `workflowId` (a job workflow, not a session). */
+  started: (workflowId: string) => boolean;
+  /** How many runs of `workflowId` were queued (a run is one or more step jobs). */
+  runs: (workflowId: string) => Promise<number>;
+  close: () => Promise<void>;
+};
+
+/**
+ * The slice of `@temporalio/client`'s `Client` the job workflow scenarios
+ * use, backed by pg-boss (an API process's send-only pg-boss). `result()`
+ * resolves when every run of the workflow id has finished, with the last
+ * finished run's result (Temporal: the handle follows the run chain to its
+ * end); a failed run rejects it as Temporal's WorkflowFailedError does.
+ * `signal()` is the wake dispatcher's request (OrchestratorJobs.signalWithStart).
+ */
+export async function openPostgresJobClient(
+  database: OrchestratorTestDatabase,
+  options: { resultPollMs?: number } = {},
+): Promise<PostgresJobClient> {
+  const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
+  await boss.start();
+  const jobs = new OrchestratorJobs(boss, database.db, { dbSchema: "" });
+  const facade = temporalShapedWorkflowFacade(jobs);
+  const schema = orchestratorJobsSchema("");
+  const workflowTypes = new Map<string, string>();
+  const jobsOf = async (workflowId: string) => {
+    const result = await database.db.execute(sql`
+      select state::text as state, output
+      from ${sql.identifier(schema)}.job_common
+      where data->>'workflowId' = ${workflowId}
+      order by coalesce(completed_on, created_on), created_on
+    `);
+    return (
+      Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
+    ) as Array<{
+      state: string;
+      output: OrchestratorWorkflowOutcome | null;
+    }>;
+  };
+  const handle = (workflowId: string, firstExecutionRunId?: string): JobHandle => ({
+    workflowId,
+    firstExecutionRunId,
+    describe: async () => await facade.getHandle(workflowId).describe(),
+    signal: async () => {
+      const workflowType = workflowTypes.get(workflowId);
+      if (!workflowType)
+        throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
+      await jobs.signalWithStart({ workflowType, workflowId, input: null });
+    },
+    result: async () => {
+      for (;;) {
+        const rows = await jobsOf(workflowId);
+        if (rows.length > 0 && rows.every((row) => !unfinishedJobStates.has(row.state))) {
+          const last = rows.at(-1)!;
+          if (last.state === "completed" && last.output?.workflowStatus === "completed") {
+            return last.output.result;
+          }
+          throw new Error("Workflow execution failed", {
+            cause: new Error(last.output?.error ?? `job ${last.state}`),
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, options.resultPollMs ?? 100));
+      }
+    },
+  });
+  return {
+    workflow: {
+      start: async (type, start) => {
+        workflowTypes.set(start.workflowId, type);
+        const started = await facade.start(type, {
+          workflowId: start.workflowId,
+          args: start.args ?? [],
+          ...(typeof start.workflowIdReusePolicy === "string"
+            ? { workflowIdReusePolicy: start.workflowIdReusePolicy }
+            : {}),
+        });
+        return handle(started.workflowId, started.firstExecutionRunId);
+      },
+      getHandle: (workflowId, runId) => {
+        if (runId !== undefined)
+          throw new Error("the Postgres orchestrator keeps no per-run handles");
+        return handle(workflowId);
+      },
+    },
+    started: (workflowId) => workflowTypes.has(workflowId),
+    runs: async (workflowId) => {
+      const result = await database.db.execute(sql`
+        select count(distinct data->>'runId')::int as runs
+        from ${sql.identifier(schema)}.job_common
+        where data->>'workflowId' = ${workflowId}
+      `);
+      const rows = (
+        Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
+      ) as Array<{ runs: number }>;
+      return rows[0]?.runs ?? 0;
+    },
+    close: async () => {
+      await boss.stop({ graceful: false, close: false } as never).catch(() => undefined);
+    },
+  };
+}
+
+/**
+ * One Temporal-shaped client over both halves of the Postgres orchestrator:
+ * session workflows go to the coordinator's tables, every other workflow type
+ * to the job engine.
+ */
+export function postgresWorkflowClient(db: Database, jobs: PostgresJobClient) {
+  const sessions = postgresSessionClient(db);
+  return {
+    workflow: {
+      start: async (type: string, start: StartOptions) =>
+        type === "sessionWorkflow"
+          ? await sessions.workflow.start(type, start)
+          : await jobs.workflow.start(type, start),
+      signalWithStart: sessions.workflow.signalWithStart,
+      getHandle: (workflowId: string, runId?: string) =>
+        jobs.started(workflowId)
+          ? jobs.workflow.getHandle(workflowId, runId)
+          : sessions.workflow.getHandle(workflowId, runId),
     },
   };
 }
