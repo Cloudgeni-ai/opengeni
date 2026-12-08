@@ -321,15 +321,9 @@ export function isOperatorOAuthClientMaterial(
 }
 
 /**
- * Whether a binding still describes the stored credential. A release from
- * before `oauth_client` can replace the credential without touching the
- * binding; the replaced credential is then decided like a row saved before
- * bindings existed.
- *
- * A binding to a configured client tolerates a credential that omits its
- * client ID or token endpoint (they live in metadata or the binding). A
- * binding to the connection's own client must equal both exactly, including
- * both being absent.
+ * Whether a binding to a configured client still describes the stored
+ * credential. It tolerates a credential that omits its client ID or token
+ * endpoint (they live in metadata or the binding).
  */
 export function operatorBindingMatchesCredential(
   binding: OperatorConnectionOAuthClient,
@@ -341,6 +335,15 @@ export function operatorBindingMatchesCredential(
   );
 }
 
+/**
+ * Whether a binding still describes the stored credential. A release from
+ * before `oauth_client` can replace the credential without touching the
+ * binding; the replaced credential is then decided like a row saved before
+ * bindings existed.
+ *
+ * A binding to the connection's own client must equal the stored client ID
+ * and token endpoint exactly, including both being absent.
+ */
 export function bindingMatchesCredential(
   binding: ConnectionOAuthClient,
   stored: Pick<StoredOAuthClientValues, "clientId" | "tokenEndpoint">,
