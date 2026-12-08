@@ -63,9 +63,10 @@ shared keys, so planning needs data roles: list everyone who plans or
 applies, CI included, in `operator_principal_ids` (empty: whoever
 applies). `terraform destroy` removes everything, including the storage
 account and the Key Vault (it is purged, so its name can be reused), and
-the resource group it created with anything else in it: keep backups
-(disk snapshots, Backup vaults) and an Azure OpenAI account in another
-resource group.
+the resource group it created. A group that still holds anything else
+(disk snapshots, a Backup vault, an Azure OpenAI account) is kept, and
+destroy stops with a list of it: move or delete those, then destroy
+again. Keeping backups in another resource group avoids this.
 
 After the Opengeni VM answers, the first sandbox can take a few more
 minutes: the host builds the sandbox image once (a turn before that fails
@@ -144,7 +145,9 @@ addresses and storage are still billed.
 
 - **Drain a separate host before you stop or reboot it**, through
   compute-control: `POST /v1/hosts/<name>/drain` with `{"awake": true}`
-  moves its sandboxes to other hosts, or saves them, in seconds; `POST
+  moves its sandboxes to other hosts, or saves them, in seconds. It
+  answers `{"moved": n, "left": n}`: send it again until `left` is 0, and
+  never stop, restart, resize or remove a host before that. `POST
   /v1/hosts/<name>/undrain` after it is back. On the Opengeni VM (SSH, or
   `az vm run-command invoke --command-id RunShellScript`), as in
   [Verify](../../README.md#verify):
@@ -152,9 +155,10 @@ addresses and storage are still billed.
   ```sh
   svc=og-opengeni-compute-control.opengeni.svc
   ip=$(sudo kubectl -n opengeni get svc og-opengeni-compute-control -o jsonpath='{.spec.clusterIP}')
-  sudo curl -fsS --cacert /root/stack/secrets/api-ca.pem --resolve "$svc:8080:$ip" \
+  until sudo curl -fsS --cacert /root/stack/secrets/api-ca.pem --resolve "$svc:8080:$ip" \
     -H "X-API-Key: $(sudo cat /root/stack/secrets/compute-operator-key)" -H 'content-type: application/json' \
-    -X POST -d '{"awake":true}' "https://$svc:8080/v1/hosts/<prefix>-host-1/drain"
+    -X POST -d '{"awake":true}' "https://$svc:8080/v1/hosts/<prefix>-host-1/drain" |
+    tee /dev/stderr | jq -e '.left == 0' >/dev/null; do sleep 10; done
   ```
 
   A host with sandboxes
@@ -246,7 +250,8 @@ No Opengeni VM, model or Opengeni image is created then; `host_bundle` and
 
 1. Expose compute-control's hosts port to the hosts over TCP pass-through
    (`computeControl.hostsService` of type `LoadBalancer`, restricted with
-   `loadBalancerSourceRanges` to `terraform output host_public_ips`); TLS
+   `loadBalancerSourceRanges` to `terraform output host_public_ips`, each
+   with /32 appended); TLS
    must reach compute-control unterminated. Hosts register with their
    public address, which compute-control dials on 7443 from `dial_cidrs`.
    Give it a static address first (a public IP in the cluster's node

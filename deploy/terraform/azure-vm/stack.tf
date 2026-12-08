@@ -267,6 +267,10 @@ resource "azurerm_linux_virtual_machine" "stack" {
       condition     = var.opengeni_ref != "" && var.images.opengeni_tag != "" && var.images.compute_control_tag != "" && var.images.sandbox != "" && var.images.desktop != ""
       error_message = "The Opengeni VM needs opengeni_ref and every image (opengeni_tag, compute_control_tag, sandbox, desktop)."
     }
+    precondition {
+      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0
+      error_message = "Sandboxes need somewhere to run: set host_count to at least 1, or opengeni_vm_runs_sandboxes = true for one machine."
+    }
   }
 
   depends_on = [

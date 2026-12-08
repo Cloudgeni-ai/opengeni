@@ -28,6 +28,20 @@ app.kubernetes.io/name: {{ include "opengeni.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{/*
+A component's podLabels for its pod template. Keys the chart sets on its pods
+(the selector, the component and the worker role) are refused: a second value
+would be a duplicate key, and a changed selector label orphans the pods.
+*/}}
+{{- define "opengeni.podLabels" -}}
+{{- range $key, $_ := . -}}
+{{- if has $key (list "app.kubernetes.io/name" "app.kubernetes.io/instance" "app.kubernetes.io/component" "opengeni.ai/worker-role") -}}
+{{- fail (printf "podLabels must not set %s: the chart sets it on its pods" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml . -}}
+{{- end -}}
+
 {{- define "opengeni.serviceAccountName" -}}
 {{- if .Values.serviceAccount.create -}}
 {{- default (include "opengeni.fullname" .) .Values.serviceAccount.name -}}

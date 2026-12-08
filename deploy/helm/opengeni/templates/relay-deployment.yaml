@@ -26,7 +26,7 @@ spec:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: relay
         {{- with .Values.relay.podLabels }}
-        {{- toYaml . | nindent 8 }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
         {{- end }}
       annotations:
         {{- if .Values.secret.create }}

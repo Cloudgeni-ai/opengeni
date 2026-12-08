@@ -31,7 +31,7 @@ spec:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: worker-turns
         {{- with .Values.worker.podLabels }}
-        {{- toYaml . | nindent 8 }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
         {{- end }}
         opengeni.ai/worker-role: turns
       annotations:

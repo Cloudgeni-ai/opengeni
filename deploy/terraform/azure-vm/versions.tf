@@ -32,7 +32,9 @@ provider "azurerm" {
       recover_soft_deleted_key_vaults = false
     }
     resource_group {
-      prevent_deletion_if_contains_resources = false
+      # Destroy keeps a resource group that holds anything else (backups,
+      # an Azure OpenAI account) and stops with a list of it.
+      prevent_deletion_if_contains_resources = true
     }
   }
 }

@@ -122,8 +122,8 @@ block it (`BLOCK`), and any other compute host on Azure needs `--block
   never resets the whole machine.
 - **Separate host VMs** (`host_count`): behind the Opengeni VM they reach
   it privately. Drain a host through compute-control before you stop or
-  reboot it (the root's README has the command); a host stopped with
-  sandboxes running is reset by its watchdog.
+  reboot it, until the drain answers `left` 0 (the root's README has the
+  command); a host stopped with sandboxes running is reset by its watchdog.
 - **For a control plane elsewhere** (EKS, GKE, AKS or the customer's
   cluster): on GCP, use `terraform/gcp-compute`, whose hosts join with
   instance identity tokens (no certificate step) and which compute-control

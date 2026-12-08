@@ -35,7 +35,7 @@ spec:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: web
         {{- with .Values.web.podLabels }}
-        {{- toYaml . | nindent 8 }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}

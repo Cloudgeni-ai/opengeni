@@ -379,8 +379,9 @@ api:
   podAnnotations: {}
   # Labels added to the pods, for example `azure.workload.identity/use:
   # "true"` for AKS workload identity. Each component here has its own (not
-  # the app runtime, which runs untrusted code). Never reuse a selector key
-  # such as app.kubernetes.io/component.
+  # the app runtime, which runs untrusted code). Keys the chart sets on its
+  # pods (app.kubernetes.io/name, instance and component, and
+  # opengeni.ai/worker-role) are refused.
   podLabels: {}
   priorityClassName: ""
   # After SIGTERM the API drains: responses close their keep-alive connections, idle

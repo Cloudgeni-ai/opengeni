@@ -35,7 +35,7 @@ spec:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: compute-control
         {{- with $cc.podLabels }}
-        {{- toYaml . | nindent 8 }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
         {{- end }}
       annotations:
         # Replicas reload keys, TLS material and the database password only

@@ -108,4 +108,12 @@ describe("podLabels", () => {
       expect(podLabels(workload).owner).toBeUndefined();
     }
   });
+
+  test("refuses a key the chart sets on its pods", async () => {
+    for (const key of ["app.kubernetes.io/component", "opengeni.ai/worker-role"]) {
+      await expect(
+        render({ postgres: { enabled: true }, worker: { podLabels: { [key]: "x" } } }),
+      ).rejects.toThrow(`podLabels must not set ${key}`);
+    }
+  });
 });

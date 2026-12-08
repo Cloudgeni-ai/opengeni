@@ -200,6 +200,16 @@ run "hosts_join_an_existing_control_plane" {
   }
 }
 
+run "refuses_an_opengeni_vm_without_sandboxes" {
+  command = plan
+
+  variables {
+    host_count = 0
+  }
+
+  expect_failures = [azurerm_linux_virtual_machine.stack]
+}
+
 run "a_new_model_key_reaches_the_opengeni_vm" {
   command = apply
 
