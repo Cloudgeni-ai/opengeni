@@ -174,9 +174,10 @@ export interface RowListProps {
    */
   flush?: boolean | undefined;
   /**
-   * Draw the list as one bordered surface card (radius 14) with an 8px inset,
-   * so row titles sit 20px in, like settings cards. Default: on for catalog
-   * lists outside a card; a list already inside a card never draws another.
+   * Draw the list as one bordered surface card with an 8px inset. Off by
+   * default: lists sit on the page, rows split by quiet hairlines, in the app
+   * and in settings alike. Only an embedding product that wants a boxed list
+   * opts in; a list already inside a card never draws another.
    */
   card?: boolean | undefined;
   className?: string | undefined;
@@ -205,13 +206,10 @@ export function RowList({
 }: RowListProps) {
   const t = useOpenGeniText();
   const value = useMemo<RowListContextValue>(() => ({ variant, columns }), [variant, columns]);
-  // In settings (grouped sections) a flush list that is not already inside a
-  // section card becomes the card itself: rows keep their 12px padding, the
-  // card adds 8px so titles sit 20px in, like setting rows.
+  // Every list sits on the page the same way, in settings too: no card or
+  // outline around it. Only an explicit `card` (embedders) draws one.
   const frame = useSectionListFrame();
-  const flushCard = flush && frame === "card";
-  // Any other list may be its own card (catalogs by default), never inside one.
-  const ownCard = !flushCard && frame !== "inside" && (card ?? variant === "catalog");
+  const ownCard = card === true && frame !== "inside";
   const templateStyle = {
     "--row-list-template": rowListTemplate(columns, variant),
   } as CSSProperties;
@@ -323,17 +321,15 @@ export function RowList({
           data-slot="row-list"
           data-variant={variant}
           data-flush={flush || undefined}
-          data-frame={flushCard || ownCard ? "card" : undefined}
+          data-frame={ownCard ? "card" : undefined}
           className={cn(
             "@container/list min-w-0",
-            flushCard
-              ? "rounded-lg border border-border bg-surface px-2 py-1"
-              : ownCard
-                ? cn(
-                    "rounded-lg border border-border bg-surface",
-                    variant === "catalog" ? "p-2" : "px-2 py-1",
-                  )
-                : flush && "-mx-3",
+            ownCard
+              ? cn(
+                  "rounded-lg border border-border bg-surface",
+                  variant === "catalog" ? "p-2" : "px-2 py-1",
+                )
+              : flush && "-mx-3",
             className,
           )}
         >

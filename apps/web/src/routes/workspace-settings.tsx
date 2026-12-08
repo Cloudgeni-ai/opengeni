@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { resolveWorkspaceBusySend } from "@opengeni/contracts";
 
 import { AgentActivityRow } from "@/components/settings/agent-activity";
+import { interfaceListsSettingsSection } from "@/components/rail/workspace-nav-data";
 import { MeetingDefaultsSection } from "@/components/meetings/meeting-defaults-section";
 import { VideoGenerationPreferenceRow } from "@/components/video-generation-settings";
 import { ConnectedAppsDefaultRow } from "@/components/workspace-capability-defaults";
@@ -478,7 +479,19 @@ function WorkspaceGeneralSettings({
             </RowValue>
           }
         />
-        {/* The workspace ID lives on the Developer page, with the API keys that need it. */}
+        {/* The workspace ID lives on Developer, next to the API keys that need it.
+            Without a Developer page (Personal workspaces, simplified interface),
+            General is its one place. */}
+        {personal || !interfaceListsSettingsSection(!allSettings, "developer") ? (
+          <SettingRow
+            label="Workspace ID"
+            description={
+              <span className="mt-0.5 flex min-w-0">
+                <CopyField value={workspaceId} label="workspace ID" truncate="middle" />
+              </span>
+            }
+          />
+        ) : null}
       </Section>
       <RenameWorkspaceDialog
         open={renaming}

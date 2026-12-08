@@ -26,6 +26,8 @@ interface SettingsTopic {
   keywords?: readonly string[];
   /** Search params that open the setting's own sub-page, when it has one. */
   search?: Record<string, string>;
+  /** Listed only when the rail has no page with this id (the setting lives there instead). */
+  unlessPage?: string;
 }
 
 /**
@@ -33,7 +35,7 @@ interface SettingsTopic {
  * when they don't know the page's name.
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
-  "workspace:general": ["workspace name", "workspace id", "meetings"],
+  "workspace:general": ["workspace name", "meetings"],
   // "access", "people" and "available here" are the pages' former names.
   "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
@@ -243,6 +245,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
 /** Settings found by their own name, keyed by the settings rail item id of their page. */
 const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
   "workspace:general": [
+    // Developer holds the workspace ID; without that page, General does.
+    { label: "Workspace ID", keywords: ["id", "sdk"], unlessPage: "workspace:developer" },
     {
       label: "Agent defaults",
       keywords: ["new session defaults", "default agent", "instructions"],
@@ -292,6 +296,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     },
   ],
   "workspace:developer": [
+    { label: "Workspace ID", keywords: ["id", "sdk", "api", "tenant"] },
     { label: "Add webhook", keywords: ["events", "callback"], search: { view: "new-webhook" } },
     {
       label: "Credential provider",
@@ -435,6 +440,13 @@ export function settingsSearchEntries(
   showPurchasePrompts = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
+  const pages = new Set(
+    sections.flatMap((section) => [
+      ...section.groups.flatMap((group) => group.items.map((item) => item.id)),
+      ...(section.searchOnly ?? []).map((page) => page.id),
+    ]),
+  );
+  const listed = (topic: SettingsTopic) => !topic.unlessPage || !pages.has(topic.unlessPage);
   for (const section of sections) {
     for (const group of section.groups) {
       // Under Advanced, a page's place is the scope it belongs to.
@@ -451,7 +463,7 @@ export function settingsSearchEntries(
             ? ["credit balance", "plan", "workspace budgets"]
             : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? [])) {
+        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? []).filter(listed)) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
@@ -473,7 +485,7 @@ export function settingsSearchEntries(
         link: page.link,
         keywords: page.keywords ?? PAGE_KEYWORDS[page.id] ?? [],
       });
-      for (const topic of PAGE_TOPICS[page.id] ?? []) {
+      for (const topic of (PAGE_TOPICS[page.id] ?? []).filter(listed)) {
         entries.push({
           id: `${page.id}#${topic.label}`,
           label: topic.label,
