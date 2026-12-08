@@ -58,7 +58,7 @@
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
-      "sha256": "1e5b9072eb18050386796e0c2a79654ed085a17d167ca620aac6b88db2175df9"
+      "sha256": "7fdd105cee72a76e1da71f58817264e108fb7d3e7badecccbe02a587b9469dad"
     },
     {
       "path": ".github/workflows/desktop-e2e.yml",
@@ -1527,7 +1527,7 @@
       "workflow": ".github/workflows/desktop-app-release.yml",
       "job": "windows",
       "step": "Verify",
-      "sha256": "04fbd88846ecf3972bf4bb02e360a17573572c2898ed9c86e79f9dd31b976d63"
+      "sha256": "a7205ca863b6609d569b54dee4c8e3aafa080439a4cfd8aea1c334cbba70fb8f"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
