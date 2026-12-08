@@ -1145,6 +1145,20 @@ governance applies, no governance item is written.
 
 ### Agent instructions
 
+The system prompt these layers build is fixed for the session's prompt epoch
+([prompt epochs](prompt-epochs.md)): later requests of the same live history
+and model send the stored bytes. The session's own instructions
+(`sessions.instructions`) follow the same channel pattern as agent edits: a
+change since the epoch's system prompt is written once as an
+`<opengeni_session_instructions>` developer item before the turn's first
+input (`opengeniSessionInstructionsHistoryId` in the turn's metadata freezes
+it for retries), and compaction drops these items so the next epoch's system
+prompt carries the current text. The item is a line diff against the epoch's
+instructions, or the full text when that is not larger. Skills whose content
+version changed since the model was last told are named the same way in an
+`<opengeni_skill_updates>` item (`opengeniSkillUpdatesHistoryId`). Every turn
+kind, scheduled turns included, takes this path.
+
 A chat started for an agent ([`agents.md`](agents.md)) may be bound to one of its
 revisions: `sessions.agent_prompt_revision` names the `agent_revisions` row
 whose Instructions are in the chat's system prompt. NULL is every other chat,

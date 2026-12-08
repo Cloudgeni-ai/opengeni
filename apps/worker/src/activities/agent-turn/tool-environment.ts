@@ -193,6 +193,7 @@ import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "./cod
 import { turnWebSearchPlan, webSearchToolDefinitions } from "./web-search";
 import {
   createWorkspaceSkillTools,
+  selectedSkillContentDigest,
   sessionShadowedSkillNames,
   withoutSessionShadowedSkills,
 } from "./skill-tools";
@@ -1128,13 +1129,18 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
               name: entry.title,
               description: entry.description,
               ...(instructions ? { instructions } : {}),
+              version: entry.revisionId,
             };
           }),
-          ...selectedSkills.map((entry) => ({
-            id: entry.id,
-            name: entry.artifact.name,
-            description: entry.artifact.description || entry.artifact.name,
-          })),
+          ...selectedSkills.map((entry) => {
+            const digest = selectedSkillContentDigest(entry.artifact);
+            return {
+              id: entry.id,
+              name: entry.artifact.name,
+              description: entry.artifact.description || entry.artifact.name,
+              ...(digest ? { version: digest } : {}),
+            };
+          }),
         ];
   const skillTools = createWorkspaceSkillTools({
     db,

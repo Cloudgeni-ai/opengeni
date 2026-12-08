@@ -62,6 +62,7 @@ import { requestBodyText } from "../../../../packages/runtime/src/replayable-jso
 import { ARTIFACT_ORIGIN_KEY } from "../../../../packages/runtime/src/provider-history-adapter";
 import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/agent-turn/agent-build";
 import { acceptsPromptCacheKeyForTurn } from "../../src/activities/agent-turn/codex";
+import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
@@ -408,6 +409,8 @@ export type SessionState = {
   humanInputEnabled: boolean;
   /** Knowledge learning mode; Off drops the save guidance from the prompt. */
   knowledgeLearning: "automatic" | "off";
+  /** The session's own instructions (`sessions.instructions`); null when it has none. */
+  sessionInstructions: string | null;
 };
 
 /** The optional server of `optionalEagerServer`. */
@@ -429,6 +432,7 @@ export const INITIAL_STATE: SessionState = {
   titled: true,
   humanInputEnabled: true,
   knowledgeLearning: "automatic",
+  sessionInstructions: "Track the database migration.",
 };
 
 /** What starts a turn. */
@@ -494,14 +498,24 @@ export type CapturedRequest = {
  * session context channels (Skill catalog, governance, agent instructions)
  * write an item before the first turn that sees a new value, then the turn's
  * message, then the run's own items as the history sink stores them.
+ *
+ * The chat keeps prompt epochs as the database does (docs/prompt-epochs.md):
+ * one per live history (compaction starts the next) and model, storing the
+ * system prompt and tools the epoch's first request rendered. With
+ * `promptEpochs: false` every request goes as rendered, as before epochs.
  */
-export function prefixChat(wire: Wire) {
+export function prefixChat(wire: Wire, chatOptions: { promptEpochs?: boolean } = {}) {
+  const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
   let history: AgentInputItem[] = [];
   const channels = new Map<string, string>();
   let turns = 0;
   let transition = "start";
   let builtAgentInstructions: string | undefined;
+  /** The live history's generation; compaction moves it on. */
+  let generation = 0;
+  const epochs = new Map<string, db.SessionPromptEpoch>();
+  const epochKey = (modelKey: string) => JSON.stringify([generation, modelKey]);
   /** The history and channels as the latest turn found them, for an attempt restart. */
   let turnStart = { history: [] as AgentInputItem[], channels: new Map<string, string>() };
   /** The stored row of each history item: its turn and when it was written. */
@@ -624,7 +638,9 @@ export function prefixChat(wire: Wire) {
         async (_db, input) => (input as { reasoningEffort: string }).reasoningEffort as never,
       ),
       // The channels frozen in one transaction, where the database freezes
-      // them together, written in the database's order.
+      // them together, written in the database's order. A Skill save appends
+      // only the entries it changed; a change of the session's instructions
+      // since its epoch's system prompt appends one item.
       ...(typeof (db as Record<string, unknown>).ensureSessionTurnContextSnapshots === "function"
         ? [
             spyOn(db as never, "ensureSessionTurnContextSnapshots" as never).mockImplementation(
@@ -635,6 +651,7 @@ export function prefixChat(wire: Wire) {
                   governance: string | null;
                   personalInstructions?: string | null;
                   layout: string | null;
+                  promptEpoch?: { modelKey: string; sessionInstructions: string | null };
                 },
               ) => {
                 if (input.catalog || channels.has("skills")) channelWrites.set("skills", input.catalog);
@@ -645,6 +662,20 @@ export function prefixChat(wire: Wire) {
                 if (personal !== contracts.PERSONAL_INSTRUCTIONS_NONE || channels.has("personal"))
                   channelWrites.set("personal", personal);
                 if (input.layout) channelWrites.set("filesystem", input.layout);
+                if (promptEpochs && input.promptEpoch) {
+                  // The database's channel: the current instructions against
+                  // the epoch's, written when the text differs from what the
+                  // model already reads.
+                  const epoch = epochs.get(epochKey(input.promptEpoch.modelKey));
+                  const current = input.promptEpoch.sessionInstructions;
+                  const text = contracts.sessionInstructionsContextText(
+                    epoch ? epoch.sessionInstructions : current,
+                    current,
+                  );
+                  const delivered =
+                    channels.get("session") ?? contracts.sessionInstructionsUnchangedContextText();
+                  if (text !== delivered) channelWrites.set("session", text);
+                }
                 return {
                   skillCatalog: input.catalog,
                   governance: input.governance,
@@ -712,7 +743,7 @@ export function prefixChat(wire: Wire) {
       metadata: {},
       ...(state.unattendedNow ? { unattended: true } : {}),
       agent: agentConfig(),
-      instructions: null,
+      instructions: state.sessionInstructions,
       resources: [],
       // Connectors stay behind tool search unless a product lists them
       // eagerly (an embedding's opening tools), as a chat's connectors do.
@@ -768,6 +799,35 @@ export function prefixChat(wire: Wire) {
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    const promptEpoch = promptEpochs
+      ? createPromptEpochBinding({
+          db: {} as db.Database,
+          accountId: SCOPE.accountId,
+          workspaceId: SCOPE.workspaceId,
+          sessionId: SCOPE.sessionId,
+          turnId,
+          executionGeneration: 1,
+          attemptId,
+          modelKey: contracts.promptEpochModelKey(turnExecutionPolicy),
+          sessionInstructions: state.sessionInstructions?.trim() ?? "",
+          skills: [],
+          // The database's settle: the stored epoch, or the fresh render as a
+          // new one.
+          settle: async (_db, settleInput) => {
+            const key = epochKey(settleInput.modelKey);
+            const stored = epochs.get(key);
+            if (stored) return stored;
+            const epoch: db.SessionPromptEpoch = {
+              generation,
+              modelKey: settleInput.modelKey,
+              ...settleInput.fresh,
+            };
+            epochs.set(key, epoch);
+            return epoch;
+          },
+          read: async (_db, readInput) => epochs.get(epochKey(readInput.modelKey)) ?? null,
+        })
+      : null;
     const credentialId = `fixture-${state.credential}-credential`;
     try {
       const policy = await prepareTurnToolPolicy({
@@ -890,9 +950,20 @@ export function prefixChat(wire: Wire) {
       // database inserts each one before the turn's first item, so the
       // channel written last comes first.
       for (const [channel, value] of [...channelWrites].reverse()) {
-        if (channels.get(channel) === value) continue;
+        const previous = channels.get(channel);
+        if (previous === value) continue;
         channels.set(channel, value);
-        store(turnId, channelItem(channel, value));
+        // A Skill save appends only what changed, where an update can say it.
+        const update =
+          promptEpochs && channel === "skills" && previous !== undefined
+            ? contracts.skillCatalogUpdate(previous, value)
+            : null;
+        store(
+          turnId,
+          update === null
+            ? channelItem(channel, value)
+            : (contracts.skillCatalogUpdateContextItem(update) as unknown as AgentInputItem),
+        );
       }
       if (!options.resume) store(turnId, triggerItem(trigger, state));
 
@@ -939,7 +1010,11 @@ export function prefixChat(wire: Wire) {
               persistedHistoryCount: prepared.persistedHistoryCount,
             },
             settings,
-            { contextCompactionRequested: () => true, onCompactionHandover: () => {} },
+            {
+              contextCompactionRequested: () => true,
+              onCompactionHandover: () => {},
+              ...(promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {}),
+            },
           );
           try {
             for await (const _event of run.toStream()) void _event;
@@ -977,6 +1052,7 @@ export function prefixChat(wire: Wire) {
             persistedHistoryCount: prepared.persistedHistoryCount,
           },
           settings,
+          promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {},
         );
         for await (const _event of run.toStream()) void _event;
         await run.completed;
@@ -1098,6 +1174,10 @@ export function prefixChat(wire: Wire) {
      * that many of the newest messages, whole.
      */
     compact(options: { keepNewest?: number } = {}) {
+      // A new live history: the next request starts a new prompt epoch, and
+      // session-instruction items are folded into its system prompt.
+      generation += 1;
+      channels.delete("session");
       const rebuild = (budget?: number) =>
         buildCompactionReplacementHistory(
           history as unknown as Record<string, unknown>[],
@@ -1160,7 +1240,9 @@ function channelItem(channel: string, value: string): AgentInputItem {
           ? contracts.personalInstructionsContextItem(value)
           : channel === "filesystem" && filesystemItem
             ? filesystemItem(value)
-            : agentInstructionsContextItem(value);
+            : channel === "session"
+              ? contracts.sessionInstructionsContextItem(value)
+              : agentInstructionsContextItem(value);
   return item as unknown as AgentInputItem;
 }
 

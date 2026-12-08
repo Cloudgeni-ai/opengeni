@@ -15,6 +15,10 @@ import {
   sessionSkillsColumn,
   storeSessionSkills,
 } from "./session-skill-sets";
+import {
+  readSessionPromptEpoch,
+  recordSessionPromptEpochSkillVersionsTx,
+} from "./session-prompt-epochs";
 export { continueSessionWaitingWork, getSessionMachineAccess } from "./session-machine-access";
 export { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
@@ -537,6 +541,24 @@ import {
   ModalRouterProviderCommand,
   readSkillCatalogContext,
   skillCatalogContextItem,
+  SKILL_CATALOG_UPDATE_CONTEXT_PREFIX,
+  applySkillCatalogUpdate,
+  readSkillCatalogUpdateContext,
+  sameSkillCatalog,
+  skillCatalogUpdate,
+  skillCatalogUpdateContextItem,
+  SESSION_INSTRUCTIONS_CONTEXT_PREFIX,
+  readSessionInstructionsContext,
+  sessionInstructionsContextItem,
+  sessionInstructionsContextText,
+  sessionInstructionsUnchangedContextText,
+  SKILL_UPDATES_CONTEXT_PREFIX,
+  parseSkillContentVersions,
+  readSkillUpdatesContext,
+  skillContentUpdate,
+  skillContentVersionsText,
+  skillUpdatesContextItem,
+  type SkillContentVersion,
   REPOSITORY_SKILLS_CONTEXT_PREFIX,
   readRepositorySkillsContext,
   repositorySkillsContextItem,
@@ -47563,6 +47585,19 @@ type SessionContextChannel = {
   item: (text: string) => Record<string, unknown>;
   /** Texts the model reads the same way; defaults to exact equality. */
   same?: (left: string, right: string) => boolean;
+  /**
+   * A channel whose changes can arrive as smaller update items: the model
+   * reads the newest full item with every later update applied. A change
+   * writes an update when `diff` gives one, otherwise a full item.
+   */
+  update?: {
+    contentPrefix: string;
+    read: (item: Record<string, unknown>) => string | null;
+    item: (update: string) => Record<string, unknown>;
+    /** The update from `previous` to `next`, or null when only a full item can say it. */
+    diff: (previous: string, next: string) => string | null;
+    apply: (text: string, update: string) => string | null;
+  };
 };
 
 const SKILL_CATALOG_CHANNEL: SessionContextChannel = {
@@ -47571,6 +47606,15 @@ const SKILL_CATALOG_CHANNEL: SessionContextChannel = {
   contentPrefix: SKILL_CATALOG_CONTEXT_PREFIX,
   read: readSkillCatalogContext,
   item: skillCatalogContextItem,
+  same: sameSkillCatalog,
+  // A Skill save appends only the changed entries, not another full index.
+  update: {
+    contentPrefix: SKILL_CATALOG_UPDATE_CONTEXT_PREFIX,
+    read: readSkillCatalogUpdateContext,
+    item: skillCatalogUpdateContextItem,
+    diff: skillCatalogUpdate,
+    apply: applySkillCatalogUpdate,
+  },
 };
 
 const REPOSITORY_SKILLS_CHANNEL: SessionContextChannel = {
@@ -47612,6 +47656,32 @@ const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   read: readAgentInstructionsContext,
   item: agentInstructionsContextItem,
   same: sameAgentInstructionsContext,
+};
+
+/**
+ * The session's own instructions (`sessions.instructions`), changed since its
+ * prompt epoch's system prompt was rendered (docs/prompt-epochs.md). Each
+ * item's text is a pure function of the epoch's and the current
+ * instructions, so equal text means nothing new.
+ */
+const SESSION_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
+  label: "Session instructions",
+  metadataKey: "opengeniSessionInstructionsHistoryId",
+  contentPrefix: SESSION_INSTRUCTIONS_CONTEXT_PREFIX,
+  read: readSessionInstructionsContext,
+  item: sessionInstructionsContextItem,
+};
+
+/**
+ * Skills whose content version changed since the model was last told
+ * (docs/prompt-epochs.md). Each item names only the new updates.
+ */
+const SKILL_UPDATES_CHANNEL: SessionContextChannel = {
+  label: "Skill updates",
+  metadataKey: "opengeniSkillUpdatesHistoryId",
+  contentPrefix: SKILL_UPDATES_CONTEXT_PREFIX,
+  read: readSkillUpdatesContext,
+  item: skillUpdatesContextItem,
 };
 
 /** Persist the current catalog once per logical turn; retries reuse its exact snapshot. */
@@ -47784,6 +47854,25 @@ export async function ensureSessionTurnContextSnapshots(
     /** As `ensureSessionPersonalInstructions`'s `content`; omitted means none. */
     personalInstructions?: string | null;
     layout: string | null;
+    /**
+     * What this turn knows that the session's prompt epoch froze
+     * (docs/prompt-epochs.md), on the turn's model (`promptEpochModelKey`):
+     *
+     * - `sessionInstructions`, the session's current instructions. When the
+     *   epoch of the current live history on that model carries other ones,
+     *   the change arrives as one developer item before this turn.
+     * - `skills`, the content version of every Skill of the turn's Skill
+     *   set. A Skill the model was told about with another version is named
+     *   in one developer item before this turn.
+     *
+     * Without an epoch nothing is written: the epoch the next request starts
+     * renders and records the current state itself. Omitted: not tracked.
+     */
+    promptEpoch?: {
+      modelKey: string;
+      sessionInstructions: string | null;
+      skills?: readonly SkillContentVersion[];
+    };
   },
 ): Promise<{
   skillCatalog: string;
@@ -47791,8 +47880,19 @@ export async function ensureSessionTurnContextSnapshots(
   personalInstructions: string | null;
   layout: string | null;
 }> {
-  const { catalog, omitEmptyCatalog, governance, personalInstructions, layout, ...scope } = input;
+  const {
+    catalog,
+    omitEmptyCatalog,
+    governance,
+    personalInstructions,
+    layout,
+    promptEpoch,
+    ...scope
+  } = input;
   const personalBody = personalInstructionsContextBody(personalInstructions ?? null);
+  const promptEpochEntries = promptEpoch
+    ? await promptEpochSnapshotEntries(db, scope, promptEpoch)
+    : [];
   const [skillCatalog, visibleGovernance, visiblePersonal, visibleLayout] =
     await ensureSessionContextSnapshots(db, scope, [
       {
@@ -47814,6 +47914,7 @@ export async function ensureSessionTurnContextSnapshots(
         },
       },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
+      ...promptEpochEntries,
     ]);
   return {
     skillCatalog: skillCatalog ?? "",
@@ -47831,6 +47932,68 @@ export async function ensureSessionTurnContextSnapshots(
         : visiblePersonal,
     layout: visibleLayout ?? null,
   };
+}
+
+/**
+ * The entries of a turn snapshot that compare with the session's prompt
+ * epoch on the turn's model: the session's instructions against the ones its
+ * system prompt carries, and the Skills' content versions against the ones
+ * the model was last told about. Without an epoch the baselines are the
+ * current state, so nothing is written: the epoch the next request starts
+ * renders and records it itself.
+ */
+async function promptEpochSnapshotEntries(
+  db: Database,
+  scope: SessionContextScope,
+  input: {
+    modelKey: string;
+    sessionInstructions: string | null;
+    skills?: readonly SkillContentVersion[];
+  },
+): Promise<Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }>> {
+  const epoch = await readSessionPromptEpoch(db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    modelKey: input.modelKey,
+  });
+  const entries: Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }> = [
+    {
+      channel: SESSION_INSTRUCTIONS_CHANNEL,
+      input: {
+        text: sessionInstructionsContextText(
+          epoch ? epoch.sessionInstructions : input.sessionInstructions,
+          input.sessionInstructions,
+        ),
+        baselineText: sessionInstructionsUnchangedContextText(),
+      },
+    },
+  ];
+  if (epoch && input.skills) {
+    const known = parseSkillContentVersions(epoch.skillVersions);
+    const update = skillContentUpdate(known, input.skills);
+    const advanced = skillContentVersionsText(update.known);
+    entries.push({
+      channel: SKILL_UPDATES_CHANNEL,
+      input: {
+        text: update.text,
+        incremental: true,
+        ...(advanced !== skillContentVersionsText(known)
+          ? {
+              onDecided: (tx: Database) =>
+                recordSessionPromptEpochSkillVersionsTx(tx, {
+                  workspaceId: scope.workspaceId,
+                  sessionId: scope.sessionId,
+                  generation: epoch.generation,
+                  modelKey: epoch.modelKey,
+                  skillVersions: advanced,
+                }),
+            }
+          : {}),
+      },
+    });
+  }
+  return entries;
 }
 
 /**
@@ -48260,6 +48423,13 @@ type SessionContextSnapshotInput = {
    * writes nothing, and the turn is frozen without an item.
    */
   baselineText?: string;
+  /**
+   * Each item says only what is new (`text`, null: nothing): it is written
+   * whenever there is text, never compared with earlier items.
+   */
+  incremental?: boolean;
+  /** Runs in the snapshot's transaction once this turn's item is decided (not on a retry's reuse). */
+  onDecided?: (tx: Database) => Promise<void>;
 };
 
 async function ensureSessionContextSnapshot(
@@ -48279,6 +48449,119 @@ async function ensureSessionContextSnapshot(
     },
   ]);
   return visible ?? null;
+}
+
+function sessionContextChannelItemSql(contentPrefix: string): SQL {
+  return sql`${schema.sessionHistoryItems.item}->>'type' = 'message'
+    and ${schema.sessionHistoryItems.item}->>'role' = 'developer'
+    and starts_with(${schema.sessionHistoryItems.item}->>'content', ${contentPrefix})`;
+}
+
+/**
+ * The newest item of a channel and the text the model reads from it: the
+ * newest active one, or the turn's frozen one (`frozenId`, active or not).
+ * For a channel with update items, the text is the newest full item at or
+ * before it with every later update up to it applied, and the item is the
+ * newest of either kind.
+ */
+async function readSessionContextChannel(
+  tx: Database,
+  scope: SQL | undefined,
+  channel: SessionContextChannel,
+  frozenId: string | undefined,
+): Promise<{ previous: { id: string } | undefined; previousText: string | null }> {
+  const columns = {
+    id: schema.sessionHistoryItems.id,
+    position: schema.sessionHistoryItems.position,
+    item: schema.sessionHistoryItems.item,
+    itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+  };
+  const decode = (row: { item: unknown; itemCodecVersion: unknown }) =>
+    fromPostgresLosslessJson(
+      row.item as Record<string, unknown>,
+      row.itemCodecVersion as never,
+    ) as Record<string, unknown>;
+  const update = channel.update;
+  if (!update) {
+    const [previous] = await tx
+      .select(columns)
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          scope,
+          frozenId !== undefined
+            ? eq(schema.sessionHistoryItems.id, frozenId)
+            : and(
+                eq(schema.sessionHistoryItems.active, true),
+                sessionContextChannelItemSql(channel.contentPrefix),
+              ),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(1);
+    return { previous, previousText: previous ? channel.read(decode(previous)) : null };
+  }
+  // The newest item of either kind (or the frozen one) bounds the fold.
+  const [last] = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        frozenId !== undefined
+          ? eq(schema.sessionHistoryItems.id, frozenId)
+          : and(
+              eq(schema.sessionHistoryItems.active, true),
+              or(
+                sessionContextChannelItemSql(channel.contentPrefix),
+                sessionContextChannelItemSql(update.contentPrefix),
+              ),
+            ),
+      ),
+    )
+    .orderBy(desc(schema.sessionHistoryItems.position))
+    .limit(1);
+  if (!last) return { previous: undefined, previousText: null };
+  const lastItem = decode(last);
+  const lastFull = channel.read(lastItem);
+  if (lastFull !== null) return { previous: last, previousText: lastFull };
+  if (update.read(lastItem) === null) return { previous: last, previousText: null };
+  // A frozen item may be inactive since a compaction; the items between it
+  // and its full item were live together, so read them whatever their flag.
+  const live = frozenId === undefined ? eq(schema.sessionHistoryItems.active, true) : undefined;
+  const [full] = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        live,
+        lt(schema.sessionHistoryItems.position, last.position),
+        sessionContextChannelItemSql(channel.contentPrefix),
+      ),
+    )
+    .orderBy(desc(schema.sessionHistoryItems.position))
+    .limit(1);
+  let text = full ? channel.read(decode(full)) : null;
+  if (!full || text === null) return { previous: undefined, previousText: null };
+  const updates = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        live,
+        gt(schema.sessionHistoryItems.position, full.position),
+        lte(schema.sessionHistoryItems.position, last.position),
+        sessionContextChannelItemSql(update.contentPrefix),
+      ),
+    )
+    .orderBy(asc(schema.sessionHistoryItems.position));
+  for (const row of updates) {
+    const body = update.read(decode(row));
+    if (body !== null) text = update.apply(text, body) ?? text;
+  }
+  return { previous: last, previousText: text };
 }
 
 /**
@@ -48334,31 +48617,12 @@ async function ensureSessionContextSnapshots(
             results.push(null);
             continue;
           }
-          const [previous] = await tx
-            .select({
-              id: schema.sessionHistoryItems.id,
-              item: schema.sessionHistoryItems.item,
-              itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-            })
-            .from(schema.sessionHistoryItems)
-            .where(
-              and(
-                scope,
-                typeof frozen === "string"
-                  ? eq(schema.sessionHistoryItems.id, frozen)
-                  : and(
-                      eq(schema.sessionHistoryItems.active, true),
-                      sql`${schema.sessionHistoryItems.item}->>'type' = 'message'`,
-                      sql`${schema.sessionHistoryItems.item}->>'role' = 'developer'`,
-                      sql`starts_with(${schema.sessionHistoryItems.item}->>'content', ${channel.contentPrefix})`,
-                    ),
-              ),
-            )
-            .orderBy(desc(schema.sessionHistoryItems.position))
-            .limit(1);
-          const previousText = previous
-            ? channel.read(fromPostgresLosslessJson(previous.item, previous.itemCodecVersion))
-            : null;
+          const { previous, previousText } = await readSessionContextChannel(
+            tx,
+            scope,
+            channel,
+            typeof frozen === "string" ? frozen : undefined,
+          );
           if (frozen !== undefined) {
             if (previousText === null) throw new Error(`Missing durable ${lower} snapshot`);
             results.push(previousText);
@@ -48366,7 +48630,14 @@ async function ensureSessionContextSnapshots(
           }
           const text = entry.text;
           let historyId = previous?.id;
+          if (entry.incremental && text === null) {
+            freeze(channel.metadataKey, false);
+            await entry.onDecided?.(tx);
+            results.push(null);
+            continue;
+          }
           if (
+            !entry.incremental &&
             !previous &&
             (text === null ||
               entry.omitWhenAbsent ||
@@ -48376,8 +48647,21 @@ async function ensureSessionContextSnapshots(
             results.push(null);
             continue;
           }
-          const written =
-            text !== null && (previousText === null || !same(previousText, text)) ? text : null;
+          const changed =
+            text !== null &&
+            (entry.incremental || previousText === null || !same(previousText, text))
+              ? text
+              : null;
+          // Against an index the model holds, a smaller update says the same.
+          const update =
+            changed !== null && previousText !== null && channel.update
+              ? channel.update.diff(previousText, changed)
+              : null;
+          const updated =
+            update !== null && previousText !== null
+              ? channel.update!.apply(previousText, update)
+              : null;
+          const written = updated !== null ? updated : changed;
           if (written !== null) {
             const [boundary] = await tx
               .select({ position: schema.sessionHistoryItems.position })
@@ -48425,7 +48709,10 @@ async function ensureSessionContextSnapshots(
                   sessionId: input.sessionId,
                   turnId: input.turnId,
                   position,
-                  item: channel.item(written),
+                  item:
+                    updated !== null && update !== null
+                      ? channel.update!.item(update)
+                      : channel.item(written),
                 },
                 "item",
                 "itemCodecVersion",
@@ -48434,6 +48721,7 @@ async function ensureSessionContextSnapshots(
           }
           if (!historyId) throw new Error(`Missing ${lower} history identity`);
           freeze(channel.metadataKey, historyId);
+          await entry.onDecided?.(tx);
           results.push(written ?? previousText);
         }
         if (metadataChanged)
@@ -105610,6 +105898,7 @@ export * from "./session-content-blobs";
 export * from "./session-content-compaction";
 export * from "./session-content-garbage";
 export { SessionSkillSetMissingError } from "./session-skill-sets";
+export * from "./session-prompt-epochs";
 export * from "./session-secret-redaction";
 export * from "./session-archive";
 export * from "./session-unattended";

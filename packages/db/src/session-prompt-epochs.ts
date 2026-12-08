@@ -1,0 +1,175 @@
+import { sql } from "drizzle-orm";
+import { rawRows, withRlsContext, type Database } from "./database";
+import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
+
+/**
+ * Prompt epochs (migration 1931, docs/prompt-epochs.md): the exact system
+ * instructions and tool list each live history and model of a session sends.
+ *
+ * An epoch is keyed by the session's live-history generation (the lowest
+ * active history position, which compaction and clearing move above every
+ * earlier position) and the model. The first request of a generation and
+ * model stores what it renders; every later request of that epoch reads it
+ * back and sends it instead of a fresh render. Starting an epoch removes the
+ * epochs of earlier generations, which no request can use again.
+ */
+export type SessionPromptEpoch = {
+  generation: number;
+  modelKey: string;
+  /** The exact system instructions; null: the epoch sends none. */
+  instructions: string | null;
+  /** JSON text of the epoch's tools (key order is part of the bytes). */
+  tools: string;
+  /** The session's own instructions the system prompt carries (trimmed; "" none). */
+  sessionInstructions: string;
+  historyProjectionRevision: number;
+  /** JSON object of Skill id to the content version the model was last told about. */
+  skillVersions: string;
+};
+
+type SessionPromptEpochRow = {
+  generation: string | number;
+  model_key: string;
+  instructions: string | null;
+  tools: string;
+  session_instructions: string;
+  history_projection_revision: number;
+  skill_versions: string;
+};
+
+function mapEpoch(row: SessionPromptEpochRow): SessionPromptEpoch {
+  return {
+    generation: Number(row.generation),
+    modelKey: row.model_key,
+    instructions: row.instructions,
+    tools: row.tools,
+    sessionInstructions: row.session_instructions,
+    historyProjectionRevision: Number(row.history_projection_revision),
+    skillVersions: row.skill_versions,
+  };
+}
+
+/** The live history's generation: its lowest active position, -1 with none. */
+function generationSql(workspaceId: string, sessionId: string) {
+  return sql`(select coalesce(min(h.position), -1) from session_history_items h
+    where h.workspace_id = ${workspaceId}::uuid and h.session_id = ${sessionId}::uuid and h.active)`;
+}
+
+function epochQuery(input: { workspaceId: string; sessionId: string; modelKey: string }) {
+  return sql`select e.generation, e.model_key, e.instructions, e.tools,
+      e.session_instructions, e.history_projection_revision, e.skill_versions
+    from session_prompt_epochs e
+    where e.workspace_id = ${input.workspaceId}::uuid
+      and e.session_id = ${input.sessionId}::uuid
+      and e.model_key = ${input.modelKey}
+      and e.generation = ${generationSql(input.workspaceId, input.sessionId)}`;
+}
+
+/**
+ * The epoch of the session's current live history on this model, or null
+ * when none has started (a new session, or the first request after a
+ * compaction, a clear or a model switch has not been made yet). Read-only.
+ */
+export async function readSessionPromptEpoch(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; modelKey: string },
+): Promise<SessionPromptEpoch | null> {
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) => rawRows<SessionPromptEpochRow>(scopedDb, epochQuery(input)),
+  );
+  return row ? mapEpoch(row) : null;
+}
+
+/**
+ * The epoch a request of this attempt sends: the stored epoch of the current
+ * live history and model, or, when none exists, `fresh` stored as a new epoch
+ * under the attempt's write fence. A fenced-out attempt writes nothing and
+ * gets the stored epoch, or null when there is none (its request then goes as
+ * rendered; its result cannot be committed anyway).
+ */
+export async function settleSessionPromptEpoch(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    expectedExecutionGeneration: number;
+    expectedAttemptId: string;
+    modelKey: string;
+    fresh: {
+      instructions: string | null;
+      tools: string;
+      sessionInstructions: string;
+      historyProjectionRevision: number;
+      skillVersions: string;
+    };
+  },
+): Promise<SessionPromptEpoch | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) =>
+      scopedDb.transaction(async (tx) => {
+        const fence = await lockTurnAttemptWriteFenceTx(tx, {
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          executionGeneration: input.expectedExecutionGeneration,
+          attemptId: input.expectedAttemptId,
+        });
+        const [existing] = await rawRows<SessionPromptEpochRow>(tx, epochQuery(input));
+        if (existing) return mapEpoch(existing);
+        if (!fence.allowed) return null;
+        const generation = generationSql(input.workspaceId, input.sessionId);
+        // Earlier live histories never send a request again.
+        await tx.execute(sql`delete from session_prompt_epochs
+          where workspace_id = ${input.workspaceId}::uuid
+            and session_id = ${input.sessionId}::uuid
+            and generation <> ${generation}`);
+        const [created] = await rawRows<SessionPromptEpochRow>(
+          tx,
+          sql`insert into session_prompt_epochs (
+              account_id, workspace_id, session_id, generation, model_key, instructions,
+              tools, session_instructions, history_projection_revision, skill_versions,
+              created_turn_id, created_attempt_id)
+            values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
+              ${generation}, ${input.modelKey}, ${input.fresh.instructions},
+              ${input.fresh.tools}, ${input.fresh.sessionInstructions},
+              ${input.fresh.historyProjectionRevision}::integer, ${input.fresh.skillVersions},
+              ${input.turnId}::uuid, ${input.expectedAttemptId}::uuid)
+            on conflict (workspace_id, session_id, generation, model_key) do nothing
+            returning generation, model_key, instructions, tools, session_instructions,
+              history_projection_revision, skill_versions`,
+        );
+        if (created) return mapEpoch(created);
+        const [raced] = await rawRows<SessionPromptEpochRow>(tx, epochQuery(input));
+        return raced ? mapEpoch(raced) : null;
+      }),
+  );
+}
+
+/**
+ * Advance the Skill versions an epoch's model was told about, inside the
+ * caller's fenced turn-snapshot transaction (docs/prompt-epochs.md). Only
+ * this bookkeeping column changes; the epoch's prompt bytes never do.
+ */
+export async function recordSessionPromptEpochSkillVersionsTx(
+  tx: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    generation: number;
+    modelKey: string;
+    skillVersions: string;
+  },
+): Promise<void> {
+  await tx.execute(sql`update session_prompt_epochs
+    set skill_versions = ${input.skillVersions}
+    where workspace_id = ${input.workspaceId}::uuid
+      and session_id = ${input.sessionId}::uuid
+      and generation = ${String(input.generation)}::numeric
+      and model_key = ${input.modelKey}`);
+}
