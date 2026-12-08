@@ -196,7 +196,7 @@ bun test/fault-injection/run.ts --scenario netcut --iterations 3 \
 The victim turn worker runs in a container (`fault-netcut-victim-<pid>`,
 the repository and `bun` mounted, the database and NATS reached directly on
 the Docker network); a rescuer turn worker, a control worker and an API run
-on the host. Each iteration runs two cases, alternating the cut method
+on the host. Each iteration runs three cases, alternating the cut method
 between an iptables DROP in the container's network namespace (a silent
 black hole) and `docker network disconnect`/`connect` (the interface goes
 away):
@@ -205,7 +205,12 @@ away):
   keep the turn and finish it after the network returns.
 - `long`: the cut (3 × the turn lease) outlives the lease; the coordinator
   must recover the turn onto the rescuer, and when the victim comes back its
-  late writes must be rejected.
+  late writes must be rejected. The victim's model call finishes during the
+  cut, so its reply is ready but cannot be sent.
+- `zombie`: as `long`, but the victim's model call outlasts the cut, so the
+  victim is still running the turn when its lease runs out. Same checks,
+  plus when the victim stops on its own (`cutToVictimStoppedMs`,
+  `victimStoppedBeforeRestore`); this is measured, not asserted.
 
 Each case checks one completed turn and one committed reply (by the
 expected worker), no accepted late write of the cut-off attempt, and the

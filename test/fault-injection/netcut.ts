@@ -18,7 +18,7 @@ import type { ActorSession, SentMessage } from "./workload";
  * network; a rescuer turn worker, a control worker and an API run on the
  * host. The rescuer is stopped (SIGSTOP) while a turn starts, so the turn
  * lands on the victim; once the victim's model call is streaming, the
- * victim's network is cut and the rescuer continued. Two cases per
+ * victim's network is cut and the rescuer continued. Three cases per
  * iteration:
  *
  * - `short`: the cut is shorter than the turn lease, then the network comes
@@ -26,6 +26,12 @@ import type { ActorSession, SentMessage } from "./workload";
  * - `long`: the cut is longer than the turn lease. The coordinator must
  *   recover the turn onto the rescuer, which finishes it; when the victim
  *   comes back, its late writes must be rejected by fencing.
+ *   The victim's model call finishes during the cut, so its reply is ready
+ *   but cannot be sent.
+ * - `zombie`: as `long`, but the victim's model call outlasts the cut, so
+ *   the victim is still running the turn when its lease runs out. Measures
+ *   when the victim stops on its own (a worker stops a turn whose renewals
+ *   failed for a whole lease) or whether it runs on until it is fenced.
  *
  * Cuts alternate between `docker network disconnect` (the interface goes
  * away: sends fail) and an iptables DROP inside the container's network
@@ -89,7 +95,7 @@ type CutMethod = "disconnect" | "drop";
 
 export type NetworkCutResult = {
   iteration: number;
-  case: "short" | "long";
+  case: CutCase;
   method: CutMethod;
   key: string;
   sessionId: string;
@@ -126,8 +132,15 @@ export type NetworkCutResult = {
   restoreToFencedMs: number | null;
   /** From the restore to the coordinator recording the old attempt quiesced (long). */
   restoreToQuiescedMs: number | null;
+  /** From the cut to the victim's model call ending or being abandoned. */
+  cutToVictimStoppedMs: number | null;
+  /** The victim stopped its model call before its network came back. */
+  victimStoppedBeforeRestore: boolean | null;
   failures: string[];
 };
+
+type CutCase = "short" | "long" | "zombie";
+const CUT_CASES: readonly CutCase[] = ["short", "long", "zombie"];
 
 class Victim {
   private proc?: ReturnType<typeof Bun.spawn>;
@@ -413,7 +426,7 @@ export async function runNetworkCut(options: NetworkCutOptions): Promise<number>
     await victim.start();
     await client.init();
     for (let iteration = 1; iteration <= options.iterations; iteration += 1) {
-      for (const which of ["short", "long"] as const) {
+      for (const which of CUT_CASES) {
         const method: CutMethod = iteration % 2 === 1 ? "drop" : "disconnect";
         if (!victim.running()) await victim.start();
         const result = await runCase(options, {
@@ -429,7 +442,8 @@ export async function runNetworkCut(options: NetworkCutOptions): Promise<number>
         console.log(
           `netcut ${iteration}/${which}/${method}: ${result.failures.length === 0 ? "ok" : `FAIL ${result.failures.join("; ")}`} ` +
             `cut=${result.cutMs} ms lost=${result.cutToLostMs ?? "-"} ms redispatch=${result.cutToRedispatchMs ?? "-"} ms takeover=${result.takeoverMs ?? "-"} ms cut->completed=${result.cutToCompletedMs ?? "-"} ms ` +
-            `restore->completed=${result.restoreToCompletedMs ?? "-"} ms restore->fenced=${result.restoreToFencedMs ?? "-"} ms restore->quiesced=${result.restoreToQuiescedMs ?? "-"} ms`,
+            `restore->completed=${result.restoreToCompletedMs ?? "-"} ms restore->fenced=${result.restoreToFencedMs ?? "-"} ms restore->quiesced=${result.restoreToQuiescedMs ?? "-"} ms ` +
+            `victim model call=${result.victimModelCall} cut->victim stopped=${result.cutToVictimStoppedMs ?? "-"} ms${result.victimStoppedBeforeRestore ? " (before the restore)" : ""}`,
         );
       }
     }
@@ -486,17 +500,21 @@ function summarizeRecovery(results: NetworkCutResult[]) {
     };
   };
   const short = results.filter((result) => result.case === "short");
-  const long = results.filter((result) => result.case === "long");
+  const recovered = (cases: NetworkCutResult[]) => ({
+    cutToLostMs: stat(cases.map((result) => result.cutToLostMs)),
+    cutToRedispatchMs: stat(cases.map((result) => result.cutToRedispatchMs)),
+    takeoverMs: stat(cases.map((result) => result.takeoverMs)),
+    cutToCompletedMs: stat(cases.map((result) => result.cutToCompletedMs)),
+    restoreToFencedMs: stat(cases.map((result) => result.restoreToFencedMs)),
+    restoreToQuiescedMs: stat(cases.map((result) => result.restoreToQuiescedMs)),
+    cutToVictimStoppedMs: stat(cases.map((result) => result.cutToVictimStoppedMs)),
+    victimStoppedBeforeRestore: cases.filter((result) => result.victimStoppedBeforeRestore).length,
+    cases: cases.length,
+  });
   return {
     short: { restoreToCompletedMs: stat(short.map((result) => result.restoreToCompletedMs)) },
-    long: {
-      cutToLostMs: stat(long.map((result) => result.cutToLostMs)),
-      cutToRedispatchMs: stat(long.map((result) => result.cutToRedispatchMs)),
-      takeoverMs: stat(long.map((result) => result.takeoverMs)),
-      cutToCompletedMs: stat(long.map((result) => result.cutToCompletedMs)),
-      restoreToFencedMs: stat(long.map((result) => result.restoreToFencedMs)),
-      restoreToQuiescedMs: stat(long.map((result) => result.restoreToQuiescedMs)),
-    },
+    long: recovered(results.filter((result) => result.case === "long")),
+    zombie: recovered(results.filter((result) => result.case === "zombie")),
   };
 }
 
@@ -504,7 +522,7 @@ async function runCase(
   options: NetworkCutOptions,
   context: {
     iteration: number;
-    which: "short" | "long";
+    which: CutCase;
     method: CutMethod;
     victim: Victim;
     rescuer: ManagedProcess;
@@ -518,8 +536,9 @@ async function runCase(
   const key = `nc${iteration}${which[0]}.1`;
   const directive: FaultDirective = {
     key,
-    // Still streaming through a short cut; finished, unsent, during a long one.
-    ms: which === "short" ? cutMs + 15_000 : turnLeaseMs + 10_000,
+    // Still streaming through a short cut and through a zombie's whole cut;
+    // finished, unsent, during a long one.
+    ms: which === "long" ? turnLeaseMs + 10_000 : cutMs + 15_000,
     kind: "plain",
     waitSeconds: 0,
   };
@@ -580,7 +599,7 @@ async function runCase(
   // A fault window for the invariant checker: the cut-off victim may keep
   // running its model call while the rescuer re-runs the turn (a zombie whose
   // writes must be fenced), so that overlap is expected, not double execution.
-  const faultId = 1_000_000 + iteration * 2 + (which === "long" ? 1 : 0);
+  const faultId = 1_000_000 + iteration * CUT_CASES.length + CUT_CASES.indexOf(which);
   timeline.record("fault.netcut", {
     id: faultId,
     target: "turn-victim",
@@ -627,7 +646,7 @@ async function runCase(
   // its quiescence (after its late writes were rejected); the client keeps
   // following until then, so its last events are on the stream too.
   const victimQuiesced =
-    which === "long"
+    which !== "short"
       ? await until(
           async () => {
             const [row] = await admin<Array<{ quiesced_at: Date | null }>>`
@@ -720,7 +739,7 @@ async function runCase(
   );
   const streamCompleted = streamTurn.filter((event) => event.type === "turn.completed").length;
   const zombieReplyVisible =
-    which === "long" &&
+    which !== "short" &&
     streamReplies.some((event) => event.text?.includes(victimStart.nonce ?? "-")) &&
     committedBy !== "turn-victim";
   // Every committed event the database has is on the stream, in order. A
@@ -796,6 +815,8 @@ async function runCase(
       ? late[0].first_rejected.getTime() - restoreAt
       : null,
     restoreToQuiescedMs: victimQuiesced ? victimQuiesced.getTime() - restoreAt : null,
+    cutToVictimStoppedMs: victimEnd ? victimEnd.t - cutAt : null,
+    victimStoppedBeforeRestore: victimEnd ? victimEnd.t < restoreAt : null,
     failures,
   };
   timeline.record("netcut.result", result as unknown as Record<string, unknown>);
