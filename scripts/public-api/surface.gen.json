@@ -21804,6 +21804,7 @@
         "$.installations": "array!",
         "$.installations[]": "ref(GitHubInstallationBinding)",
         "$.linkUrl": "string! null",
+        "$.mentionHandle": "string? null",
         "$.missing": "array!",
         "$.missing[]": "string",
         "$.setupMode": "ref(GitHubAppSetupMode)!",

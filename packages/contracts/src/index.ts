@@ -22985,6 +22985,12 @@ export const GitHubAppInfo = /* @__PURE__ */ defineSchema(() =>
     appId: primitives.nullableString,
     clientId: primitives.nullableString,
     appSlug: primitives.nullableString,
+    /**
+     * What to write in a pull request or issue comment to mention the GitHub
+     * App ("@opengeni-ai"). GitHub neither suggests nor links an App's handle,
+     * so clients show it. Null without a configured App. Older servers omit it.
+     */
+    mentionHandle: primitives.nullableString.optional(),
     installUrl: primitives.nullableString,
     linkUrl: primitives.nullableString,
     installations: z.array(GitHubInstallationBinding),

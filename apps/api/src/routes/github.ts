@@ -241,6 +241,9 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
       appId: setupMode === "operator" ? (settings.githubAppId ?? null) : null,
       clientId: setupMode === "operator" ? (settings.githubClientId ?? null) : null,
       appSlug: setupMode === "operator" ? slug : null,
+      // The handle a comment mentions the App by. It is public (the App's page
+      // and its comments show it), so platform deployments return it too.
+      mentionHandle: missing.length === 0 && slug ? `@${slug}` : null,
       installUrl: connectUrl,
       linkUrl: connectUrl,
       installations: installationViews,

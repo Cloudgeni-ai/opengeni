@@ -23,6 +23,8 @@ import {
   agentTriggerOffers,
   agentUsesGitHub,
   availableCommonTriggers,
+  mentionHint,
+  suggestionMentionHint,
   AGENT_TRIGGER_OFFERS_MAX,
 } from "../src/app/components/agents/agent-trigger-model";
 import {
@@ -615,6 +617,32 @@ test("named for an agent, a PR mention must also say its name", () => {
   expect(
     unnamed.trigger.triggers.flatMap((trigger) => trigger.conditions.map((c) => c.field)),
   ).not.toContain("data.comment.body");
+});
+
+test("a mention trigger's hint says the GitHub App's handle and what the comment must say", () => {
+  // A ready-made agent's own trigger: any mention of the App starts it.
+  expect(suggestionMentionHint(MENTIONED, "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai",
+  );
+  // A common trigger also needs the agent's name in the comment.
+  const common = availableCommonTriggers({ usesGitHub: true, agentName: "Bug fixer" }).find(
+    (entry) => entry.key === "mentioned_on_pull_request",
+  )!;
+  expect(suggestionMentionHint(common.trigger, "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai and says “Bug fixer”",
+  );
+  expect(mentionHint("Bug fixer", "Opengeni", "@opengeni-ai")).toBe(
+    "A comment that mentions @opengeni-ai and says “Bug fixer”",
+  );
+  // Before the handle is known, the hint names the product, as it did.
+  expect(suggestionMentionHint(common.trigger, "Acme")).toBe(
+    "A comment that mentions Acme and says “Bug fixer”",
+  );
+  // A trigger that doesn't wait for a mention has no such hint.
+  const opened = availableCommonTriggers({ usesGitHub: true }).find(
+    (entry) => entry.key === "pull_request_opened",
+  )!;
+  expect(suggestionMentionHint(opened.trigger, "Opengeni", "@opengeni-ai")).toBeNull();
 });
 
 test("after a rename, the PR mention for the new name is offered again", () => {
