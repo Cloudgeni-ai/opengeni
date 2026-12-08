@@ -209,7 +209,7 @@ test(
     const firstIds = a.page.sessions.map((row) => row.id);
     const bIds = b.page.sessions.map((row) => row.id);
     expect(bIds.every((id) => !firstIds.includes(id))).toBe(true);
-    expect((await search(largest, "zÖl% \\owner_under")).page.sessions.map((s) => s.id)).toEqual(
+    expect((await search(largest, "zöL% \\OWNER_under")).page.sessions.map((s) => s.id)).toEqual(
       firstIds,
     );
     expect((await search(largest, "Zöl_ owner_under")).page.sessions).toEqual([]);
