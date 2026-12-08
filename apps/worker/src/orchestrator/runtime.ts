@@ -852,16 +852,19 @@ async function createDormantOrchestratorWorkerRuntime(
       if (mode !== "marker") return activities;
       // Fenced by the engine running now (it can stop and start again).
       // While it is not running but workspaces are listed (it failed to
-      // start), their sessions still go through the database-only fence.
+      // start), their sessions still go through the database-only fence,
+      // and every session does while the check keeps failing (stale).
       const fenced = new WeakMap<OrchestratorWorkerRuntime, typeof activities>();
       const listedOnly = fenceTemporalSessionActivities(activities, {
         db: input.db,
         taskQueue: settings.temporalTaskQueue,
-        fences: (workspaceId) => activation.listed().has(workspaceId),
+        fences: (workspaceId) => activation.stale() || activation.listed().has(workspaceId),
       });
       return lazilyFencedTemporalSessionActivities(activities, () => {
         const runtime = active();
-        if (!runtime) return activation.listed().size > 0 ? listedOnly : undefined;
+        if (!runtime) {
+          return activation.listed().size > 0 || activation.stale() ? listedOnly : undefined;
+        }
         let current = fenced.get(runtime);
         if (!current) {
           current = runtime.worker.fenceTemporalActivities(activities);

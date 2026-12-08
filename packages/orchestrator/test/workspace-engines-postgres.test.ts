@@ -6,6 +6,7 @@ import {
 import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient } from "@opengeni/db";
 import {
+  ORCHESTRATOR_LIST_STALE_MS,
   acknowledgeOrchestratorWorkspaceMoves,
   createOrchestratorWorkspaceRouting,
   deregisterOrchestratorProcess,
@@ -367,6 +368,16 @@ describe("orchestrator workspace engines", () => {
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("connection lost");
+      // Unread for over a minute, it fails closed: every workspace is fenced.
+      const other = crypto.randomUUID();
+      expect(routing.fences(other)).toBe(false);
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + ORCHESTRATOR_LIST_STALE_MS + 1;
+      try {
+        expect(routing.fences(other)).toBe(true);
+      } finally {
+        performance.now = now;
+      }
     } finally {
       routing.close();
     }
