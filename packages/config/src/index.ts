@@ -1066,6 +1066,16 @@ const SettingsSchema = z.object({
   // at boot.
   // Env: OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED.
   childLifecycleNoticesEnabled: EnvBoolean.default(true),
+  // Saved secret values in stored command output (docs/secrets.md, "Secret
+  // values in tool output"): when on, `sandbox.command.output.delta` events
+  // are stored with saved secret values replaced. Tool results the model and
+  // the timeline receive are redacted either way. Off by default for one
+  // release: an image from before redaction rejects a replayed frame that a
+  // newer image stored redacted ("retry changed the captured chunk"), so
+  // enable it only once no such image can run or be rolled back to. The API
+  // and both workers install the value into @opengeni/db once at boot.
+  // Env: OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED.
+  storedCommandOutputRedactionEnabled: EnvBoolean.default(false),
   // Per-task (root session) API-equivalent usage limits: producer
   // flag only. Off (default) rejects NEW non-null limits on create and on the
   // usage-limit route and hides the editor; limits already persisted are still
@@ -7010,6 +7020,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     goalIdleBackoffMs: optional("OPENGENI_GOAL_IDLE_BACKOFF_MS"),
     goalIdleBackoffMaxMs: optional("OPENGENI_GOAL_IDLE_BACKOFF_MAX_MS"),
     childLifecycleNoticesEnabled: optional("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED"),
+    storedCommandOutputRedactionEnabled: optional(
+      "OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED",
+    ),
     sessionUsageLimitsEnabled: optional("OPENGENI_SESSION_USAGE_LIMITS_ENABLED"),
     slackWorkspaceRoutingEnabled: optional("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED"),
     eventTriggersEnabled: optional("OPENGENI_EVENT_TRIGGERS_ENABLED"),

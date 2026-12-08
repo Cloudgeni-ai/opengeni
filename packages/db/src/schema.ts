@@ -6025,6 +6025,57 @@ export const deletedSessionTurns = pgTable(
   }),
 );
 
+/**
+ * Keyed fingerprints of saved secrets a session resolved (migration 1921),
+ * never a value: a 128-bit HMAC of each value and of its encoded forms, and
+ * its length, anchor and tail hash sealed with AES-256-GCM, both keyed from
+ * the server key (`key_id` names which). Command output and tool results
+ * replace matches with `[redacted secret: label]` (docs/secrets.md, "Secret
+ * values in tool output"). Rows are immutable and leave with their session.
+ */
+export const sessionSecretRedactions = pgTable(
+  "session_secret_redactions",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    mac: text("mac").notNull(),
+    keyId: text("key_id").notNull(),
+    sealed: text("sealed").notNull(),
+    label: text("label").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_secret_redactions_pkey",
+      columns: [table.workspaceId, table.sessionId, table.mac],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_secret_redactions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "session_secret_redactions_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+    macValid: check("session_secret_redactions_mac_check", sql`${table.mac} ~ '^[0-9a-f]{32}$'`),
+    keyIdValid: check(
+      "session_secret_redactions_key_id_check",
+      sql`${table.keyId} ~ '^[0-9a-f]{16}$'`,
+    ),
+    sealedValid: check(
+      "session_secret_redactions_sealed_check",
+      sql`char_length(${table.sealed}) BETWEEN 1 AND 256`,
+    ),
+    labelValid: check(
+      "session_secret_redactions_label_check",
+      sql`char_length(${table.label}) BETWEEN 1 AND 512`,
+    ),
+  }),
+);
+
 export const organizationUserResourceGrants = pgTable(
   "organization_user_resource_grants",
   {
