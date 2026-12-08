@@ -18893,6 +18893,12 @@ export async function claimSlackBotDeleteOperation(
     requestDigest: string;
     claimHolderId: string;
     claimLeaseMs: number;
+    /**
+     * A row whose principal, tool, channel and timestamp all match is the same
+     * request whatever its digest. The digest hashes those same fields plus the
+     * operationId's spelling, which a UUID key does not distinguish.
+     */
+    matchRequestFields?: boolean;
   },
 ): Promise<ClaimSlackBotDeleteOperationResult> {
   if (input.toolName !== "slack_bot_delete_message") {
@@ -18971,7 +18977,7 @@ export async function claimSlackBotDeleteOperation(
           existing.toolName !== input.toolName ||
           existing.channelId !== input.channelId ||
           existing.messageTimestamp !== input.messageTimestamp ||
-          existing.requestDigest !== input.requestDigest
+          (!input.matchRequestFields && existing.requestDigest !== input.requestDigest)
         ) {
           return { kind: "conflict" } as const;
         }
