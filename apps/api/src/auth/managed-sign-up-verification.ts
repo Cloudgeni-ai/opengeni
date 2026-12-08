@@ -111,6 +111,11 @@ export async function replaceManagedSignUpPassword(
  * without a password; otherwise revoke the user's sessions and mark the
  * address verified, keeping the stored password. A repeated click finds the
  * address already verified and changes nothing.
+ *
+ * The link is checked before the verified state: Better Auth reads that state
+ * without a lock before calling this, so an address verified meanwhile (its
+ * owner's own click) must not let a link that was never valid through to the
+ * sign-in Better Auth performs next.
  */
 export async function verifyManagedSignUpEmail(
   pool: Pool,
@@ -123,10 +128,6 @@ export async function verifyManagedSignUpEmail(
       "select email_verified from auth_users where id = $1 for update",
       [input.userId],
     );
-    if (!locked.rows[0] || locked.rows[0].email_verified) {
-      await client.query("commit");
-      return "already_verified";
-    }
     const identity = await client.query<{ password: string | null }>(
       `select password from auth_identities
         where user_id = $1 and provider_id = 'credential'
@@ -134,9 +135,13 @@ export async function verifyManagedSignUpEmail(
       [input.userId],
     );
     const expected = signUpDigest(input.secret, input.userId, identity.rows[0]?.password ?? null);
-    if (expected === null || expected !== input.signUp) {
+    if (!locked.rows[0] || expected === null || expected !== input.signUp) {
       await client.query("rollback");
       return "refused";
+    }
+    if (locked.rows[0].email_verified) {
+      await client.query("commit");
+      return "already_verified";
     }
     await client.query("delete from auth_sessions where user_id = $1", [input.userId]);
     await client.query(

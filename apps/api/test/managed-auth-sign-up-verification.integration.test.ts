@@ -315,6 +315,52 @@ describe("an account without a password is never verified by a link", () => {
   }
 });
 
+// Better Auth reads the verified state without a lock before its hook runs.
+// A forged link whose request waits while the owner's own click verifies the
+// address must still be refused, not signed in as the owner.
+describe("a link that was never valid never signs anyone in", () => {
+  for (const mode of ["legacy", "dual"] as const) {
+    test(`a forged link racing the owner's verification is refused in ${mode} mode`, async () => {
+      if (!shared || !client) return;
+      await shared!.admin`delete from auth_rate_limits where key like '%verify-email%'`;
+      const h = harness(mode);
+      const email = `race-${mode}-${crypto.randomUUID()}@example.test`;
+      await h.signUp(email, "Owner", "owner-password-123");
+      const [user] = await shared!.admin<Array<{ id: string }>>`
+        select id from auth_users where lower(email) = lower(${email})`;
+      const token = await new SignJWT({ email, userId: user!.id })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(new TextEncoder().encode(SECRET));
+
+      let forged: Promise<Response> | null = null;
+      await shared!.admin.begin(async (tx) => {
+        await tx`select 1 from auth_users where id = ${user!.id} for update`;
+        forged = h.follow(new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`));
+        // Wait until the forged request's hook is blocked on the row lock.
+        for (let attempt = 0; ; attempt += 1) {
+          const [waiting] = await shared!.admin<Array<{ count: number }>>`
+            select count(*)::int as count from pg_stat_activity
+             where wait_event_type = 'Lock' and query ilike '%from auth_users%for update%'`;
+          if (waiting!.count > 0) break;
+          if (attempt > 200) throw new Error("the forged request never reached the row lock");
+          await Bun.sleep(25);
+        }
+        // The owner's own click commits first.
+        await tx`update auth_users set email_verified = true where id = ${user!.id}`;
+      });
+      const response = await forged!;
+      expect(response.status).toBe(401);
+      expect(((await response.json()) as { code?: string }).code).toBe("INVALID_TOKEN");
+      expect(signedIn(response)).toBe(false);
+      const [sessions] = await shared!.admin<Array<{ count: number }>>`
+        select count(*)::int as count from auth_sessions where user_id = ${user!.id}`;
+      expect(sessions!.count).toBe(0);
+    }, 120_000);
+  }
+});
+
 // Opengeni never sends change-email links, but Better Auth's verify-email
 // moves an account to a correctly signed token's `updateTo` address and keeps
 // it verified, after which a password reset goes to the new address. Holding

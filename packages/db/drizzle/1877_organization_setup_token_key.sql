@@ -11,8 +11,12 @@
 -- its retries rebuild the same frozen email. Rolling: a previous release
 -- ignores the new claim field and keeps building links without the key; a
 -- retry of such a delivery still matches its frozen email (the sending code
--- also tries the keyless link for a frozen email). CREATE OR REPLACE keeps
--- the owner and EXECUTE grants.
+-- also tries the keyless link for a frozen email). The reverse doesn't hold:
+-- a previous release can't rebuild an email this release froze with a keyed
+-- link, so its retry of that delivery fails and a retry on a current pod (or,
+-- after a rollback, a new invitation) is needed. Links prepared without a key
+-- stay computable from the ids until they expire or are revoked.
+-- CREATE OR REPLACE keeps the owner and EXECUTE grants.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
