@@ -482,8 +482,21 @@ export const recordingEvents = pgTable(
     type: text("type", { enum: recordingEventTypeValues }).notNull(),
     data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
+    // Migration 1888: the writing transaction, the feed's commit-safe position.
+    writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
+      sql`(pg_current_xact_id()::text)::bigint`,
+    ),
   },
-  (table) => [index("recording_events_workspace_idx").on(table.workspaceId, table.occurredAt)],
+  (table) => [
+    index("recording_events_workspace_idx").on(table.workspaceId, table.occurredAt),
+    // The feed's page order (writer first, facts without one first).
+    index("recording_events_writer_xact_idx").on(
+      table.workspaceId,
+      table.writerXactId.asc().nullsFirst(),
+      table.occurredAt,
+      table.id,
+    ),
+  ],
 );
 
 // Migration 1570. The team workspace a meeting stored in its owner's Personal
