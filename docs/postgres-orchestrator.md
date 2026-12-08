@@ -482,9 +482,15 @@ peek fence), holds the move, and reports
 `opengeni_orchestrator_engine_not_running` = 1 (alert
 `OpenGeniOrchestratorEngineNotRunning`). The migration sweep then hands over the workspace's
 idle Temporal sessions and the schedule handover sweep its Temporal
-schedules. The move settles after a full Temporal listing pass that started
-after `effective_at` found none of the workspace's loops, and no session
-handover or schedule is left on Temporal.
+schedules. One control worker sweeps at a time (an advisory lock per task
+queue). It reads the workspace's sessions from the database, 50 per beat
+newest first: those known to the fence, waiting on something (not idle, or
+an open input wait) or updated in the last day. It asks each whose Temporal
+run is still open to hand over. A loop it skips keeps running on Temporal
+and moves at the session's next wake. The move settles after a full pass,
+started at least 10 s (two routing refreshes) after `effective_at`, found
+none of the workspace's loops on Temporal and no session handover or
+schedule is left there; the sweep then stops scanning the workspace.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,

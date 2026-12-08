@@ -9,11 +9,13 @@ import {
 } from "@opengeni/orchestrator";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import {
+  asOrchestratorMigrationSweeper,
   forgetSettledOrchestratorWorkspaces,
   readOrchestratorSession,
   type OrchestratorBackend,
   type OrchestratorMigrationSweepCursor,
 } from "@opengeni/orchestrator/testing";
+import { bootstrapWorkspace, createSession } from "@opengeni/db";
 import { startTestServices, type TestServices } from "@opengeni/testing/compose";
 import { waitFor } from "@opengeni/testing/process";
 import {
@@ -274,6 +276,39 @@ describe("Postgres orchestrator cutover", () => {
       accountId: crypto.randomUUID(),
       workspaceId: crypto.randomUUID(),
       workflowId: `session-${sessionId}`,
+      taskQueue,
+    };
+  };
+
+  /** A session with real account, workspace and session rows. */
+  const storedSession = async (taskQueue: string): Promise<OrchestratorSessionIdentity> => {
+    const access = await bootstrapWorkspace(database.db, {
+      accountExternalSource: "test",
+      accountExternalId: crypto.randomUUID(),
+      accountName: "Moved workspace",
+      workspaceExternalSource: "test",
+      workspaceExternalId: crypto.randomUUID(),
+      workspaceName: "Moved workspace",
+      subjectId: crypto.randomUUID(),
+    });
+    const grant = access.workspaceGrants[0]!;
+    const stored = await createSession(database.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "moved",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    return {
+      sessionId: stored.id,
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      workflowId: `session-${stored.id}`,
       taskQueue,
     };
   };
@@ -716,7 +751,8 @@ describe("Postgres orchestrator cutover", () => {
         refreshMs: 100,
       });
       try {
-        const moved = session(taskQueue);
+        // The sweep reads a moving workspace's sessions from the database.
+        const moved = await storedSession(taskQueue);
         const stays = session(taskQueue);
         const router = env.router("temporal", routing.primaryFor);
         const cursor: OrchestratorMigrationSweepCursor = {};
@@ -797,6 +833,20 @@ describe("Postgres orchestrator cutover", () => {
           await sweep();
           return (await listed())?.state === "settled";
         });
+        // One process sweeps at a time: a second one skips while the first runs.
+        const other = database.pool();
+        try {
+          expect(
+            await asOrchestratorMigrationSweeper(database.db, taskQueue, () =>
+              asOrchestratorMigrationSweeper(other.db, taskQueue, async () => "second"),
+            ),
+          ).toBeNull();
+          expect(
+            await asOrchestratorMigrationSweeper(other.db, taskQueue, async () => "alone"),
+          ).toBe("alone");
+        } finally {
+          await other.close();
+        }
 
         // Per-workspace rollback: back to Temporal once its loop is idle.
         await waitFor(() => postgresIdle(moved.sessionId));

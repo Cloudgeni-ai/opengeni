@@ -427,6 +427,92 @@ export async function settleOrchestratorWorkspaceEngine(
   return rows.length > 0;
 }
 
+/** A session of a workspace moving to Postgres whose loop may still run on Temporal. */
+export type OrchestratorWorkspaceLoopCandidate = {
+  sessionId: string;
+  accountId: string;
+  workflowId: string;
+  /** Keyset position (exact timestamp text) for the next page. */
+  createdAt: string;
+  /** Already asked to hand over (its Temporal run has not closed yet). */
+  handoverRequested: boolean;
+};
+
+/**
+ * One page, newest first, of the workspace's sessions whose loop may still
+ * run on Temporal: not owned by Postgres, and either known to the fence
+ * (a row), waiting on something (not idle, or an open input wait), or
+ * updated in the last day (a post-turn hold). A loop this misses keeps
+ * running on Temporal and moves at its next wake (the router).
+ */
+export async function listOrchestratorWorkspaceLoopCandidates(
+  db: Database,
+  input: {
+    workspaceId: string;
+    before?: { createdAt: string; sessionId: string };
+    limit: number;
+  },
+): Promise<OrchestratorWorkspaceLoopCandidate[]> {
+  const before = input.before
+    ? sql`and (s.created_at, s.id) < (${input.before.createdAt}::timestamptz, ${input.before.sessionId}::uuid)`
+    : sql``;
+  const rows = await withWorkspaceRls(db, input.workspaceId, (scoped) =>
+    rawRows<{
+      session_id: string;
+      account_id: string;
+      workflow_id: string;
+      created_at: string;
+      handover_requested: boolean;
+    }>(
+      scoped,
+      sql`select s.id::text as session_id, s.account_id::text as account_id,
+        coalesce(s.temporal_workflow_id, 'session-' || s.id::text) as workflow_id,
+        s.created_at::text as created_at,
+        o.handover_requested_at is not null as handover_requested
+      from sessions s
+      left join orchestrator_sessions o on o.session_id = s.id
+      where s.workspace_id = ${input.workspaceId}::uuid ${before}
+        and (o.backend is null or o.backend = 'temporal')
+        and (o.session_id is not null or s.status not in ('idle', 'failed', 'cancelled')
+          or s.input_wait_until is not null or s.updated_at > now() - interval '1 day')
+      order by s.created_at desc, s.id desc
+      limit ${input.limit}`,
+    ),
+  ).catch((error: unknown) => {
+    if (error instanceof WorkspaceNotFoundError) return [];
+    throw error;
+  });
+  return rows.map((row) => ({
+    sessionId: row.session_id,
+    accountId: row.account_id,
+    workflowId: row.workflow_id,
+    createdAt: row.created_at,
+    handoverRequested: row.handover_requested === true,
+  }));
+}
+
+/**
+ * Run `work` only if no other process sweeps the task queue now (a
+ * transaction-scoped advisory lock held while it runs on the pool); null
+ * when another process holds it.
+ */
+export async function asOrchestratorMigrationSweeper<T>(
+  db: Database,
+  taskQueue: string,
+  work: () => Promise<T>,
+): Promise<T | null> {
+  let result: T | null = null;
+  await db.transaction(async (tx) => {
+    const [row] = await rawRows<{ elected: boolean }>(
+      tx,
+      sql`select pg_try_advisory_xact_lock(hashtext('opengeni_orchestrator_migration_sweep'),
+        hashtext(${taskQueue})) as elected`,
+    );
+    if (row?.elected === true) result = await work();
+  });
+  return result;
+}
+
 /** Delete moves back to Temporal settled more than `graceMs` ago; returns how many. */
 export async function forgetSettledOrchestratorWorkspaces(
   db: Database,
