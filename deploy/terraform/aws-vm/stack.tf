@@ -157,8 +157,10 @@ resource "aws_s3_object" "stack_env" {
     host_secrets  = join(" ", [for name, arn in local.host_secrets : "${name}=${arn}"])
     access_secret = aws_secretsmanager_secret.access_key[0].arn
     model_secret  = var.model == null ? "" : aws_secretsmanager_secret.model[0].arn
-    # A new key version changes this file, so the stack applies it.
-    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].version_id
+    # A new key changes this file, so the stack applies it. The write-only
+    # version number is known at plan time; the new version's id is not,
+    # which can fail the first apply after a key change (as on gcp-vm).
+    model_version  = var.model == null ? "" : aws_secretsmanager_secret_version.model[0].secret_string_wo_version
     model_url      = nonsensitive(var.model == null ? "" : var.model.base_url)
     model_name     = nonsensitive(var.model == null ? "" : var.model.name)
     bedrock_region = local.bedrock_region

@@ -194,8 +194,21 @@ run "a_new_model_key_reaches_the_stack" {
   }
 
   assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].version_id}'")
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].secret_string_wo_version}'")
     error_message = "the key's version is in the stack's settings, so a new key is applied"
+  }
+}
+
+run "a_changed_model_key_is_known_at_plan" {
+  command = plan
+
+  variables {
+    model = { base_url = "https://models.example/v1", name = "m", api_key = "k2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${parseint(substr(sha256("k2"), 0, 8), 16)}'")
+    error_message = "a new key's settings are known at plan, so one apply converges"
   }
 }
 
