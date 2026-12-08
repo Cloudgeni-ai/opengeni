@@ -1189,9 +1189,6 @@ function hasSessionPageFilters(options: SessionListPageOptions): boolean {
   );
 }
 
-/** Workspaces per page when `listWorkspaces()` reads the whole list. */
-const WORKSPACE_LIST_PAGE_LIMIT = 200;
-
 /** A workspace list page; an older API's historical array is its whole list. */
 function workspaceListPage(
   response: WorkspaceListPage | Workspace[],
@@ -7890,34 +7887,14 @@ export class OpenGeniClient {
     );
   }
 
-  /** Every workspace the caller can read, newest first, read page by page. */
+  /**
+   * Every workspace the caller can read, in one request. It reads the
+   * complete list rather than following pages: until the database grants the
+   * bounded organization page (migration 1894), each organization page reads
+   * the whole inventory, so paging the whole list would multiply that work.
+   */
   async listWorkspaces(): Promise<Workspace[]> {
-    const workspaces: Workspace[] = [];
-    const seenCursors = new Set<string>();
-    let cursor: string | undefined;
-    for (;;) {
-      const query: Record<string, string> = {
-        view: "page",
-        limit: String(WORKSPACE_LIST_PAGE_LIMIT),
-      };
-      if (cursor) query.cursor = cursor;
-      const response = await this.requestJson<WorkspaceListPage | Workspace[]>(
-        "GET",
-        "/v1/workspaces",
-        undefined,
-        query,
-      );
-      // An older API (or, during a rolling deploy, an older replica answering
-      // a later page) returns the complete list: it replaces what was paged.
-      if (Array.isArray(response)) return response;
-      const page = workspaceListPage(response, cursor);
-      workspaces.push(...page.workspaces);
-      if (!page.nextCursor) return workspaces;
-      if (seenCursors.has(page.nextCursor))
-        throw new Error("The workspace list repeated a page cursor");
-      seenCursors.add(page.nextCursor);
-      cursor = page.nextCursor;
-    }
+    return await this.requestJson<Workspace[]>("GET", "/v1/workspaces");
   }
 
   /**

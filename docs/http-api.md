@@ -92,8 +92,10 @@ until it is null. A `limit` or `cursor` alone also selects the page view. Only
 the page's workspaces are read, so the request costs the same however many
 workspaces the caller has. Without any of them the route returns the
 historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
-cursor })` returns one page, and `listWorkspaces()` reads every page (and
-accepts an older API's array, also part way through, as the whole list).
+cursor })` returns one page (an older API's array is a single last page), and
+`listWorkspaces()` still reads the complete array in one request: until the
+database grants the bounded organization page (migration 1894), each
+organization page reads the organization's whole inventory.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,
