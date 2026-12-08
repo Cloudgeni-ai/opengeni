@@ -70,7 +70,7 @@ MCP source the trigger also holds the subscription arguments the server's
    active triggers on that source are evaluated and matches are queued in the
    automation's **event inbox**. A dispatcher turns inbox rows into runs.
    A dispatcher that claims runs to start keeps the automation due a minute
-   later (`dispatch_start_deadline_at`, migration 1898): if it dies before
+   later (`dispatch_start_deadline_at`, migration 1916): if it dies before
    starting them or recording that the start failed, the next claim returns
    the same pending runs, and their producer keys make a repeated start one
    run. The deadline never holds a new event back.
@@ -276,7 +276,7 @@ has.
     failed webhook by itself; it keeps every delivery attempt of an App for
     three days and redelivers one on request, with its original
     `X-GitHub-Delivery`. Every 5 minutes one API replica (a lease in
-    `github_webhook_reconciliations`, migration 1897) reads the App's
+    `github_webhook_reconciliations`, migration 1915) reads the App's
     attempts back to where its last pass found everything settled and asks
     again for each delivery none of whose attempts succeeded and whose
     latest one got no answer, a 408, a 429 or a 5xx; a refusal (another 4xx)
@@ -346,8 +346,8 @@ has.
   Other failures back off and block after an hour. Adding another app of this
   kind is one adapter.
 - **One read writes at a time.** Each claim of a feed (and of an MCP Events
-  subscription) increments its `claim_generation` (migrations 1886 and
-  1887). A read writes its deliveries and position, and finishes, only while
+  subscription) increments its `claim_generation` (migrations 1909 and
+  1910). A read writes its deliveries and position, and finishes, only while
   its claim is still the latest: a read that stalled past its lease and was
   taken over by another replica can neither store what it read nor move the
   position back, and stops. Each delivery a read records renews its lease.
@@ -408,7 +408,7 @@ are the facts workspace webhooks already send, by the same type names.
   workspace usage for administrators, a member's usage for that member).
   Facts are stamped when written, not when committed, so the feed's position
   is a transaction, not a time: each fact records the transaction that wrote
-  it (`writer_xact_id`, migrations 1888 to 1896), and a read keeps the oldest
+  it (`writer_xact_id`, migrations 1911 to 1914), and a read keeps the oldest
   transaction still running when it read (`pg_snapshot_xmin`). Every fact it
   could not see yet was written by that transaction or a later one, so the
   next read starts there, however long a writer stayed open, and skips what

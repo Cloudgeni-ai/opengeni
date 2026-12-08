@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- An MCP event subscription's claim generation, as event_source_feeds got in
--- 1886: a pump step records, finishes or ends the subscription only while its
+-- 1909: a pump step records, finishes or ends the subscription only while its
 -- claim is the latest, so a step that outlived its lease cannot roll back a
 -- later step's cursor.
 --

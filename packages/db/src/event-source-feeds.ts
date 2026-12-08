@@ -28,7 +28,7 @@ export type EventSourceFeedRecord = {
   lastError: string | null;
   lastSuccessAt: Date | null;
   /**
-   * Counted up by every claim (migration 1886). A read records events,
+   * Counted up by every claim (migration 1909). A read records events,
    * advances the cursor and finishes only while its claim is the latest.
    */
   claimGeneration: number;
@@ -344,8 +344,8 @@ export async function getEventSourceFeed(
 /**
  * Where a "This workspace" read starts. Facts are stamped when they are
  * written, not when they commit, so a timestamp can't say what a reader has
- * seen. Each fact records the transaction that wrote it (migrations 1888 and
- * 1889); a reader keeps the oldest transaction still running when it read,
+ * seen. Each fact records the transaction that wrote it (migrations 1911 and
+ * 1912); a reader keeps the oldest transaction still running when it read,
  * and the next read takes every fact written by that transaction or a later
  * one that it has not stored yet. A fact the earlier read could not see was
  * written by a transaction still running then, so it is always among them.
@@ -359,7 +359,7 @@ export type WorkspaceFeedReadPosition = {
    */
   afterXact: string | null;
   /**
-   * Facts written before migration 1888/1889 recorded no transaction; these
+   * Facts written before migration 1911/1912 recorded no transaction; these
    * are read when stamped after this, as the timestamp position did.
    */
   legacySince: Date | null;

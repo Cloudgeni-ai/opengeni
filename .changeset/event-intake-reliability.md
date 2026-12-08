@@ -13,4 +13,4 @@ Event automations no longer lose, repeat or hold back events when replicas overl
 - A delivery without a sender id is deduplicated by its body's digest only within 24 hours; the same body later is a new event.
 - A dispatcher that dies after claiming an automation's event runs and before starting them leaves them due a minute later, so the next claim starts them.
 
-Migrations 1886 to 1898 are rolling and carry existing data: new columns are nullable or defaulted without a rewrite, the two indexes are built concurrently, and `github_webhook_reconciliations` is new.
+Migrations 1909 to 1916 are rolling and carry existing data: new columns are nullable or defaulted without a rewrite, the two indexes are built concurrently, and `github_webhook_reconciliations` is new.

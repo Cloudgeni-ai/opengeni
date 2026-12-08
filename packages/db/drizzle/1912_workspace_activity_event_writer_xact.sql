@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
 -- The transaction that wrote each workspace activity fact, for the same
--- commit-safe "This workspace" read position as recording events (1888).
+-- commit-safe "This workspace" read position as recording events (1911).
 -- The facts are written by database triggers, so the column default records
 -- the writer for every trigger without changing them.
 --

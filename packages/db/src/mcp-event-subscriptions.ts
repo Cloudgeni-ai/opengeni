@@ -50,7 +50,7 @@ export type McpEventSubscriptionRecord = {
   lastError: string | null;
   lastSuccessAt: Date | null;
   /**
-   * Counted up by every claim (migration 1887). A pump step records,
+   * Counted up by every claim (migration 1910). A pump step records,
    * finishes or ends the subscription only while its claim is the latest.
    */
   claimGeneration: number;

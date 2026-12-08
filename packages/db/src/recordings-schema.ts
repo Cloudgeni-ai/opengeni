@@ -482,7 +482,7 @@ export const recordingEvents = pgTable(
     type: text("type", { enum: recordingEventTypeValues }).notNull(),
     data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
-    // Migration 1888: the writing transaction, the feed's commit-safe position.
+    // Migration 1911: the writing transaction, the feed's commit-safe position.
     writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
       sql`(pg_current_xact_id()::text)::bigint`,
     ),

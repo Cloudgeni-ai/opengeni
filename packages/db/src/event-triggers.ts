@@ -2132,7 +2132,7 @@ function byteLength(value: unknown): number {
  * again. A concurrent dispatcher holding the lock makes this a no-op.
  *
  * A claim that returns runs to start keeps the automation due again by a
- * start deadline, EVENT_DISPATCH_VISIBILITY_MS later (migration 1898): a
+ * start deadline, EVENT_DISPATCH_VISIBILITY_MS later (migration 1916): a
  * dispatcher that dies before it starts them (or records the failure)
  * leaves its occurrences pending, and the next claim after the deadline
  * returns them again. Starting a run is idempotent by occurrence, so a slow
