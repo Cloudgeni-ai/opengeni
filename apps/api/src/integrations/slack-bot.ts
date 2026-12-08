@@ -789,7 +789,7 @@ export async function prepareSlackBotPost(input: {
     throw new Error("Give either channelId or userId, not both.");
   if (!input.channelId && !input.userId)
     throw new Error(
-      "Choose the Slack channel, or the person (userId), for this bot message. Use connectionId to choose between Slack workspaces.",
+      "Choose the Slack channel, or a person's user ID, for this bot message. Use connectionId to choose between Slack workspaces.",
     );
   const target = await resolveSlackBotConnectionForTool({
     db: input.db,
@@ -801,6 +801,19 @@ export async function prepareSlackBotPost(input: {
   let text = input.text;
   if (input.userId) {
     if (!input.settings) throw new Error("Slack settings are required to message a person");
+    // The link is known before Slack is asked anything, so refuse an
+    // over-long message without opening the conversation.
+    const link = input.threadTimestamp
+      ? null
+      : slackBotChatLink(input.settings, input.grant.workspaceId, input.sessionId);
+    if (link) {
+      text = `${text}\n\n${link}`;
+      if (text.length > SLACK_BOT_MESSAGE_TEXT_MAX) {
+        throw new Error(
+          `Shorten the message by ${text.length - SLACK_BOT_MESSAGE_TEXT_MAX} characters to leave room for its link to this chat.`,
+        );
+      }
+    }
     const client = createOpenGeniSlackBotClient(
       {
         db: input.db,
@@ -813,17 +826,6 @@ export async function prepareSlackBotPost(input: {
       target,
     );
     channelId = (await client.openMemberDirectMessage(input.userId)).channelId;
-    const link = input.threadTimestamp
-      ? null
-      : slackBotChatLink(input.settings, input.grant.workspaceId, input.sessionId);
-    if (link) {
-      text = `${text}\n\n${link}`;
-      if (text.length > SLACK_BOT_MESSAGE_TEXT_MAX) {
-        throw new Error(
-          `Shorten the message by ${text.length - SLACK_BOT_MESSAGE_TEXT_MAX} characters to leave room for its link to this chat.`,
-        );
-      }
-    }
   }
   const message = await prepareBotMessage(input.db, {
     accountId: input.grant.accountId,
@@ -841,8 +843,10 @@ export async function prepareSlackBotPost(input: {
   return {
     messageId: message.id,
     identity: "organization_bot" as const,
-    channelId: message.channelId,
-    ...(input.userId ? { userId: input.userId } : {}),
+    // The direct message's own conversation id stays server-side: the read
+    // tools accept direct messages, and that conversation also holds the
+    // person's private requests to their agent.
+    channelId: input.userId ?? message.channelId,
     threadTimestamp: message.threadTimestamp,
     text: message.text,
     sent: false,
@@ -852,24 +856,35 @@ export async function prepareSlackBotPost(input: {
 /** Slack's limit for a message's text, which the prepared-message ledger also enforces. */
 const SLACK_BOT_MESSAGE_TEXT_MAX = 40_000;
 
+/** An Opengeni web URL that is safe to put in a Slack message, or null. */
+export function safeSlackWebUrl(
+  settings: Pick<Settings, "webBaseUrl" | "publicBaseUrl">,
+  pathname: string,
+): string | null {
+  const base = settings.webBaseUrl ?? settings.publicBaseUrl;
+  if (!base) return null;
+  try {
+    const url = new URL(pathname, base);
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+      return null;
+    }
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 /** The line a direct message ends with: a link to the chat that sent it. */
 function slackBotChatLink(
   settings: Pick<Settings, "webBaseUrl" | "publicBaseUrl">,
   workspaceId: string,
   sessionId: string,
 ): string | null {
-  const base = settings.webBaseUrl ?? settings.publicBaseUrl;
-  if (!base) return null;
-  try {
-    const url = new URL(
-      `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`,
-      base,
-    );
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return `<${url.toString()}|Open in Opengeni>`;
-  } catch {
-    return null;
-  }
+  const url = safeSlackWebUrl(
+    settings,
+    `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`,
+  );
+  return url ? `<${url}|Open in Opengeni>` : null;
 }
 
 /** The saved server-owned identity, destination, text and sharing generation
@@ -1376,10 +1391,12 @@ export class OpenGeniSlackBotClient {
   /** The channel id of the bot's direct message with one person. */
   async openDirectMessage(userId: string) {
     const user = requiredSlackString(userId, "user_id");
-    return await this.withAudit("dm.open", async (headers) => {
-      const opened = await this.call(headers, "conversations.open", { users: user });
-      return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
-    });
+    return await this.withAudit("dm.open", (headers) => this.openConversationWith(headers, user));
+  }
+
+  private async openConversationWith(headers: SlackCallAuthority, user: string) {
+    const opened = await this.call(headers, "conversations.open", { users: user });
+    return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
   }
 
   /**
@@ -1403,14 +1420,20 @@ export class OpenGeniSlackBotClient {
       if (record.deleted === true) {
         throw new Error(`${user} is deactivated in Slack.`);
       }
+      // Enterprise Grid names a person's home workspace in team_id and every
+      // workspace they belong to in enterprise_user.teams.
+      const enterpriseTeams = slackRecord(record.enterprise_user)?.teams;
+      const gridMember =
+        record.is_external !== true &&
+        Array.isArray(enterpriseTeams) &&
+        enterpriseTeams.includes(this.metadata.slackTeamId);
       // Unknown counts as outside: Slack names the team of every person it returns.
-      if (member.isExternal !== false || record.is_stranger === true) {
+      if ((member.isExternal !== false && !gridMember) || record.is_stranger === true) {
         throw new Error(
           `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
         );
       }
-      const opened = await this.call(headers, "conversations.open", { users: user });
-      return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+      return await this.openConversationWith(headers, user);
     });
   }
 
@@ -2062,10 +2085,7 @@ export class OpenGeniSlackBotClient {
       const headers = await this.headersFor(operation);
       let channelId = input.channelId;
       if (input.userId) {
-        const opened = await this.call(headers, "conversations.open", {
-          users: input.userId,
-        });
-        channelId = requiredSlackString(slackRecord(opened.channel)?.id, "channel.id");
+        channelId = (await this.openConversationWith(headers, input.userId)).channelId;
       } else if (channelId && !input.requireActiveNonSharedChannel) {
         await this.requireMemberChannel(headers, channelId);
       }

@@ -1468,6 +1468,8 @@ describe("first-party MCP tool visibility policy", () => {
   test("bot posting is default-discoverable and accepts an ordinary chat destination", async () => {
     expect(DEFAULT_FIRST_PARTY_MCP_TOOLS).toContain("slack_bot_prepare_message");
     expect(DEFAULT_FIRST_PARTY_MCP_TOOLS).toContain("slack_bot_send_prepared_message");
+    // A chat finds the person to message without an explicit tool selection.
+    expect(DEFAULT_FIRST_PARTY_MCP_TOOLS).toContain("slack_bot_list_users");
     const server = buildOpenGeniMcpServer(
       deps(),
       grant(["connections:read"], ["slack_bot_prepare_message", "slack_bot_send_prepared_message"]),
@@ -1486,8 +1488,19 @@ describe("first-party MCP tool visibility policy", () => {
         "connectionId",
         "text",
         "threadTimestamp",
-        "userId",
       ]);
+      // A person's id travels in channelId: the previous release's C/G-only
+      // pattern refuses it there instead of dropping an unknown userId and
+      // posting to a schedule's saved channel.
+      const channelPattern = new RegExp(
+        (prepare?.inputSchema.properties?.channelId as { pattern?: string } | undefined)?.pattern ??
+          "$^",
+      );
+      for (const id of ["C0CHANNEL", "G0PRIVATE", "U0PERSON1", "W0GRIDUSR"]) {
+        expect(channelPattern.test(id)).toBe(true);
+      }
+      expect(channelPattern.test("D0DIRECT1")).toBe(false);
+      expect(/^[CG][A-Z0-9]{2,63}$/.test("U0PERSON1")).toBe(false);
       expect(Object.keys(send?.inputSchema.properties ?? {})).toEqual(["messageId"]);
     } finally {
       await Promise.all([client.close(), server.close()]);

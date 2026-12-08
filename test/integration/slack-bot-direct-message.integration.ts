@@ -337,7 +337,7 @@ describe("Slack bot direct messages end to end", () => {
         output: [
           functionCall(
             "opengeni__slack_bot_prepare_message",
-            { userId: EXTERNAL, text: "The nightly import failed." },
+            { channelId: EXTERNAL, text: "The nightly import failed." },
             "prepare-outsider",
           ),
         ],
@@ -346,7 +346,7 @@ describe("Slack bot direct messages end to end", () => {
         output: [
           functionCall(
             "opengeni__slack_bot_prepare_message",
-            { userId: MEMBER, text: "The nightly import failed." },
+            { channelId: MEMBER, text: "The nightly import failed." },
             "prepare-member",
           ),
         ],
@@ -411,6 +411,11 @@ describe("Slack bot direct messages end to end", () => {
     expect(slack.calls.filter((method) => method === "chat.postMessage")).toHaveLength(1);
     // The lost first response, the retry that finds the post, and the replay.
     expect(toolOutput(model, "send-3")).toContain("alreadySent");
+    // The DM's own conversation id never reaches the model.
+    for (const callId of ["prepare-member", "send-1", "send-2", "send-3"]) {
+      expect(toolOutput(model, callId)).not.toContain(DIRECT);
+    }
+    expect(toolOutput(model, "prepare-member")).toContain(MEMBER);
 
     // The person replies in the DM's thread: today that reply is not routed
     // anywhere, and nothing new is posted or started.
@@ -447,9 +452,12 @@ describe("Slack bot direct messages end to end", () => {
     const [inbox] = await admin<{ count: number }[]>`
       select count(*)::int as count from slack_interaction_inbox where slack_channel_id = ${DIRECT}`;
     console.log("[slack-dm-e2e] reply inbox rows", inbox!.count);
+    // The reply is accepted and processed, not dropped at intake.
+    expect(inbox!.count).toBeGreaterThanOrEqual(1);
     let drained = 0;
     while (drained < 10 && (await drainSlackInteractionsOnce(routeDeps))) drained += 1;
     console.log("[slack-dm-e2e] drained", drained);
+    expect(drained).toBeGreaterThan(0);
     const sessionsAfter = await admin<{ count: number }[]>`
       select count(*)::int as count from sessions where workspace_id = ${workspaceId}`;
     expect(sessionsAfter[0]!.count).toBe(sessionsBefore[0]!.count);

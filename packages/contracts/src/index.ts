@@ -1641,8 +1641,9 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
 export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
 
 /**
- * Connector-wide tools are explicit-only except prepared bot sending. Ordinary
- * chats may select the bot's explicit channel without borrowing a personal
+ * Connector-wide tools are explicit-only except prepared bot sending and the
+ * channel and people lists it needs to choose a destination. Ordinary chats may
+ * select the bot's explicit channel or person without borrowing a personal
  * account; accepted turn/task policies and permission ceilings remain fixed.
  * The first-party MCP lists the selected bot tools only while the workspace has
  * a Slack bot available, and an attended bot send follows the person's own
@@ -1659,6 +1660,7 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("reddit_") &&
     (!name.startsWith("slack_bot_") ||
       name === "slack_bot_list_channels" ||
+      name === "slack_bot_list_users" ||
       name === "slack_bot_prepare_message" ||
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.

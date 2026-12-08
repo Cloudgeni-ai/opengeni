@@ -251,12 +251,13 @@ describe("organization bot posting from ordinary chats", () => {
     ).toString();
     expect(prepared).toMatchObject({
       identity: "organization_bot",
-      channelId: DIRECT,
-      userId: "U0MEMBER1",
+      // The DM's conversation id stays server-side; the model sees the person.
+      channelId: "U0MEMBER1",
       threadTimestamp: null,
       text: `The nightly import failed.\n\n<${chatUrl}|Open in Opengeni>`,
       sent: false,
     });
+    expect(JSON.stringify(prepared)).not.toContain(DIRECT);
     // The person is checked and the DM opened while preparing; nothing is posted.
     expect(slack.calls.map((call) => call.method)).toEqual(
       expect.arrayContaining(["users.info", "conversations.open"]),
@@ -289,10 +290,11 @@ describe("organization bot posting from ordinary chats", () => {
     // A reply in the DM's thread carries no second link.
     const reply = await prepare({ threadTimestamp: posted.timestamp! });
     expect(reply).toMatchObject({
-      channelId: DIRECT,
+      channelId: "U0MEMBER1",
       threadTimestamp: posted.timestamp,
       text: "The nightly import failed.",
     });
+    expect(slack.committedPosts).toHaveLength(1);
   });
 
   test("bots, deactivated people and people outside the Slack workspace are refused", async () => {
@@ -306,12 +308,21 @@ describe("organization bot posting from ordinary chats", () => {
         U0EXTERN1: slackPerson("U0EXTERN1", { team_id: "T0OTHERORG" }),
         U0STRANGE: slackPerson("U0STRANGE", { is_stranger: true }),
         W0NOTEAM1: slackPerson("W0NOTEAM1", { team_id: undefined }),
+        // Enterprise Grid: home workspace elsewhere, listed in this one or not.
+        W0GRIDUSR: slackPerson("W0GRIDUSR", {
+          team_id: "T0SIBLING",
+          enterprise_user: { id: "W0GRIDUSR", teams: ["T_OPEN_GENI", "T0SIBLING"] },
+        }),
+        W0GRIDOUT: slackPerson("W0GRIDOUT", {
+          team_id: "T0SIBLING",
+          enterprise_user: { id: "W0GRIDOUT", teams: ["T0SIBLING"] },
+        }),
         U0GUEST01: slackPerson("U0GUEST01", { is_restricted: true }),
       },
     });
     const f = await fixture(slack);
     await f.setAccess(true);
-    const prepare = (userId: string) =>
+    const prepare = (userId: string, text = "Heads up") =>
       prepareSlackBotPost({
         db: client.db,
         settings,
@@ -319,17 +330,25 @@ describe("organization bot posting from ordinary chats", () => {
         grant: f.grant,
         sessionId: f.session.id,
         userId,
-        text: "Heads up",
+        text,
       });
+    // An over-long message is refused before Slack is asked anything.
+    const callsBefore = slack.calls.length;
+    await expect(prepare("U0GUEST01", "x".repeat(40_000))).rejects.toThrow(
+      "Shorten the message by",
+    );
+    expect(slack.calls).toHaveLength(callsBefore);
     await expect(prepare("U0BOT0001")).rejects.toThrow("is an app or bot in Slack");
     await expect(prepare("U0APP0001")).rejects.toThrow("is an app or bot in Slack");
     await expect(prepare("U0GONE001")).rejects.toThrow("is deactivated in Slack");
-    for (const outsider of ["U0EXTERN1", "U0STRANGE", "W0NOTEAM1"]) {
+    for (const outsider of ["U0EXTERN1", "U0STRANGE", "W0NOTEAM1", "W0GRIDOUT"]) {
       await expect(prepare(outsider)).rejects.toThrow("is not a member of this Slack workspace");
     }
     expect(slack.calls.some((call) => call.method === "conversations.open")).toBe(false);
-    // A guest is still a member of the workspace.
-    expect(await prepare("U0GUEST01")).toMatchObject({ channelId: DIRECT, userId: "U0GUEST01" });
+    // A guest is still a member of the workspace, and so is a Grid member
+    // whose home workspace is a sibling.
+    expect(await prepare("U0GUEST01")).toMatchObject({ channelId: "U0GUEST01" });
+    expect(await prepare("W0GRIDUSR")).toMatchObject({ channelId: "W0GRIDUSR" });
     await expect(
       prepareSlackBotPost({
         db: client.db,
