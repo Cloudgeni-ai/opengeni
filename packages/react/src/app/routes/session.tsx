@@ -135,6 +135,7 @@ import {
   MessageTimeline,
   ToolReviewHistoryProvider,
   SessionChrome,
+  SessionWaitLine,
   KnowledgeActivityProvider,
   LearningRefusalActionsProvider,
   OpenGeniLinkProvider,
@@ -4944,6 +4945,11 @@ function SessionChatPane(props: {
                                   </LazyPart>
                                 </div>
                               ) : null}
+                              {/* The agent's wait closes the conversation, where it wraps in full. */}
+                              {admissionControl.state === "active" &&
+                              sessionInputWait(props.session) ? (
+                                <SessionWaitLine wait={sessionInputWait(props.session)!} />
+                              ) : null}
                             </>
                           }
                           turnSummary={{ rolling: true }}
@@ -5193,8 +5199,7 @@ function SessionChatPane(props: {
               ) : null}
               <SessionChrome
                 sessionStatus={props.session.status}
-                // Same rule as the header's Waiting badge, plus the merged admission control.
-                wait={admissionControl.state === "active" ? sessionInputWait(props.session) : null}
+                // The wait shows as the timeline's closing line (SessionWaitLine), not here.
                 onOpenSession={props.onOpenSession}
                 queue={props.queue}
                 composer={terminal ? undefined : composer}

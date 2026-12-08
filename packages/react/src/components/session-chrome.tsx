@@ -937,7 +937,8 @@ function SessionChromeView({
         ),
       });
     }
-    if (record && goalState) {
+    // A finished goal needs nothing from the person; its landmark stays in the transcript.
+    if (record && goalState && goalState !== "completed") {
       const waiting =
         goalState === "waiting" ||
         goalState === "blocked" ||
@@ -2139,6 +2140,37 @@ function WaitPanel({ view }: { view: SessionChromeWaitPresentation }) {
           </p>
         </details>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * The agent's wait as the conversation's closing line, under its last message.
+ * The reason wraps here instead of truncating in the row above the composer.
+ */
+export function SessionWaitLine({ wait }: { wait: SessionChromeWait }) {
+  const t = useOpenGeniText();
+  const now = useWaitClock(wait.deadlineAt);
+  const view = sessionChromeWaitPresentation(t, wait, now);
+  return (
+    <div
+      role="status"
+      data-og-session-wait-line=""
+      className="flex items-start gap-2 py-1 text-og-sm leading-5 text-og-fg-muted"
+    >
+      <Clock3Icon className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+      <div className="min-w-0 space-y-0.5">
+        <p className="text-og-fg">{view.headline}</p>
+        <p className="text-og-xs leading-4">{view.detail}</p>
+        {view.verboseReason ? (
+          <details className="text-og-xs">
+            <summary className="cursor-pointer">{t("sessionChrome.waitDetails")}</summary>
+            <p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap break-words">
+              {view.verboseReason}
+            </p>
+          </details>
+        ) : null}
+      </div>
     </div>
   );
 }

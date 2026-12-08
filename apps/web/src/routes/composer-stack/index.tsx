@@ -12,6 +12,7 @@
 import {
   MessageTimeline,
   SessionChrome,
+  SessionWaitLine,
   timelineLivePause,
   type AgentMessageItem,
   type ComposerState,
@@ -77,14 +78,20 @@ export function ComposerStackPreviewRoute() {
           pause={timelineLivePause(session.effectiveControl)}
           turnSummary={{ rolling: true }}
           renderMessageActions={renderPreviewMessageActions}
-          trailingState={skillReview ? <PreviewSkillReview kind={skillReview} /> : undefined}
+          trailingState={
+            <>
+              {skillReview ? <PreviewSkillReview kind={skillReview} /> : null}
+              {pendingWake && session.inputWait ? (
+                <SessionWaitLine wait={session.inputWait} />
+              ) : null}
+            </>
+          }
         />
       </div>
       <div className="mb-1 w-full shrink-0 px-4 has-[>div:empty]:hidden sm:px-6">
         <div className="mx-auto w-full max-w-3xl" data-preview-status="">
           <SessionChrome
             sessionStatus={session.status}
-            wait={session.inputWait && session.status === "idle" ? session.inputWait : null}
             queue={queue}
             composer={composer}
             goal={goal}

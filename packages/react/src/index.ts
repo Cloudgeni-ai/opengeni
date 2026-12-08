@@ -235,6 +235,7 @@ export {
   sessionChromeGoalPillExplanation,
   sessionChromeGoalPillLabel,
   sessionChromeGoalPillState,
+  SessionWaitLine,
 } from "./components/session-chrome";
 export type {
   SessionChromeAgentsSignal,
