@@ -71054,7 +71054,16 @@ export type SandboxCheckpointArtifactState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
   | "deleted";
+
+/**
+ * A checkpoint whose deletion this deployment's credential refuses (its Modal
+ * binding belongs to another workspace or environment) becomes delete_fenced
+ * on the settle that reaches this many delete attempts, and GC stops claiming
+ * it (migration 1934 holds the same number).
+ */
+export const SANDBOX_CHECKPOINT_DELETE_FENCE_ATTEMPTS = 5;
 
 export type SandboxCheckpointArtifactRegistration = {
   id: string;
@@ -71253,7 +71262,9 @@ export async function registerSandboxCheckpointArtifact(
           }
           if (
             input.registrationIdentity === "provider_object" &&
-            (row.state === "delete_pending" || row.state === "delete_failed")
+            (row.state === "delete_pending" ||
+              row.state === "delete_failed" ||
+              row.state === "delete_fenced")
           ) {
             await scopedDb.execute(sql`
               update sandbox_checkpoint_artifacts set
@@ -71264,7 +71275,7 @@ export async function registerSandboxCheckpointArtifact(
                 last_delete_error = null,
                 updated_at = now()
               where id = ${row.id}
-                and state in ('delete_pending', 'delete_failed')
+                and state in ('delete_pending', 'delete_failed', 'delete_fenced')
             `);
             return { id: row.id, state: "candidate", objectId: row.object_id };
           }
@@ -71430,6 +71441,7 @@ export const SANDBOX_CHECKPOINT_ARTIFACT_STATES = [
   "delete_pending",
   "deleting",
   "delete_failed",
+  "delete_fenced",
   "deleted",
 ] as const satisfies readonly SandboxCheckpointArtifactState[];
 

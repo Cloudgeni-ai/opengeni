@@ -1570,8 +1570,8 @@ spec:
             headline: 'Old sandbox checkpoint cannot be deleted'
             value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) stuck'
             user_impact: 'No user impact; leftover checkpoints cost storage.'
-            next_step: 'Often expected after credential rotation; check the artifact binding and deletion error, and never delete it with other credentials.'
-            description: A provider-bound checkpoint deletion has failed for 15m. Credential/workspace rotation is a common intentional fence; inspect the artifact binding and deletion error instead of deleting under ambient credentials.
+            next_step: 'Check the artifact binding and deletion error, and never delete it with other credentials.'
+            description: A provider-bound checkpoint deletion has failed for 15m. A checkpoint whose binding this deployment's credential does not own stops retrying after 5 refusals (state delete_fenced, not alerted) and is resolved by the owner-only resolve_fenced_sandbox_checkpoint_artifacts_v1 (docs/compute-backend.md); anything still failing here is another error. Inspect the binding and deletion error instead of deleting under ambient credentials.
         - alert: OpenGeniRetainedProcessTerminalOwnerBacklog
           expr: sum(opengeni:retained_processes_terminal_owner_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 15m

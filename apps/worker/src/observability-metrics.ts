@@ -1857,6 +1857,7 @@ export type SandboxCheckpointArtifactMetricState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
   | "deleted";
 
 export function recordSandboxCheckpointArtifactGauges(
@@ -1870,6 +1871,7 @@ export function recordSandboxCheckpointArtifactGauges(
     "delete_pending",
     "deleting",
     "delete_failed",
+    "delete_fenced",
     "deleted",
   ] as const) {
     observability.setGauge({
@@ -1886,6 +1888,7 @@ export type SandboxCheckpointArtifactOutcome =
   | "claimed"
   | "deleted"
   | "delete_failed"
+  | "delete_fenced"
   | "tombstone_pruned";
 
 export function recordSandboxCheckpointArtifactOutcome(

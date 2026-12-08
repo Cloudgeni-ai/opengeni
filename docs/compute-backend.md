@@ -210,6 +210,24 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+- **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
+  Modal snapshot only through a credential whose workspace and environment
+  match the binding the checkpoint was made under; otherwise it refuses
+  (`ModalCheckpointBindingFencedError`), because another deployment's
+  credential may own the object. When that refusal comes on the fifth or a
+  later delete attempt, the checkpoint becomes `delete_fenced` (migration
+  1934): GC stops claiming
+  it, the refusal stays in `last_delete_error`, and the
+  `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
+  `delete_failed`, resolves. This happens after a credential or environment
+  move, such as staging's move off the shared Modal environment `main`.
+  The migration owner resolves such checkpoints with
+  `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
+  resolution, note, artifact_ids)`, which only the owner can run:
+  `'requeue'` hands them back to GC once this deployment's credential owns
+  the binding again, and `'deleted'` records that an operator deleted the
+  objects with the credential that owns them, so the ledger prunes them
+  like other deleted checkpoints. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,
