@@ -43,11 +43,18 @@ const CUSTOMER_CAPACITY_REASONS = new Set([
  * add a payment method (HTTP 403 with that structured type).
  * `key_limit_exceeded`: the customer's own OpenRouter key reached the credit or
  * budget limit the customer set on it (HTTP 403).
+ * `credits_exhausted`: the customer's own provider account has no credits
+ * left or reached the spend limit it set. Claude answers both with HTTP 400
+ * `invalid_request_error` ("Your credit balance is too low…", "You have
+ * reached your specified API usage limits…"), a status that otherwise reads
+ * as our own malformed request. Credits come back only when the customer
+ * adds them, so every capacity-wait recheck meets the same refusal.
  */
 export const PROVIDER_ACCOUNT_REFUSALS = [
   "byok_capacity_restricted",
   "customer_verification_required",
   "key_limit_exceeded",
+  "credits_exhausted",
 ] as const;
 export type ProviderAccountRefusal = (typeof PROVIDER_ACCOUNT_REFUSALS)[number];
 export function isProviderAccountRefusal(value: unknown): value is ProviderAccountRefusal {
