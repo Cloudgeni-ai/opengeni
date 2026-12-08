@@ -29,7 +29,7 @@ export const SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE =
 
 /** Shown when a deployment that creates new accounts only with Microsoft refuses another method. */
 export const SIGNUP_MICROSOFT_ONLY_MESSAGE =
-  "New accounts here are created with Microsoft. Use Sign in with Microsoft.";
+  "Create your account with Sign in with Microsoft.";
 
 /** Entra ID single sign-on refused another method (Require SSO, or Microsoft no longer confirms the person). */
 export const SSO_REQUIRED_CODE = "SSO_REQUIRED";
