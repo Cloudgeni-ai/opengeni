@@ -161,8 +161,8 @@ for making them yourself.
    cluster issuer works, or `generatedSecrets` makes one valid for 10
    years, for the name at the time. To replace a generated one, or after
    the release, namespace or `apiTls.host` changes: delete the Secret, run
-   `helm upgrade`, then `kubectl rollout restart` compute-control, the API
-   and both workers, which read it only at start.
+   `helm upgrade`, then `kubectl rollout restart` compute-control, the API,
+   both workers and any runner pools, which read it only at start.
 6. **Agent links** ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md),
    [agent links](agent-link.md)). Each host keeps one link to its team's
    agent gateway, the Opengeni API's public WSS endpoint, with a token the

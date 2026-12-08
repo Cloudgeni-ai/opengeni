@@ -426,25 +426,27 @@ export function planSecretWrites(plan, existing) {
       const team = keys.opengeniTeam;
       const fix = `put a line "${team} <key>" in Secret ${keys.secret} and the same key as OPENGENI_COMPUTE_API_KEY in Opengeni's runtime Secret (compute/docs/operations.md, The control service, step 2)`;
       const list = current(keys.secret)[keys.key];
-      const listed = list
-        ?.split("\n")
+      // Every key of the team: a rotation lists the old and the new one.
+      const listed = (list ?? "")
+        .split("\n")
         .map((line) => line.trim().split(/\s+/u))
-        .find(([name]) => name === team)?.[1];
+        .filter(([name, key]) => name === team && key)
+        .map(([, key]) => key);
       const runtimeKey = current(runtime?.secret).OPENGENI_COMPUTE_API_KEY;
       if (list === undefined && !runtime) {
         throw new Error(
           `Opengeni's runtime Secret is managed outside the chart, so the chart cannot give it a compute key: ${fix}.`,
         );
       }
-      if (list !== undefined && listed === undefined) {
+      if (list !== undefined && listed.length === 0) {
         throw new Error(`Secret ${keys.secret} has no key of the ${team} team: ${fix}.`);
       }
-      if (listed !== undefined && runtimeKey !== undefined && listed !== runtimeKey) {
+      if (listed.length > 0 && runtimeKey !== undefined && !listed.includes(runtimeKey)) {
         throw new Error(
-          `The ${team} key in Secret ${keys.secret} differs from OPENGENI_COMPUTE_API_KEY in ${runtime.secret}: make them the same.`,
+          `OPENGENI_COMPUTE_API_KEY in ${runtime.secret} is not a ${team} key in Secret ${keys.secret}: ${fix}.`,
         );
       }
-      const own = listed ?? runtimeKey ?? randomHex();
+      const own = runtimeKey ?? listed[0] ?? randomHex();
       want(
         keys.secret,
         keys.key,

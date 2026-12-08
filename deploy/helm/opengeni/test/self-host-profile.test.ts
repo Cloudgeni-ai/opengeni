@@ -590,7 +590,14 @@ describe("generated secrets", () => {
         "compute-keys": { keys: "opengeni one" },
         runtime: { OPENGENI_COMPUTE_API_KEY: "two" },
       }),
-    ).toThrow("differs from OPENGENI_COMPUTE_API_KEY");
+    ).toThrow("is not a opengeni key");
+    // Mid-rotation: the list holds the old and the new key, the runtime the new.
+    const rotating = planSecretWrites(compute, {
+      "compute-keys": { keys: "opengeni old\nopengeni new\noperator op" },
+      runtime: { OPENGENI_COMPUTE_API_KEY: "new" },
+    });
+    expect(rotating["compute-keys"]).toBeUndefined();
+    expect(rotating.runtime?.OPENGENI_COMPUTE_API_KEY).toBeUndefined();
   });
 
   test("a runtime Secret outside the chart gets no key it could not deliver", () => {
