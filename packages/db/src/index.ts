@@ -39351,14 +39351,15 @@ function scheduledRunFoldPage(input: {
   activity: boolean;
   /**
    * Walk ordinary chats down the event cursor's activity index, looking each
-   * session up by key, as an unfiltered unfolded page does. A join lets the
-   * planner drive from sessions and sort the whole workspace instead.
+   * session up by key, as an unfiltered unfolded page does (and also under an
+   * activity window, which `walkBound` checks on the cursor row). A join lets
+   * the planner drive from sessions and sort the whole workspace instead.
    */
   activityFirst: boolean;
   /**
-   * Plain column bounds `matching` already implies (an upper date bound): the
-   * walk applies them on its own, so the run index skips runs they exclude
-   * before any row-level check.
+   * Plain column bounds `matching` already implies (a date window): the walks
+   * apply them on their own, so an index skips rows they exclude before any
+   * row-level check.
    */
   walkBound?: SQL | undefined;
   keys: readonly SessionListSortKey[];
@@ -39396,6 +39397,7 @@ function scheduledRunFoldPage(input: {
       from ${input.activity && input.activityFirst ? scheduledRunFoldActivityFirstSource() : source.from}
       where ${source.workspaceId} = ${input.workspaceId}::uuid
         and ${source.taskId} is null
+        and ${input.walkBound ?? sql`true`}
         and ${input.matching}
         and ${cursor}
       order by ${sql.join(order, sql`, `)}
@@ -39503,17 +39505,35 @@ function scheduledRunFoldHeads(input: {
  */
 async function scheduledRunCounts(
   tx: Database,
-  input: { matching: SQL; taskIds: readonly string[] },
+  input: {
+    workspaceId: string;
+    matching: SQL;
+    taskIds: readonly string[];
+    /**
+     * The page's activity window as plain `session_event_cursors` conditions.
+     * With one, runs are counted from the cursor's runs index (1915), which
+     * checks it in the index, instead of looking up each run's activity.
+     */
+    activityWindow?: SQL | undefined;
+  },
 ): Promise<Map<string, { count: number; truncated?: true }>> {
   const counts = new Map<string, { count: number; truncated?: true }>();
   if (input.taskIds.length === 0) return counts;
+  const taskRuns = input.activityWindow
+    ? sql`select 1
+        from ${scheduledRunFoldActivityFirstSource()}
+        where ${schema.sessionEventCursors.workspaceId} = ${input.workspaceId}::uuid
+          and ${schema.sessionEventCursors.scheduledTaskId} = fold_task.task_id
+          and ${input.activityWindow}
+          and ${input.matching}`
+    : sql`select 1
+        from ${schema.sessions}
+        where ${sessionScheduledTaskIdSql} = fold_task.task_id
+          and ${input.matching}`;
   const rows = await tx.execute<{ task_id: string; runs: number }>(sql`
     select fold_task.task_id, (
       select count(*)::integer from (
-        select 1
-        from ${schema.sessions}
-        where ${sessionScheduledTaskIdSql} = fold_task.task_id
-          and ${input.matching}
+        ${taskRuns}
         limit ${SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT + 1}
       ) counted
     ) as runs
@@ -40359,7 +40379,9 @@ async function readSessionListForSubject(
         // A specific session, branch, project or indexed text search can be
         // much sparser than the workspace's activity. A short literal with no
         // usable trigram instead walks activity in order and stops at one page.
-        const activityFirst =
+        // An activity window ("Older") also walks activity in order when it is
+        // the only narrowing: a fold applies it as a plain cursor condition.
+        const activityWindowOnly =
           sortBy === "updatedAt" &&
           (archiveMode === "active" || (archiveMode === "all" && searchWords.length > 0)) &&
           !options.authorizationScope &&
@@ -40372,15 +40394,28 @@ async function readSessionListForSubject(
           !options.createdBy &&
           !options.createdFrom &&
           !options.createdBefore &&
-          !options.updatedFrom &&
-          !options.updatedBefore &&
           !options.scopeSubjectId &&
           !options.mineOnly &&
           !options.needsYouOnly &&
           !options.contentArchivedOnly;
+        const activityFirst = activityWindowOnly && !options.updatedFrom && !options.updatedBefore;
         // A folded page selects its ids in a subquery, which walks the same
         // index for its ordinary chats.
         const cursorFirst = activityFirst && !foldRuns;
+        // The activity window as plain cursor conditions (implied by the
+        // filters, which read activity through a per-row lookup), so a walk on
+        // a cursor index checks it in the index.
+        const activityWindow =
+          sortBy === "updatedAt"
+            ? and(
+                options.updatedFrom
+                  ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
+                  : undefined,
+                options.updatedBefore
+                  ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
+                  : undefined,
+              )
+            : undefined;
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40450,13 +40485,11 @@ async function readSessionListForSubject(
                   matching: foldMatching,
                   selective: foldSelective,
                   activity: sortBy === "updatedAt",
-                  activityFirst,
+                  activityFirst: activityWindowOnly,
                   walkBound: and(
                     // Activity is a plain column only where the walk reads the
                     // event cursor row (activity order).
-                    options.updatedBefore && sortBy === "updatedAt"
-                      ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
-                      : undefined,
+                    activityWindow,
                     options.createdBefore
                       ? lt(schema.sessions.createdAt, options.createdBefore)
                       : undefined,
@@ -40799,8 +40832,17 @@ async function readSessionListForSubject(
             if (taskId) taskIdByRow.set(row.session.id, taskId);
           }
           const counts = await scheduledRunCounts(tx, {
+            workspaceId,
             matching: foldMatching,
             taskIds: [...taskIdByRow.values()],
+            activityWindow: and(
+              options.updatedFrom
+                ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
+                : undefined,
+              options.updatedBefore
+                ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
+                : undefined,
+            ),
           });
           for (const [sessionId, taskId] of taskIdByRow)
             scheduledRunsBySessionId.set(sessionId, counts.get(taskId) ?? { count: 1 });
