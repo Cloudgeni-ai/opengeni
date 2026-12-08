@@ -447,11 +447,27 @@ export const PLATFORM_METER_LABELS: Record<SitePlatformMeter, string> = {
   sql_rows_read: "Rows read",
   sql_rows_written: "Rows written",
   storage_bytes: "Storage",
+  server_run_ms: "Server code time",
+  server_host_calls: "Server code calls",
+  server_outbound_bytes: "Server code traffic",
 };
 
-/** "1.2M", "640K", "980" for counts; "1.4 GB" for storage (GB = 10^9 bytes). */
+/**
+ * "1.2M", "640K", "980" for counts; "1.4 GB" for storage and traffic (GB =
+ * 10^9 bytes); "12 s", "4.5 min", "3.2 h" for server code time.
+ */
 export function formatPlatformAmount(meter: SitePlatformMeter, value: number): string {
-  if (meter === "storage_bytes") {
+  if (meter === "server_run_ms") {
+    const seconds = value / 1000;
+    const [amount, unit] =
+      seconds >= 3600
+        ? [seconds / 3600, "h"]
+        : seconds >= 60
+          ? [seconds / 60, "min"]
+          : [seconds, "s"];
+    return `${Number(amount.toFixed(amount < 10 ? 1 : 0))} ${unit}`;
+  }
+  if (meter === "storage_bytes" || meter === "server_outbound_bytes") {
     const units = ["B", "kB", "MB", "GB", "TB"];
     let amount = value;
     let unit = 0;

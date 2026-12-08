@@ -3,7 +3,8 @@ import { rawRows, withRlsContext, type Database } from "./database";
 
 /**
  * Site platform usage (migration 0790): gateway requests, Site SQL rows read
- * and written, and the Site SQL plus Site Data storage level, metered per
+ * and written, the Site SQL plus Site Data storage level, and app server code
+ * run time, calls and fetch bytes (migration 1895), metered per
  * workspace and month apart from model spend, plus deployment-global
  * per-month totals in eight shards and the Opengeni-wide monthly brake.
  *
@@ -22,6 +23,9 @@ export type SitePlatformUsageRecord = {
   sqlRowsWritten: number;
   storageBytes: number;
   storagePeakBytes: number;
+  serverRunMs: number;
+  serverHostCalls: number;
+  serverOutboundBytes: number;
   chargedMicros: number;
   shadowMicros: number;
   chargeSeq: number;
@@ -33,6 +37,9 @@ export type SitePlatformTotals = {
   sqlRowsRead: number;
   sqlRowsWritten: number;
   storageBytes: number;
+  serverRunMs: number;
+  serverHostCalls: number;
+  serverOutboundBytes: number;
 };
 
 export type SitePlatformBrakeRecord = {
@@ -72,13 +79,17 @@ type UsageRow = {
   sql_rows_written: unknown;
   storage_bytes: unknown;
   storage_peak_bytes: unknown;
+  server_run_ms: unknown;
+  server_host_calls: unknown;
+  server_outbound_bytes: unknown;
   charged_micros: unknown;
   shadow_micros: unknown;
   charge_seq: unknown;
 };
 
 const USAGE_COLUMNS = sql`period_start::text as period_start, requests, sql_rows_read,
-  sql_rows_written, storage_bytes, storage_peak_bytes, charged_micros, shadow_micros, charge_seq`;
+  sql_rows_written, storage_bytes, storage_peak_bytes, server_run_ms, server_host_calls,
+  server_outbound_bytes, charged_micros, shadow_micros, charge_seq`;
 
 function toUsage(row: UsageRow): SitePlatformUsageRecord {
   return {
@@ -88,6 +99,9 @@ function toUsage(row: UsageRow): SitePlatformUsageRecord {
     sqlRowsWritten: counter(row.sql_rows_written),
     storageBytes: counter(row.storage_bytes),
     storagePeakBytes: counter(row.storage_peak_bytes),
+    serverRunMs: counter(row.server_run_ms),
+    serverHostCalls: counter(row.server_host_calls),
+    serverOutboundBytes: counter(row.server_outbound_bytes),
     chargedMicros: counter(row.charged_micros),
     shadowMicros: counter(row.shadow_micros),
     chargeSeq: counter(row.charge_seq),
@@ -102,6 +116,10 @@ export type SitePlatformUsageChange = {
   requests?: number;
   sqlRowsRead?: number;
   sqlRowsWritten?: number;
+  /** App server code: wall-clock run time, calls back to Opengeni, fetch bytes. */
+  serverRunMs?: number;
+  serverHostCalls?: number;
+  serverOutboundBytes?: number;
   /** Recompute the workspace's storage level (after a Site SQL or Site Data write). */
   refreshStorage?: boolean;
   now?: Date;
@@ -122,6 +140,11 @@ export async function recordSitePlatformUsageInTransaction(
   const requests = Math.max(0, Math.trunc(change.requests ?? 0));
   const reads = Math.max(0, Math.trunc(change.sqlRowsRead ?? 0));
   const writes = Math.max(0, Math.trunc(change.sqlRowsWritten ?? 0));
+  const runMs = Math.max(0, Math.trunc(change.serverRunMs ?? 0));
+  const hostCalls = Math.max(0, Math.trunc(change.serverHostCalls ?? 0));
+  const outbound = Math.max(0, Math.trunc(change.serverOutboundBytes ?? 0));
+  const counted =
+    requests > 0 || reads > 0 || writes > 0 || runMs > 0 || hostCalls > 0 || outbound > 0;
   const [before] = await rawRows<UsageRow>(
     tx,
     sql`insert into site_platform_usage (workspace_id, account_id, period_start)
@@ -135,6 +158,12 @@ export async function recordSitePlatformUsageInTransaction(
           then 0 else site_platform_usage.sql_rows_written end,
         storage_peak_bytes = case when site_platform_usage.period_start < excluded.period_start
           then site_platform_usage.storage_bytes else site_platform_usage.storage_peak_bytes end,
+        server_run_ms = case when site_platform_usage.period_start < excluded.period_start
+          then 0 else site_platform_usage.server_run_ms end,
+        server_host_calls = case when site_platform_usage.period_start < excluded.period_start
+          then 0 else site_platform_usage.server_host_calls end,
+        server_outbound_bytes = case when site_platform_usage.period_start < excluded.period_start
+          then 0 else site_platform_usage.server_outbound_bytes end,
         charged_micros = case when site_platform_usage.period_start < excluded.period_start
           then 0 else site_platform_usage.charged_micros end,
         shadow_micros = case when site_platform_usage.period_start < excluded.period_start
@@ -161,6 +190,9 @@ export async function recordSitePlatformUsageInTransaction(
         requests = requests + ${requests},
         sql_rows_read = sql_rows_read + ${reads},
         sql_rows_written = sql_rows_written + ${writes},
+        server_run_ms = server_run_ms + ${runMs},
+        server_host_calls = server_host_calls + ${hostCalls},
+        server_outbound_bytes = server_outbound_bytes + ${outbound},
         storage_bytes = ${storage},
         storage_peak_bytes = greatest(storage_peak_bytes, ${storage}),
         updated_at = now()
@@ -168,18 +200,23 @@ export async function recordSitePlatformUsageInTransaction(
       returning ${USAGE_COLUMNS}`,
   );
   const storageDelta = storage - previousStorage;
-  if (requests > 0 || reads > 0 || writes > 0 || storageDelta !== 0) {
+  if (counted || storageDelta !== 0) {
     const shard = sitePlatformShard(scope.workspaceId);
     await enterPlatformLane(tx);
-    if (requests > 0 || reads > 0 || writes > 0)
+    if (counted)
       await tx.execute(
         sql`insert into site_platform_totals (period_start, shard, requests, sql_rows_read,
-            sql_rows_written)
-          values (${period}::date, ${shard}, ${requests}, ${reads}, ${writes})
+            sql_rows_written, server_run_ms, server_host_calls, server_outbound_bytes)
+          values (${period}::date, ${shard}, ${requests}, ${reads}, ${writes}, ${runMs},
+            ${hostCalls}, ${outbound})
           on conflict (period_start, shard) do update set
             requests = site_platform_totals.requests + excluded.requests,
             sql_rows_read = site_platform_totals.sql_rows_read + excluded.sql_rows_read,
             sql_rows_written = site_platform_totals.sql_rows_written + excluded.sql_rows_written,
+            server_run_ms = site_platform_totals.server_run_ms + excluded.server_run_ms,
+            server_host_calls = site_platform_totals.server_host_calls + excluded.server_host_calls,
+            server_outbound_bytes =
+              site_platform_totals.server_outbound_bytes + excluded.server_outbound_bytes,
             updated_at = now()`,
       );
     // The workspace's own level row (no shared row is locked here).
@@ -263,6 +300,9 @@ export async function readSitePlatformUsage(
       sqlRowsWritten: 0,
       storageBytes: storage,
       storagePeakBytes: storage,
+      serverRunMs: 0,
+      serverHostCalls: 0,
+      serverOutboundBytes: 0,
       chargedMicros: 0,
       shadowMicros: 0,
       chargeSeq: usage?.chargeSeq ?? 0,
@@ -345,11 +385,17 @@ export async function readSitePlatformTotals(
       requests: unknown;
       sql_rows_read: unknown;
       sql_rows_written: unknown;
+      server_run_ms: unknown;
+      server_host_calls: unknown;
+      server_outbound_bytes: unknown;
     }>(
       tx,
       sql`select coalesce(sum(requests), 0) as requests,
           coalesce(sum(sql_rows_read), 0) as sql_rows_read,
-          coalesce(sum(sql_rows_written), 0) as sql_rows_written
+          coalesce(sum(sql_rows_written), 0) as sql_rows_written,
+          coalesce(sum(server_run_ms), 0) as server_run_ms,
+          coalesce(sum(server_host_calls), 0) as server_host_calls,
+          coalesce(sum(server_outbound_bytes), 0) as server_outbound_bytes
         from site_platform_totals where period_start = ${period}::date`,
     );
     const [storage] = await rawRows<{ bytes: unknown }>(
@@ -362,6 +408,9 @@ export async function readSitePlatformTotals(
       sqlRowsRead: counter(totals?.sql_rows_read),
       sqlRowsWritten: counter(totals?.sql_rows_written),
       storageBytes: counter(storage?.bytes),
+      serverRunMs: counter(totals?.server_run_ms),
+      serverHostCalls: counter(totals?.server_host_calls),
+      serverOutboundBytes: counter(totals?.server_outbound_bytes),
     };
   });
 }

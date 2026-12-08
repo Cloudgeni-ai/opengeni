@@ -30,6 +30,8 @@ import {
   AppServerHostRequest,
   AppServerManifest,
   AppServerOutboundRequest,
+  SITE_PLATFORM_BRAKE_ERROR_CODE,
+  SITE_PLATFORM_QUOTA_ERROR_CODE,
   SiteDataGetRequest,
   SiteDataQueryRequest,
   SiteDataWriteRequest,
@@ -44,6 +46,7 @@ import {
   type AppServerStatus,
   type AppServerTrigger,
   type AppServerViewer,
+  type SitePlatformMeter,
   type ToolGatewayIdentity,
 } from "@opengeni/contracts";
 import {
@@ -56,6 +59,7 @@ import {
   type ObjectStorageDependency,
 } from "@opengeni/core";
 import {
+  addAppServerRunOutboundBytes,
   claimAppServerHostCall,
   finishAppServerRun,
   getAppServerDeployment,
@@ -97,6 +101,13 @@ import {
   type SiteDataAuthority,
 } from "../site-data/service";
 import { signGatewayInternalRequest, siteSqlGatewayConfig } from "../site-sql/gateway";
+import { ApiHttpError } from "../http/api-error";
+import {
+  afterSitePlatformUsage,
+  requireSitePlatformOpen,
+  requireSitePlatformQuota,
+} from "../site-publishing/platform-usage";
+import { appServerStanding } from "./admission";
 import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../site-tool-routing";
 import { vaultProviderRegistryFor } from "../routes/vault-providers";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "./token";
@@ -143,6 +154,8 @@ export type AppServerErrorCode =
   | "rate_limited"
   | "unavailable"
   | "conflict"
+  /** The workspace's organization may not run server code, or its app usage is used up. */
+  | "payment_required"
   /** The tool itself reported an error. */
   | "tool_failed";
 
@@ -687,6 +700,72 @@ function issueText(issues: ReadonlyArray<{ path: readonly PropertyKey[]; message
     .join("; ");
 }
 
+/** The Site platform meters a run of server code adds to. */
+export const APP_SERVER_PLATFORM_METERS: readonly SitePlatformMeter[] = [
+  "server_run_ms",
+  "server_host_calls",
+  "server_outbound_bytes",
+];
+
+/**
+ * After a gateway refused a run without its code with 400 (a gateway that
+ * predates leaving it out, during a rolling upgrade), this process sends the
+ * code with every run for this long.
+ */
+export const APP_SERVER_INLINE_CODE_MS = 5 * 60_000;
+let inlineCodeUntil = 0;
+
+/** Send the code with every run again from now on in this process (tests). */
+export function resetAppServerInlineCode(): void {
+  inlineCodeUntil = 0;
+}
+
+/** Whether a gateway's answer to a run without its code asks for the code (nothing ran). */
+export function appServerGatewayNeedsCode(status: number): boolean {
+  return status === 409 || status === 400;
+}
+
+/**
+ * Whether the workspace may start a run of server code at all: the
+ * Opengeni-wide platform brake is released, the organization has the paid or
+ * card-verified standing compute uses (admission.ts), and, in credits mode,
+ * the workspace's app usage allowance for server code isn't used up without
+ * credits to pay for more. Checked before the run is started or counted.
+ */
+export async function admitAppServerRun(
+  deps: AppServerDeps,
+  scope: { accountId: string; workspaceId: string },
+): Promise<void> {
+  try {
+    await requireSitePlatformOpen(deps, "app_server");
+    await requireSitePlatformQuota(deps, scope, APP_SERVER_PLATFORM_METERS);
+  } catch (error) {
+    if (error instanceof ApiHttpError && error.details?.code === SITE_PLATFORM_BRAKE_ERROR_CODE)
+      throw new AppServerError("unavailable", error.message, { reason: "platform_brake" });
+    if (error instanceof ApiHttpError && error.details?.code === SITE_PLATFORM_QUOTA_ERROR_CODE)
+      throw new AppServerError("payment_required", error.message, {
+        ...error.details,
+        reason: "app_usage_exhausted",
+      });
+    throw error;
+  }
+  const standing = await appServerStanding(deps, scope.accountId);
+  if (standing === "admitted") return;
+  if (standing === "unavailable")
+    throw new AppServerError(
+      "unavailable",
+      "This app's server code can't start right now. Try again shortly.",
+      { reason: "standing_unavailable", retryable: true },
+    );
+  throw new AppServerError(
+    "payment_required",
+    standing === "restricted"
+      ? "This app's server code can't run: its organization is restricted."
+      : "This app's server code runs only for organizations on a paid plan, with credits bought, or with a verified card. An organization owner can add a card in billing settings.",
+    { reason: standing === "restricted" ? "organization_restricted" : "standing_required" },
+  );
+}
+
 export type AppServerRunInput = {
   scope: { accountId: string; workspaceId: string };
   siteId: string;
@@ -731,6 +810,7 @@ export async function runAppServer(
     const member = subjectId ? await liveMemberGrant(deps, input.scope, subjectId) : null;
     if (!member) throw notPermitted();
   }
+  await admitAppServerRun(deps, input.scope);
   const runId = crypto.randomUUID();
   const startedAt = Date.now();
   const started = await startAppServerRun(
@@ -766,7 +846,6 @@ export async function runAppServer(
   try {
     // A paused deployer stops the code before it runs, not only its calls back.
     await runStateFor(deps, deployment, runId).authority;
-    const modules = await loadModules(storage, input.scope.workspaceId, manifest);
     const token = mintAppServerRunToken(deps.settings.sitesGatewaySecret!, {
       runId,
       accountId: input.scope.accountId,
@@ -783,12 +862,6 @@ export async function runAppServer(
       versionId: deployment.versionId,
       digest: manifest.digest,
       main: manifest.main,
-      modules: Object.fromEntries(
-        Object.entries(modules).map(([path, source]) => [
-          path,
-          Buffer.from(source, "utf8").toString("base64"),
-        ]),
-      ),
       context: {
         runId,
         appId: input.siteId,
@@ -806,16 +879,36 @@ export async function runAppServer(
         responseBytes: APP_SERVER_RESPONSE_BODY_MAX_BYTES,
       },
     };
-    const json = JSON.stringify(payload);
-    const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
-    try {
-      const response = await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
+    /** The code, path -> UTF-8 source in base64, read only when the gateway needs it. */
+    const encodedModules = async () =>
+      Object.fromEntries(
+        Object.entries(await loadModules(storage, input.scope.workspaceId, manifest)).map(
+          ([path, source]) => [path, Buffer.from(source, "utf8").toString("base64")],
+        ),
+      );
+    const signal = AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000);
+    const send = async (modules: Record<string, string> | undefined) => {
+      const json = JSON.stringify(modules ? { ...payload, modules } : payload);
+      const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
+      return await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
         method: "POST",
         headers: signed.headers,
         body: json,
         redirect: "manual",
-        signal: AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000),
+        signal,
       });
+    };
+    // The code goes along only when the gateway doesn't hold it (see
+    // appServerGatewayNeedsCode): the gateway runs nothing and answers 409
+    // `code_required`, or 400 from a gateway that predates leaving it out.
+    const inline = Date.now() < inlineCodeUntil ? await encodedModules() : undefined;
+    try {
+      let response = await send(inline);
+      if (!inline && appServerGatewayNeedsCode(response.status)) {
+        await response.body?.cancel();
+        if (response.status === 400) inlineCodeUntil = Date.now() + APP_SERVER_INLINE_CODE_MS;
+        response = await send(await encodedModules());
+      }
       if (response.ok) {
         // Bounded: the isolate's own limits are advisory, since the app's code runs there.
         const bytes = await readResponseBodyBounded(
@@ -833,6 +926,8 @@ export async function runAppServer(
             : `The app gateway answered HTTP ${response.status}`;
       }
     } catch (error) {
+      // The code couldn't be read: a refusal of the run, not a gateway failure.
+      if (error instanceof AppServerError) throw error;
       if (error instanceof DOMException && error.name === "TimeoutError")
         failure = "The app's server code did not answer in time";
       else if (error instanceof ResponseBodyLimitError)
@@ -844,7 +939,7 @@ export async function runAppServer(
   }
   const error = runError(result, failure);
   try {
-    await finishAppServerRun(
+    const usage = await finishAppServerRun(
       deps.db,
       input.scope,
       {
@@ -858,6 +953,7 @@ export async function runAppServer(
       },
       APP_SERVER_RUNS_KEPT_DAYS,
     );
+    if (usage) await afterSitePlatformUsage(deps, input.scope, usage);
   } catch (recordError) {
     console.warn("[app-server] could not record a run", {
       siteId: input.siteId,
@@ -1260,7 +1356,11 @@ export async function appServerOutboundFetch(
   manifest: AppServerManifest,
   input: unknown,
   app?: { siteId: string; versionId: string },
-  options: { mayUseSecrets?: () => Promise<boolean> } = {},
+  options: {
+    mayUseSecrets?: () => Promise<boolean>;
+    /** Meters the bytes sent and received once the fetch went out. */
+    meterBytes?: (bytes: number) => Promise<void>;
+  } = {},
 ): Promise<{ status: number; headers: Array<[string, string]>; bodyBase64: string }> {
   const request = parseWith(AppServerOutboundRequest, input);
   let url: URL;
@@ -1319,6 +1419,7 @@ export async function appServerOutboundFetch(
     redirect: "manual",
     signal: AbortSignal.timeout(APP_SERVER_FETCH_TIMEOUT_MS),
   };
+  const sentBytes = init.body ? (body?.byteLength ?? 0) : 0;
   let response: Response;
   try {
     response = deps.appServerOutboundFetch
@@ -1333,6 +1434,8 @@ export async function appServerOutboundFetch(
   } catch (error) {
     if (error instanceof DestinationPolicyError)
       throw forbidden(error.message, { reason: error.reason });
+    // The request may have gone out before the connection failed.
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError(
       "unavailable",
       error instanceof DOMException && error.name === "TimeoutError"
@@ -1348,12 +1451,16 @@ export async function appServerOutboundFetch(
       "App server fetch response",
     );
   } catch (error) {
-    if (error instanceof ResponseBodyLimitError)
+    if (error instanceof ResponseBodyLimitError) {
+      await options.meterBytes?.(sentBytes + APP_SERVER_FETCH_RESPONSE_MAX_BYTES);
       throw invalid(
         `The response from ${host} is over ${APP_SERVER_FETCH_RESPONSE_MAX_BYTES / 1024 / 1024} MB`,
       );
+    }
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError("unavailable", `${host} could not be read`);
   }
+  await options.meterBytes?.(sentBytes + bytes.byteLength);
   return {
     status: response.status,
     headers: [...response.headers].filter(([name]) => name.toLowerCase() !== "set-cookie") as Array<
@@ -1477,6 +1584,21 @@ export async function handleAppServerHostCall(
             mayUseSecrets: async () => {
               const viewer = await viewerGrant();
               return hasPermission(viewer.permissions, "secrets:use", viewer.permissionMode);
+            },
+            meterBytes: async (bytes) => {
+              try {
+                const usage = await addAppServerRunOutboundBytes(deps.db, scope, {
+                  runId: claims.runId,
+                  siteId: claims.siteId,
+                  bytes,
+                });
+                if (usage) await afterSitePlatformUsage(deps, scope, usage);
+              } catch (error) {
+                console.warn("[app-server] could not meter a fetch", {
+                  siteId: claims.siteId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
             },
           }),
         };

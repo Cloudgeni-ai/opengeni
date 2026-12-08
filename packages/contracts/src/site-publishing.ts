@@ -951,9 +951,21 @@ export const SitePlatformBillingMode = /* @__PURE__ */ defineSchema(() =>
 );
 export type SitePlatformBillingMode = z.infer<typeof SitePlatformBillingMode>;
 
-/** Gateway requests, Site SQL rows read and written, and Site SQL plus Site Data storage. */
+/**
+ * Gateway requests, Site SQL rows read and written, Site SQL plus Site Data
+ * storage, and app server code: run time (wall-clock milliseconds), calls
+ * back to Opengeni and fetch bytes sent and received.
+ */
 export const SitePlatformMeter = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["requests", "sql_rows_read", "sql_rows_written", "storage_bytes"]),
+  z.enum([
+    "requests",
+    "sql_rows_read",
+    "sql_rows_written",
+    "storage_bytes",
+    "server_run_ms",
+    "server_host_calls",
+    "server_outbound_bytes",
+  ]),
 );
 export type SitePlatformMeter = z.infer<typeof SitePlatformMeter>;
 

@@ -21,6 +21,7 @@ const STATUS: Record<AppServerErrorCode, number> = {
   rate_limited: 429,
   unavailable: 503,
   conflict: 409,
+  payment_required: 402,
   tool_failed: 502,
 };
 const PUBLIC_CODE: Record<AppServerErrorCode, ErrorCode> = {
@@ -30,6 +31,7 @@ const PUBLIC_CODE: Record<AppServerErrorCode, ErrorCode> = {
   rate_limited: "limit_exceeded",
   unavailable: "upstream_unavailable",
   conflict: "conflict",
+  payment_required: "payment_required",
   tool_failed: "upstream_unavailable",
 };
 

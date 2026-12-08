@@ -262,6 +262,11 @@ describe("App publishing helpers", () => {
     expect(viewAsVisitorUrl(saved)).toBeNull();
     expect(formatPlatformAmount("requests", 1_234_567)).toBe("1.2M");
     expect(formatPlatformAmount("storage_bytes", 1_400_000_000)).toBe("1.4 GB");
+    expect(formatPlatformAmount("server_outbound_bytes", 250_000_000)).toBe("250 MB");
+    expect(formatPlatformAmount("server_run_ms", 12_400)).toBe("12 s");
+    expect(formatPlatformAmount("server_run_ms", 270_000)).toBe("4.5 min");
+    expect(formatPlatformAmount("server_run_ms", 36_000_000)).toBe("10 h");
+    expect(formatPlatformAmount("server_host_calls", 1_000_000)).toBe("1M");
     const refusal = (status: number, code: string, detail: string) =>
       new OpenGeniApiError(
         status,
