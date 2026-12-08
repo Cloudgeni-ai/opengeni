@@ -278,10 +278,11 @@ export function applyComposerTextareaHeight(
 }
 
 /**
- * How long Pause stays after the work stops while a queued message follows.
- * Between a turn and that message, the session and its queue settle through
- * separate updates; this keeps Pause from blinking across that gap. With
- * nothing queued, Pause leaves with the work, so it never sits beside "Done".
+ * How long Pause stays after the work stops when a message was queued just
+ * before. Between a turn and that message, the session and its queue settle
+ * through separate updates; this keeps Pause from blinking across that gap.
+ * With nothing queued lately, Pause leaves with the work, so it never sits
+ * beside "Done".
  */
 const WORKING_CONTROLS_LINGER_MS = 1_000;
 const NO_ATTACHMENTS: UseFileAttachmentsResult["attachments"] = [];
@@ -351,10 +352,13 @@ export function useChatComposerController({
   // harmless, while a lingering "Queue message" would describe a Send that no
   // longer queues.
   const working = deliveryWorking;
+  // The queue empties as its message is admitted, often in the same update
+  // that ends `working`, so "a message follows" is the queue seen lately.
+  const queuedLately = useLingeringTrue(queuedAheadCount > 0, WORKING_CONTROLS_LINGER_MS);
   const workstreamWorking = useLingeringTrue(
     deliveryWorking || running,
     WORKING_CONTROLS_LINGER_MS,
-    queuedAheadCount > 0,
+    queuedLately,
   );
   const messages = useMemo(
     () => ({

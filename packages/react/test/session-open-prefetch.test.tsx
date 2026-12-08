@@ -284,7 +284,7 @@ describe("rail link read ahead", () => {
     );
     try {
       expect(hook.result.current.open).toEqual({});
-      hook.result.current.other.onPointerDown?.({ pointerType: "mouse" } as never);
+      hook.result.current.other.onPointerDown?.({ pointerType: "mouse", button: 0 } as never);
       expect(reads).toBe(1);
       prefetchSessionOpen(t, client, WORKSPACE_ID, other);
       expect(reads).toBe(1);
@@ -306,7 +306,7 @@ describe("rail link read ahead", () => {
       undefined,
     );
     try {
-      const touch = { pointerType: "touch" } as never;
+      const touch = { pointerType: "touch", button: 0 } as never;
       // A scroll: the finger lands on the row, then the browser cancels the pointer.
       hook.result.current.onPointerDown?.(touch);
       expect(reads).toBe(0);
@@ -314,6 +314,73 @@ describe("rail link read ahead", () => {
       hook.result.current.onPointerDown?.(touch);
       hook.result.current.onPointerUp?.(touch);
       expect(reads).toBe(1);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a right-click or a new-tab click reads nothing ahead", async () => {
+    let reads = 0;
+    const client = fakeClient({
+      getSession: async () => {
+        reads += 1;
+        return session(1);
+      },
+    });
+    const hook = await renderHook(
+      () => useSessionOpenPrefetch(client, WORKSPACE_ID, SESSION_ID, true),
+      undefined,
+    );
+    try {
+      hook.result.current.onPointerDown?.({ pointerType: "mouse", button: 2 } as never);
+      hook.result.current.onPointerDown?.({ pointerType: "mouse", button: 1 } as never);
+      hook.result.current.onPointerDown?.({
+        pointerType: "mouse",
+        button: 0,
+        metaKey: true,
+      } as never);
+      hook.result.current.onPointerDown?.({
+        pointerType: "mouse",
+        button: 0,
+        ctrlKey: true,
+      } as never);
+      expect(reads).toBe(0);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("resting on another link cancels the reads the last rest started", async () => {
+    const signals = new Map<string, AbortSignal | undefined>();
+    const client = fakeClient({
+      getSession: async (_workspaceId: string, sessionId: string, read?: GetSessionOptions) => {
+        signals.set(sessionId, read?.signal);
+        return session(1);
+      },
+    });
+    const other = "44444444-4444-4444-8444-444444444444";
+    const hook = await renderHook(
+      () => ({
+        first: useSessionOpenPrefetch(client, WORKSPACE_ID, SESSION_ID, true),
+        second: useSessionOpenPrefetch(client, WORKSPACE_ID, other, true),
+      }),
+      undefined,
+    );
+    try {
+      const mouse = { pointerType: "mouse" } as never;
+      hook.result.current.first.onPointerEnter?.(mouse);
+      await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      expect(signals.get(SESSION_ID)?.aborted).toBe(false);
+      hook.result.current.first.onPointerLeave?.();
+      hook.result.current.second.onPointerEnter?.(mouse);
+      await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      expect(signals.get(SESSION_ID)?.aborted).toBe(true);
+      expect(signals.get(other)?.aborted).toBe(false);
+      // A press keeps the second link's reads: the open is about to take them.
+      hook.result.current.second.onPointerDown?.({ pointerType: "mouse", button: 0 } as never);
+      hook.result.current.first.onPointerEnter?.(mouse);
+      await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      expect(signals.get(other)?.aborted).toBe(false);
     } finally {
       await hook.unmount();
     }

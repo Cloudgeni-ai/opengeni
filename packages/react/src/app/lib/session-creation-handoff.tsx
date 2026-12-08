@@ -27,9 +27,13 @@ export function creationHandoffReconciled(
 export function useCreationHandoffSeed<S extends { id: string }>(
   sessionId: string,
   handoffSession: S | null | undefined,
+  answered = false,
 ): S | null {
   const [retained, setRetained] = useState<S | null>(null);
   const current = handoffSession?.id === sessionId ? handoffSession : null;
   if (current && retained !== current) setRetained(current);
-  return current ?? (retained?.id === sessionId ? retained : null);
+  // Once the chat's own read has answered, or the page shows another chat,
+  // the creation snapshot is spent: coming back must never show it again.
+  else if (!current && retained && (answered || retained.id !== sessionId)) setRetained(null);
+  return current ?? (retained?.id === sessionId && !answered ? retained : null);
 }

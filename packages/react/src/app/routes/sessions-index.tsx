@@ -74,7 +74,6 @@ import {
   type ProjectAudience,
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
-import { LazyPart } from "../../components/lazy-part";
 import type { PendingFirstMessage } from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
 import { NewSessionDraftSyncNotice } from "../components/new-session-draft-sync-notice";
@@ -270,16 +269,14 @@ const CreditTopupPrompt = lazy(() =>
 );
 
 // The pending first message draws the chat's timeline, whose code belongs to
-// the chat page. It is fetched once this page is up, so Send never waits on it.
+// the chat page. It is fetched once this page is up, so Send never waits on it;
+// until it has loaded (or if it fails), Send keeps the form as before.
 type PendingFirstMessageModule = typeof import("../components/session/pending-first-message");
 let pendingFirstMessageModule: PendingFirstMessageModule | null = null;
 const loadPendingFirstMessage = () =>
   import("../components/session/pending-first-message").then(
     (module) => (pendingFirstMessageModule = module),
   );
-const LazyPendingFirstMessageView = lazy(async () => ({
-  default: (await loadPendingFirstMessage()).PendingFirstMessageView,
-}));
 
 export function SessionsIndexRoute({
   workspaceId,
@@ -693,8 +690,10 @@ function SessionsIndexRouteContent({
   const [submitting, setSubmitting] = useState(false);
   // The message just sent, shown in the chat layout while the chat is created.
   const [pendingFirstMessage, setPendingFirstMessage] = useState<PendingFirstMessage | null>(null);
+  const [pendingModule, setPendingModule] = useState(pendingFirstMessageModule);
   useEffect(() => {
-    void loadPendingFirstMessage().catch(() => undefined);
+    if (pendingFirstMessageModule) return;
+    void loadPendingFirstMessage().then(setPendingModule, () => undefined);
   }, []);
   // The new chat's usage limit: local to this composer (never the synced
   // draft or a remembered default), and only offered when the server can
@@ -2018,10 +2017,9 @@ function SessionsIndexRouteContent({
 
   // Sent: the message shows in the chat layout while the chat is created.
   // The composer below it is the chat's, empty and inert until it opens.
-  const PendingFirstMessageView =
-    pendingFirstMessageModule?.PendingFirstMessageView ?? LazyPendingFirstMessageView;
-  const pendingFirstMessageView = pendingFirstMessage ? (
-    <LazyPart onLoadFailure="hide">
+  const PendingFirstMessageView = pendingModule?.PendingFirstMessageView;
+  const pendingFirstMessageView =
+    pendingFirstMessage && PendingFirstMessageView ? (
       <PendingFirstMessageView
         message={pendingFirstMessage}
         renderComposer={(placeholder) => (
@@ -2045,8 +2043,7 @@ function SessionsIndexRouteContent({
           />
         )}
       />
-    </LazyPart>
-  ) : null;
+    ) : null;
 
   // The canvas parent is overflow-hidden, so this route owns its scrolling —
   // without it the page clips (recent sessions were unreachable below the fold).

@@ -48,12 +48,18 @@ function readKey(workspaceId: string, sessionId: string): string {
   return `${workspaceId}\u0000${sessionId}`;
 }
 
-/** Start this conversation's detail read now, for an open that may follow. */
+/**
+ * Start this conversation's detail read now, for an open that may follow.
+ * `signal` cancels a read nobody needs any more (the pointer moved on); an
+ * open that finds it cancelled reads again as usual.
+ */
 export function prefetchSessionDetail(
   client: SessionDetailSource,
   workspaceId: string,
   sessionId: string,
+  options: { signal?: AbortSignal | undefined } = {},
 ): void {
+  if (options.signal?.aborted) return;
   const now = Date.now();
   let scoped = prefetched.get(client);
   if (!scoped) {
@@ -73,6 +79,7 @@ export function prefetchSessionDetail(
   try {
     promise = client.getSession(workspaceId, sessionId, {
       fresh: true,
+      ...(options.signal ? { signal: options.signal } : {}),
       onRequestStart: (stamp) => markStarted(stamp),
     });
   } catch {
@@ -80,14 +87,23 @@ export function prefetchSessionDetail(
   }
   const entry: PrefetchedDetail = { promise, at: now, started };
   scoped.set(key, entry);
-  promise.catch(() => {
+  const forget = () => {
     if (scoped.get(key) === entry) scoped.delete(key);
-  });
+  };
+  promise.catch(forget);
+  // Released when it expires, not only when the next read ahead sweeps.
+  releaseAfter(SESSION_OPEN_PREFETCH_TTL_MS, forget);
   while (scoped.size > SESSION_OPEN_PREFETCH_LIMIT) {
     const oldest = scoped.keys().next().value;
     if (oldest === undefined) break;
     scoped.delete(oldest);
   }
+}
+
+/** Runs `release` after `ms`, without keeping a server or test process alive. */
+export function releaseAfter(ms: number, release: () => void): void {
+  const timer: unknown = setTimeout(release, ms);
+  (timer as { unref?: () => void }).unref?.();
 }
 
 function takePrefetchedSessionDetail(
@@ -133,7 +149,11 @@ function adoptPrefetchedDetail(
   );
   const signal = options.signal;
   if (!signal) return value;
-  if (signal.aborted) return Promise.reject(abortedError(signal));
+  if (signal.aborted) {
+    // Nobody waits on the read any more; its failure must not go unhandled.
+    value.catch(() => undefined);
+    return Promise.reject(abortedError(signal));
+  }
   return new Promise<Session>((resolve, reject) => {
     const abort = () => reject(abortedError(signal));
     signal.addEventListener("abort", abort, { once: true });

@@ -10145,6 +10145,45 @@ export function productLabelForModelId(modelId: string): string {
   return suffix.length > 0 ? `${family} ${suffix}` : family;
 }
 
+/**
+ * Compact product labels without the model family ("6 Luna").
+ *
+ * @deprecated The catalog no longer derives short labels: a chip showing only
+ * "6 Luna" doesn't say which model it is, so model chips fall back to the
+ * full `label`. Kept for existing importers of the published package.
+ */
+export function productShortLabelForModelId(modelId: string): string | null {
+  const slug = modelId.startsWith(CODEX_MODEL_ID_PREFIX)
+    ? modelId.slice(CODEX_MODEL_ID_PREFIX.length)
+    : modelId;
+  switch (slug) {
+    case "grok-4.7":
+      return "4.7";
+    case "gpt-5.6-sol":
+      return "5.6 Sol";
+    case "gpt-5.6-terra":
+      return "5.6 Terra";
+    case "gpt-5.6-luna":
+      return "5.6 Luna";
+    case "gpt-6-astra":
+      return "6 Astra";
+    case "gpt-6-sol":
+      return "6 Sol";
+    case "gpt-6-luna":
+      return "6 Luna";
+    case "gpt-6.1-sol":
+      return "6.1 Sol";
+    case "gpt-6.1-terra":
+      return "6.1 Terra";
+    case "gpt-6.2-astra":
+      return "6.2 Astra";
+    case "gpt-6.2-sol":
+      return "6.2 Sol";
+    default:
+      return null;
+  }
+}
+
 const BUILTIN_GPT56_MODEL_IDS = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] as const;
 
 function isBuiltinGpt56ModelId(modelId: string): boolean {

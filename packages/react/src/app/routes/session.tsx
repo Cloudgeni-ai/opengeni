@@ -690,7 +690,11 @@ export function SessionRoute({
   const humanInput = useHumanInputRequests(sessionId, { events });
   // The handoff's session stays the seed until the detail read answers, also
   // after the app retires the handoff, unless that read failed.
-  const handoffSeed = useCreationHandoffSeed(sessionId, creationHandoff?.session);
+  const handoffSeed = useCreationHandoffSeed(
+    sessionId,
+    creationHandoff?.session,
+    fetchedSession?.id === sessionId,
+  );
   const sessionSeed =
     fetchedSession ?? creationHandoff?.session ?? (loadError ? null : handoffSeed);
   const session = useMemo(

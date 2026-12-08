@@ -16,38 +16,61 @@ let sessionEventsModule: SessionEventsModule | null = null;
  * goes down on it), both reads start right away, so the chat usually has its
  * content by the time the click lands. The chat takes each read once, within
  * a few seconds, instead of starting it again (see session-detail-read and
- * use-session-events); nothing is kept longer, and a read that failed is read
- * again by the open as usual.
+ * use-session-events); nothing is kept longer, and a read that failed or was
+ * cancelled is read again by the open as usual.
  */
 export function prefetchSessionOpen(
   t: OpenGeniText,
   client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
+  signal?: AbortSignal,
 ): void {
-  prefetchSessionDetail(client, workspaceId, sessionId);
+  const options = { signal };
+  prefetchSessionDetail(client, workspaceId, sessionId, options);
   if (sessionEventsModule) {
-    sessionEventsModule.prefetchLatestSessionWindow(t, client, workspaceId, sessionId);
+    sessionEventsModule.prefetchLatestSessionWindow(t, client, workspaceId, sessionId, options);
     return;
   }
   // The conversation hooks load with the chat page; this also warms them.
   void import("../../hooks/use-session-events")
     .then((module) => {
       sessionEventsModule = module;
-      module.prefetchLatestSessionWindow(t, client, workspaceId, sessionId);
+      module.prefetchLatestSessionWindow(t, client, workspaceId, sessionId, options);
     })
     .catch(() => {});
 }
 
 /** How long a mouse rests on a link before its chat is read ahead. */
-export const SESSION_OPEN_HOVER_INTENT_MS = 60;
+export const SESSION_OPEN_HOVER_INTENT_MS = 100;
 
 let pendingHover: { key: string; timer: ReturnType<typeof setTimeout> } | null = null;
+// The reads the last resting mouse started. Resting on another link cancels
+// them, so a slow pass down the list keeps at most one chat's reads going.
+let hoverReads: { key: string; controller: AbortController } | null = null;
 
 function cancelPendingHover(key?: string): void {
   if (!pendingHover || (key !== undefined && pendingHover.key !== key)) return;
   clearTimeout(pendingHover.timer);
   pendingHover = null;
+}
+
+function startHoverReads(key: string, start: (signal?: AbortSignal) => void): void {
+  if (hoverReads?.key === key) return;
+  hoverReads?.controller.abort();
+  const controller = new AbortController();
+  hoverReads = { key, controller };
+  start(controller.signal);
+}
+
+/** A press keeps the chat's reads: the open is about to take them. */
+function keepHoverReads(key: string): void {
+  if (hoverReads?.key === key) hoverReads = null;
+}
+
+/** A plain primary press that will open the link in this page. */
+function opensHere(event: PointerEvent<HTMLElement>): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
 }
 
 type SessionOpenPrefetchProps = {
@@ -60,10 +83,12 @@ type SessionOpenPrefetchProps = {
 /**
  * Pointer handlers for a link that opens `sessionId`. A mouse passing over the
  * list reads nothing; one that rests on a link for SESSION_OPEN_HOVER_INTENT_MS
- * starts the reads, and a press starts them at once. A finger starts them when
- * it lifts on the link, so scrolling the list reads nothing (a scroll cancels
- * the pointer before it lifts). Off when `enabled` is false (the chat is
- * already open, or the link opens something else).
+ * starts the reads, and resting on another link cancels them. A plain primary
+ * press starts them at once (a right-click, or a click that opens a new tab,
+ * reads nothing). A finger starts them when it lifts on the link, so
+ * scrolling the list reads nothing (a scroll cancels the pointer before it
+ * lifts). Off when `enabled` is false (the chat is already open, or the link
+ * opens something else).
  */
 export function useSessionOpenPrefetch(
   client: EmbeddedSessionClientLike<ChatClient>,
@@ -75,24 +100,29 @@ export function useSessionOpenPrefetch(
   return useMemo(() => {
     if (!enabled) return {};
     const key = `${workspaceId}\u0000${sessionId}`;
-    const start = () => prefetchSessionOpen(t, client, workspaceId, sessionId);
+    const start = (signal?: AbortSignal) =>
+      prefetchSessionOpen(t, client, workspaceId, sessionId, signal);
     return {
       onPointerEnter: (event) => {
         if (event.pointerType !== "mouse") return;
         cancelPendingHover();
         const timer = setTimeout(() => {
           if (pendingHover?.timer === timer) pendingHover = null;
-          start();
+          startHoverReads(key, start);
         }, SESSION_OPEN_HOVER_INTENT_MS);
         pendingHover = { key, timer };
       },
       onPointerLeave: () => cancelPendingHover(key),
       onPointerDown: (event) => {
         cancelPendingHover(key);
-        if (event.pointerType !== "touch") start();
+        if (event.pointerType === "touch" || !opensHere(event)) return;
+        keepHoverReads(key);
+        start();
       },
       onPointerUp: (event) => {
-        if (event.pointerType === "touch") start();
+        if (event.pointerType !== "touch" || !opensHere(event)) return;
+        keepHoverReads(key);
+        start();
       },
     };
   }, [client, enabled, sessionId, t, workspaceId]);

@@ -24,7 +24,7 @@ import type { TimelineItem, TurnStepsItem } from "../timeline/types";
 import type { EmbeddedSessionClientLike } from "../client";
 import { normalizeError } from "../lib/error-message";
 import { joinSessionDetailRead, sessionDetailReadMark } from "../lib/session-detail-read";
-import { SESSION_OPEN_PREFETCH_TTL_MS } from "../lib/session-detail-read";
+import { releaseAfter, SESSION_OPEN_PREFETCH_TTL_MS } from "../lib/session-detail-read";
 import {
   DEFAULT_TRANSIENT_READ_RETRY,
   transientReadRetryStep,
@@ -2801,13 +2801,16 @@ const openedWindows = new WeakMap<object, Map<string, number>>();
  * Read the conversation's newest window now, for an open that may follow (a
  * pointer resting on the chat's link). The open's first window load takes it
  * instead of reading the same rows again. Held in memory for a few seconds.
+ * `signal` cancels a read nobody needs any more; the open then reads its own.
  */
 export function prefetchLatestSessionWindow(
   t: OpenGeniText,
   client: EmbeddedSessionClientLike<ChatClient>,
   workspaceId: string,
   sessionId: string,
+  options: { signal?: AbortSignal | undefined } = {},
 ): void {
+  if (options.signal?.aborted) return;
   const now = Date.now();
   let scoped = prefetchedWindows.get(client);
   if (!scoped) {
@@ -2822,12 +2825,18 @@ export function prefetchLatestSessionWindow(
   if (scoped.has(key) || (opened !== undefined && now - opened <= SESSION_OPEN_PREFETCH_TTL_MS)) {
     return;
   }
-  const promise = loadEventWindow(t, client, workspaceId, sessionId, LATEST_WINDOW_OPTIONS);
+  const promise = loadEventWindow(t, client, workspaceId, sessionId, {
+    ...LATEST_WINDOW_OPTIONS,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
   const entry = { at: now, promise };
   scoped.set(key, entry);
-  promise.catch(() => {
+  const forget = () => {
     if (scoped.get(key) === entry) scoped.delete(key);
-  });
+  };
+  promise.catch(forget);
+  // Released when it expires, not only when the next read ahead sweeps.
+  releaseAfter(SESSION_OPEN_PREFETCH_TTL_MS, forget);
   while (scoped.size > SESSION_OPEN_PREFETCH_LIMIT) {
     const oldest = scoped.keys().next().value;
     if (oldest === undefined) break;
