@@ -79,7 +79,7 @@ END
 $migration$;
 
 CREATE FUNCTION mirror_session_opening_search() RETURNS trigger
-LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+LANGUAGE plpgsql AS $$
 DECLARE
   previous_pattern text;
   previous_maintenance text;
@@ -106,6 +106,16 @@ BEGIN
 END
 $$;
 REVOKE ALL ON FUNCTION mirror_session_opening_search() FROM PUBLIC;
+
+-- Owner routines can write sessions on an application connection. Do not
+-- resolve that caller's temporary relations before the canonical projection.
+DO $mirror_search_path$
+BEGIN
+  EXECUTE pg_catalog.format(
+    'ALTER FUNCTION mirror_session_opening_search() SET search_path = pg_catalog, %I, pg_temp',
+    current_schema());
+END
+$mirror_search_path$;
 
 CREATE TRIGGER sessions_opening_search_mirror
   AFTER INSERT OR UPDATE OF title, initial_message, account_id, workspace_id ON sessions

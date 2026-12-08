@@ -79,3 +79,19 @@ test("the restricted migration owner backfills earlier openings without overwrit
     await fixture.release();
   }
 }, 180_000);
+
+test("the opening mirror pins the actual data schema before temporary relations", async () => {
+  const fixture = await acquireRestrictedRuntimeTestDatabase("opening-mirror-path", "search_data");
+  if (!fixture) throw new Error("Opening-search migration requires real PostgreSQL");
+  try {
+    const [routine] = await fixture.admin<{ pinned: boolean }[]>`
+      select pg_catalog.format('search_path=pg_catalog, %I, pg_temp', n.nspname)
+        = any(p.proconfig) as pinned
+      from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
+      where n.nspname = ${fixture.schema} and p.proname = 'mirror_session_opening_search'
+    `;
+    expect(routine).toEqual({ pinned: true });
+  } finally {
+    await fixture.release();
+  }
+}, 180_000);
