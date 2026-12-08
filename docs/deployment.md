@@ -4737,7 +4737,9 @@ and credential renewal and refuse unsigned requests.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
    runtime Secret.
 
-The chart decides between steps 2 and 3 by looking up the live Deployments
+The chart decides between steps 2 and 3 by looking up the live Deployments,
+their pods and the runtime Secret, so the identity running `helm upgrade`
+needs to get Secrets and Deployments and list Pods in the namespace
 (`nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and
 `selfhosted.controlSignatures`, all `auto`). Renders without cluster access
 (`helm template`, Argo CD, Flux with offline rendering) look like a fresh

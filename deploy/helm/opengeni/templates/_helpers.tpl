@@ -661,6 +661,14 @@ while they drain. Chart tests substitute it.
 {{- $found | toJson -}}
 {{- end -}}
 
+{{/* opengeni.natsLivePods, looked up once per render. */}}
+{{- define "opengeni.natsLivePodsOnce" -}}
+{{- if not (hasKey . "opengeniNatsLivePods") -}}
+{{- $_ := set . "opengeniNatsLivePods" (include "opengeni.natsLivePods" .) -}}
+{{- end -}}
+{{- .opengeniNatsLivePods -}}
+{{- end -}}
+
 {{/*
 "true" when no pod of a release before per-component NATS users can still be
 running beside this one: a fresh install, or an upgrade where every live NATS
@@ -701,7 +709,7 @@ Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 {{- end -}}
 {{- /* Looked up only when about to switch; never once switched, so it never steps back. Pods that have stopped (evicted, node shutdown) hold no NATS login. */ -}}
 {{- if and $ready (not $alreadyOn) -}}
-{{- range $pod := include "opengeni.natsLivePods" . | fromJsonArray -}}
+{{- range $pod := include "opengeni.natsLivePodsOnce" . | fromJsonArray -}}
 {{- $annotations := ($pod.metadata).annotations | default dict -}}
 {{- $stopped := has (toString (($pod.status).phase)) (list "Succeeded" "Failed") -}}
 {{- if and (not $stopped) (not (and (eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true") (eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true"))) -}}
