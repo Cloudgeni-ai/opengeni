@@ -246,10 +246,9 @@ function withOrigin(uri: string, origin: string | null): string | null {
   try {
     const url = new URL(uri);
     if (!origin) return url.toString();
-    const replacement = new URL(origin);
-    url.protocol = replacement.protocol;
-    url.host = replacement.host;
-    return url.toString();
+    const replaced = new URL(origin);
+    replaced.pathname = url.pathname;
+    return replaced.toString();
   } catch {
     return null;
   }

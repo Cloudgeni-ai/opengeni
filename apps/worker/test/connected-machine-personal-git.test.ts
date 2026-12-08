@@ -53,7 +53,8 @@ function git(args: string[], env: Record<string, string>, input?: string, cwd?: 
     `[credential]\n\thelper = store --file=${store}\n[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n`,
   );
   const result = Bun.spawnSync(["git", ...args], {
-    ...(cwd ? { cwd } : {}),
+    // Outside any repository, so the checkout running the tests adds no config.
+    cwd: cwd ?? scratch,
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: home,
@@ -119,7 +120,7 @@ describe("Your GitHub for Git on a Connected Machine", () => {
   test("the person's commit identity rides the command's environment, not Git config", () => {
     expect(environment.OPENGENI_PERSONAL_GIT_NAME).toBe("octocat");
     expect(environment.OPENGENI_PERSONAL_GIT_EMAIL).toBe("1+octocat@users.noreply.github.com");
-    expect(git(["config", "--get", "user.email"], environment).stdout).toBe("");
+    expect(git(["config", "--get", "user.email"], environment, undefined, scratch).stdout).toBe("");
   });
 
   test("Git before 2.31 (no GIT_CONFIG_COUNT) still routes and authenticates through the broker", () => {
