@@ -3,9 +3,11 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  API_COMMAND_ENTRIES_MANIFEST,
   API_RUNTIME_EXTERNALS,
   API_RUNTIME_COMMAND_ENTRIES,
   API_RUNTIME_PACKAGE_SCRIPTS,
+  API_IMAGE_COMMAND_ENTRIES,
   API_PROCESS_COMMAND_EXTERNALS,
   API_PROCESS_SCRIPT_COMMANDS,
   BAKED_AGENT_DIRECTORY,
@@ -46,6 +48,43 @@ test("the Better Auth re-encryption command builds like the API process", async 
   for (const name of PACKAGE_ASSET_RUNTIME_EXTERNALS) {
     expect(API_PROCESS_COMMAND_EXTERNALS).toContain(name);
   }
+});
+
+test("the retention sweep builds like the API process, which ships sharp", async () => {
+  // It drops app SQL databases through apps/api's site-sql module, whose
+  // graph needs the API runtime's native image library.
+  const command = API_PROCESS_SCRIPT_COMMANDS.find(
+    ({ script }) => script === "db:sweep-organization-retention",
+  );
+  expect(command?.path).toBe("apps/api/src/sweep-organization-retention.ts");
+  expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("db:sweep-organization-retention");
+  const manifest = JSON.parse(await readFile(join(repositoryRoot, "package.json"), "utf8"));
+  expect(manifest.scripts["db:sweep-organization-retention"]).toEndWith(`bun ${command?.path}`);
+  expect(API_RUNTIME_COMMAND_ENTRIES.map(([, path]) => path)).not.toContain(
+    "scripts/sweep-organization-retention.ts",
+  );
+});
+
+test("the image checks every bundled command, and every command is import-safe", async () => {
+  const entries = API_IMAGE_COMMAND_ENTRIES.map((entry) => entry[1]);
+  expect(new Set(entries).size).toBe(entries.length);
+  for (const commandPath of [
+    ...API_RUNTIME_COMMAND_ENTRIES.map((entry) => entry[1]),
+    ...API_PROCESS_SCRIPT_COMMANDS.map((command) => command.path),
+  ]) {
+    expect(entries).toContain(commandPath);
+  }
+  // A command runs only as the main module, so importing it (as the image
+  // build does) never starts it.
+  for (const [command, path] of API_IMAGE_COMMAND_ENTRIES) {
+    expect([command, await readFile(join(repositoryRoot, path), "utf8")]).toEqual([
+      command,
+      expect.stringContaining("import.meta.main"),
+    ]);
+  }
+  const dockerfile = await readFile(join(repositoryRoot, "docker/opengeni.Dockerfile"), "utf8");
+  expect(dockerfile).toContain("bun /opt/opengeni-checks/check-image-commands.ts /app");
+  expect(API_COMMAND_ENTRIES_MANIFEST).toBe("command-entries.json");
 });
 
 describe("separateBakedAgents", () => {
@@ -260,10 +299,21 @@ describe("finalizeCommandEntry", () => {
     ).toThrow(/does not import its runner/);
   });
 
-  test("leaves unguarded modules alone", () => {
-    const output = "export const x=1;\n";
-    expect(finalizeCommandEntry({ command: "x", source: "export const x = 1;\n", output })).toBe(
-      output,
-    );
+  test("refuses a command that would run when imported", () => {
+    expect(() =>
+      finalizeCommandEntry({
+        command: "x",
+        source: "await main();\n",
+        output: "await main();\n",
+      }),
+    ).toThrow(/must run only as the main module/);
+    const mentionedOnly = "// runs only when import.meta.main\nawait main();\n";
+    expect(() =>
+      finalizeCommandEntry({ command: "x", source: mentionedOnly, output: mentionedOnly }),
+    ).toThrow(/must run only as the main module/);
+    const commentedOut = "// if (import.meta.main) await main();\nawait main();\n";
+    expect(() =>
+      finalizeCommandEntry({ command: "x", source: commentedOut, output: commentedOut }),
+    ).toThrow(/must run only as the main module/);
   });
 });
