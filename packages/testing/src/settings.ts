@@ -238,6 +238,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     modelToolOutputTruncationTokens: 10_000,
     earlierTurnToolOutput: "keep",
     betterAuthSecret: undefined,
+    betterAuthSecretVersioned: false,
     betterAuthAllowedHosts: "",
     betterAuthCookieDomain: undefined,
     betterAuthCookiePrefix: undefined,

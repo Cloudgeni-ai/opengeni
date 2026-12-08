@@ -2182,6 +2182,88 @@ describe("sandbox preparation profiles", () => {
     }
   });
 
+  test("a retired signing secret is accepted only beside a different current one", async () => {
+    const {
+      resolveBetterAuthVerificationSecrets,
+      resolveFirstPartyDelegationSecret,
+      resolveFirstPartyDelegationVerificationSecrets,
+    } = await import("../src/index");
+    const derivedRotation = {
+      OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+      OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+    };
+    const rotating = withEnv(
+      {
+        ...derivedRotation,
+        OPENGENI_DELEGATION_SECRET: "new-delegation",
+        OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+        OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+        OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+      },
+      () => getSettings(),
+    );
+    // Signers keep exactly one secret; verifiers get the current one first.
+    expect(resolveFirstPartyDelegationSecret(rotating)).toBe("new-delegation");
+    expect(resolveFirstPartyDelegationVerificationSecrets(rotating)).toEqual([
+      "new-delegation",
+      "old-delegation",
+    ]);
+    expect(resolveBetterAuthVerificationSecrets(rotating)).toEqual(["new-auth", "old-auth"]);
+
+    // Outside a rotation nothing changes.
+    const steady = withEnv(
+      { OPENGENI_DELEGATION_SECRET: "new-delegation", OPENGENI_BETTER_AUTH_SECRET: "new-auth" },
+      () => getSettings(),
+    );
+    expect(resolveFirstPartyDelegationVerificationSecrets(steady)).toEqual(["new-delegation"]);
+    expect(resolveBetterAuthVerificationSecrets(steady)).toEqual(["new-auth"]);
+
+    for (const [env, message] of [
+      [
+        { ...derivedRotation, OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation" },
+        "OPENGENI_DELEGATION_SECRET_PREVIOUS requires OPENGENI_DELEGATION_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "same",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "same",
+          OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS must differ from OPENGENI_BETTER_AUTH_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS requires OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true",
+      ],
+      [
+        { OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS: "old-state" },
+        "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS requires OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+        },
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+        },
+        "OPENGENI_STREAM_TOKEN_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+    ] as const) {
+      expect(() => withEnv(env, () => getSettings())).toThrow(message);
+    }
+  });
+
   test("parses deployment first-party tool defaults and allowed ceiling", async () => {
     const { resolveFirstPartyMcpToolPolicy } = await import("../src/index");
     const settings = withEnv(

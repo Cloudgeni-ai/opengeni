@@ -200,6 +200,7 @@ import {
   firstPartyMcpInternalBaseUrl,
   firstPartyMcpInternalWorkspaceUrl,
   resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   sandboxLifecycleHookIds,
 } from "@opengeni/config";
 import {
@@ -6378,7 +6379,11 @@ function buildAgentCapabilitiesFromComposition(
           // Every worker derives the same key, so a later turn reads the
           // sandbox ledger an earlier one wrote.
           ...(options.secretResolver
-            ? { secretLedgerKey: secretLedgerKeyFor(resolveFirstPartyDelegationSecret(settings)) }
+            ? {
+                secretLedgerKey: secretLedgerKeyFor(
+                  resolveFirstPartyDelegationVerificationSecrets(settings),
+                ),
+              }
             : {}),
           ...(options.credentials ? { credentials: options.credentials } : {}),
         })

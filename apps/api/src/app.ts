@@ -68,6 +68,7 @@ import {
 } from "@opengeni/contracts";
 import {
   declaredRejectionReason,
+  delegatedRequestLogAttributes,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
@@ -95,7 +96,8 @@ import {
   environmentsEncryptionKeyBytes,
   landingOriginEntries,
   orgAgentsEnabledForAccount,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
+  resolveBetterAuthVerificationSecrets,
   resolveFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
@@ -233,6 +235,10 @@ import {
 } from "./http/request-body";
 import { invalidPathIdentifierHttpError } from "./http/path-identifier";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
+import {
+  managedAuthCookieNames,
+  resignRetiredManagedAuthCookies,
+} from "./auth/managed-auth-secret-rotation";
 import { HTTP_REQUEST_CHILD_SPAN_LIMIT, requestSpanTraceParent } from "./http/request-trace";
 import { unmatchedRoute } from "./http/unmatched-route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -634,7 +640,7 @@ export async function resolveWorkspaceMcpRouteDeps(
 function signedStateSecret(
   settings: AppDependencies["settings"],
   observability: Pick<ReturnType<typeof createObservability>, "warn">,
-): string {
+): string | readonly string[] {
   const resolved = resolveSignedStateSecret(settings);
   if (resolved.source === "process_random" && !["local", "test"].includes(settings.environment)) {
     observability.warn(
@@ -642,7 +648,7 @@ function signedStateSecret(
       { source: resolved.source },
     );
   }
-  return resolved.secret;
+  return resolved.previous ? [resolved.secret, resolved.previous] : resolved.secret;
 }
 
 export function createAppComposition(
@@ -1024,6 +1030,36 @@ export function createAppComposition(
     await next();
   });
 
+  // While the Better Auth secret rotates, a sign-in cookie signed under the
+  // retired secret is re-signed under the current one before anything reads
+  // it, so nobody is signed out by the switch. Off outside a rotation.
+  const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
+    resolveBetterAuthVerificationSecrets(deps.settings);
+  if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
+    // A failed Better Auth start fails its own routes; re-signing then stays off.
+    const cookieNames = managedAuth.$context.then(
+      (context) => managedAuthCookieNames(context.authCookies),
+      (error: unknown) => {
+        observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        return null;
+      },
+    );
+    app.use("*", async (c, next) => {
+      const names = await cookieNames;
+      if (names) {
+        resignRetiredManagedAuthCookies(
+          c.req.raw.headers,
+          currentManagedAuthSecret,
+          retiredManagedAuthSecrets,
+          names,
+        );
+      }
+      await next();
+    });
+  }
+
   app.use("*", async (c, next) => {
     const oauthToken = mcpOAuthBearerToken(c.req.raw);
     if (
@@ -1274,9 +1310,13 @@ export function createAppComposition(
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
-                  resolveFirstPartyDelegationSecret(deps.settings),
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
                 )
               : {}),
+            ...(await delegatedRequestLogAttributes(
+              c.req.raw.headers,
+              resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+            )),
           });
         } catch (error) {
           const status = httpStatusForError(error);

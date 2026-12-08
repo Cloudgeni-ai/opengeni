@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import {
   dbSearchPath,
   getSettings,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
   resolveNatsCalloutConfig,
   resolveNatsControlPlaneAuth,
   retryStartupDependency,
@@ -741,12 +741,29 @@ export async function startApi(options: StartApiOptions = {}) {
       behavior: "http_and_websocket_fail_closed",
     });
   }
+  const rotatingSecrets = [
+    ["OPENGENI_DELEGATION_SECRET_PREVIOUS", settings.delegationSecretPrevious],
+    ["OPENGENI_BETTER_AUTH_SECRET_PREVIOUS", settings.betterAuthSecretPrevious],
+    [
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+      settings.githubAppManifestStateSecretPrevious,
+    ],
+  ]
+    .filter(([, value]) => value?.trim())
+    .map(([name]) => name);
+  if (rotatingSecrets.length > 0) {
+    // The retired value is still trusted; unset it once the rotation's wait
+    // is over (docs/deployment.md, "Rotating signing secrets").
+    observability.warn("a retired signing secret is still accepted", {
+      settings: rotatingSecrets.join(","),
+    });
+  }
   const artifactWebSockets = new EditableArtifactWebSocketTransport(
     routeDeps.editableArtifacts,
     editableArtifactSourceSessionAuthorizer(routeDeps),
   );
   const interactionFrameProxies = new InteractionFrameProxyTransport(
-    resolveFirstPartyDelegationSecret(settings),
+    resolveFirstPartyDelegationVerificationSecrets(settings),
   );
   // WebSocket upgrades bypass the Hono app, so the local-mode browser boundary
   // (http/local-browser-boundary.ts) is applied to them in the dispatcher;

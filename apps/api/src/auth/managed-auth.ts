@@ -67,6 +67,7 @@ import {
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
 import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
 import {
@@ -569,7 +570,7 @@ export function createManagedAuth(
     appName: "Opengeni",
     baseURL: betterAuthBaseUrl(settings),
     basePath: "/v1/auth",
-    secret: settings.betterAuthSecret,
+    ...managedAuthSecretOptions(settings),
     database: {
       dialect: new PostgresDialect({ pool }),
       type: "postgres",

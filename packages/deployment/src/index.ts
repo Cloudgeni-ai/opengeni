@@ -2677,13 +2677,25 @@ function runtimeEnvValues(
         : []),
     ...(contract.product.accessMode === "managed" ||
     (contract.product.accessMode === "configured" && contract.access.mode !== "sharedKey")
-      ? [requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET)]
+      ? [
+          requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET),
+          // Set only while the secret rotates (docs/deployment.md).
+          valueEnv("OPENGENI_DELEGATION_SECRET_PREVIOUS", env.OPENGENI_DELEGATION_SECRET_PREVIOUS),
+        ]
       : []),
     valueEnv("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS),
     valueEnv("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS),
     ...(contract.product.accessMode === "managed"
       ? [
           requiredEnv("OPENGENI_BETTER_AUTH_SECRET", env.OPENGENI_BETTER_AUTH_SECRET),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS",
+            env.OPENGENI_BETTER_AUTH_SECRET_PREVIOUS,
+          ),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_VERSIONED",
+            env.OPENGENI_BETTER_AUTH_SECRET_VERSIONED,
+          ),
           valueEnv(
             "OPENGENI_SIGNUP_CHALLENGE_ENABLED",
             env.OPENGENI_SIGNUP_CHALLENGE_ENABLED ?? "false",
@@ -2765,6 +2777,10 @@ function runtimeEnvValues(
           requiredEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
             env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+            env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS,
           ),
           requiredEnv("OPENGENI_GITHUB_APP_ID", env.OPENGENI_GITHUB_APP_ID),
           requiredEnv("OPENGENI_GITHUB_CLIENT_ID", env.OPENGENI_GITHUB_CLIENT_ID),

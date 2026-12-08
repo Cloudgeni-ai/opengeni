@@ -1490,6 +1490,142 @@ where the files are written one at a time, write the previous file before the
 current one: the other order briefly leaves only the new password, and a
 single password fails fast.
 
+### Rotating signing secrets
+
+Three signing secrets have an optional `_PREVIOUS` setting holding the value
+being retired, so they can be rotated while most sessions, sign-ins and
+running agents keep working. The effects that remain are listed below.
+
+| Setting | Accepted under the previous value while set |
+| --- | --- |
+| `OPENGENI_DELEGATION_SECRET_PREVIOUS` | Delegated access tokens (`ogd_`, `ogd2_`, `ogd3_`), calling-workspace proofs (both the valid and the expired check), interaction frame-proxy grants, artifact catalog cursors, and secret-leak ledger lines written into sandboxes. |
+| `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` | Session and remember-me cookies (re-signed under the current value as each request arrives), session-set CSRF tokens, and stored sign-in (OAuth) tokens. |
+| `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS` | Signed browser state of round trips in progress: GitHub App setup and install, and Codex and SuperGrok sign-in. Personal GitHub and integration connect returns use `OPENGENI_INTEGRATIONS_STATE_SECRET` instead, which has no previous value. |
+
+Unset, nothing changes. New values are always signed, sealed or encrypted
+with the current secret. While any `_PREVIOUS` value is set, the API logs "a
+retired signing secret is still accepted" at startup. The API refuses to start
+when:
+
+- a `_PREVIOUS` value has no current value or equals it;
+- `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` is set without
+  `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`;
+- the delegation secret rotates while `OPENGENI_ENROLLMENT_SIGNING_SECRET` or
+  `OPENGENI_STREAM_TOKEN_SECRET` is unset. Both fall back to the delegation
+  secret (the relay secret falls back to the stream secret), so rotating it
+  would silently invalidate every Connected Machine enrollment, stream and
+  relay credential. Before step 1 below, in a rollout of its own, set both to
+  the current delegation value, which keeps those credentials valid. Choosing
+  new values instead means re-enrolling every Connected Machine.
+
+Without an explicit `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET`, the
+manifest-state key is derived from `OPENGENI_INTEGRATIONS_STATE_SECRET` or,
+without that, from `OPENGENI_BETTER_AUTH_SECRET`. A derived key has no previous
+value: when its source changes, the round trips in progress fail once and are
+started again.
+
+Some values stay current-only on purpose:
+
+- Where the signature alone is the authority, the retired value (which may be
+  exposed) is never accepted: email verification links, Microsoft Entra SSO
+  state and Codex redemption confirmations. Links and sign-ins in progress at
+  the switch fail and are started again.
+- Short-lived values fail once at the switch: image proxy and Office workbook
+  tickets, login transaction secrets and retried managed-auth requests.
+  Sign-up network grouping starts new groups and email throttle buckets reset.
+- Organization invitations waiting for a delivery retry are bound to the
+  Better Auth secret and can't be sent afterwards. List them before rotating
+  and invite those people again. Delivered links keep working.
+- Browser and computer controller credentials are derived from the delegation
+  secret and installed in the controller. When the signer switches, the API
+  re-provisions each controller on its next use, which ends the live browsers
+  there, and a pending deadline checkpoint can't reach them. Checkpoint or end
+  live browser and computer sessions before switching the signer.
+- Secret-leak ledger lines that sandboxes wrote under the old value are no
+  longer read after step 3, so the commit and push guard stops catching secret
+  values recorded before the switch in sandboxes that are still alive.
+
+#### Delegation and manifest-state secrets
+
+Rotate the delegation and manifest-state secrets in three rollouts. Wait for
+every API and worker pod to run each one before starting the next:
+
+1. Accept the new value: keep the old value current and set `_PREVIOUS` to
+   the new one.
+2. Sign with the new value: make the new value current and set `_PREVIOUS`
+   to the old one. Embedding hosts that mint delegated tokens with the shared
+   secret switch to the new value after step 1 has rolled out everywhere and
+   before step 3.
+3. Unset `_PREVIOUS` once everything signed under the old value has expired:
+   one hour for tokens Opengeni mints, and up to 24 hours if an embedding host
+   mints delegated tokens with the shared secret itself. For the manifest-state
+   secret, wait 24 hours. The API's "HTTP request completed" log records
+   `delegatedKey` (`current`, `previous` or `none`), `delegatedMintedBy` and
+   `delegatedPrincipalKind` for each completed request with a delegated
+   token, so requests still signed with the old value show who has yet to
+   switch.
+
+Delegated tokens and frame-proxy grants are bearer tokens: anyone holding the
+old value can still mint ones that are accepted until step 3. When the old
+value may be exposed, run step 3 as soon as the wait allows.
+
+When the old value is known or suspected to be leaked, skip the overlap
+instead: make the new value current without `_PREVIOUS` in one rollout, and
+finish that rollout promptly. Until every pod runs it, old and new pods refuse
+each other's tokens, so agent turns and tool calls keep failing during the
+rollout; afterwards everything signed with the old value fails once (delegated
+tokens embedding hosts hold, sign-ins in progress), and live browser and
+computer controllers re-provision. Switch embedding hosts in the same window.
+For the delegation secret, give `OPENGENI_ENROLLMENT_SIGNING_SECRET` and
+`OPENGENI_STREAM_TOKEN_SECRET` new values in the same rollout too, whether
+they are unset (falling back to the delegation secret) or set to its old
+value, and `OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET` if it is set to the old
+value; every Connected Machine then enrolls again.
+
+To roll back step 1 or 2, go back to the previous step's settings. After step
+3, undoing it means rotating again.
+
+#### Better Auth secret
+
+Rotate the Better Auth secret in one rollout, then re-encrypt stored sign-in
+tokens:
+
+1. Switch: make the new value current, set
+   `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` to the old one and set
+   `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`. Don't swap the roles first,
+   as step 1 for the delegation secret does: while a previous value is set,
+   Better Auth reads sign-in tokens stored before the switch only with it.
+2. Once every API and worker pod runs the switch, re-encrypt stored sign-in
+   tokens under the new value from an API pod:
+   `bun run auth:reencrypt-tokens`. Then run it
+   with `-- --check` until it reports nothing left to re-encrypt. Tokens it
+   reports as unreadable were already unreadable before the rotation; those
+   people sign in with that provider again.
+3. After the session lifetime (7 days by default), unset
+   `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS`. Keep
+   `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true` from then on: stored tokens
+   now carry a secret version that the single-secret configuration can't read.
+
+During the switch's rollout, pods still on the old value refuse cookies and
+CSRF tokens that updated pods issued and can't read sign-in tokens they
+stored, so finish the rollout promptly. A social sign-in started before the
+switch and finished after it fails once, because its short-lived state cookie
+isn't re-signed; the person signs in again.
+
+The old Better Auth value never works alone: session cookies also need a
+session in the database, CSRF tokens the browser's session-set cookie, and
+stored tokens database access. So the overlap is safe even when the old value
+may be exposed.
+
+The switch's release is a rollback floor: older releases can't read the
+versioned tokens it stores, and going back to the old value alone has the same
+effect. After the switch, only roll forward. To move off the new value, rotate
+again.
+
+Update every source the runtime secrets are rebuilt from (for example CI
+environment secrets used by bootstrap jobs), or a later bootstrap restores
+the old values.
+
 ### Pre-registration invitation cutover (0314)
 
 `0314_unregistered_organization_invitations.sql` is a drained application
