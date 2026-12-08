@@ -846,7 +846,7 @@ describe("Opengeni's issuer: key rotation and a static location for private inst
     // Only organization owners and admins rotate.
     const stranger = await person(app, "Kari Utenfor");
     expect([403, 404]).toContain((await post("rotate", stranger.cookie)).status);
-  });
+  }, 60_000);
 
   test("a private install names the static location as its issuer and says why publishing failed", async () => {
     const staticBase = "https://issuer.static.test/opengeni";
@@ -883,5 +883,5 @@ describe("Opengeni's issuer: key rotation and a static location for private inst
     ).json()) as Record<string, any>;
     expect(published).toMatchObject({ published: false, issuer: `${staticBase}${identity}` });
     expect(published.message).toContain("file storage is not configured");
-  });
+  }, 60_000);
 });

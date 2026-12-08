@@ -765,7 +765,7 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
           });
         }
         // A copy that had lost the next key restarts its day.
-        await administrationResponse(() =>
+        const recorded = await administrationResponse(() =>
           markOrganizationIdentityNextKeyPublished(
             deps.db,
             { accountId: actor.accountId },
@@ -774,6 +774,15 @@ function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
             { restart: listed === false },
           ),
         );
+        if (listed === false) {
+          const after = new Date(
+            (recorded?.nextPublishedAt ?? new Date()).getTime() +
+              IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
+          );
+          throw new HTTPException(409, {
+            message: `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Check that this URL is publicly readable, then rotate after ${after.toISOString()}.`,
+          });
+        }
       }
     }
     const rotated = await administrationResponse(() =>

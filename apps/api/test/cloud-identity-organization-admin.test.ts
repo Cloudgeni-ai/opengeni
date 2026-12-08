@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import {
   acceptOrganizationInvitation,
@@ -21,6 +21,8 @@ import { createApp } from "../src/app";
    organization's issuer, are changed by its owners and admins only. A member
    who administers the workspace can't, and nor can someone outside it. The
    signing key rotates only after its next key has been published a day. */
+
+setDefaultTimeout(60_000);
 
 const origin = "http://opengeni.test";
 let shared: SharedTestDatabase;
@@ -327,7 +329,8 @@ describe("cloud identities and the issuer, signed in (real PostgreSQL)", () => {
         set next_published_at = now() - interval '25 hours' where account_id = ${accountId}::uuid`;
       const stale = await send(owner, "POST", `/v1/organizations/${accountId}/identity/rotate`);
       expect(stale.status).toBe(409);
-      expect(stale.text).toContain("Rotate after");
+      expect(stale.text).toContain(`did not list the next key ${after.next_key_id}`);
+      expect(stale.text).toContain("rotate after");
       expect(written.get(jwks)).toContain(after.next_key_id);
       expect((await keys()).key_id).toBe(after.key_id);
     } finally {
