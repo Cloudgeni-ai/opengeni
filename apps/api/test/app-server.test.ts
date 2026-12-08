@@ -17,12 +17,7 @@ import {
   type AppServerDeps,
 } from "../src/app-server/service";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
-import {
-  asAppAutomation,
-  memberMayUseSource,
-  sourceOfSyncAction,
-  toolDataReaderOf,
-} from "../src/site-tool-data";
+import { asAppAutomation, dataReaderOf } from "../src/app-data-audience";
 import type { SiteToolAccountInventory } from "../src/site-tool-routing";
 
 const SECRET = ["{", "{secret:Shared/Weather/api key}}"].join("");
@@ -263,6 +258,36 @@ describe("app server tool routing", () => {
     const { capabilityServers: _omitted, ...unknownOrigin } = inventory;
     expect(() => route("weather", "forecast", unknownOrigin)).toThrow(/act as a person/);
   });
+
+  test("a granted personal account route runs on its connector's shared account", () => {
+    // The app's principal sees only shared accounts: the granting person's
+    // own route isn't in its inventory, so the grant names its connector.
+    const service: SiteToolAccountInventory = {
+      ...inventory,
+      accounts: inventory.accounts.filter((account) => account.shared === true),
+    };
+    const personal = [{ serverId: "linear__mine", toolName: "list_issues" }];
+    expect(() =>
+      routeAppServerTool(service, personal, { serverId: "linear__mine", toolName: "list_issues" }),
+    ).toThrow(/isn't available/);
+    expect(
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "list_issues" },
+        { linear__mine: "linear" },
+      ),
+    ).toEqual({ serverId: "linear__team", toolName: "list_issues" });
+    // Still only declared tools.
+    expect(() =>
+      routeAppServerTool(
+        service,
+        personal,
+        { serverId: "linear__mine", toolName: "delete_issue" },
+        { linear__mine: "linear" },
+      ),
+    ).toThrow(/doesn't declare/);
+  });
 });
 
 describe("app server outbound fetch", () => {
@@ -355,71 +380,12 @@ describe("app server viewer permission", () => {
   });
 });
 
-describe("stored tool data", () => {
-  const member = { permissions: ["workspace:read"], permissionMode: "exact" } as never;
-  const inventory: SiteToolAccountInventory = {
-    canonical: new Map([["linear", { name: "Linear" } as never]]),
-    plain: new Set(["weather"]),
-    accounts: [{ serverId: "linear__mine", canonicalServerId: "linear", shared: false } as never],
-  };
-  test("data from a shared account needs that same account; other data needs the connector", () => {
-    const shared = { target: "sql", connector: "linear", route: "linear__team", shared: true };
-    expect(memberMayUseSource(member, inventory, shared)).toBe(false);
-    expect(
-      memberMayUseSource(
-        member,
-        {
-          ...inventory,
-          accounts: [
-            { serverId: "linear__team", canonicalServerId: "linear", shared: true } as never,
-          ],
-        },
-        shared,
-      ),
-    ).toBe(true);
-    const owners = { target: "sql", connector: "linear", route: "linear__owner", shared: false };
-    expect(memberMayUseSource(member, inventory, owners)).toBe(true);
-    expect(memberMayUseSource(member, { ...inventory, accounts: [] }, owners)).toBe(false);
-    expect(
-      memberMayUseSource(member, inventory, { ...owners, connector: "weather", route: "weather" }),
-    ).toBe(true);
-    expect(
-      memberMayUseSource(member, inventory, { ...owners, connector: "vault", route: "vault" }),
-    ).toBe(false);
-  });
-  test("a live shared sync counts from its definition", () => {
-    expect(
-      sourceOfSyncAction({
-        kind: "app_sync",
-        collection: "issues",
-        mode: "shared",
-        tool: { serverId: "linear__owner", toolName: "list_issues" },
-        declaredTools: [
-          { serverId: "linear__owner", toolName: "list_issues" },
-          { serverId: "linear", toolName: "list_issues" },
-        ],
-        ownerAccount: null,
-      }),
-    ).toEqual({
-      target: "collection:issues",
-      connector: "linear",
-      route: "linear__owner",
-      shared: false,
-    });
-    expect(
-      sourceOfSyncAction({
-        collection: "rows",
-        target: { table: "rows" },
-        tool: { serverId: "linear", toolName: "list_issues" },
-        declaredTools: [],
-      })?.target,
-    ).toBe("sql");
-  });
+describe("app data readers", () => {
   test("only accesses the API built for the app's automation read as the system", () => {
     // A scheduled agent session's principal looks like a sync's; it still reads as its person.
     const scheduled = { caller: { principal: "schedule:abc" }, subjectId: "user:1" };
-    expect(toolDataReaderOf(scheduled)).toEqual({ subjectId: "user:1" });
-    expect(toolDataReaderOf({ ...scheduled, subjectId: null })).toEqual({ subjectId: null });
-    expect(toolDataReaderOf(asAppAutomation({ ...scheduled }))).toBe("system");
+    expect(dataReaderOf(scheduled)).toEqual({ subjectId: "user:1" });
+    expect(dataReaderOf({ ...scheduled, subjectId: null })).toEqual({ subjectId: null });
+    expect(dataReaderOf(asAppAutomation({ ...scheduled }))).toBe("system");
   });
 });

@@ -243,6 +243,7 @@ or a named query's audience. Members-only Sites have no warnings.
 | `agent_tools_members_only`         | The agent's workspace tools are for members who may use connections  |
 | `site_data_guest_read` / `_write`  | Guests can't read, add or change a collection the page uses (fixable) |
 | `site_data_members_write`          | A `shared_read` collection the page writes; only managers write it    |
+| `site_data_members_only`           | A collection or the database is for workspace members only (`audience`) |
 | `site_sql_query_signed_in`         | A query needs a signed-in viewer; guests can't run it (fixable)       |
 | `site_sql_query_managers`          | A managers-only query the page runs (fixable)                         |
 | `agent_model_outside_unavailable`  | Outsiders get no agent: no credit-billed model                        |

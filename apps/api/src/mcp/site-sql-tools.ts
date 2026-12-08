@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  SiteDataAudience,
   SiteSqlExportFormat,
   SiteSqlImportRequest,
   SiteSqlQueryDefinitionRequest,
@@ -125,11 +126,26 @@ export function registerSiteSqlTools(
     "app_sql_enable",
     {
       description:
-        "Turn an app's SQL database on or off. Turn it on before adding migrations or queries. Turning it off stops app pages and SQL tools from using it but keeps its data, migrations and queries (export still works).",
-      inputSchema: { siteId: SiteIdInput, enabled: z4.boolean() },
+        "Turn an app's SQL database on or off, or set who it is for. Turn it on before adding migrations or queries. Turning it off stops app pages and SQL tools from using it but keeps its data, migrations and queries (export still works). audience members limits the whole database to signed-in workspace members, on top of each query's own audience; a shared sync or server code with tools or secrets can write only to such a database.",
+      inputSchema: {
+        siteId: SiteIdInput,
+        enabled: z4.boolean().optional().describe("Turn the database on or off."),
+        audience: SiteDataAudience.optional(),
+      },
     },
-    call((args: { siteId: string; enabled: boolean }) =>
-      setSiteSqlSettings(deps, grant, args.siteId, { enabled: args.enabled }),
+    call(
+      (args: {
+        siteId: string;
+        enabled?: boolean | undefined;
+        audience?: SiteDataAudience | undefined;
+      }) => {
+        if (args.enabled === undefined && args.audience === undefined)
+          throw new SiteSqlError("validation", "Set enabled, audience or both");
+        return setSiteSqlSettings(deps, grant, args.siteId, {
+          enabled: args.enabled,
+          audience: args.audience,
+        });
+      },
     ),
   );
 

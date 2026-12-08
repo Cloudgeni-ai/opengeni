@@ -1,10 +1,5 @@
 import { outsideAgentReach, type ApiRouteDeps } from "@opengeni/core";
-import {
-  requireToolDataReader,
-  resetToolData,
-  siteToolDataTarget,
-  toolDataReaderOf,
-} from "../site-tool-data";
+import { dataReaderOf, requireAudienceReader } from "../app-data-audience";
 import type {
   SiteDataCollectionDefinitionRequest,
   SiteDataDescribeResponse,
@@ -260,6 +255,7 @@ export async function defineSiteDataCollection(
         ? {}
         : { privateRecords: definition.privateRecords }),
       ...(definition.guestAccess === undefined ? {} : { guestAccess: definition.guestAccess }),
+      ...(definition.audience === undefined ? {} : { audience: definition.audience }),
       ...(definition.jsonSchema === undefined ? {} : { jsonSchema: definition.jsonSchema }),
       ...(definition.indexedFields ? { indexedFields: definition.indexedFields } : {}),
       ...(definition.uniqueFields ? { uniqueFields: definition.uniqueFields } : {}),
@@ -279,9 +275,7 @@ export async function deleteSiteDataCollection(
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
   await consume(access, "write", 1);
-  const deleted = await access.store.deleteCollection(access.caller, name);
-  await resetCollectionToolData(deps, access, name);
-  return deleted;
+  return await access.store.deleteCollection(access.caller, name);
 }
 
 export async function resetSiteDataCollection(
@@ -292,36 +286,31 @@ export async function resetSiteDataCollection(
 ) {
   const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
   await consume(access, "write", 1);
-  const reset = await access.store.resetCollection(access.caller, name);
-  await resetCollectionToolData(deps, access, name);
-  return reset;
-}
-
-/** Its records are gone, so the collection's stored tool data marks stop counting. */
-async function resetCollectionToolData(deps: SiteDataDeps, access: SiteDataAccess, name: string) {
-  await resetToolData(
-    deps,
-    { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId },
-    access.site.id,
-    siteToolDataTarget("collection", name),
-  );
+  return await access.store.resetCollection(access.caller, name);
 }
 
 /**
  * Mark the Site watched by a live connection and return its change number
  * and the collections this caller may read (live hints name only those).
  */
-/** Stored shared-account tool data is read only by members who may use it (site-tool-data.ts). */
+/** A members-only collection is read only by live members (app-data-audience.ts). */
 async function requireCollectionReader(
   deps: SiteDataDeps,
   access: SiteDataAccess,
   collection: string,
 ): Promise<void> {
-  await requireToolDataReader(deps, {
-    scope: { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId },
-    siteId: access.site.id,
-    target: siteToolDataTarget("collection", collection),
-    reader: toolDataReaderOf(access),
+  const scope = { accountId: access.caller.accountId, workspaceId: access.caller.workspaceId };
+  const found =
+    typeof collection === "string"
+      ? await access.store.getCollection({ ...scope, siteId: access.site.id }, collection)
+      : null;
+  // A missing collection fails in the store as it always did.
+  if (!found) return;
+  await requireAudienceReader(deps, {
+    scope,
+    audience: found.audience,
+    name: collection,
+    reader: dataReaderOf(access),
   });
 }
 

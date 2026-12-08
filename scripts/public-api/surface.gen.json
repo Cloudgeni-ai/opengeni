@@ -16878,7 +16878,8 @@
         "$.defaultSandboxBackend": "enum!=[\"\\\"blaxel\\\"\",\"\\\"cloudflare\\\"\",\"\\\"compute\\\"\",\"\\\"daytona\\\"\",\"\\\"docker\\\"\",\"\\\"e2b\\\"\",\"\\\"local\\\"\",\"\\\"modal\\\"\",\"\\\"none\\\"\",\"\\\"opensandbox\\\"\",\"\\\"runloop\\\"\",\"\\\"selfhosted\\\"\",\"\\\"vercel\\\"\"]",
         "$.deploymentRevision": "string!",
         "$.documentationUrl": "string? null",
-        "$.eventTriggers": "ref(SiteSqlSettingsRequest)?",
+        "$.eventTriggers": "object?",
+        "$.eventTriggers.enabled": "boolean!",
         "$.fileUploads": "object!",
         "$.fileUploads.enabled": "boolean!",
         "$.fileUploads.maxSizeBytes": "integer!",
@@ -16913,7 +16914,8 @@
         "$.sessionArchive": "object?",
         "$.sessionArchive.enabled": "const!=[\"true\"]",
         "$.sessionArchive.idleDays": "integer!",
-        "$.sessionUsageLimits": "ref(SiteSqlSettingsRequest)?",
+        "$.sessionUsageLimits": "object?",
+        "$.sessionUsageLimits.enabled": "boolean!",
         "$.sites": "ref(ClientSitesConfig)? null",
         "$.structuredServices": "object!",
         "$.structuredServices.fileSystem": "boolean!",
@@ -33806,6 +33808,7 @@
       "shape": {
         "$": "object",
         "$.accessMode": "ref(SiteDataAccessMode)!",
+        "$.audience": "enum?=[\"\\\"app\\\"\",\"\\\"members\\\"\"]",
         "$.badge": "ref(SiteDataBadgeRule)? null",
         "$.guestAccess": "enum?=[\"\\\"append\\\"\",\"\\\"none\\\"\",\"\\\"own\\\"\",\"\\\"read\\\"\"]",
         "$.indexedFields": "array?",
@@ -34138,11 +34141,11 @@
     },
     "SiteSqlSettingsRequest": {
       "io": [
-        "input",
-        "output"
+        "input"
       ],
       "shape": {
         "$": "object",
+        "$.audience": "enum?=[\"\\\"app\\\"\",\"\\\"members\\\"\"]",
         "$.enabled": "boolean!"
       }
     },

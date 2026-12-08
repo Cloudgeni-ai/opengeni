@@ -134,6 +134,7 @@ export function registerSiteDataTools(
         accessMode?: z4.infer<typeof SiteDataAccessMode> | undefined;
         privateRecords?: boolean | undefined;
         guestAccess?: "none" | "read" | "append" | "own" | undefined;
+        audience?: "app" | "members" | undefined;
         jsonSchema?: Record<string, unknown> | null | undefined;
         indexedFields?: string[] | undefined;
         uniqueFields?: string[][] | undefined;
@@ -153,6 +154,7 @@ export function registerSiteDataTools(
           accessMode: args.accessMode,
           ...(args.privateRecords === undefined ? {} : { privateRecords: args.privateRecords }),
           ...(args.guestAccess === undefined ? {} : { guestAccess: args.guestAccess }),
+          ...(args.audience === undefined ? {} : { audience: args.audience }),
           ...(args.jsonSchema === undefined ? {} : { jsonSchema: args.jsonSchema }),
           ...(args.indexedFields ? { indexedFields: args.indexedFields } : {}),
           ...(args.uniqueFields ? { uniqueFields: args.uniqueFields } : {}),

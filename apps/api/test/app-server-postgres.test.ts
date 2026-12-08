@@ -36,7 +36,7 @@ import {
 } from "../src/app-server/service";
 import { resetAppServerStandingCache } from "../src/app-server/admission";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
-import { liveMemberGrant } from "../src/site-tool-data";
+import { liveMemberGrant } from "../src/app-data-audience";
 import type { SiteToolAccountInventory } from "../src/site-tool-routing";
 
 // App server code against PostgreSQL as the restricted application role:
@@ -376,6 +376,8 @@ async function fixture(overrides: Parameters<typeof testSettings>[0] = {}) {
     runtime,
     owner,
     member,
+    /** The organization key used directly: a manager without a person. */
+    key: { subjectId: "", headers: service } as Who,
     siteId,
     request,
     publish,
@@ -460,11 +462,17 @@ test("a member without their own connection gets shared-account data from the ap
     issues: [{ identifier: "ENG-1", title: "Shared issue" }],
   });
   // The member's identity reaches the code; the call ran on the shared account
-  // with the publisher's authority, never the member's or a personal account.
+  // as the app's own principal, never the member's, the publisher's or a
+  // personal account.
   const run = f.runs.at(-1)!;
   expect(run.context.viewer).toMatchObject({ id: `user:${f.member.subjectId}`, kind: "member" });
   expect(f.toolCalls).toEqual([
-    { serverId: "linear__team", toolName: "list_issues", subjectId: f.owner.subjectId, args: {} },
+    {
+      serverId: "linear__team",
+      toolName: "list_issues",
+      subjectId: `server:${f.siteId}`,
+      args: {},
+    },
   ]);
 
   // Managers see the run; the member can't.
@@ -700,7 +708,7 @@ test("guests together get only part of an app's runs, so members keep theirs", a
   expect(await start(f.member.subjectId)).toBe("app_limit");
 });
 
-test("the code pauses once the publisher can no longer manage the app", async () => {
+test("code that isn't granted yet pauses once the publisher can no longer manage the app", async () => {
   const f = await fixture();
   expect((await f.publish(SERVER_CODE)).status).toBe(200);
   await f.removeMember(f.owner);
@@ -711,6 +719,78 @@ test("the code pauses once the publisher can no longer manage the app", async ()
   expect(refused.json.error.details?.reason).toBe("deployer_cannot_manage");
   expect(f.runs.length).toBe(before);
   expect(f.toolCalls).toEqual([]);
+});
+
+test("granted code keeps running after the person who granted it leaves", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  f.setIsolate(async (_run, host) => {
+    const called = await host("tools.call", { tool: "linear/list_issues", arguments: {} });
+    return { bodyBase64: Buffer.from(JSON.stringify(called.json)).toString("base64") };
+  });
+  // The first run grants the version's code to the app's principal.
+  const first = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(first.status, JSON.stringify(first.json)).toBe(200);
+  const grants = await shared.admin<{ granted_by_subject_id: string }[]>`
+    select granted_by_subject_id from app_server_grants where site_id = ${f.siteId}`;
+  expect(grants.map((row) => row.granted_by_subject_id)).toEqual([f.owner.subjectId]);
+
+  // The publisher leaves: a staff change doesn't pause the app.
+  await f.removeMember(f.owner);
+  const after = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(after.status, JSON.stringify(after.json)).toBe(200);
+  expect(f.toolCalls.at(-1)).toMatchObject({
+    serverId: "linear__team",
+    subjectId: `server:${f.siteId}`,
+  });
+  // Status reads the same grant and reports nothing paused.
+  const admin = await f.person(managerPermissions);
+  const status = await f.request(admin, "GET", `/${f.siteId}/server/status`);
+  expect(status.status, JSON.stringify(status.json)).toBe(200);
+  expect(status.json.paused).toBeNull();
+});
+
+test("a personal account route the publisher declared runs on its connector's shared account", async () => {
+  const f = await fixture();
+  // The publisher declares their own account route, as their chats list it.
+  const personal = {
+    ...SERVER_CODE,
+    tools: ["linear__owner/list_issues"],
+    files: [
+      {
+        path: "index.js",
+        content:
+          'export default { async fetch(request, env) { return Response.json(await env.tools.call("linear__owner/list_issues", {})); } };',
+      },
+    ],
+  };
+  expect((await f.publish(personal)).status).toBe(200);
+  // The app's principal sees only shared accounts; people see their own too.
+  f.setInventory((grant) => ({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [
+      ...(grant.principalKind === "service"
+        ? []
+        : [{ serverId: "linear__owner", canonicalServerId: "linear", shared: false } as never]),
+      { serverId: "linear__team", canonicalServerId: "linear", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  }));
+  f.setIsolate(async (_run, host) => {
+    const called = await host("tools.call", { tool: "linear__owner/list_issues", arguments: {} });
+    expect(called.status, JSON.stringify(called.json)).toBe(200);
+    return { bodyBase64: Buffer.from("{}").toString("base64") };
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  expect(f.toolCalls.at(-1)).toMatchObject({
+    serverId: "linear__team",
+    subjectId: `server:${f.siteId}`,
+  });
+  const [grant] = await shared.admin<{ tool_connectors: Record<string, string> }[]>`
+    select tool_connectors from app_server_grants where site_id = ${f.siteId}`;
+  expect(grant!.tool_connectors).toEqual({ linear__owner: "linear" });
 });
 
 type AgentTurn = { sessionId: string; turnId: string; attemptId: string };
@@ -792,10 +872,20 @@ test("code an agent published runs on the authority of the person it acted for",
   await publishedBy(await turnBy("subject", f.owner.subjectId));
   const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/issues" });
   expect(ran.status, JSON.stringify(ran.json)).toBe(200);
-  expect(f.toolCalls.at(-1)?.subjectId).toBe(f.owner.subjectId);
+  // The person the agent acted for granted the code; the call ran as the app.
+  const grants = await shared.admin<{ granted_by_subject_id: string }[]>`
+    select granted_by_subject_id from app_server_grants where site_id = ${f.siteId}`;
+  expect(grants.map((row) => row.granted_by_subject_id)).toEqual([f.owner.subjectId]);
+  expect(f.toolCalls.at(-1)?.subjectId).toBe(`server:${f.siteId}`);
 
-  // A turn without a person (a schedule, a key) leaves only the service
-  // subject, which never manages the app: the code stays paused.
+  // New code made current by a turn without a person (a schedule, a key)
+  // leaves only the service subject, which never manages the app: that
+  // code can't be granted, so it stays paused.
+  const changed = {
+    ...SERVER_CODE,
+    files: [{ path: "index.js", content: `${SERVER_CODE.files[0]!.content}\n// changed` }],
+  };
+  expect((await f.publish(changed)).status).toBe(200);
   await publishedBy(await turnBy("service", "api_key:fixture"));
   const refused = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/issues" });
   expect(refused.status).toBe(403);
@@ -973,7 +1063,7 @@ test("only a workspace admin publishes code that calls tools and lists outside h
   expect((await f.publish({ ...SERVER_CODE, egress: [] })).status).toBe(200);
 });
 
-test("a manager who can't use the code's tools doesn't see its run logs or errors", async () => {
+test("only a live member manager sees the run logs or errors of code with tools", async () => {
   const f = await fixture();
   expect((await f.publish(SERVER_CODE)).status).toBe(200);
   f.setIsolate(async (_run, host) => {
@@ -984,33 +1074,28 @@ test("a manager who can't use the code's tools doesn't see its run logs or error
   const visible = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
   expect(visible.json.runs[0].logs).toContain("Shared issue");
 
-  // The same manager, once they can no longer use the shared connection.
-  const teamLinear = {
-    canonical: new Map([["linear", { name: "Linear" } as never]]),
-    plain: new Set<string>(),
-    accounts: [{ serverId: "linear__team", canonicalServerId: "linear", shared: true } as never],
-    capabilityServers: new Set<string>(),
-  };
-  f.setInventory((grant) =>
-    grant.subjectId === f.owner.subjectId ? { ...teamLinear, accounts: [] } : teamLinear,
-  );
-  const hidden = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  // A manager without a person (the organization key used directly) isn't a member.
+  const hidden = await f.request(f.key, "GET", `/${f.siteId}/server/runs`);
   expect(hidden.status, JSON.stringify(hidden.json)).toBe(200);
   expect(hidden.json.runs[0]).toMatchObject({ logs: "", target: "GET" });
   expect(JSON.stringify(hidden.json)).not.toContain("Shared issue");
   expect(JSON.stringify(hidden.json)).not.toContain("team=ENG");
-  const status = await f.request(f.owner, "GET", `/${f.siteId}/server/status`);
+  const status = await f.request(f.key, "GET", `/${f.siteId}/server/status`);
   expect(JSON.stringify(status.json)).not.toContain("Shared issue");
 });
 
-test("stored shared-account data is shown only to members who may use its connector", async () => {
+test("code with tools stores only into members-only collections, which only live members read", async () => {
   const f = await fixture();
   expect((await f.publish(SERVER_CODE)).status).toBe(200);
-  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/issues`, {
-    accessMode: "shared",
-    guestAccess: "read",
-  });
+  const define = (body: Record<string, unknown>) =>
+    f.request(f.owner, "PUT", `/${f.siteId}/data/collections/issues`, {
+      accessMode: "shared",
+      guestAccess: "read",
+      ...body,
+    });
+  const defined = await define({});
   expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  expect(defined.json.collection?.audience ?? defined.json.audience).toBe("app");
   const published = await f.app.request(`${f.base}/${f.siteId}/publication`, {
     method: "PUT",
     headers: f.owner.headers,
@@ -1018,7 +1103,6 @@ test("stored shared-account data is shown only to members who may use its connec
   });
   expect(published.status, await published.clone().text()).toBe(201);
   const hostname = String(((await published.json()) as { hostname: string }).hostname);
-  // A member's run stores what the shared account returned.
   let wrote: HostReply | undefined;
   f.setIsolate(async (_run, host) => {
     wrote = await host("data.write", {
@@ -1026,8 +1110,24 @@ test("stored shared-account data is shown only to members who may use its connec
     });
     return {};
   });
+
+  // A collection for everyone the app reaches can't take shared-account data.
+  await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/refresh" });
+  expect(wrote?.status, JSON.stringify(wrote?.json)).toBe(403);
+  expect(JSON.stringify(wrote?.json)).toContain("members");
+  const empty = await f.request(f.owner, "POST", `/${f.siteId}/data/query`, {
+    collection: "issues",
+  });
+  expect(empty.json.records).toEqual([]);
+
+  // Members only: the write lands.
+  expect((await define({ audience: "members" })).status).toBe(200);
   await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/refresh" });
   expect(wrote?.status, JSON.stringify(wrote?.json)).toBe(200);
+  // During a rolling deploy the previous release restricts it by its own mark.
+  const marks = await shared.admin<{ target: string }[]>`
+    select target from site_tool_data_sources where site_id = ${f.siteId}`;
+  expect(marks.map((row) => row.target)).toEqual(["collection:issues"]);
 
   // Whatever the collection's guest access says, a visitor gets nothing.
   const visitor = randomBytes(18).toString("base64url");
@@ -1049,35 +1149,19 @@ test("stored shared-account data is shown only to members who may use its connec
   expect(guestWrite.status, JSON.stringify(guestWrite.json)).toBe(403);
   expect(JSON.stringify(guestWrite.json)).not.toContain("Shared");
 
-  // A member who reaches the shared account reads it.
-  const member = await f.request(f.member, "POST", `/${f.siteId}/data/query`, {
-    collection: "issues",
-  });
-  expect(member.status, JSON.stringify(member.json)).toBe(200);
-  expect(member.json.records[0].data).toEqual({ title: "Shared" });
+  // Any live member reads it, with or without the connection.
+  for (const who of [f.member, await f.person(viewerPermissions)]) {
+    const read = await f.request(who, "POST", `/${f.siteId}/data/query`, {
+      collection: "issues",
+    });
+    expect(read.status, JSON.stringify(read.json)).toBe(200);
+    expect(read.json.records[0].data).toEqual({ title: "Shared" });
+  }
 
-  // A member who can't use the connection is refused.
-  const other = await f.person(["workspace:read", "sessions:read", "artifacts:read"]);
-  const reachable = {
-    canonical: new Map([["linear", { name: "Linear" } as never]]),
-    plain: new Set<string>(),
-    accounts: [{ serverId: "linear__team", canonicalServerId: "linear", shared: true } as never],
-    capabilityServers: new Set<string>(),
-  };
-  f.setInventory((grant) =>
-    grant.subjectId === other.subjectId ? { ...reachable, accounts: [] } : reachable,
-  );
-  const refused = await f.request(other, "POST", `/${f.siteId}/data/query`, {
-    collection: "issues",
-  });
-  expect(refused.status, JSON.stringify(refused.json)).toBe(403);
-  expect(JSON.stringify(refused.json)).toContain("Linear");
-  const refusedWrite = await f.request(other, "POST", `/${f.siteId}/data/write`, {
-    operations: [{ op: "patch", collection: "issues", key: "ENG-1", data: {} }],
-  });
-  expect(refusedWrite.status, JSON.stringify(refusedWrite.json)).toBe(403);
-  expect(JSON.stringify(refusedWrite.json)).not.toContain("Shared");
-  expect(JSON.stringify(refusedWrite.json)).toContain("Linear");
+  // It can't be widened while it holds records.
+  const widened = await define({ audience: "app" });
+  expect(widened.status, JSON.stringify(widened.json)).toBe(409);
+  expect(JSON.stringify(widened.json)).toContain("audience_locked");
 
   // Server code without tools can't hand it to a visitor either.
   expect((await f.publish(PLAIN_CODE)).status).toBe(200);

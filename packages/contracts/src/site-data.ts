@@ -26,6 +26,15 @@ export const SiteDataGuestAccess = /* @__PURE__ */ defineSchema(() =>
 );
 export type SiteDataGuestAccess = z.infer<typeof SiteDataGuestAccess>;
 
+export const SiteDataAudience = /* @__PURE__ */ defineSchema(() =>
+  z
+    .enum(["app", "members"])
+    .describe(
+      "Who the data is for. app (default): everyone the app reaches. members: only signed-in members of the app's workspace, whatever sharing or guest access allow. Data from the workspace's shared accounts (a shared sync, server code with tools or secrets) can be written only to members; widening members to app works only while it holds no data.",
+    ),
+);
+export type SiteDataAudience = z.infer<typeof SiteDataAudience>;
+
 const CollectionName = primitives.string
   .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
   .describe("Collection name: a letter, then letters, digits, - or _ (up to 64).");
@@ -212,6 +221,9 @@ export const SiteDataCollectionDefinitionRequest = /* @__PURE__ */ defineSchema(
     guestAccess: SiteDataGuestAccess.optional().describe(
       "Anonymous guests of a public published app; omitted keeps the current rule (none for a new collection).",
     ),
+    audience: SiteDataAudience.optional().describe(
+      "Who the collection is for; omitted keeps the current one (app for a new collection).",
+    ),
     jsonSchema: z
       .record(primitives.string, z.unknown())
       .nullable()
@@ -313,6 +325,8 @@ export type SiteDataCollectionResponse = {
   accessMode: SiteDataAccessMode;
   privateRecords: boolean;
   guestAccess: SiteDataGuestAccess;
+  /** Who the collection is for; absent from servers without audiences (treat as app). */
+  audience?: SiteDataAudience;
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];

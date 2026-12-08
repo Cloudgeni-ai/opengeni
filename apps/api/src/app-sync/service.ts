@@ -1,10 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  asAppAutomation,
-  keepSyncToolDataMarked,
-  markToolData,
-  siteToolDataTarget,
-} from "../site-tool-data";
+import { asAppAutomation } from "../app-data-audience";
 import {
   APP_SYNC_DEFAULT_PAGES,
   APP_SYNC_MAX_RECORDS,
@@ -51,6 +46,7 @@ import {
   eventSourceVisibleTo,
   getEventSource,
   listMissingAppSyncKeys,
+  markSharedDataForPreviousRelease,
   type AppSyncMissingKey,
   recordAppSyncKeys,
   clearAppSyncSubscriptions,
@@ -752,6 +748,8 @@ async function syncAccess(
       throw invalid(
         `"${action.collection}" keeps each person's records separately, so a shared sync can't fill it. Use a personal sync or a shared collection.`,
       );
+    if (action.mode === "shared" && collection.audience !== "members")
+      throw sharedSyncNeedsMembers(action.collection);
     if (action.mode === "personal" && collection.accessMode !== "per_viewer")
       throw invalid(
         `A personal sync fills each person's own records, so "${action.collection}" must be a per_viewer collection.`,
@@ -773,6 +771,9 @@ async function syncAccess(
       // chain limit. The run itself stays off them: a sync runs no model, so
       // its writes aren't Opengeni's own and triggers hear them by default.
       chainDepth: context.chainDepth,
+      // A shared sync stores its account's data: the store keeps it to
+      // members-only collections in the write's own transaction.
+      ...(action.mode === "shared" ? { sharedAccount: true } : {}),
     },
   });
 }
@@ -864,31 +865,14 @@ async function runForPerson(
       );
     const writer = await syncWriter(deps, grant, task, action, context);
     const identity = await toolForPerson(deps, grant, action, chosenAccount);
-    // A shared sync's target holds this account's data: mark it before each
-    // write, so reads need a member who may use the connector. Marking per
-    // page keeps it marked if a manager resets the data while this run is
-    // still writing (a reset removes earlier marks).
-    let markTarget = async () => {};
-    if (action.mode === "shared") {
-      const inventory = await readInventory(deps, grant).catch(() => null);
-      const account = inventory?.accounts.find((item) => item.serverId === identity.serverId);
-      const source = {
-        target: action.target
-          ? siteToolDataTarget("sql")
-          : siteToolDataTarget("collection", action.collection),
-        connector: account?.canonicalServerId ?? connectorToolOf(action).serverId,
-        route: identity.serverId,
-        shared: account?.shared === true,
-      };
-      markTarget = () =>
-        markToolData(
-          deps,
-          { accountId: task.accountId, workspaceId: task.workspaceId },
-          action.siteId,
-          [source],
-        );
-      await markTarget();
-    }
+    // Rolling deploys only: the release before audiences reads its own marks.
+    if (action.mode === "shared")
+      await markSharedDataForPreviousRelease(
+        deps.db,
+        { accountId: task.accountId, workspaceId: task.workspaceId },
+        action.siteId,
+        action.target ? "sql" : { collection: action.collection },
+      );
     const limit = Math.min(action.maxRecords ?? APP_SYNC_MAX_RECORDS, APP_SYNC_MAX_RUN_RECORDS);
     const paging = action.paging ?? null;
     const maxPages = paging ? (paging.maxPages ?? APP_SYNC_DEFAULT_PAGES) : 1;
@@ -927,7 +911,6 @@ async function runForPerson(
           seen.add(record.key);
           fresh += 1;
         }
-      await markTarget();
       summary.written += await writer.write(extracted.records);
       if (action.removeMissing)
         await recordAppSyncKeys(deps.db, {
@@ -1326,6 +1309,14 @@ async function requireCollectionFor(
     throw invalid(
       `"${collection}" keeps each person's records separately. Use a shared or shared_read collection for a shared sync, or make it a personal sync.`,
     );
+  if (mode === "shared" && found.audience !== "members") throw sharedSyncNeedsMembers(collection);
+}
+
+/** A shared sync stores a shared account's data, which only a members-only collection holds. */
+function sharedSyncNeedsMembers(collection: string): SiteDataError {
+  return invalid(
+    `A shared sync stores data from the workspace's shared account, so "${collection}" must be for workspace members only. Set its audience to members first.`,
+  );
 }
 
 async function declaredToolsFor(
@@ -1751,13 +1742,6 @@ export async function updateAppSync(
         events: patch.events,
       })
     : null;
-  // What the sync stored stays restricted after it changes mode or target.
-  await keepSyncToolDataMarked(
-    deps,
-    { accountId: grant.accountId, workspaceId: grant.workspaceId },
-    siteId,
-    action,
-  );
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
@@ -1831,14 +1815,7 @@ export async function deleteAppSync(
   syncId: string,
 ): Promise<{ deleted: string }> {
   const access = await managerAccess(deps, grant, siteId);
-  const { action } = await requireSyncTask(deps, grant, siteId, syncId);
-  // Its stored data outlives the sync, so it stays restricted.
-  await keepSyncToolDataMarked(
-    deps,
-    { accountId: grant.accountId, workspaceId: grant.workspaceId },
-    siteId,
-    action,
-  );
+  await requireSyncTask(deps, grant, siteId, syncId);
   await deleteScheduledTaskLifecycle({
     db: deps.db,
     workspaceId: grant.workspaceId,

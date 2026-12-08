@@ -29,7 +29,6 @@ import {
   getScheduledTask,
   listScheduledTaskRuns,
   markEventOccurrenceStarted,
-  markSiteToolData,
   recordEventDelivery,
   type DbClient,
 } from "@opengeni/db";
@@ -52,7 +51,6 @@ import {
   type AppSyncToolCaller,
 } from "../src/app-sync/service";
 import { readSiteSharedSyncTools } from "../src/workspace-tool-target";
-import { keepSyncToolDataMarked, markToolData } from "../src/site-tool-data";
 
 // App data sync against PostgreSQL as the restricted application role. The
 // connected tool is a fake; everything else (automations, run history, Site
@@ -156,8 +154,7 @@ async function fixture() {
   const settings = testSettings({
     productAccessMode: "configured",
     sandboxBackend: "none",
-    // The fake orders tool, configured for the workspace: readers of what a
-    // shared sync stored must be able to use it (site-tool-data.ts).
+    // The fake orders tool, configured for the workspace.
     mcpServers: [{ id: "orders-server", name: "Orders", url: "https://orders.example/mcp" }],
   });
   const deps = {
@@ -284,6 +281,7 @@ test("a shared sync upserts kept fields by key, with no session, and reports its
   const f = await fixture();
   const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   expect(defined.status, JSON.stringify(defined.json)).toBe(201);
 
@@ -371,7 +369,10 @@ test("a shared sync upserts kept fields by key, with no session, and reports its
 
 test("a failing tool fails the run in history and shows as the App's last sync error", async () => {
   const f = await fixture();
-  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, { accessMode: "shared" });
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared",
+    audience: "members",
+  });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
     collection: "orders",
@@ -484,6 +485,7 @@ test("queued runs from the worker execute; syncs export and install paused", asy
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -599,6 +601,7 @@ test("an automation woken by a sync's changes can't loop through app_sync_run pa
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -927,6 +930,7 @@ test("each person's run uses their own account, and a new owner's shared sync us
   });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/mine`, {
     accessMode: "per_viewer",
@@ -1020,6 +1024,7 @@ test("a shared sync runs on the workspace's shared service connection", async ()
   inventories(f, { [f.owner.subjectId]: [{ serverId: "account-workspace", shared: true }] });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -1055,6 +1060,7 @@ test("an exported sync runs on the installer's own account in another workspace"
   inventories(author, { [author.owner.subjectId]: [{ serverId: "account-author" }] });
   await author.request(author.owner, "PUT", `/${author.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await author.request(author.owner, "POST", `/${author.siteId}/syncs`, {
     name: "Orders",
@@ -1078,6 +1084,7 @@ test("an exported sync runs on the installer's own account in another workspace"
   inventories(installer, { [installer.owner.subjectId]: [{ serverId: "account-installer" }] });
   await installer.request(installer.owner, "PUT", `/${installer.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const installed = await APP_PACKAGE_SYNC_HOOKS.createPaused({
     deps: installer.deps,
@@ -1128,261 +1135,90 @@ test("an exported sync runs on the installer's own account in another workspace"
   ]);
 });
 
-test("a shared sync's stored data stays restricted after it moves, until a manager resets it", async () => {
+test("a shared sync fills only a members-only collection, checked when it writes", async () => {
   const f = await fixture();
-  for (const name of ["orders", "archive"])
-    expect(
-      (
-        await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
-          accessMode: "shared_read",
-        })
-      ).status,
-    ).toBe(201);
-  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+  const define = (audience?: "app" | "members") =>
+    f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+      accessMode: "shared_read",
+      ...(audience ? { audience } : {}),
+    });
+  expect((await define()).status).toBe(201);
+  const sync = {
     name: "Orders",
     collection: "orders",
     tool,
     key: "id",
     schedule: { type: "manual" },
-  });
+  };
+  // Saving a shared sync into a collection for everyone the app reaches is refused.
+  const refused = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, sync);
+  expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+  expect(JSON.stringify(refused.json)).toContain("members");
+
+  expect((await define("members")).status).toBe(200);
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, sync);
   expect(created.status, JSON.stringify(created.json)).toBe(201);
   const syncId = String(created.json.id);
+
+  // Widened while still empty (allowed), the run itself refuses to write.
+  expect((await define("app")).status).toBe(200);
   const fake = fakeTool(() => [{ id: "o-1", total: 3 }]);
+  const blocked = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+  expect(blocked.lastRun.status, JSON.stringify(blocked.lastRun)).toBe("failed");
+  expect(JSON.stringify(blocked.lastRun)).toContain("members");
+  const read = async (who: typeof f.alice) =>
+    await f.request(who, "POST", `/${f.siteId}/data/query`, { collection: "orders" });
+  expect((await read(f.owner)).json.records).toEqual([]);
+
+  expect((await define("members")).status).toBe(200);
   const run = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
   expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
+  // The release before audiences restricts it by its own mark during a rollout.
+  const marks = await shared.admin<{ target: string }[]>`
+    select target from site_tool_data_sources where site_id = ${f.siteId}`;
+  expect(marks.map((row) => row.target)).toEqual(["collection:orders"]);
 
-  // Alice can't use the orders tool; the owner can.
+  // Any live member reads it, also one who can't use the orders tool.
   inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
-  const read = async (who: typeof f.alice) =>
-    (await f.request(who, "POST", `/${f.siteId}/data/query`, { collection: "orders" })).status;
-  expect(await read(f.alice)).toBe(403);
-  expect(await read(f.owner)).toBe(200);
+  const alice = await read(f.alice);
+  expect(alice.status, JSON.stringify(alice.json)).toBe(200);
+  expect(alice.json.records).toHaveLength(1);
 
-  // The sync now fills another collection: what it stored here stays restricted.
-  const moved = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
-    collection: "archive",
-  });
-  expect(moved.status, JSON.stringify(moved.json)).toBe(200);
-  expect(await read(f.alice)).toBe(403);
-  // And after the sync is deleted.
+  // It can't be widened while it holds records, even after the sync is gone.
   expect((await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`)).status).toBe(200);
-  expect(await read(f.alice)).toBe(403);
-
-  const resetOrders = async () => {
-    const reset = await f.request(f.owner, "POST", `/${f.siteId}/data/collections/orders/reset`, {
-      confirm: true,
-    });
-    expect(reset.status, JSON.stringify(reset.json)).toBe(200);
-  };
-  // A reset right after a write may race it, so marks from just before it stay.
-  await resetOrders();
-  expect(await read(f.alice)).toBe(403);
-
-  // Later, a manager resets the data: nothing from the tool is left, so the mark goes.
-  await shared.admin`update site_tool_data_sources set created_at = created_at - interval '5 minutes'
-    where site_id = ${f.siteId}`;
-  // Tombstones are immutable; age this one past its trigger for the test.
-  await shared.admin.begin(async (tx) => {
-    await tx`set local session_replication_role = replica`;
-    await tx`update scheduled_tasks set deleted_at = deleted_at - interval '5 minutes'
-      where id = ${syncId}`;
-  });
-  await resetOrders();
-  expect(await read(f.alice)).toBe(200);
-  // The collection the sync moved to stays marked.
-  expect(
-    (await f.request(f.alice, "POST", `/${f.siteId}/data/query`, { collection: "archive" })).status,
-  ).toBe(403);
-
-  // New shared data after the reset marks it again.
-  const again = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
-    name: "Orders again",
-    collection: "orders",
-    tool,
-    key: "id",
-    schedule: { type: "manual" },
-  });
-  expect(again.status, JSON.stringify(again.json)).toBe(201);
-  const rerun = await runAppSyncNow(
-    f.deps,
-    f.owner.grant,
-    f.siteId,
-    String(again.json.id),
-    fake.callTool,
-  );
-  expect(rerun.lastRun.status, JSON.stringify(rerun.lastRun)).toBe("succeeded");
-  expect(await read(f.alice)).toBe(403);
-});
-
-test("a sync run still writing when a manager resets the data marks each page it writes", async () => {
-  const f = await fixture();
-  for (const name of ["orders", "archive"])
-    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
-      accessMode: "shared_read",
-    });
-  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
-    name: "Orders",
-    collection: "orders",
-    tool,
-    recordsPath: "items",
-    key: "id",
-    paging: { mode: "cursor", cursorPath: "next", cursorArgument: "after" },
-    schedule: { type: "manual" },
-  });
-  expect(created.status, JSON.stringify(created.json)).toBe(201);
-  const syncId = String(created.json.id);
-  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
-  const read = async () =>
-    (await f.request(f.alice, "POST", `/${f.siteId}/data/query`, { collection: "orders" })).status;
-  // Between its pages, the sync is pointed elsewhere and a manager resets
-  // the data long after the run marked it: the old mark is gone.
-  const callTool: AppSyncToolCaller = async ({ arguments: args }) => {
-    if (args.after === "p2") {
-      const moved = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
-        collection: "archive",
-      });
-      expect(moved.status, JSON.stringify(moved.json)).toBe(200);
-      await shared.admin`update site_tool_data_sources set created_at = created_at - interval '5 minutes'
-        where site_id = ${f.siteId}`;
-      const reset = await f.request(f.owner, "POST", `/${f.siteId}/data/collections/orders/reset`, {
-        confirm: true,
-      });
-      expect(reset.status, JSON.stringify(reset.json)).toBe(200);
-      expect(await read()).toBe(200);
-      return {
-        content: [{ type: "text", text: JSON.stringify({ items: [{ id: "b" }], next: null }) }],
-      } as never;
-    }
-    return {
-      content: [{ type: "text", text: JSON.stringify({ items: [{ id: "a" }], next: "p2" }) }],
-    } as never;
-  };
-  const run = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, callTool);
-  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
-  // The page it wrote after the reset marked the collection again.
-  expect(await read()).toBe(403);
-});
-
-test("a writer's mark right before a reset stays, even when the target was marked long before", async () => {
-  const f = await fixture();
-  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
-    accessMode: "shared_read",
-  });
-  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
-  const scope = { accountId: f.accountId, workspaceId: f.workspace.id };
-  const source = {
-    target: "collection:orders",
-    connector: "orders",
-    route: "orders-server",
-    shared: true,
-  };
-  const read = async () =>
-    (await f.request(f.alice, "POST", `/${f.siteId}/data/query`, { collection: "orders" })).status;
-  // Server code that reaches a shared account wrote here long ago (the
-  // write path, markToolData).
-  await markToolData({ db: db.db }, scope, f.siteId, [source]);
-  await shared.admin`update site_tool_data_sources set created_at = created_at - interval '5 minutes'
-    where site_id = ${f.siteId}`;
-  expect(await read()).toBe(403);
-  // It marks again right before its next write; a manager resets the data
-  // before that write lands. The write's mark must survive the reset.
-  await markToolData({ db: db.db }, scope, f.siteId, [source]);
+  const widened = await define("app");
+  expect(widened.status, JSON.stringify(widened.json)).toBe(409);
+  expect(JSON.stringify(widened.json)).toContain("audience_locked");
+  // A manager resets the data; then it widens.
   const reset = await f.request(f.owner, "POST", `/${f.siteId}/data/collections/orders/reset`, {
     confirm: true,
   });
   expect(reset.status, JSON.stringify(reset.json)).toBe(200);
-  expect(await read()).toBe(403);
+  expect((await define("app")).status).toBe(200);
 });
 
-test("a shared-account mark raises the shared flag of an existing mark and nothing lowers it", async () => {
+test("a personal sync's own records don't need a members-only collection", async () => {
   const f = await fixture();
-  const scope = { accountId: f.accountId, workspaceId: f.workspace.id };
-  const marks = async () =>
-    await shared.admin<{ connector: string; route: string; shared: boolean }[]>`
-      select connector, route, shared from site_tool_data_sources where site_id = ${f.siteId}`;
-  // A sync edit keeps its target marked first, without knowing the route is
-  // a shared account.
-  await keepSyncToolDataMarked({ db: db.db }, scope, f.siteId, {
-    mode: "shared",
-    collection: "orders",
-    tool: { serverId: "orders-server", toolName: "list_orders" },
+  const defined = await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/mine`, {
+    accessMode: "per_viewer",
   });
-  const [kept] = await marks();
-  expect(kept).toMatchObject({ route: "orders-server", shared: false });
-  const source = {
-    target: "collection:orders",
-    connector: kept!.connector,
-    route: kept!.route,
-    shared: true,
-  };
-  // A shared-account write to the same target raises the flag.
-  await markToolData({ db: db.db }, scope, f.siteId, [source]);
-  expect((await marks()).map((mark) => mark.shared)).toEqual([true]);
-  // Neither a later sync edit nor a non-shared write lowers it.
-  await keepSyncToolDataMarked({ db: db.db }, scope, f.siteId, {
-    mode: "shared",
-    collection: "orders",
-    tool: { serverId: "orders-server", toolName: "list_orders" },
-  });
-  await markToolData({ db: db.db }, scope, f.siteId, [{ ...source, shared: false }]);
-  expect((await marks()).map((mark) => mark.shared)).toEqual([true]);
-  // A sync edit after an older non-shared mark raises it too.
-  await shared.admin`update site_tool_data_sources set shared = false where site_id = ${f.siteId}`;
-  await markSiteToolData(db.db, scope, f.siteId, [source]);
-  expect((await marks()).map((mark) => mark.shared)).toEqual([true]);
-});
-
-test("editing a shared sync keeps its old target's mark time, so a reset right after lifts it", async () => {
-  const f = await fixture();
-  for (const name of ["orders", "archive"])
-    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
-      accessMode: "shared_read",
-    });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
-    name: "Orders",
-    collection: "orders",
+    name: "My orders",
+    collection: "mine",
     tool,
     key: "id",
+    mode: "personal",
     schedule: { type: "manual" },
   });
   expect(created.status, JSON.stringify(created.json)).toBe(201);
-  const syncId = String(created.json.id);
-  const run = await runAppSyncNow(
-    f.deps,
-    f.owner.grant,
-    f.siteId,
-    syncId,
-    fakeTool(() => [{ id: "o-1", total: 3 }]).callTool,
-  );
-  expect(run.lastRun.status, JSON.stringify(run.lastRun)).toBe("succeeded");
-  inventories(f, { [f.owner.subjectId]: [{ serverId: "orders-server" }] });
-  const read = async (collection: string) =>
-    (await f.request(f.alice, "POST", `/${f.siteId}/data/query`, { collection })).status;
-  expect(await read("orders")).toBe(403);
-  // The sync last wrote long ago; now a manager points it elsewhere. That
-  // edit keeps the old target marked, but is not a write: the mark keeps its
-  // time.
-  await shared.admin`update site_tool_data_sources set created_at = created_at - interval '5 minutes'
-    where site_id = ${f.siteId}`;
-  const moved = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
-    collection: "archive",
-  });
-  expect(moved.status, JSON.stringify(moved.json)).toBe(200);
-  expect(await read("orders")).toBe(403);
-  // A reset within the minute after the edit removes what the sync stored,
-  // so the restriction lifts; the sync's new target stays restricted.
-  const reset = await f.request(f.owner, "POST", `/${f.siteId}/data/collections/orders/reset`, {
-    confirm: true,
-  });
-  expect(reset.status, JSON.stringify(reset.json)).toBe(200);
-  expect(await read("orders")).toBe(200);
-  expect(await read("archive")).toBe(403);
 });
 
 test("an archived App's syncs stop", async () => {
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -1415,6 +1251,7 @@ test("app upgrades add new syncs paused and change existing ones in place", asyn
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const make = async (who: Who, name: string) => {
     const created = await f.request(who, "POST", `/${f.siteId}/syncs`, {
@@ -1490,6 +1327,7 @@ test("a sync pages through the tool by cursor or page number, within its bounds"
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const pages: Record<string, { items: Array<{ id: string }>; next: string | null }> = {
     start: { items: [{ id: "a" }, { id: "b" }], next: "c2" },
@@ -1573,6 +1411,7 @@ test("removeMissing deletes only what this sync wrote, and only after a complete
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   let items: Array<{ id: string } | Error> = [{ id: "a" }, { id: "b" }, { id: "c" }];
   const fake = fakeTool((_subject, args) => {
@@ -1683,6 +1522,7 @@ test("a run that loses its lease stops calling and writing; the new holder settl
   const f = await fixture();
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -1755,6 +1595,7 @@ test("a shared sync's owner picks one of several accounts; every run checks it i
   });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const body = {
     name: "Orders",
@@ -1836,6 +1677,7 @@ test("with a workspace shared key and an own account, a shared sync runs on the 
   });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
     name: "Orders",
@@ -1871,6 +1713,7 @@ test("install and upgrade work when the installer has several accounts", async (
   });
   await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
     accessMode: "shared_read",
+    audience: "members",
   });
   const definition = {
     name: "Orders",
@@ -2083,7 +1926,10 @@ test("a personal sync's trigger on the owner's Gmail also hears each subscriber'
     ["mine", "per_viewer"],
     ["team", "shared_read"],
   ] as const)
-    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, { accessMode });
+    await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/${name}`, {
+      accessMode,
+      audience: "members",
+    });
   const gmail = async (who: Who) =>
     (
       await createEventSource(f.deps.db, {

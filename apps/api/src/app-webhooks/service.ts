@@ -34,7 +34,7 @@ import {
 } from "@opengeni/db";
 import { appSyncRecords, readPath, writePath } from "../app-sync/service";
 import { writeSiteDataWithAccess } from "../site-data/operations";
-import { asAppAutomation } from "../site-tool-data";
+import { asAppAutomation } from "../app-data-audience";
 import {
   meterSiteData,
   resolveSiteDataAccess,

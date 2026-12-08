@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { SITE_SQL_HARD_LIMITS } from "@opengeni/contracts";
 import { rawRows, withRlsContext, type Database } from "./database";
+import type { SiteDataAudience } from "./site-data-policy";
 
 /**
  * Site SQL definitions in Postgres (migration 0783): whether the owner turned
@@ -29,6 +30,8 @@ export class SiteSqlStoreError extends Error {
 export type SiteSqlDatabase = {
   siteId: string;
   enabled: boolean;
+  /** Who the database is for (`SiteDataAudience`); members only may hold shared-account data. */
+  audience: SiteDataAudience;
   storageBytes: number;
   /** First day of the month the row counters are for (YYYY-MM-01). */
   usageMonth: string;
@@ -66,6 +69,7 @@ export type SiteSqlStoredQuery = {
 type DatabaseRow = {
   site_id: string;
   enabled: boolean;
+  audience?: SiteDataAudience | null;
   storage_bytes: string | number;
   usage_month: string | Date | null;
   rows_read_month: string | number;
@@ -87,6 +91,7 @@ function toDatabase(row: DatabaseRow): SiteSqlDatabase {
   return {
     siteId: row.site_id,
     enabled: row.enabled,
+    audience: row.audience ?? "app",
     storageBytes: Number(row.storage_bytes),
     usageMonth: day(row.current_month),
     rowsReadThisMonth: current ? Number(row.rows_read_month) : 0,
@@ -150,7 +155,7 @@ const scoped = <T>(db: Database, scope: SiteSqlScope, fn: (tx: Database) => Prom
 // `for no key update` keeps usage inserts (whose foreign key takes a key-share
 // lock on this row) from waiting on a migration that holds it.
 const selectDatabase = (scope: SiteSqlScope, lock: boolean) =>
-  sql`select d.site_id, d.enabled, d.migration_count, d.rebuilt_at, d.created_at, d.updated_at,
+  sql`select d.site_id, d.enabled, d.audience, d.migration_count, d.rebuilt_at, d.created_at, d.updated_at,
       coalesce(u.storage_bytes, 0) as storage_bytes, u.usage_month,
       coalesce(u.rows_read_month, 0) as rows_read_month,
       coalesce(u.rows_written_month, 0) as rows_written_month,
@@ -197,6 +202,24 @@ export async function setSiteSqlEnabled(
     const [row] = await rawRows<DatabaseRow>(tx, selectDatabase(scope, false));
     return toDatabase(row!);
   });
+}
+
+/**
+ * Set who a Site's database is for. Call it holding the database row lock
+ * (`withSiteSqlDatabaseLock`), which shared-account writes also hold.
+ */
+export async function setSiteSqlAudience(
+  tx: Database,
+  scope: SiteSqlScope,
+  audience: SiteDataAudience,
+  actor: string,
+): Promise<void> {
+  await rawRows(
+    tx,
+    sql`update site_sql_databases set audience = ${audience}, updated_by = ${actor}, updated_at = now()
+      where workspace_id = ${scope.workspaceId} and site_id = ${scope.siteId}
+      returning site_id`,
+  );
 }
 
 /** The ids of a workspace's Sites that ever turned Site SQL on. */

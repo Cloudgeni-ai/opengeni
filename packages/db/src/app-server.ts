@@ -13,6 +13,7 @@ import {
   type Database,
 } from "./database";
 import * as schema from "./schema";
+import type { SiteDataSite } from "./site-data";
 import {
   recordSitePlatformUsageInTransaction,
   type SitePlatformUsageRecord,
@@ -483,4 +484,117 @@ async function turnPerson(
       );
     }),
   );
+}
+
+/**
+ * One version's server code granted to the app's own principal (migration
+ * 1896, docs/app-server-code.md, "Authority"). A grant names the code by its
+ * digest (main, files, egress, secrets and tools), so a changed version
+ * needs a grant of its own, and belongs to the workspace: it stays when the
+ * person who granted it leaves.
+ */
+export type AppServerGrant = {
+  digest: string;
+  /**
+   * The connector (canonical server id) each declared tool's server id
+   * resolved to when it was granted, so a declared personal account route
+   * still runs on the workspace's shared account of the same connector.
+   */
+  toolConnectors: Record<string, string>;
+  grantedBySubjectId: string;
+  grantedAt: Date;
+};
+
+type GrantRow = {
+  digest: string;
+  tool_connectors: Record<string, string> | null;
+  granted_by_subject_id: string;
+  granted_at: Date | string;
+};
+
+const toGrant = (row: GrantRow): AppServerGrant => ({
+  digest: row.digest,
+  toolConnectors:
+    row.tool_connectors && typeof row.tool_connectors === "object" ? row.tool_connectors : {},
+  grantedBySubjectId: row.granted_by_subject_id,
+  grantedAt: row.granted_at instanceof Date ? row.granted_at : new Date(row.granted_at),
+});
+
+export async function getAppServerGrant(
+  db: Database,
+  scope: Scope,
+  siteId: string,
+  digest: string,
+): Promise<AppServerGrant | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<GrantRow>(
+      tx,
+      sql`select digest, tool_connectors, granted_by_subject_id, granted_at from app_server_grants
+        where workspace_id = ${scope.workspaceId} and site_id = ${siteId} and digest = ${digest}`,
+    );
+    return row ? toGrant(row) : null;
+  });
+}
+
+/** Grant one version's code; an existing grant of the same code stays as it was. */
+export async function recordAppServerGrant(
+  db: Database,
+  scope: Scope,
+  input: {
+    siteId: string;
+    digest: string;
+    toolConnectors: Record<string, string>;
+    grantedBySubjectId: string;
+  },
+): Promise<AppServerGrant> {
+  return await withRlsContext(db, scope, async (tx) => {
+    await rawRows(
+      tx,
+      sql`insert into app_server_grants
+          (account_id, workspace_id, site_id, digest, tool_connectors, granted_by_subject_id)
+        values (${scope.accountId}, ${scope.workspaceId}, ${input.siteId}, ${input.digest},
+          ${JSON.stringify(input.toolConnectors)}::jsonb, ${input.grantedBySubjectId.slice(0, 1024)})
+        on conflict (workspace_id, site_id, digest) do nothing
+        returning digest`,
+    );
+    const [row] = await rawRows<GrantRow>(
+      tx,
+      sql`select digest, tool_connectors, granted_by_subject_id, granted_at from app_server_grants
+        where workspace_id = ${scope.workspaceId} and site_id = ${input.siteId}
+          and digest = ${input.digest}`,
+    );
+    return toGrant(row!);
+  });
+}
+
+/** The app itself as its own server code reaches it, whoever may see it. */
+export async function getAppServerSite(
+  db: Database,
+  scope: Scope,
+  siteId: string,
+): Promise<SiteDataSite | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<{
+      id: string;
+      title: string;
+      status: "active" | "archived";
+      visibility: "workspace_shared" | "user_private";
+      owner_subject_id: string | null;
+      created_by_subject_id: string | null;
+    }>(
+      tx,
+      sql`select id, title, status, visibility, owner_subject_id, created_by_subject_id
+        from workspace_artifacts where workspace_id = ${scope.workspaceId} and id = ${siteId}`,
+    );
+    return row
+      ? {
+          id: row.id,
+          title: row.title,
+          status: row.status,
+          visibility: row.visibility,
+          ownerSubjectId: row.owner_subject_id,
+          createdBySubjectId: row.created_by_subject_id,
+        }
+      : null;
+  });
 }
