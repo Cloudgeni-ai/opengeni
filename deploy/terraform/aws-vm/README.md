@@ -167,13 +167,15 @@ in the cluster's VPC instead is not supported by this module yet.
   sends no email, so nothing would prove a colleague owns the address they
   sign up with (`docs/self-hosting.md#email`); this module does not set up
   email yet. `allowed_cidrs` limits who reaches the URL at all. To change
-  the setup code before the first account exists, put a new value in its
-  secret; within 5 minutes the machine applies it. Installs made with the
+  the setup code before the first account exists, put a new value (at least
+  16 characters) in its secret; within 5 minutes the machine applies it.
+  Installs made with the
   earlier access key start again with no accounts after this upgrade, and
   their chats are not carried over.
 - GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
   GitHub App's webhooks to it. Repositories still connect and agents still
-  work on them; events such as new pull requests don't reach Opengeni.
+  work on them; events such as new pull requests don't reach Opengeni. Run
+  the command **Create app** shows on the stack machine, with `sudo`.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

@@ -8,6 +8,8 @@ import {
   configuredProviders,
   getSettings,
   parseModelCatalogDocument,
+  parseModelCostPolicyJson,
+  parseModelNotesJson,
   resolveTurnExecutionPolicyV1,
   validateModelCatalogSettings,
 } from "../src";
@@ -36,6 +38,29 @@ describe("deployment model catalog source", () => {
         "must be a canonical credits-billed model",
       );
     }
+  });
+
+  test("saved cost policy and notes under a retired OpenRouter id apply to its successor", () => {
+    const retired = "openrouter/nvidia/nemotron-3-super-120b-a12b:free";
+    const settings = withEnv(
+      {
+        OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+        OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({ [retired]: "free" }),
+        OPENGENI_MODEL_NOTES_JSON: JSON.stringify({
+          [`workspace-${retired}`]: "Old note",
+          [`workspace-${DEFAULT_OPENROUTER_MODEL_ID}`]: "New note",
+        }),
+      },
+      () => getSettings(),
+    );
+    expect(() => validateModelCatalogSettings(settings)).not.toThrow();
+    expect(parseModelCostPolicyJson(settings.modelCostPolicyJson)).toEqual({
+      [DEFAULT_OPENROUTER_MODEL_ID]: "free",
+    });
+    // An entry under the successor's own id wins.
+    expect(parseModelNotesJson(settings.modelNotesJson)).toEqual({
+      [`workspace-${DEFAULT_OPENROUTER_MODEL_ID}`]: "New note",
+    });
   });
 
   test("database logo updates preserve execution identity and reject unsafe URLs", () => {

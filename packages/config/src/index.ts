@@ -4692,7 +4692,7 @@ function parseModelCostPolicyJsonOnce(raw: string): Record<string, ModelCostClas
       cause: error,
     });
   }
-  return z.record(z.string().min(1), ModelCostClass).parse(parsed);
+  return withRetiredModelIdsRenamed(z.record(z.string().min(1), ModelCostClass).parse(parsed));
 }
 
 export function parseModelNotesJson(raw: string): Record<string, string> {
@@ -4704,7 +4704,37 @@ export function parseModelNotesJson(raw: string): Record<string, string> {
       cause: error,
     });
   }
-  return z.record(z.string().min(1), ModelNote).parse(parsed);
+  return withRetiredModelIdsRenamed(z.record(z.string().min(1), ModelNote).parse(parsed));
+}
+
+let retiredModelIds: Map<string, string> | undefined;
+
+/**
+ * Saved per-model settings keep working when the catalog replaces a model: an
+ * entry under a retired id (a catalog alias) applies to its successor, and an
+ * entry under the successor's own id wins.
+ */
+function withRetiredModelIdsRenamed<T>(entries: Record<string, T>): Record<string, T> {
+  retiredModelIds ??= new Map(
+    OPENGENI_OPENROUTER_MODELS.flatMap((model) =>
+      model.aliases.flatMap((alias) => [
+        [alias, `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`] as const,
+        [
+          workspaceOpenRouterProductId(alias),
+          workspaceOpenRouterProductId(model.upstreamModelId),
+        ] as const,
+      ]),
+    ),
+  );
+  const renamed = retiredModelIds;
+  if (!Object.keys(entries).some((key) => renamed.has(key))) return entries;
+  const out: Record<string, T> = Object.create(null);
+  for (const [key, value] of Object.entries(entries)) if (!renamed.has(key)) out[key] = value;
+  for (const [key, value] of Object.entries(entries)) {
+    const successor = renamed.get(key);
+    if (successor && !Object.hasOwn(out, successor)) out[successor] = value;
+  }
+  return { ...out };
 }
 
 export function configuredModelNotes(

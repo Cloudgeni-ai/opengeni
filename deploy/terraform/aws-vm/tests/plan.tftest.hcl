@@ -129,6 +129,17 @@ run "refuses_more_than_one_admin_email" {
   expect_failures = [var.admin_email]
 }
 
+# The app refuses internationalized addresses at startup, so Terraform does.
+run "refuses_an_admin_email_the_app_refuses" {
+  command = plan
+
+  variables {
+    admin_email = "admin@bücher.de"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
 run "refuses_a_stack_without_admin_email" {
   command = plan
 

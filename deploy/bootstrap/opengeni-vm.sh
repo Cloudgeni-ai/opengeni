@@ -66,8 +66,8 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  code=$(secret_get "$SETUP_CODE_SECRET")
-  [ -n "$code" ] && [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
+  code=$(secret_get "$SETUP_CODE_SECRET" | tr -d '[:space:]')
+  [ "${#code}" -ge 16 ] && [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
   log "the setup code changed in its secret"
 fi
 
@@ -150,8 +150,13 @@ gen better-auth
 # The setup code lives in its secret: a new install generates it (as the
 # chart does), and a value the operator puts there replaces it (the app
 # restarts). A failed read fails the run (sync retries), so it can't undo a
-# change.
-code=$(secret_get "$SETUP_CODE_SECRET")
+# change. A value the app would refuse (under 16 characters) is ignored, so
+# the running install keeps its last good code.
+code=$(secret_get "$SETUP_CODE_SECRET" | tr -d '[:space:]')
+if [ -n "$code" ] && [ "${#code}" -lt 16 ]; then
+  log "the setup code in its secret is shorter than 16 characters: keeping the current one"
+  code=$(cat "$sec/setup-code" 2>/dev/null)
+fi
 rotated=""
 if [ -n "$code" ]; then
   if [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ]; then

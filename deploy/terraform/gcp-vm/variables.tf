@@ -50,8 +50,10 @@ variable "admin_email" {
   type        = string
 
   validation {
-    condition     = can(regex("^[^@\\s,'\"]+@[^@\\s,'\"]+\\.[^@\\s,'\"]+$", var.admin_email))
-    error_message = "admin_email must be one email address, for example you@example.com."
+    # The app's own email check (a stricter subset: no quotes), so an address
+    # accepted here can't stop the app from starting.
+    condition     = can(regex("^[A-Za-z0-9_+-]([A-Za-z0-9_+.-]*[A-Za-z0-9_+-])?@([A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$", var.admin_email)) && !strcontains(var.admin_email, "..")
+    error_message = "admin_email must be one plain ASCII email address, for example you@example.com."
   }
 }
 
