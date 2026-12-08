@@ -4,6 +4,7 @@ import { useThisComputer } from "../src/components/this-computer/use-this-comput
 import { actRun, flush, registerDom, renderHook, renderComponent } from "./render-hook";
 import { ThisComputerCard } from "../src/components/this-computer/this-computer-card";
 import { ThisComputerSetup } from "../src/components/this-computer/this-computer-setup";
+import { ThisComputerPanel } from "../src/components/this-computer/this-computer-status";
 import type { UseThisComputerResult } from "../src/components/this-computer/use-this-computer";
 
 registerDom();
@@ -731,6 +732,7 @@ test("a failed read stops being tried once the hook is gone", async () => {
 
 test("in the app, the card waits for its first reading instead of offering the app", async () => {
   const noop = async () => undefined;
+  let reads = 0;
   const computer: UseThisComputerResult = {
     status: null,
     acting: false,
@@ -739,7 +741,9 @@ test("in the app, the card waits for its first reading instead of offering the a
     pending: null,
     asking: null,
     allowPermissions: () => undefined,
-    refresh: () => undefined,
+    refresh: () => {
+      reads += 1;
+    },
     connect: async () => null,
     turnOn: async () => null,
     turnOff: noop,
@@ -760,6 +764,62 @@ test("in the app, the card waits for its first reading instead of offering the a
     expect(view.container.textContent).not.toContain("Acme");
     expect(view.container.querySelector(".og-tc-spinner")).not.toBeNull();
     expect(view.container.querySelector("button")).toBeNull();
+    // Appearing without a reading asks for one.
+    expect(reads).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("in the app, the settings panel waits for its first reading instead of showing nothing", async () => {
+  const noop = async () => undefined;
+  let reads = 0;
+  const computer = (status: ThisComputerStatus | null): UseThisComputerResult => ({
+    status,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    allowPermissions: () => undefined,
+    refresh: () => {
+      reads += 1;
+    },
+    connect: async () => null,
+    turnOn: async () => null,
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  });
+  const view = await renderComponent(
+    <ThisComputerPanel computer={computer(null)} platform="windows" onSetup={() => undefined} />,
+  );
+  try {
+    expect(view.container.querySelector(".og-tc-panel")).not.toBeNull();
+    expect(view.container.querySelector(".og-tc-spinner")).not.toBeNull();
+    expect(view.container.querySelector("button")).toBeNull();
+    expect(reads).toBe(1);
+    // The first reading brings its control.
+    await view.rerender(
+      <ThisComputerPanel
+        computer={computer({ state: "not_connected", busy: false, error: null, machineName: "PC" })}
+        platform="windows"
+        onSetup={() => undefined}
+      />,
+    );
+    expect(view.container.querySelector(".og-tc-spinner")).toBeNull();
+    expect(view.container.querySelector("button")).not.toBeNull();
+    // A host that says computer use is unavailable here still hides it.
+    await view.rerender(
+      <ThisComputerPanel
+        computer={computer({ state: "unavailable", busy: false, error: null, machineName: "" })}
+        platform="windows"
+        onSetup={() => undefined}
+      />,
+    );
+    expect(view.container.querySelector(".og-tc-panel")).toBeNull();
   } finally {
     await view.unmount();
   }

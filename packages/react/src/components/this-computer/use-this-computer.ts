@@ -64,6 +64,21 @@ export function hostErrorText(caught: unknown): string | null {
 }
 
 /**
+ * A screen that shows this computer before the app has a reading reads it
+ * afresh when it appears, instead of waiting for the hook's next try: what the
+ * host refused may be ready by then (the screen often appears because it is).
+ */
+export function useReadWhileUnknown(
+  computer: Pick<UseThisComputerResult, "status" | "refresh"> | null | undefined,
+): void {
+  const unknown = computer !== null && computer !== undefined && computer.status === null;
+  const refresh = computer?.refresh;
+  useEffect(() => {
+    if (unknown) refresh?.();
+  }, [unknown, refresh]);
+}
+
+/**
  * Where this computer stands for the workspace, kept current: the host says
  * when something changes, and the window coming back to the front reads it
  * again (permissions are granted in System Settings, outside the app). A read
