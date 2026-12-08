@@ -3,7 +3,7 @@ import { rawRows, withRlsContext, type Database } from "./database";
 
 /**
  * Objects outside Postgres that a deleted workspace still owns (migration
- * 1886, docs/site-data.md "Workspace deletion"): its Site SQL databases in
+ * 1908, docs/site-data.md "Workspace deletion"): its Site SQL databases in
  * Durable Objects and its stored app package and Site Data files. The
  * deletion transaction records one row per object next to the cascade,
  * pre-claimed by the request that deletes the workspace; the row is deleted

@@ -2725,7 +2725,7 @@ export const FORCE_RLS_TABLES = [
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
-  // 1886_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
   "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",
@@ -3136,7 +3136,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
-  // 1886_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
   "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",

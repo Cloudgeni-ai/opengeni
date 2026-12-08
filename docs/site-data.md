@@ -608,7 +608,7 @@ finishes the rebuild from the migrations.
 The Postgres rows cascade with their workspace. The Durable Objects do not,
 and neither do stored files (Site Data files and app package files in object
 storage). The deletion transaction therefore records each of them in
-`workspace_deletion_cleanup_outbox` (migration 1886) before the cascade, in
+`workspace_deletion_cleanup_outbox` (migration 1908) before the cascade, in
 the same commit, claimed for the request deleting the workspace. Stored files
 are recorded even while object storage is not configured (with no bucket:
 they are in the deployment's bucket once it is configured again), since the

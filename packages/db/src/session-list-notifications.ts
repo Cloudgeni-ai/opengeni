@@ -19,7 +19,7 @@ export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
  * chat's answers (migration 1711). Migration 1714 adds the webhook, usage
  * maintenance, automation event, event subscription, app sync, account
  * deletion and scheduled-task lifecycle queues, whose hints may say how long
- * until the work is due. Migration 1886 adds the cleanup of a deleted
+ * until the work is due. Migration 1908 adds the cleanup of a deleted
  * workspace's objects outside Postgres. Pumps wait for it when idle.
  */
 export const QUEUE_WAKE_NOTIFICATION_CHANNEL = "opengeni_queue_wakes";
