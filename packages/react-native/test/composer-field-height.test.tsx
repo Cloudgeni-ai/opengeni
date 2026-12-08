@@ -39,11 +39,14 @@ function host(tag: string) {
     return createElement(tag, null, props.children);
   };
 }
-type PaddingStyle = { paddingBottom?: number } | (PaddingStyle | null)[];
-function findPadding(style?: PaddingStyle): number | undefined {
-  if (!Array.isArray(style)) return style?.paddingBottom;
+type PaddingStyle = { paddingBottom?: number; marginBottom?: number } | (PaddingStyle | null)[];
+function findPadding(
+  style?: PaddingStyle,
+  key: "paddingBottom" | "marginBottom" = "paddingBottom",
+): number | undefined {
+  if (!Array.isArray(style)) return style?.[key];
   return style.reduce<number | undefined>(
-    (previous, nested) => (nested === null ? undefined : findPadding(nested)) ?? previous,
+    (previous, nested) => (nested === null ? undefined : findPadding(nested, key)) ?? previous,
     undefined,
   );
 }
@@ -58,7 +61,14 @@ function HostView(props: {
     measureInWindow: (callback) => callback(0, dockBottom - 60, 390, 60),
   }));
   if (props.style && !Array.isArray(props.style)) viewStyles.push(props.style);
-  return createElement("div", { "data-padding-bottom": findPadding(props.style) }, props.children);
+  return createElement(
+    "div",
+    {
+      "data-padding-bottom": findPadding(props.style),
+      "data-margin-bottom": findPadding(props.style, "marginBottom"),
+    },
+    props.children,
+  );
 }
 mock.module("react-native", () => ({
   View: HostView,
@@ -532,6 +542,12 @@ function padding({ container }: Awaited<ReturnType<typeof renderComponent>>) {
   );
 }
 
+function margin({ container }: Awaited<ReturnType<typeof renderComponent>>) {
+  return Number(
+    container.querySelector("[data-margin-bottom]")?.getAttribute("data-margin-bottom"),
+  );
+}
+
 async function setKeyboard(metrics: typeof keyboardMetrics) {
   await act(async () => {
     keyboardMetrics = metrics;
@@ -714,7 +730,11 @@ test("the conversation's room ends at the live keyboard, less what the composer 
       }),
     );
     try {
-      expect(padding(view)).toBe(expected);
+      // The column's own box ends there (a margin): the composer floats at its
+      // bottom edge with absolute insets, which padding would leave behind
+      // the keyboard.
+      expect(margin(view)).toBe(expected);
+      expect(padding(view)).toBeNaN();
     } finally {
       await view.unmount();
     }
@@ -730,6 +750,7 @@ test("the conversation's room ends at the live keyboard, less what the composer 
   );
   try {
     expect(padding(plain)).toBeNaN();
+    expect(margin(plain)).toBeNaN();
   } finally {
     await plain.unmount();
   }

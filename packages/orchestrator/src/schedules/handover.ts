@@ -1,13 +1,18 @@
 import type { ScheduledTask } from "@opengeni/contracts";
 import { appliedScheduleOf, SCHEDULED_TASK_CATCHUP_WINDOW_MS } from "./state";
-import { compileScheduledTaskSpec, nextScheduleTimeAfterMs } from "./calculator";
+import { compileScheduledTaskSpec, nextScheduleTimeAfterMs, repeatedLocalTime } from "./calculator";
 import {
   advanceScheduledTaskFires,
   applyScheduledTaskSchedule,
   scheduledFireRunning,
   type ScheduledFireJobs,
 } from "./fires";
-import { getScheduledTaskIncludingDeleted, withWorkspaceRls, type Database } from "@opengeni/db";
+import {
+  getScheduledTaskIncludingDeleted,
+  markScheduledTaskTemporalSpecSynced,
+  withWorkspaceRls,
+  type Database,
+} from "@opengeni/db";
 import {
   orchestratorPostgresPrimarySeen,
   recordOrchestratorPostgresPrimarySeen,
@@ -48,7 +53,9 @@ import type { ScheduledTaskTemporalPort } from "./temporal-port";
  *   4. delete the Temporal schedule.
  * Postgres to Temporal:
  *   1. process due fires up to T1 = now; while a fire runs (not ALLOW_ALL),
- *      defer. Flip the owner to temporal with fromMs = T1.
+ *      or while the clocks of a calendar schedule's time zone show a local
+ *      time for the second time (the night they go back), defer. Flip the
+ *      owner to temporal with fromMs = T1.
  *   2. create the Temporal schedule (it processes from its creation C on),
  *      backfill (T1, C], and drop the row.
  * A started handover finishes before one in the other direction begins.
@@ -64,6 +71,8 @@ export type ScheduledTaskHandoverContext = {
   logger?: Pick<Console, "info" | "warn" | "error">;
   /** Defaults to POSTGRES_PRIMARY_PRECEDENCE_MS (tests shorten it). */
   postgresPrecedenceMs?: number;
+  /** The clock a step reads; defaults to the database's (tests move it). */
+  clockMs?: (db: Database) => Promise<number>;
 };
 
 /** Workspaces that run on Postgres while the deployment's primary is Temporal (§3.1). */
@@ -171,7 +180,7 @@ async function handoverStep(
   const live = liveTask(current);
   const row = await lockScheduledTaskOrchestration(tx, task.id);
   const temporal = context.temporal;
-  const nowMs = await databaseClockMs(tx);
+  const nowMs = await (context.clockMs ?? databaseClockMs)(tx);
   const stop = (
     owner: ScheduledTaskOrchestrationBackend,
     state: ScheduledTaskHandoverResult["state"],
@@ -202,9 +211,11 @@ async function handoverStep(
         handover: null,
         nextFireAtMs: nowMs,
       });
+      await recordScheduleSpecCurrent(tx, live);
       return { kind: "continue" };
     }
     await finishMoveToTemporal(temporal, live, row);
+    await recordScheduleSpecCurrent(tx, live);
     await deleteScheduledTaskOrchestration(tx, task.id);
     return { kind: "continue" };
   }
@@ -243,6 +254,7 @@ async function handoverStep(
         nowMs,
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
+      await recordScheduleSpecCurrent(tx, live);
       return stop("postgres", "settled");
     }
     const description = await temporal.describe(task.temporalScheduleId);
@@ -257,6 +269,7 @@ async function handoverStep(
         nowMs,
       });
       await saveScheduledTaskOrchestration(tx, applied.row);
+      await recordScheduleSpecCurrent(tx, live);
       return stop("postgres", "settled");
     }
     const overlap = appliedScheduleOf(live).overlapPolicy;
@@ -281,7 +294,13 @@ async function handoverStep(
   // schedule, whether a Temporal-primary sweep or schedule edit asks.
   if (await postgresPrimaryHasPrecedence(tx, context)) return stop("postgres", "yielded");
   const advance = await advanceScheduledTaskFires({ tx, jobs: context.jobs, row, nowMs });
-  if (await scheduledFireRunning(tx, context.jobs, advance.row)) {
+  if (
+    (await scheduledFireRunning(tx, context.jobs, advance.row)) ||
+    (live.schedule.type === "calendar" && repeatedLocalTime(live.schedule.timeZone, nowMs))
+  ) {
+    // A Temporal Schedule created while the clocks repeat an hour can skip
+    // that night's fire or fire it an hour late (its search starts at its
+    // creation's local time), so the move waits for the hour to end.
     await saveScheduledTaskOrchestration(tx, advance.row);
     return stop("postgres", "deferred");
   }
@@ -292,6 +311,24 @@ async function handoverStep(
     handover: { direction: "to_temporal", atMs: nowMs, fromMs: advance.row.processedThroughMs },
   });
   return { kind: "continue" };
+}
+
+/**
+ * Record that the task's schedule now fires on the days the clocks skip its
+ * local time (docs/scheduled-task-access.md, "Missed and repeated fires"):
+ * the API wrote those fires into its Temporal spec, or the Postgres
+ * calculator computes them itself. Without it each calendar fire of the task
+ * would ask for a schedule reconciliation. Best effort, in its own savepoint:
+ * a later fire asks again.
+ */
+export async function recordScheduleSpecCurrent(
+  tx: Database,
+  task: Pick<ScheduledTask, "id" | "workspaceId">,
+): Promise<void> {
+  await markScheduledTaskTemporalSpecSynced(tx, {
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+  }).catch(() => undefined);
 }
 
 function identityOf(task: ScheduledTask) {
@@ -357,6 +394,7 @@ async function continueMoveToPostgres(
       nextFireAtMs: nowMs,
       handover: null,
     });
+    await recordScheduleSpecCurrent(tx, task);
     return { kind: "stop", result: { owner: "postgres", state: "settled" } };
   }
   if (!description.paused) {
@@ -410,6 +448,7 @@ async function continueMoveToPostgres(
     claimUntilMs: null,
     handover: { direction: "to_postgres", phase: "deleting", atMs: nowMs },
   });
+  await recordScheduleSpecCurrent(tx, task);
   return { kind: "continue" };
 }
 

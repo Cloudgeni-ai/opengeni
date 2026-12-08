@@ -4,6 +4,7 @@ import { createDb, type DbClient } from "@opengeni/db";
 import {
   createOrchestratorSessionRouter,
   orchestratorCutoverMarkerExists,
+  orchestratorEngineActivation,
   recordOrchestratorCutoverMarker,
 } from "@opengeni/orchestrator";
 import { readOrchestratorSession } from "@opengeni/orchestrator/testing";
@@ -12,10 +13,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import {
-  createOrchestratorWorkerRuntime,
-  resolveOrchestratorEnginesForProcess,
-} from "../src/orchestrator/runtime";
+import { createOrchestratorWorkerRuntime } from "../src/orchestrator/runtime";
 import { fixedTurnAdmission } from "@opengeni/orchestrator";
 
 // Engine resolution in mixed deployments (docs/postgres-orchestrator.md §3),
@@ -56,7 +54,7 @@ const workerDefaults = (overrides: Parameters<typeof testSettings>[0] = {}) =>
 describe("orchestrator engine resolution", () => {
   test("a missing marker table reads as no marker; any other read failure is thrown into the startup retry", async () => {
     if (!client || !shared) return;
-    // Migration 1886 not applied (here: a schema without it): no marker.
+    // Migration 1895 not applied (here: a schema without it): no marker.
     const missing = createDb(shared.appUrl, { max: 1, searchPath: "og_no_such_schema" });
     try {
       expect(await orchestratorCutoverMarkerExists(missing.db)).toBe(false);
@@ -66,9 +64,7 @@ describe("orchestrator engine resolution", () => {
     // A transient failure must not start a Temporal-only, unfenced process.
     const broken = createDb(shared.appUrl, { max: 1, searchPath: SCHEMA });
     await broken.close();
-    await expect(
-      resolveOrchestratorEnginesForProcess(workerDefaults(), broken.db),
-    ).rejects.toThrow();
+    await expect(orchestratorEngineActivation(broken.db)).rejects.toThrow();
   }, 60_000);
 
   test("Postgres primary on the API only: the marker it writes makes a starting default worker resolve both engines", async () => {
@@ -117,9 +113,7 @@ describe("orchestrator engine resolution", () => {
       ).toBe("postgres");
       expect((await readOrchestratorSession(db, sessionId))?.backend).toBe("postgres");
       // A worker starting now resolves both engines at once.
-      expect((await resolveOrchestratorEnginesForProcess(workerDefaults(), db)).postgres).toBe(
-        true,
-      );
+      expect((await orchestratorEngineActivation(db)).marker).toBe(true);
     } finally {
       target.shutdown();
       await running;

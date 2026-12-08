@@ -13,7 +13,7 @@ import {
 } from "./sessions";
 
 /**
- * Per-workspace engine selection (migration 1889, docs/postgres-orchestrator.md
+ * Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
  * §3.1): while the deployment default is Temporal, a workspace listed with
  * engine 'postgres' runs on the Postgres engine.
  */
@@ -118,7 +118,7 @@ export async function listOrchestratorWorkspaceEngines(
 
 /**
  * What a Temporal-only process checks every 30 s, in one statement: the
- * cutover marker exists, or a workspace is listed. Before migration 1889 is
+ * cutover marker exists, or a workspace is listed. Before migration 1898 is
  * applied only the marker counts.
  */
 export async function orchestratorEngineActivation(

@@ -1,7 +1,7 @@
 /* URL state for organization settings pages other than Models. A person, a
    workspace and each form are addressed by the URL, so Back, reload and shared
    links land on the same page:
-     ?section=people                          the People list
+     ?section=people                          the Members list
      ?section=people&person=<membership id>   a person's page
      ?section=people&invitation=<id>          an invitation's page
      ?section=people&view=invite              Invite people

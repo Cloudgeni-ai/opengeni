@@ -87,6 +87,16 @@ export {
   type OrchestratorWorkspaceEngineRow,
   type OrchestratorWorkspaceWork,
 } from "./sql/workspaces";
+// A Temporal-primary process's dormant engine, and reports both processes share.
+export {
+  ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
+  orchestratorOwnedWorkText,
+  repeatOrchestratorCheck,
+  reportOrchestratorOverdueWork,
+  startOrchestratorActivation,
+  temporalDrainConnectError,
+  type OrchestratorActivation,
+} from "./activation";
 
 // Status, drain checks and backlog for readiness, gauges and operators.
 export {
@@ -107,16 +117,11 @@ export type { OrchestratorObservability } from "./metrics";
 // should be moving but is not, repairs it through the fenced normal paths,
 // and reports it (docs/postgres-orchestrator.md §5, "Stuck work").
 export {
-  ORCHESTRATOR_STUCK_WORK_ACTIONS,
-  ORCHESTRATOR_STUCK_WORK_DEFAULTS,
   ORCHESTRATOR_STUCK_WORK_KINDS,
-  runOrchestratorStuckWorkCheck,
   startOrchestratorStuckWorkChecker,
-  type OrchestratorStuckWorkAction,
   type OrchestratorStuckWorkCase,
   type OrchestratorStuckWorkChecker,
   type OrchestratorStuckWorkCheckerOptions,
-  type OrchestratorStuckWorkCoordinatorPort,
   type OrchestratorStuckWorkKind,
   type OrchestratorStuckWorkReport,
 } from "./stuck/checker";

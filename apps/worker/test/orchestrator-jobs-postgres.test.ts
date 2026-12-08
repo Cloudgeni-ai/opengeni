@@ -5,9 +5,15 @@ import { ApplicationFailure, Context } from "@temporalio/activity";
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { createDb, type DbClient } from "@opengeni/db";
 import {
+  createOrchestratorNotificationSource,
+  type OrchestratorNotificationSource,
+} from "@opengeni/orchestrator";
+import {
   createOrchestratorPgBoss,
+  createOrchestratorWorkflowFacade,
   ORCHESTRATOR_JOB_QUEUES,
   ORCHESTRATOR_STEP_POLICIES,
+  OrchestratorJobs,
   orchestratorStepJobOptions,
   type OrchestratorStepPolicy,
 } from "@opengeni/orchestrator/jobs";
@@ -91,6 +97,7 @@ async function runtime(
     role?: "control" | "turn";
     onWorkflowDone?: Parameters<typeof openPostgresJobsRuntime>[0]["onWorkflowDone"];
     idlePollMs?: number;
+    notifications?: OrchestratorNotificationSource;
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
@@ -102,6 +109,7 @@ async function runtime(
     idlePollMs: options.idlePollMs ?? 100,
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
+    ...(options.notifications ? { notifications: options.notifications } : {}),
   });
   opened.runLanes(activities);
   runtimes.push(opened);
@@ -439,6 +447,59 @@ describe("job engine on PostgreSQL", () => {
     expect(await ranAfter("transactional", nudgedAt)).toBeLessThan(700);
   }, 60_000);
 
+  test("a start from a process without the lane (the API) wakes the lane's worker through NOTIFY", async () => {
+    if (skip()) return;
+    const ran = new Map<string, number>();
+    const notifications = createOrchestratorNotificationSource(shared!.appUrl, {
+      searchPath: shared!.schema,
+      reconnectDelayMs: 100,
+    });
+    const api = createDb(shared!.appUrl, { max: 2, searchPath: shared!.schema });
+    const boss = createOrchestratorPgBoss({ db: api.db, dbSchema: shared!.schema, role: "api" });
+    try {
+      await new Promise<void>((resolve) => {
+        const unsubscribe = notifications.subscribe((event) => {
+          if (event.type !== "connected") return;
+          unsubscribe();
+          resolve();
+        });
+      });
+      // Idle polling far slower than the expectation: only the hint can meet it.
+      await runtime(
+        {
+          indexDocument: async (input: { documentId: string }) =>
+            void ran.set(input.documentId, Date.now()),
+        },
+        { idlePollMs: 30_000, notifications },
+      );
+      await boss.start();
+      const workflow = createOrchestratorWorkflowFacade(
+        new OrchestratorJobs(boss, api.db, { dbSchema: shared!.schema }),
+      );
+      for (const documentId of ["api-1", "api-2", "api-3"]) {
+        await Bun.sleep(3_500);
+        const startedAt = Date.now();
+        await workflow.start("documentIndexWorkflow", {
+          workflowId: unique("document-index"),
+          args: [{ documentId }],
+        });
+        await until(
+          async () => ran.has(documentId),
+          (done) => done,
+        );
+        const pickupMs = ran.get(documentId)! - startedAt;
+        console.info(`API-started job: start to handler ${pickupMs} ms`);
+        expect(pickupMs).toBeLessThan(700);
+      }
+    } finally {
+      await boss
+        .stop({ graceful: false, close: false, wait: true } as never)
+        .catch(() => undefined);
+      await api.close();
+      await notifications.close();
+    }
+  }, 60_000);
+
   test("a multi-step workflow carries its state and run id across steps", async () => {
     if (skip()) return;
     const calls: Calls = [];
@@ -532,7 +593,6 @@ describe("job engine on PostgreSQL", () => {
       role: "api",
     });
     await thief.start();
-    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
     const jobs = new OrchestratorJobs(thief, client!.db, { dbSchema: shared!.schema });
     await jobs.startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
@@ -633,7 +693,6 @@ describe("job engine on PostgreSQL", () => {
 
   test("signalWithStart coalesces requests into a run that has not started yet", async () => {
     if (skip()) return;
-    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
     const sender = createOrchestratorPgBoss({
       db: client!.db,
       dbSchema: shared!.schema,

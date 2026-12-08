@@ -1,11 +1,10 @@
-import { sql } from "drizzle-orm";
-import { rawRows, type Database } from "@opengeni/db";
+import { sql, type SQL } from "drizzle-orm";
+import { nestedPostgresSqlState, rawRows, type Database } from "@opengeni/db";
 import { sendOrchestratorHint } from "../wake/hints";
-import { nestedPostgresSqlState } from "@opengeni/db";
 
 /**
  * SQL for the Postgres-native orchestrator (docs/postgres-orchestrator.md
- * §2.1, §2.2, §3; migration 1886). Only processes that run the Postgres
+ * §2.1, §2.2, §3; migration 1895). Only processes that run the Postgres
  * engine call these; with the default OPENGENI_ORCHESTRATOR=temporal nothing
  * here runs.
  *
@@ -23,11 +22,14 @@ export const ORCHESTRATOR_DISPATCH_CHANNEL = "opengeni_orchestrator_dispatch";
 export const ORCHESTRATOR_CANCEL_CHANNEL = "opengeni_orchestrator_cancel";
 /** The workflow-wake outbox has committed revisions to deliver. */
 export const ORCHESTRATOR_WAKE_OUTBOX_CHANNEL = "opengeni_orchestrator_wake_outbox";
+/** A pg-boss job is due on the queue in `taskQueue` (a start from a process without that lane). */
+export const ORCHESTRATOR_JOB_CHANNEL = "opengeni_orchestrator_job";
 export const ORCHESTRATOR_CHANNELS = [
   ORCHESTRATOR_WAKE_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_WAKE_OUTBOX_CHANNEL,
+  ORCHESTRATOR_JOB_CHANNEL,
 ] as const;
 export type OrchestratorChannel = (typeof ORCHESTRATOR_CHANNELS)[number];
 
@@ -117,6 +119,9 @@ type SessionSqlRow = {
 const ms = (column: string) =>
   sql.raw(`(extract(epoch from ${column}) * 1000)::float8 as ${column.split(".").pop()}_ms`);
 
+const nullableNumber = (value: number | null | undefined): number | null =>
+  value === null || value === undefined ? null : Number(value);
+
 /** Column list shared by every statement that returns a session row. */
 const SESSION_COLUMNS = sql.join(
   [
@@ -161,11 +166,11 @@ function sessionRow(row: SessionSqlRow): OrchestratorSessionRow {
       proof: Number(row.proof_seq),
     },
     pendingQuiescenceProofs: proofs.map(({ key: _key, ...proof }) => proof),
-    nextWakeAtMs: row.next_wake_at_ms === null ? null : Number(row.next_wake_at_ms),
-    holdUntilMs: row.hold_until_ms === null ? null : Number(row.hold_until_ms),
+    nextWakeAtMs: nullableNumber(row.next_wake_at_ms),
+    holdUntilMs: nullableNumber(row.hold_until_ms),
     handoverRequested: row.handover_requested === true,
-    temporalSeenAtMs: row.temporal_seen_at_ms === null ? null : Number(row.temporal_seen_at_ms),
-    lastSignalAtMs: row.last_signal_at_ms === null ? null : Number(row.last_signal_at_ms),
+    temporalSeenAtMs: nullableNumber(row.temporal_seen_at_ms),
+    lastSignalAtMs: nullableNumber(row.last_signal_at_ms),
     dispatchSettledSeq: Number(row.dispatch_settled_seq),
     updatedAtMs: Number(row.updated_at_ms),
     nowMs: Number(row.now_ms),
@@ -680,10 +685,9 @@ function dispatchRow(row: DispatchSqlRow): OrchestratorTurnDispatchRow {
     cancelRequested: row.cancel_requested === true,
     outcomeProcessed: row.outcome_processed === true,
     queuedAtMs: Number(row.queued_at_ms),
-    startedAtMs: row.started_at_ms === null ? null : Number(row.started_at_ms),
-    finishedAtMs: row.finished_at_ms === null ? null : Number(row.finished_at_ms),
-    cancelRequestedAtMs:
-      row.cancel_requested_at_ms === null ? null : Number(row.cancel_requested_at_ms),
+    startedAtMs: nullableNumber(row.started_at_ms),
+    finishedAtMs: nullableNumber(row.finished_at_ms),
+    cancelRequestedAtMs: nullableNumber(row.cancel_requested_at_ms),
     nowMs: Number(row.now_ms),
   };
 }
@@ -978,8 +982,7 @@ export async function completeOrchestratorTurnDispatch(
   }
   return row
     ? {
-        cancelRequestedAtMs:
-          row.cancel_requested_at_ms === null ? null : Number(row.cancel_requested_at_ms),
+        cancelRequestedAtMs: nullableNumber(row.cancel_requested_at_ms),
         finishedAtMs: Number(row.finished_at_ms),
       }
     : null;
@@ -1116,8 +1119,7 @@ export async function orchestratorTurnBacklog(
   );
   return {
     queued: Number(row?.queued ?? 0),
-    oldestQueuedAgeMs:
-      row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+    oldestQueuedAgeMs: nullableNumber(row?.oldest_ms),
   };
 }
 
@@ -1243,14 +1245,12 @@ export async function orchestratorCoordinatorStatus(
       } as parked,
       ${purgeBacklog} as purge_backlog`,
   );
-  const num = (value: number | null | undefined) =>
-    value === null || value === undefined ? null : Number(value);
   return {
     dueSessions: Number(row?.due ?? 0),
-    oldestDueAgeMs: num(row?.oldest_ms),
-    coordinatorSeenAgeMs: num(row?.seen_ms),
-    parkedSessions: num(row?.parked),
-    purgeBacklog: num(row?.purge_backlog),
+    oldestDueAgeMs: nullableNumber(row?.oldest_ms),
+    coordinatorSeenAgeMs: nullableNumber(row?.seen_ms),
+    parkedSessions: nullableNumber(row?.parked),
+    purgeBacklog: nullableNumber(row?.purge_backlog),
   };
 }
 
@@ -1259,7 +1259,7 @@ export async function orchestratorCoordinatorStatus(
  * lease or a timer, and turn dispatches whose outcome no loop processed.
  * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
  * Also the schedule and job halves: user schedules the Postgres engine owns
- * or is handing over (migration 1888's claims table) and pg-boss jobs not yet
+ * or is handing over (migration 1897's claims table) and pg-boss jobs not yet
  * finished (created, retry or active). This is the Postgres-owned drain check
  * (the gauge `opengeni_orchestrator_postgres_owned_work`): before an image
  * rollback below the release that added the engine, every count must be 0.
@@ -1304,41 +1304,46 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
 }
 
 /**
- * The pg-boss job table's schema for this connection's data schema (the
- * name migration 1887 creates: opengeni_jobs for public, otherwise
- * `<schema>_jobs`; orchestratorJobsSchema computes the same).
+ * Rows from the pg-boss job table of this connection's data schema (the
+ * schema migration 1896 creates: opengeni_jobs for public, otherwise
+ * `<schema>_jobs`; orchestratorJobsSchema computes the same). No rows while
+ * the table does not exist.
  */
-export async function orchestratorJobTableCount(
+export async function orchestratorJobRows<T extends Record<string, unknown>>(
   db: Database,
-  where: ReturnType<typeof sql>,
-  options: { oldestColumn?: "start_after" } = {},
-): Promise<{ count: number; oldestAgeMs: number | null }> {
+  query: (table: SQL) => SQL,
+): Promise<T[]> {
   const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
     db,
     sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
       from (select case when current_schema() = 'public' then 'opengeni_jobs'
         else current_schema() || '_jobs' end as name) s`,
   );
-  // Migration 1887 not applied (or another schema layout): no jobs to count.
-  if (!schema?.present) return { count: 0, oldestAgeMs: null };
+  if (!schema?.present) return [];
   const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
+  try {
+    return await rawRows<T>(db, query(table));
+  } catch (error) {
+    if (nestedPostgresSqlState(error) === "42P01") return [];
+    throw error;
+  }
+}
+
+/** Count pg-boss jobs matching `where`, with the age of the oldest `oldestColumn`. */
+export async function orchestratorJobTableCount(
+  db: Database,
+  where: SQL,
+  options: { oldestColumn?: "start_after" } = {},
+): Promise<{ count: number; oldestAgeMs: number | null }> {
   const oldest = options.oldestColumn
     ? sql.raw(`(extract(epoch from (now() - min(${options.oldestColumn}))) * 1000)::float8`)
     : sql`null::float8`;
-  try {
-    const [row] = await rawRows<{ n: number; oldest_ms: number | null }>(
-      db,
+  const [row] = await orchestratorJobRows<{ n: number; oldest_ms: number | null }>(
+    db,
+    (table) =>
       sql`select count(*)::float8 as n, ${oldest} as oldest_ms from ${table} where ${where}`,
-    );
-    return {
-      count: Number(row?.n ?? 0),
-      oldestAgeMs:
-        row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
-    };
-  } catch (error) {
-    if (nestedPostgresSqlState(error) === "42P01") return { count: 0, oldestAgeMs: null };
-    throw error;
-  }
+  );
+  return { count: Number(row?.n ?? 0), oldestAgeMs: nullableNumber(row?.oldest_ms) };
 }
 
 /**
@@ -1374,8 +1379,7 @@ export async function orchestratorPostgresOverdueWork(
   );
   return {
     schedules: Number(row?.n ?? 0),
-    oldestScheduleAgeMs:
-      row?.oldest_ms === null || row?.oldest_ms === undefined ? null : Number(row.oldest_ms),
+    oldestScheduleAgeMs: nullableNumber(row?.oldest_ms),
     jobs: jobs.count,
     oldestJobAgeMs: jobs.oldestAgeMs,
   };
@@ -1445,30 +1449,9 @@ export async function listIdleOrchestratorSessions(
 }
 
 /**
- * Remove an idle row whose session no longer exists. Compare-and-set on the
- * row's last change, so a signal or flip that landed meanwhile keeps it.
- */
-export async function removeIdleOrchestratorSession(
-  db: Database,
-  input: { sessionId: string; updatedAtMs: number },
-): Promise<boolean> {
-  const rows = await rawRows<{ session_id: string }>(
-    db,
-    sql`delete from orchestrator_sessions o
-      where o.session_id = ${input.sessionId}::uuid
-        and o.lease_owner is null and o.next_wake_at is null
-        and jsonb_array_length(o.pending_quiescence_proofs) = 0
-        and abs(extract(epoch from o.updated_at) * 1000 - ${input.updatedAtMs}::float8) < 1
-        and not exists (select 1 from orchestrator_turn_dispatches d
-          where d.session_id = o.session_id and d.outcome_processed_at is null)
-      returning o.session_id`,
-  );
-  return rows.length > 0;
-}
-
-/**
- * Remove many idle rows in one statement, each only if it is still idle and
- * unchanged since it was read (`updatedAtMs`). Returns how many went.
+ * Remove idle rows of sessions that no longer exist, in one statement, each
+ * only if it is still idle and unchanged since it was read (`updatedAtMs`):
+ * a signal or flip that landed meanwhile keeps it. Returns how many went.
  */
 export async function removeIdleOrchestratorSessions(
   db: Database,
@@ -1568,7 +1551,7 @@ export async function orchestratorTemporalDrainCounts(
 
 /**
  * The schedule half of the drain check: scheduled tasks recorded as owned by
- * Temporal, or with a handover in progress (migration 1888's content-free
+ * Temporal, or with a handover in progress (migration 1897's content-free
  * claims table). Tasks with no orchestration row at all are Temporal's too;
  * those only Temporal's schedule list shows, so the gauge also counts
  * `scheduled-task-*` Temporal Schedules.
@@ -1584,7 +1567,7 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 
 /**
  * Whether the Postgres engine ran on this database. Only a missing table
- * (SQLSTATE 42P01: migration 1886 not applied yet) means "no marker"; any
+ * (SQLSTATE 42P01: migration 1895 not applied yet) means "no marker"; any
  * other error is thrown, so a process never settles on Temporal only (unfenced
  * and not draining) because of a transient failure.
  */

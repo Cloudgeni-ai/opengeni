@@ -1,11 +1,14 @@
 import { createHash, randomUUID } from "node:crypto";
+import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
-import type { Database } from "@opengeni/db";
+import { rawRows, type Database } from "@opengeni/db";
+import { sendOrchestratorHint } from "../wake/hints";
+import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
- * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 1887).
+ * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 1896).
  *
  * Only the API and worker processes that run the Postgres engine import this
  * module (dynamically), so a default install never loads pg-boss.
@@ -29,10 +32,10 @@ export const ORCHESTRATOR_JOB_QUEUES = {
 export type OrchestratorJobLane = keyof typeof ORCHESTRATOR_JOB_QUEUES;
 export const ORCHESTRATOR_JOB_QUEUE_NAMES = Object.values(ORCHESTRATOR_JOB_QUEUES);
 
-/** pg-boss schema version migration 1887 creates. */
+/** pg-boss schema version migration 1896 creates. */
 export const ORCHESTRATOR_JOBS_SCHEMA_VERSION = 48;
 
-/** Same name migration 1887 gives the schema (per data schema). */
+/** Same name migration 1896 gives the schema (per data schema). */
 export function orchestratorJobsSchema(dbSchema: string): string {
   const schema = dbSchema.trim();
   return schema === "" || schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
@@ -453,7 +456,7 @@ export type OrchestratorWorkflowStatus = "RUNNING" | "COMPLETED" | "FAILED";
  */
 export class OrchestratorJobs {
   readonly schema: string;
-  private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
+  private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => boolean;
 
   constructor(
     readonly boss: PgBoss,
@@ -462,23 +465,34 @@ export class OrchestratorJobs {
       dbSchema: string;
       /**
        * A job became available on `lane` (at `startAfter` when it is delayed).
-       * Called after the job is committed; a worker process uses it to wake its
-       * own lane instead of waiting for the next poll.
+       * Called after the job is committed; a worker process wakes its own lane
+       * and returns true. Otherwise a due job sends a hint on
+       * ORCHESTRATOR_JOB_CHANNEL, which wakes that lane in the processes that
+       * run it (an API start, or a turn worker starting a control job).
        */
-      onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
+      onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => boolean;
     },
   ) {
     this.schema = orchestratorJobsSchema(options.dbSchema);
     if (options.onStarted) this.onStarted = options.onStarted;
   }
 
+  private started(lane: OrchestratorJobLane, startAfter?: Date): void {
+    if (this.onStarted?.(lane, startAfter)) return;
+    // A delayed job waits for the other processes' polls.
+    if (startAfter && startAfter.getTime() > Date.now()) return;
+    sendOrchestratorHint(this.db, ORCHESTRATOR_JOB_CHANNEL, {
+      taskQueue: ORCHESTRATOR_JOB_QUEUES[lane],
+    });
+  }
+
   /**
-   * Tell this process's lane that a job of `workflowType` is available. For
+   * Tell the lane that a job of `workflowType` is available. For
    * a start made in the caller's transaction (startWorkflow with `tx`), which
    * does not wake the lane itself: call it after that transaction commits.
    */
   nudgeWorkflow(workflowType: string, startAfter?: Date): void {
-    this.onStarted?.(orchestratorWorkflowEntry(workflowType).lane, startAfter);
+    this.started(orchestratorWorkflowEntry(workflowType).lane, startAfter);
   }
 
   /**
@@ -528,7 +542,7 @@ export class OrchestratorJobs {
           ? await this.db.transaction(async (scoped) => await send(scoped))
           : await send(this.db);
     if (id === null) return "already_started";
-    if (tx === undefined) this.onStarted?.(found.lane, request.startAfter);
+    if (tx === undefined) this.started(found.lane, request.startAfter);
     return "started";
   }
 
@@ -549,15 +563,16 @@ export class OrchestratorJobs {
       await tx.execute(
         sql`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`opengeni-job:${request.workflowId}`}, 0))`,
       );
-      const queued = rowsOf<{ found: number }>(
-        await tx.execute(sql`
+      const queued = await rawRows<{ found: number }>(
+        tx,
+        sql`
           select 1 as found
           from ${sql.identifier(this.schema)}.job_common
           where name = ${queue}
             and state < 'active'
             and data->>'workflowId' = ${request.workflowId}
           limit 1
-        `),
+        `,
       );
       if (queued.length > 0) return false;
       const data: OrchestratorJobData = {
@@ -585,7 +600,7 @@ export class OrchestratorJobs {
       });
       return true;
     });
-    if (started) this.onStarted?.(found.lane, request.startAfter);
+    if (started) this.started(found.lane, request.startAfter);
     return started ? "started" : "coalesced";
   }
 
@@ -656,21 +671,20 @@ export class OrchestratorJobs {
       }
       return true;
     });
-    if (advanced) this.onStarted?.(lane, outcome.startAfter);
+    if (advanced) this.started(lane, outcome.startAfter);
     return advanced;
   }
 
   /** Readiness: the job schema is reachable and at the version this release expects. */
   async check(): Promise<void> {
-    const rows = rowsOf<{ version: number }>(
-      await this.db.execute(
-        sql`select version from ${sql.identifier(this.schema)}.version limit 1`,
-      ),
+    const rows = await rawRows<{ version: number }>(
+      this.db,
+      sql`select version from ${sql.identifier(this.schema)}.version limit 1`,
     );
     const version = Number(rows[0]?.version);
     if (version !== ORCHESTRATOR_JOBS_SCHEMA_VERSION) {
       throw new Error(
-        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 1887)`,
+        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 1896)`,
       );
     }
   }
@@ -680,15 +694,17 @@ export class OrchestratorJobs {
     workflowId: string,
     handle: Database = this.db,
   ): Promise<OrchestratorWorkflowStatus | null> {
-    const rows = (await handle.execute(sql`
+    const [latest] = await rawRows<{ state: string; output: OrchestratorWorkflowOutcome | null }>(
+      handle,
+      sql`
       select state::text as state, output
       from ${sql.identifier(this.schema)}.job_common
       where name = any(${sql.raw(`array[${ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => `'${name}'`).join(",")}]`)})
         and singleton_key = ${workflowId}
       order by created_on desc
       limit 1
-    `)) as unknown as Array<{ state: string; output: OrchestratorWorkflowOutcome | null }>;
-    const latest = rowsOf<{ state: string; output: OrchestratorWorkflowOutcome | null }>(rows)[0];
+    `,
+    );
     if (!latest) return null;
     if (latest.state === "created" || latest.state === "retry" || latest.state === "active") {
       return "RUNNING";
@@ -697,12 +713,6 @@ export class OrchestratorJobs {
       return "COMPLETED";
     return "FAILED";
   }
-}
-
-function rowsOf<T>(result: unknown): T[] {
-  if (Array.isArray(result)) return result as T[];
-  const rows = (result as { rows?: T[] } | null)?.rows;
-  return Array.isArray(rows) ? rows : [];
 }
 
 /** Construct (not start) a pg-boss instance for one process role. */
@@ -730,9 +740,8 @@ export type OrchestratorFacadeStartOptions = {
 
 /**
  * A Temporal-shaped `client.workflow` over pg-boss, so the existing start
- * sites (and their WorkflowExecutionAlreadyStartedError handling) run
- * unchanged against the Postgres engine. Each app passes its own error
- * constructors, so this package does not depend on the Temporal SDK.
+ * sites run unchanged against the Postgres engine, with Temporal's
+ * WorkflowExecutionAlreadyStartedError and WorkflowNotFoundError.
  */
 export type OrchestratorWorkflowFacade = {
   start(
@@ -751,10 +760,6 @@ export type OrchestratorWorkflowFacade = {
 
 export function createOrchestratorWorkflowFacade(
   jobs: OrchestratorJobs,
-  errors: {
-    alreadyStarted: (workflowId: string, workflowType: string) => Error;
-    notFound: (workflowId: string) => Error;
-  },
 ): OrchestratorWorkflowFacade {
   const reusePolicy = (value: string | undefined): WorkflowIdReusePolicy => {
     if (
@@ -788,8 +793,13 @@ export function createOrchestratorWorkflowFacade(
           ? { startAfter: new Date(Date.now() + options.startDelay) }
           : {}),
       });
-      if (result === "already_started")
-        throw errors.alreadyStarted(options.workflowId, workflowType);
+      if (result === "already_started") {
+        throw new WorkflowExecutionAlreadyStartedError(
+          "Workflow execution already started",
+          options.workflowId,
+          workflowType,
+        );
+      }
       return { workflowId: options.workflowId, firstExecutionRunId: runId };
     },
     signalWithStart: async (workflowType, options) => {
@@ -806,7 +816,13 @@ export function createOrchestratorWorkflowFacade(
       workflowId,
       describe: async () => {
         const status = await jobs.latestRun(workflowId);
-        if (status === null) throw errors.notFound(workflowId);
+        if (status === null) {
+          throw new WorkflowNotFoundError(
+            `Workflow ${workflowId} not found`,
+            workflowId,
+            undefined,
+          );
+        }
         return { workflowId, status: { name: status } };
       },
     }),

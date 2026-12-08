@@ -37,26 +37,35 @@ export function createWorkerWorkflowStarts(
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
 } {
-  const temporal = { workflow };
+  // A start that finds the workflow id running reports "already_running".
+  const startOnce = async (start: Promise<unknown>): Promise<"started" | "already_running"> => {
+    try {
+      await start;
+      return "started";
+    } catch (error) {
+      if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
+      throw error;
+    }
+  };
   return {
     startSandboxReaperWorkflow: async () => {
       // Same backend tick, no additional schedule. A bounded independent
       // inventory cannot prevent the existing per-box drain from starting.
       const starts = await Promise.allSettled([
-        temporal.workflow.start("sandboxReaperWorkflowV2", {
+        workflow.start("sandboxReaperWorkflowV2", {
           taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
           workflowId: SANDBOX_REAPER_V2_WORKFLOW_ID,
           workflowIdReusePolicy: "ALLOW_DUPLICATE",
           args: [],
         }),
-        temporal.workflow.start("browserDeadlineCheckpointSweepWorkflow", {
+        workflow.start("browserDeadlineCheckpointSweepWorkflow", {
           taskQueue: browserDeadlineCheckpointTaskQueue(settings.temporalTaskQueue),
           workflowId: BROWSER_DEADLINE_CHECKPOINT_SWEEP_ID,
           workflowIdReusePolicy: "ALLOW_DUPLICATE",
           args: [],
         }),
         // Its own workflow type, so the drain workflow's history is unchanged.
-        temporal.workflow.start("sandboxIdleCheckpointSweepWorkflow", {
+        workflow.start("sandboxIdleCheckpointSweepWorkflow", {
           taskQueue: sandboxLifecycleTaskQueue(settings.temporalTaskQueue),
           workflowId: SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
           workflowIdReusePolicy: "ALLOW_DUPLICATE",
@@ -76,52 +85,41 @@ export function createWorkerWorkflowStarts(
       return starts[0].status === "fulfilled" ? "started" : "already_running";
     },
     startSessionTitleWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("sessionTitleWorkflow", {
+      return await startOnce(
+        workflow.start("sessionTitleWorkflow", {
           taskQueue: settings.temporalTaskQueue,
           workflowId: `session-title:${operationId}`,
           workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
           args: [
             { accountId, workspaceId, operationId, baseTaskQueue: settings.temporalTaskQueue },
           ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
+        }),
+      );
     },
     startRecordingWorkflow: async (work) => {
       const transcript = work.kind === "transcript" && work.versionId !== null;
-      try {
-        await temporal.workflow.start(
-          transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow",
-          {
-            taskQueue: settings.temporalTaskQueue,
-            workflowId: transcript
-              ? `recording-transcript:${work.versionId}`
-              : `recording-deletion:${work.recordingId}`,
-            workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
-            args: [
-              {
-                accountId: work.accountId,
-                workspaceId: work.workspaceId,
-                recordingId: work.recordingId,
-                ownerSubjectId: work.ownerSubjectId,
-                ...(transcript ? { versionId: work.versionId } : {}),
-              },
-            ],
-          },
-        );
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
+      return await startOnce(
+        workflow.start(transcript ? "recordingTranscriptWorkflow" : "recordingDeletionWorkflow", {
+          taskQueue: settings.temporalTaskQueue,
+          workflowId: transcript
+            ? `recording-transcript:${work.versionId}`
+            : `recording-deletion:${work.recordingId}`,
+          workflowIdReusePolicy: "ALLOW_DUPLICATE_FAILED_ONLY",
+          args: [
+            {
+              accountId: work.accountId,
+              workspaceId: work.workspaceId,
+              recordingId: work.recordingId,
+              ownerSubjectId: work.ownerSubjectId,
+              ...(transcript ? { versionId: work.versionId } : {}),
+            },
+          ],
+        }),
+      );
     },
     startVideoGenerationWorkflow: async ({ accountId, workspaceId, operationId }) => {
-      try {
-        await temporal.workflow.start("videoGenerationWorkflow", {
+      return await startOnce(
+        workflow.start("videoGenerationWorkflow", {
           taskQueue: settings.temporalTaskQueue,
           workflowId: `video-generation:${operationId}`,
           // Reject a concurrent or already-completed run, but allow the repair
@@ -137,18 +135,12 @@ export function createWorkerWorkflowStarts(
               baseTaskQueue: settings.temporalTaskQueue,
             },
           ],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) {
-          return "already_running";
-        }
-        throw error;
-      }
+        }),
+      );
     },
     startRigProviderImageRefresh: async ({ workspaceId, versionId, contentHash }) => {
-      try {
-        await temporal.workflow.start("rigVerificationWorkflow", {
+      return await startOnce(
+        workflow.start("rigVerificationWorkflow", {
           taskQueue: settings.temporalTaskQueue,
           workflowId: rigProviderImageRefreshWorkflowId({ versionId, contentHash }),
           // One automatic attempt per version, content and day. A failed
@@ -156,12 +148,8 @@ export function createWorkerWorkflowStarts(
           // an explicit verify tries again.
           workflowIdReusePolicy: "REJECT_DUPLICATE",
           args: [{ workspaceId, versionId }],
-        });
-        return "started";
-      } catch (error) {
-        if (error instanceof WorkflowExecutionAlreadyStartedError) return "already_running";
-        throw error;
-      }
+        }),
+      );
     },
   };
 }

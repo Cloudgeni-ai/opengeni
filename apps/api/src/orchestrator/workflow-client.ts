@@ -1,4 +1,4 @@
-import { Client as TemporalClient, Connection, WorkflowNotFoundError } from "@temporalio/client";
+import { Client as TemporalClient, Connection } from "@temporalio/client";
 import {
   resolveOrchestratorEngines,
   temporalConnectionOptions,
@@ -15,19 +15,19 @@ import {
   bindOrchestratorHintCounters,
   createOrchestratorSessionRouter,
   createOrchestratorWorkspaceRouting,
+  createTemporalSessionSignalPort,
   describeOrchestratorError,
   notifyOrchestratorWakeOutbox,
   orchestratorCoordinatorStatus,
-  orchestratorCutoverMarkerExists,
   orchestratorDatabaseNowMs,
   orchestratorEngineActivation,
-  orchestratorPostgresOverdueWork,
-  orchestratorPostgresOwnedTotal,
-  orchestratorPostgresOwnedWork,
   readOrchestratorSessionByWorkflowId,
   recordOrchestratorCutoverMarker,
+  repeatOrchestratorCheck,
+  reportOrchestratorOverdueWork,
   signalOrchestratorSession,
-  temporalSignalArgs,
+  startOrchestratorActivation,
+  temporalDrainConnectError,
   type OrchestratorObservability,
   type OrchestratorSessionIdentity,
   type OrchestratorWorkspaceRouting,
@@ -95,180 +95,50 @@ type Logger = {
 };
 
 /** How often a Temporal-only API re-reads the cutover marker (and the liveness check cadence). */
-export const API_ORCHESTRATOR_RECHECK_MS = 30_000;
+const API_ORCHESTRATOR_RECHECK_MS = 30_000;
 /** Seconds since a Postgres session coordinator last reported (-1: never). */
-export const ORCHESTRATOR_COORDINATOR_SEEN_METRIC =
-  "opengeni_orchestrator_coordinator_seen_seconds";
-/** Postgres-owned schedules and jobs overdue by more than five minutes (same name as the worker's). */
-export const API_ORCHESTRATOR_OVERDUE_WORK_METRIC = "opengeni_orchestrator_postgres_overdue_work";
-const API_ORCHESTRATOR_OVERDUE_GRACE_MS = 5 * 60_000;
+const ORCHESTRATOR_COORDINATOR_SEEN_METRIC = "opengeni_orchestrator_coordinator_seen_seconds";
 
 /**
- * Engines this API runs at startup: with default settings one marker read.
- * Only a missing table reads as "no marker"; other failures are thrown into
- * the startup retry.
- */
-export async function resolveApiOrchestratorEngines(
-  settings: Settings,
-  db: Database,
-  _logger?: Logger,
-): Promise<OrchestratorEngines> {
-  const engines = resolveOrchestratorEngines(settings);
-  if (engines.postgres || !engines.postgresDrainNeedsMarker) return engines;
-  return (await orchestratorCutoverMarkerExists(db)) ? { ...engines, postgres: true } : engines;
-}
-
-/**
- * Temporal only for now: exactly `temporal()`, plus one read every 30 s.
- * Mode `marker` re-reads the cutover marker and the workspace list and, once
- * the marker exists or a workspace is listed to run on Postgres, routes
- * through the orchestrated client built in place. Started for listed
- * workspaces only, that client is closed again once the list is empty and
- * Postgres owns nothing (docs/postgres-orchestrator.md §3.1). Mode
- * `drain_disabled` (OPENGENI_ORCHESTRATOR_DRAIN=false) logs an error while
- * Postgres still owns open work.
+ * Temporal only for now: exactly `temporal()`, plus one read every 30 s
+ * (startOrchestratorActivation). Once the engine starts in place, every call
+ * goes to the orchestrated client built around the lent Temporal bundle.
  */
 async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>(
   input: Parameters<typeof createOrchestratorApiWorkflowClient<B>>[0],
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
   recheckMs: number,
-  options: { activateNow?: boolean } = {},
+  activateNow: boolean,
 ): Promise<B> {
-  const { db, logger } = input;
   const temporalBundle = await input.temporal();
-  let active: B | undefined;
-  let activatedBy: "marker" | "workspaces" | undefined;
-  let activating: Promise<void> | null = null;
-  let closed = false;
-  let consecutiveFailures = 0;
-  // The first failure of a check is expected in one window (the migration
-  // created the orchestrator tables before role provisioning granted them,
-  // SQLSTATE 42501) or is transient: info, then a warning if it persists.
-  const reportFailure = (what: string, error: unknown) => {
-    consecutiveFailures += 1;
-    const message = `Postgres orchestrator ${what} failed (${consecutiveFailures} in a row; retrying every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`;
-    const fields = { surface: "postgres_orchestrator" };
-    if (consecutiveFailures === 1) logger?.info?.(message, fields);
-    else logger?.warn?.(message, fields);
-  };
-  const activate = async (by: "marker" | "workspaces") => {
-    activating = (async () => {
-      try {
-        // The Temporal bundle is lent and stays this API's: it keeps serving
-        // through it if the attempt fails or the engine stops again.
-        const opened = await openOrchestratedApiWorkflowClient<B>(
-          input,
-          { ...engines, postgres: true },
-          recheckMs,
-          temporalBundle,
-        );
-        if (closed) {
-          await opened.close();
-          return;
-        }
-        active = opened;
-        activatedBy = by;
-        logger?.warn?.(
-          by === "marker"
-            ? "Postgres orchestrator cutover marker appeared: session signals now follow recorded ownership"
-            : "Workspaces are listed to run on the Postgres orchestrator: session signals now follow recorded ownership",
-          { surface: "postgres_orchestrator" },
-        );
-      } catch (error) {
-        logger?.warn?.(
-          `Postgres orchestrator could not start in this API; retrying on the next check (every ${Math.round(recheckMs / 1000)} s): ${describeOrchestratorError(error)}`,
-          { surface: "postgres_orchestrator" },
-        );
-      } finally {
-        activating = null;
-      }
-    })();
-    await activating;
-  };
-  // Started for listed workspaces only: the marker makes it permanent; an
-  // empty list with nothing left on Postgres stops it.
-  const recheckWorkspaces = async () => {
-    activating = (async () => {
-      try {
-        const activation = await orchestratorEngineActivation(db);
-        consecutiveFailures = 0;
-        if (activation.marker) {
-          activatedBy = "marker";
-          return;
-        }
-        if (activation.workspaces) return;
-        if (orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) > 0) return;
-        const opened = active;
-        active = undefined;
-        activatedBy = undefined;
-        logger?.warn?.(
-          "No workspace is listed to run on the Postgres orchestrator and it owns no work: stopping it in this API",
-          { surface: "postgres_orchestrator" },
-        );
-        await opened?.close();
-      } catch (error) {
-        reportFailure("workspace list check", error);
-      } finally {
-        activating = null;
-      }
-    })();
-    await activating;
-  };
-  const recheck = async () => {
-    if (closed || activating) return;
-    if (active) {
-      if (activatedBy === "workspaces") await recheckWorkspaces();
-      return;
-    }
-    let activation = { marker: false, workspaces: false };
-    try {
-      if (mode === "drain_disabled") {
-        const owned = await orchestratorPostgresOwnedWork(db);
-        consecutiveFailures = 0;
-        if (orchestratorPostgresOwnedTotal(owned) > 0) {
-          logger?.error?.(
-            `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work (${owned.sessions} sessions, ${owned.dispatches} unprocessed turns, ${owned.schedules} schedules, ${owned.jobs} unfinished jobs); it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
-            {
-              surface: "postgres_orchestrator",
-              sessions: String(owned.sessions),
-              dispatches: String(owned.dispatches),
-              schedules: String(owned.schedules),
-              jobs: String(owned.jobs),
-            },
-          );
-        }
-        return;
-      }
-      activation = await orchestratorEngineActivation(db);
-      consecutiveFailures = 0;
-    } catch (error) {
-      reportFailure(
-        mode === "drain_disabled" ? "Postgres-owned work check" : "cutover marker check",
-        error,
-      );
-      return;
-    }
-    if (activation.marker) await activate("marker");
-    else if (activation.workspaces) await activate("workspaces");
-  };
-  if (mode === "drain_disabled") await recheck();
-  else if (options.activateNow) await activate("workspaces");
-  const timer = setInterval(() => void recheck(), recheckMs);
-  timer.unref?.();
-  // Every call goes to the orchestrated client while the engine runs, else to Temporal.
+  const activation = await startOrchestratorActivation<B>({
+    db: input.db,
+    mode,
+    recheckMs,
+    activateNow,
+    where: "this API",
+    ...(input.logger ? { observability: input.logger as OrchestratorObservability } : {}),
+    // The Temporal bundle is lent and stays this API's: it keeps serving
+    // through it if the attempt fails or the engine stops again.
+    open: async () =>
+      await openOrchestratedApiWorkflowClient<B>(
+        input,
+        { ...engines, postgres: true },
+        recheckMs,
+        temporalBundle,
+      ),
+  });
+  const current = () => activation.active ?? temporalBundle;
   const delegate = <T extends object>(pick: (bundle: B) => T): T =>
     Object.fromEntries(
       Object.entries(pick(temporalBundle) as Record<string, unknown>).map(([key, value]) => [
         key,
         typeof value === "function"
-          ? (...args: unknown[]) => {
-              const current = pick(active ?? temporalBundle) as Record<
-                string,
-                (...callArgs: unknown[]) => unknown
-              >;
-              return current[key]!(...args);
-            }
+          ? (...args: unknown[]) =>
+              (pick(current()) as Record<string, (...callArgs: unknown[]) => unknown>)[key]!(
+                ...args,
+              )
           : value,
       ]),
     ) as T;
@@ -277,15 +147,13 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
     client: delegate((bundle) => bundle.client),
     documentIndexer: delegate((bundle) => bundle.documentIndexer),
     startScheduledTaskEventRun: (occurrence: never) =>
-      (active ?? temporalBundle).startScheduledTaskEventRun(occurrence),
+      current().startScheduledTaskEventRun(occurrence),
     startOrgAgentPublishMove: (move: Parameters<B["startOrgAgentPublishMove"]>[0]) =>
-      (active ?? temporalBundle).startOrgAgentPublishMove(move),
+      current().startOrgAgentPublishMove(move),
     close: async () => {
-      closed = true;
-      clearInterval(timer);
-      await activating?.catch(() => undefined);
+      await activation.close();
       // The orchestrated client never owns the lent Temporal bundle.
-      await active?.close();
+      await activation.active?.close();
       await temporalBundle.close();
     },
   } as B;
@@ -303,10 +171,7 @@ function startCoordinatorLivenessWatch(input: {
   logger?: Logger;
   everyMs: number;
 }): () => Promise<void> {
-  let running = false;
-  const check = async () => {
-    if (running) return;
-    running = true;
+  const stop = repeatOrchestratorCheck(async () => {
     try {
       const status = await orchestratorCoordinatorStatus(input.db, {
         taskQueue: input.taskQueue,
@@ -336,71 +201,18 @@ function startCoordinatorLivenessWatch(input: {
       }
       // Schedules and jobs the Postgres engine owns that no process runs
       // (for example the API flipped while no worker runs the engine).
-      const overdue = await orchestratorPostgresOverdueWork(input.db, {
-        graceMs: API_ORCHESTRATOR_OVERDUE_GRACE_MS,
-      });
-      for (const [kind, value] of [
-        ["schedules", overdue.schedules],
-        ["jobs", overdue.jobs],
-      ] as const) {
-        input.logger?.setGauge?.({
-          name: API_ORCHESTRATOR_OVERDUE_WORK_METRIC,
-          help: "Postgres-owned user schedules past their fire time and pg-boss jobs waiting to start, both by more than five minutes (nonzero: no process runs the Postgres engine's schedule tick or job lanes, or they are far behind).",
-          labels: { kind },
-          value,
-        });
-      }
-      if (overdue.schedules + overdue.jobs > 0) {
-        input.logger?.error?.(
-          `Postgres orchestrator work is overdue: ${overdue.schedules} Postgres-owned schedule fires (oldest ${Math.round((overdue.oldestScheduleAgeMs ?? 0) / 60_000)} min late), ${overdue.jobs} queued jobs (oldest ${Math.round((overdue.oldestJobAgeMs ?? 0) / 60_000)} min waiting). Run control workers with the Postgres engine (OPENGENI_ORCHESTRATOR=postgres or OPENGENI_ORCHESTRATOR_DRAIN) and check they are not saturated.`,
-          { surface: "postgres_orchestrator" },
-        );
-      }
+      await reportOrchestratorOverdueWork(
+        input.db,
+        input.logger as OrchestratorObservability | undefined,
+      );
     } catch (error) {
       input.logger?.warn?.(
         `Postgres orchestrator liveness check failed: ${describeOrchestratorError(error)}`,
         { surface: "postgres_orchestrator" },
       );
-    } finally {
-      running = false;
     }
-  };
-  void check();
-  const timer = setInterval(() => void check(), input.everyMs);
-  timer.unref?.();
-  return async () => clearInterval(timer);
-}
-
-function temporalSessionPort(client: TemporalClient): TemporalSessionSignalPort {
-  return {
-    signalWithStart: async (target, signal) => {
-      await client.workflow.signalWithStart("sessionWorkflow", {
-        taskQueue: target.taskQueue,
-        workflowId: target.workflowId,
-        workflowIdReusePolicy: "ALLOW_DUPLICATE",
-        args: [
-          {
-            accountId: target.accountId,
-            workspaceId: target.workspaceId,
-            sessionId: target.sessionId,
-          },
-        ],
-        signal: signal.kind,
-        signalArgs: temporalSignalArgs(signal),
-      });
-    },
-    signal: async (target, signal) => {
-      try {
-        await client.workflow
-          .getHandle(target.workflowId)
-          .signal(signal.kind, ...temporalSignalArgs(signal));
-        return "delivered";
-      } catch (error) {
-        if (error instanceof WorkflowNotFoundError) return "not_found";
-        throw error;
-      }
-    },
-  };
+  }, input.everyMs);
+  return async () => stop();
 }
 
 /**
@@ -416,7 +228,7 @@ export async function createOrchestratorApiWorkflowClient<
   db: Database;
   temporal: () => Promise<B>;
   logger?: Logger;
-  /** Engines to compose (tests); defaults to resolveApiOrchestratorEngines. */
+  /** Engines to compose (tests); defaults to the settings and the cutover marker. */
   engines?: OrchestratorEngines;
   /** Schedule handover sweep cadence; 0 runs no sweep (tests). */
   handoverSweepIntervalMs?: number;
@@ -443,7 +255,7 @@ export async function createOrchestratorApiWorkflowClient<
         ? "drain_disabled"
         : undefined;
     if (recheckMs <= 0 || !mode) return await input.temporal();
-    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, { activateNow });
+    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, activateNow);
   }
   return await openOrchestratedApiWorkflowClient(input, engines, recheckMs);
 }
@@ -469,14 +281,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
     borrowedTemporal ??
     (engines.temporal
       ? await input.temporal().catch((error: unknown) => {
-          if (engines.primary !== "postgres") throw error;
-          // Name the drain: with OPENGENI_ORCHESTRATOR=postgres an operator may
-          // not expect Temporal to be needed at all.
-          const detail = error instanceof Error ? error.message : String(error);
-          throw new Error(
-            `Cannot reach Temporal at ${settings.temporalHost}: the Temporal drain (OPENGENI_ORCHESTRATOR=postgres with OPENGENI_ORCHESTRATOR_DRAIN=true, or auto with OPENGENI_TEMPORAL_HOST set) needs it to finish the work Temporal still owns; once the drain check is 0, unset OPENGENI_TEMPORAL_HOST. ${detail}`,
-            { cause: error },
-          );
+          throw engines.primary === "postgres" ? temporalDrainConnectError(settings, error) : error;
         })
       : undefined);
   const ownsTemporalBundle = borrowedTemporal === undefined;
@@ -509,7 +314,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
         connection,
         namespace: settings.temporalNamespace,
       });
-      port = temporalSessionPort(temporalClient);
+      port = createTemporalSessionSignalPort(temporalClient);
       temporalWorkflow = temporalClient.workflow;
     }
     // Which engine each workspace's new work goes to (§3.1); with a Postgres

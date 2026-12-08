@@ -1,5 +1,6 @@
-import { sql } from "drizzle-orm";
-import { nestedPostgresSqlState, rawRows, type Database } from "@opengeni/db";
+import { sql, type SQL } from "drizzle-orm";
+import { rawRows, type Database } from "@opengeni/db";
+import { orchestratorJobRows } from "../sql/sessions";
 
 /**
  * Detection and repair statements of the stuck-work checker
@@ -18,7 +19,7 @@ const ageMs = (column: string) =>
   sql.raw(`(extract(epoch from (now() - ${column})) * 1000)::float8`);
 
 // ---------------------------------------------------------------------------
-// Sessions (orchestrator_sessions, migration 1886)
+// Sessions (orchestrator_sessions, migration 1895)
 
 export type StuckSessionRow = {
   sessionId: string;
@@ -128,7 +129,7 @@ export async function releaseStuckSessionLeases(
 }
 
 // ---------------------------------------------------------------------------
-// Turn dispatches (orchestrator_turn_dispatches, migration 1886)
+// Turn dispatches (orchestrator_turn_dispatches, migration 1895)
 
 export type StuckDispatchRow = {
   dispatchId: string;
@@ -298,7 +299,17 @@ export async function wakeStuckOutcomeSessions(
  */
 export async function findStuckQueuedTurns(
   db: Database,
-  input: { taskQueue: string; graceMs: number; limit: number },
+  input: {
+    taskQueue: string;
+    graceMs: number;
+    /**
+     * A running turn whose lease lapsed less than this long ago still holds
+     * its slot (a late renewal, not a lost turn: turn_lease_expired's grace),
+     * so the queue counts as saturated.
+     */
+    leaseLapseMs: number;
+    limit: number;
+  },
 ): Promise<StuckDispatchRow[]> {
   const rows = await rawRows<DispatchSql>(
     db,
@@ -309,7 +320,7 @@ export async function findStuckQueuedTurns(
         and d.queued_at < now() - ${ms(input.graceMs)}
         and not exists (select 1 from orchestrator_turn_dispatches r
           where r.state = 'running' and r.task_queue = d.task_queue
-            and r.worker_lease_expires_at > now())
+            and r.worker_lease_expires_at > now() - ${ms(input.leaseLapseMs)})
       order by d.queued_at
       limit ${input.limit}`,
   );
@@ -339,7 +350,7 @@ export async function findStuckCancelledTurns(
 }
 
 // ---------------------------------------------------------------------------
-// User schedules (scheduled_task_orchestration_claims, migration 1888)
+// User schedules (scheduled_task_orchestration_claims, migration 1897)
 
 /** The tick's longest claim (`scheduledTaskFireClaimQuery` accepts 5 to 600 seconds). */
 const MAX_SCHEDULE_CLAIM_SECONDS = 600;
@@ -411,7 +422,7 @@ export async function clearStuckScheduleClaims(
 }
 
 // ---------------------------------------------------------------------------
-// pg-boss jobs (migration 1887's schema)
+// pg-boss jobs (migration 1896's schema)
 
 export type StuckJobRow = {
   jobId: string;
@@ -440,35 +451,8 @@ const jobRow = (row: JobSql): StuckJobRow => ({
   overdueMs: Number(row.overdue_ms),
 });
 
-/**
- * The pg-boss job table of this connection's data schema (migration 1887:
- * opengeni_jobs for public, otherwise `<schema>_jobs`), or null when it is
- * not there.
- */
-async function jobTable(db: Database): Promise<ReturnType<typeof sql.raw> | null> {
-  const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
-    db,
-    sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
-      from (select case when current_schema() = 'public' then 'opengeni_jobs'
-        else current_schema() || '_jobs' end as name) s`,
-  );
-  if (!schema?.present) return null;
-  return sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
-}
-
-async function jobRows(
-  db: Database,
-  query: (table: ReturnType<typeof sql.raw>) => ReturnType<typeof sql>,
-) {
-  const table = await jobTable(db);
-  if (!table) return [];
-  try {
-    return (await rawRows<JobSql>(db, query(table))).map(jobRow);
-  } catch (error) {
-    if (nestedPostgresSqlState(error) === "42P01") return [];
-    throw error;
-  }
-}
+const jobRows = async (db: Database, query: (table: SQL) => SQL) =>
+  (await orchestratorJobRows<JobSql>(db, query)).map(jobRow);
 
 /**
  * The orchestrator's queue names (`ORCHESTRATOR_JOB_QUEUE_NAMES`, passed in so

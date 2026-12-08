@@ -1,7 +1,7 @@
 import {
   dbSearchPath,
   getSettings,
-  resolveNatsControlPlaneAuth,
+  resolveNatsComponentAuth,
   retryStartupDependency,
   startupRetryOptions,
   temporalConnectionOptions,
@@ -92,6 +92,7 @@ import {
   temporalReadyCheck,
   type WorkerLifecycleState,
 } from "./http";
+import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
   initializeWorkerOutcomeMetrics,
@@ -927,6 +928,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
+          notifications: orchestrator?.notifications,
         })
       : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
@@ -1044,6 +1046,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
+          notifications: dormantOrchestrator.notifications,
         });
         if (!jobs) return { close: async () => undefined };
         try {
@@ -1450,7 +1453,7 @@ export async function startWorker() {
   } as const;
   // One reporter for startup and readiness, so a degraded posture logs once.
   const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "worker");
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   try {
     await retryStartupDependency(
@@ -1466,7 +1469,7 @@ export async function startWorker() {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
         ),
       { ...retryOptions, onRetry },
     );

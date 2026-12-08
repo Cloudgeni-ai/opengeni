@@ -111,6 +111,7 @@ export async function openPostgresWorkerJobs(input: {
   db: Database;
   role: "control" | "turn";
   observability: Observability;
+  notifications?: PostgresJobsRuntimeOptions["notifications"] | undefined;
   runtime?: Partial<
     Pick<
       PostgresJobsRuntimeOptions,
@@ -127,6 +128,7 @@ export async function openPostgresWorkerJobs(input: {
     role: input.role,
     definitions: jobStepDefinition,
     log,
+    ...(input.notifications ? { notifications: input.notifications } : {}),
     ...input.runtime,
     onWorkflowDone: async (data, outcome) => {
       // A buffered (BUFFER_ONE) user schedule fire starts once this one ends.

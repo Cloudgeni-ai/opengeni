@@ -1,4 +1,3 @@
-import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import {
@@ -33,16 +32,7 @@ export async function openApiPostgresJobs(input: { settings: Settings; db: Datab
   });
   await boss.start();
   const jobs = new OrchestratorJobs(boss, input.db, { dbSchema: input.settings.dbSchema });
-  const workflow = createOrchestratorWorkflowFacade(jobs, {
-    alreadyStarted: (workflowId, workflowType) =>
-      new WorkflowExecutionAlreadyStartedError(
-        "Workflow execution already started",
-        workflowId,
-        workflowType,
-      ),
-    notFound: (workflowId) =>
-      new WorkflowNotFoundError(`Workflow ${workflowId} not found`, workflowId, undefined),
-  });
+  const workflow = createOrchestratorWorkflowFacade(jobs);
   return {
     jobs,
     workflow: workflow as never,

@@ -1,0 +1,225 @@
+/**
+ * Wall-clock arithmetic for calendar schedules (docs/scheduled-task-access.md,
+ * "Missed and repeated fires"), from the runtime's own time zone database.
+ */
+
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+
+const WEEKDAYS = [
+  "SUNDAY",
+  "MONDAY",
+  "TUESDAY",
+  "WEDNESDAY",
+  "THURSDAY",
+  "FRIDAY",
+  "SATURDAY",
+] as const;
+
+const MONTHS = [
+  "JANUARY",
+  "FEBRUARY",
+  "MARCH",
+  "APRIL",
+  "MAY",
+  "JUNE",
+  "JULY",
+  "AUGUST",
+  "SEPTEMBER",
+  "OCTOBER",
+  "NOVEMBER",
+  "DECEMBER",
+] as const;
+
+export type ScheduledTaskWeekday = (typeof WEEKDAYS)[number];
+export type ScheduledTaskMonth = (typeof MONTHS)[number];
+
+const formats = new Map<string, Intl.DateTimeFormat>();
+
+function wallClockFormat(timeZone: string): Intl.DateTimeFormat {
+  let format = formats.get(timeZone);
+  if (!format) {
+    format = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    formats.set(timeZone, format);
+  }
+  return format;
+}
+
+/**
+ * The local wall time of an instant as milliseconds of a UTC calendar: the
+ * instant 2027-03-28T01:00Z in Europe/Oslo is 03:00 local, returned as the
+ * time of 2027-03-28T03:00Z. Whole seconds.
+ */
+function wallClockMs(instantMs: number, timeZone: string): number {
+  const parts: Record<string, number> = {};
+  for (const part of wallClockFormat(timeZone).formatToParts(new Date(instantMs))) {
+    if (part.type !== "literal") parts[part.type] = Number(part.value);
+  }
+  return Date.UTC(
+    parts.year!,
+    parts.month! - 1,
+    parts.day!,
+    parts.hour!,
+    parts.minute!,
+    parts.second!,
+  );
+}
+
+/** Minutes the zone is ahead of UTC at an instant. */
+function offsetMinutes(instantMs: number, timeZone: string): number {
+  const whole = Math.floor(instantMs / 1000) * 1000;
+  return Math.round((wallClockMs(whole, timeZone) - whole) / MINUTE_MS);
+}
+
+/**
+ * The local wall time of an instant to the minute, like `2027-10-31T02:30`.
+ * On the night clocks go back, the two instants of a repeated local minute
+ * have the same local time.
+ */
+export function scheduledTaskLocalMinute(instant: Date, timeZone: string): string {
+  return new Date(wallClockMs(instant.getTime(), timeZone)).toISOString().slice(0, 16);
+}
+
+/**
+ * The instant a calendar schedule fires next after one of its fires: its
+ * local time on the next local day it runs on. A local time the clocks go
+ * back over fires at its first instant; one they skip fires at the first
+ * minute after the skip, as the schedule's spec says. Days between two fires
+ * are not all 24 hours long: a daily schedule can fire again 22 hours later
+ * where the clocks move forward by two.
+ */
+export function scheduledTaskNextCalendarFire(
+  schedule: {
+    timeZone: string;
+    hour: number;
+    minute: number;
+    daysOfWeek?: readonly string[] | undefined;
+  },
+  firedAt: Date,
+): Date | null {
+  const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
+  const firedDayMs =
+    Math.floor(wallClockMs(firedAt.getTime(), schedule.timeZone) / DAY_MS) * DAY_MS;
+  for (let day = 1; day <= 7; day += 1) {
+    const dayMs = firedDayMs + day * DAY_MS;
+    const weekday = WEEKDAYS[new Date(dayMs).getUTCDay()]!;
+    if (schedule.daysOfWeek && !schedule.daysOfWeek.includes(weekday)) continue;
+    return new Date(wallTimeInstantMs(dayMs + scheduledMs, schedule.timeZone));
+  }
+  return null;
+}
+
+/**
+ * The first instant a zone's clocks show a local wall time, or for a time the
+ * clocks skip, the instant they moved forward.
+ */
+function wallTimeInstantMs(wallMs: number, timeZone: string): number {
+  const offsetBefore = offsetMinutes(wallMs - DAY_MS, timeZone);
+  const offsetAfter = offsetMinutes(wallMs + DAY_MS, timeZone);
+  const shown = [wallMs - offsetBefore * MINUTE_MS, wallMs - offsetAfter * MINUTE_MS]
+    .filter((instantMs) => wallClockMs(instantMs, timeZone) === wallMs)
+    .sort((left, right) => left - right);
+  if (shown.length > 0) return shown[0]!;
+  const gap = clockGaps(
+    timeZone,
+    wallMs - offsetBefore * MINUTE_MS - DAY_MS,
+    wallMs - offsetAfter * MINUTE_MS + DAY_MS,
+  ).find((candidate) => wallMs >= candidate.startWallMs && wallMs < candidate.endWallMs);
+  return gap ? gap.endWallMs - offsetAfter * MINUTE_MS : wallMs - offsetAfter * MINUTE_MS;
+}
+
+/** A local time the clocks skip, `[start, end)`, as wall-clock milliseconds. */
+type ClockGap = { startWallMs: number; endWallMs: number };
+
+/** Every gap the clocks of a zone skip between two instants. */
+function clockGaps(timeZone: string, fromMs: number, untilMs: number): ClockGap[] {
+  const gaps: ClockGap[] = [];
+  // Whole minutes throughout, so the search below always halves its range.
+  let before = Math.floor(fromMs / MINUTE_MS) * MINUTE_MS;
+  const until = Math.ceil(untilMs / MINUTE_MS) * MINUTE_MS;
+  let beforeOffset = offsetMinutes(before, timeZone);
+  while (before < until) {
+    const after = Math.min(before + DAY_MS, until);
+    const afterOffset = offsetMinutes(after, timeZone);
+    if (afterOffset > beforeOffset) {
+      // The first minute with the later offset: clocks moved forward then.
+      let low = before;
+      let high = after;
+      while (high - low > MINUTE_MS) {
+        const middle = low + Math.floor((high - low) / 2 / MINUTE_MS) * MINUTE_MS;
+        if (offsetMinutes(middle, timeZone) === beforeOffset) low = middle;
+        else high = middle;
+      }
+      const oldOffset = offsetMinutes(low, timeZone);
+      const newOffset = offsetMinutes(high, timeZone);
+      if (newOffset > oldOffset) {
+        gaps.push({
+          startWallMs: high + oldOffset * MINUTE_MS,
+          endWallMs: high + newOffset * MINUTE_MS,
+        });
+      }
+    }
+    before = after;
+    beforeOffset = afterOffset;
+  }
+  return gaps;
+}
+
+export type ScheduledTaskSpringForwardFire = {
+  year: number;
+  month: ScheduledTaskMonth;
+  dayOfMonth: number;
+  hour: number;
+  minute: number;
+};
+
+/**
+ * Where a calendar schedule runs on the days its local time does not exist:
+ * the first local minute after the clocks moved forward. A schedule at 02:30
+ * in Europe/Oslo runs at 03:00 on the last Sunday of March. Days the schedule
+ * does not run on (`daysOfWeek`) are left out.
+ */
+export function scheduledTaskSpringForwardFires(
+  schedule: {
+    timeZone: string;
+    hour: number;
+    minute: number;
+    daysOfWeek?: readonly string[] | undefined;
+  },
+  from: Date,
+  until: Date,
+): ScheduledTaskSpringForwardFire[] {
+  const fires: ScheduledTaskSpringForwardFire[] = [];
+  const scheduledMs = (schedule.hour * 60 + schedule.minute) * MINUTE_MS;
+  for (const gap of clockGaps(schedule.timeZone, from.getTime(), until.getTime())) {
+    // A gap can cross midnight: try its first and last local day.
+    const days = new Set([
+      Math.floor(gap.startWallMs / DAY_MS) * DAY_MS,
+      Math.floor((gap.endWallMs - 1) / DAY_MS) * DAY_MS,
+    ]);
+    for (const dayMs of days) {
+      const wallMs = dayMs + scheduledMs;
+      if (wallMs < gap.startWallMs || wallMs >= gap.endWallMs) continue;
+      const weekday = WEEKDAYS[new Date(dayMs).getUTCDay()]!;
+      if (schedule.daysOfWeek && !schedule.daysOfWeek.includes(weekday)) continue;
+      const end = new Date(gap.endWallMs);
+      fires.push({
+        year: end.getUTCFullYear(),
+        month: MONTHS[end.getUTCMonth()]!,
+        dayOfMonth: end.getUTCDate(),
+        hour: end.getUTCHours(),
+        minute: end.getUTCMinutes(),
+      });
+    }
+  }
+  return fires;
+}
