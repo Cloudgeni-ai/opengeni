@@ -34,6 +34,21 @@ q "select type, $g as grp, count(*) started,
   round(percentile_cont(0.95) within group (order by latency_ms)::numeric) p95_ms,
   round(percentile_cont(0.99) within group (order by latency_ms)::numeric) p99_ms
   from occurrences where $W group by 1, 2 order by 1, 2" | md
+# Effective window (the run's first occurrence when no "since" was given).
+wfrom=$(psql_tools -d soak -At -c "select greatest('$since'::timestamptz, (select min(started_at) from occurrences where run = '$run'))")
+wto=$(psql_tools -d soak -At -c "select least('$until'::timestamptz, now())")
+echo "### Load actually offered (app database, all workspaces, 1-minute buckets)"; echo
+psql_tools -d opengeni -X -q --csv -v ON_ERROR_STOP=1 -c "set default_transaction_read_only = on;
+  with t as (select turn_id, min(occurred_at) filter (where type = 'turn.started') s,
+      max(occurred_at) filter (where type in ('turn.completed','turn.failed','turn.cancelled')) e
+    from session_events where occurred_at >= '$wfrom' and occurred_at < '$wto' and turn_id is not null
+      and type in ('turn.started','turn.completed','turn.failed','turn.cancelled') group by turn_id),
+  m as (select generate_series(date_trunc('minute', '$wfrom'::timestamptz) + interval '1 minute', '$wto'::timestamptz, interval '1 minute') at),
+  c as (select m.at, count(t.turn_id) filter (where t.s <= m.at and coalesce(t.e, 'infinity') > m.at) running,
+      count(t.turn_id) filter (where t.s > m.at - interval '1 minute' and t.s <= m.at) started from m left join t on t.s <= m.at and coalesce(t.e, 'infinity') > m.at - interval '1 minute' group by m.at)
+  select count(*) minutes, round(avg(running)::numeric,1) running_turns_avg, max(running) running_turns_max,
+    round((avg(started)/60)::numeric,3) turn_starts_per_s_avg, round((max(started)/60.0)::numeric,3) turn_starts_per_s_peak_minute,
+    sum(started) turns_started from c" | md
 echo "### Stage and behaviour metrics (completed occurrences, ms)"; echo
 q "select m.key as metric, $g as grp, string_agg(distinct o.type, ',') as types, count(*) n,
   round(percentile_cont(0.5) within group (order by m.value::text::float8)::numeric) p50,
@@ -55,16 +70,27 @@ q "with x as (select s.at, k.key op, (k.value->>'n')::int n, (k.value->>'p50')::
   round((percentile_cont(0.5) within group (order by p99))::numeric) p99_median_minute from x group by 1 order by 2 desc" | md
 echo "### Postgres load (from 1-minute samples)"; echo
 q "with d as (select at, (data->>'xacts')::float8 x, (data->>'statements')::float8 st, (data->>'wal_bytes')::float8 w,
-  (data->>'connections')::int c, (data->>'lock_waits')::int lw, (data->>'locks_not_granted')::int lng
+  (data->>'connections')::int c, (data->>'lock_waits')::int lw, (data->>'locks_not_granted')::int lng, (data->>'notify_queue_waits')::int nq
   from samples where kind = 'db' and at >= '$since' and at < '$until' and data ? 'xacts'),
-  r as (select at, c, lw, lng, (x - lag(x) over w) / extract(epoch from at - lag(at) over w) xps,
+  r as (select at, c, lw, lng, nq, (x - lag(x) over w) / extract(epoch from at - lag(at) over w) xps,
     (st - lag(st) over w) / extract(epoch from at - lag(at) over w) sps, (w - lag(w) over w) / extract(epoch from at - lag(at) over w) wps
     from d window w as (order by at))
   select count(*) samples, round(avg(xps)::numeric,1) xacts_s_avg, round(max(xps)::numeric,1) xacts_s_max,
    round(avg(sps)::numeric,1) stmts_s_avg, round(max(sps)::numeric,1) stmts_s_max,
    round((avg(wps)/1024)::numeric,1) wal_kib_s_avg, round((max(wps)/1024)::numeric,1) wal_kib_s_max,
-   round(avg(c)::numeric,1) conns_avg, max(c) conns_max, max(lw) lock_waits_max, max(lng) locks_not_granted_max
+   round(avg(c)::numeric,1) conns_avg, max(c) conns_max, max(lw) lock_waits_max, max(lng) locks_not_granted_max, max(nq) notify_queue_waits_max
   from r where xps >= 0" | md
+echo "### What active connections wait on (1-minute samples; count of samples where seen, max at once)"; echo
+q "select k.key as wait, count(*) samples_seen, max(k.value::text::int) max_at_once
+  from samples s, jsonb_each(s.data->'waits') k where s.kind = 'db' and s.at >= '$since' and s.at < '$until' group by 1 order by 2 desc limit 15" | md
+echo "### Hot tables: growth, dead tuples and autovacuum over the window"; echo
+q "with f as (select data from samples where kind = 'tables' and at >= '$since' and at < '$until' order by at limit 1),
+  l as (select data from samples where kind = 'tables' and at >= '$since' and at < '$until' order by at desc limit 1),
+  a as (select t->>'relname' rel, (t->>'writes')::bigint w, (t->>'autovacuums')::int av, (t->>'autoanalyzes')::int aa, (t->>'bytes')::bigint b from f, jsonb_array_elements(f.data->'tables') t),
+  b as (select t->>'relname' rel, (t->>'writes')::bigint w, (t->>'autovacuums')::int av, (t->>'autoanalyzes')::int aa, (t->>'bytes')::bigint b, (t->>'dead')::bigint dead, (t->>'live')::bigint live from l, jsonb_array_elements(l.data->'tables') t)
+  select b.rel, b.w - coalesce(a.w, 0) writes, b.live, b.dead, round(100.0 * b.dead / greatest(b.live + b.dead, 1), 1) dead_pct,
+    b.av - coalesce(a.av, 0) autovacuums, b.aa - coalesce(a.aa, 0) autoanalyzes, round(b.b / 1048576.0) size_mib, round((b.b - coalesce(a.b, b.b)) / 1048576.0) growth_mib
+  from b left join a using (rel) order by 2 desc" | md
 echo "### API, worker and Temporal CPU (cores) and memory (MiB) per workload (1-minute samples)"; echo
 q "with x as (select s.at, k.key workload, (k.value->>'cpu')::float8 cpu, (k.value->>'memMiB')::float8 mem, (k.value->>'pods')::float8 pods
   from samples s, jsonb_each(s.data) k where s.kind = 'resources' and s.at >= '$since' and s.at < '$until')

@@ -892,7 +892,10 @@ async function dbSample() {
       (select count(*)::int from pg_stat_activity where backend_type = 'client backend') as connections,
       (select count(*)::int from pg_stat_activity where wait_event_type = 'Lock') as lock_waits,
       (select count(*)::int from pg_locks where not granted) as locks_not_granted,
-      (select json_object_agg(coalesce(application_name, '?'), n) from (select application_name, count(*)::int n from pg_stat_activity where backend_type = 'client backend' group by 1) a) as by_app`.catch((e: unknown) => [{ error: String(e).slice(0, 200) }])) as Json[];
+      (select json_object_agg(coalesce(application_name, '?'), n) from (select application_name, count(*)::int n from pg_stat_activity where backend_type = 'client backend' group by 1) a) as by_app,
+      (select json_object_agg(w, n) from (select wait_event_type || ':' || wait_event as w, count(*)::int n from pg_stat_activity
+         where state = 'active' and wait_event is not null and backend_type = 'client backend' group by 1) a) as waits,
+      (select count(*)::int from pg_locks where locktype = 'object' and classid = 'pg_database'::regclass and objid = 0 and not granted) as notify_queue_waits`.catch((e: unknown) => [{ error: String(e).slice(0, 200) }])) as Json[];
   const lat = apiLatency.splice(0);
   const byOp: Json = {};
   for (const x of lat) (byOp[x.op] ??= []).push(x.ms);
@@ -900,6 +903,14 @@ async function dbSample() {
   const api: Json = {};
   for (const [op, xs] of Object.entries(byOp)) api[op] = { n: (xs as number[]).length, p50: pct(xs as number[], 0.5), p95: pct(xs as number[], 0.95), p99: pct(xs as number[], 0.99) };
   await soak`insert into samples (kind, data) values ('db', ${r[0] ?? {}}), ('api', ${{ ...api, errors: apiStats.errors, calls: apiStats.calls }})`;
+}
+
+/** Hot tables of the app database: dead tuples, autovacuum/autoanalyze counts, size (every 15 minutes). */
+async function tableSample() {
+  const rows = (await app`select relname, n_live_tup::bigint live, n_dead_tup::bigint dead, autovacuum_count::int autovacuums, autoanalyze_count::int autoanalyzes,
+      (n_tup_ins + n_tup_upd + n_tup_del)::bigint writes, pg_total_relation_size(relid)::bigint bytes
+    from pg_stat_user_tables order by n_tup_ins + n_tup_upd + n_tup_del desc limit 15`) as Json[];
+  await soak`insert into samples (kind, data) values ('tables', ${{ tables: rows }})`;
 }
 
 /** API, worker, Temporal and fake-model CPU (cores) and memory (MiB) per workload, from the in-cluster Prometheus (cAdvisor). */
@@ -993,6 +1004,7 @@ void every(MIN, "pauseResume", pauseResume);
 void every(5 * MIN, "stuckScan", stuckScan);
 void every(MIN, "dbSample", dbSample);
 void every(MIN, "resourceSample", resourceSample);
+void every(15 * MIN, "tableSample", tableSample);
 void every(5 * MIN, "workflowTypes", sampleWorkflowTypes);
 void checker();
 await arrivals();
