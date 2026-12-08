@@ -44,7 +44,11 @@ import {
   type OrchestratorProcess,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
-import { databaseListenConnectionFor, type Database } from "@opengeni/db";
+import {
+  databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
+  type Database,
+} from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -76,6 +80,12 @@ const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
  * Postgres still owns (OPENGENI_ORCHESTRATOR_DRAIN=false).
  */
 const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
+/**
+ * Connections of the engine's own pool (claims, lease renewals, releases,
+ * dispatch insert, pickup and completion, sweeps, hint flushes), so they never
+ * queue behind activities on the shared pool. pg-boss keeps the shared pool.
+ */
+export const ORCHESTRATOR_CONTROL_POOL_MAX = 3;
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
@@ -313,6 +323,9 @@ async function createActiveOrchestratorWorkerRuntime(
   };
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
+  // Opens its connections only when the coordinator or turn runner runs.
+  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX);
+  const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN
   // does not work: then only the polls run (NOTIFY only shortens waits).
@@ -347,7 +360,7 @@ async function createActiveOrchestratorWorkerRuntime(
     } catch (error) {
       for (const stop of background) stop();
       unbindHintCounters();
-      await notifications?.close();
+      await Promise.allSettled([notifications?.close(), controlPool?.close()]);
       throw temporalDrainConnectError(settings, error);
     }
     temporalClientConnected = true;
@@ -462,7 +475,7 @@ async function createActiveOrchestratorWorkerRuntime(
       });
       if (role === "control") {
         const coordinator = new PostgresSessionCoordinator({
-          db,
+          db: controlDb,
           workflow: runSessionLoop,
           taskQueue: baseQueue,
           turnTaskQueue: turnQueue,
@@ -513,7 +526,7 @@ async function createActiveOrchestratorWorkerRuntime(
       }
       const timing = input.shutdownTiming;
       const runner = new PostgresTurnRunner({
-        db,
+        db: controlDb,
         taskQueue: turnQueue,
         activities,
         admission: admission ?? fixedTurnAdmission(settings.turnWorkerMaxConcurrentTurns),
@@ -623,7 +636,11 @@ async function createActiveOrchestratorWorkerRuntime(
       if (seenTimer) clearInterval(seenTimer);
       routing.close();
       unbindHintCounters();
-      await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
+      await Promise.allSettled([
+        notifications?.close(),
+        temporalConnection?.close(),
+        controlPool?.close(),
+      ]);
     },
   };
 }

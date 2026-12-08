@@ -600,8 +600,12 @@ process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
 last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
-(`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`) plus
-the existing pools; pg-boss shares the pool.
+(`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
+the engine's own pool of at most 3 connections for claims, lease renewals,
+releases, dispatch insert, pickup and completion, sweeps and hint flushes, so
+they never queue behind activities on the shared pool. Its connections open
+only when the coordinator or turn runner runs and close after 30 s idle.
+pg-boss and activities use the shared pool.
 
 **Runbook.**
 

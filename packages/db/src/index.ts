@@ -1699,6 +1699,7 @@ export {
   createDb,
   sessionListChangesFor,
   databaseListenConnectionFor,
+  dedicatedDatabasePoolFor,
   type DatabaseListenConnection,
   databasePoolOptions,
   databaseReconnectBackoffSeconds,
