@@ -45,7 +45,6 @@ import {
   agentRepositoryStartsWords,
   agentTriggerAccess,
   agentTriggerDetails,
-  agentTriggerGitHubShapeAnywhere,
   agentTriggerRunsAs,
   agentTriggerSentence,
   agentTriggerShapeOfTask,
@@ -319,23 +318,18 @@ export function AgentWhenItWorks({
   // A shared agent already starts when someone asks it in Slack.
   const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
   const now = new Date();
-  // Its GitHub triggers in words, without the repositories each was narrowed to.
-  const repositoryTriggers: AgentRepositoryTrigger[] = (tasks ?? []).map((task) => {
-    const shape = agentTriggerShapeOfTask(task, sources);
-    const anywhere = agentTriggerGitHubShapeAnywhere(shape);
-    return {
-      shape,
-      on: task.status === "active",
-      words: anywhere
-        ? agentTriggerSentence(t, anywhere, {
-            agentName: agent.name,
-            now,
-            eventDescription,
-            githubMention,
-          }).replace(/^When /u, "")
-        : "",
-    };
-  });
+  // Its triggers, each able to say the GitHub events that reach one repository.
+  const repositoryTriggers: AgentRepositoryTrigger[] = (tasks ?? []).map((task) => ({
+    shape: agentTriggerShapeOfTask(task, sources),
+    on: task.status === "active",
+    words: (events) =>
+      agentTriggerSentence(t, events, {
+        agentName: agent.name,
+        now,
+        eventDescription,
+        githubMention,
+      }).replace(/^When /u, ""),
+  }));
   return (
     <>
       <Section

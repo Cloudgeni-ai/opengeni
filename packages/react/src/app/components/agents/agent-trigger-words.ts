@@ -239,29 +239,62 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
    Repositories: where its GitHub triggers start it.
    -------------------------------------------------------------------------- */
 
-/** Whether a condition lets an event from this repository (`owner/name`) through. */
-function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
-  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
+/** The values a repository condition compares with, as saved (a list) or typed (comma-separated). */
+function repositoryConditionValues(condition: Condition): unknown[] {
   const list = condition.op === "in" || condition.op === "not_in";
   const raw = condition.value;
-  const values = (
-    Array.isArray(raw) ? raw : typeof raw === "string" && list ? raw.split(",") : [raw]
-  ).map((entry) => String(entry ?? "").trim());
-  const named = values.includes(fullName);
-  if (condition.op === "equals" || condition.op === "in") return named;
-  if (condition.op === "not_equals" || condition.op === "not_in") return !named;
-  return true;
+  if (Array.isArray(raw)) return raw;
+  return typeof raw === "string" && list ? raw.split(",").map((entry) => entry.trim()) : [raw];
 }
 
 /**
- * A trigger's GitHub events without the repositories it was narrowed to: what
- * starts it, wherever. Null when it listens to nothing on GitHub.
+ * Whether a condition lets an event from this repository (`owner/name`)
+ * through, with the server's meaning of every operator (`eventConditionHolds`
+ * in core's event-triggers/matching.ts): a GitHub event always names its
+ * repository, and `contains` ignores case.
+ */
+export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
+  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
+  const named = repositoryConditionValues(condition).some(
+    (value) => (typeof value === "number" ? String(value) : value) === fullName,
+  );
+  switch (condition.op) {
+    case "exists":
+      return true;
+    case "not_exists":
+      return false;
+    case "equals":
+    case "in":
+      return named;
+    case "not_equals":
+    case "not_in":
+      return !named;
+    case "contains":
+      return (
+        typeof condition.value === "string" &&
+        fullName.toLowerCase().includes(condition.value.toLowerCase())
+      );
+    default:
+      return true;
+  }
+}
+
+/**
+ * A trigger's GitHub events without their repository conditions: what starts
+ * it, wherever. Only the events that get through for `fullName`, when given.
+ * Null when it listens to nothing on GitHub (there).
  */
 export function agentTriggerGitHubShapeAnywhere(
   shape: AgentTriggerShape,
+  fullName?: string,
 ): AgentTriggerShape | null {
   const listens = shape.listens
-    .filter((listen) => listen.sourceKind === "github")
+    .filter(
+      (listen) =>
+        listen.sourceKind === "github" &&
+        (fullName === undefined ||
+          listen.conditions.every((condition) => repositoryConditionHolds(condition, fullName))),
+    )
     .map((listen) => ({
       ...listen,
       conditions: listen.conditions.filter(
@@ -275,47 +308,46 @@ export interface AgentRepositoryTrigger {
   shape: AgentTriggerShape;
   /** The trigger is switched on. */
   on: boolean;
-  /** What starts it, in words: "someone mentions @opengeni-ai on a pull request". */
-  words: string;
+  /**
+   * What starts it, in words, given only its GitHub events that get through
+   * for one repository: "someone mentions @opengeni-ai on a pull request".
+   */
+  words: (events: AgentTriggerShape) => string;
 }
 
 export interface AgentRepositoryCoverage {
   /** `owner/name`. */
   fullName: string;
-  /** The triggers, switched on, that start the agent for this repository. */
+  /** What starts the agent for this repository, from its switched-on triggers. */
   startedBy: string[];
 }
 
 /**
  * Where an agent's GitHub triggers work: each repository the GitHub
- * connection reaches, with the switched-on triggers whose events from it get
- * through (the same repository conditions the server matches). Null when the
+ * connection reaches, with what starts the agent there. Each switched-on
+ * trigger says only its events whose repository conditions hold for that
+ * repository, as the server matches them, so one trigger with differently
+ * narrowed events never claims an event the server would drop. Null when the
  * agent has no GitHub trigger, so nothing on GitHub starts it anywhere.
  */
 export function agentRepositoryCoverage(
   repositories: readonly { fullName: string }[],
   triggers: readonly AgentRepositoryTrigger[],
 ): AgentRepositoryCoverage[] | null {
-  const onGitHub = triggers.flatMap((trigger) => {
-    const listens = trigger.shape.listens.filter((listen) => listen.sourceKind === "github");
-    return listens.length > 0 ? [{ ...trigger, listens }] : [];
-  });
+  const onGitHub = triggers.filter((trigger) =>
+    trigger.shape.listens.some((listen) => listen.sourceKind === "github"),
+  );
   if (onGitHub.length === 0) return null;
   return repositories.map((repository) => ({
     fullName: repository.fullName,
     startedBy: [
       ...new Set(
-        onGitHub
-          .filter(
-            (trigger) =>
-              trigger.on &&
-              trigger.listens.some((listen) =>
-                listen.conditions.every((condition) =>
-                  repositoryConditionHolds(condition, repository.fullName),
-                ),
-              ),
-          )
-          .map((trigger) => trigger.words),
+        onGitHub.flatMap((trigger) => {
+          const events = trigger.on
+            ? agentTriggerGitHubShapeAnywhere(trigger.shape, repository.fullName)
+            : null;
+          return events ? [trigger.words(events)] : [];
+        }),
       ),
     ],
   }));
