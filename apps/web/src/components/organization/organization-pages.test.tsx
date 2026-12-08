@@ -1370,7 +1370,11 @@ describe("Product users", () => {
     );
     await flush();
     const tabs = members.container.querySelector('[role="tablist"]');
-    expect(tabs?.textContent).toContain("Members");
+    // The page is Members; its tabs never repeat that name or call product
+    // users members.
+    expect(tabs?.getAttribute("aria-label")).toBe("Members");
+    expect(tabs?.textContent).toContain("Team");
+    expect(tabs?.textContent).not.toContain("Members");
     expect(tabs?.textContent).toContain("Product users2");
     // The tabs control real panels.
     const panel = members.container.querySelector('[role="tabpanel"]');

@@ -242,7 +242,7 @@ export function OrganizationPeoplePage({
   consoleRoles?: ConsoleRolesView | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  // Every way back to the list (a page's "← People", after removing someone)
+  // Every way back to the list (a page's "← Members", after removing someone)
   // finds the search it was opened from.
   const nav = useListReturnNavigation(
     workspaceId,
@@ -559,8 +559,8 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
       className="flex min-w-0 flex-col gap-4"
     >
       {showTabs ? (
-        <LineTabsList aria-label="People">
-          <LineTabsTrigger value="members">Members</LineTabsTrigger>
+        <LineTabsList aria-label="Members">
+          <LineTabsTrigger value="members">Team</LineTabsTrigger>
           <LineTabsTrigger value="product-users" count={productUsers ?? undefined}>
             Product users
           </LineTabsTrigger>

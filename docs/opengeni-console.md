@@ -18,7 +18,7 @@ host whose first or second label is `console` as a Console host
 Console host:
 
 - every app path opens a Console page: `/` opens Overview, organization
-  settings sections open their Console page (Members → Members, Billing and
+  settings sections open their Console page (Members, Billing and
   Insights → Usage and billing, Developer → API keys, General → Settings), and
   workspaces or chats open Overview. Sign-in returns, password reset, account
   setup, shared chats and other fixed public pages keep their path.
