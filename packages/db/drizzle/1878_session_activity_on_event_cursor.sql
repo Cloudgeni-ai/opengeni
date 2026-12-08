@@ -1,5 +1,6 @@
 -- deployment-mode: rolling
 -- online-safety-exception: unbatched-data: one short update of the compact event cursor table, one row per session (not per event); both tables are held exclusively for that statement only
+-- online-safety-exception: explicit-lock: the cursor ALTER, the sessions trigger and the RLS window take ACCESS EXCLUSIVE on both tables anyway; locking sessions first matches event writers (session, then cursor), so a writer waits instead of deadlocking
 -- A session's activity (when something last happened in it, and the xid of
 -- the transaction that did it) moves to its compact event cursor row, next to
 -- last_sequence. Lists, filters and the public updatedAt read it from there.
@@ -30,8 +31,14 @@
 -- The migration owner is NOSUPERUSER NOBYPASSRLS, so FORCE RLS is lifted for
 -- the backfill and restored before commit; those locks exclude every other
 -- reader and writer of both tables until commit.
+-- Event writers lock a session before its cursor. This migration needs both
+-- tables exclusively (the cursor ALTER, the sessions trigger, the RLS window),
+-- so it takes them first and in that order: locking the cursor table first
+-- would deadlock with a writer that holds its session and waits for its cursor.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
+
+LOCK TABLE sessions, session_event_cursors IN ACCESS EXCLUSIVE MODE;
 
 ALTER TABLE session_event_cursors
   ADD COLUMN IF NOT EXISTS activity_at timestamp with time zone,
