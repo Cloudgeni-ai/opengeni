@@ -4581,7 +4581,7 @@ export const workspaceAwsRoles = pgTable(
     region: text("region"),
     durationSeconds: integer("duration_seconds"),
     enabled: boolean("enabled").notNull().default(true),
-    /** `external_id` (AssumeRole) or `web_identity` (migration 1878). */
+    /** `external_id` (AssumeRole) or `web_identity` (migration 1881). */
     federation: text("federation")
       .$type<"external_id" | "web_identity">()
       .notNull()
@@ -4601,7 +4601,7 @@ export const workspaceAwsRoles = pgTable(
 );
 
 // The Azure and GCP identities a workspace uses through Opengeni-signed
-// workspace tokens (migration 1878). `settings` holds identifiers only.
+// workspace tokens (migration 1881). `settings` holds identifiers only.
 export const workspaceCloudIdentities = pgTable(
   "workspace_cloud_identities",
   {

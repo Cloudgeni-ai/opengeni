@@ -4346,15 +4346,15 @@ profile. Sandboxes never use instance metadata; the worker delivers the role's
 short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
 owns the workspace setup, the customer trust policy and failure behavior.
 
-## Workspace cloud identities and cloud secret stores (1878, 1879)
+## Workspace cloud identities and cloud secret stores (1881, 1882)
 
-`1878_workspace_cloud_identities.sql` is rolling: it adds the
+`1881_workspace_cloud_identities.sql` is rolling: it adds the
 `workspace_cloud_identities` table (Azure and GCP identities), a `federation`
 column on `workspace_aws_roles` whose default keeps existing roles on the
 external ID, nullable next and previous key columns on
 `organization_identity_issuers` for key rotation, and the three cloud secret
 store vault sources, with their check constraints added `NOT VALID`.
-`1879_validate_cloud_secret_store_vault_sources.sql`
+`1882_validate_cloud_secret_store_vault_sources.sql`
 validates those constraints in its own transaction. Deploy in the usual order:
 migrations, then workers, then the API, then the web app. Older workers and
 APIs ignore the new table and columns: an older worker gives Azure and GCP
