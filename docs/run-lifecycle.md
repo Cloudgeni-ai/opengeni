@@ -5201,6 +5201,23 @@ not replayed; normal attempt authority and machine establishment checks still
 apply. Native-capable attempts and deployments with routing disabled do not
 perform this additional pointer check.
 
+The Agents SDK checks a live provided session's manifest against the agent's
+once per SDK run, at run start. One attempt can start several runs (after
+in-turn compaction, a final-reply nudge or a withdrawn handover), and a swap or
+home rebound between them leaves the attempt's agent built for the previous
+route. The pinned SDK is patched so a different declared environment never
+refuses a run: a provided session keeps the environment it was started with
+(the SDK never applied an environment delta to one), and Opengeni's manifest
+environment holds only deployment constants. The SDK's other run-start
+refusals (root, users, groups, mounts, existing entries) carry the code
+`provided_session_manifest_refused`. When one refuses a later run of the
+attempt, whose first run passed the same check with the same agent, the
+session moved under the attempt: the stream loop raises
+`provided_session_changed_this_attempt` and the route recovery boundary
+continues the same logical turn in a fresh attempt built for the committed
+route. A refusal of an attempt's first run is not a move and still fails the
+turn, so this recovery cannot repeat without a new move.
+
 Approval-gated MCP execution has an additional provider-side-effect fence.
 Connection-backed actions and legacy per-session MCP servers configured with
 `requireApproval` both create a durable action request keyed by the logical turn

@@ -199,6 +199,8 @@ import {
   PostCompactionContinuationEmptyError,
   shouldRecoverCompactionProviderFailure,
   classifyContextWindowOverflowError,
+  isProvidedSessionManifestRefusal,
+  ProvidedSandboxSessionChangedError,
 } from "./errors";
 import {
   pendingToolCallFromSdkEvent,
@@ -3380,6 +3382,7 @@ export async function runTurnStreamAttempt(
       });
     }
     let retriedAfterCompaction = false;
+    let attemptRuns = 0;
     finalReplyNudged = await sessionTurnHasFinalReplyNudge(
       db,
       input.workspaceId,
@@ -3389,6 +3392,7 @@ export async function runTurnStreamAttempt(
     );
     while (true) {
       try {
+        attemptRuns += 1;
         const result = await runStreamAttempt({
           requireTerminalModelResponse: retriedAfterCompaction,
         });
@@ -3401,6 +3405,13 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
+        // The attempt's first run passed the live session's manifest check
+        // with this same agent, so a later run's refusal means the session
+        // moved under the attempt. A first-run refusal stays a turn failure,
+        // so this recovery cannot repeat without a new move.
+        if (attemptRuns > 1 && isProvidedSessionManifestRefusal(attemptError)) {
+          throw new ProvidedSandboxSessionChangedError(attemptError);
+        }
         const requestSizeError = findAnthropicRequestSizeError(attemptError);
         const overflow = classifyContextWindowOverflowError(attemptError);
         const compactionNeeded = findCompactionNeededError(attemptError);
