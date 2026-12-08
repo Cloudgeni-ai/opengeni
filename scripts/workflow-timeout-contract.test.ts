@@ -200,6 +200,8 @@ const EXPECTED_CAPS = [
   ],
   ["ci-e2e-shards.yml", "e2e-shards", "Run exactly the impacted E2E tests", 13, "run"],
   ["ci.yml", "package-contracts", "Build client packages (contracts + SDK + React)", 21, "run"],
+  ["ci.yml", "orchestrator-fault-injection", "Run the short fault-injection profile", 25, "run"],
+  ["pr-ci.yml", "fault-injection", "Run the short fault-injection profile", 25, "run"],
   ["ci.yml", "test-suite", "Real workspace capture acceptance", 13, "run"],
   ["ci.yml", "test-suite", "Recovery integration regressions", 5, "run"],
   ["ci-browser-acceptance.yml", "browser-acceptance", "Session pin browser acceptance", 8, "run"],
@@ -310,7 +312,7 @@ describe("workflow timeout contract", () => {
     expect(validJobCap("ci.yml", "automation-admission", { ...job, steps: [] })).toBe(false);
     expect(validJobCap("other.yml", "plan", job)).toBe(false);
   });
-  test("all jobs and the exact 54 run plus 5 action steps use static native caps", async () => {
+  test("all jobs and the exact 56 run plus 5 action steps use static native caps", async () => {
     const workflows = await loadWorkflows();
     const capped: Array<readonly [string, string, string, number, "run" | "action"]> = [];
     const budgets: Record<string, { stepCaps: number; needed: number; jobCap: number }> = {};
@@ -350,7 +352,7 @@ describe("workflow timeout contract", () => {
       right: readonly [string, string, string, number, "run" | "action"],
     ) => left.slice(0, 3).join("\0").localeCompare(right.slice(0, 3).join("\0"));
     expect(capped.toSorted(byIdentity)).toEqual(EXPECTED_CAPS.toSorted(byIdentity));
-    expect(capped.filter((row) => row[4] === "run")).toHaveLength(54);
+    expect(capped.filter((row) => row[4] === "run")).toHaveLength(56);
     expect(capped.filter((row) => row[4] === "action")).toHaveLength(5);
     for (const [job, expected] of Object.entries(EXPECTED_JOB_BUDGETS)) {
       expect(budgets[job], job).toEqual(expected);

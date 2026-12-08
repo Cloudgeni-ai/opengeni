@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "28bb01aebd1a7f94b7ea0ed1ac3edd60c118e0bab766e2226315c3ce72094413"
+      "sha256": "b86d034827bfe03e443b261ce1f1e125e7ccd6fdcfc575bdaf7c416fcc1940b6"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -94,7 +94,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "c4b32e208933426aa0c869e4a5eda3fbe7cf55fb7e5880a25bd408088a8268b7"
+      "sha256": "0bccfeffe18f983ea6c30a8a07ba1e23e0bbdff89fa9775465aa62c334f78dc5"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1001,6 +1001,12 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
+      "job": "orchestrator-fault-injection",
+      "step": "Install dependencies",
+      "sha256": "8b3fd9adc5d09c154aed76790043d6dfa2a495ec11024a9949ce9fcf731dce17"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
       "job": "package-contracts",
       "step": "Build React demo harness",
       "sha256": "70903471db4d7508f1e7e3e60e06259d1a936bc290469ed38f117692e45d548e"
@@ -1643,6 +1649,12 @@
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "5f0bd31243ed52e94af116559e5de271cce28359c073d802f7d9f6c5ecfd24f0"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Bind current exact PR head, docs-only and agent paths",
       "sha256": "8fcb6716e74fbdd0ba2834b5ae3d556ba3339459a9d8536011b91bdadf85d25a"
@@ -1657,7 +1669,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "2ab7790f0d01787a134bc39f079773f96ebaf9b34f09d6cc90dadf3ffc5afab3"
+      "sha256": "7638475dc4bfd1993a70703dfabdd8c0f501f7efc2102fb0e51ec0d9bc13db82"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",
