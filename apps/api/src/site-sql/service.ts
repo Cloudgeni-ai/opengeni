@@ -53,7 +53,6 @@ import {
   getWorkspaceSiteLimitProfile,
   listSiteSqlMigrations,
   listSiteSqlQueries,
-  listSiteSqlSiteIds,
   markSiteSqlRebuilt,
   recordSitePlatformUsageInTransaction,
   recordSiteSqlUsage,
@@ -1916,27 +1915,6 @@ export async function importSiteSql(
   });
 }
 
-/**
- * The Sites of a workspace that have a Site SQL database, read before the
- * workspace is deleted (its Postgres rows cascade with it; the Durable
- * Objects do not). Empty when no gateway is configured or the read fails.
- */
-export async function siteSqlSitesOfWorkspace(
-  deps: Pick<ApiRouteDeps, "db"> & { settings?: SiteSqlDeps["settings"] | undefined },
-  scope: { accountId: string; workspaceId: string },
-): Promise<string[]> {
-  if (!deps.settings || !siteSqlGatewayConfig(deps.settings)) return [];
-  try {
-    return await listSiteSqlSiteIds(deps.db, scope);
-  } catch (error) {
-    console.warn("[site-sql] could not list a workspace's app databases before deleting it", {
-      workspaceId: scope.workspaceId,
-      error: errorMessage(error),
-    });
-    return [];
-  }
-}
-
 /** Workspace deletion drops this many Site databases at a time. */
 const DROP_CONCURRENCY = 4;
 /** Each drop call gets at most this long. */
@@ -1952,10 +1930,11 @@ export type SiteSqlDropResult = {
 };
 
 /**
- * Drop the data of Site databases whose workspace was deleted, best effort:
- * a few at a time, each call bounded, none started after a deadline. Ids
- * that failed or were not tried are logged in one structured line (the data
- * stays in its Durable Object until a later sweep; see docs/site-data.md).
+ * Drop the data of Site databases whose workspace was deleted: a few at a
+ * time, each call bounded, none started after a deadline. Ids that failed or
+ * were not tried are logged in one structured line and returned, so the
+ * caller keeps its cleanup record and retries them (docs/site-data.md,
+ * "Workspace deletion").
  */
 export async function dropSiteSqlDatabases(
   deps: { settings?: SiteSqlDeps["settings"] | undefined },

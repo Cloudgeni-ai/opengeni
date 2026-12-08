@@ -80,6 +80,7 @@ import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
 import { startTemporalScheduleCleanupPump } from "./temporal-schedule-cleanup";
+import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
@@ -890,6 +891,12 @@ export async function startApi(options: StartApiOptions = {}) {
     },
     observability,
   });
+  const stopWorkspaceDeletionCleanupPump = startWorkspaceDeletionCleanupPump({
+    db: dbClient.db,
+    settings,
+    objectStorage: routeDeps.objectStorage ?? null,
+    observability,
+  });
   const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
@@ -1011,6 +1018,7 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopWorkspaceDeletionCleanupPump();
       await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();

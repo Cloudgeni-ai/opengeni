@@ -4345,6 +4345,17 @@ profile. Sandboxes never use instance metadata; the worker delivers the role's
 short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
 owns the workspace setup, the customer trust policy and failure behavior.
 
+## Workspace deletion cleanup outbox (1886)
+
+`1886_workspace_deletion_cleanup_outbox.sql` is rolling: it adds the
+`workspace_deletion_cleanup_outbox` table and its queue wake trigger. Older
+API processes never read it and keep removing a deleted workspace's Site SQL
+databases and stored files best effort, as before; new ones record them in
+the deletion transaction and retry until they are gone
+([Site Data](site-data.md#workspace-deletion)). No configuration is needed.
+Workspaces deleted before the upgrade are not backfilled: their rows had
+already cascaded, so there is nothing left to record.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
