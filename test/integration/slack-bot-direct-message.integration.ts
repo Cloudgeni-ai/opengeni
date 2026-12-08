@@ -15,6 +15,7 @@ import {
   createWorkspace,
   grantWorkspaceAccess,
   listSessionEvents,
+  saveSlackBotUserLink,
 } from "@opengeni/db";
 import { createNatsEventBus, type EventBus } from "@opengeni/events";
 import { createProductionAgentRuntime } from "@opengeni/runtime";
@@ -318,7 +319,7 @@ describe("Slack bot direct messages end to end", () => {
     return JSON.stringify(item?.output ?? null);
   }
 
-  test("an automated chat DMs a person once, refuses an outsider, and a reply falls back", async () => {
+  test("an automated chat DMs a person once, refuses an outsider, and their reply reaches the chat", async () => {
     const created = await fetch(
       `http://127.0.0.1:${server.port}/v1/workspaces/${workspaceId}/sessions`,
       {
@@ -422,11 +423,30 @@ describe("Slack bot direct messages end to end", () => {
     }
     expect(toolOutput(model, "prepare-member")).toContain(MEMBER);
 
-    // The person replies in the DM's thread: today that reply is not routed
-    // anywhere, and nothing new is posted or started.
+    // The person replies in the DM's thread. They are a linked workspace
+    // member, so the reply reaches the chat that sent the DM as a new message;
+    // nothing new is posted or started.
+    await grantWorkspaceAccess(dbClient.db, {
+      accountId,
+      workspaceId,
+      subjectId: "user:on-call",
+      permissions: ["sessions:create", "sessions:read", "sessions:control"],
+    });
+    const [botConnection] = await admin<{ id: string }[]>`
+      select id from connections
+      where workspace_id = ${workspaceId} and provider_domain = 'slack.com'
+      order by created_at desc limit 1`;
+    await saveSlackBotUserLink(dbClient.db, {
+      accountId,
+      workspaceId,
+      connectionId: botConnection!.id,
+      slackTeamId: TEAM,
+      slackUserId: MEMBER,
+      subjectId: "user:on-call",
+      linkedBySubjectId: "user:on-call",
+    });
     const sessionsBefore = await admin<{ count: number }[]>`
       select count(*)::int as count from sessions where workspace_id = ${workspaceId}`;
-    const eventsBefore = events.length;
     const body = JSON.stringify({
       type: "event_callback",
       team_id: TEAM,
@@ -466,9 +486,17 @@ describe("Slack bot direct messages end to end", () => {
     const sessionsAfter = await admin<{ count: number }[]>`
       select count(*)::int as count from sessions where workspace_id = ${workspaceId}`;
     expect(sessionsAfter[0]!.count).toBe(sessionsBefore[0]!.count);
-    expect((await listSessionEvents(dbClient.db, workspaceId, sessionId, 0, 500)).length).toBe(
-      eventsBefore,
+    const replies = (await listSessionEvents(dbClient.db, workspaceId, sessionId, 0, 500)).filter(
+      (event) =>
+        event.type === "user.message" &&
+        (event.payload as { text?: string }).text === "On it, which import?",
     );
+    console.log(`[slack-dm-e2e] reply in chat: ${JSON.stringify(replies[0]?.payload ?? null)}`);
+    expect(replies).toHaveLength(1);
+    const replyContext = (replies[0]!.payload as { modelContext?: string }).modelContext ?? "";
+    expect(replyContext).toContain(MEMBER);
+    expect(replyContext).toContain(slack.posts[0]!.ts);
+    expect(replyContext).not.toContain(DIRECT);
     expect(slack.posts).toHaveLength(1);
   }, 240_000);
 });
