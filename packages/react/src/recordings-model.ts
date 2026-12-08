@@ -611,6 +611,32 @@ export function interleaveUnrecordedMarks(
 }
 
 /**
+ * Things pinned to a moment (a meeting's images) placed in the transcript:
+ * each goes before the first line that starts at its moment or later, so it
+ * follows what was being said when it was taken; at the end when nothing
+ * does. Group the turns with the moments as breaks, so a long turn splits
+ * around it.
+ */
+export function interleaveAtMoments<Entry extends { positionMilliseconds: number }>(
+  items: readonly TranscriptItem[],
+  entries: readonly Entry[],
+): Array<TranscriptItem | { kind: "moment"; entry: Entry }> {
+  const sorted = [...entries].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
+  const rows: Array<TranscriptItem | { kind: "moment"; entry: Entry }> = [];
+  let next = 0;
+  for (const item of items) {
+    const start = item.kind === "turn" ? item.turn.startMilliseconds : item.mark.startMilliseconds;
+    while (next < sorted.length && sorted[next]!.positionMilliseconds <= start) {
+      rows.push({ kind: "moment", entry: sorted[next]! });
+      next += 1;
+    }
+    rows.push(item);
+  }
+  for (; next < sorted.length; next += 1) rows.push({ kind: "moment", entry: sorted[next]! });
+  return rows;
+}
+
+/**
  * The person a track's audio is, when the transcript hears exactly one
  * voice on it and someone named it ("Ingrid Solberg"); otherwise null. A
  * name only suggested from the voice doesn't count until someone confirms it.
