@@ -4367,8 +4367,11 @@ deploy the web app in the same rollout as the API (open tabs reload onto the
 new build after the deploy, see `OPENGENI_DEPLOYMENT_REVISION`), and connect
 cloud secret stores only once it is out. Before rolling the web app or the
 API back below this release, disconnect the cloud secret store connections,
-which also unlinks their vaults. Other settings saved meanwhile stay and work
-again after the next upgrade.
+which also unlinks their vaults. An older API's `PUT /aws-role` (where external
+IDs are turned on) replaces a web identity role's ARN but keeps its mode, so
+save web identity AWS roles only once no older API replica serves traffic,
+and before rolling the API back, switch them to an external ID or remove them.
+Other settings saved meanwhile stay and work again after the next upgrade.
 
 Nothing new is configured: Opengeni signs workspace tokens with the
 organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and
