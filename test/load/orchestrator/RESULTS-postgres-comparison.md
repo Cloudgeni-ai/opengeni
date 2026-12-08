@@ -16,6 +16,31 @@ environment, same load definition and same tooling as
 
 ## Summary
 
+**Phase 3 (final head `ba57505`):** see "Phase 3: confirmation on ba57505"
+below.
+
+- **Cutover (CUT-3, Temporal → drain → postgres):** 2,178 turns, 0 failed,
+  0 lost, 0 completed twice. 110 scheduled fires, 0 missed, 0 doubled. The
+  drain check read 0 after 123 s.
+- **At 1x ba57505 matches 2ee6992:** dispatch 264 / 622 / 856 ms, against
+  231 / 524 / 765 ms on 2ee6992 and 389 / 831 / 1,056 ms on Temporal.
+  Timer lateness has a tighter tail. Hint batching costs 3–9 statements/s.
+- **From 2x ba57505's first runs were worse** (3x: 3.51 turns/s against
+  4.35). An A/B showed this is mostly a young-database effect: 2ee6992 on a
+  fresh database is nearly as slow. On a matured database ba57505 reaches
+  4.18 turns/s at 3x, with dispatch 3.8 / 8.2 / 10.0 s against 3.5 / 8.6 /
+  11.4 s for 2ee6992. Saturation stays at 3x.
+  - ba57505's own share at 2x is about 15–50% more dispatch latency, with
+    some NOTIFY-lock queueing. At 3x there is no meaningful difference.
+  - Main's shared membership fence is not the cause.
+  - What breaks first is unchanged: the NOTIFY commit lock and lock-manager
+    contention on `sessions`.
+- **Chaos:** a dead turn worker's turns resume in 58.7 s (Temporal
+  122.7 s). A Postgres restart needed no turn restarts at all (2ee6992
+  restarted 13). 0 lost, 0 double.
+
+**Phase 2 (`2ee6992`):**
+
 - **Cutover rehearsal:** `docs/deployment.md`'s three phases, a rollback
   and a second forward cutover all ran under 1x load. Totals: 5,644 turns,
   0 lost, 0 duplicated, 0 client errors; 0 missed and 0 doubled scheduled
@@ -529,6 +554,248 @@ from 20:09:43 to 21:07:27 UTC, Postgres-only on `2ee6992`.
 Raw data: `$HARNESS_STATE_DIR/results/P-C-<scenario>/` (`chaos.md`,
 `action.json`, SQL snapshots, Azure Monitor, Prometheus, wait events).
 
+## Phase 3: confirmation on ba57505
+
+- **Image:** `ba57505` = `ba57505f726be09ab83bdf1ade29e349cdbc0b9a`, the
+  final head of `pgorch/postgres-orchestrator`. Built on the dev VM with
+  the repo's Dockerfiles and pushed to the test ACR. Migrations 1874
+  (main's shared membership fence) to 1877 applied cleanly.
+- **Fresh database:** the phase-2 databases were renamed and kept
+  (`opengeni_p2` at 10 GB, `temporal_p2`, `temporal_visibility_p2`). A new
+  `opengeni` and new Temporal databases were bootstrapped, and 40
+  organizations were seeded again (`deploy/fresh-db.sh`, `deploy/tenants.sh`).
+  The fresh database grew from 0.1 to about 1 GB during the levels. In
+  phase 2 the database held 3–10 GB.
+- **Same environment and load definition:** AKS 7 × D4s_v4, Postgres
+  E8ds_v5 with 512 GiB, 1x = 90 sessions over 40 organizations, 600 s per
+  level, fake model.
+- **Commands:** `ROLLBACK=0 chaos/cutover.sh CUT-3`, then
+  `IMAGE_TAG=ba57505 PREFIX=P3 ./confirm.sh` (Postgres-only deploy, levels
+  1x/2x/3x/5x, turn-worker kill, Postgres restart).
+
+### Short cutover rehearsal (CUT-3)
+
+Temporal (drain auto) → drain true → postgres, under steady 1x load with
+10 tasks scheduled every 60 s. Phases started at 21:21:33 (0), 21:25:05 (a),
+21:29:24 (b), 21:30:41 (c, drain check) and 21:35:44 (end). Rollouts took
+31 s, 79 s and 76 s. The drain check read 0 after 123 s (running turns
+owned by Temporal 69 → 14 → 3 → 1 → 0).
+
+| Phase | turns | completed | failed | lost | completed twice | retried attempts | ran on temporal / postgres / both | client errors |
+|---|---|---|---|---|---|---|---|---|
+| 0 baseline (temporal) | 415 | 415 | 0 | 0 | 0 | 81 | 415 / 0 / 0 | 0 |
+| a drain true | 679 | 679 | 0 | 0 | 0 | 33 | 679 / 0 / 0 | 0 |
+| b flip to postgres | 208 | 208 | 0 | 0 | 0 | 9 | 161 / 46 / 1 | 0 |
+| c drain check | 868 | 868 | 0 | 0 | 0 | 34 | 0 / 868 / 0 | 0 |
+| end | 8 | 8 | 0 | 0 | 0 | 0 | 0 / 8 / 0 | 0 |
+
+| Phase | nominal fires | fired | missed | doubled | fire delay p50 / p95 / p99 ms |
+|---|---|---|---|---|---|
+| 0 | 20 | 20 | 0 | 0 | 10411 / 18365 / 18365 |
+| a | 40 | 40 | 0 | 0 | 10352 / 18409 / 18529 |
+| b | 10 | 10 | 0 | 0 | 10614 / 18447 / 18447 |
+| c | 40 | 40 | 0 | 0 | 10953 / 20361 / 20564 |
+
+- **Totals:** 2,178 turns, 0 failed, 0 lost, 0 completed twice, 0 client
+  errors. 110 scheduled fires, 0 missed, 0 doubled.
+- **Fire delay:** the 10–20 s delay of every-minute tasks is the product's
+  start pacing for recurring tasks and is the same on both backends.
+- **Jobs:** 209 `opengeni-control` pg-boss jobs completed after the flip.
+  Temporal's scheduler workflows were terminated (status 5) at handover, as
+  designed.
+- **Readiness:** the only warnings were readiness failures while pods
+  started. The ImagePullBackOff and FailedScheduling events came from the
+  AKS restart before the rehearsal.
+- 1 turn in phase b ran on both backends: its Temporal attempt was handed
+  over and it completed once.
+
+### Levels: Temporal, Postgres 2ee6992 and Postgres ba57505
+
+Cells are p50 / p95 / p99 ms unless noted. The Temporal 1x column is the
+same-image rerun on 2ee6992 (`T2-1x-mt`); Temporal 2x and 3x are the
+baseline on a62bbfb. Temporal was not run at 5x. Generated with
+`metrics/compare.py T2-1x-mt P-1x-mt P3-1x-mt T-2x-mt P-2x-mt P3-2x-mt
+T-3x-mt P-3x-mt P3-3x-mt P-5x-mt P3-5x-mt`.
+
+| Metric | Temporal 1x (2ee6992) | Postgres 2ee6992 1x | Postgres ba57505 1x | Temporal 2x (a62bbfb) | Postgres 2ee6992 2x | Postgres ba57505 2x | Temporal 3x (a62bbfb) | Postgres 2ee6992 3x | Postgres ba57505 3x | Postgres 2ee6992 5x | Postgres ba57505 5x |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| DB: turns completed per second of run | 2.30 | 2.40 | 2.34 | 4.22 | 4.62 | 4.05 | 3.52 | 4.35 | 3.51 | 3.62 | 3.16 |
+| API errors (5xx/429/timeouts) | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| API send_message | 183 / 392 / 514 | 151 / 315 / 405 | 184 / 395 / 512 | 1052 / 3048 / 4809 | 266 / 762 / 1161 | 669 / 2369 / 3188 | 4608 / 10143 / 13179 | 2175 / 5688 / 8369 | 2749 / 5728 / 7968 | 4178 / 14924 / 20270 | 4354 / 11109 / 21554 |
+| Message accepted → turn.started (dispatch, stages 2–5) | 389 / 831 / 1056 | 231 / 524 / 765 | 264 / 622 / 856 | 1293 / 3454 / 4661 | 320 / 872 / 1267 | 726 / 3739 / 5015 | 6481 / 11977 / 14718 | 3467 / 8641 / 11402 | 5810 / 11288 / 15199 | 11007 / 19445 / 59633 | 13498 / 25657 / 82105 |
+| Stage 1: client send → message accepted (API) | 190 / 429 / 594 | 155 / 354 / 461 | 190 / 424 / 586 | 1027 / 3072 / 5164 | 276 / 806 / 1205 | 665 / 2633 / 3617 | 4522 / 9886 / 12994 | 2156 / 5916 / 8254 | 2787 / 5851 / 7927 | 4570 / 28783 / 32501 | 4844 / 41449 / 51178 |
+| Stage 4: accepted → turn dispatched to turn worker | 190 / 468 / 699 | 76 / 137 / 165 | 90 / 165 / 231 | 764 / 2821 / 3274 | 106 / 300 / 472 | 271 / 1343 / 1788 | 3145 / 6014 / 8652 | 1322 / 3557 / 6140 | 2158 / 6040 / 11321 | 3352 / 15538 / 52859 | 4016 / 11635 / 41241 |
+| Stage 5a: accepted → turn worker picked it up | 205 / 551 / 737 | 90 / 151 / 178 | 102 / 179 / 236 | 800 / 2987 / 3311 | 119 / 314 / 494 | 285 / 1379 / 1867 | 3335 / 6084 / 8901 | 1363 / 3659 / 6204 | 2229 / 6053 / 11357 | 3468 / 15578 / 53004 | 4141 / 11671 / 41637 |
+| Stage 5b: accepted → turn.started (claimed) | 423 / 935 / 1056 | 224 / 508 / 740 | 255 / 578 / 809 | 1521 / 4288 / 5170 | 310 / 836 / 1217 | 723 / 3465 / 4518 | 7299 / 11126 / 15049 | 3506 / 8162 / 10144 | 5851 / 10592 / 14506 | 10884 / 19253 / 59633 | 13167 / 22876 / 44283 |
+| Postgres engine: wake_to_loop (metric) | – | 20 / 48 / 84 | 13 / 46 / 67 | – | 19 / 80 / 98 | 21 / 187 / 418 | – | 48 / 967 / 2350 | 136 / 2193 / 4171 | 212 / 3595 / 5823 | 212 / 2430 / 4846 |
+| Postgres engine: loop_to_dispatch (metric) | – | 19 / 119 / 20523 | 19 / 135 / 19513 | – | 20 / 139 / 18581 | 37 / 368 / 19133 | – | 73 / 1277 / 18389 | 130 / 2097 / 14222 | 139 / 3207 / 11843 | 184 / 3829 / 13243 |
+| Postgres engine: dispatch_to_start (metric) | – | 17 / 24 / 25 | 12 / 24 / 42 | – | 16 / 24 / 34 | 16 / 81 / 200 | – | 25 / 204 / 332 | 45 / 223 / 345 | 67 / 342 / 493 | 81 / 412 / 625 |
+| Postgres engine: timer_lateness (metric) | – | 3 / 23 / 61 | 2 / 5 / 5 | – | 3 / 22 / 44 | 3 / 5 / 5 | – | 3 / 44 / 205 | 3 / 5 / 77 | 3 / 88 / 725 | 3 / 88 / 464 |
+| Postgres engine: cancel_to_stop (metric) | – | 145 / 492 / 885 | 145 / 461 / 759 | – | 212 / 766 / 1076 | 447 / 2045 / 2823 | – | 595 / 4851 / 8835 | 2886 / 8501 / 9700 | 6986 / 24828 / 28966 | 12237 / 28224 / 29645 |
+| Time to first streamed event (client send → first delta) | 2231 / 3151 / 3686 | 1964 / 2739 / 3215 | 2132 / 2927 / 3281 | 5376 / 11030 / 13253 | 2401 / 3815 / 4482 | 3978 / 14604 / 19983 | 30752 / 46961 / 50940 | 18168 / 35236 / 41779 | 27230 / 43290 / 49125 | 61923 / 94434 / 104249 | 75298 / 120292 / 133824 |
+| Timer lateness: wait_for_input fired | 2178 / 8109 / 9103 | 1268 / 3737 / 4155 | 1751 / 4022 / 4261 | 2219 / 5297 / 6244 | 844 / 3822 / 4161 | 1134 / 3966 / 4378 | 3942 / 7101 / 9244 | 1950 / 4673 / 6390 | 2610 / 9182 / 12206 | 2068 / 12972 / 18095 | 2110 / 7264 / 8674 |
+| Human-input expiry lateness | 100 / 198 / 362 | 23 / 34 / 35 | 25 / 36 / 49 | 338 / 792 / 1249 | 26 / 74 / 89 | 64 / 304 / 391 | 717 / 1539 / 1644 | 158 / 468 / 594 | 210 / 685 / 1428 | 197 / 1160 / 9379 | 216 / 1488 / 8260 |
+| Cancel (pause) → attempt stopped | 627 / 1196 / 1281 | 250 / 437 / 499 | 281 / 506 / 676 | 1292 / 3039 / 4074 | 364 / 1083 / 1565 | 1014 / 3378 / 4795 | 5076 / 10886 / 14673 | 2354 / 8816 / 9946 | 4670 / 10261 / 13949 | 11984 / 18344 / 23224 | 13195 / 22179 / 45939 |
+| Scheduled task runAt → fired | 370 / 568 / 568 | 2492 / 2556 / 2556 | 2496 / 2630 / 2630 | 942 / 1906 / 1906 | 1567 / 2404 / 2404 | 1468 / 3428 / 3428 | 2983 / 4436 / 4436 | 2312 / 3659 / 3659 | 2209 / 5727 / 5727 | 2796 / 3686 / 3686 | 2273 / 12847 / 12847 |
+| DB: messages without a turn / double turns | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+| DB: turns completed twice / retried attempts | 0 / 79 | 0 / 80 | 0 / 82 | 0 / 136 | 0 / 152 | 0 / 134 | 0 / 104 | 0 / 136 | 0 / 103 | 0 / 98 | 0 / 79 |
+| Postgres CPU % (avg / max) | 26.66 / 45.70 | 25.77 / 36.75 | 32.94 / 50.09 | 66.67 / 96.53 | 50.40 / 81.90 | 72.43 / 98.91 | 58.20 / 98.78 | 78.92 / 99.11 | 79.06 / 99.29 | 82.46 / 99.38 | 82.51 / 99.12 |
+| Postgres IOPS (avg / max) | 298.63 / 505 | 193.71 / 256 | 185.12 / 249 | 386.83 / 587 | 311.62 / 421 | 253.96 / 338 | 277.00 / 488 | 280.17 / 399 | 212.04 / 340 | 259.65 / 446 | 189.12 / 314 |
+| Postgres connections (avg / max) | 149.20 / 181 | 111.50 / 135 | 122.38 / 171 | 213.75 / 239 | 159.75 / 183 | 169.38 / 184 | 233.68 / 296 | 209.46 / 233 | 203.62 / 232 | 289.12 / 305 | 276.65 / 304 |
+| WAL written, MB/s over the run (records/s) | 1.82 (7201) | 1.46 (5922) | 1.00 (5770) | – | 2.57 (11614) | 1.74 (10255) | – | 2.87 (11687) | 2.11 (9614) | 3.20 (10299) | 2.30 (8681) |
+| Commits queued on NOTIFY lock (mean / max per sample) | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 5 | 0 / 1 | 6 / 30 | 40 / 82 | 33 / 94 | 52 / 93 | 119 / 159 | 129 / 165 |
+| API CPU cores (avg / max) | 0.68 / 1.22 | 0.75 / 0.96 | 0.78 / 1.06 | 1.54 / 1.91 | 1.31 / 1.70 | 1.25 / 1.71 | 1.02 / 1.85 | 1.31 / 1.87 | 1.14 / 1.67 | 1.12 / 1.77 | 1.01 / 1.57 |
+| API memory GiB (avg / max) | 0.97 / 1.73 | 1.01 / 1.53 | 1.06 / 1.59 | 1.05 / 1.25 | 0.95 / 1.07 | 0.96 / 1.06 | 0.98 / 1.17 | 1.01 / 1.19 | 0.97 / 1.14 | 1.01 / 1.18 | 0.97 / 1.10 |
+| Turn workers CPU cores (avg / max) | 1.73 / 2.87 | 2.09 / 2.77 | 1.90 / 2.50 | 4.38 / 5.54 | 3.91 / 5.14 | 3.48 / 4.77 | 3.05 / 5.88 | 4.34 / 6.79 | 3.55 / 5.45 | 4.25 / 8.09 | 3.50 / 6.16 |
+| Turn workers memory GiB (avg / max) | 2.84 / 4.92 | 3.06 / 4.30 | 3.11 / 4.31 | 4.64 / 5.21 | 4.85 / 5.57 | 4.62 / 5.40 | 5.93 / 7.50 | 6.76 / 7.73 | 6.34 / 7.63 | 11.05 / 14.74 | 8.76 / 10.28 |
+
+**1x stages on ba57505 (p50 / p95 / p99 ms):**
+
+| Stage | ba57505 | 2ee6992 |
+|---|---|---|
+| 1 client send → message accepted (API) | 190 / 424 / 586 | 155 / 354 / 461 |
+| 2 wake reaches the session loop (`wake_to_loop`) | 13 / 46 / 67 | 20 / 48 / 84 |
+| 3 loop picks up the work (`settle_to_loop`, new in ba57505) | 13 / 32 / 149 | – |
+| 3–4 loop → turn dispatched (`loop_to_dispatch`) | 19 / 135 / 19513 | 19 / 119 / 20523 |
+| 4 accepted → turn dispatched | 90 / 165 / 231 | 76 / 137 / 165 |
+| 5 dispatched → turn worker starts (`dispatch_to_start`) | 12 / 24 / 42 | 17 / 24 / 25 |
+| 5b accepted → turn.started | 255 / 578 / 809 | 224 / 508 / 740 |
+| 6–7 sandbox ready and first model request | 480 / 1016 / 1304 | – |
+| 8 client send → first streamed event | 2132 / 2927 / 3281 | 1964 / 2739 / 3215 |
+
+The `loop_to_dispatch` p99 is the retried attempts (the fake model's
+planned failures), which wait for their retry backoff.
+
+- **Hint batching:** ba57505 turned about 10–17 hints/s into 3–9 hint
+  statements/s at 1x–3x (`orchestrator_hints_per_s`,
+  `orchestrator_hint_statements_per_s`). That cost is negligible. No lease
+  takeovers were seen.
+- **Timers:** the engine's `timer_lateness` tail is tighter (p95 5 ms
+  against 22–44 ms at 1x–2x).
+- **Schedules:** the one-shot schedule delay is unchanged (about 2.5 s at
+  1x, phase-2 issue 3).
+
+### Saturation: first runs slower from 2x, mostly due to the young database
+
+At 1x the two Postgres images are within noise. From 2x, the first ba57505
+runs (on the fresh database) were clearly slower than phase 2:
+
+- **2x:** dispatch p50 726 ms against 320 ms, p95 3.7 s against 0.9 s.
+  Postgres CPU averages 72% against 50%. Commits queued on the NOTIFY lock
+  average 6 against 0.
+- **3x:** 3.51 turns/s against 4.35 (the same as Temporal's 3.52).
+- **5x:** 3.16 turns/s, 102 client turn timeouts (no API errors), first
+  streamed event at 75 s p50.
+
+The database shows where the time goes. At 2x, with similar call counts, the top-60
+statements' total execution time went up 3.75× (1.48M → 5.56M ms):
+
+- `session_events` inserts: mean 3.9 → 14.7 ms.
+- `pg_advisory_xact_lock_shared`: 0.14 → 1.36 ms per call, about 170k
+  calls in each run.
+
+Average sessions waiting per wait-event sample:
+
+| Wait event | 2ee6992 2x | ba57505 2x |
+|---|---|---|
+| LWLock:LockManager | 0.5 | 10.5 |
+| Lock:object | 0.0 | 6.0 |
+| of which commits queued on the NOTIFY lock (ungranted `pg_database` object lock) | 0.1 | 5.9 |
+| LWLock:BufferContent | – | 2.9 |
+
+A live sample at 3x showed 16–20k non-fast-path locks over about 165
+backends, about 120 per backend, mostly on the 27 indexes of `sessions`.
+This is the lock-manager contention from the baseline (baseline issue 2), now
+reached at a lower load. Schema and server settings are the same as in
+phase 2: index, trigger and foreign-key counts, 597 tables and 1,274
+policies; shared_buffers 16 GiB, max_locks_per_transaction 64.
+
+**A/B: is it ba57505's code or the database?** Three extra 2x runs on the
+same environment, between the two images and between databases of
+different maturity. The size is the `opengeni` database at the start of the
+run. Cells are p50 / p95 / p99 ms.
+
+| 2x run | image | database | DB turns/s | dispatch (stages 2–5) | API send_message | first streamed event | PG CPU avg / max % | NOTIFY queue mean / max | LockManager / Lock:object waits |
+|---|---|---|---|---|---|---|---|---|---|
+| P-2x (phase 2) | 2ee6992 | phase-2 DB, 6.3 GB | 4.62 | 320 / 872 / 1267 | 266 / 762 / 1161 | 2401 / 3815 / 4482 | 50 / 82 | 0 / 1 | 0.5 / 0.0 |
+| AB2 | 2ee6992 | the same phase-2 DB, 11.0 GB | 4.43 | 362 / 1334 / 1960 | 328 / 1070 / 1683 | 2517 / 5052 / 6586 | 64 / 95 | 0 / 0 | 1.6 / 0.0 |
+| AB3 | ba57505 | the phase-3 DB after its levels and chaos, 2.7 GB | 4.11 | 533 / 2662 / 4143 | 466 / 1986 / 2617 | 3176 / 9271 / 17090 | 62 / 99 | 2 / 32 | 3.7 / 2.0 |
+| AB | 2ee6992 | fresh, 0.07 GB | 4.18 | 620 / 2825 / 3730 | 638 / 2096 / 3003 | 3408 / 10242 / 15297 | 65 / 99 | 2 / 17 | 8.1 / 2.6 |
+| P3-2x | ba57505 | fresh after the cutover and 1x, 0.85 GB | 4.05 | 726 / 3739 / 5015 | 669 / 2369 / 3188 | 3978 / 14604 / 19983 | 72 / 99 | 6 / 30 | 10.6 / 6.0 |
+
+All five runs had 0 messages without a turn, 0 double turns, 0 turns
+completed twice and no lease takeovers.
+
+- **Most of the slowdown is a young-database effect, not ba57505:** the
+  same 2ee6992 image goes from 362 ms dispatch p50 on the mature phase-2
+  database to 620 ms on a fresh one. Lock-manager waits rise from 1.6 to
+  8.1. Every hot statement is 3–4× slower with the same call counts
+  (`session_events` insert 1.66M ms against 0.51M ms in total).
+  - On the fresh database autoanalyze ran 422 times in 10 minutes, against
+    235 on the mature one. Small, fast-growing tables cross the analyze
+    threshold again and again.
+  - The likely mechanism is relcache and plan invalidation followed by
+    re-planning, which locks every index of `sessions` (27) and other hot
+    tables through the shared lock manager. That is plausible, not proven.
+  - Production's database is mature, so the phase-2 numbers on the aged
+    database are the representative ones. A newly installed self-hosted
+    deployment would see this only under heavy load in its first hours.
+- **ba57505's own share is smaller but real at 2x.** On comparable
+  footing ba57505 is about 15–50% slower:
+  - fresh databases: 726 against 620 ms p50, 3.7 against 2.8 s p95;
+  - ba57505's 2.7 GB database against 2ee6992's: 533 against 362 ms p50.
+    That database is younger, so part of the gap is still database
+    maturity.
+  - ba57505 also queues commits on the NOTIFY lock at 2x (mean 2, max 32
+    even on its 2.7 GB database). 2ee6992 shows none on a mature database.
+- **The shared membership fence (main's 1874) is not the cause:**
+  `pg_advisory_xact_lock_shared` costs the same total time on both images
+  on fresh databases (about 190k against 225k ms for about 165k calls).
+  The ba57505 residual is spread over all hot statements at 10–30% each.
+  What stands out is the session-state read (`select session_id, …,
+  last_sequence, …`), which doubles (24 → 53 s). The batched pickup and
+  SKIP LOCKED lease renewal add little SQL time but more concurrent
+  transactions per wake, which would explain the extra NOTIFY queueing.
+- **Saturation picture:** unchanged in kind. What breaks first is still the
+  session-list NOTIFY commit lock plus lock-manager contention on the
+  heavily indexed `sessions` table, both baseline issues. ba57505 does not
+  remove them.
+  - On fresh databases the knee moves from 3x to about 2x for both
+    images.
+  - At 3x on a matured database, ba57505 saturates the same way as
+    2ee6992 (`AB3-ba57505-agedb-3x-mt`, database 3.1 GB).
+  - Saturation stays at 3x for both images. The difference ba57505 shows
+    at 2x is gone at 3x.
+
+| 3x run | image | database | DB turns/s | dispatch (stages 2–5) | first streamed event | PG CPU avg / max % | NOTIFY queue mean / max | LockManager / Lock:object waits |
+|---|---|---|---|---|---|---|---|---|
+| P-3x (phase 2) | 2ee6992 | phase-2 DB | 4.35 | 3467 / 8641 / 11402 | 18168 / 35236 / 41779 | 79 / 99 | 33 / 94 | 14.6 / 33.0 |
+| AB3-3x | ba57505 | phase-3 DB, 3.1 GB | 4.18 | 3779 / 8225 / 9952 | 18339 / 37102 / 41777 | 79 / 99 | 43 / 97 | 21.7 / 43.0 |
+| P3-3x | ba57505 | fresh, about 1 GB | 3.51 | 5810 / 11288 / 15199 | 27230 / 43290 / 49125 | 79 / 99 | 52 / 93 | 22.4 / 51.8 |
+| T-3x (baseline) | a62bbfb, Temporal | baseline DB | 3.52 | 6481 / 11977 / 14718 | 30752 / 46961 / 50940 | 58 / 99 | 40 / 82 | – |
+
+At 3x all four runs had 0 API errors, 0 lost and 0 double turns.
+
+### Chaos on ba57505
+
+| Scenario | in flight | restarted | lost / double | recovery p50 / max | dispatch before → after (p50 / p95 / p99 ms) | notes |
+|---|---|---|---|---|---|---|
+| Turn-worker kill, Temporal a62bbfb | 51 | 6 | 0 / 0 | 122.7 s / 123.0 s | 602/923/1092 → 502/904/1222 | – |
+| Turn-worker kill, Postgres 2ee6992 | 51 | 5 | 0 / 0 | 58.7 s / 58.8 s | 438/728/979 → 341/762/1257 | 60 s lease |
+| Turn-worker kill, Postgres ba57505 | 50 | 3 | 0 / 0 | 58.7 s / 59.6 s | 479/726/919 → 372/554/579 | 60 s lease |
+| Postgres restart, Temporal a62bbfb | 52 | 8 | 0 / 0 | 26.3 s / 27.1 s | 610/916/1113 → 510/3268/108357 | server back after 55.0 s; 16 sends got 503 |
+| Postgres restart, Postgres 2ee6992 | 50 | 13 | 0 / 0 | 37.2 s / 37.4 s | 443/781/941 → 381/2845/3074 | server back after 65.6 s; 0 rejected sends |
+| Postgres restart, Postgres ba57505 | 52 | 0 | 0 / 0 | – (none needed a restart) | 466/683/874 → 433/3306/3755 | server back after 59.4 s; longest gap with no turn start 23.0 s; 1 retried attempt; 0 rejected sends |
+
+- Every scenario had 0 messages without a turn, 0 messages with two turns
+  and 0 turns completed twice.
+- A Postgres restart only broke client SSE streams (297 stream errors,
+  against 528 on 2ee6992). The clients reconnected.
+- ba57505 rode through the restart without restarting any turn. 2ee6992
+  restarted 13. This fits the SKIP LOCKED lease renewal.
+
+Raw data: `$HARNESS_STATE_DIR/results/{CUT-3,P3-*,AB-*,AB2-*,AB3-*}/`.
+
 ## Product issues found in phase 2
 
 Issues 1–9 of `RESULTS-temporal-baseline.md` still apply. Issue 5 (the
@@ -584,20 +851,54 @@ No product code was changed.
    total), against about 250 calls/s at Temporal 3x. It is cheap but
    worth finding the caller, since it scales faster than turns.
 
+**Found in phase 3 (ba57505):**
+
+10. **A young database is much slower under load.** With the same image
+    and the same load, a fresh `opengeni` database doubled dispatch latency
+    at 2x against a mature one. Lock-manager waits went up 5×, every hot
+    statement became 3–4× slower and autoanalyze ran about twice as often.
+    Production is not affected today. New self-hosted installations and
+    restored or migrated databases would be, until their tables grow.
+    - Worth checking: autoanalyze churn on small hot tables (per-table
+      `autovacuum_analyze_threshold`/`scale_factor`, or extended
+      statistics loaded up front).
+    - The 27 indexes on `sessions` make every re-plan and write lock many
+      relations, which pushes backends off the fast-path locks (16 slots)
+      into the shared lock manager.
+11. **ba57505 adds NOTIFY-lock queueing at 2x** that 2ee6992 does not show
+    on a mature database (mean 2, max 32 commits queued). Its session-state
+    read is about 2× costlier in total. Dispatch is 15–50% slower at 2x on
+    comparable databases.
+    - At 1x there is no difference. At 3x it saturates like 2ee6992
+      (4.18 against 4.35 turns/s).
+    - Correctness is unaffected: 0 lost and 0 double.
+    - Worth profiling before the Postgres backend becomes the default.
+12. **One-shot schedules are still about 2.5 s late on Postgres** at
+    ba57505 (issue 3, unchanged).
+
 ## Environment state and cost log
 
-**State after phase 2:**
+**Final state (after phase 3):**
 
-- AKS `pgorch-test-aks`: stop requested at 21:08:18Z, Stopped by
-  21:10:05Z.
-- Postgres `pgorch-test-pg`: stop requested at 21:08:18Z, Stopped by
-  21:10:25Z.
+- **AKS `pgorch-test-aks`:** stop requested 2026-12-08 00:11:48Z, Stopped
+  at 00:13:30Z.
+- **Postgres `pgorch-test-pg`:** stop requested 00:11:49Z, Stopped at
+  00:13:42Z.
   - Azure restarts a stopped flexible server automatically after 7 days.
     Stop it again, or delete the RG, if it is still unused then.
-- Kept: ACR `pgorchtestacr`, the storage accounts, the Key Vault and the
-  resource group.
-- The last deployed state is Postgres-only on `2ee6992`; the Temporal
-  databases are kept.
+- **Earlier stop and start:** both were stopped after phase 2 (requested
+  21:08:18Z; AKS Stopped 21:10:05Z, Postgres 21:10:25Z). They were started
+  again for phase 3 at 21:13:08Z and were ready at 21:17:11Z.
+- **Kept:** ACR `pgorchtestacr` (images up to `ba57505`), the storage
+  accounts, the Key Vault and the resource group.
+- **Last deployed state:** Postgres-only on `ba57505`.
+- **Databases on the server:**
+  - `opengeni`: the phase-3 database.
+  - `opengeni_p2`: the phase-2 database.
+  - `opengeni_ab`: the A/B run's fresh database.
+  - `temporal*`: the phase-3 Temporal databases.
+  - `temporal*_p2`: the phase-2 Temporal databases.
+  - All of them go away with the resource group.
 
 **Cost:** hours × North Europe pay-as-you-go list price (Azure Retail
 Prices API). Node rows include the P10 OS disk ($19.71/month). Postgres
@@ -613,7 +914,13 @@ storage is $0.1265/GB-month.
 | PG storage 128 GiB | 10:47:25–14:09:55 | 3.38 | 0.0222 | 0.07 |
 | PG storage 512 GiB | 14:09:55–21:10:25 | 7.01 | 0.0887 | 0.62 |
 | ACR Standard | 10:47:26–21:10:25 | 10.38 | 0.0278 | 0.29 |
-| **Total while running** | | | | **28.10** |
+| **Subtotal, first window (to 21:10Z)** | | | | **28.10** |
+| AKS nodes D4s_v4 ×7, second window | 21:13:08–00:13:30 | 21.04 | 0.2410 | 5.07 |
+| AKS Standard LB + egress public IP | 21:10:05–00:13:30 | 3.06 | 0.0300 | 0.09 |
+| PG MO_Standard_E8ds_v5, second window | 21:13:08–00:13:42 | 3.01 | 1.1120 | 3.35 |
+| PG storage 512 GiB | 21:10:25–00:13:42 | 3.05 | 0.0887 | 0.27 |
+| ACR Standard | 21:10:25–00:13:42 | 3.05 | 0.0278 | 0.08 |
+| **Total while running (both windows)** | | | | **36.97** |
 
 - **While stopped:** about $3.50/day for 512 GiB Postgres storage, ACR
   Standard, the load balancer and the public IP. Storage accounts and the
@@ -623,8 +930,8 @@ storage is $0.1265/GB-month.
 
 | resource | type / SKU | created (UTC) | stopped / scaled (UTC) | deleted |
 |---|---|---|---|---|
-| pgorch-test-aks | AKS, Free control plane, Standard_D4s_v4 nodes | 10:47:27 (3 nodes) | 3 → 7 nodes 11:52:58; stopped 21:10:05 | no |
-| pgorch-test-pg | PostgreSQL Flexible Server 17 | 10:47:25 (GP_Standard_D4ds_v5, 128 GiB) | E8ds_v5 12:27:29; 512 GiB 14:09:55; stopped 21:10:25 | no |
+| pgorch-test-aks | AKS, Free control plane, Standard_D4s_v4 nodes | 10:47:27 (3 nodes) | 3 → 7 nodes 11:52:58; stopped 21:10:05; started 21:13:08; stopped 00:13:30 (12-08) | no |
+| pgorch-test-pg | PostgreSQL Flexible Server 17 | 10:47:25 (GP_Standard_D4ds_v5, 128 GiB) | E8ds_v5 12:27:29; 512 GiB 14:09:55; stopped 21:10:25; started 21:13:08; stopped 00:13:42 (12-08) | no |
 | pgorchtestacr | ACR Standard (the module hardcodes Standard) | 10:47:26 | – | kept |
 | pgorchtesttfstate | Storage Standard_LRS (Terraform state) | 10:45:05 | – | kept |
 | pgorchtestfiles | Storage Standard_LRS (Opengeni files) | 10:47:25 | – | kept |
