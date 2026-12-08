@@ -366,6 +366,10 @@ export async function executeMigrationFile(
             { code },
           );
         }
+        // stderr only: release tooling reads stdout receipts.
+        console.warn(
+          `[migrate] ${file}: ${code} on attempt ${attempt} after ${Date.now() - started} ms; retrying`,
+        );
         await new Promise((resolve) =>
           setTimeout(resolve, Math.random() * Math.min(50 * attempt, 400)),
         );

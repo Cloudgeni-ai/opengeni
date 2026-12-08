@@ -183,12 +183,13 @@ chose how long one wait may stall traffic, so after a lock timeout it fails
 with that one wait, as before (rerunning would multiply the stall); it is still
 rerun after a deadlock. Prefer leaving `lock_timeout` to the runner; on hot
 tables the guard accepts at most 5 s. A final failure names the file, the
-attempts and the time spent, and keeps the PostgreSQL error code.
+attempts and the time spent, and keeps the PostgreSQL error code; each retry
+logs the file, code, attempt and elapsed time to stderr.
 
 **Take the strongest lock on a hot table first.** A file that holds a lock that
 blocks writers (a foreign key or trigger, SHARE ROW EXCLUSIVE; a plain index,
 SHARE) and then waits for EXCLUSIVE or ACCESS EXCLUSIVE on the same table (a
-policy, most `ALTER TABLE` forms, `DROP TRIGGER`, `CREATE RULE`, or dropping a
+policy, most `ALTER TABLE` forms, `DROP`/`ALTER TRIGGER`, `CREATE RULE`, or dropping a
 foreign key to it or an index on it) deadlocks with any transaction that read
 the table and then writes it. After row changes (UPDATE, DELETE, upsert,
 `SELECT … FOR UPDATE`), waiting for SHARE or stronger does the same with a

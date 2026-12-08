@@ -594,6 +594,8 @@ describe("hot-table lock rules", () => {
       const sql = readFileSync(join(MIGRATIONS_DIR, file), "utf8");
       expect(hot(`9${file.slice(1)}`, sql)).toContain("hot-table-lock-upgrade");
     }
+    // 1890's trigger writes it on every session insert and title change.
+    expect(HOT_TABLES.has("session_opening_search")).toBe(true);
   });
 
   test("upgrades follow writer-blocking locks on the same existing hot table", () => {
@@ -645,7 +647,7 @@ describe("hot-table lock rules", () => {
         ),
       ),
     ).toEqual([]);
-    // Files before 1890 have run in production and are not rewritten.
+    // Files before 1890 are frozen by the immutability check and not rewritten.
     expect(
       hot(
         "1889_test.sql",
@@ -675,6 +677,14 @@ END
 $$;`;
     expect(hotRules(dollar)).toEqual(["hot-table-lock-upgrade"]);
     expect(hotRules(dollar.replace("REFERENCES sessions", "REFERENCES projects"))).toEqual([]);
+    // Dynamic SQL runs where its string appears, between static statements.
+    const trigger =
+      "EXECUTE 'CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f()';";
+    const staticPolicy = "CREATE POLICY p ON sessions USING (true);";
+    expect(hotRules(`DO $$ BEGIN ${trigger} ${staticPolicy} END $$;`)).toEqual([
+      "hot-table-lock-upgrade",
+    ]);
+    expect(hotRules(`DO $$ BEGIN ${staticPolicy} ${trigger} END $$;`)).toEqual([]);
   });
 
   test("drops reach the tables their foreign keys and indexes lock", () => {
@@ -724,6 +734,10 @@ $$;`;
     expect(
       hotRules(`${fk}\nCREATE RULE r AS ON INSERT TO sessions DO ALSO NOTIFY sessions;`),
     ).toEqual(["hot-table-lock-upgrade"]);
+    expect(hotRules(`${fk}\nALTER TRIGGER t ON sessions RENAME TO t2;`)).toEqual([
+      "hot-table-lock-upgrade",
+    ]);
+    expect(hotRules(`ALTER TRIGGER t ON sessions RENAME TO t2;\n${fk}`)).toEqual([]);
     // A known index on another table locks only that table.
     expect(
       hotRules(`CREATE INDEX projects_key ON projects (id);\n${fk}\nDROP INDEX projects_key;`),

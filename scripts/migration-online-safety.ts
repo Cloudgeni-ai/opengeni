@@ -26,7 +26,7 @@ export const ONLINE_SAFETY_FROM_ORDINAL = 978;
 export const MULTI_TABLE_POLICY_FROM_ORDINAL = 1620;
 // 1890 is the first file the hot-table lock rules govern: it shipped with a
 // lock upgrade on sessions, which the runner's LOCK_FIRST_MIGRATIONS entry
-// repairs. Earlier files have run in production.
+// repairs. Earlier files are frozen; these rules find nothing in 1700-1889.
 export const HOT_TABLE_LOCKS_FROM_ORDINAL = 1890;
 /**
  * Tables that every session, turn or charge writes. A rolling migration that
@@ -44,6 +44,7 @@ export const HOT_TABLES: ReadonlySet<string> = new Set([
   "session_history_items",
   "session_list_snapshots",
   "session_message_search_texts",
+  "session_opening_search",
   "session_system_updates",
   "session_turn_attempts",
   "session_turn_credit_calls",
@@ -90,7 +91,12 @@ export type OnlineSafetyFinding = {
   detail: string;
 };
 
-type Token = { value: string; kind: "word" | "identifier" | "literal" | "symbol" };
+type Token = {
+  value: string;
+  kind: "word" | "identifier" | "literal" | "symbol";
+  /** A nested dollar string's contents; its value stays '' for every other rule. */
+  dollar?: string;
+};
 type Relation = { name: string; end: number; qualified: boolean };
 type Schema = {
   keys: Map<string, string[][]>;
@@ -173,10 +179,10 @@ function withoutComments(sql: string): string {
   );
 }
 
-function tokens(statement: string): Token[] {
+function tokens(statement: string, dollars: string[] = []): Token[] {
   // A quoted function definition is not executed by the migration.
   if (/^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\b/i.test(statement)) return [];
-  let text = stripRoutineBodies(statement);
+  let text = dollars.length ? statement : stripRoutineBodies(statement);
   const block =
     /^\s*DO\s+(?:LANGUAGE\s+\w+\s+)?(\$\w*\$)([\s\S]*)\1\s*(?:LANGUAGE\s+\w+\s*)?;?\s*$/i.exec(
       text,
@@ -191,9 +197,19 @@ function tokens(statement: string): Token[] {
       // Nested dollar strings (e.g. dynamic EXECUTE) are data, not static SQL.
       const end = text.indexOf(value, match.index! + value.length);
       if (end >= 0) {
+        // Keep the contents for the hot-table lock rules, in place.
+        dollars.push(text.slice(match.index! + value.length, end));
         // matchAll clones the regexp, so consume dollar strings before lexing.
-        return tokens(text.slice(0, match.index) + " '' " + text.slice(end + value.length));
+        return tokens(
+          `${text.slice(0, match.index)} '__online_safety_dollar_${dollars.length - 1}__' ${text.slice(end + value.length)}`,
+          dollars,
+        );
       }
+    }
+    const dollar = /^'__online_safety_dollar_(\d+)__'$/.exec(value);
+    if (dollar) {
+      result.push({ kind: "literal", value: "''", dollar: dollars[Number(dollar[1])]! });
+      continue;
     }
     result.push(
       value.startsWith('"')
@@ -319,7 +335,6 @@ function tableLocks(
   procedural: boolean,
   fallback: Relation | null,
   schema: Schema,
-  dynamicTexts: readonly string[] = [],
   dynamic = false,
 ): TableLock[] {
   const locks: TableLock[] = [];
@@ -339,6 +354,13 @@ function tableLocks(
       if (word(ts[k], "REFERENCES")) push(target(k + 1), SHARE_ROW_EXCLUSIVE, "foreign key");
   };
   for (let i = 0; i < ts.length; i++) {
+    // Dynamic SQL in a DO block runs where its string appears.
+    if (procedural && ts[i]!.kind === "literal" && !/^\d/.test(ts[i]!.value)) {
+      const text = ts[i]!.dollar ?? ts[i]!.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
+      if (/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text))
+        locks.push(...tableLocks(tokens(text), false, fallback, schema, true));
+      continue;
+    }
     if (!commandStart(ts, i, procedural)) continue;
     const end = statementEnd(i);
     if (word(ts[i], "CREATE")) {
@@ -370,6 +392,10 @@ function tableLocks(
     if (at(ts, i, "DROP", "TRIGGER")) {
       const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
       if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, "DROP TRIGGER");
+    }
+    if (at(ts, i, "ALTER", "TRIGGER")) {
+      const on = ts.findIndex((t, k) => k > i + 1 && k < end && word(t, "ON"));
+      if (on >= 0) push(target(on + 1), ACCESS_EXCLUSIVE, "ALTER TRIGGER");
     }
     if (
       word(ts[i], "CREATE") &&
@@ -463,16 +489,6 @@ function tableLocks(
             push(relation(ts, k + 1), ROW_SHARE, "SELECT … FOR UPDATE/SHARE", true);
     }
   }
-  if (procedural)
-    for (const text of [
-      ...ts
-        .filter((literal) => literal.kind === "literal" && !/^\d/.test(literal.value))
-        .map((literal) => literal.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'")),
-      ...dynamicTexts,
-    ]) {
-      if (!/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text)) continue;
-      locks.push(...tableLocks(tokens(text), false, fallback, schema, [], true));
-    }
   return locks;
 }
 
@@ -615,16 +631,6 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
       } while (ts[j - 1]?.value === ",");
     }
   }
-}
-
-/** The contents of dollar strings nested in a DO block, such as EXECUTE format($q$…$q$). */
-function nestedDollarStrings(statement: string): string[] {
-  const block =
-    /^\s*DO\s+(?:LANGUAGE\s+\w+\s+)?(\$\w*\$)([\s\S]*)\1\s*(?:LANGUAGE\s+\w+\s*)?;?\s*$/i.exec(
-      stripComments(statement),
-    );
-  if (!block) return [];
-  return [...block[2]!.matchAll(/(\$\w*\$)([\s\S]*?)\1/g)].map((match) => match[2]!);
 }
 
 /** A lock_timeout the statement sets that is unlimited, reset or above the hot-table bound. */
@@ -913,7 +919,6 @@ function analyze(
         procedural,
         fallbacks.length === 1 ? fallbacks[0]! : null,
         schema,
-        procedural ? nestedDollarStrings(statement) : [],
       )) {
         if (lock.table === UNKNOWN_TABLE) {
           // It may lock any table; check every hot table this file holds.
