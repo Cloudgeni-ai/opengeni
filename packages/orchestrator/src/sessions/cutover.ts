@@ -26,7 +26,7 @@ import { temporalSignalArgs, type TemporalSessionSignalPort } from "./routing";
 import type { Database } from "@opengeni/db";
 import { isPostgresOrchestratorRunId } from "../activity-context";
 import type { OrchestratorObservability } from "../metrics";
-import type { OrchestratorWorkflowCatalogue } from "../sql/jobs";
+import type { OrchestratorWorkflowCatalogue, OrchestratorWorkflowEntry } from "../sql/jobs";
 import {
   asOrchestratorMigrationSweeper,
   forgetSettledOrchestratorWorkspaces,
@@ -191,6 +191,15 @@ export type OrchestratorMigrationSweepReport = {
   workspacesSettled?: number;
   /** Delayed workflow starts of workspaces moving back, handed to Temporal (§3.1). */
   delayedStartsToTemporal?: number;
+  /** What failed for one job or workspace; the rest of the pass went on. */
+  failures?: string[];
+};
+
+/** Where a workspace moving back to Temporal hands its delayed job starts (§3.1). */
+export type OrchestratorDelayedStartTarget = {
+  workflows: OrchestratorWorkflowCatalogue;
+  /** The Temporal task queue that runs a workflow lane. */
+  taskQueue: (lane: OrchestratorWorkflowEntry["lane"]) => string;
 };
 
 /** Paging state the sweep carries between passes. */
@@ -252,8 +261,8 @@ export async function runOrchestratorMigrationSweep(input: {
   taskQueue: string;
   limit: number;
   workspaces?: OrchestratorWorkspaceRouting;
-  /** The job workflows: with it, a workspace moving back hands its delayed starts to Temporal. */
-  workflows?: OrchestratorWorkflowCatalogue;
+  /** With it, a workspace moving back hands its delayed job starts to Temporal. */
+  delayedStarts?: OrchestratorDelayedStartTarget;
   /** Carried between passes, so every pass moves on to sessions the previous one did not reach. */
   cursor?: OrchestratorMigrationSweepCursor;
 }): Promise<OrchestratorMigrationSweepReport> {
@@ -491,41 +500,53 @@ async function settleWorkspaceMoves(
   scans: ReadonlyMap<string, WorkspaceScan>,
   report: OrchestratorMigrationSweepReport,
 ): Promise<number> {
-  const { db, workflows } = input;
+  const { db, delayedStarts } = input;
+  const failed = (what: string, error: unknown) =>
+    (report.failures ??= []).push(`${what}: ${describeOrchestratorError(error)}`);
   let settled = 0;
   for (const row of workspaces.rows()) {
     if (row.state !== "moving") continue;
-    if (row.engine === "postgres") {
-      const pass = scans.get(row.workspaceId)?.last;
-      if (!pass || pass.onTemporal) continue;
-      if (pass.startedAtMs < row.effectiveAtMs + SETTLE_AFTER_EFFECTIVE_MS) continue;
-      const work = await orchestratorWorkspaceWork(db, row.workspaceId);
-      if (work.temporalHandovers > 0 || work.temporalSchedules > 0) continue;
-    } else {
-      if (workflows) {
-        const moved = await handOverDelayedOrchestratorWorkflowStarts(db, {
+    try {
+      if (delayedStarts) {
+        // Moving to Postgres, it only re-drives starts already handed over.
+        const { moved } = await handOverDelayedOrchestratorWorkflowStarts(db, {
           workspaceId: row.workspaceId,
-          workflows,
+          workflows: delayedStarts.workflows,
+          newStarts: row.engine === "temporal",
           start: async (job) => {
             try {
               await input.temporal.workflow.start(job.workflowType, {
-                taskQueue: input.taskQueue,
+                taskQueue: delayedStarts.taskQueue(job.lane),
                 workflowId: job.workflowId,
                 args: job.input === null ? [] : [job.input],
                 startDelay: job.delayMs,
+                // A start that may have happened is never repeated after its run closed.
+                workflowIdReusePolicy: "REJECT_DUPLICATE",
               });
             } catch (error) {
               if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
             }
           },
+          failed: (job, error) =>
+            failed(`handing ${job.workflowType} ${job.workflowId} to Temporal`, error),
         });
         report.delayedStartsToTemporal = (report.delayedStartsToTemporal ?? 0) + moved;
       }
-      const work = await orchestratorWorkspaceWork(db, row.workspaceId);
-      if (work.postgresSessions + work.dispatches + work.postgresSchedules + work.jobs > 0)
-        continue;
+      if (row.engine === "postgres") {
+        const pass = scans.get(row.workspaceId)?.last;
+        if (!pass || pass.onTemporal) continue;
+        if (pass.startedAtMs < row.effectiveAtMs + SETTLE_AFTER_EFFECTIVE_MS) continue;
+        const work = await orchestratorWorkspaceWork(db, row.workspaceId);
+        if (work.temporalHandovers > 0 || work.temporalSchedules > 0) continue;
+      } else {
+        const work = await orchestratorWorkspaceWork(db, row.workspaceId);
+        if (work.postgresSessions + work.dispatches + work.postgresSchedules + work.jobs > 0)
+          continue;
+      }
+      if (await settleOrchestratorWorkspaceEngine(db, row)) settled += 1;
+    } catch (error) {
+      failed(`settling workspace ${row.workspaceId}`, error);
     }
-    if (await settleOrchestratorWorkspaceEngine(db, row)) settled += 1;
   }
   await forgetSettledOrchestratorWorkspaces(db);
   if (settled > 0) await workspaces.refresh();
@@ -542,7 +563,7 @@ export function startOrchestratorMigrationSweep(input: {
   everyMs?: number;
   limit?: number;
   workspaces?: OrchestratorWorkspaceRouting;
-  workflows?: OrchestratorWorkflowCatalogue;
+  delayedStarts?: OrchestratorDelayedStartTarget;
   observability?: OrchestratorObservability;
 }): { close(): Promise<void>; runOnce(): Promise<OrchestratorMigrationSweepReport> } {
   const cursor: OrchestratorMigrationSweepCursor = {};
@@ -563,7 +584,7 @@ export function startOrchestratorMigrationSweep(input: {
         taskQueue: input.taskQueue,
         limit: input.limit ?? 50,
         ...(input.workspaces ? { workspaces: input.workspaces } : {}),
-        ...(input.workflows ? { workflows: input.workflows } : {}),
+        ...(input.delayedStarts ? { delayedStarts: input.delayedStarts } : {}),
         cursor,
       }),
     )
@@ -575,7 +596,13 @@ export function startOrchestratorMigrationSweep(input: {
   };
   const timer = setInterval(() => {
     void runOnce().then(
-      (report) => {
+      ({ failures, ...report }) => {
+        for (const failure of failures ?? []) {
+          input.observability?.warn?.(
+            `Postgres orchestrator migration sweep: ${failure} (retried next pass)`,
+            { surface: "postgres_orchestrator" },
+          );
+        }
         if (
           report.handoversRequested +
             report.flipped +

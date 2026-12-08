@@ -14,7 +14,12 @@ import {
   orchestratorJobTableCount,
   type OrchestratorBackend,
 } from "./sessions";
-import type { OrchestratorJobData, OrchestratorWorkflowCatalogue } from "./jobs";
+import {
+  ORCHESTRATOR_JOB_QUEUE_NAMES,
+  type OrchestratorJobData,
+  type OrchestratorWorkflowCatalogue,
+  type OrchestratorWorkflowEntry,
+} from "./jobs";
 
 /**
  * Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
@@ -429,14 +434,15 @@ export async function orchestratorWorkspaceWork(
     if (error instanceof WorkspaceNotFoundError) return [{ n: 0 }];
     throw error;
   });
-  const ofWorkspace = sql`data->'input'->>'workspaceId' = ${workspaceId}`;
   const jobs = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry', 'active') and ${ofWorkspace}`,
+    orchestratorWorkspaceLiveJobs(workspaceId, ["created", "retry", "active"]),
   );
+  // Jobs parked while handed to Temporal (start_after 'infinity') count as jobs only.
   const delayed = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry') and start_after > now() and ${ofWorkspace}`,
+    sql`${orchestratorWorkspaceLiveJobs(workspaceId, ["created", "retry"])}
+      and start_after > now() and start_after < 'infinity'`,
     { oldestColumn: "start_after" },
   );
   return {
@@ -457,18 +463,48 @@ export type OrchestratorDelayedWorkflowStart = {
   workflowType: string;
   workflowId: string;
   input: unknown;
+  lane: OrchestratorWorkflowEntry["lane"];
   delayMs: number;
 };
+
+/**
+ * A job handed to Temporal is parked until its Temporal start is confirmed:
+ * still 'created' (so the workspace's move cannot settle) but with
+ * start_after 'infinity', so no lane fetches it, and its original start in
+ * `output`. Its later pass re-drives the start.
+ */
+const HANDED = sql.raw("'handedToTemporal'");
+
+/**
+ * Live jobs (pg-boss's job_i14: name, state, blocked, start_after) of the
+ * workspace on the engine's queues, so the read never touches retained
+ * history. `states` must be live states.
+ */
+export const orchestratorWorkspaceLiveJobs = (
+  workspaceId: string,
+  states: readonly ("created" | "retry" | "active")[],
+) =>
+  sql`name in (${sql.join(
+    ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => sql`${name}`),
+    sql`, `,
+  )}) and state in (${sql.join(
+    states.map((state) => sql`${state}`),
+    sql`, `,
+  )}) and data->'input'->>'workspaceId' = ${workspaceId}`;
 
 /**
  * On a move back to Temporal (§3.1), hand the workspace's delayed workflow
  * starts to `start` (Temporal, with the remaining delay) instead of keeping
  * the move open until they run: jobs at their workflow's first step, never
- * attempted and due more than `minDelayMs` from now. One transaction locks
- * them (a lane cannot fetch them meanwhile), starts each and cancels them, so
- * a failed start leaves them on Postgres. Delayed later steps of a running
- * workflow stay: a workflow never splits across engines. Returns how many
- * moved.
+ * attempted and due more than `minDelayMs` from now. Delayed later steps of
+ * a running workflow stay: a workflow never splits across engines.
+ *
+ * One job at a time and no statement spans a Temporal call: park the job
+ * (HANDED), start it, then cancel it. A job whose start fails stays parked,
+ * is reported through `failed` and started again by a later pass (`start`
+ * must treat an existing workflow id as started); the other jobs go on.
+ * With `newStarts` false only parked jobs are re-driven (a workspace that
+ * moved to Postgres again). Returns how many moved and how many failed.
  */
 export async function handOverDelayedOrchestratorWorkflowStarts(
   db: Database,
@@ -476,49 +512,62 @@ export async function handOverDelayedOrchestratorWorkflowStarts(
     workspaceId: string;
     workflows: OrchestratorWorkflowCatalogue;
     start: (job: OrchestratorDelayedWorkflowStart) => Promise<void>;
+    failed?: (job: OrchestratorDelayedWorkflowStart, error: unknown) => void;
+    newStarts?: boolean;
     minDelayMs?: number;
   },
-): Promise<number> {
+): Promise<{ moved: number; failed: number }> {
   const minDelayMs = input.minDelayMs ?? 60_000;
-  return await db.transaction(async (tx) => {
-    const rows = await orchestratorJobRows<{
-      id: string;
-      data: OrchestratorJobData;
-      delay_ms: number;
-    }>(
-      tx,
-      (table) => sql`select id::text as id, data,
-          (extract(epoch from (start_after - now())) * 1000)::float8 as delay_ms
-        from ${table}
-        where state = 'created' and retry_count = 0
-          and start_after > now() + ${minDelayMs} * interval '1 millisecond'
-          and data->'input'->>'workspaceId' = ${input.workspaceId}
-        order by start_after limit 100
-        for update skip locked`,
-    );
-    const starts = rows.filter(
-      (row) => input.workflows[row.data.workflowType]?.firstStep === row.data.step,
-    );
-    for (const row of starts) {
-      await input.start({
-        workflowType: row.data.workflowType,
-        workflowId: row.data.workflowId,
-        input: row.data.input,
-        delayMs: Math.max(0, Number(row.delay_ms)),
-      });
+  const fresh =
+    input.newStarts === false
+      ? sql`false`
+      : sql`(retry_count = 0 and start_after < 'infinity'
+          and start_after > now() + ${minDelayMs} * interval '1 millisecond')`;
+  const rows = await orchestratorJobRows<{ id: string; name: string; data: OrchestratorJobData }>(
+    db,
+    (table) => sql`select id::text as id, name, data from ${table}
+      where ${orchestratorWorkspaceLiveJobs(input.workspaceId, ["created"])}
+        and (${fresh} or (start_after = 'infinity' and output ? ${HANDED}))
+      order by start_after limit 100`,
+  );
+  const result = { moved: 0, failed: 0 };
+  for (const row of rows) {
+    const entry = input.workflows[row.data.workflowType];
+    if (entry?.firstStep !== row.data.step) continue;
+    const job = {
+      workflowType: row.data.workflowType,
+      workflowId: row.data.workflowId,
+      input: row.data.input,
+      lane: entry.lane,
+      delayMs: 0,
+    };
+    const one = sql`name = ${row.name} and id = ${row.id}::uuid and state = 'created'`;
+    try {
+      // Park it (or find it parked): the start it had, as epoch ms.
+      const [parked] = await orchestratorJobRows<{ delay_ms: number }>(
+        db,
+        (table) => sql`update ${table} set start_after = 'infinity',
+            output = case when start_after = 'infinity' then output
+              else jsonb_build_object(${HANDED}, (extract(epoch from start_after) * 1000)::float8) end
+          where ${one} and (${fresh} or (start_after = 'infinity' and output ? ${HANDED}))
+          returning ((output->>${HANDED})::float8 - extract(epoch from now()) * 1000)::float8
+            as delay_ms`,
+      );
+      if (!parked) continue;
+      job.delayMs = Math.max(0, Number(parked.delay_ms));
+      await input.start(job);
+      await orchestratorJobRows(
+        db,
+        (table) => sql`update ${table} set state = 'cancelled', completed_on = now()
+          where ${one} and start_after = 'infinity' returning id`,
+      );
+      result.moved += 1;
+    } catch (error) {
+      result.failed += 1;
+      input.failed?.(job, error);
     }
-    if (starts.length === 0) return 0;
-    const ids = sql.join(
-      starts.map((row) => sql`${row.id}::uuid`),
-      sql`, `,
-    );
-    await orchestratorJobRows(
-      tx,
-      (table) => sql`update ${table} set state = 'cancelled', completed_on = now()
-        where id in (${ids}) and state = 'created' returning id`,
-    );
-    return starts.length;
-  });
+  }
+  return result;
 }
 
 /**

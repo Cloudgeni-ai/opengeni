@@ -577,10 +577,11 @@ suite("per-workspace engine selection", () => {
       taskQueue: TASK_QUEUE,
       everyMs: 3_600_000,
       workspaces: routing,
-      workflows: ORCHESTRATOR_WORKFLOWS,
+      delayedStarts: { workflows: ORCHESTRATOR_WORKFLOWS, taskQueue: () => TASK_QUEUE },
     });
     try {
       const report = await sweep.runOnce();
+      expect(report.failures).toBeUndefined();
       expect(report.delayedStartsToTemporal).toBe(1);
       expect(report.workspacesSettled).toBe(1);
       const [job] = await shared!.admin.unsafe<{ state: string }[]>(
@@ -603,6 +604,109 @@ suite("per-workspace engine selection", () => {
       await sweep.close();
       routing.close();
       await terminate(workflowId);
+      await clearList();
+    }
+  }, 60_000);
+
+  test("a failed Temporal start leaves its job parked and re-driven while other jobs and workspaces settle", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    const failing = await workspace("Delayed job, failing start");
+    const other = await workspace("No delayed jobs");
+    const startAfter = new Date(Date.now() + 6 * 3_600_000);
+    const ids = [0, 1].map(
+      (index) => `transient-object-deletion-${failing.workspaceId}-${index}-${crypto.randomUUID()}`,
+    );
+    for (const subject of [failing, other]) {
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: subject.workspaceId,
+        engine: "postgres",
+      });
+    }
+    for (const workflowId of ids) {
+      await jobs!.startWorkflow({
+        workflowType: "transientObjectDeletionWorkflow",
+        workflowId,
+        input: { workspaceId: failing.workspaceId, objectKeys: ["recording.webm"] },
+        startAfter,
+      });
+    }
+    for (const subject of [failing, other]) {
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: subject.workspaceId,
+        engine: "temporal",
+      });
+    }
+    const jobRow = async (workflowId: string) =>
+      (
+        await shared!.admin.unsafe<{ state: string; parked: boolean }[]>(
+          `select state, start_after = 'infinity' as parked
+            from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+          [workflowId],
+        )
+      )[0];
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      refreshMs: 100,
+    });
+    // The first start of ids[1] fails (as an unreachable Temporal would).
+    let failNext = true;
+    const started: number[] = [];
+    const sweep = startOrchestratorMigrationSweep({
+      db,
+      primary: "temporal",
+      temporal: temporal!,
+      port: {} as never,
+      taskQueue: TASK_QUEUE,
+      everyMs: 3_600_000,
+      workspaces: routing,
+      delayedStarts: {
+        workflows: ORCHESTRATOR_WORKFLOWS,
+        taskQueue: () => {
+          if (failNext && started.length === 1) {
+            failNext = false;
+            throw new Error("Temporal unreachable");
+          }
+          started.push(1);
+          return TASK_QUEUE;
+        },
+      },
+    });
+    const settled = async (workspaceId: string) =>
+      (await listOrchestratorWorkspaceEngines(db)).rows.find(
+        (row) => row.workspaceId === workspaceId,
+      )?.state !== "moving";
+    try {
+      const first = await sweep.runOnce();
+      expect(first.delayedStartsToTemporal).toBe(1);
+      expect(first.failures?.join("\n")).toContain("Temporal unreachable");
+      // The other workspace still settled in the same pass.
+      expect(await settled(other.workspaceId)).toBe(true);
+      expect(await settled(failing.workspaceId)).toBe(false);
+      const states = await Promise.all(ids.map(jobRow));
+      const handed = states.findIndex((row) => row?.state === "cancelled");
+      const parked = states[1 - handed]!;
+      // Parked, not lost: still created (the move stays open) and never fetched.
+      expect(parked).toEqual({ state: "created", parked: true });
+      const second = await sweep.runOnce();
+      expect(second.failures).toBeUndefined();
+      expect(second.delayedStartsToTemporal).toBe(1);
+      expect(await jobRow(ids[1 - handed]!)).toEqual({ state: "cancelled", parked: true });
+      expect(await settled(failing.workspaceId)).toBe(true);
+      for (const workflowId of ids) {
+        const described = await temporal!.workflow.getHandle(workflowId).describe();
+        expect(described.status.name).toBe("RUNNING");
+        // Each keeps its remaining delay, the re-driven one too.
+        expect(Math.abs(described.executionTime!.getTime() - startAfter.getTime())).toBeLessThan(
+          60_000,
+        );
+      }
+    } finally {
+      await sweep.close();
+      routing.close();
+      for (const workflowId of ids) await terminate(workflowId);
       await clearList();
     }
   }, 60_000);

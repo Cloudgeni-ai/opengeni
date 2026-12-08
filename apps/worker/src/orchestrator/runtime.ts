@@ -72,6 +72,8 @@ import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reade
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
 import { turnTaskQueue } from "../workflows/activities";
+import { browserDeadlineCheckpointTaskQueue } from "../browser-deadline-checkpoint-contract";
+import { sandboxLifecycleTaskQueue } from "../sandbox-reaper-contract";
 import { runSessionLoop } from "./session-loop";
 
 /** Cadence of the transitional processes' liveness record and drain gauge. */
@@ -526,7 +528,16 @@ async function createActiveOrchestratorWorkerRuntime(
                     port,
                     taskQueue: baseQueue,
                     workspaces: routing,
-                    workflows: ORCHESTRATOR_WORKFLOWS,
+                    delayedStarts: {
+                      workflows: ORCHESTRATOR_WORKFLOWS,
+                      taskQueue: (lane) =>
+                        ({
+                          control: baseQueue,
+                          turn: turnQueue,
+                          lifecycle: sandboxLifecycleTaskQueue(baseQueue),
+                          browser: browserDeadlineCheckpointTaskQueue(baseQueue),
+                        })[lane],
+                    },
                     ...(observability ? { observability } : {}),
                   })
                 : undefined;
