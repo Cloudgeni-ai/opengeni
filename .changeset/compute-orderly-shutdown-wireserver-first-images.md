@@ -5,6 +5,6 @@ A dedicated compute host now powers off or restarts once when asked, instead of 
 
 Off Google Cloud (on AWS or Azure), the host agent no longer warns at every start that the metadata server refused its boot: only a server that says it is Google's is read as Compute Engine's.
 
-Sandbox guests can no longer reach Azure's WireServer (168.63.129.16) on any port. The sandboxes' name server passes over an upstream name server that fails a query (a server failure or refusal) for the next one, instead of handing the failure to the guest.
+Sandbox guests can no longer reach Azure's WireServer (168.63.129.16) on any port. The host's own traffic to it, including its DNS, is unaffected.
 
 In a new fleet, a create naming a release image that is still being built for the first time waits for the build (up to 90 s, then a retryable 503 `unavailable`) instead of failing with 400 `no such image`.

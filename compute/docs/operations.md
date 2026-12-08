@@ -1580,8 +1580,7 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   range sandboxes may never reach. `--dns` names the upstream name
   servers the host asks for everything else (1.1.1.1 and 8.8.8.8 by
   default); keep them public, as sandboxes can look up whatever they
-  know. They are asked in order, and one that fails a query (a server
-  failure or a refusal) is passed over for the next.
+  know.
 - **Private destinations only some sandboxes need.** Where only some
   workloads should reach a private destination, such as CI jobs that
   deploy to a private cluster's API, offer it under a name instead:

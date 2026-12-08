@@ -20,12 +20,7 @@
 //!
 //! Queries take UDP and TCP (for answers too large for UDP), each forwarded
 //! the same way it came, trying each upstream in turn. A query no upstream
-//! answers in time is answered with a server failure. An upstream that
-//! answers with a failure of its own (it could not resolve the name just
-//! then, or refuses to) is passed over for the next one, as resolvers do;
-//! only when every upstream fails does the guest get the last one's
-//! failure. A guest's resolver may try again, but a program asking the
-//! name server directly may not.
+//! answers in time is answered with a server failure.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -335,51 +330,30 @@ fn is_answer_to(answer: &[u8], query: &[u8]) -> bool {
     answer.len() >= 12 && query.len() >= 2 && answer[..2] == query[..2] && answer[2] & 0x80 != 0
 }
 
-/// Whether `answer` says its server failed rather than answering: a server
-/// failure, a refusal, or a kind of query it does not implement. Another
-/// upstream may well answer. A name that does not exist is an answer.
-fn is_failure(answer: &[u8]) -> bool {
-    matches!(answer.get(3).map(|flags| flags & 0x0f), Some(2 | 4 | 5))
-}
-
-/// Asks each upstream in turn over UDP until one answers; see
-/// [`is_failure`] for the answers that move on to the next.
+/// Asks each upstream in turn over UDP until one answers.
 async fn forward_udp(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> {
     let mut buffer = vec![0; usize::from(u16::MAX)];
-    let mut failed = None;
     for upstream in upstreams {
         let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await else {
             continue;
         };
         if socket.connect(upstream).await.is_err() || socket.send(query).await.is_err() {
-            tracing::debug!(%upstream, "could not ask an upstream name server");
             continue;
         }
         let deadline = Instant::now() + UPSTREAM_TIMEOUT;
-        let mut answered = false;
         while let Ok(Ok(length)) = timeout_at(deadline, socket.recv(&mut buffer)).await {
             if is_answer_to(&buffer[..length], query) {
-                let answer = buffer[..length].to_vec();
-                if !is_failure(&answer) {
-                    return Some(answer);
-                }
-                tracing::debug!(%upstream, rcode = answer[3] & 0x0f, "an upstream name server failed");
-                failed = Some(answer);
-                answered = true;
-                break;
+                buffer.truncate(length);
+                return Some(buffer);
             }
         }
-        if !answered {
-            tracing::debug!(%upstream, "an upstream name server did not answer");
-        }
+        tracing::debug!(%upstream, "an upstream name server did not answer");
     }
-    failed
+    None
 }
 
-/// Asks each upstream in turn over TCP until one answers, as
-/// [`forward_udp`] does over UDP.
+/// Asks each upstream in turn over TCP until one answers.
 async fn forward_tcp(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> {
-    let mut failed = None;
     for upstream in upstreams {
         let asked = timeout(UPSTREAM_TIMEOUT, async {
             let mut stream = TcpStream::connect(upstream).await?;
@@ -388,17 +362,11 @@ async fn forward_tcp(query: &[u8], upstreams: &[SocketAddr]) -> Option<Vec<u8>> 
         })
         .await;
         match asked {
-            Ok(Ok(Some(answer))) if is_answer_to(&answer, query) && !is_failure(&answer) => {
-                return Some(answer);
-            }
-            Ok(Ok(Some(answer))) if is_answer_to(&answer, query) => {
-                tracing::debug!(%upstream, rcode = answer[3] & 0x0f, "an upstream name server failed");
-                failed = Some(answer);
-            }
+            Ok(Ok(Some(answer))) if is_answer_to(&answer, query) => return Some(answer),
             _ => tracing::debug!(%upstream, "an upstream name server did not answer"),
         }
     }
-    failed
+    None
 }
 
 /// Reads one length-prefixed message; `None` at a clean end.
@@ -656,82 +624,6 @@ mod tests {
         let mut response = asked.clone();
         response[2] |= 0x80;
         assert_eq!(nobody.answer(&response, false).await, None);
-    }
-
-    /// An upstream over UDP answering every query with `rcode` and `marker`.
-    async fn udp_upstream(rcode: u8, marker: &'static [u8]) -> SocketAddr {
-        let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let at = upstream.local_addr().unwrap();
-        tokio::spawn(async move {
-            let mut buffer = [0; 512];
-            loop {
-                let (length, from) = upstream.recv_from(&mut buffer).await.unwrap();
-                let mut answer = buffer[..length].to_vec();
-                answer[2] |= 0x80;
-                answer[3] = 0x80 | rcode;
-                answer.extend_from_slice(marker);
-                upstream.send_to(&answer, from).await.unwrap();
-            }
-        });
-        at
-    }
-
-    /// An upstream over TCP answering every query with `rcode` and `marker`.
-    async fn tcp_upstream(rcode: u8, marker: &'static [u8]) -> SocketAddr {
-        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let at = upstream.local_addr().unwrap();
-        tokio::spawn(async move {
-            loop {
-                let (mut stream, _) = upstream.accept().await.unwrap();
-                let mut answer = read_message(&mut stream).await.unwrap().unwrap();
-                answer[2] |= 0x80;
-                answer[3] = 0x80 | rcode;
-                answer.extend_from_slice(marker);
-                write_message(&mut stream, &answer).await.unwrap();
-            }
-        });
-        at
-    }
-
-    /// An upstream that fails a query at once (as a public resolver may,
-    /// briefly, for a name it has not cached) is passed over for the next,
-    /// over UDP and TCP alike: a program asking the name server once gets
-    /// the next upstream's answer rather than the failure. A name that does
-    /// not exist is an answer; when every upstream fails, the guest gets
-    /// the last one's failure.
-    #[tokio::test]
-    async fn an_upstream_failing_a_query_is_passed_over_for_the_next() {
-        const SERVFAIL: u8 = 2;
-        const NXDOMAIN: u8 = 3;
-        const REFUSED: u8 = 5;
-        let asked = query(7, "example.com", TYPE_A);
-        for tcp in [false, true] {
-            let upstream = |rcode, marker| async move {
-                if tcp {
-                    tcp_upstream(rcode, marker).await
-                } else {
-                    udp_upstream(rcode, marker).await
-                }
-            };
-            let failing = upstream(SERVFAIL, b"failing").await;
-            let refusing = upstream(REFUSED, b"refusing").await;
-            let answering = upstream(0, b"answering").await;
-            let missing = upstream(NXDOMAIN, b"missing").await;
-
-            let server = server_of(&[], vec![failing, refusing, answering]);
-            let answer = server.answer(&asked, tcp).await.unwrap();
-            assert!(answer.ends_with(b"answering"), "tcp={tcp}");
-            assert_eq!(answer[3] & 0x0f, 0);
-
-            let server = server_of(&[], vec![missing, answering]);
-            let answer = server.answer(&asked, tcp).await.unwrap();
-            assert!(answer.ends_with(b"missing"), "tcp={tcp}");
-
-            let server = server_of(&[], vec![failing, refusing]);
-            let answer = server.answer(&asked, tcp).await.unwrap();
-            assert!(answer.ends_with(b"refusing"), "tcp={tcp}");
-            assert_eq!(&answer[..2], &[0, 7]);
-        }
     }
 
     #[tokio::test]
