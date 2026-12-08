@@ -278,6 +278,10 @@ export function RowList({
       </ul>
     );
   } else {
+    // Fact columns name themselves once, above the rows, where the columns
+    // show: every row repeating "Next run" and "Last run" was noise. The
+    // header shares the rows' grid, so each label sits over its column.
+    const labelled = columns.some((column) => !column.hideLabel);
     body = (
       <ul
         aria-label={label}
@@ -289,6 +293,24 @@ export function RowList({
         )}
         style={templateStyle}
       >
+        {labelled ? (
+          <li
+            aria-hidden="true"
+            data-slot="row-list-header"
+            className="col-span-full hidden min-w-0 grid-cols-subgrid items-end px-3 pb-1.5 text-2xs leading-4 text-fg-subtle @[640px]/list:grid"
+          >
+            <span />
+            {columns.map((column) => (
+              <span
+                key={column.id}
+                className={cn("min-w-0 truncate", column.align === "end" && "text-right")}
+              >
+                {column.hideLabel ? null : column.label}
+              </span>
+            ))}
+            <span />
+          </li>
+        ) : null}
         {children}
       </ul>
     );
@@ -971,12 +993,9 @@ export function ListRow({
                 {value ?? <span className="text-fg-subtle">-</span>}
               </span>
             ) : value == null ? null : (
+              // The list's header names the column; screen readers hear it here.
               <>
-                {column.hideLabel ? null : (
-                  <span className="block truncate text-2xs leading-4 text-fg-subtle">
-                    {column.label}
-                  </span>
-                )}
+                {column.hideLabel ? null : <span className="sr-only">{column.label} </span>}
                 <span className="block truncate text-xs leading-4.5 text-fg-muted">{value}</span>
               </>
             )}

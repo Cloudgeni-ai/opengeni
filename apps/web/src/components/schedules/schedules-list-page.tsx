@@ -27,6 +27,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
 import { markScheduledTaskAttentionSeen } from "@/components/rail/use-scheduled-task-attention";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { listViewState } from "@/lib/load-state";
@@ -155,7 +156,11 @@ export function SchedulesListPage({
   /** Show only the automations that post into this chat (from the chat header). */
   targetSessionId?: string;
 }) {
-  const { client, accessContext } = useAppContext();
+  const { client, accessContext, workspaces, managedSelfContext } = useAppContext();
+  // In a personal workspace everything is only yours: no chip needs to say so.
+  const currentWorkspace = workspaces?.find((row) => row.id === workspaceId) ?? null;
+  const personal =
+    currentWorkspace !== null && isPersonalWorkspace(currentWorkspace, managedSelfContext);
   const access = useScheduleAccess(workspaceId);
   const isAdmin = hasWorkspacePermission(accessContext, workspaceId, "workspace:admin");
   const go = useScheduleNavigation(workspaceId);
@@ -484,7 +489,7 @@ export function SchedulesListPage({
                     // Titles stay in fg; a paused automation says so in its switch and Next run.
                     title={task.name}
                     titleAddon={
-                      task.visibility === "private" ? (
+                      task.visibility === "private" && !personal ? (
                         <MetaChip icon={<LockIcon />}>Only me</MetaChip>
                       ) : undefined
                     }
