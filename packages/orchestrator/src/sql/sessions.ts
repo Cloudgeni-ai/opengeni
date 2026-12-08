@@ -22,11 +22,14 @@ export const ORCHESTRATOR_DISPATCH_CHANNEL = "opengeni_orchestrator_dispatch";
 export const ORCHESTRATOR_CANCEL_CHANNEL = "opengeni_orchestrator_cancel";
 /** The workflow-wake outbox has committed revisions to deliver. */
 export const ORCHESTRATOR_WAKE_OUTBOX_CHANNEL = "opengeni_orchestrator_wake_outbox";
+/** A pg-boss job is due on the queue in `taskQueue` (a start from a process without that lane). */
+export const ORCHESTRATOR_JOB_CHANNEL = "opengeni_orchestrator_job";
 export const ORCHESTRATOR_CHANNELS = [
   ORCHESTRATOR_WAKE_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_WAKE_OUTBOX_CHANNEL,
+  ORCHESTRATOR_JOB_CHANNEL,
 ] as const;
 export type OrchestratorChannel = (typeof ORCHESTRATOR_CHANNELS)[number];
 

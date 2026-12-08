@@ -3,6 +3,8 @@ import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@te
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
 import { rawRows, type Database } from "@opengeni/db";
+import { sendOrchestratorHint } from "../wake/hints";
+import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
@@ -454,7 +456,7 @@ export type OrchestratorWorkflowStatus = "RUNNING" | "COMPLETED" | "FAILED";
  */
 export class OrchestratorJobs {
   readonly schema: string;
-  private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
+  private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => boolean;
 
   constructor(
     readonly boss: PgBoss,
@@ -463,23 +465,34 @@ export class OrchestratorJobs {
       dbSchema: string;
       /**
        * A job became available on `lane` (at `startAfter` when it is delayed).
-       * Called after the job is committed; a worker process uses it to wake its
-       * own lane instead of waiting for the next poll.
+       * Called after the job is committed; a worker process wakes its own lane
+       * and returns true. Otherwise a due job sends a hint on
+       * ORCHESTRATOR_JOB_CHANNEL, which wakes that lane in the processes that
+       * run it (an API start, or a turn worker starting a control job).
        */
-      onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => void;
+      onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => boolean;
     },
   ) {
     this.schema = orchestratorJobsSchema(options.dbSchema);
     if (options.onStarted) this.onStarted = options.onStarted;
   }
 
+  private started(lane: OrchestratorJobLane, startAfter?: Date): void {
+    if (this.onStarted?.(lane, startAfter)) return;
+    // A delayed job waits for the other processes' polls.
+    if (startAfter && startAfter.getTime() > Date.now()) return;
+    sendOrchestratorHint(this.db, ORCHESTRATOR_JOB_CHANNEL, {
+      taskQueue: ORCHESTRATOR_JOB_QUEUES[lane],
+    });
+  }
+
   /**
-   * Tell this process's lane that a job of `workflowType` is available. For
+   * Tell the lane that a job of `workflowType` is available. For
    * a start made in the caller's transaction (startWorkflow with `tx`), which
    * does not wake the lane itself: call it after that transaction commits.
    */
   nudgeWorkflow(workflowType: string, startAfter?: Date): void {
-    this.onStarted?.(orchestratorWorkflowEntry(workflowType).lane, startAfter);
+    this.started(orchestratorWorkflowEntry(workflowType).lane, startAfter);
   }
 
   /**
@@ -529,7 +542,7 @@ export class OrchestratorJobs {
           ? await this.db.transaction(async (scoped) => await send(scoped))
           : await send(this.db);
     if (id === null) return "already_started";
-    if (tx === undefined) this.onStarted?.(found.lane, request.startAfter);
+    if (tx === undefined) this.started(found.lane, request.startAfter);
     return "started";
   }
 
@@ -587,7 +600,7 @@ export class OrchestratorJobs {
       });
       return true;
     });
-    if (started) this.onStarted?.(found.lane, request.startAfter);
+    if (started) this.started(found.lane, request.startAfter);
     return started ? "started" : "coalesced";
   }
 
@@ -658,7 +671,7 @@ export class OrchestratorJobs {
       }
       return true;
     });
-    if (advanced) this.onStarted?.(lane, outcome.startAfter);
+    if (advanced) this.started(lane, outcome.startAfter);
     return advanced;
   }
 

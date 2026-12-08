@@ -250,7 +250,13 @@ turn must never run twice and pg-boss has no fencing token (§6).
   delivered by one claim; serial runs would need a dedicated queue for one
   workflow type.
 - **Wakes.** A job a process starts or advances wakes that process's lane
-  after commit; other processes poll every 1–2 s when idle.
+  after commit. A due job for a lane the process does not run (an API start,
+  or a turn worker starting a control job) sends a hint on
+  `opengeni_orchestrator_job` instead, and the processes running that lane
+  fetch at once. The hint only triggers a normal fetch; without it, idle
+  lanes poll every 1–2 s. Measured on PostgreSQL 17, an API-started job with
+  a separate control worker went from start to handler in p50/p95 13/34 ms
+  (1,265/1,959 ms when only the idle poll found it).
 - **Crons.** The internal Temporal Schedules (file-upload reaper, session
   storage maintenance) become pg-boss crons with the same ids and periods
   when Postgres is primary, and the Temporal Schedules are deleted; they are

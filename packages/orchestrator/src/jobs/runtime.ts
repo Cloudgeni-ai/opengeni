@@ -1,5 +1,7 @@
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
+import { ORCHESTRATOR_JOB_CHANNEL } from "../sql/sessions";
+import type { OrchestratorNotificationSource } from "../wake/notifications";
 import {
   createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
@@ -76,6 +78,8 @@ export type PostgresJobsRuntimeOptions = {
   ) => Promise<void> | void;
   /** Idle poll interval; a local start or a busy lane polls sooner. */
   idlePollMs?: number;
+  /** The process's LISTEN connection: a job hint for one of this process's queues wakes its lane. */
+  notifications?: OrchestratorNotificationSource;
   /** Time in-flight steps get to finish on close before they are cancelled with WORKER_SHUTDOWN. */
   shutdownGraceMs?: number;
   nowMs?: () => number;
@@ -135,24 +139,32 @@ export async function openPostgresJobsRuntime(
   const nudges = new Map<OrchestratorJobLane, () => void>();
   const delayedWakes = new Set<ReturnType<typeof setTimeout>>();
   // A job this process committed wakes its own lane at once (or at its start
-  // time) instead of waiting for the idle poll; other processes keep polling.
-  // In-process only: no NOTIFY.
+  // time) instead of waiting for the idle poll. A job for a lane this process
+  // does not run sends a hint instead (OrchestratorJobs), which the lane's
+  // processes hear below.
   const wakeLane = (lane: OrchestratorJobLane, startAfter?: Date) => {
+    if (draining || !lanes.includes(lane)) return false;
     const nudge = nudges.get(lane);
-    if (!nudge) return;
+    if (!nudge) return false;
     const delayMs = startAfter ? startAfter.getTime() - Date.now() : 0;
     if (delayMs <= 0) {
       nudge();
-      return;
+      return true;
     }
-    if (draining || delayedWakes.size >= MAX_DELAYED_WAKES) return;
+    if (delayedWakes.size >= MAX_DELAYED_WAKES) return true;
     const timer = setTimeout(() => {
       delayedWakes.delete(timer);
       nudges.get(lane)?.();
     }, delayMs + DELAYED_WAKE_SLACK_MS);
     (timer as { unref?: () => void }).unref?.();
     delayedWakes.add(timer);
+    return true;
   };
+  const unsubscribe = options.notifications?.subscribe((event) => {
+    if (event.type !== "notification" || event.channel !== ORCHESTRATOR_JOB_CHANNEL) return;
+    const lane = lanes.find((candidate) => ORCHESTRATOR_JOB_QUEUES[candidate] === event.taskQueue);
+    if (lane && !draining) nudges.get(lane)?.();
+  });
   const clearDelayedWakes = () => {
     for (const timer of delayedWakes) clearTimeout(timer);
     delayedWakes.clear();
@@ -506,12 +518,14 @@ export async function openPostgresJobsRuntime(
     laneQueues: lanes.map((lane) => ORCHESTRATOR_JOB_QUEUES[lane]),
     drain: () => {
       draining = true;
+      unsubscribe?.();
       clearDelayedWakes();
       wakeAll();
     },
     close: () => {
       closed ??= (async () => {
         draining = true;
+        unsubscribe?.();
         clearDelayedWakes();
         wakeAll();
         await Promise.allSettled(loops);

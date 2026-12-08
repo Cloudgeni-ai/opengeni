@@ -141,6 +141,8 @@ export type OrchestratorWorkerHook = {
 export type OrchestratorWorkerRuntime = {
   readonly engines: OrchestratorEngines;
   readonly worker: OrchestratorWorkerHook;
+  /** The process's LISTEN connection while the engine runs (none through a transaction pooler). */
+  readonly notifications?: OrchestratorNotificationSource | undefined;
   /**
    * The worker's workflow signaler: session signals routed by ownership and,
    * when Temporal runs, everything else from `temporal()`. Without Temporal
@@ -511,6 +513,7 @@ async function createActiveOrchestratorWorkerRuntime(
   return {
     engines,
     worker,
+    notifications,
     createSignaler: async (temporalFactory) => {
       const temporal = engines.temporal ? await temporalFactory() : undefined;
       const sessions = createOrchestratorSessionSignals({
@@ -818,6 +821,9 @@ async function createDormantOrchestratorWorkerRuntime(
   return {
     get engines() {
       return active()?.engines ?? engines;
+    },
+    get notifications() {
+      return active()?.notifications;
     },
     worker,
     createSignaler: async (temporalFactory) => {

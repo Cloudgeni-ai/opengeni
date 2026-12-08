@@ -928,6 +928,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
+          notifications: orchestrator?.notifications,
         })
       : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
@@ -1045,6 +1046,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
+          notifications: dormantOrchestrator.notifications,
         });
         if (!jobs) return { close: async () => undefined };
         try {
