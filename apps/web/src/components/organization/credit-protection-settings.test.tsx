@@ -127,6 +127,48 @@ test("the unusual-spending switch saves only itself and keeps the threshold", as
   expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
 });
 
+test("the switch and the threshold saved together both apply, one after the other", async () => {
+  let stored = {
+    accountId: "org-a",
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: true,
+  };
+  const releases: (() => void)[] = [];
+  const update = mock(
+    (value: Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0]) =>
+      new Promise<typeof stored>((resolve) => {
+        releases.push(() => {
+          stored = { ...stored, ...value };
+          resolve(stored);
+        });
+      }),
+  );
+  await mount(
+    panel(
+      client({ getBillingAlertSettings: async () => stored, updateBillingAlertSettings: update }),
+    ),
+  );
+  // The threshold's save is still pending when the switch is clicked.
+  await change("Notify below (USD)", "30");
+  await click("Save alert threshold");
+  await act(async () => unusualSwitch()!.click());
+  expect(update.mock.calls).toEqual([
+    [{ accountId: "org-a", lowBalanceThresholdMicros: 30_000_000 }],
+  ]);
+  await act(async () => releases[0]!());
+  expect(update.mock.calls[1]).toEqual([{ accountId: "org-a", unusualSpendAlertsEnabled: false }]);
+  await act(async () => releases[1]!());
+  expect(stored).toMatchObject({
+    lowBalanceThresholdMicros: 30_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+  expect(
+    document.querySelector<HTMLInputElement>('input[aria-label="Notify below (USD)"]')?.value,
+  ).toBe("30");
+  expect(document.body.textContent).not.toContain("Couldn't save");
+});
+
 test("the unusual-spending switch is read-only without billing management and hidden on older servers", async () => {
   const update = mock(async () => {
     throw new Error("not allowed");

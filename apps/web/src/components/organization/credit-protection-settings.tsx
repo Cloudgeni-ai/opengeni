@@ -67,6 +67,20 @@ function AlertSettingsSection(props: {
     [props.client, props.accountId],
   );
   const resource = useBillingSettingsResource(props.accountId, load);
+  // The threshold and the switch change different settings, so one waits for
+  // the other's save instead of failing while it is pending.
+  const saves = useRef<Promise<unknown>>(Promise.resolve());
+  const saveAlerts = (
+    request: Omit<Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0], "accountId">,
+  ) => {
+    const next = saves.current.then(() =>
+      resource.save(() =>
+        props.client.updateBillingAlertSettings({ accountId: props.accountId, ...request }),
+      ),
+    );
+    saves.current = next.catch(() => undefined);
+    return next;
+  };
   return (
     <>
       <SettingsLoadFailure title="Couldn't load credit alerts" resource={resource} />
@@ -75,25 +89,11 @@ function AlertSettingsSection(props: {
           thresholdMicros={resource.data.lowBalanceThresholdMicros}
           canManage={props.canManageAlerts && !resource.denied}
           onSave={async (lowBalanceThresholdMicros) =>
-            (
-              await resource.save(() =>
-                props.client.updateBillingAlertSettings({
-                  accountId: props.accountId,
-                  lowBalanceThresholdMicros,
-                }),
-              )
-            ).lowBalanceThresholdMicros
+            (await saveAlerts({ lowBalanceThresholdMicros })).lowBalanceThresholdMicros
           }
           unusualSpendEnabled={resource.data.unusualSpendAlertsEnabled}
           onSaveUnusualSpend={async (unusualSpendAlertsEnabled) =>
-            (
-              await resource.save(() =>
-                props.client.updateBillingAlertSettings({
-                  accountId: props.accountId,
-                  unusualSpendAlertsEnabled,
-                }),
-              )
-            ).unusualSpendAlertsEnabled !== false
+            (await saveAlerts({ unusualSpendAlertsEnabled })).unusualSpendAlertsEnabled !== false
           }
         />
       ) : null}

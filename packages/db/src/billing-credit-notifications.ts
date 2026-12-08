@@ -483,11 +483,14 @@ export async function evaluateBillingCreditAlerts(
       due: boolean;
     }>(
       tx,
-      sql`select *,clock_timestamp()::text as now,
-      greatest(coalesce(checked_at,clock_timestamp()),
-        clock_timestamp()-${UNUSUAL_SPEND_MAX_LOOKBACK_HOURS}::int*interval '1 hour')::text as since,
-      checked_at is null or checked_at <= clock_timestamp()-interval '1 minute' as due
-      from billing_credit_alert_settings where account_id=${accountId}::uuid for update`,
+      // One clock reading, taken once the row is locked. A first sample
+      // starts at its whole millisecond, the end of the only hour it judges.
+      sql`select s.*,c.at::text as now,
+      greatest(coalesce(s.checked_at,date_trunc('milliseconds',c.at)),
+        c.at-${UNUSUAL_SPEND_MAX_LOOKBACK_HOURS}::int*interval '1 hour')::text as since,
+      s.checked_at is null or s.checked_at <= c.at-interval '1 minute' as due
+      from (select * from billing_credit_alert_settings where account_id=${accountId}::uuid for update) s
+      cross join lateral (select clock_timestamp() as at where s.account_id is not null) c`,
     );
     if (!state?.due) return [];
     const unusualEnabled = state.unusual_spend_alerts_enabled !== false;
