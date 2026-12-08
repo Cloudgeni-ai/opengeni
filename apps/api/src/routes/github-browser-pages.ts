@@ -213,12 +213,12 @@ export function githubSuccessHtml(
       "kubectl -n opengeni patch secret opengeni-runtime --type merge --patch-file /dev/stdin <<'EOF'",
       JSON.stringify({ stringData: kubernetesSettings }, null, 2),
       "EOF",
-      "kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \\",
-      "  deploy/opengeni-worker-turns deploy/opengeni-worker-control",
+      "kubectl -n opengeni rollout restart deployment \\",
+      "  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'",
     ].join("\n");
     return page(
       "GitHub App created",
-      `<h1>GitHub App created</h1><p>Run this where you manage the install to add the App to its settings (change <code>opengeni</code> if your release or namespace is named differently). It contains the App's private key, so don't share it. Then reload Opengeni and connect GitHub.</p>${copyableBlock("Command", escapeHtml(command))}`,
+      `<h1>GitHub App created</h1><p>Whoever runs the install runs this to add the App to its settings (change the namespace <code>opengeni</code> if yours differs). It contains the App's private key, so don't share it. Then reload Opengeni and connect GitHub.</p>${copyableBlock("Command", escapeHtml(command))}`,
     );
   }
   return page(

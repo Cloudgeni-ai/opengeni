@@ -171,6 +171,9 @@ in the cluster's VPC instead is not supported by this module yet.
   secret; within 5 minutes the machine applies it. Installs made with the
   earlier access key start again with no accounts after this upgrade, and
   their chats are not carried over.
+- GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
+  GitHub App's webhooks to it. Repositories still connect and agents still
+  work on them; events such as new pull requests don't reach Opengeni.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

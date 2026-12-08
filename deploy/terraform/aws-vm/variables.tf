@@ -32,7 +32,7 @@ variable "allowed_cidrs" {
 }
 
 variable "admin_email" {
-  description = "Your email address: the one account that may sign up, created with the setup code (setup_code_command). Not used with existing_control."
+  description = "Your email address: the one account that may sign up, created with the setup code (setup_code_command). It is also the only address that can sign in, so changing it later locks out the existing account. Not used with existing_control."
   type        = string
   default     = ""
 

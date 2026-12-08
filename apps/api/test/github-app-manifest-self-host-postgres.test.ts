@@ -152,6 +152,11 @@ describe("creating a self-hosted install's GitHub App (real PostgreSQL)", () => 
 
     const created = await request(app, owner, "POST");
     expect(created.status).toBe(200);
+    const stateCookie = created.headers
+      .getSetCookie()
+      .find((value) => value.startsWith("opengeni_github_state="))
+      ?.split(";", 1)[0];
+    expect(stateCookie).toBeDefined();
     const body = (await created.json()) as {
       state: string;
       manifest: { redirect_url: string; setup_url: string; callback_urls: string[] };
@@ -191,12 +196,22 @@ describe("creating a self-hosted install's GitHub App (real PostgreSQL)", () => 
       });
     }) as typeof fetch;
     try {
+      // Another browser (no state cookie) can't finish someone's flow.
+      expect(
+        (
+          await app.request(
+            `/v1/github/app-manifest/callback?code=c&state=${encodeURIComponent(body.state)}`,
+          )
+        ).status,
+      ).toBe(400);
       const page = await app.request(
         `/v1/github/app-manifest/callback?code=c&state=${encodeURIComponent(body.state)}`,
+        { headers: { cookie: stateCookie! } },
       );
       expect(page.status).toBe(200);
       const html = await page.text();
       expect(html).toContain("kubectl -n opengeni patch secret opengeni-runtime");
+      expect(html).toContain("rollout restart deployment");
       expect(html).toContain("opengeni-self-hosted");
     } finally {
       globalThis.fetch = realFetch;

@@ -162,6 +162,8 @@ else
   [ -s "$sec/setup-code" ] || openssl rand -hex 12 | tr -d '\n' >"$sec/setup-code"
   secret_put "$SETUP_CODE_SECRET" "$sec/setup-code"
 fi
+# The shared access key earlier versions used; nothing reads it any more.
+rm -f "$sec/access-key"
 if [ ! -s "$sec/nats-seed" ]; then
   docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen account -pubout >"$sec/nats-keys"
   sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"

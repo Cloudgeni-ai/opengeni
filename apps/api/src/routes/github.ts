@@ -592,10 +592,14 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
     ) {
       throw new HTTPException(400, { message: "invalid or expired GitHub manifest state" });
     }
+    // A managed install's callback is public: only the browser that started
+    // the flow (and holds its state cookie) may see the new App's settings, so
+    // nobody can hand an operator a link to an App they created themselves.
+    if (settings.productAccessMode === "managed") requireGitHubStateCookie(c, state);
     try {
       const conversion = await convertGitHubAppManifest(code);
       const envLines = envLinesFromGitHubManifestConversion(conversion);
-      setGitHubStateCookie(c, deps, state);
+      if (settings.productAccessMode !== "managed") setGitHubStateCookie(c, deps, state);
       return c.html(
         githubSuccessHtml(
           envLines,

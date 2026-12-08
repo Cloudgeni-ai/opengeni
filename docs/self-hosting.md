@@ -108,7 +108,7 @@ Run these on the VM, as a user that can use `sudo`.
 
    If `values.self-host.yaml` is missing, that release predates this guide:
    delete `opengeni-chart` and pull again with `--devel`, which takes the
-   newest build of the main branch instead.
+   newest canary chart (built from the main branch) instead.
 
 4. Write your settings to `my-values.yaml`. These two are the only required
    ones:
@@ -486,7 +486,9 @@ Before an upgrade, read the release notes for the new version on the
 [back up](#back-up).
 
 1. Delete `opengeni-chart` and download the new chart (step 3 of the
-   install; `--version <version>` picks a given one).
+   install; `--version <version>` picks a given one). If you installed a
+   canary chart with `--devel`, pass `--devel` again until a stable release
+   has the profile.
 2. Run the same install command (step 5). Always pass all three values
    files, in the same order: the chart refuses an upgrade that would leave
    out the profile and delete the database.

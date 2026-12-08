@@ -144,6 +144,9 @@ certificate with an instance identity token, so nothing is issued by hand.
   secret; within 5 minutes the machine applies it. Installs made with the
   earlier access key start again with no accounts after this upgrade, and
   their chats are not carried over.
+- GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
+  GitHub App's webhooks to it. Repositories still connect and agents still
+  work on them; events such as new pull requests don't reach Opengeni.
 - Hosts are fixed VMs, so add hosts by raising `host_count`. After a host
   reboots, its sandboxes are back in under a minute, but compute-control
   accepts the host again only about 2 minutes later. For autoscaled hosts
