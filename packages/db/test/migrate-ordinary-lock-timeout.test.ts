@@ -310,7 +310,9 @@ ALTER TABLE retry_blocked ADD COLUMN applied integer;`,
         const { sessions, body } = await sessionsUpgradeFixture(
           runner,
           prefix,
-          `\nSELECT pg_catalog.pg_advisory_xact_lock(${gate});`,
+          // Its own lock_timeout keeps the gate wait from timing out; a
+          // deadlock is still rerun.
+          `\nSET LOCAL lock_timeout = '30s';\nSELECT pg_catalog.pg_advisory_xact_lock(${gate});`,
         );
         await observer`SELECT pg_catalog.pg_advisory_lock(${gate})`;
         let migration: Promise<unknown> | undefined;

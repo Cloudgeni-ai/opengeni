@@ -419,12 +419,28 @@ function tableLocks(
       const from = table ? (relation(ts, i + 2)?.end ?? i + 4) : end;
       const actions = clauses(ts.slice(from, end));
       push(table, Math.max(...actions.map(alterActionMode)), "ALTER TABLE");
-      for (const fk of table ? droppedForeignKeys(schema, table.name, actions) : [])
+      const dropped = table ? droppedForeignKeys(schema, table.name, actions) : [];
+      for (const fk of dropped)
         push(
           known(fk.references),
           ACCESS_EXCLUSIVE,
           `ALTER TABLE … DROP of foreign key ${fk.name}`,
         );
+      // A foreign key the replay does not know may reference any table.
+      for (const c of actions)
+        if (at(c, 0, "DROP", "CONSTRAINT")) {
+          const k = at(c, 2, "IF", "EXISTS") ? 4 : 2;
+          if (
+            isName(c[k]) &&
+            /_fkey\d*$|_fk$/i.test(name(c[k]!)) &&
+            !dropped.some((fk) => fk.name === name(c[k]!))
+          )
+            push(
+              UNKNOWN_TABLE,
+              ACCESS_EXCLUSIVE,
+              `ALTER TABLE … DROP of foreign key ${name(c[k]!)}`,
+            );
+        }
       references(from, end);
     }
     if (word(ts[i], "LOCK")) {
@@ -518,9 +534,10 @@ function droppedForeignKeys(
 /**
  * Replay the foreign keys and indexes a statement creates or drops, so that a
  * later file's drop knows which tables it locks. Unnamed foreign keys get
- * PostgreSQL's <table>_<columns>_fkey name.
+ * PostgreSQL's <table>_<columns>_fkey name, truncated as PostgreSQL does. A DO
+ * block's static statements and dynamic SQL are replayed too.
  */
-function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
+function recordForeignKeysAndIndexes(ts: Token[], schema: Schema, procedural = false): void {
   const add = (table: string, fkName: string, fkColumns: string[], references: Relation | null) => {
     if (!references) return;
     const list = schema.foreignKeys.get(table) ?? [];
@@ -530,6 +547,19 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
     ]);
   };
   const bare = (table: string) => (JSON.parse(table) as string[]).at(-1)!;
+  /** PostgreSQL's makeObjectName: shorten the longer part until the name fits in 63 bytes. */
+  const autoName = (table: string, cols: string[]) => {
+    const name1 = bare(table);
+    const name2 = cols.join("_");
+    let chars1 = name1.length;
+    let chars2 = name2.length;
+    const available = 63 - (1 + "fkey".length + 1);
+    while (chars1 + chars2 > available) {
+      if (chars1 > chars2) chars1--;
+      else chars2--;
+    }
+    return `${name1.slice(0, chars1)}_${name2.slice(0, chars2)}_fkey`;
+  };
   /** One CREATE TABLE element or ALTER TABLE ADD action, without the ADD. */
   const element = (table: string, e: Token[]) => {
     let k = 0;
@@ -541,13 +571,7 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
     if (at(e, k, "FOREIGN", "KEY")) {
       const cols = columns(e, k + 2);
       const ref = e.findIndex((t, n) => n > k && word(t, "REFERENCES"));
-      if (ref >= 0)
-        add(
-          table,
-          constraint ?? `${bare(table)}_${cols.join("_")}_fkey`,
-          cols,
-          relation(e, ref + 1),
-        );
+      if (ref >= 0) add(table, constraint ?? autoName(table, cols), cols, relation(e, ref + 1));
       return;
     }
     if (constraint || ["PRIMARY", "UNIQUE", "CHECK", "EXCLUDE", "LIKE"].some((w) => word(e[k], w)))
@@ -559,10 +583,16 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
     const ref = e.findIndex((t, n) => n > k && word(t, "REFERENCES"));
     if (ref < 0) return;
     const named = word(e[ref - 2], "CONSTRAINT") && isName(e[ref - 1]) ? name(e[ref - 1]!) : null;
-    add(table, named ?? `${bare(table)}_${column}_fkey`, [column], relation(e, ref + 1));
+    add(table, named ?? autoName(table, [column]), [column], relation(e, ref + 1));
   };
   for (let i = 0; i < ts.length; i++) {
-    if (!commandStart(ts, i, false)) continue;
+    if (procedural && ts[i]!.kind === "literal" && !/^\d/.test(ts[i]!.value)) {
+      const text = ts[i]!.dollar ?? ts[i]!.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
+      if (/\b(?:CREATE|ALTER|DROP)\b/i.test(text))
+        recordForeignKeysAndIndexes(tokens(text), schema);
+      continue;
+    }
+    if (!commandStart(ts, i, procedural)) continue;
     const endAt = ts.findIndex((t, k) => k > i && t.value === ";");
     const end = endAt < 0 ? ts.length : endAt;
     if (word(ts[i], "CREATE")) {
@@ -608,6 +638,17 @@ function recordForeignKeysAndIndexes(ts: Token[], schema: Schema): void {
         if (at(c, 0, "RENAME", "CONSTRAINT") && isName(c[2]) && word(c[3], "TO") && isName(c[4]))
           for (const fk of schema.foreignKeys.get(table.name) ?? [])
             if (fk.name === name(c[2]!)) fk.name = name(c[4]!);
+        if (at(c, 0, "RENAME", "TO") && isName(c[2])) {
+          // The foreign keys, the references to it and its indexes follow the table.
+          const renamed = JSON.stringify([(JSON.parse(table.name) as string[])[0], name(c[2]!)]);
+          const own = schema.foreignKeys.get(table.name);
+          schema.foreignKeys.delete(table.name);
+          if (own) schema.foreignKeys.set(renamed, own);
+          for (const fks of schema.foreignKeys.values())
+            for (const fk of fks) if (fk.references === table.name) fk.references = renamed;
+          for (const [index, owner] of schema.indexTables)
+            if (owner === table.name) schema.indexTables.set(index, renamed);
+        }
       }
     }
     if (at(ts, i, "DROP", "TABLE")) {
@@ -901,7 +942,8 @@ function analyze(
   const upgrades = (prior: Held | undefined, mode: number) =>
     !!prior &&
     mode > prior.mode &&
-    ((prior.blocksWriters && mode >= EXCLUSIVE) || (prior.rowLocks && mode >= SHARE));
+    ((prior.blocksWriters && mode >= EXCLUSIVE) ||
+      (prior.rowLocks && prior.mode < SHARE && mode >= SHARE));
   const heldDescription = (prior: Held) =>
     prior.blocksWriters ? LOCK_MODE_NAMES[prior.mode] : "row locks";
   const hotLocksGoverned = !maintenance && ordinal >= HOT_TABLE_LOCKS_FROM_ORDINAL;
@@ -955,7 +997,7 @@ function analyze(
       const timeout = longLockTimeout(ts);
       if (timeout !== null && !longTimeout) longTimeout = { statement: number, value: timeout };
     }
-    if (!procedural) recordForeignKeysAndIndexes(ts, schema);
+    recordForeignKeysAndIndexes(ts, schema, procedural);
     if (procedural && !maintenance && ordinal >= MULTI_TABLE_POLICY_FROM_ORDINAL)
       for (const table of dynamicPolicyTargets(statement, ts)) {
         if (!table) {

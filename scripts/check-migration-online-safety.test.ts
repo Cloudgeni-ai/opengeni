@@ -561,8 +561,9 @@ $migration$;`;
     expect(analyzeMigrationOnlineSafety("README.md", violations["nonconcurrent-index"])).toEqual(
       [],
     );
+    // Replaying the whole history takes about 4 s on 4 vCPUs.
     expect(analyzeMigrationOnlineSafetyDirectory(MIGRATIONS_DIR)).toEqual([]);
-  });
+  }, 30_000);
 });
 
 describe("hot-table lock rules", () => {
@@ -744,6 +745,48 @@ $$;`;
     ).toEqual([]);
     // Trigger drops are covered by the table they name.
     expect(hotRules(`${fk}\nALTER TABLE projects DROP TRIGGER IF EXISTS t;`)).toEqual([]);
+    // An unknown foreign key may reference the held table.
+    expect(
+      hotRules(
+        "CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f();\nALTER TABLE d DROP CONSTRAINT IF EXISTS d_session_id_fkey;",
+      ),
+    ).toEqual(["hot-table-lock-upgrade"]);
+  });
+
+  test("the foreign key replay follows long names, DO blocks and renames", () => {
+    const trigger =
+      "CREATE TRIGGER t AFTER INSERT ON workspaces FOR EACH ROW EXECUTE FUNCTION f();";
+    const replayed = (...files: string[]) =>
+      analyzeMigrationOnlineSafetyDirectory(ledger(...files.map((sql) => rolling(sql))))
+        .filter((f) => f.rule.startsWith("hot-table-"))
+        .map((f) => `${f.file}:${f.statement}`);
+    // PostgreSQL truncates generated names to 63 bytes (as in 1594).
+    expect(
+      replayed(
+        "ALTER TABLE additional_organization_creation_receipts ADD COLUMN shared_workspace_id uuid REFERENCES workspaces(id);",
+        `${trigger}\nALTER TABLE additional_organization_creation_receipts DROP CONSTRAINT additional_organization_creation_recei_shared_workspace_id_fkey;`,
+      ),
+    ).toEqual(["5001_test.sql:2"]);
+    // Added in a DO block, then dropped by name (no _fkey suffix to go on).
+    expect(
+      replayed(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT 1) THEN ALTER TABLE c ADD CONSTRAINT c_ws FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID; END IF; END $$;",
+        `${trigger}\nALTER TABLE c DROP CONSTRAINT c_ws;`,
+      ),
+    ).toEqual(["5001_test.sql:2"]);
+    expect(
+      replayed(
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE c ADD CONSTRAINT c_ws FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID'; END $$;",
+        `${trigger}\nALTER TABLE c DROP CONSTRAINT c_ws;`,
+      ),
+    ).toEqual(["5001_test.sql:2"]);
+    // The foreign keys move with a renamed table.
+    expect(
+      replayed(
+        "ALTER TABLE c ADD CONSTRAINT c_ws FOREIGN KEY (w) REFERENCES workspaces(id) NOT VALID;\nALTER TABLE c RENAME TO d;",
+        `${trigger}\nALTER TABLE d DROP CONSTRAINT c_ws;`,
+      ),
+    ).toEqual(["5001_test.sql:2"]);
   });
 
   test("row locks deadlock with a later SHARE lock on the same table", () => {
@@ -762,6 +805,13 @@ $$;`;
       "SELECT id FROM sessions WHERE id = '1';",
     ])
       expect(hotRules(`${rows}\n${index}`)).toEqual([]);
+    // Once SHARE is held, no writer holds the table, so row changes cannot
+    // close a cycle with a later SHARE ROW EXCLUSIVE.
+    expect(
+      hotRules(
+        `${index}\nUPDATE sessions SET title = 'x' WHERE id = '1';\nCREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f();`,
+      ),
+    ).toEqual([]);
   });
 
   test("lock_timeout on hot tables stays within the bound", () => {
