@@ -294,6 +294,39 @@ test("workers count under their root origin and are marked as workers", async ()
       worker: true,
     });
   }
+
+  // A schedule an API-rooted agent created keeps that agent's chain for
+  // authority; its runs still start new requests, and so do their workers.
+  const apiSchedule = await started(grant, {
+    surface: "scheduled",
+    creator: "service",
+    context: via(api),
+  });
+  const apiScheduleWorker = await started(grant, {
+    surface: "agent",
+    creator: "service",
+    context: {
+      via: [
+        { kind: "agent", sessionId: api.session.id, turnId: api.turn.id },
+        { kind: "agent", sessionId: apiSchedule.session.id, turnId: apiSchedule.turn.id },
+      ],
+    },
+    parentSessionId: apiSchedule.session.id,
+  });
+  const apiScheduleContinuation = await laterTurn(apiScheduleWorker.turn.id, {
+    surface: "agent",
+    initiator_context: {},
+  });
+  for (const [turn, worker] of [
+    [apiSchedule.turn, false],
+    [apiScheduleWorker.turn, true],
+    [{ id: apiScheduleContinuation.id, sessionId: apiScheduleWorker.session.id }, true],
+  ] as const) {
+    expect(await stamped(grant.accountId, await modelDebit(grant, turn))).toEqual({
+      source: "schedule",
+      worker,
+    });
+  }
 });
 
 test("turns without a surface fall back to what they were admitted with", async () => {

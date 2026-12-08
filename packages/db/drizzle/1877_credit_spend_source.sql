@@ -73,9 +73,11 @@ DECLARE
     '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
   turn_key text;
   session_key text;
-  root_key text;
-  session_root_key text;
-  candidate text;
+  turn_uuid uuid;
+  turn_chain jsonb;
+  session_chain jsonb;
+  chain jsonb;
+  hop_ids uuid[];
   facts record;
   root_facts record;
   deleted_facts record;
@@ -141,16 +143,22 @@ BEGIN
       live := FOUND;
     END IF;
     IF live THEN
+      turn_uuid := turn_key::uuid;
       worker := coalesce(facts.worker, false);
-      IF worker THEN
-        root_session := facts.root_session_id;
-        IF jsonb_typeof(facts.session_context) = 'object'
-          AND jsonb_typeof(facts.session_context->'via') = 'array' THEN
-          session_root_key := facts.session_context->'via'->0->>'turnId';
+      -- A scheduled or automation turn starts its own request: it keeps its
+      -- creator's chain for authority, not as the origin of its spend.
+      IF (facts.surface IN ('scheduled', 'automation')
+          OR (facts.surface IS NULL AND facts.source = 'scheduled_task')) IS NOT TRUE THEN
+        IF worker THEN
+          root_session := facts.root_session_id;
+          IF jsonb_typeof(facts.session_context) = 'object'
+            AND jsonb_typeof(facts.session_context->'via') = 'array' THEN
+            session_chain := facts.session_context->'via';
+          END IF;
         END IF;
-      END IF;
-      IF jsonb_typeof(facts.context) = 'object' AND jsonb_typeof(facts.context->'via') = 'array' THEN
-        root_key := facts.context->'via'->0->>'turnId';
+        IF jsonb_typeof(facts.context) = 'object' AND jsonb_typeof(facts.context->'via') = 'array' THEN
+          turn_chain := facts.context->'via';
+        END IF;
       END IF;
     ELSIF turn_key ~ uuid_shape THEN
       -- A turn of a chat deleted before the debit settled (1871).
@@ -188,19 +196,25 @@ BEGIN
         root_session := session_facts.root_session_id;
         IF worker AND jsonb_typeof(session_facts.session_context) = 'object'
           AND jsonb_typeof(session_facts.session_context->'via') = 'array' THEN
-          session_root_key := session_facts.session_context->'via'->0->>'turnId';
+          session_chain := session_facts.session_context->'via';
         END IF;
       END IF;
     END IF;
 
-    -- The root request: the first turn of the debit turn's causal chain;
-    -- for a worker turn whose own chain names none (goal continuations,
-    -- internal updates), the chain its worker session was created with, which
-    -- names the turn that spawned it even when a schedule ran in a person's
-    -- chat.
-    FOREACH candidate IN ARRAY ARRAY[root_key, session_root_key] LOOP
-      CONTINUE WHEN candidate IS NULL OR candidate !~ uuid_shape
-        OR candidate IS NOT DISTINCT FROM turn_key;
+    -- The root request comes from the debit turn's causal chain or, for a
+    -- worker turn whose own chain names none (goal continuations, internal
+    -- updates), the chain its worker session was created with: the latest
+    -- scheduled or automation turn in it (a run starts a new request, even
+    -- one created by another chat's agent or inside a person's chat), else
+    -- the first visible turn. Chains hold at most 32 hops; one index probe
+    -- per hop.
+    FOREACH chain IN ARRAY ARRAY[turn_chain, session_chain] LOOP
+      CONTINUE WHEN chain IS NULL;
+      hop_ids := ARRAY(
+        SELECT CASE WHEN jsonb_typeof(hop.value) = 'object' AND hop.value->>'turnId' ~ uuid_shape
+          THEN (hop.value->>'turnId')::uuid END
+        FROM jsonb_array_elements(chain) WITH ORDINALITY AS hop(value, position)
+        ORDER BY hop.position);
       SELECT turn.surface, turn.source, turn.billing_origin, turn.initiator_kind,
           turn.initiating_human_subject_id AS human, turn.initiator_context AS context,
           session.site_id, session.root_session_id, session.root_session_id <> session.id AS worker,
@@ -210,7 +224,13 @@ BEGIN
         JOIN sessions session
           ON session.workspace_id = turn.workspace_id AND session.id = turn.session_id
         WHERE turn.workspace_id = NEW.workspace_id AND turn.account_id = NEW.account_id
-          AND turn.id = candidate::uuid;
+          AND turn.id = ANY (hop_ids) AND turn.id IS DISTINCT FROM turn_uuid
+        ORDER BY (turn.surface IN ('scheduled', 'automation')
+            OR (turn.surface IS NULL AND turn.source = 'scheduled_task')) IS TRUE DESC,
+          CASE WHEN (turn.surface IN ('scheduled', 'automation')
+              OR (turn.surface IS NULL AND turn.source = 'scheduled_task')) IS TRUE
+            THEN -array_position(hop_ids, turn.id) ELSE array_position(hop_ids, turn.id) END
+        LIMIT 1;
       IF FOUND THEN
         facts := root_facts;
         live := true;
