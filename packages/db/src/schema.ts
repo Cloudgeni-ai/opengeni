@@ -3917,7 +3917,7 @@ export const slackInteractionProgressDeliveries = pgTable(
 );
 
 // A direct message an agent sent to a person as the Slack bot (migration
-// 1901). A HOME row, with the bot connection; the sending chat may live in
+// 1920). A HOME row, with the bot connection; the sending chat may live in
 // another workspace sharing the bot. The person's name is captured when the
 // message is prepared; the conversation and thread once it is posted.
 export const slackBotDirectMessages = pgTable(
