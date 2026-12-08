@@ -176,6 +176,7 @@ type TurnRoutingWiringServices = RoutingWiringServices & {
 };
 
 export type RoutingWiringIds = {
+  hostSupport?: true;
   workspaceId: string;
   sessionId: string;
   resourceAccountId?: string;
@@ -1220,7 +1221,7 @@ export function wrapTurnBoxWithRouting(
         : {}),
     },
     readPointer: async () => {
-      if (!routingEnabled(settings)) {
+      if (ids.hostSupport || !routingEnabled(settings)) {
         return { activeSandboxId: null, activeEpoch: 0 };
       }
       const pointer = await readActiveSandbox(db, ids.workspaceId, ids.sessionId);
@@ -1502,6 +1503,7 @@ export function wrapLazyTurnBoxWithRouting(
       kind: "unprovisioned",
     },
     readPointer: async () => {
+      if (ids.hostSupport) return { activeSandboxId: null, activeEpoch: 0 };
       const pointer = await readActiveSandbox(db, ids.workspaceId, ids.sessionId);
       return pointer ?? { activeSandboxId: null, activeEpoch: 0 };
     },

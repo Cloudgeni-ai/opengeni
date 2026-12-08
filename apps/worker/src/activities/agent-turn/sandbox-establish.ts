@@ -108,6 +108,7 @@ import {
 } from "./sandbox-setup-agent-failure";
 import { sandboxStartupPhaseObserver } from "./sandbox-startup-phase";
 import { errorMessage } from "@opengeni/contracts/values";
+import { readFrozenHostSupportOrigins } from "@opengeni/contracts";
 
 export type SandboxRouteDeps = {
   input: RunAgentTurnInput;
@@ -230,10 +231,12 @@ export async function resolveSandboxRoute(deps: SandboxRouteDeps): Promise<Sandb
   // credential seeding and file downloads on the managed home of a chat whose
   // route names a Connected Machine, and the attempt would then be discarded the
   // moment the routing proxy saw the real pointer.
+  const hostSupport = readFrozenHostSupportOrigins(turn.initiatorContext).length > 0;
   const routingOn = routingEnabled(settings);
-  let activeSandboxPointer = routingOn
-    ? await readTurnRouteFact(() => readActiveSandbox(db, input.workspaceId, input.sessionId))
-    : null;
+  let activeSandboxPointer =
+    routingOn && !hostSupport
+      ? await readTurnRouteFact(() => readActiveSandbox(db, input.workspaceId, input.sessionId))
+      : null;
   // TURN-START RECONCILE (issue #341 invariant B / Shapes 1+2): a persisted
   // pointer whose target is STRUCTURALLY unestablishable at turn start would strand
   // EVERY op of this turn — reset it to the session HOME under the epoch fence +
@@ -244,7 +247,7 @@ export async function resolveSandboxRoute(deps: SandboxRouteDeps): Promise<Sandb
   // throws after its brief retry propagates — pointer untouched, no event, no box —
   // and the establish branch below reads only values that were actually loaded.
   let activeSandboxRecord: SandboxRecord | null = null;
-  if (routingOn) {
+  if (routingOn && !hostSupport) {
     const reconciled = await reconcileActiveSandboxPointer(
       db,
       {
@@ -305,10 +308,12 @@ export async function resolveSandboxRoute(deps: SandboxRouteDeps): Promise<Sandb
   // common path this is runSettings.sandboxBackend. A selfhosted home turn
   // that is NOT machine-primary falls back to the deployment cloud backend
   // so swap-away / flag-off degrade to a real group box.
-  const groupBoxBackend: Settings["sandboxBackend"] = !machinePrimary
-    ? (managedSessionGroupBackend(settings.sandboxBackend, runSettings.sandboxBackend) ??
-      runSettings.sandboxBackend)
-    : runSettings.sandboxBackend;
+  const groupBoxBackend: Settings["sandboxBackend"] = hostSupport
+    ? (managedSessionGroupBackend(settings.sandboxBackend, runSettings.sandboxBackend) ?? "none")
+    : !machinePrimary
+      ? (managedSessionGroupBackend(settings.sandboxBackend, runSettings.sandboxBackend) ??
+        runSettings.sandboxBackend)
+      : runSettings.sandboxBackend;
   // A machine-home chat with no machine selected, on a deployment without a
   // managed sandbox to fall back to, has nowhere to run. Say so plainly instead
   // of building a Connected Machine client that names no machine.
@@ -710,6 +715,9 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
               resourceAccountId: input.accountId,
+              ...(readFrozenHostSupportOrigins(turn.initiatorContext).length
+                ? { hostSupport: true }
+                : {}),
               ...(fileAuthoritySubjectId ? { resourceSubjectId: fileAuthoritySubjectId } : {}),
               personalMachineAttempt: {
                 accountId: input.accountId,
@@ -973,6 +981,9 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
               resourceAccountId: input.accountId,
+              ...(readFrozenHostSupportOrigins(turn.initiatorContext).length
+                ? { hostSupport: true }
+                : {}),
               ...(fileAuthoritySubjectId ? { resourceSubjectId: fileAuthoritySubjectId } : {}),
               personalMachineAttempt: {
                 accountId: input.accountId,
@@ -1432,6 +1443,9 @@ export async function bindLazySandboxProvisioner(
         workspaceId: input.workspaceId,
         sessionId: input.sessionId,
         resourceAccountId: input.accountId,
+        ...(readFrozenHostSupportOrigins(turn.initiatorContext).length
+          ? { hostSupport: true }
+          : {}),
         ...(fileAuthoritySubjectId ? { resourceSubjectId: fileAuthoritySubjectId } : {}),
         personalMachineAttempt: {
           accountId: input.accountId,

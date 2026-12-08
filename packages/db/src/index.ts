@@ -267,7 +267,11 @@ import {
   parseSessionRemovedRepositories,
   type SessionRemovedRepository,
 } from "@opengeni/contracts";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  WORKSPACE_OWNER_PERMISSIONS,
+  readFrozenHostSupportOrigins,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
 import {
@@ -1277,6 +1281,7 @@ import {
 import {
   contextForCausalTurn,
   contextWithFrozenCredentialRestrictions,
+  hostSupportOriginContext,
   creatorColumns,
   frozenInitiatorForCommandActor,
   frozenScheduledOccurrenceInitiator,
@@ -45865,6 +45870,7 @@ export async function acceptSessionHumanInputResponse(
     requestId: string;
     response: unknown;
     respondedBy: string;
+    hostSupportOrigin?: import("@opengeni/contracts").HostSupportOrigin;
     /** API-owned sign-in proof for Skill review and existing native secret answers. */
     canonicalHumanSession?: boolean;
     /** API-owned proof for saving a secret answer to Only me. Not a proof for any other card. */
@@ -45894,6 +45900,12 @@ export async function acceptSessionHumanInputResponse(
   // Opengeni's own secret approval cards wait on no turn; their answer is a
   // grant plus a machine input for the agent. `origin` never changes.
   if (await humanInputRequestIsSecretUseApprovalCard(db, input)) {
+    if (input.hostSupportOrigin) {
+      throw new HumanInputResponseValidationError(
+        "HUMAN_AUTH_REQUIRED",
+        "Only the owner can answer this request.",
+      );
+    }
     return await acceptSecretUseApprovalCardResponse(db, input);
   }
   const secretAnswers = input.expireOnly ? [] : (input.secretAnswers ?? []);
@@ -45989,6 +46001,7 @@ export async function acceptSessionHumanInputResponse(
           if (existing) {
             if (
               existing.type !== "user.humanInputResponse" ||
+              (existing.hostSupportOrigin?.id ?? null) !== (input.hostSupportOrigin?.id ?? null) ||
               (existing.payload as { requestId?: unknown }).requestId !== request.id
             ) {
               throw new Error("clientEventId belongs to a different session operation");
@@ -46297,6 +46310,17 @@ export async function acceptSessionHumanInputResponse(
             requestId: request.id,
           });
         }
+        if (!expired && input.hostSupportOrigin) {
+          await tx
+            .update(schema.sessionTurns)
+            .set({
+              initiatorContext: contextWithFrozenCredentialRestrictions(
+                turn.initiatorContext ?? {},
+                [hostSupportOriginContext(input.hostSupportOrigin)],
+              ),
+            })
+            .where(eq(schema.sessionTurns.id, turn.id));
+        }
         await applySessionResponseMcpCredentialUpdatesInTransaction(
           tx as unknown as Database,
           input,
@@ -46321,6 +46345,7 @@ export async function acceptSessionHumanInputResponse(
                 type: "user.humanInputResponse",
                 payload: { requestId: request.id, response, respondedByKind },
                 clientEventId: expired ? null : (input.clientEventId ?? null),
+                hostSupportOrigin: expired ? null : (input.hostSupportOrigin ?? null),
                 occurredAt: now,
               },
               "payload",
@@ -81921,6 +81946,7 @@ export async function materializeGoalContinuation(
             initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
             initiatorKind: schema.sessionTurns.initiatorKind,
             initiatorSubjectId: schema.sessionTurns.initiatorSubjectId,
+            initiatorContext: schema.sessionTurns.initiatorContext,
             xaiProviderAccountAuthoritySnapshot:
               schema.sessionTurns.xaiProviderAccountAuthoritySnapshot,
             claudeProviderAccountAuthoritySnapshot:
@@ -82093,6 +82119,12 @@ export async function materializeGoalContinuation(
                     goalId: decision.goal.id,
                     goalWakeRevision,
                     ...(causalTurn ? { causalTurnId: causalTurn.id } : {}),
+                    ...contextWithFrozenCredentialRestrictions({}, [
+                      causalTurn?.initiatorContext,
+                      goalRead.resumeHostSupportOrigins
+                        ? { hostSupportOrigins: goalRead.resumeHostSupportOrigins }
+                        : null,
+                    ]),
                     ...(causalTurn?.initiatingHumanSubjectId &&
                     personalConnectionDelegations.length > 0
                       ? {
@@ -82124,6 +82156,12 @@ export async function materializeGoalContinuation(
           )
           .returning();
         if (!update) throw new Error("Failed to create goal continuation update");
+        if (goalRead.resumeHostSupportOrigins) {
+          await tx
+            .update(schema.sessionGoals)
+            .set({ resumeHostSupportOrigins: null })
+            .where(eq(schema.sessionGoals.id, decision.goal.id));
+        }
         await copySubscriptionAuthorityCompatInTransaction(tx as unknown as Database, [
           { kind: "session_system_update", workspaceId: input.workspaceId, id: update.id },
         ]);
@@ -83827,6 +83865,8 @@ async function planInboxBatch(
 }
 
 export type ClaimSessionWorkForAttemptInput = {
+  /** Only an execution image enforcing support origin may claim its work. */
+  hostSupportProtocol?: 1;
   /** Internal worker-build declaration, never request-derived or universally
    * stamped by createDb. Only builds that always reconstruct the warning opt in. */
   filesystemDiscontinuityProtocol?: 1 | 2 | 3 | 4;
@@ -85313,7 +85353,8 @@ async function selectQueuedSessionClaimBatch(
       next.initiatorKind !== first.initiatorKind ||
       next.initiatorSubjectId !== first.initiatorSubjectId ||
       next.initiatingHumanSubjectId !== first.initiatingHumanSubjectId ||
-      stableJson(next.initiatorContext) !== stableJson(first.initiatorContext)
+      stableJson(publicInitiatorContext(next.initiatorContext)) !==
+        stableJson(publicInitiatorContext(first.initiatorContext))
     )
       break;
     batch.push(next);
@@ -85358,6 +85399,9 @@ export async function claimSessionWorkForAttempt(
     },
     async (scopedDb) =>
       await withSessionActivitySavepoint(scopedDb, async (tx) => {
+        if (input.hostSupportProtocol === 1) {
+          await tx.execute(sql`set local opengeni.host_support_protocol_v1 = '1'`);
+        }
         const deliverPendingUpdates = async (
           accountId: string,
           turnId: string,
@@ -85371,6 +85415,7 @@ export async function claimSessionWorkForAttempt(
             pendingEventSequenceBeforeOrAt?: number;
             commandOnlyMayRun?: boolean;
             receivingTurn?: typeof schema.sessionTurns.$inferSelect;
+            preserveAttemptAuthority?: boolean;
           } = {},
         ): Promise<{
           receiverContext: typeof schema.sessionTurns.$inferSelect | null;
@@ -85522,7 +85567,21 @@ export async function claimSessionWorkForAttempt(
           // read-fence advance) reuse this exact validation instead of parsing
           // the same payloads a second time.
           const parsedPayloadsById = new Map<string, SessionSystemUpdatePayload>();
+          const boundOrigins = options.preserveAttemptAuthority
+            ? new Set(
+                readFrozenHostSupportOrigins(options.receivingTurn?.initiatorContext).map(
+                  ({ id }) => id,
+                ),
+              )
+            : null;
           for (const update of updates) {
+            // An already-claimed attempt must not receive new authority after
+            // binding its tool credentials. Leave that input for the next claim.
+            if (
+              boundOrigins &&
+              readFrozenHostSupportOrigins(update.lineage).some(({ id }) => !boundOrigins.has(id))
+            )
+              continue;
             // A kind or payload this image cannot parse is a bounded, visible
             // condition, never an endless re-peek: mark that one row failed
             // and record `unrecognized_kind` on the timeline; the rest of the
@@ -86400,6 +86459,7 @@ export async function claimSessionWorkForAttempt(
                 {
                   pendingEventSequenceBeforeOrAt,
                   receivingTurn: activeTurn,
+                  preserveAttemptAuthority: true,
                 },
               );
               await persistDeliveredUpdateBatch(delivered, session.accountId, activeTurn.id);
@@ -86777,6 +86837,10 @@ export async function claimSessionWorkForAttempt(
               workspaceId,
               sessionId,
             );
+            const supportOrigins = readFrozenHostSupportOrigins(latestStarted?.initiatorContext);
+            if (supportOrigins.length) {
+              compactionInitiator.context.hostSupportOrigins = supportOrigins;
+            }
             const [effectivePolicy] = await withEffectiveSessionPolicy(
               tx as unknown as Database,
               workspaceId,
@@ -88067,6 +88131,12 @@ export async function claimSessionWorkForAttempt(
             version: sql`${schema.sessionTurns.version} + 1`,
             startedAt: now,
             updatedAt: now,
+            initiatorContext: contextWithFrozenCredentialRestrictions(
+              queuedTurnRow?.initiatorContext ?? {},
+              [...waitingMessages, ...queuedBatch.slice(0, -1)].map(
+                (member) => member.initiatorContext,
+              ),
+            ),
           })
           .where(
             and(eq(schema.sessionTurns.workspaceId, workspaceId), eq(schema.sessionTurns.id, id)),
@@ -88230,7 +88300,20 @@ export async function claimSessionWorkForAttempt(
           .where(
             and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
           );
-        return { action: "claimed", turn: mapSessionTurnForExecution(row) };
+        const inboxContext = contextWithFrozenCredentialRestrictions(
+          row.initiatorContext ?? {},
+          delivered.updates.map((update) => update.lineage),
+        );
+        if (inboxContext !== row.initiatorContext) {
+          await tx
+            .update(schema.sessionTurns)
+            .set({ initiatorContext: inboxContext })
+            .where(eq(schema.sessionTurns.id, row.id));
+        }
+        return {
+          action: "claimed",
+          turn: mapSessionTurnForExecution({ ...row, initiatorContext: inboxContext }),
+        };
       }),
   );
 }
@@ -97601,6 +97684,20 @@ async function enqueueChildLifecycleNoticeOutboxTx(
     ...(route?.via ?? session),
     parentSessionId: targetSessionId,
   });
+  const childTurnId = typeof input.lineage?.turnId === "string" ? input.lineage.turnId : null;
+  const [childTurn] = childTurnId
+    ? await tx
+        .select({ initiatorContext: schema.sessionTurns.initiatorContext })
+        .from(schema.sessionTurns)
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, workspaceId),
+            eq(schema.sessionTurns.sessionId, session.id),
+            eq(schema.sessionTurns.id, childTurnId),
+          ),
+        )
+        .limit(1)
+    : [];
   const routeLineage =
     route && route.targetSessionId !== session.parentSessionId
       ? {
@@ -97648,7 +97745,10 @@ async function enqueueChildLifecycleNoticeOutboxTx(
             sourceId: session.id,
             summary: input.summary,
             payload: noticePayload,
-            lineage: { ...authority.lineage, ...routeLineage, ...(input.lineage ?? {}) },
+            lineage: contextWithFrozenCredentialRestrictions(
+              { ...authority.lineage, ...routeLineage, ...(input.lineage ?? {}) },
+              [authority.initiatorContext, childTurn?.initiatorContext],
+            ),
             personalConnectionDelegations: authority.personalConnectionDelegations,
             mcpAccountBindings: authority.mcpAccountBindings,
             xaiProviderAccountAuthoritySnapshot: authority.xaiProviderAccountAuthoritySnapshot,
@@ -99381,6 +99481,7 @@ export async function enqueueCapabilitySetupContinuation(
         },
         lineage: {
           causalTurnId: context.id,
+          ...contextWithFrozenCredentialRestrictions({}, [context.initiatorContext]),
           ...(human && personalConnectionDelegations.length > 0
             ? { connectionAuthoritySubjectId: human }
             : {}),
@@ -100217,6 +100318,7 @@ async function sameSessionCausalAuthorityTx(
     subscriptionAuthority: frozenSubscriptionAuthorityV2(turn.subscriptionAuthority),
     lineage: {
       causalTurnId: turn.id,
+      ...contextWithFrozenCredentialRestrictions({}, [turn.initiatorContext]),
       ...(human && personalConnectionDelegations.length > 0
         ? { connectionAuthoritySubjectId: human }
         : {}),
@@ -101099,7 +101201,7 @@ function mapSessionSystemUpdate(
     payload: SessionSystemUpdatePayload.parse(
       fromPostgresLosslessJson(row.payload, row.payloadCodecVersion),
     ),
-    lineage: row.lineage,
+    lineage: publicInitiatorContext(row.lineage),
     state: row.state as SessionSystemUpdateState,
     deliveredTurnId: row.deliveredTurnId,
     deliveredHistoryItemId: row.deliveredHistoryItemId,
@@ -101434,6 +101536,7 @@ export async function acceptSessionApprovalDecision(
     workspaceId: string;
     sessionId: string;
     subjectId: string;
+    hostSupportOrigin?: import("@opengeni/contracts").HostSupportOrigin;
     payload: Record<string, unknown>;
     /** Validated/encrypted by the API; never copied into the decision event. */
     mcpCredentialUpdates?: UpdateSessionMcpServerCredentialsInput[];
@@ -101495,6 +101598,7 @@ export async function acceptSessionApprovalDecision(
             );
             if (
               existing.type !== "user.approvalDecision" ||
+              (existing.hostSupportOrigin?.id ?? null) !== (input.hostSupportOrigin?.id ?? null) ||
               existingPayload.approvalId !== payload.approvalId ||
               existingPayload.decision !== payload.decision
             ) {
@@ -101724,6 +101828,20 @@ export async function acceptSessionApprovalDecision(
           }
         }
         payload = approvalDecisionPayloadWithAnswer(pendingApproval, payload);
+        if (input.hostSupportOrigin) {
+          if (liveTurn.activeAttemptId !== null || liveTurn.status !== "requires_action") {
+            return approvalConflict(sessionStatus, "not_pending");
+          }
+          await tx
+            .update(schema.sessionTurns)
+            .set({
+              initiatorContext: contextWithFrozenCredentialRestrictions(
+                liveTurn.initiatorContext ?? {},
+                [hostSupportOriginContext(input.hostSupportOrigin)],
+              ),
+            })
+            .where(eq(schema.sessionTurns.id, liveTurn.id));
+        }
         if (input.interactionIntervention) {
           const expectedInteractionDecision =
             input.interactionIntervention.outcome === "completed" ? "approve" : "reject";
@@ -101796,6 +101914,7 @@ export async function acceptSessionApprovalDecision(
                 type: "user.approvalDecision",
                 payload,
                 clientEventId: input.clientEventId ?? null,
+                hostSupportOrigin: input.hostSupportOrigin ?? null,
               },
               "payload",
               "payloadCodecVersion",
@@ -104060,6 +104179,12 @@ function sessionRemovedRepositoriesProjection(
   return removedRepositories.length > 0 ? { removedRepositories } : {};
 }
 
+function publicInitiatorContext(context: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.hasOwn(context, "hostSupportOrigins")) return context;
+  const { hostSupportOrigins: _private, ...rest } = context;
+  return rest;
+}
+
 function mapSessionTurn(row: typeof schema.sessionTurns.$inferSelect): SessionTurn {
   return {
     id: row.id,
@@ -104090,7 +104215,7 @@ function mapSessionTurn(row: typeof schema.sessionTurns.$inferSelect): SessionTu
       row.initiatorSubjectId,
       row.initiatorContext ?? {},
     ),
-    initiatorContext: row.initiatorContext ?? {},
+    initiatorContext: publicInitiatorContext(row.initiatorContext ?? {}),
     personalConnections: parsedPersonalConnectionDelegations(
       row.personalConnectionDelegations,
       `session_turns:${row.workspaceId}:${row.sessionId}:${row.id}`,
@@ -104112,6 +104237,7 @@ function mapSessionTurnForExecution(
 ): SessionTurnForExecution {
   return {
     ...mapSessionTurn(row),
+    initiatorContext: row.initiatorContext ?? {},
     mcpAccountBindings: parseAcceptedMcpAccountBindings(row.mcpAccountBindings),
     initiatingHumanSubjectId: row.initiatingHumanSubjectId ?? null,
     scheduledTaskRunId: row.scheduledTaskRunId ?? null,

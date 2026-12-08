@@ -63,7 +63,7 @@ describe("session proxy real PostgreSQL", () => {
       await shared?.release();
     });
 
-    async function fixture() {
+    async function fixture(sessionPermissions: Permission[] = VIEWER_PERMISSIONS) {
       const [account] = await shared.admin`
         insert into managed_accounts (name) values ('Session proxy PostgreSQL') returning id`;
       const accountId = String(account!.id);
@@ -74,7 +74,7 @@ describe("session proxy real PostgreSQL", () => {
         name: "Host service",
         prefix: "test",
         keyHash: createHash("sha256").update(token).digest("hex"),
-        permissions: [...VIEWER_PERMISSIONS, "members:manage", "account:admin"],
+        permissions: [...sessionPermissions, "members:manage", "account:admin"],
       });
       const app = createApp({
         settings: testSettings({
@@ -85,7 +85,7 @@ describe("session proxy real PostgreSQL", () => {
         }),
         db: db.db,
         bus: new MemoryEventBus(),
-        workflowClient: {} as never,
+        workflowClient: { requestSessionWorkflowWakeDispatch: async () => {} } as never,
         managedAuth: null,
         objectStorage: null,
       });
@@ -102,7 +102,7 @@ describe("session proxy real PostgreSQL", () => {
       const user = crypto.randomUUID();
       const identity = await service.addExternalWorkspaceMember(workspace.id, {
         identity: { externalId: user, source: SOURCE },
-        permissions: VIEWER_PERMISSIONS,
+        permissions: sessionPermissions,
         operationId: crypto.randomUUID(),
       });
       const actor = service.asUser(user, { source: SOURCE });
@@ -113,8 +113,79 @@ describe("session proxy real PostgreSQL", () => {
         baseUrl: PRODUCT,
         fetch: (input, init) => handler(new Request(input, init)),
       });
-      return { accountId, workspace, key, requests, service, identity, actor, browser };
+      return {
+        accountId,
+        workspace,
+        key,
+        requests,
+        service,
+        identity,
+        actor,
+        browser,
+        handler,
+        app,
+        user,
+        token,
+      };
     }
+
+    test("the relay accepts support provenance only from the trusted hook", async () => {
+      const f = await fixture([...VIEWER_PERMISSIONS, "sessions:control"]);
+      const session = await createSession(db.db, {
+        accountId: f.accountId,
+        workspaceId: f.workspace.id,
+        initialMessage: "seed",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        createdBy: { kind: "subject", subjectId: f.identity.subjectId },
+      });
+      const trusted = createSessionProxyHandler(f.service, {
+        resolve: () => ({ workspaceId: f.workspace.id, user: f.user, source: SOURCE }),
+        beforeForwardMessage: () => ({ origin: { kind: "host_support", id: "attested-only" } }),
+      });
+      const path = `/v1/workspaces/${f.workspace.id}/sessions/${session.id}/events`;
+      const send = (url: string, key = crypto.randomUUID(), headers?: Record<string, string>) =>
+        new Request(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-opengeni-host-support-origin": "spoofed",
+            ...headers,
+          },
+          body: JSON.stringify({
+            type: "user.message",
+            clientEventId: key,
+            payload: { text: "Hello", origin: { kind: "host_support", id: "spoofed" } },
+          }),
+        });
+      const forged = await f.handler(send(`${PRODUCT}${path}/host-support`));
+      expect(forged.ok).toBe(false);
+      const arbitraryApiKey = await f.app.request(
+        send(`${API}${path}/host-support`, undefined, { authorization: `Bearer ${f.token}` }),
+      );
+      expect(arbitraryApiKey.ok).toBe(false);
+
+      for (const [handler, expectedOrigin] of [
+        [f.handler, null],
+        [trusted, { kind: "host_support", id: "attested-only" }],
+      ] as const) {
+        const key = crypto.randomUUID();
+        const response = await handler(send(`${PRODUCT}${path}`, key));
+        const body = await response.text();
+        expect({ status: response.status, body: response.ok ? "accepted" : body }).toEqual({
+          status: 202,
+          body: "accepted",
+        });
+        expect(body).not.toContain("attested-only");
+        const [event] =
+          await shared.admin`select host_support_origin from session_events where session_id = ${session.id} and client_event_id = ${key}`;
+        expect(event?.host_support_origin).toEqual(expectedOrigin);
+      }
+    }, 180_000);
 
     test("empty external access inventory still yields real proxy config and viewer capability", async () => {
       const f = await fixture();

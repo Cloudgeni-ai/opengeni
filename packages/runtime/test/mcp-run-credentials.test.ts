@@ -33,6 +33,31 @@ function material(url = target.url, expiresAt?: string) {
 }
 
 describe("attempt-local MCP credentials", () => {
+  test("support product calls cannot use static headers or unexpiring grants", () => {
+    let now = new Date("2026-09-30T08:00:00Z").getTime();
+    const credentials = new RunMcpCredentials([target], {
+      requireAttestedHeaders: true,
+      now: () => now,
+    });
+    const owner = {
+      headers: {
+        Authorization: "Bearer owner",
+        "x-static-key": "owner",
+        "mcp-session-id": "protocol",
+      },
+    };
+    expect(() => credentials.requestInit(target, target.url, owner)).toThrow(/renewal required/);
+    credentials.replace(material());
+    expect(() => credentials.requestInit(target, target.url, owner)).toThrow(/renewal required/);
+    credentials.replace(material(target.url, "2026-09-30T08:01:00Z"));
+    const headers = new Headers(credentials.requestInit(target, target.url, owner)?.headers);
+    expect(headers.get("authorization")).toBe(secret);
+    expect(headers.get("x-static-key")).toBeNull();
+    expect(headers.get("mcp-session-id")).toBe("protocol");
+    now += 60_000;
+    expect(() => credentials.requestInit(target, target.url, owner)).toThrow(/renewal required/);
+  });
+
   test("native connection targets never enter provider selection or credential ownership", () => {
     const native = {
       ...target,

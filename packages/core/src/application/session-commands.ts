@@ -87,6 +87,7 @@ export type HumanSessionCommandContext = {
   workspaceId: string;
   sessionId: string;
   subjectId: string;
+  hostSupportOrigin?: import("@opengeni/contracts").HostSupportOrigin;
   /** See AgentSessionCommandContext.authorizationSurface. */
   authorizationSurface?: SessionAuthorizationSurface;
 };
@@ -896,7 +897,11 @@ export async function steerHumanQueuePrompt(
           controlEtag: input.controlEtag ?? null,
           ...(input.interrupt === true ? { interrupt: true } : {}),
           ...(input.together?.length ? { together: input.together } : {}),
-          actor: { type: "human", subjectId: context.subjectId },
+          actor: {
+            type: "human",
+            subjectId: context.subjectId,
+            ...(context.hostSupportOrigin ? { hostSupportOrigin: context.hostSupportOrigin } : {}),
+          },
           operationKey: input.clientEventId,
           controlLockTimeoutMs: workspaceControlRequestLockTimeoutMs(),
         }),
@@ -975,7 +980,11 @@ export async function controlHumanSessionWorkstreamWithOutcome(
           accountId: context.accountId,
           workspaceId: context.workspaceId,
           sessionId: context.sessionId,
-          actor: { type: "human", subjectId: context.subjectId },
+          actor: {
+            type: "human",
+            subjectId: context.subjectId,
+            ...(context.hostSupportOrigin ? { hostSupportOrigin: context.hostSupportOrigin } : {}),
+          },
           operationKey: input.clientEventId,
           action: input.action,
           reason: input.reason ?? null,

@@ -26,6 +26,11 @@ import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
+import {
+  HOST_SUPPORT_MUTATION_SUFFIX,
+  HOST_SUPPORT_ORIGIN_HEADER,
+  HostSupportOrigin,
+} from "@opengeni/contracts";
 import { SessionMessageSearchRequest, sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
 import {
   GitHubRepositoryUnavailableError,
@@ -392,6 +397,7 @@ import { requireAiProcessingConsent } from "./ai-processing-consent";
 import { HTTPException } from "hono/http-exception";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import {
+  externalAttributionForAuthorization,
   getManagedAuthRequestActorEpoch,
   hasPermission,
   requireAccessGrant,
@@ -411,6 +417,7 @@ import {
   SessionTenancyManagedHumanRequiredError,
   SessionTenancyPersistenceOutcomeUnknownError,
   type ResolvedSessionAuthorization,
+  type AccessGrantAuthorization,
 } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { SessionRetryConflictError } from "@opengeni/db";
@@ -591,8 +598,46 @@ function requireViewerLifecyclePermission(grant: AccessGrant): void {
   });
 }
 
+function readHostSupportOrigin(
+  c: Context,
+  authorization: AccessGrantAuthorization,
+): HostSupportOrigin | undefined {
+  const tagged = c.req.path.endsWith(HOST_SUPPORT_MUTATION_SUFFIX);
+  const id = c.req.header(HOST_SUPPORT_ORIGIN_HEADER);
+  if (!tagged && id === undefined) return undefined;
+  if (!tagged || !externalAttributionForAuthorization(authorization, authorization.grant)) {
+    throw new HTTPException(403, { message: "Support origin requires the host relay." });
+  }
+  const parsed = HostSupportOrigin.safeParse({ kind: "host_support", id });
+  if (!parsed.success) throw new HTTPException(422, { message: "Invalid support origin." });
+  return parsed.data;
+}
+
+function denySupportCredentialRotation(
+  origin: HostSupportOrigin | undefined,
+  updates: unknown[] | undefined,
+): void {
+  if (origin && updates?.length) {
+    throw new HTTPException(422, {
+      message: "Support inputs need attempt-scoped tool credentials.",
+    });
+  }
+}
+
 export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const { settings, db, bus, workflowClient, objectStorage } = deps;
+  const supportMutation = <Path extends string>(
+    path: Path,
+    handler: (c: Context<any, Path>) => Promise<Response>,
+  ) => {
+    app.post(path, handler);
+    app.post(
+      `${path}${HOST_SUPPORT_MUTATION_SUFFIX}`,
+      handler as (
+        c: Context<any, `${Path}${typeof HOST_SUPPORT_MUTATION_SUFFIX}`>,
+      ) => Promise<Response>,
+    );
+  };
   const channelAServices = {
     db,
     settings,
@@ -884,7 +929,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   };
   app.use("/v1/workspaces/:workspaceId/sessions/:sessionId/*", authorizeSessionHttp);
   // Turn usage is the product server's billing data, never a relayed browser's.
-  for (const route of ["events", "events/stream", "turns"]) {
+  for (const route of ["events", "events/host-support", "events/stream", "turns"]) {
     app.use(
       `/v1/workspaces/:workspaceId/sessions/:sessionId/${route}`,
       stripCreditUsageForRelayedBrowsers,
@@ -4854,33 +4899,44 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/queue/:turnId/steer", async (c) => {
-    await requireAiProcessingConsent(c, deps);
-    const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
-    const sessionId = c.req.param("sessionId");
-    await assertSessionExists(db, workspaceId, sessionId);
-    const payload = await parseRequestJson(c, SteerSessionQueueItemRequest);
-    try {
-      const response = await steerHumanQueuePrompt(
+  supportMutation(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/queue/:turnId/steer",
+    async (c) => {
+      await requireAiProcessingConsent(c, deps);
+      const workspaceId = c.req.param("workspaceId");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
         deps,
-        {
-          accountId: grant.accountId,
-          workspaceId,
-          sessionId,
-          subjectId: grant.subjectId,
-        },
-        c.req.param("turnId"),
-        payload,
+        workspaceId,
+        "sessions:control",
       );
-      return c.json({
-        ...response,
-        snapshot: projectQueueSnapshot(response.snapshot, sessionId, relatedSessionAccessFor(c)),
-      });
-    } catch (error) {
-      return commandConflictResponse(c, error);
-    }
-  });
+      const grant = authorization.grant;
+      const hostSupportOrigin = readHostSupportOrigin(c, authorization);
+      const sessionId = c.req.param("sessionId");
+      await assertSessionExists(db, workspaceId, sessionId);
+      const payload = await parseRequestJson(c, SteerSessionQueueItemRequest);
+      try {
+        const response = await steerHumanQueuePrompt(
+          deps,
+          {
+            accountId: grant.accountId,
+            workspaceId,
+            sessionId,
+            subjectId: grant.subjectId,
+            ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
+          },
+          c.req.param("turnId"),
+          payload,
+        );
+        return c.json({
+          ...response,
+          snapshot: projectQueueSnapshot(response.snapshot, sessionId, relatedSessionAccessFor(c)),
+        });
+      } catch (error) {
+        return commandConflictResponse(c, error);
+      }
+    },
+  );
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/queue/:turnId/delete", async (c) => {
     const workspaceId = c.req.param("workspaceId");
@@ -5039,9 +5095,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/retry", async (c) => {
+  supportMutation("/v1/workspaces/:workspaceId/sessions/:sessionId/retry", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const grant = authorization.grant;
+    const hostSupportOrigin = readHostSupportOrigin(c, authorization);
     await requireAiProcessingConsent(c, deps);
     const parsed = parseRequestBody(SessionRetryRequest, await c.req.json().catch(() => null), {
       status: 400,
@@ -5049,7 +5112,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     });
     try {
       return c.json(
-        await retryFailedSession(deps, grant, workspaceId, c.req.param("sessionId"), parsed),
+        await retryFailedSession(
+          deps,
+          grant,
+          workspaceId,
+          c.req.param("sessionId"),
+          parsed,
+          hostSupportOrigin,
+        ),
       );
     } catch (error) {
       if (error instanceof SessionRetryConflictError)
@@ -5058,9 +5128,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/control", async (c) => {
+  supportMutation("/v1/workspaces/:workspaceId/sessions/:sessionId/control", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const grant = authorization.grant;
+    const hostSupportOrigin = readHostSupportOrigin(c, authorization);
     if (workspaceControlUtf8Bytes(grant.subjectId) > WORKSPACE_CONTROL_ACTOR_MAX_BYTES) {
       throw new HTTPException(400, {
         message: "workspace-control actor is too large",
@@ -5072,6 +5149,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       message: "invalid session control request",
     });
     if (parsed.action === "resume") await requireAiProcessingConsent(c, deps);
+    else if (hostSupportOrigin)
+      throw new HTTPException(422, { message: "Expected a support resume." });
     try {
       const response = await controlHumanSessionWorkstream(
         deps,
@@ -5080,6 +5159,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           workspaceId,
           sessionId,
           subjectId: grant.subjectId,
+          ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
         },
         parsed,
       );
@@ -5096,7 +5176,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     }
   });
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/steer", async (c) => {
+  supportMutation("/v1/workspaces/:workspaceId/sessions/:sessionId/steer", async (c) => {
     await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -5106,6 +5186,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       "sessions:control",
     );
     const grant = authorization.grant;
+    const hostSupportOrigin = readHostSupportOrigin(c, authorization);
     const sessionId = c.req.param("sessionId");
     await assertSessionExists(db, workspaceId, sessionId);
     const payload = parseRequestBody(
@@ -5114,6 +5195,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       { status: 422, message: "invalid steer request" },
     );
     let result: Awaited<ReturnType<typeof acceptSessionUserMessage>>;
+    denySupportCredentialRotation(hostSupportOrigin, payload.mcpCredentialUpdates);
     try {
       result = await withSiteCommandOrigin(c, grant, () =>
         acceptSessionUserMessage(deps, grant, workspaceId, sessionId, {
@@ -5131,6 +5213,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             ? { personalResourceAttachment: payload.personalResourceAttachment }
             : {}),
           authorization,
+          ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
           // `steer_or_send` is resolved atomically with turn state inside
           // the prompt transaction.
           delivery: payload.delivery ?? "steer",
@@ -5149,37 +5232,43 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     return c.json(result, 202);
   });
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/composer-draft/submit", async (c) => {
-    await requireAiProcessingConsent(c, deps);
-    const workspaceId = c.req.param("workspaceId");
-    const authorization = await requireAccessGrantAuthorization(
-      c,
-      deps,
-      workspaceId,
-      "sessions:control",
-    );
-    const grant = authorization.grant;
-    const sessionId = c.req.param("sessionId");
-    await assertSessionExists(db, workspaceId, sessionId);
-    const payload = parseRequestBody(
-      SubmitComposerDraftRequest,
-      await c.req.json().catch(() => null),
-    );
-    let result: Awaited<ReturnType<typeof submitComposerDraftForRequest>>;
-    try {
-      result = await withSiteCommandOrigin(c, grant, () =>
-        submitComposerDraftForRequest(deps, grant, workspaceId, sessionId, payload, {
-          authorization,
-        }),
+  supportMutation(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/composer-draft/submit",
+    async (c) => {
+      await requireAiProcessingConsent(c, deps);
+      const workspaceId = c.req.param("workspaceId");
+      const authorization = await requireAccessGrantAuthorization(
+        c,
+        deps,
+        workspaceId,
+        "sessions:control",
       );
-    } catch (error) {
-      return commandConflictResponse(c, error);
-    }
-    recordAcceptedApiAdmission(deps.observability, result);
-    return c.json(result, 202);
-  });
+      const grant = authorization.grant;
+      const hostSupportOrigin = readHostSupportOrigin(c, authorization);
+      const sessionId = c.req.param("sessionId");
+      await assertSessionExists(db, workspaceId, sessionId);
+      const payload = parseRequestBody(
+        SubmitComposerDraftRequest,
+        await c.req.json().catch(() => null),
+      );
+      let result: Awaited<ReturnType<typeof submitComposerDraftForRequest>>;
+      denySupportCredentialRotation(hostSupportOrigin, payload.mcpCredentialUpdates);
+      try {
+        result = await withSiteCommandOrigin(c, grant, () =>
+          submitComposerDraftForRequest(deps, grant, workspaceId, sessionId, payload, {
+            authorization,
+            ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
+          }),
+        );
+      } catch (error) {
+        return commandConflictResponse(c, error);
+      }
+      recordAcceptedApiAdmission(deps.observability, result);
+      return c.json(result, 202);
+    },
+  );
 
-  app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/events", async (c) => {
+  supportMutation("/v1/workspaces/:workspaceId/sessions/:sessionId/events", async (c) => {
     await requireAiProcessingConsent(c, deps);
     const workspaceId = c.req.param("workspaceId");
     const authorization = await requireAccessGrantAuthorization(
@@ -5189,11 +5278,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       "sessions:control",
     );
     const grant = authorization.grant;
+    const hostSupportOrigin = readHostSupportOrigin(c, authorization);
     const sessionId = c.req.param("sessionId");
     const event = parseRequestBody(ClientSessionEvent, await c.req.json().catch(() => null), {
       status: 422,
       message: "invalid session event",
     });
+    denySupportCredentialRotation(hostSupportOrigin, event.payload.mcpCredentialUpdates);
     const refinedOperation =
       event.type === "user.approvalDecision"
         ? "session.approval.write"
@@ -5230,6 +5321,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               ? { personalResourceAttachment: event.payload.personalResourceAttachment }
               : {}),
             authorization,
+            ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
             ...(event.payload.controlEtag !== undefined
               ? { controlEtag: event.payload.controlEtag }
               : {}),
@@ -5287,6 +5379,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           payload,
           mcpCredentialUpdates,
           clientEventId: event.clientEventId ?? null,
+          ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
         });
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("Unknown session MCP server")) {
@@ -5354,6 +5447,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           respondedByKind: childRequiresActionRespondedByKindForGrant(grant),
           clientEventId: event.clientEventId ?? null,
           mcpCredentialUpdates,
+          ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
         });
       } catch (error) {
         if (error instanceof Error && error.message.startsWith("Unknown session MCP server")) {
@@ -5413,6 +5507,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       }
       return c.json(accepted.event, accepted.action === "completed" ? 200 : 202);
     }
+    throw new HTTPException(422, { message: "Unsupported session event." });
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/human-input-requests", async (c) => {
@@ -6729,8 +6824,17 @@ export function sessionAuthorizationOperationForHttp(
   const marker = `/sessions/${sessionId}`;
   const markerAt = pathname.indexOf(marker);
   if (markerAt < 0) return null;
-  const suffix = pathname.slice(markerAt + marker.length);
+  const rawSuffix = pathname.slice(markerAt + marker.length);
+  const tagged = rawSuffix.endsWith(HOST_SUPPORT_MUTATION_SUFFIX);
+  const suffix = tagged ? rawSuffix.slice(0, -HOST_SUPPORT_MUTATION_SUFFIX.length) : rawSuffix;
   const verb = method.toUpperCase();
+  if (
+    tagged &&
+    (verb !== "POST" ||
+      !/^\/(?:events|steer|composer-draft\/submit|control|retry|queue\/[^/]+\/steer)$/.test(suffix))
+  ) {
+    return null;
+  }
 
   if (suffix === "") {
     if (verb === "GET") return "session.read";

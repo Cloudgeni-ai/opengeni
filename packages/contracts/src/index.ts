@@ -4562,9 +4562,35 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
+/** An opaque, host-attested support identity. The kind fixes its device ceiling. */
+export const HostSupportOrigin = /* @__PURE__ */ defineSchema(() =>
+  z.strictObject({
+    kind: z.literal("host_support"),
+    id: z
+      .string()
+      .min(1)
+      .max(256)
+      .regex(/^[A-Za-z0-9._~:-]+$/),
+  }),
+);
+export type HostSupportOrigin = z.infer<typeof HostSupportOrigin>;
+export const HOST_SUPPORT_MUTATION_SUFFIX = "/host-support";
+export const HOST_SUPPORT_ORIGIN_HEADER = "x-opengeni-host-support-origin";
+export const HOST_SUPPORT_DEVICE_REFUSAL =
+  "Support turns can't use Connected Machines or attached Chrome.";
+
+/** Only use this with server-frozen turn context, not browser-supplied JSON. */
+export function readFrozenHostSupportOrigins(
+  context: TurnInitiatorContext | null | undefined,
+): HostSupportOrigin[] {
+  if (!context || !Object.hasOwn(context, "hostSupportOrigins")) return [];
+  return z.array(HostSupportOrigin).nonempty().parse(context.hostSupportOrigins);
+}
+
 const reservedServiceTurnInitiatorContextKeys = new Set([
   "backfill",
   "credentialRestriction",
+  "hostSupportOrigins",
   "label",
   "provenanceError",
   "opengeniSiteAuthConnectionId",

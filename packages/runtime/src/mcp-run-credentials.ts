@@ -39,6 +39,7 @@ export class RunMcpCredentials {
   #managed = new Set<string>();
   readonly #targets: readonly RunMcpCredentialTarget[];
   readonly #signal: AbortSignal | undefined;
+  readonly #requireAttestedHeaders: boolean;
   #remoteTargets: readonly RunMcpCredentialTarget[] | undefined;
   readonly #now: () => number;
   #closed = false;
@@ -46,12 +47,13 @@ export class RunMcpCredentials {
 
   constructor(
     targets: readonly RunMcpCredentialTarget[],
-    options: { signal?: AbortSignal; now?: () => number } = {},
+    options: { signal?: AbortSignal; now?: () => number; requireAttestedHeaders?: true } = {},
   ) {
     this.#targets = targets
       .filter((target) => !target.connectionRef)
       .map(({ id, url }) => ({ id, url }));
     this.#signal = options.signal;
+    this.#requireAttestedHeaders = options.requireAttestedHeaders === true;
     this.#now = options.now ?? Date.now;
     this.#signal?.addEventListener("abort", this.#onAbort, { once: true });
   }
@@ -104,7 +106,10 @@ export class RunMcpCredentials {
         expiry === null
           ? (material?.expiresAt?.getTime() ?? null)
           : Math.min(expiry, material?.expiresAt?.getTime() ?? Infinity);
-      if (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= this.#now())) {
+      if (
+        (this.#requireAttestedHeaders && expiresAt === null) ||
+        (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= this.#now()))
+      ) {
         skipped += 1;
         retained.add(id);
         continue;
@@ -184,12 +189,16 @@ export class RunMcpCredentials {
   }
 
   has(id: string): boolean {
-    return this.#managed.has(id);
+    return (
+      this.#managed.has(id) ||
+      (this.#requireAttestedHeaders &&
+        (this.#remoteTargets ?? this.#targets).some((target) => target.id === id))
+    );
   }
 
   assertAvailable(id: string): void {
     this.#assertOpen();
-    if (!this.#managed.has(id)) return;
+    if (!this.has(id)) return;
     const entry = this.#entries.get(id);
     if (!entry || (entry.expiresAt !== null && entry.expiresAt <= this.#now())) {
       throw new RunMcpCredentialError("MCP authentication unavailable: provider renewal required");
@@ -227,9 +236,22 @@ export class RunMcpCredentials {
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
+    if (this.#requireAttestedHeaders) {
+      // Static product headers may belong to a different person. Retain only
+      // transport protocol fields and replace all authentication with this attempt's grant.
+      const protocol = new Set([
+        "accept",
+        "content-type",
+        "mcp-protocol-version",
+        "mcp-session-id",
+        "last-event-id",
+      ]);
+      for (const name of [...headers.keys()]) if (!protocol.has(name)) headers.delete(name);
+    }
     for (const [name, value] of Object.entries(entry.headers)) headers.set(name, value);
     return {
       ...init,
+      ...(this.#requireAttestedHeaders ? { redirect: "error" as const } : {}),
       headers,
       ...(this.#signal
         ? {

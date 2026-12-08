@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
 import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { HOST_SUPPORT_DEVICE_REFUSAL, readFrozenHostSupportOrigins } from "@opengeni/contracts";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
@@ -4679,6 +4680,13 @@ export function registerBrowserSessionRoutes(
       if (authorized.status === "rejected") throw authorized.reason;
       if (sourceRead.status === "rejected") throw sourceRead.reason;
       const sourceAuthorization = authorized.value;
+      if (
+        (record.session.placement?.kind === "connected_machine" ||
+          record.session.placement?.kind === "attached_device") &&
+        sourceAuthorization?.actor.kind === "agent_attempt" &&
+        readFrozenHostSupportOrigins(sourceAuthorization.actor.initiatorContext).length
+      )
+        throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
       stages?.mark("authorize");
       let sourceSession: Session | null = sourceRead.value;
       if (record.session.placement?.kind === "connected_machine") {

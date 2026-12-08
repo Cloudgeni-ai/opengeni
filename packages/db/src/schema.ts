@@ -10074,6 +10074,10 @@ export const sessionGoals = pgTable(
     noProgressStreak: integer("no_progress_streak").notNull().default(0),
     maxAutoContinuations: integer("max_auto_continuations"), // per-goal override; a configured settings cap (if any) remains the hard ceiling
     lastContinuationTurnId: uuid("last_continuation_turn_id"),
+    // Private ceiling for the preexisting goal obligation released by a support Resume.
+    resumeHostSupportOrigins: jsonb("resume_host_support_origins").$type<
+      import("@opengeni/contracts").HostSupportOrigin[]
+    >(),
     versionAtLastContinuation: integer("version_at_last_continuation"),
     // Postgres owns the continuation obligation. Terminal settlement advances
     // wakeRevision in the same transaction that makes the session idle;
@@ -10365,6 +10369,9 @@ export const sessionEvents = pgTable(
     payload: losslessJsonb("payload").$type<unknown>().notNull().default({}),
     payloadCodecVersion: losslessCodecVersion("payload_codec_version"),
     clientEventId: text("client_event_id"),
+    // Private host attestation for this input; never included in the event payload.
+    hostSupportOrigin:
+      jsonb("host_support_origin").$type<import("@opengeni/contracts").HostSupportOrigin>(),
     producerId: text("producer_id"),
     producerSeq: integer("producer_seq"),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),

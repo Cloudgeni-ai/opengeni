@@ -162,6 +162,7 @@ export async function parentOutboxAuthorityTx(
   if (personalConnectionDelegations.length > 0 && !human)
     throw new Error("Child notice lost its parent connection authority subject");
   return {
+    initiatorContext: turn?.initiatorContext,
     personalConnectionDelegations,
     mcpAccountBindings,
     xaiProviderAccountAuthoritySnapshot: xai.snapshot,

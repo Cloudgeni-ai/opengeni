@@ -12,6 +12,8 @@
 // over the events bus) lives here, not in the leaf (which stays db-free).
 
 import { sandboxLifecycleTransitionWaitMs, type Settings } from "@opengeni/config";
+import { HOST_SUPPORT_DEVICE_REFUSAL } from "@opengeni/contracts";
+import { HTTPException } from "hono/http-exception";
 import { appendSessionCommandOutput } from "@opengeni/db/session-command-output";
 import {
   createProviderCommandRetainer,
@@ -159,6 +161,7 @@ export type ChannelARoutingServices = {
  * rechecked before every routed operation like the worker's turn path.
  */
 export type ChannelAMachineAuthority = {
+  hostSupport?: true;
   subjectId: string | null;
   /** Only browser.end/computer.end: preserve the owner's existing cleanup access. */
   ownerCleanup?: boolean;
@@ -187,6 +190,7 @@ export async function resolveChannelAMachineConnection(
   },
   authority: ChannelAMachineAuthority,
 ): Promise<EnrollmentRecord | null> {
+  if (authority.hostSupport) throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
   const attempt = authority.personalMachineAttempt;
   const ownAccess = authority.subjectId
     ? {
@@ -231,6 +235,7 @@ export async function getChannelAMachineSandbox(
   authority: ChannelAMachineAuthority,
   sandboxId: string,
 ) {
+  if (authority.hostSupport) throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
   if (authority.personalMachineAttempt) {
     return await getSandboxForAttempt(
       db,
@@ -837,7 +842,10 @@ export function wrapChannelABoxWithRouting(
         : {}),
     },
     readPointer: async () => {
-      if (!routingEnabled(settings)) {
+      if (
+        !routingEnabled(settings) ||
+        (ids.machineAuthority && (await resolveMachineAuthority()).hostSupport)
+      ) {
         return { activeSandboxId: null, activeEpoch: 0 };
       }
       const pointer = await readActiveSandbox(db, ids.workspaceId, ids.sessionId);

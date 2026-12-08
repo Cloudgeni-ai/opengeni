@@ -1,5 +1,6 @@
 import {
   metadataWithTurnExecutionPolicyV1,
+  type HostSupportOrigin,
   type SessionRetryRequest,
   type SessionRetryResponse,
   SessionRetryResponse as SessionRetryResponseSchema,
@@ -26,6 +27,17 @@ import {
   updateSessionCommandReceiptResult,
   SessionCommandIdempotencyError,
 } from "./session-control";
+import {
+  contextWithFrozenCredentialRestrictions,
+  hostSupportOriginContext,
+} from "./turn-initiator";
+
+function retryRequestHash(
+  request: SessionRetryRequest,
+  origin: HostSupportOrigin | undefined,
+): string {
+  return canonicalSessionCommandHash(origin ? { ...request, hostSupportOrigin: origin } : request);
+}
 
 export class SessionRetryConflictError extends Error {
   constructor(
@@ -51,6 +63,7 @@ export async function getSessionRetryReceiptInTransaction(
     sessionId: string;
     subjectId: string;
     request: SessionRetryRequest;
+    hostSupportOrigin?: HostSupportOrigin;
   },
 ): Promise<SessionRetryResponse | null> {
   const [receipt] = await db
@@ -68,7 +81,7 @@ export async function getSessionRetryReceiptInTransaction(
     )
     .limit(1);
   if (!receipt) return null;
-  if (receipt.canonicalRequestHash !== canonicalSessionCommandHash(input.request))
+  if (receipt.canonicalRequestHash !== retryRequestHash(input.request, input.hostSupportOrigin))
     throw new SessionCommandIdempotencyError();
   return { ...SessionRetryResponseSchema.parse(receipt.result), outcome: "replayed" };
 }
@@ -99,6 +112,7 @@ async function retryFailedSessionInTransaction(
     subjectId: string;
     request: SessionRetryRequest;
     executionPolicy: TurnExecutionPolicyV1;
+    hostSupportOrigin?: HostSupportOrigin;
   },
   sessionEffectiveSandboxRecoveryBlocked: EffectiveSandboxRecoveryBlocked,
 ): Promise<SessionRetryResponse & { eventIds: string[] }> {
@@ -119,7 +133,7 @@ async function retryFailedSessionInTransaction(
     actor: { type: "human", subjectId: input.subjectId },
     action: "session.retry",
     operationKey: request.clientEventId,
-    canonicalRequestHash: canonicalSessionCommandHash(request),
+    canonicalRequestHash: retryRequestHash(request, input.hostSupportOrigin),
   });
   if (reserved.replay)
     return {
@@ -288,6 +302,13 @@ async function retryFailedSessionInTransaction(
       reasoningEffort: policy.reasoningEffort,
       latencyMode: policy.latencyMode,
       metadata: metadataWithTurnExecutionPolicyV1(retryMetadata, policy),
+      ...(input.hostSupportOrigin
+        ? {
+            initiatorContext: contextWithFrozenCredentialRestrictions(turn.initiatorContext ?? {}, [
+              hostSupportOriginContext(input.hostSupportOrigin),
+            ]),
+          }
+        : {}),
     })
     .where(eq(schema.sessionTurns.id, turn.id));
   const events = await db
@@ -301,6 +322,7 @@ async function retryFailedSessionInTransaction(
             sessionId,
             sequence: session.lastSequence + 1,
             type: "turn.recovery.requested",
+            hostSupportOrigin: input.hostSupportOrigin ?? null,
             turnId: turn.id,
             turnGeneration: turn.executionGeneration,
             turnAssociation: "current",

@@ -1,4 +1,9 @@
-import type { AccessGrant } from "@opengeni/contracts";
+import {
+  HOST_SUPPORT_DEVICE_REFUSAL,
+  readFrozenHostSupportOrigins,
+  type AccessGrant,
+} from "@opengeni/contracts";
+import { HTTPException } from "hono/http-exception";
 import { requireLiveAgentAttemptAuthorization, type ApiRouteDeps } from "@opengeni/core";
 import type { AttachedBrowserViewer } from "@opengeni/db";
 
@@ -19,6 +24,9 @@ export async function attachedBrowserViewer(
     const callerSessionId = grant.metadata?.["sessionId"];
     if (typeof callerSessionId === "string") {
       const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, callerSessionId);
+      if (readFrozenHostSupportOrigins(actor.initiatorContext).length) {
+        throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
+      }
       subjectId = actor.initiatingHumanSubjectId ?? grant.subjectId;
     }
   }

@@ -402,6 +402,14 @@ still cannot send `mcpCredentialUpdates` itself. With `modelSelection: false`
 the proxy reports `modelSelection: false` in the client config, and
 `SessionConversation` hides its model picker.
 
+For staff working inside a user's chat, the trusted hook can instead return
+`origin: { kind: "host_support", id: supportOccurrenceId }` for send, steer,
+composer submit, approval, human-input answer, resume, retry and queue steer.
+Do not combine it with `mcpCredentialUpdates`; use the workspace's renewable
+credential provider for per-attempt MCP headers. See [host support in a user's
+chat](../../docs/product-integration.md#host-support-in-a-users-chat) for
+causal inheritance, device access, and revocation requirements.
+
 Opengeni adds each user to the workspace on their first request (see
 [External users](#external-users-asuser)), with `workspace:read`,
 `sessions:create`, `sessions:read`, `sessions:control`, `files:upload`,

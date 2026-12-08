@@ -7,6 +7,7 @@ import type {
   SessionTurn,
   ToolRef,
 } from "@opengeni/contracts";
+import { readFrozenHostSupportOrigins } from "@opengeni/contracts";
 import type { Settings } from "@opengeni/config";
 import { getSessionRootId, type Database } from "@opengeni/db";
 import {
@@ -154,15 +155,17 @@ export async function bindRunCredentialResolver(
         },
       )
     : null;
-  const resolver =
-    workspaceResolver ??
-    (input.effectiveSandboxBackend === "none"
-      ? undefined
-      : input.connectionCredentials?.runCredentials);
+  const support = readFrozenHostSupportOrigins(input.turn.initiatorContext).length > 0;
+  const resolver = support
+    ? workspaceResolver
+    : (workspaceResolver ??
+      (input.effectiveSandboxBackend === "none"
+        ? undefined
+        : input.connectionCredentials?.runCredentials));
   // The workspace's AWS role adds to whichever provider applies; it never
   // replaces it.
   const awsRoleResolver =
-    input.settings && input.effectiveSandboxBackend !== "none"
+    !support && input.settings && input.effectiveSandboxBackend !== "none"
       ? await workspaceAwsRoleResolver(input.db, input.settings, {
           accountId: input.accountId,
           workspaceId: input.workspaceId,

@@ -282,6 +282,37 @@ async function sameHumanSenderLineage(grant: {
 }
 
 describe("durable structured human input", () => {
+  test("a host support answer resumes only its parked turn with the frozen origin", async () => {
+    const { grant, session, requestId, turn } = await freezeRequest();
+    const hostSupportOrigin = { kind: "host_support" as const, id: "support-answer" };
+    const accepted = await acceptSessionHumanInputResponse(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      sessionId: session.id,
+      requestId,
+      response: {
+        outcome: "answered",
+        answers: [{ questionId: "environment", values: ["staging"] }],
+      },
+      respondedBy: grant.subjectId,
+      clientEventId: crypto.randomUUID(),
+      hostSupportOrigin,
+    });
+    if (accepted.action !== "accepted") throw new Error("support answer was not accepted");
+    const resumed = await claimSessionWorkForAttempt(client.db, grant.workspaceId!, {
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      hostSupportProtocol: 1,
+      trigger: { kind: "approval", triggerEventId: accepted.event.id },
+    });
+    expect(resumed).toMatchObject({
+      action: "claimed",
+      turn: { id: turn.id, initiatorContext: { hostSupportOrigins: [hostSupportOrigin] } },
+    });
+  });
   test.each([
     [undefined, false],
     [undefined, true],

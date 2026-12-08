@@ -19,6 +19,7 @@ import {
 } from "@opengeni/config";
 import {
   agentCapabilityEnabled,
+  HOST_SUPPORT_DEVICE_REFUSAL,
   type SandboxBackend,
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
   isSecretReferenceError,
@@ -102,6 +103,7 @@ export type FleetReadinessHold = {
 };
 
 export type FleetContext = {
+  hostSupport?: true;
   accountId: string;
   workspaceId: string;
   subjectId?: string;
@@ -144,6 +146,7 @@ export async function buildFleetContextForSession(
     subjectId?: string;
     attemptAuthority?: FleetContext["attemptAuthority"];
     commandAttempt?: FleetContext["commandAttempt"];
+    hostSupport?: true;
   },
 ): Promise<FleetContext> {
   const session = await requireSession(deps.db, ctx.workspaceId, ctx.sessionId);
@@ -153,6 +156,7 @@ export async function buildFleetContextForSession(
     ...(ctx.subjectId ? { subjectId: ctx.subjectId } : {}),
     ...(ctx.attemptAuthority ? { attemptAuthority: ctx.attemptAuthority } : {}),
     ...(ctx.commandAttempt ? { commandAttempt: ctx.commandAttempt } : {}),
+    ...(ctx.hostSupport ? { hostSupport: true as const } : {}),
     sessionId: ctx.sessionId,
     sessionBackend: session.sandboxBackend,
     sessionGroupId: session.sandboxGroupId,
@@ -505,7 +509,7 @@ export async function listFleet(
     // The session's own group box (the default/home sandbox; null active pointer ==
     // this box). A session/group row is not provider existence. Online requires a
     // warm lease, observed provider existence, and verified workspace readiness.
-    const groupActive = pointer.activeSandboxId === null;
+    const groupActive = ctx.hostSupport === true || pointer.activeSandboxId === null;
     const groupLease = await readLease(db, ctx.workspaceId, ctx.sessionGroupId);
     // A warm lease is no proof it can start commands: a host handing it off
     // refuses to wake it for a while.
@@ -566,18 +570,20 @@ export async function listFleet(
 
   // The workspace's first-class selfhosted sandboxes (enrolled machines). Probe
   // each for liveness; a missing enrollment is offline.
-  const legacySandboxes = await listSandboxes(db, ctx.workspaceId);
-  const enrollments = await listEnrollments(
-    db,
-    ctx.subjectId
-      ? {
-          accountId: ctx.accountId,
-          workspaceId: ctx.workspaceId,
-          subjectId: ctx.subjectId,
-        }
-      : ctx.workspaceId,
-    { status: "active" },
-  );
+  const legacySandboxes = ctx.hostSupport ? [] : await listSandboxes(db, ctx.workspaceId);
+  const enrollments = ctx.hostSupport
+    ? []
+    : await listEnrollments(
+        db,
+        ctx.subjectId
+          ? {
+              accountId: ctx.accountId,
+              workspaceId: ctx.workspaceId,
+              subjectId: ctx.subjectId,
+            }
+          : ctx.workspaceId,
+        { status: "active" },
+      );
   const enrollmentById = new Map(enrollments.map((enrollment) => [enrollment.id, enrollment]));
   const scopedSandboxes: SandboxRecord[] = enrollments.flatMap((enrollment) =>
     enrollment.sandboxId
@@ -885,6 +891,8 @@ async function resolveTarget(
     }
     return { ok: true, targetSandboxId: null };
   }
+  if (ctx.hostSupport)
+    return { ok: false, reason: HOST_SUPPORT_DEVICE_REFUSAL, code: "unsupported_backend_context" };
   return await resolveNamedSandboxTarget(services, ctx, target);
 }
 
@@ -1527,6 +1535,7 @@ export async function resolveRunOnMachine(
   ctx: FleetContext,
   target: string,
 ): Promise<RunOnMachineResolution> {
+  if (ctx.hostSupport) return { ok: false, reason: HOST_SUPPORT_DEVICE_REFUSAL };
   const sandbox = await getSandbox(
     services.db,
     ctx.subjectId

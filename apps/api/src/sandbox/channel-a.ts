@@ -120,6 +120,7 @@ import {
   type RunOnMachine,
 } from "@opengeni/core";
 import { establishApiSandboxSpawner } from "./rematerialize";
+import { HOST_SUPPORT_DEVICE_REFUSAL, readFrozenHostSupportOrigins } from "@opengeni/contracts";
 
 export type ChannelAServices = {
   db: Database;
@@ -755,6 +756,7 @@ async function channelAMachineAuthority(
   const actor = await requireLiveAgentAttemptAuthorization(db, grant, callerSessionId);
   return {
     subjectId: actor.initiatingHumanSubjectId,
+    ...(readFrozenHostSupportOrigins(actor.initiatorContext).length ? { hostSupport: true } : {}),
     ownerCleanup: ctx.operation === "browser.end" || ctx.operation === "computer.end",
     personalMachineAttempt: {
       turnId: actor.turnId,
@@ -796,6 +798,34 @@ async function withChannelAOperation<T>(
   let machineAuthorityResult: Promise<ChannelAMachineAuthority> | undefined;
   const machineAuthority = (): Promise<ChannelAMachineAuthority> =>
     (machineAuthorityResult ??= channelAMachineAuthority(db, ctx));
+
+  if (
+    ctx.grant &&
+    grantHasAgentAttemptAuthority(ctx.grant) &&
+    (await machineAuthority()).hostSupport
+  ) {
+    const groupBackend = managedSessionGroupBackend(
+      settings.sandboxBackend,
+      session.sandboxBackend,
+    );
+    if (!groupBackend) throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
+    if (ctx.managedHome !== true || session.sandboxBackend !== groupBackend) {
+      return await withChannelAOperation(
+        services,
+        {
+          ...ctx,
+          managedHome: true,
+          session: {
+            ...session,
+            sandboxBackend: groupBackend,
+            sandboxOs: managedSessionGroupOs(session.sandboxBackend, session.sandboxOs),
+          },
+        },
+        readOnly,
+        fn,
+      );
+    }
+  }
 
   // The STABLE run-environment used by both a cloud home and a machine home.
   // Its Codemode pointer is replaced below by one naming no bearer. Constants

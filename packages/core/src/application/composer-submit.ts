@@ -1,6 +1,7 @@
 import type {
   AccessGrant,
   ComposerDraft,
+  HostSupportOrigin,
   ResourceRef,
   SubmitComposerDraftRequest,
   SubmitComposerDraftResponse,
@@ -12,6 +13,7 @@ import { acceptSessionUserMessageWithOutcome } from "../domain/sessions";
 
 export type SubmitComposerDraftForRequestOptions = {
   authorization?: AccessGrantAuthorization | undefined;
+  hostSupportOrigin?: HostSupportOrigin;
   /**
    * Trusted host-owned resources admitted with this command without writing
    * them into the actor's browser-visible draft first. They participate in
@@ -58,6 +60,7 @@ export async function submitComposerDraftForRequest(
       ? { personalResourceAttachment: input.personalResourceAttachment }
       : {}),
     ...(options.authorization ? { authorization: options.authorization } : {}),
+    ...(options.hostSupportOrigin ? { hostSupportOrigin: options.hostSupportOrigin } : {}),
     delivery: input.delivery,
     origin: "human",
     expectedDraftRevision: input.expectedDraftRevision,

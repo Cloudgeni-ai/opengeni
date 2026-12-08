@@ -2748,6 +2748,7 @@ export async function retryFailedSession(
   workspaceId: string,
   sessionId: string,
   request: SessionRetryRequest,
+  hostSupportOrigin?: import("@opengeni/contracts").HostSupportOrigin,
 ): Promise<SessionRetryResponse> {
   requirePermission(grant, "sessions:control");
   await requireSessionAuthorization(deps, grant, {
@@ -2765,6 +2766,7 @@ export async function retryFailedSession(
         sessionId,
         subjectId: grant.subjectId,
         request,
+        ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
       }),
   );
   if (replay) return replay;
@@ -2852,6 +2854,7 @@ export async function retryFailedSession(
             subjectId: grant.subjectId,
             request,
             executionPolicy,
+            ...(hostSupportOrigin ? { hostSupportOrigin } : {}),
           }),
       ),
   );
@@ -4948,6 +4951,9 @@ function sessionPromptBoundaryRequestHash(input: {
     mcpCredentialUpdates: input.mcpCredentialUpdates,
     connectionAccounts: input.connectionAccounts ?? [],
     personalResourceAttachment: input.personalResourceAttachment ?? null,
+    ...("hostSupportOrigin" in input.commandActor && input.commandActor.hostSupportOrigin
+      ? { hostSupportOrigin: input.commandActor.hostSupportOrigin }
+      : {}),
     ...(input.commandActor.type === "service"
       ? {
           serviceInitiator: {
@@ -5000,6 +5006,8 @@ async function acceptSessionUserMessageInFileScope(
     expectedDraftRevision?: number | null;
     personalResourceAttachment?: PersonalResourceAttachmentIntent;
     authorization?: AccessGrantAuthorization;
+    /** Server-authenticated relay origin; never copy browser JSON into this field. */
+    hostSupportOrigin?: import("@opengeni/contracts").HostSupportOrigin;
     /** Trusted Teams inbox reference; never populated from public JSON. */
     teamsConversation?: TeamsConversationProof;
   },
@@ -5047,7 +5055,9 @@ async function acceptSessionUserMessageInFileScope(
           : {}),
         context: delegatedServiceInitiator.context,
       }
-    : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
+    : input.hostSupportOrigin
+      ? { type: "human", subjectId: grant.subjectId, hostSupportOrigin: input.hostSupportOrigin }
+      : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
   // `steer_or_send` may steer, so it needs Steer authority.
   await requireSessionAuthorization(deps, grant, {
     sessionId,

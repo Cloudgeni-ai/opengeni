@@ -14,6 +14,7 @@ import {
   type WorkspacePauseTimerRequest,
   type SessionMcpApprovalPolicy,
   type TurnInitiatorContext,
+  type HostSupportOrigin,
 } from "@opengeni/contracts";
 import { and, eq, getTableColumns, inArray, sql, type SQL } from "drizzle-orm";
 import { anyOf } from "./sql-arrays";
@@ -22,6 +23,7 @@ import { withLosslessContentWriteVersion } from "./lossless-json";
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import { getExternalLinkTurnAuthorization } from "./external-link-work";
+import { hostSupportOriginContext } from "./turn-initiator";
 import * as schema from "./schema";
 import {
   boundedChildPausedReason,
@@ -54,7 +56,7 @@ export const SESSION_ANCESTRY_LIMIT = 10_000;
 export type WorkspaceControlLockMode = "none" | "share" | "update";
 export type EffectiveControlState = "active" | "paused";
 export type SessionCommandActor =
-  | { type: "human" | "operator"; subjectId: string }
+  | { type: "human" | "operator"; subjectId: string; hostSupportOrigin?: HostSupportOrigin }
   | {
       type: "service";
       subjectId: string;
@@ -2618,8 +2620,48 @@ async function advanceWorkspaceRevision(
 
 async function registerContinuableWakes(
   db: Database,
-  input: { workspaceId: string; rootSessionId: string | null; reason: string },
+  input: {
+    workspaceId: string;
+    rootSessionId: string | null;
+    reason: string;
+    releasedBy?: HostSupportOrigin;
+    alreadyContinuable?: string[];
+  },
 ): Promise<number> {
+  const context = hostSupportOriginContext(input.releasedBy);
+  const stampReleasedWork = input.releasedBy
+    ? sql`
+    , released as materialized (
+      select eligible.session_id, eligible.reasons from eligible
+      where not exists (select 1 from jsonb_array_elements_text(${JSON.stringify(input.alreadyContinuable ?? [])}::jsonb) already(id) where already.id = eligible.session_id::text)
+        and exists (select 1 from unnest(eligible.reasons) reason where reason <> 'interruption_settlement')
+    ), tagged_turns as (
+      update ${schema.sessionTurns} turn
+      set initiator_context = jsonb_set(turn.initiator_context, '{hostSupportOrigins}',
+        coalesce(turn.initiator_context->'hostSupportOrigins', '[]'::jsonb) || ${JSON.stringify(context.hostSupportOrigins)}::jsonb)
+      from released join ${schema.sessions} session on session.id = released.session_id
+      where turn.workspace_id = ${input.workspaceId} and turn.session_id = released.session_id
+        and ((turn.status = 'queued' and 'queued_human' = any(released.reasons))
+          or (turn.id = session.active_turn_id and (
+            (turn.status = 'recovering' and 'recovering_turn' = any(released.reasons))
+            or (turn.status = 'requires_action' and 'decided_approval' = any(released.reasons))
+            or (turn.status = 'waiting_capacity' and 'capacity_wait' = any(released.reasons))
+          )))
+      returning turn.id
+    ), tagged_inbox as (
+      update ${schema.sessionSystemUpdates} inbox
+      set lineage = jsonb_set(inbox.lineage, '{hostSupportOrigins}',
+        coalesce(inbox.lineage->'hostSupportOrigins', '[]'::jsonb) || ${JSON.stringify(context.hostSupportOrigins)}::jsonb)
+      from released
+      where inbox.workspace_id = ${input.workspaceId} and inbox.session_id = released.session_id and inbox.state = 'pending'
+      returning inbox.id
+    ), tagged_goals as (
+      update ${schema.sessionGoals} goal set resume_host_support_origins = coalesce(goal.resume_host_support_origins, '[]'::jsonb) || ${JSON.stringify(context.hostSupportOrigins)}::jsonb
+      from released where goal.workspace_id = ${input.workspaceId} and goal.session_id = released.session_id and goal.status = 'active'
+        and 'active_goal' = any(released.reasons)
+      returning goal.id
+    )`
+    : sql``;
   const rows = await db.execute<{ wakeCount: number | string }>(sql`
     with eligible as (
       select *
@@ -2627,7 +2669,7 @@ async function registerContinuableWakes(
         ${input.workspaceId}::uuid,
         ${input.rootSessionId}::uuid
       )
-    ), upserted as (
+    ) ${stampReleasedWork}, upserted as (
       insert into ${schema.sessionWorkflowWakeOutbox} (
         session_id, account_id, workspace_id, temporal_workflow_id, reason
       )
@@ -2650,12 +2692,21 @@ async function registerContinuableWakes(
 
 async function registerDescendantWakes(
   db: Database,
-  input: { workspaceId: string; sessionId: string; reason: string },
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    reason: string;
+    releasedBy?: HostSupportOrigin;
+    alreadyContinuable?: string[];
+  },
 ): Promise<number> {
   return await registerContinuableWakes(db, {
     workspaceId: input.workspaceId,
     rootSessionId: input.sessionId,
     reason: input.reason,
+    ...(input.releasedBy
+      ? { releasedBy: input.releasedBy, alreadyContinuable: input.alreadyContinuable ?? [] }
+      : {}),
   });
 }
 
@@ -3914,6 +3965,10 @@ export async function mutateSessionControlInTransaction(
     controlLockTimeoutMs?: number;
   },
 ): Promise<SessionControlMutationResult> {
+  const supportOrigin =
+    input.action === "resume" && "hostSupportOrigin" in input.actor
+      ? input.actor.hostSupportOrigin
+      : undefined;
   const workspace = await lockWorkspaceInferenceControl(db, input.workspaceId, "update", {
     ...(input.controlLockTimeoutMs !== undefined
       ? { lockTimeoutMs: input.controlLockTimeoutMs }
@@ -3985,6 +4040,7 @@ export async function mutateSessionControlInTransaction(
     action: input.action,
     reason: input.reason ?? null,
     expectedControlEtag: input.expectedControlEtag ?? null,
+    ...(supportOrigin ? { hostSupportOrigin: supportOrigin } : {}),
   });
   const reserved = await reserveSessionCommandReceipt(db, {
     accountId: input.accountId,
@@ -4164,6 +4220,12 @@ export async function mutateSessionControlInTransaction(
     throw new SessionControlInvariantError(`Session ${input.sessionId} disappeared`);
   }
 
+  const alreadyContinuable: Array<{ sessionId: string }> = supportOrigin
+    ? await db.execute<{ sessionId: string }>(sql`
+    select session_id as "sessionId" from opengeni_private.list_continuable_sessions(${input.workspaceId}::uuid, ${input.sessionId}::uuid)
+    where exists (select 1 from unnest(reasons) reason where reason <> 'interruption_settlement')
+  `)
+    : [];
   const revision = nextRevision(workspace);
   await advanceWorkspaceRevision(db, input.workspaceId, revision);
   const updatedRows = await db
@@ -4265,6 +4327,12 @@ export async function mutateSessionControlInTransaction(
             workspaceId: input.workspaceId,
             sessionId: input.sessionId,
             reason: "session_resume",
+            ...(supportOrigin
+              ? {
+                  releasedBy: supportOrigin,
+                  alreadyContinuable: alreadyContinuable.map((row) => row.sessionId),
+                }
+              : {}),
           });
   const [controlEvent] = await db
     .insert(schema.sessionEvents)
@@ -4279,6 +4347,7 @@ export async function mutateSessionControlInTransaction(
             input.action === "pause" || input.action === "cancel"
               ? "session.control.paused"
               : "session.control.resumed",
+          hostSupportOrigin: supportOrigin ?? null,
           payload: {
             operationId: reserved.receipt.id,
             revision,

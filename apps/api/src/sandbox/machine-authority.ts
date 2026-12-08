@@ -37,6 +37,7 @@ import {
   type OwnMachineConnectPolicy,
 } from "@opengeni/db";
 import type { Context } from "hono";
+import { requireMachineManagementForCaller } from "./agent-fleet-context";
 import { HTTPException } from "hono/http-exception";
 import { isPersonalConnectionOwnerPrincipal } from "../connection-ownership";
 
@@ -81,12 +82,21 @@ export async function requireMachineAccessGrant(
 ): Promise<AccessGrantAuthorization> {
   const missing = (error: unknown, needed: Permission) => missingPermissionOf(error) === needed;
   try {
-    return await requireAccessGrantAuthorization(c, deps, workspaceId, permission);
+    const authorization = await requireAccessGrantAuthorization(c, deps, workspaceId, permission);
+    await requireMachineManagementForCaller(deps, authorization.grant);
+    return authorization;
   } catch (error) {
     if (!missing(error, permission)) throw error;
   }
   try {
-    return await requireAccessGrantAuthorization(c, deps, workspaceId, "enrollments:manage");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "enrollments:manage",
+    );
+    await requireMachineManagementForCaller(deps, authorization.grant);
+    return authorization;
   } catch (error) {
     if (missing(error, "enrollments:manage")) {
       throw new MissingPermissionRefusal("enrollments:read", {

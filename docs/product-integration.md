@@ -289,6 +289,29 @@ outcome. Without
 types a cross-site form can send are refused, so cookie-authenticated products
 should pass their CSRF check.
 
+### Host support in a user's chat
+
+After the host authenticates and authorizes its support person for this chat,
+return `origin: { kind: "host_support", id: supportOccurrenceId }` from the
+server's `beforeForwardMessage` hook. Use a stable opaque ID for retries of the
+same accepted action; do not take it from a browser claim. This applies to
+`send`, `steer`, `submit`, `approval`, `answer`, `resume`, `retry` and
+`queue-steer`, not voice or chat creation. Unrelated owner turns do not inherit
+the origin. Work causally derived from the tagged input does, including a turn
+that batches it with other inputs. An affected turn can still use its managed
+sandbox, but not Connected Machines or attached Chrome.
+
+Configure the workspace's renewable credential provider for the product's
+session-attached remote MCP servers. The signed `credentials.request` carries
+the distinct support occurrences in `initiatorContext.context.hostSupportOrigins`;
+check every one before minting attempt-scoped headers with an expiry. The
+relay does not rotate the chat's stored headers for a support input, and the
+worker does not fall back to those headers. The host's MCP server must check
+that the support occurrences are still active on **every** call, including
+ones carrying previously issued headers; token expiry alone is not a hard
+cutoff. Roll out the API and workers before enabling the hook. A previous API
+does not accept the tagged route, and a previous worker cannot claim tagged work.
+
 What users see is the UI's decision, not the proxy's: component props
 (`newChat`, `listProps`, `attachments`, `voiceInput`, `realtimeVoice`,
 `modelPicker`, `renderInteractiveBlock`) and `SessionApp` presets and

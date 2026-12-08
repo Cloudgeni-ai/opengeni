@@ -23,6 +23,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { ControlRequest, ControlResponse, ExecResponse } from "@opengeni/agent-proto";
 import {
   CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE,
+  HOST_SUPPORT_DEVICE_REFUSAL,
   machineAccessNeededMessage,
 } from "@opengeni/contracts";
 import type { OpStreamConnection } from "@opengeni/events";
@@ -764,6 +765,26 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     // The agent acts for the person who started its turn, never as itself, so
     // the owner's personal machine its chat may use is reachable.
     expect(JSON.stringify(await agentRequest())).toContain("personal-cross-workspace");
+
+    // Freeze the next attempt's support provenance without changing the route
+    // or permission the person's ordinary attempt was able to use.
+    await admin.begin(async (tx) => {
+      await tx.unsafe("set local opengeni.host_support_protocol_v1 = '1'");
+      await tx`update session_turns set initiator_context = ${admin.json({ hostSupportOrigins: [{ kind: "host_support", id: "support-only" }] })} where id = ${ctx.attemptAuthority!.turnId}`;
+    });
+    await expect(agentRequest()).rejects.toThrow(HOST_SUPPORT_DEVICE_REFUSAL);
+    const supportFleet = await sessionFleetContextForCaller({ db }, agentGrant, session.id);
+    expect((await listFleet(services, supportFleet)).sandboxes.map(({ id }) => id)).not.toContain(
+      machine.sandboxId,
+    );
+    expect(await swapActiveSandbox(services, supportFleet, machine.sandboxId)).toMatchObject({
+      swapped: false,
+      reason: HOST_SUPPORT_DEVICE_REFUSAL,
+    });
+    expect((await readActiveSandbox(db, targetWorkspaceId, session.id))?.activeSandboxId).toBe(
+      machine.sandboxId,
+    );
+    await admin`update session_turns set initiator_context = '{}'::jsonb where id = ${ctx.attemptAuthority!.turnId}`;
 
     // Without the chat's permission the same request is refused.
     await revokeThisChat();

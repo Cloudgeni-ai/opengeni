@@ -36,6 +36,7 @@ import {
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
+import { readFrozenHostSupportOrigins } from "@opengeni/contracts";
 import { startGitCredentialRenewalLoop } from "../git-credential-renewal";
 import {
   RUN_CREDENTIAL_EXPIRY_LEAD_MS,
@@ -221,8 +222,10 @@ async function prepareRunCredentialsObserved(
     bindings: turn.mcpAccountBindings,
   });
 
+  const hostSupport = readFrozenHostSupportOrigins(turn.initiatorContext).length > 0;
   const runCredentialResolver =
-    effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted"
+    !hostSupport &&
+    (effectiveRunCredentialBackend === "none" || effectiveRunCredentialBackend === "selfhosted")
       ? null
       : await waitForTurnOperation(
           measureTurnStartupPhase(
@@ -294,6 +297,7 @@ async function prepareRunCredentialsObserved(
     ),
     {
       ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+      ...(hostSupport ? { requireAttestedHeaders: true } : {}),
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;

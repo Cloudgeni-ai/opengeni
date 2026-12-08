@@ -21,6 +21,11 @@ import type {
 import { mintToolToken, resolveToolTokenSecret } from "./tool-auth";
 import { getSessionProxyWorkspaceGrant } from "./session-proxy-client";
 import { normalizeMessageTimeZone } from "@opengeni/contracts/message-time-zone";
+import {
+  HOST_SUPPORT_MUTATION_SUFFIX,
+  HOST_SUPPORT_ORIGIN_HEADER,
+  HostSupportOrigin,
+} from "@opengeni/contracts";
 import type { ExternalActorStatedMembership } from "@opengeni/contracts/external-identities";
 export {
   getSessionProxyArtifactAssociation,
@@ -220,6 +225,8 @@ export type SessionProxyMessageInput = {
 
 /** Server-side additions the host attaches to one forwarded user message or response. */
 export type SessionProxyMessageExtras = {
+  /** Host-attested origin for this input, with no access to personal devices. */
+  origin?: HostSupportOrigin | undefined;
   /**
    * Model-visible context for this message (current page, time zone, today's
    * date). Placed before any context the browser sent. Not secret. Ignored for
@@ -786,6 +793,7 @@ export function createSessionProxyHandler(
       const op = inSession
         ? `${method === "HEAD" ? "GET" : method} ${route.slice(2).join("/")}`
         : "";
+      if (inSession && route.at(-1) === HOST_SUPPORT_MUTATION_SUFFIX.slice(1)) return notAllowed();
       if (serverOwnsSetup && (SERVER_OWNED_SESSION_ROUTES.has(op) || isChatCompletions(route))) {
         return notAllowed();
       }
@@ -817,11 +825,18 @@ export function createSessionProxyHandler(
       const path = `/v1/workspaces/${encodeURIComponent(workspaceId)}${
         route.length > 0 ? `/${route.map(encodeURIComponent).join("/")}` : ""
       }`;
-      const forward = async (body?: Record<string, unknown>): Promise<Response> => {
+      const forward = async (
+        body?: Record<string, unknown>,
+        origin?: HostSupportOrigin,
+      ): Promise<Response> => {
         const headers = forwardedHeaders(request, body !== undefined);
         if (attachmentOrigin) headers.set("x-opengeni-interaction-viewer-origin", attachmentOrigin);
+        if (origin) headers.set(HOST_SUPPORT_ORIGIN_HEADER, origin.id);
+        // Older API replicas do not know the tagged route. They reject rather
+        // than accepting a support input as the owner by ignoring a new header.
+        const upstreamPath = origin ? `${path}${HOST_SUPPORT_MUTATION_SUFFIX}` : path;
         const send = async () =>
-          await client.fetchApi(client.apiUrl(`${path}${url.search}`), {
+          await client.fetchApi(client.apiUrl(`${upstreamPath}${url.search}`), {
             method,
             headers,
             ...(body !== undefined
@@ -891,6 +906,30 @@ export function createSessionProxyHandler(
         const extras = options.beforeForwardMessage
           ? await options.beforeForwardMessage(input, context)
           : undefined;
+        if (extras && !(extras instanceof Response) && extras.origin !== undefined) {
+          if (!HostSupportOrigin.safeParse(extras.origin).success) {
+            return errorJson(
+              500,
+              "invalid_support_origin",
+              "The host supplied an invalid support origin.",
+            );
+          }
+          if (input.delivery === "create" || input.delivery === "realtime") {
+            return errorJson(
+              403,
+              "support_action_unavailable",
+              "This action is unavailable in support mode.",
+            );
+          }
+          if (extras.mcpCredentialUpdates?.length) {
+            return errorJson(
+              500,
+              "support_credential_rotation",
+              "Support inputs need attempt-scoped tool credentials.",
+            );
+          }
+          return extras;
+        }
         if (extras instanceof Response || !toolServer || !input.sessionId) return extras;
         const updates = extras?.mcpCredentialUpdates ?? [];
         // A host-supplied rotation for the same id wins; sessions created
@@ -916,7 +955,9 @@ export function createSessionProxyHandler(
       const userMessage = async (
         value: unknown,
         input: SessionProxyMessageInput,
-      ): Promise<Record<string, unknown> | Response> => {
+      ): Promise<
+        { body: Record<string, unknown>; origin?: HostSupportOrigin | undefined } | Response
+      > => {
         // Submit repeats the saved policy as a mandatory integrity fence. Never
         // replace it with a newer draft's policy: outcome-unknown retries must
         // retain the original receipt hash. The API rejects any new selection.
@@ -932,16 +973,19 @@ export function createSessionProxyHandler(
           decidedBrowserContext(extras, browser.browserContext),
         );
         return {
-          ...message,
-          ...(modelContext ? { modelContext } : {}),
-          ...(extras?.mcpCredentialUpdates?.length
-            ? { mcpCredentialUpdates: extras.mcpCredentialUpdates }
-            : {}),
+          origin: extras?.origin,
+          body: {
+            ...message,
+            ...(modelContext ? { modelContext } : {}),
+            ...(extras?.mcpCredentialUpdates?.length
+              ? { mcpCredentialUpdates: extras.mcpCredentialUpdates }
+              : {}),
+          },
         };
       };
       const forwardMessage = async (value: unknown, input: SessionProxyMessageInput) => {
         const message = await userMessage(value, input);
-        return message instanceof Response ? message : await forward(message);
+        return message instanceof Response ? message : await forward(message.body, message.origin);
       };
       /**
        * An action that starts work without a message (resume, retry, queue
@@ -954,6 +998,7 @@ export function createSessionProxyHandler(
       ) => {
         const extras = await messageExtras(input);
         if (extras instanceof Response) return extras;
+        if (extras?.origin) return await forward(body, extras.origin);
         await refreshSessionCredentials(
           client,
           workspaceId,
@@ -1069,14 +1114,16 @@ export function createSessionProxyHandler(
         switch (op) {
           case "POST events": {
             const body = await readJsonBody(request, maxBodyBytes);
-            const event = body as Record<string, unknown>;
+            const event = browserPayload(body);
             if (event.type === "user.message") {
               const sent = await userMessage(event.payload, {
                 sessionId,
                 delivery: "send",
                 ...keyed(actionKey(event)),
               });
-              return sent instanceof Response ? sent : await forward({ ...event, payload: sent });
+              return sent instanceof Response
+                ? sent
+                : await forward({ ...event, payload: sent.body }, sent.origin);
             }
             if (
               event.type === "user.approvalDecision" ||
@@ -1090,15 +1137,18 @@ export function createSessionProxyHandler(
                 ...keyed(actionKey(event)),
               });
               if (extras instanceof Response) return extras;
-              return await forward({
-                ...event,
-                payload: {
-                  ...payload,
-                  ...(extras?.mcpCredentialUpdates?.length
-                    ? { mcpCredentialUpdates: extras.mcpCredentialUpdates }
-                    : {}),
+              return await forward(
+                {
+                  ...event,
+                  payload: {
+                    ...payload,
+                    ...(extras?.mcpCredentialUpdates?.length
+                      ? { mcpCredentialUpdates: extras.mcpCredentialUpdates }
+                      : {}),
+                  },
                 },
-              });
+                extras?.origin,
+              );
             }
             return await forward(event);
           }
@@ -1203,7 +1253,7 @@ export function createSessionProxyHandler(
             }
             const { modelContext: sent, ...fields } = entry;
             const browser = withBrowserContext(sent);
-            const extras = await options.beforeForwardMessage(
+            const extras = await options.beforeForwardMessage?.(
               {
                 sessionId,
                 delivery: "realtime",
@@ -1214,6 +1264,12 @@ export function createSessionProxyHandler(
               context,
             );
             if (extras instanceof Response) return extras;
+            if (extras?.origin)
+              reject(
+                422,
+                "unsupported_support_origin",
+                "Support origin is not supported for realtime input.",
+              );
             const modelContext = joinContext(
               extras?.modelContext,
               decidedBrowserContext(extras, browser.browserContext),
@@ -2137,6 +2193,10 @@ function browserPayload(value: unknown): Record<string, unknown> {
   if (Object.hasOwn(input, "mcpCredentialUpdates")) {
     reject(403, "credential_update_not_allowed", "MCP credentials are server-owned.");
   }
+  // Never forward server-owned origin claims supplied by a browser.
+  delete input.hostSupportOrigin;
+  delete input.hostSupportOrigins;
+  delete input.origin;
   return input;
 }
 

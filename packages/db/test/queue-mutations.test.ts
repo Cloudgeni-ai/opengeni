@@ -155,6 +155,81 @@ async function storedOrder(workspaceId: string, sessionId: string) {
   );
 }
 
+test("queued support provenance gates previous workers without tainting later owner turns", async () => {
+  const { grant, session, actor } = await fixture(0);
+  const workspaceId = grant.workspaceId!;
+  const scope = {
+    accountId: grant.accountId,
+    workspaceId,
+    sessionId: session.id,
+    subjectId: actor.subjectId,
+  };
+  const origin = { kind: "host_support" as const, id: "support-0123" };
+  const control = (action: "pause" | "resume") =>
+    withWorkspaceSubjectRls(client.db, workspaceId, actor.subjectId, (db) =>
+      mutateSessionControlInTransaction(db, {
+        ...scope,
+        actor,
+        action,
+        operationKey: crypto.randomUUID(),
+      }),
+    );
+  const submit = (text: string, hostSupportOrigin?: typeof origin) =>
+    withWorkspaceSubjectRls(client.db, workspaceId, actor.subjectId, (db) =>
+      submitHumanPromptInTransaction(db, {
+        ...scope,
+        actor: { ...actor, ...(hostSupportOrigin ? { hostSupportOrigin } : {}) },
+        operationKey: crypto.randomUUID(),
+        delivery: "send",
+        text,
+        resources: [],
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        reasoningEffortFallback: "medium",
+        source: "user",
+      }),
+    );
+  const claim = (hostSupportProtocol?: 1) =>
+    claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+      ...(hostSupportProtocol ? { hostSupportProtocol } : {}),
+    });
+  await control("pause");
+  const support = await submit("support input", origin);
+  await control("resume");
+  expect(
+    (await storedEvents(workspaceId, [support.acceptedEventId]))[0]?.hostSupportOrigin,
+  ).toEqual(origin);
+  await expect(claim()).rejects.toMatchObject({
+    details: expect.objectContaining({ sqlState: "55000" }),
+  });
+  const claimed = await claim(1);
+  if (claimed.action !== "claimed") throw new Error(`expected support work: ${claimed.reason}`);
+  expect(claimed.turn.initiatorContext.hostSupportOrigins).toEqual([origin]);
+  const publicTurn = await getSessionTurn(client.db, workspaceId, claimed.turn.id);
+  expect(publicTurn?.initiatorContext).not.toHaveProperty("hostSupportOrigins");
+  await applySessionTurnSettlement(client.db, workspaceId, {
+    sessionId: session.id,
+    turnId: claimed.turn.id,
+    triggerEventId: claimed.turn.triggerEventId,
+    attemptId: claimed.turn.activeAttemptId!,
+    turnStatus: "completed",
+    sessionStatus: "idle",
+    activeTurnId: null,
+    events: [],
+  });
+  await submit("a separate owner input");
+  const owner = await claim();
+  if (owner.action !== "claimed") throw new Error(`expected owner work: ${owner.reason}`);
+  expect(owner.turn.initiatorContext).not.toHaveProperty("hostSupportOrigins");
+});
+
 async function storedEvents(workspaceId: string, eventIds: string[]) {
   return await withWorkspaceRls(client.db, workspaceId, (db) =>
     db
@@ -162,6 +237,7 @@ async function storedEvents(workspaceId: string, eventIds: string[]) {
         id: schema.sessionEvents.id,
         type: schema.sessionEvents.type,
         payload: schema.sessionEvents.payload,
+        hostSupportOrigin: schema.sessionEvents.hostSupportOrigin,
       })
       .from(schema.sessionEvents)
       .where(inArray(schema.sessionEvents.id, eventIds)),

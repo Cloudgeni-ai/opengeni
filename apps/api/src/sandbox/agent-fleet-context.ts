@@ -1,4 +1,9 @@
-import type { AccessGrant } from "@opengeni/contracts";
+import {
+  HOST_SUPPORT_DEVICE_REFUSAL,
+  readFrozenHostSupportOrigins,
+  type AccessGrant,
+} from "@opengeni/contracts";
+import { HTTPException } from "hono/http-exception";
 import {
   buildFleetContextForSession,
   requireLiveAgentAttemptAuthorization,
@@ -57,7 +62,26 @@ export async function machineSubjectForCaller(
 ): Promise<string> {
   if (!isAgentAttemptOnOwnSession(grant, sessionId)) return fallbackSubjectId;
   const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
+  if (readFrozenHostSupportOrigins(actor.initiatorContext).length) {
+    throw new HTTPException(403, { message: HOST_SUPPORT_DEVICE_REFUSAL });
+  }
   return actor.initiatingHumanSubjectId ?? fallbackSubjectId;
+}
+
+/** Enrollment/control tools are separate from the fleet dispatcher. */
+export async function requireMachineManagementForCaller(
+  deps: { db: Database },
+  grant: AccessGrant,
+  sessionId?: string | null,
+): Promise<void> {
+  const claims = exactAgentAttemptClaims(grant);
+  if (claims) {
+    if (sessionId && sessionId !== claims.sessionId)
+      throw new HTTPException(403, {
+        message: "Machine management requires the caller's session.",
+      });
+    await machineSubjectForCaller(deps, grant, claims.sessionId, grant.subjectId);
+  }
 }
 
 /**
@@ -84,6 +108,7 @@ export async function sessionFleetContextForCaller(
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     sessionId,
+    ...(readFrozenHostSupportOrigins(actor?.initiatorContext).length ? { hostSupport: true } : {}),
     ...(subjectId ? { subjectId } : {}),
     ...(actor && claims
       ? {

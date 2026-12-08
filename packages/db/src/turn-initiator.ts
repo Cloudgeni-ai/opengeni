@@ -1,6 +1,8 @@
 import {
   UNATTRIBUTED_LEGACY_INITIATOR_SUBJECT_ID,
   readTurnExecutionPolicyV1,
+  readFrozenHostSupportOrigins,
+  type HostSupportOrigin,
   type TurnInitiator,
   type TurnInitiatorContext,
 } from "@opengeni/contracts";
@@ -65,9 +67,25 @@ export function contextWithFrozenCredentialRestrictions(
   sources: readonly (Readonly<Record<string, unknown>> | null | undefined)[],
 ): TurnInitiatorContext {
   const restrictions = [context, ...sources].map(frozenCredentialRestriction);
-  return restrictions.includes("developer_setup")
-    ? { ...context, credentialRestriction: "developer_setup" }
-    : context;
+  const origins = new Map(
+    [context, ...sources]
+      .flatMap(readFrozenHostSupportOrigins)
+      .map((origin) => [origin.id, origin]),
+  );
+  if (!origins.size && !restrictions.includes("developer_setup")) return context;
+  return {
+    ...context,
+    ...(restrictions.includes("developer_setup")
+      ? { credentialRestriction: "developer_setup" }
+      : {}),
+    ...(origins.size ? { hostSupportOrigins: [...origins.values()] } : {}),
+  };
+}
+
+export function hostSupportOriginContext(
+  origin: HostSupportOrigin | undefined,
+): TurnInitiatorContext {
+  return origin ? { hostSupportOrigins: [origin] } : {};
 }
 
 /**
@@ -182,7 +200,7 @@ export function contextForCausalTurn(
   causal: FrozenTurnInitiator,
   reference: { sessionId: string; turnId: string },
 ): TurnInitiatorContext {
-  const { via, viaTruncated, ...context } = causal.context;
+  const { via, viaTruncated, hostSupportOrigins: _private, ...context } = causal.context;
   const hops = [
     ...validAgentHops(via),
     {
@@ -194,10 +212,7 @@ export function contextForCausalTurn(
   ];
   const clipped = clipAgentProvenanceHops(hops);
   return {
-    ...current,
-    ...(frozenCredentialRestriction(causal.context)
-      ? { credentialRestriction: "developer_setup" }
-      : {}),
+    ...contextWithFrozenCredentialRestrictions(current, [causal.context]),
     via: clipped,
     ...(viaTruncated === true || hops.length > clipped.length ? { viaTruncated: true } : {}),
   };
@@ -227,7 +242,7 @@ export async function frozenInitiatorForCommandActor(
         subjectId: actor.subjectId,
         ...(subjectLabel ? { label: subjectLabel } : {}),
       },
-      context: {},
+      context: hostSupportOriginContext(actor.hostSupportOrigin),
       initiatingHumanSubjectId: actor.subjectId,
     };
   }

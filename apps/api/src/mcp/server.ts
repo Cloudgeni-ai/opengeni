@@ -269,6 +269,7 @@ import {
 } from "./connected-machine-card";
 import {
   exactAgentAttemptClaims,
+  requireMachineManagementForCaller,
   sessionFleetContextForCaller,
 } from "../sandbox/agent-fleet-context";
 import { editableArtifactActorForGrant } from "../routes/editable-artifacts";
@@ -5678,7 +5679,7 @@ function registerFleetTools(
       if (kind === "selfhosted" && exactAgentAttemptClaims(grant)) {
         // Same live-attempt authority the other fleet tools resolve, without
         // requiring a session box: a chat with no sandbox can still connect one.
-        await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
+        await requireMachineManagementForCaller(deps, grant, sessionId);
         const item = nativeConnectionCapabilityRecommendations({
           connectedMachines: true,
           browserExtension: browserExtension(deps.settings),
@@ -5750,6 +5751,7 @@ function registerConnectedMachineTools(
       inputSchema: { allowScreenControl: z4.boolean().optional() },
     },
     async ({ allowScreenControl }) => {
+      await requireMachineManagementForCaller(deps, grant, sessionId);
       if (sessionId) {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       }
@@ -5784,6 +5786,7 @@ function registerConnectedMachineTools(
       inputSchema: { target: z4.string().min(1) },
     },
     async ({ target }) => {
+      await requireMachineManagementForCaller(deps, grant, sessionId);
       if (sessionId) {
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       }
@@ -5862,6 +5865,7 @@ function registerConnectedMachineTools(
       },
     },
     async ({ enrollmentId, expectedUpdatedAt, idempotencyKey }) => {
+      await requireMachineManagementForCaller(deps, grant, sessionId);
       const resourceGrant =
         sessionId && exactAgentAttemptClaims(grant)
           ? {

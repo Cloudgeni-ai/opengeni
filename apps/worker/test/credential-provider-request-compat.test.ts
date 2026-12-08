@@ -25,6 +25,20 @@ const input = {
 } as unknown as RunCredentialsRequest;
 
 describe("credentials.request body (recorded on main)", () => {
+  test("the existing signed request carries frozen support occurrences on the exact attempt", () => {
+    const hostSupportOrigins = [
+      { kind: "host_support" as const, id: "occurrence-one" },
+      { kind: "host_support" as const, id: "occurrence-two" },
+    ];
+    const body = credentialProviderRequestBody(
+      { ...input, initiatorContext: { hostSupportOrigins } },
+      null,
+    );
+    expect(body).toMatchObject({
+      attemptId: input.attemptId,
+      initiatorContext: { context: { hostSupportOrigins } },
+    });
+  });
   test("workspace lane without MCP servers", () => {
     expect(JSON.parse(JSON.stringify(credentialProviderRequestBody(input, null)))).toEqual({
       type: "credentials.request",

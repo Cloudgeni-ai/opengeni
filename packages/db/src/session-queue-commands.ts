@@ -113,6 +113,7 @@ import {
 import * as schema from "./schema";
 import { insertSessionTurnInTransaction } from "./session-turn-creation";
 import {
+  contextWithFrozenCredentialRestrictions,
   frozenInitiatorForCommandActor,
   initiatorColumns,
   initiatorFromStorage,
@@ -2004,6 +2005,9 @@ export async function steerQueuedTurnInTransaction(
     controlEtag: input.controlEtag ?? null,
     // Omitted when false so earlier receipts keep their exact replay hash.
     ...(input.interrupt === true ? { interrupt: true } : {}),
+    ...("hostSupportOrigin" in input.actor && input.actor.hostSupportOrigin
+      ? { hostSupportOrigin: input.actor.hostSupportOrigin }
+      : {}),
     ...(together.length > 0 ? { together } : {}),
   });
   const reserved = await reserveSessionCommandReceipt(db, {
@@ -2164,6 +2168,7 @@ export async function steerQueuedTurnInTransaction(
   );
   const now = new Date();
   const queueVersion = session.queueVersion + 1;
+  const steerInitiator = await frozenInitiatorForCommandActor(db, input.workspaceId, input.actor);
   for (const row of steered) {
     // A repeated Steer (for example "Send now" on a deferred one) replaces the
     // earlier deferral facts instead of accumulating them.
@@ -2176,6 +2181,9 @@ export async function steerQueuedTurnInTransaction(
       .update(schema.sessionTurns)
       .set({
         version: row.version + 1,
+        initiatorContext: contextWithFrozenCredentialRestrictions(row.initiatorContext ?? {}, [
+          steerInitiator.context,
+        ]),
         metadata: {
           ...rowMetadata,
           delivery: "steer",
@@ -2216,6 +2224,9 @@ export async function steerQueuedTurnInTransaction(
       sequence: ++sequence,
       type: "session.control.steer_requested",
       turnId: steerTargetTurn?.id ?? row.id,
+      ...("hostSupportOrigin" in input.actor && input.actor.hostSupportOrigin
+        ? { hostSupportOrigin: input.actor.hostSupportOrigin }
+        : {}),
       turnGeneration: steerTargetTurn?.executionGeneration ?? null,
       turnAttemptId: steerTargetTurn?.activeAttemptId ?? null,
       turnAssociation: steerTargetTurn ? "current" : null,
@@ -2930,7 +2941,9 @@ export async function submitHumanPromptInTransaction(
         sourceTurn.initiatorSubjectId,
         sourceTurn.initiatorContext ?? {},
       ),
-      context: sourceTurn.initiatorContext ?? {},
+      context: contextWithFrozenCredentialRestrictions(sourceTurn.initiatorContext ?? {}, [
+        actorInitiator?.context,
+      ]),
     };
   } else {
     frozenInitiator =
@@ -3100,6 +3113,9 @@ export async function submitHumanPromptInTransaction(
       sequence: ++sequence,
       type: "user.message",
       clientEventId: input.operationKey,
+      ...("hostSupportOrigin" in input.actor && input.actor.hostSupportOrigin
+        ? { hostSupportOrigin: input.actor.hostSupportOrigin }
+        : {}),
       payload: {
         text: input.messagePresentation?.text ?? input.text,
         ...(annotations.length > 0 ? { annotations } : {}),
@@ -3846,9 +3862,7 @@ export async function sendAgentMessageInTransaction(
               callerTurnId: input.actor.turnId,
               callerAttemptId: input.actor.attemptId,
               callerExecutionGeneration: input.actor.executionGeneration,
-              ...(sourceInitiator.context.credentialRestriction === "developer_setup"
-                ? { credentialRestriction: "developer_setup" }
-                : {}),
+              ...contextWithFrozenCredentialRestrictions({}, [sourceInitiator.context]),
               ...(inheritedConnectionAuthority.connectionAuthoritySubjectId
                 ? {
                     connectionAuthoritySubjectId:
@@ -4222,9 +4236,7 @@ export async function steerAgentSessionInTransaction(
               callerTurnId: input.actor.turnId,
               callerAttemptId: input.actor.attemptId,
               callerExecutionGeneration: input.actor.executionGeneration,
-              ...(sourceInitiator.context.credentialRestriction === "developer_setup"
-                ? { credentialRestriction: "developer_setup" }
-                : {}),
+              ...contextWithFrozenCredentialRestrictions({}, [sourceInitiator.context]),
               ...(inheritedConnectionAuthority.connectionAuthoritySubjectId
                 ? {
                     connectionAuthoritySubjectId:
