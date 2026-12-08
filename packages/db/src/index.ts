@@ -17,6 +17,7 @@ import {
 } from "./session-skill-sets";
 import {
   readSessionPromptEpoch,
+  readSessionPromptEpochSkillVersions,
   recordSessionPromptEpochSkillVersionsTx,
 } from "./session-prompt-epochs";
 export { continueSessionWaitingWork, getSessionMachineAccess } from "./session-machine-access";
@@ -47938,9 +47939,12 @@ export async function ensureSessionTurnContextSnapshots(
  * The entries of a turn snapshot that compare with the session's prompt
  * epoch on the turn's model: the session's instructions against the ones its
  * system prompt carries, and the Skills' content versions against the ones
- * the model was last told about. Without an epoch the baselines are the
- * current state, so nothing is written: the epoch the next request starts
- * renders and records it itself.
+ * the live history last told the model about (shared by every model of the
+ * live history, since the notices are history items). Without an epoch the
+ * baselines are the current state, so nothing is written: the epoch the next
+ * request starts renders and records it itself. The turn is still frozen
+ * without an item, so a retry that finds the epoch its first attempt started
+ * never inserts an item before input an earlier request already sent.
  */
 async function promptEpochSnapshotEntries(
   db: Database,
@@ -47969,8 +47973,17 @@ async function promptEpochSnapshotEntries(
       },
     },
   ];
-  if (epoch && input.skills) {
-    const known = parseSkillContentVersions(epoch.skillVersions);
+  if (input.skills) {
+    // Any epoch of the live history knows its Skill versions; a model switch
+    // has none of its own until its first request.
+    const baseline = epoch
+      ? { generation: epoch.generation, skillVersions: epoch.skillVersions }
+      : await readSessionPromptEpochSkillVersions(db, scope);
+    if (!baseline) {
+      entries.push({ channel: SKILL_UPDATES_CHANNEL, input: { text: null, incremental: true } });
+      return entries;
+    }
+    const known = parseSkillContentVersions(baseline.skillVersions);
     const update = skillContentUpdate(known, input.skills);
     const advanced = skillContentVersionsText(update.known);
     entries.push({
@@ -47984,8 +47997,7 @@ async function promptEpochSnapshotEntries(
                 recordSessionPromptEpochSkillVersionsTx(tx, {
                   workspaceId: scope.workspaceId,
                   sessionId: scope.sessionId,
-                  generation: epoch.generation,
-                  modelKey: epoch.modelKey,
+                  generation: baseline.generation,
                   skillVersions: advanced,
                 }),
             }

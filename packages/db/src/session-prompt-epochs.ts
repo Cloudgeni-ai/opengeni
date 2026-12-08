@@ -23,7 +23,11 @@ export type SessionPromptEpoch = {
   /** The session's own instructions the system prompt carries (trimmed; "" none). */
   sessionInstructions: string;
   historyProjectionRevision: number;
-  /** JSON object of Skill id to the content version the model was last told about. */
+  /**
+   * JSON object of Skill id to the content version the live history last
+   * told the model about. The notices are history items every model of the
+   * live history reads, so all epochs of a generation hold the same versions.
+   */
   skillVersions: string;
 };
 
@@ -88,6 +92,11 @@ export async function readSessionPromptEpoch(
  * under the attempt's write fence. A fenced-out attempt writes nothing and
  * gets the stored epoch, or null when there is none (its request then goes as
  * rendered; its result cannot be committed anyway).
+ *
+ * A new epoch of a live history that already has one on another model (a
+ * model switch) takes over that history's Skill versions rather than
+ * `fresh.skillVersions`: the history, not the model, holds the Skill reads
+ * and update notices, so an update it was not told about stays announceable.
  */
 export async function settleSessionPromptEpoch(
   db: Database,
@@ -138,7 +147,13 @@ export async function settleSessionPromptEpoch(
             values (${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.sessionId}::uuid,
               ${generation}, ${input.modelKey}, ${input.fresh.instructions},
               ${input.fresh.tools}, ${input.fresh.sessionInstructions},
-              ${input.fresh.historyProjectionRevision}::integer, ${input.fresh.skillVersions},
+              ${input.fresh.historyProjectionRevision}::integer,
+              coalesce((select s.skill_versions from session_prompt_epochs s
+                where s.workspace_id = ${input.workspaceId}::uuid
+                  and s.session_id = ${input.sessionId}::uuid
+                  and s.generation = ${generation}
+                order by s.created_at desc, s.model_key
+                limit 1), ${input.fresh.skillVersions}),
               ${input.turnId}::uuid, ${input.expectedAttemptId}::uuid)
             on conflict (workspace_id, session_id, generation, model_key) do nothing
             returning generation, model_key, instructions, tools, session_instructions,
@@ -152,9 +167,37 @@ export async function settleSessionPromptEpoch(
 }
 
 /**
- * Advance the Skill versions an epoch's model was told about, inside the
- * caller's fenced turn-snapshot transaction (docs/prompt-epochs.md). Only
- * this bookkeeping column changes; the epoch's prompt bytes never do.
+ * The Skill versions the session's current live history last told the model
+ * about, read from any of its epochs (they hold the same versions), or null
+ * before the live history has an epoch. Read-only.
+ */
+export async function readSessionPromptEpochSkillVersions(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string },
+): Promise<{ generation: number; skillVersions: string } | null> {
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    (scopedDb) =>
+      rawRows<{ generation: string | number; skill_versions: string }>(
+        scopedDb,
+        sql`select e.generation, e.skill_versions
+          from session_prompt_epochs e
+          where e.workspace_id = ${input.workspaceId}::uuid
+            and e.session_id = ${input.sessionId}::uuid
+            and e.generation = ${generationSql(input.workspaceId, input.sessionId)}
+          order by e.created_at desc, e.model_key
+          limit 1`,
+      ),
+  );
+  return row ? { generation: Number(row.generation), skillVersions: row.skill_versions } : null;
+}
+
+/**
+ * Advance the Skill versions a live history told the model about, on every
+ * epoch of that generation, inside the caller's fenced turn-snapshot
+ * transaction (docs/prompt-epochs.md). Only this bookkeeping column changes;
+ * the epochs' prompt bytes never do.
  */
 export async function recordSessionPromptEpochSkillVersionsTx(
   tx: Database,
@@ -162,7 +205,6 @@ export async function recordSessionPromptEpochSkillVersionsTx(
     workspaceId: string;
     sessionId: string;
     generation: number;
-    modelKey: string;
     skillVersions: string;
   },
 ): Promise<void> {
@@ -170,6 +212,5 @@ export async function recordSessionPromptEpochSkillVersionsTx(
     set skill_versions = ${input.skillVersions}
     where workspace_id = ${input.workspaceId}::uuid
       and session_id = ${input.sessionId}::uuid
-      and generation = ${String(input.generation)}::numeric
-      and model_key = ${input.modelKey}`);
+      and generation = ${String(input.generation)}::numeric`);
 }

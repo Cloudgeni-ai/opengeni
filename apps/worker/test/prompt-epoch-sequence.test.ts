@@ -169,13 +169,20 @@ function session(options: { promptEpochs: boolean }) {
       skills: promptEpochSkillVersions(state.skills),
       // The database's settle and read (packages/db/src/session-prompt-epochs.ts):
       // the epoch of the live generation and model, or the fresh render as a
-      // new one, which replaces the epochs of earlier generations.
+      // new one, which replaces the epochs of earlier generations and takes
+      // over the live history's Skill versions from another model's epoch.
       settle: async (_db, input) => {
         const stored = epochs.get(key(input.modelKey));
         if (stored) return stored;
         for (const [existing, epoch] of epochs)
           if (epoch.generation !== generation) epochs.delete(existing);
-        const epoch: SessionPromptEpoch = { generation, modelKey: input.modelKey, ...input.fresh };
+        const sibling = [...epochs.values()].find((epoch) => epoch.generation === generation);
+        const epoch: SessionPromptEpoch = {
+          generation,
+          modelKey: input.modelKey,
+          ...input.fresh,
+          ...(sibling ? { skillVersions: sibling.skillVersions } : {}),
+        };
         epochs.set(key(input.modelKey), epoch);
         return epoch;
       },
@@ -218,12 +225,17 @@ function session(options: { promptEpochs: boolean }) {
         .filter((item) => item !== null)
         .at(-1) ?? sessionInstructionsUnchangedContextText();
     if (text !== delivered) history.push(sessionInstructionsContextItem(text));
-    // Skills whose content changed since the model was last told.
-    if (stored) {
-      const known = parseSkillContentVersions(stored.skillVersions);
+    // Skills whose content changed since the live history last told the
+    // model, whichever model it told.
+    const baseline =
+      stored ?? [...epochs.values()].find((epoch) => epoch.generation === generation);
+    if (baseline) {
+      const known = parseSkillContentVersions(baseline.skillVersions);
       const update = skillContentUpdate(known, promptEpochSkillVersions(state.skills));
       if (update.text !== null) history.push(skillUpdatesContextItem(update.text));
-      stored.skillVersions = skillContentVersionsText(update.known);
+      for (const epoch of epochs.values())
+        if (epoch.generation === generation)
+          epoch.skillVersions = skillContentVersionsText(update.known);
     }
   }
 
@@ -505,6 +517,33 @@ describe("prompt epochs over a long chat", () => {
     // The first model's cache still holds its epoch's prefix.
     expect(backOnA.system).toBe(onA.system);
     expect(backOnA.tools).toEqual(onA.tools);
+  });
+
+  test("a Skill update across a model switch is named once, and not again on switching back", async () => {
+    const chat = session({ promptEpochs: true });
+    let state = START;
+    await chat.turn("first turn", state);
+    const notices = () =>
+      chat
+        .history()
+        .map(readSkillUpdatesContext)
+        .filter((text) => text !== null);
+    // A Skill's files change, and the next turn runs on another model that
+    // has no epoch yet: the earlier history may hold a read of the old text.
+    state = {
+      ...state,
+      model: "model-b",
+      skills: state.skills.map((entry, index) =>
+        index === 10 ? { ...entry, version: "v2" } : entry,
+      ),
+    };
+    const onB = await chat.turn("the model is switched after a Skill update", state);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0]).toContain(START.skills[10]!.name);
+    state = { ...state, model: "model-a" };
+    const backOnA = await chat.turn("the model is switched back", state);
+    expect(notices()).toHaveLength(1);
+    expect(backOnA.items.slice(0, onB.items.length)).toEqual(onB.items);
   });
 
   test("the same chat without epochs rewrites its prefix (the harness sees the breaks)", async () => {

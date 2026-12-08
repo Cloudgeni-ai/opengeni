@@ -33,8 +33,9 @@ CREATE TABLE session_prompt_epochs (
   -- The session's own instructions the system prompt above carries, so
   -- later changes arrive as history items (docs/prompt-epochs.md).
   session_instructions text NOT NULL DEFAULT '',
-  -- JSON object of Skill id to content version: the versions the model was
-  -- last told about, so a later update of a Skill's files is announced once.
+  -- JSON object of Skill id to content version: the versions the live history
+  -- last told the model about, so a later update of a Skill's files is
+  -- announced once. Every epoch of a generation holds the same versions.
   -- Bookkeeping, not prompt bytes: it advances as updates are announced.
   skill_versions text NOT NULL DEFAULT '{}',
   history_projection_revision integer NOT NULL,

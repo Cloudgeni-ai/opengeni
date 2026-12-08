@@ -485,3 +485,66 @@ test("Skills whose content changed are named once before the turn; compaction dr
   expect(await updates()).toEqual([]);
   await f.settle(sixth);
 });
+
+test("Skill versions belong to the live history: a model switch names an update once", async () => {
+  const f = await fixture();
+  const updates = async () =>
+    (await f.history())
+      .map((row) => readSkillUpdatesContext(row.item))
+      .filter((text) => text !== null);
+  const index = catalog(["alpha", "A"]);
+  const alpha = (version: string) => [{ id: "skill-alpha", name: "alpha", version }];
+  const first = await f.claim();
+  await f.snapshot(first, { catalog: index, skills: alpha("a1") });
+  await f.epoch(first, { instructions: "Prompt", skillVersions: { "skill-alpha": "a1" } });
+  await f.settle(first);
+
+  // alpha changed, and the next turn runs on another model, which has no
+  // epoch yet. The history still holds the earlier read: name the update.
+  const second = await f.claim();
+  await f.snapshot(second, { catalog: index, skills: alpha("a2"), modelKey: OTHER_MODEL });
+  const [notice] = await updates();
+  expect(notice).toContain('{"name":"alpha"}');
+  // The other model's first request rendered with an older Skill set; its
+  // epoch takes the live history's versions, not its own.
+  await f.epoch(second, {
+    instructions: "Other prompt",
+    skillVersions: { "skill-alpha": "a0" },
+    modelKey: OTHER_MODEL,
+  });
+  expect(JSON.parse((await f.read(OTHER_MODEL))!.skillVersions)).toEqual({ "skill-alpha": "a2" });
+  expect(JSON.parse((await f.read(MODEL))!.skillVersions)).toEqual({ "skill-alpha": "a2" });
+  await f.settle(second);
+
+  // Back on the first model: the history already named a2.
+  const third = await f.claim();
+  await f.snapshot(third, { catalog: index, skills: alpha("a2") });
+  expect(await updates()).toEqual([notice!]);
+  await f.settle(third);
+});
+
+test("a retry that finds the epoch its first attempt started inserts no Skill notice", async () => {
+  const f = await fixture();
+  const updates = async () =>
+    (await f.history())
+      .map((row) => readSkillUpdatesContext(row.item))
+      .filter((text) => text !== null);
+  const index = catalog(["alpha", "A"]);
+  const alpha = (version: string) => [{ id: "skill-alpha", name: "alpha", version }];
+  const first = await f.claim();
+  // No epoch yet: the turn is frozen without a notice.
+  await f.snapshot(first, { catalog: index, skills: alpha("a1") });
+  await f.epoch(first, { instructions: "Prompt", skillVersions: { "skill-alpha": "a1" } });
+  const sent = await f.history();
+  // alpha changes before the retry, which now finds the epoch. Its requests
+  // must repeat the input the first attempt's requests sent.
+  await f.snapshot(first, { catalog: index, skills: alpha("a2") });
+  expect(await f.history()).toEqual(sent);
+  expect(await updates()).toEqual([]);
+  await f.settle(first);
+  // The next turn names it.
+  const second = await f.claim();
+  await f.snapshot(second, { catalog: index, skills: alpha("a2") });
+  expect(await updates()).toHaveLength(1);
+  await f.settle(second);
+});
