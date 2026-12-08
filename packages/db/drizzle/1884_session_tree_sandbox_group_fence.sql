@@ -83,9 +83,13 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION opengeni_private.fence_retired_session_sandbox_group() FROM PUBLIC;
 
--- After existing membership/parent/recovery checks, before persistence.
+-- PostgreSQL fires triggers of the same kind in name order. Run after
+-- sessions_refuse_deleted_id so a retired session ID still reports a session
+-- ID conflict even if its default sandbox group (the same UUID) is retired.
+-- The inserted/updated row is still uncommitted; the group fence and fresh
+-- receipt check must pass before it can become visible.
 CREATE TRIGGER zz_session_sandbox_group_admission
-  BEFORE INSERT OR UPDATE OF workspace_id, sandbox_group_id ON sessions
+  AFTER INSERT OR UPDATE OF workspace_id, sandbox_group_id ON sessions
   FOR EACH ROW EXECUTE FUNCTION opengeni_private.fence_retired_session_sandbox_group();
 CREATE TRIGGER zz_lease_sandbox_group_admission
   BEFORE INSERT OR UPDATE OF workspace_id, sandbox_group_id ON sandbox_leases
