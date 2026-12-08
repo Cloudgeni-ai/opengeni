@@ -24,6 +24,7 @@ import {
   updateBillingAlertSettings,
   listBillingCreditNotifications,
   markBillingCreditNotificationRead,
+  dismissBillingCreditNotification,
   settleBillingCreditNotification,
   withBillingCreditDeliveryAuthority,
   unusualCreditSpend,
@@ -222,6 +223,109 @@ test("keyed top-up enqueue binds original details and fanout once across workers
   expect(await listBillingCreditNotifications(client.db, a)).toHaveLength(1);
   await markBillingCreditNotificationRead(client.db, { ...a, notificationId: ids[0]! });
   expect((await listBillingCreditNotifications(client.db, a))[0]?.read).toBe(true);
+});
+
+test("dismissing a notice clears it and earlier repeats of its kind for that recipient only; later repeats still arrive", async () => {
+  if (!client) return;
+  const a = await account();
+  const other = await account();
+  const raise = (accountId: string, kind: "unusual_spend" | "low_balance") =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 5_000_000, lastHourSpendMicros: 10_000_000 },
+    });
+  const oldest = await raise(a.accountId, "unusual_spend");
+  const middle = await raise(a.accountId, "unusual_spend");
+  const low = await raise(a.accountId, "low_balance");
+  const newest = await raise(a.accountId, "unusual_spend");
+  const elsewhere = await raise(other.accountId, "unusual_spend");
+  const listed = async (who: typeof a) =>
+    (await listBillingCreditNotifications(client!.db, who)).map((notice) => notice.id);
+  expect(await listed(a)).toEqual([newest, low, middle, oldest]);
+
+  // A notice of another organization, or another person's id, changes nothing.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: elsewhere });
+  await dismissBillingCreditNotification(client.db, {
+    ...other,
+    accountId: a.accountId,
+    notificationId: newest,
+  });
+  expect(await listed(a)).toEqual([newest, low, middle, oldest]);
+  expect(await listed(other)).toEqual([elsewhere]);
+
+  // The middle repeat takes the oldest with it, never a newer one or another kind.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: middle });
+  expect(await listed(a)).toEqual([newest, low]);
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: newest });
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: newest });
+  expect(await listed(a)).toEqual([low]);
+  const states = await fixture!.admin<{ notification_id: string; read: boolean }[]>`
+    select notification_id,read_at is not null as read from ${fixture!.admin(fixture!.schema)}.billing_credit_notification_deliveries
+    where account_id=${a.accountId} and dismissed_at is not null`;
+  expect(states.map((row) => row.read)).toEqual([true, true, true]);
+
+  const later = await raise(a.accountId, "unusual_spend");
+  expect(await listed(a)).toEqual([later, low]);
+});
+
+test("dismissing a notice that resolved a blocking one dismisses what it resolved, never a later blocker", async () => {
+  if (!client) return;
+  const a = await account();
+  const raise = (
+    kind: "topup_failed" | "exhausted" | "topup_success" | "low_balance" | "unusual_spend",
+  ) =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: a.accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 5_000_000 },
+    });
+  const listed = async () =>
+    (await listBillingCreditNotifications(client!.db, a)).map((notice) => notice.id);
+  const failed = await raise("topup_failed");
+  const exhausted = await raise("exhausted");
+  const spend = await raise("unusual_spend");
+  const low = await raise("low_balance");
+  const added = await raise("topup_success");
+  const failedAgain = await raise("topup_failed");
+  expect(await listed()).toEqual([failedAgain, added, low, spend, exhausted, failed]);
+
+  // A low balance resolves used-up credits, not a failed top-up.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: low });
+  expect(await listed()).toEqual([failedAgain, added, spend, failed]);
+  // Credits added resolve the earlier failure, never the failure after them.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: added });
+  expect(await listed()).toEqual([failedAgain, spend]);
+});
+
+test("dismissing used-up credits or credits added also dismisses the earlier low balance they ended", async () => {
+  if (!client) return;
+  const a = await account();
+  const raise = (kind: "exhausted" | "topup_success" | "low_balance" | "unusual_spend") =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: a.accountId,
+      operationKey: crypto.randomUUID(),
+      kind,
+      details: { availableBalanceMicros: 5_000_000 },
+    });
+  const listed = async () =>
+    (await listBillingCreditNotifications(client!.db, a)).map((notice) => notice.id);
+  const low = await raise("low_balance");
+  const exhausted = await raise("exhausted");
+  const lowAgain = await raise("low_balance");
+  const spend = await raise("unusual_spend");
+  const added = await raise("topup_success");
+  const lowAfter = await raise("low_balance");
+  expect(await listed()).toEqual([lowAfter, added, spend, lowAgain, exhausted, low]);
+
+  // Used-up credits replace the low balance before them, not the one after.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: exhausted });
+  expect(await listed()).toEqual([lowAfter, added, spend, lowAgain]);
+  // Credits added end the low balance before them; a spike and a later low balance stay.
+  await dismissBillingCreditNotification(client.db, { ...a, notificationId: added });
+  expect(await listed()).toEqual([lowAfter, spend]);
 });
 
 test("pending plan expiry is exhausted before maintenance writes an expiry debit", async () => {

@@ -192,6 +192,52 @@ test("credit spend per day counts every debit the spending notice counts, for bi
   expect((await get(path, ["billing:read"])).status).toBe(403);
 });
 
+test("billing notices are dismissed over HTTP with billing authority and leave the inbox listing", async () => {
+  if (!client) return;
+  const org = await organization();
+  const app = new Hono();
+  registerBillingRoutes(app, {
+    db: client.db,
+    settings: testSettings({ productAccessMode: "managed" }),
+    managedAuth: null,
+  } as ApiRouteDeps);
+  const call = async (method: string, path: string, permissions: Permission[]) => {
+    const request = new Request(`http://api.test${path}`, { method });
+    stampDelegatedHumanAuthorization(request, {
+      organizationId: org.accountId,
+      subjectId: org.subjectId,
+      permissions,
+      workspaceScope: { kind: "all" },
+    });
+    return app.fetch(request);
+  };
+  const raise = () =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: org.accountId,
+      operationKey: crypto.randomUUID(),
+      kind: "unusual_spend",
+      details: { availableBalanceMicros: 5_000_000, lastHourSpendMicros: 10_740_000 },
+    });
+  await raise();
+  const latest = await raise();
+  const list = `/v1/billing/notifications?accountId=${org.accountId}`;
+  const listed = async () =>
+    ((await (await call("GET", list, ["billing:read"])).json()) as { notifications: unknown[] })
+      .notifications;
+  expect(await listed()).toHaveLength(2);
+  const dismiss = (id: string, permissions: Permission[]) =>
+    call("POST", `/v1/billing/notifications/${id}/dismiss?accountId=${org.accountId}`, permissions);
+  expect((await dismiss(latest, [])).status).toBe(403);
+  expect((await dismiss("not-a-uuid", ["billing:read"])).status).toBe(400);
+  const dismissed = await dismiss(latest, ["billing:read"]);
+  expect(dismissed.status).toBe(200);
+  expect(await dismissed.json()).toEqual({ ok: true });
+  expect(await listed()).toEqual([]);
+  // Settle this test's emails so a later delivery pump never picks them up.
+  await fixture!
+    .admin`update billing_credit_notification_deliveries set status='suppressed' where account_id=${org.accountId} and status='pending'`;
+});
+
 test("provider accepted-but-reply-lost retries the same key once, then records success", async () => {
   if (!client) return;
   const org = await organization();
