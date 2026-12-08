@@ -45,11 +45,12 @@ not start this organization-wide scan; embedding hosts own background jobs.
   ended since the previous sample (at most an hour back), including the moment
   an old peak leaves its week, and the hour ending now, each against the
   busiest hour of the seven days before it (ending where that hour begins).
+  Judged hours end at a whole millisecond, the precision of the usage link.
   The notice reports the latest unusual one and is dated at that hour's end:
   `lastHourSpendMicros` is that hour, `baselineHourlySpendMicros` the busiest
   hour before it, and the email's top spending and the inbox's usage link show
-  that hour. An hour judged late also needs 24 hours of history before it
-  began, and must end after the cooldown.
+  exactly that hour. An hour judged late also needs 24 hours of history before
+  it began, and must end after the cooldown.
 - Unusual spend sends once per sustained incident. It must recover below the rule
   and at least 24 hours must pass since the last notice before another can send.
   A new incident that is still unusual when the cooldown ends is reported then.

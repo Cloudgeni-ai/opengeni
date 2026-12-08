@@ -767,27 +767,64 @@ test("a notice found late is dated at its hour's end, so its link and breakdown 
   expect(recipient).toBeTruthy();
 });
 
-test("the week before an hour ends where the hour begins, without its first entry", async () => {
+test("the week before an hour ends where the hour begins, and the hour is one its link shows", async () => {
   if (!client) return;
-  const a = await account();
-  await ledger(a.accountId, 5_000_000_000, "grant", 200);
-  await usage(
-    a.accountId,
-    Array.from({ length: 40 }, (_, hour) => [3 + hour, 1] as [number, number]),
-  );
-  // $20 and then $10 exactly an hour later: the hour ending at the $10 holds
-  // $30 and its week is the hour before, not the $20 entry again.
-  await fixture!
-    .admin`insert into credit_ledger_entries(account_id,amount_micros,type,source_type,source_id,idempotency_key,created_at)
-    select ${a.accountId}::uuid,-v,'model_usage_debit','credit-alert-test',gen_random_uuid()::text,gen_random_uuid()::text,t
-    from (select clock_timestamp()-interval '30 minutes' as t0) n,
-      lateral (values (20000000::bigint,n.t0-interval '1 hour'),(10000000::bigint,n.t0)) e(v,t)`;
-  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
-  await sampledAgo(a.accountId, 59);
-  expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toHaveLength(1);
-  expect((await unusualNotices(a.accountId))[0]?.details).toMatchObject({
-    lastHourSpendMicros: 30_000_000,
-  });
+  // Microseconds past a whole millisecond, the precision of the usage link.
+  for (const offset of [0, 500]) {
+    const a = await account();
+    await ledger(a.accountId, 5_000_000_000, "grant", 200);
+    await usage(
+      a.accountId,
+      Array.from({ length: 40 }, (_, hour) => [3 + hour, 1] as [number, number]),
+    );
+    // $20 and then $10 exactly an hour later.
+    const [instant] = await fixture!.admin<{ iso: string }[]>`
+      with n as (
+        select date_trunc('milliseconds',clock_timestamp()-interval '30 minutes')+${offset}*interval '1 microsecond' as t0
+      ), entries as (
+        insert into credit_ledger_entries(account_id,amount_micros,type,source_type,source_id,idempotency_key,created_at)
+        select ${a.accountId}::uuid,-v,'model_usage_debit','credit-alert-test',gen_random_uuid()::text,gen_random_uuid()::text,t
+        from n,lateral (values (20000000::bigint,n.t0-interval '1 hour'),(10000000::bigint,n.t0)) e(v,t)
+      ) select to_char(t0 at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as iso from n`;
+    const { iso } = instant!;
+    expect(await evaluateBillingCreditAlerts(client.db, a.accountId)).toEqual([]);
+    await sampledAgo(a.accountId, 59);
+    const ids = await evaluateBillingCreditAlerts(client.db, a.accountId);
+    if (offset) {
+      // No hour ending at a whole millisecond holds both entries, and $10
+      // alone is ordinary: a notice for $30 would link to an hour of $10.
+      expect(ids).toEqual([]);
+      continue;
+    }
+    // The hour ending at the $10 holds $30, and its week is the hour before,
+    // not the $20 entry again. Its notice, link and breakdown all show $30.
+    expect(ids).toHaveLength(1);
+    const [notice] = (await listBillingCreditNotifications(client.db, a)).filter(
+      (n) => n.kind === "unusual_spend",
+    );
+    expect(notice?.details.lastHourSpendMicros).toBe(30_000_000);
+    expect(Date.parse(notice!.createdAt)).toBe(Date.parse(iso));
+    let context: BillingCreditMessageContext | undefined;
+    await claimBillingCreditNotification(client.db, {
+      accountId: a.accountId,
+      sender: "test@example.test",
+      providerScope: "test-v1",
+      retentionSeconds: 86400,
+      message: (kind, details, email, _path, received) => {
+        if (kind === "unusual_spend") context = received;
+        return message(kind, details, email);
+      },
+    });
+    expect(context!.spend?.workspaces.reduce((sum, w) => sum + w.spendMicros, 0)).toBe(30_000_000);
+    const at = new Date(Date.parse(iso));
+    const daily = await getBillingCreditDailySpend(client.db, {
+      accountId: a.accountId,
+      from: new Date(at.getTime() - 86_400_000).toISOString().slice(0, 10),
+      to: at.toISOString().slice(0, 10),
+      hourEndingAt: at.toISOString(),
+    });
+    expect(daily.hour?.spendMicros).toBe(30_000_000);
+  }
 });
 
 test("a spike becomes unusual when an old peak leaves its week, with no new entry", async () => {
@@ -918,12 +955,12 @@ test("first claim names the organization and its window's top workspaces without
   await spend(a.accountId, null, -500_000, 0);
   const [id] = await evaluateBillingCreditAlerts(client.db, a.accountId);
   const [notice] = await fixture!.admin`select n.kind,n.details,
-      n.created_at>=s.checked_at and n.created_at<s.checked_at+interval '1 millisecond' as at_cutoff
+      n.created_at<=s.checked_at and n.created_at>s.checked_at-interval '1 millisecond' as at_cutoff
       from billing_credit_notifications n join billing_credit_alert_settings s on s.account_id=n.account_id
       where n.id=${id!}::uuid`;
   expect(notice!.kind).toBe("unusual_spend");
   // The notice's time is the end of the hour it reports, here the detector's
-  // own cutoff (to the millisecond links carry), so its hour matches the count.
+  // own cutoff (down to the millisecond links carry), so its hour matches the count.
   expect(notice!.at_cutoff).toBe(true);
   // Older servers parse stored details strictly; the breakdown never enters them.
   expect(Object.keys(notice!.details).sort()).toEqual([

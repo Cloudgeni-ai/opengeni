@@ -14,7 +14,7 @@ import {
   BillingCreditDailySpendQuery,
   type BillingCreditSourceSpend,
 } from "@opengeni/contracts/billing-credit-spend";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import { rawRows, withAccountRls, type Database } from "./database";
 import { getBillingBalance, generalAvailableCreditMicros } from "./credit-balances";
 
@@ -342,9 +342,11 @@ export async function listBillingCreditAlertAccounts(
  * Accounts are sampled in turns, so samples can be many minutes apart; every
  * hour that ended in between is judged by the same rule. An hour can become
  * unusual only when a spend entry joins it or when an entry leaves its week,
- * so those instants (and now) are the hours judged. Only hours that ended once
- * the account had a day of history, and, outside an open incident, after the
- * cooldown, count (`notBefore`). The busiest 60 minutes of a week end at a
+ * so those instants (and now) are the hours judged, each rounded up to a whole
+ * millisecond (now down), the precision of the notice's usage link: the hour
+ * judged is then exactly the hour its link and email show. Only hours that
+ * ended once the account had a day of history, and, outside an open incident,
+ * after the cooldown, count (`notBefore`). The busiest 60 minutes of a week end at a
  * spend entry, or, against the week's start, begin at one; running one-hour
  * sums over the week's entries (read once through the (account_id,
  * created_at) index) give them all. Each judged hour's week is three parts:
@@ -372,10 +374,12 @@ async function unusualSpendHour(
   },
 ) {
   const { now, since, peak } = input;
+  // Rounded up to a whole millisecond (a no-op when it is one already).
+  const ms = (at: SQL) => sql`date_trunc('milliseconds',${at}+interval '999 microseconds')`;
   // An hour needs a day of history before it began and, outside an open
   // incident, must end after the cooldown.
-  const notBefore = sql`greatest(${input.firstAt}::timestamptz+interval '25 hours',
-    ${input.incidentOpen ? null : input.lastUnusualAt}::timestamptz+interval '24 hours')`;
+  const notBefore = ms(sql`greatest(${input.firstAt}::timestamptz+interval '25 hours',
+    ${input.incidentOpen ? null : input.lastUnusualAt}::timestamptz+interval '24 hours')`);
   if (!input.incidentOpen) {
     const [ordinary] = await rawRows<{ ruled_out: boolean }>(
       tx,
@@ -395,12 +399,19 @@ async function unusualSpendHour(
       select created_at,-amount_micros as micros from credit_ledger_entries
       where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
         and created_at>=${since}::timestamptz-interval '169 hours' and created_at<=${now}::timestamptz
-      union all select ${now}::timestamptz,0
-      union all select ${notBefore},0 where ${notBefore}>${since}::timestamptz and ${notBefore}<${now}::timestamptz
-      -- Just after an entry leaves the week of the hours judged.
-      union all select created_at+interval '169 hours 1 microsecond',0 from credit_ledger_entries
-      where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
-        and created_at>=${since}::timestamptz-interval '169 hours' and created_at<${now}::timestamptz-interval '169 hours'
+      union all select date_trunc('milliseconds',${now}::timestamptz),0
+      union all select ${notBefore},0 where ${notBefore}>${since}::timestamptz and ${notBefore}<=${now}::timestamptz
+      -- The hours judged, each ending at a whole millisecond: when an entry
+      -- joins them, and just after one leaves their week.
+      union all select at,0 from (
+        select ${ms(sql`created_at`)} as at from credit_ledger_entries
+        where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+          and created_at>${since}::timestamptz-interval '1 millisecond' and created_at<=${now}::timestamptz
+        union all select ${ms(sql`created_at+interval '169 hours 1 microsecond'`)} from credit_ledger_entries
+        where account_id=${accountId}::uuid and amount_micros<0 and type not in (${notSpend()})
+          and created_at>=${since}::timestamptz-interval '169 hours 1 millisecond'
+          and created_at<${now}::timestamptz-interval '169 hours') instants
+      where at>${since}::timestamptz and at<=${now}::timestamptz
     ), hours as (
       select created_at,sum(micros) over (order by created_at range between interval '1 hour' preceding and current row) as hour
       from spend
@@ -420,7 +431,8 @@ async function unusualSpendHour(
       select created_at,hour,near,
         max(oldest) over (order by created_at desc,oldest is null rows unbounded preceding) as oldest
       from (select created_at,hour,null::numeric as oldest,near from judged
-          where created_at>${since}::timestamptz or created_at=${now}::timestamptz
+          where (created_at>${since}::timestamptz or created_at=date_trunc('milliseconds',${now}::timestamptz))
+            and created_at=date_trunc('milliseconds',created_at)
         union all select created_at,null,hour,null from oldest) parts
     ), busiest as (
       select created_at,hour,greatest(b.base,coalesce(near,0),coalesce(oldest,0)) as busiest
@@ -428,10 +440,7 @@ async function unusualSpendHour(
         where created_at>=${now}::timestamptz-interval '168 hours' and created_at<${since}::timestamptz-interval '1 hour') b
       where hour is not null
     )
-    -- Rounded up to a whole millisecond, the precision links and the inbox
-    -- carry, so the hour's last entry stays inside the hour they show.
-    select hour::text,busiest::text,(date_trunc('milliseconds',created_at)+case
-        when created_at>date_trunc('milliseconds',created_at) then interval '1 millisecond' else interval '0' end)::text as ended_at
+    select hour::text,busiest::text,created_at::text as ended_at
     from busiest
     where hour>=${UNUSUAL_SPEND_MIN_HOUR_MICROS}::numeric
       and hour>=${UNUSUAL_SPEND_BUSIEST_HOUR_MULTIPLE}::numeric*busiest
