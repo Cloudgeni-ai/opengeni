@@ -186,6 +186,38 @@ run "a_new_model_key_reaches_the_stack" {
   }
 }
 
+run "company_domain_and_microsoft_sign_up_reach_the_stack" {
+  command = apply
+
+  variables {
+    allowed_email_domains = ["example.com"]
+    microsoft_sign_in     = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", only_microsoft_sign_up = true }
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ALLOWED_EMAIL_DOMAINS='example.com'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_CLIENT_ID='00000000-0000-0000-0000-000000000001'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_TENANT_ID=''") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SIGNUP_ONLY='true'")
+    error_message = "the domains and Microsoft settings are in the stack's settings"
+  }
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SECRET='${google_secret_manager_secret.microsoft[0].id}'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SECRET_VERSION='${google_secret_manager_secret_version.microsoft[0].version}'")
+    error_message = "the client secret stays in its secret; its version is in the settings, so a new one is applied"
+  }
+  assert {
+    condition     = google_secret_manager_secret_iam_member.stack_microsoft[0].role == "roles/secretmanager.secretAccessor"
+    error_message = "the stack reads the Microsoft client secret"
+  }
+}
+
+run "refuses_a_wildcard_domain" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["*.example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
+}
+
 run "a_shell_without_a_public_ssh_port" {
   command = apply
 

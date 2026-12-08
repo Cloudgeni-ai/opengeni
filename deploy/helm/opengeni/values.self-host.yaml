@@ -73,6 +73,13 @@ config:
   OPENGENI_PRODUCT_ACCESS_MODE: managed
   # Required: the addresses that may sign up, comma-separated.
   OPENGENI_ALLOWED_USER_EMAILS: ""
+  # Or let everyone at your company's domain sign up once Microsoft (or email
+  # verification) proves the address, for example "example.com". An exact
+  # match; the first account still needs the setup code.
+  # OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: example.com
+  # Create new accounts only with Microsoft sign-in (needs Microsoft set up,
+  # docs/self-hosting.md#sign-in-with-microsoft--entra-id).
+  # OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"
   OPENGENI_MANAGED_EMAIL_DELIVERY: disabled
   OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "false"
   # The single-node profile lets model connections use private addresses

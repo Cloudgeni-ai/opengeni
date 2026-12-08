@@ -21,7 +21,11 @@ export {
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
 } from "./defaults";
-export { managedUserEmailAllowed } from "./managed-user-admission";
+export {
+  managedUserEmailDomainAllowed,
+  managedUserEmailAdmission,
+  managedUserEmailAllowed,
+} from "./managed-user-admission";
 export * from "./realtime-voice-pricing";
 export * from "./web-search";
 export * from "./side-feature-residency";
@@ -2743,6 +2747,26 @@ const SettingsSchema = z.object({
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
     .optional(),
+  // Addresses at these domains may also sign up, once the address is proven:
+  // a verified email, or Microsoft vouching for it. An exact match, so
+  // `example.com` does not admit `team.example.com`.
+  allowedUserEmailDomains: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(
+          /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u,
+          "OPENGENI_ALLOWED_USER_EMAIL_DOMAINS lists domains such as example.com, separated by commas (no @ and no wildcards)",
+        ),
+    )
+    .min(1)
+    .optional(),
+  // New accounts may be created only with Microsoft sign-in (the first
+  // account, made with the setup code, excepted). Existing accounts keep
+  // signing in as before. Needs Microsoft sign-in configured.
+  managedAuthSignUpMicrosoftOnly: EnvBoolean.default(false),
   // While no account exists yet, email sign-up needs this code, so nobody who
   // learns an allowed address and the URL can create that account first. The
   // Helm self-host profile generates it. Unset asks for no code.
@@ -7484,9 +7508,16 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
     entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
-      source.OPENGENI_ALLOWED_USER_EMAILS === undefined
+      source.OPENGENI_ALLOWED_USER_EMAILS === undefined ||
+      (!source.OPENGENI_ALLOWED_USER_EMAILS.trim() &&
+        optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS") !== undefined)
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    allowedUserEmailDomains: optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS")
+      ?.split(",")
+      .map((domain) => domain.trim())
+      .filter(Boolean),
+    managedAuthSignUpMicrosoftOnly: optional("OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY"),
     firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
@@ -7548,6 +7579,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
   const parsed = SettingsSchema.parse(raw);
   const settings = {
     ...parsed,
+    // Listed domains restrict accounts like listed addresses do, so every
+    // "is the address list set" check also covers a domain-only list.
+    allowedUserEmails:
+      parsed.allowedUserEmails ?? (parsed.allowedUserEmailDomains === undefined ? undefined : []),
     deploymentSandboxBackend: parsed.sandboxBackend,
     sandboxIdleGraceMs:
       raw.sandboxIdleGraceMs === undefined && parsed.sandboxBackend === "modal"
@@ -15018,6 +15053,14 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
     throw new Error(
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
     );
+  }
+  if (settings.managedAuthSignUpMicrosoftOnly && !microsoftConfigured) {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY needs Microsoft sign-in: set OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID and its client secret or certificate",
+    );
+  }
+  if (settings.allowedUserEmailDomains !== undefined && settings.allowedUserEmails === undefined) {
+    throw new Error("allowedUserEmailDomains needs allowedUserEmails (an empty list lists none)");
   }
   const managedSocialAuthConfigured = Boolean(
     settings.managedAuthGoogleClientId ||

@@ -4,6 +4,8 @@ import {
   managedAuthRequiresEmailVerification,
   isolatedManagedAuthOAuthCallbackRequest,
   managedAuthSignupEmailNotAllowed,
+  managedAuthSignInEmailNotAllowed,
+  managedAuthSignupRuleRefusal,
   managedAuthSocialSignupOptions,
   managedAuthUserCreateAdmission,
   managedAuthUserCreateOverride,
@@ -309,6 +311,143 @@ describe("managed user allowlist", () => {
         "outsider@example.com",
       ),
     ).toBe(false);
+  });
+});
+
+describe("company domain and Microsoft-only sign-up", () => {
+  const domain = {
+    environment: "production" as const,
+    allowedUserEmails: ["admin@example.com"],
+    allowedUserEmailDomains: ["example.com"],
+  };
+  const noEmail = { ...domain, managedAuthRequireEmailVerification: false };
+
+  test("admits an exact domain match only for an address its provider verified", () => {
+    for (const provider of ["microsoft", "google"]) {
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "Colleague@Example.com", emailVerified: true },
+          provider,
+        ),
+      ).toBeUndefined();
+      expect(
+        managedAuthUserCreateAdmission(
+          domain,
+          { email: "colleague@example.com", emailVerified: false },
+          provider,
+        ),
+      ).toBe(false);
+    }
+    for (const email of ["x@team.example.com", "x@example.com.evil.test", "x@notexample.com"]) {
+      expect(
+        managedAuthUserCreateAdmission(domain, { email, emailVerified: true }, "microsoft"),
+      ).toBe(false);
+      expect(managedAuthSignupEmailNotAllowed(domain, email)).toBe(true);
+      expect(managedAuthSignInEmailNotAllowed(domain, email)).toBe(true);
+    }
+    expect(managedAuthSignInEmailNotAllowed(domain, "colleague@example.com")).toBe(false);
+  });
+
+  test("email sign-up at the domain needs email verification", () => {
+    const input = { email: "colleague@example.com", providerId: "credential" };
+    expect(managedAuthSignupRuleRefusal(domain, { ...input, firstAccountSetup: false })).toBe(
+      undefined,
+    );
+    expect(managedAuthSignupRuleRefusal(noEmail, { ...input, firstAccountSetup: false })).toBe(
+      "email_not_allowed",
+    );
+    expect(
+      managedAuthUserCreateAdmission(
+        noEmail,
+        { email: "colleague@example.com", emailVerified: false },
+        "credential",
+      ),
+    ).toBe(false);
+    // A listed address keeps working without email, as before.
+    expect(
+      managedAuthSignupRuleRefusal(noEmail, {
+        email: "admin@example.com",
+        providerId: "credential",
+        firstAccountSetup: false,
+      }),
+    ).toBeUndefined();
+    // Passkey sign-up never proves an address.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: "colleague@example.com",
+        providerId: "passkey",
+        firstAccountSetup: false,
+      }),
+    ).toBe("email_not_allowed");
+  });
+
+  test("only the setup code or a listed address creates the first account", () => {
+    expect(
+      managedAuthUserCreateAdmission(
+        domain,
+        { email: "colleague@example.com", emailVerified: true },
+        "microsoft",
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      managedAuthUserCreateAdmission(
+        domain,
+        { email: "admin@example.com", emailVerified: true },
+        "microsoft",
+        true,
+      ),
+    ).toBeUndefined();
+    expect(
+      managedAuthSignupRuleRefusal(noEmail, {
+        email: "colleague@example.com",
+        providerId: "credential",
+        firstAccountSetup: true,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("Microsoft-only refuses every other way to create an account but the setup code", () => {
+    const only = { ...noEmail, managedAuthSignUpMicrosoftOnly: true };
+    for (const providerId of ["credential", "google", "github", "passkey"]) {
+      expect(
+        managedAuthSignupRuleRefusal(only, {
+          email: "admin@example.com",
+          providerId,
+          firstAccountSetup: false,
+        }),
+      ).toBe("microsoft_only");
+    }
+    expect(
+      managedAuthSignupRuleRefusal(only, {
+        email: "admin@example.com",
+        providerId: "credential",
+        firstAccountSetup: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      managedAuthUserCreateAdmission(
+        only,
+        { email: "colleague@example.com", emailVerified: true },
+        "microsoft",
+      ),
+    ).not.toBe(false);
+    // An address that isn't admitted at all names the address, not the method.
+    expect(
+      managedAuthSignupRuleRefusal(only, {
+        email: "outsider@elsewhere.test",
+        providerId: "google",
+        firstAccountSetup: false,
+      }),
+    ).toBe("email_not_allowed");
+    // Hosted and other installs: nothing changes without the settings.
+    expect(
+      managedAuthSignupRuleRefusal(
+        { environment: "production", allowedUserEmails: undefined },
+        { email: "anyone@x.test", providerId: "google", firstAccountSetup: false },
+      ),
+    ).toBeUndefined();
   });
 });
 

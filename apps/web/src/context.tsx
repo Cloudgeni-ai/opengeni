@@ -307,6 +307,8 @@ export function RootRouteComponent() {
   } = useAppState(webAppStateHost, { bootstrapSuspended: isPublicDevHarness });
   const managedSetupCodeRequired =
     clientConfig?.auth.mode === "managedSession" && clientConfig.auth.setupCodeRequired === true;
+  const managedSignUpMicrosoftOnly =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.signUpMicrosoftOnly === true;
   // Keys the meeting recorder on the browser-accounts actor (see below).
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
@@ -398,6 +400,7 @@ export function RootRouteComponent() {
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
                     setupCodeRequired={managedSetupCodeRequired}
+                    signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                     heedeo={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.heedeo
@@ -427,6 +430,7 @@ export function RootRouteComponent() {
                   emailVerificationRequired={managedEmailVerificationRequired}
                   newSignupsEnabled={managedNewSignupsEnabled}
                   setupCodeRequired={managedSetupCodeRequired}
+                  signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                   heedeo={
                     clientConfig?.auth.mode === "managedSession"
                       ? clientConfig.auth.heedeo
@@ -462,6 +466,7 @@ export function RootRouteComponent() {
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
               setupCodeRequired={managedSetupCodeRequired}
+              signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
               heedeo={
                 clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
               }

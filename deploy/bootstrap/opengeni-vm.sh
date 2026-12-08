@@ -206,6 +206,11 @@ if [ -n "$MODEL_SECRET" ]; then
   model_key=$(secret_get "$MODEL_SECRET")
   [ -n "$model_key" ] || { log "the model key secret has no value"; exit 1; }
 fi
+microsoft_secret=""
+if [ -n "${MICROSOFT_SECRET:-}" ]; then
+  microsoft_secret=$(secret_get "$MICROSOFT_SECRET")
+  [ -n "$microsoft_secret" ] || { log "the Microsoft client secret has no value"; exit 1; }
+fi
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 pg=$full-postgres
 rm -rf "$sec/k8s"
@@ -225,6 +230,7 @@ put opengeni-runtime OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY "$(cat "$sec/environme
 put opengeni-runtime OPENGENI_COMPUTE_API_KEY "$(cat "$sec/compute-opengeni-key")"
 put opengeni-runtime OPENGENI_DATABASE_URL "postgres://opengeni_app:$(cat "$sec/app-db")@$pg:5432/opengeni"
 [ -n "$model_key" ] && put opengeni-runtime OPENGENI_OPENAI_API_KEY "$model_key"
+[ -n "$microsoft_secret" ] && put opengeni-runtime OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET "$microsoft_secret"
 put opengeni-migrations OPENGENI_MIGRATIONS_DATABASE_URL "postgres://opengeni:$(cat "$sec/postgres")@$pg:5432/opengeni"
 put opengeni-migrations OPENGENI_APP_DATABASE_PASSWORD "$(cat "$sec/app-db")"
 put opengeni-migrations OPENGENI_APP_DATABASE_USER opengeni_app
@@ -287,7 +293,9 @@ stack_values() {
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
   --argjson cloud "$(cloud_env)" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
   --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
-  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" --arg admin "$ADMIN_EMAIL" '
+  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" --arg admin "$ADMIN_EMAIL" \
+  --arg domains "${ALLOWED_EMAIL_DOMAINS:-}" --arg msid "${MICROSOFT_CLIENT_ID:-}" \
+  --arg mstenant "${MICROSOFT_TENANT_ID:-}" --arg msonly "${MICROSOFT_SIGNUP_ONLY:-}" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
   def pod: {"opengeni.ai/runtime-secret": $rsum};
   {
@@ -324,7 +332,12 @@ stack_values() {
       OPENGENI_BEDROCK_REGION: $bregion, OPENGENI_OPENAI_MODEL: "bedrock/\($bmodel)",
       OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/\($bmodel)"
     } + (if $bmodels != "" then {OPENGENI_BEDROCK_MODELS: $bmodels} else {} end) else {} end)
-    + (if $roles == "true" then {OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: "true"} else {} end)),
+    + (if $roles == "true" then {OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: "true"} else {} end)
+    + (if $domains != "" then {OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: $domains} else {} end)
+    + (if $msid != "" then {OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: $msid}
+      + (if $mstenant != "" then {OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: $mstenant} else {} end)
+      + (if $msonly == "true" then {OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"} else {} end)
+    else {} end)),
     computeControl: {
       enabled: true,
       image: {repository: "opengeni-compute-control", tag: $cctag, pullPolicy: "IfNotPresent"},

@@ -6500,6 +6500,8 @@ export type ClientAuthConfig =
       signInChallengeRequired?: boolean | undefined;
       /** Email sign-up for the first account needs the install's setup code; omitted means no. */
       setupCodeRequired?: boolean | undefined;
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly?: boolean | undefined;
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */

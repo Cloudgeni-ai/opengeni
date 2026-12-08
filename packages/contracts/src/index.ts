@@ -23112,6 +23112,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       signInChallengeRequired: primitives.boolean.optional(),
       /** Email sign-up for the first account needs the install's setup code; omitted means no. */
       setupCodeRequired: primitives.boolean.optional(),
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly: primitives.boolean.optional(),
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo: z
         .object({ publishableKey: z.string(), scriptUrl: z.string() })
@@ -23140,6 +23142,13 @@ export const MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE = "NEW_SIGNUPS_PAUSED" as cons
  * OAuth sign-up refusals redirect with `error=signup_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
+ * creates new accounts only with Microsoft sign-in refuses another sign-up
+ * method. OAuth sign-up refusals redirect with `error=signup_microsoft_only`.
+ */
+export const MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE = "SIGNUP_MICROSOFT_ONLY" as const;
 
 /**
  * Error code returned (HTTP 403, `{ code, message }`) when a deployment that

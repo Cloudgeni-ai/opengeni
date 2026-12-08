@@ -5404,6 +5404,22 @@ asks for it. Once any account exists the code is neither asked for nor
 accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
 need no code. The Helm self-host profile generates it in the runtime Secret.
 
+`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS` (comma-separated, such as `example.com`)
+also admits addresses at those domains, an exact match (`example.com` does not
+admit `team.example.com`). A domain match needs proof that the person owns the
+address: Microsoft or Google sign-up with a verified email, or email sign-up
+with email verification on. While no account exists, only email sign-up with
+the setup code creates the first one. With domains set,
+`OPENGENI_ALLOWED_USER_EMAILS` may be empty.
+
+`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true` creates new accounts only with
+Microsoft sign-in (it needs Microsoft sign-in configured, and the client config
+reports `signUpMicrosoftOnly`). Other sign-up methods answer `403
+SIGNUP_MICROSOFT_ONLY`, and OAuth callbacks redirect with
+`error=signup_microsoft_only`. The first account, made with the setup code, and
+invited-user account setup are unaffected, and existing accounts sign in as
+before.
+
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,
 webhook signatures or signed storage URLs. Review existing issued credentials

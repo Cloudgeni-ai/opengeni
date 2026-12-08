@@ -129,6 +129,20 @@ resource "aws_secretsmanager_secret_version" "model" {
   secret_string_wo_version = parseint(substr(sha256(var.model.api_key), 0, 8), 16)
 }
 
+resource "aws_secretsmanager_secret" "microsoft" {
+  count                   = local.stack && var.microsoft_sign_in != null ? 1 : 0
+  name_prefix             = "${var.name_prefix}-microsoft-"
+  recovery_window_in_days = 0
+}
+
+resource "aws_secretsmanager_secret_version" "microsoft" {
+  count     = length(aws_secretsmanager_secret.microsoft)
+  secret_id = aws_secretsmanager_secret.microsoft[0].id
+  # Write-only: the client secret never lands in Terraform state.
+  secret_string_wo         = var.microsoft_sign_in.client_secret
+  secret_string_wo_version = parseint(substr(sha256(var.microsoft_sign_in.client_secret), 0, 8), 16)
+}
+
 # The setup code that creating the first account (for admin_email) asks for:
 # the stack generates it on first install and keeps it here, so the operator
 # can read it and a re-run keeps it. Without it, code in a sandbox (whose
@@ -167,6 +181,13 @@ resource "aws_s3_object" "stack_env" {
     bedrock_model  = var.bedrock == null ? "" : var.bedrock.default_model
     bedrock_models = var.bedrock == null ? "" : join(",", var.bedrock.models)
     agent_roles    = length(var.agent_role_arns) > 0 ? "true" : ""
+    # Sign-up by company domain and Sign in with Microsoft.
+    allowed_email_domains = join(",", var.allowed_email_domains)
+    microsoft_client_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.client_id)
+    microsoft_tenant_id   = nonsensitive(var.microsoft_sign_in == null ? "" : var.microsoft_sign_in.tenant_id)
+    microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
+    microsoft_secret      = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret.microsoft[0].arn
+    microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].version_id
   })
 }
 
@@ -206,6 +227,7 @@ resource "aws_iam_role_policy" "stack" {
       local.vm_host == null ? [] : [{ Sid = "OwnHost", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}", "${aws_s3_bucket.main.arn}/hosts/${local.vm_host}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] }],
       [{ Sid = "SetupCode", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.setup_code[*].arn }],
       [for s in aws_secretsmanager_secret.model : { Sid = "Model", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
+      [for s in aws_secretsmanager_secret.microsoft : { Sid = "Microsoft", Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = [s.arn] }],
       # Claude on Bedrock with this role (the app's pods reach it through
       # IMDSv2, hop limit 2). Converse and ConverseStream use these two actions.
       var.bedrock == null ? [] : [

@@ -264,6 +264,23 @@ describe("self-host profile", () => {
     expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
   });
 
+  test("a company domain can stand in for the address list", async () => {
+    const manifests = await render([
+      ...selfHost,
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+      "--set",
+      "config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS=example.com",
+      "--set-string",
+      "config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true",
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS).toBe("example.com");
+    expect(config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY).toBe("true");
+    // Left out rather than empty: the API refuses an empty address list.
+    expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
+  });
+
   test("publicUrl without the Ingress derives no routed service URLs", async () => {
     const manifests = await render([
       "-f",

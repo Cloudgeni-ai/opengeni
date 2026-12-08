@@ -355,7 +355,19 @@ can connect its Entra ID tenant for single sign-on.
    ```
 
    The sign-in page then offers **Sign in with Microsoft**. New accounts still
-   need an address in `OPENGENI_ALLOWED_USER_EMAILS`.
+   need an address in `OPENGENI_ALLOWED_USER_EMAILS`. To let everyone at your
+   company sign up instead, list its domain (an exact match); Microsoft proves
+   they own the address. You can also make Microsoft the only way to create an
+   account:
+
+   ```yaml
+   config:
+     OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: example.com
+     OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"
+   ```
+
+   Your own first account still uses the setup code, and people who already
+   have an account sign in as before.
 
 3. Optional, single sign-on: an organization admin opens **Settings →
    Organization → Security & data → Single sign-on**, chooses **Connect** next

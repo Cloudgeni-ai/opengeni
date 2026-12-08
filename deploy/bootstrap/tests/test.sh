@@ -100,6 +100,20 @@ if command -v helm >/dev/null && command -v jq >/dev/null; then
   has 'generate-secrets' && fail "the stack, not the chart, makes the Secrets"
   [ "$(grep -c 'type: NodePort' "$w/rendered.yaml")" = 1 ] && has 'nodePort: 30843' ||
     fail "only the hosts' port is published on the machine"
+  has 'OPENGENI_ALLOWED_USER_EMAIL_DOMAINS' && fail "no domain sign-up unless asked for"
+  has 'OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID' && fail "no Microsoft sign-in unless asked for"
+  # Sign-up by company domain, and only with Microsoft.
+  ALLOWED_EMAIL_DOMAINS=example.com,example.org MICROSOFT_CLIENT_ID=00000000-0000-0000-0000-000000000001
+  MICROSOFT_TENANT_ID=00000000-0000-0000-0000-000000000002 MICROSOFT_SIGNUP_ONLY=true
+  stack_values >"$w/values.json" || fail "stack_values with Microsoft"
+  helm template og "$chart" -n opengeni -f "$chart/values.single-node.example.yaml" \
+    -f "$chart/values.self-host.yaml" -f "$w/values.json" >"$w/rendered.yaml" ||
+    fail "the chart renders with domain and Microsoft sign-up"
+  has 'OPENGENI_ALLOWED_USER_EMAILS: "admin@example.com"' || fail "ADMIN_EMAIL stays listed"
+  has 'OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: "example.com,example.org"' || fail "domains reach the app"
+  has 'OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "00000000-0000-0000-0000-000000000001"' &&
+    has 'OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "00000000-0000-0000-0000-000000000002"' &&
+    has 'OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"' || fail "Microsoft settings reach the app"
 fi
 
 # The setup code the stack accepts from its secret: what the app accepts

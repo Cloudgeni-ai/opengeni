@@ -44,6 +44,38 @@ variable "admin_email" {
   }
 }
 
+variable "allowed_email_domains" {
+  description = "Company domains, such as example.com (an exact match, no subdomains), whose people may also sign up once their address is proven, for example by microsoft_sign_in. Empty: only admin_email."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for d in var.allowed_email_domains : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", d))])
+    error_message = "allowed_email_domains lists lowercase domains such as example.com (no @ and no wildcards)."
+  }
+}
+
+variable "microsoft_sign_in" {
+  description = "Optional Sign in with Microsoft: an Entra app registration's Application (client) ID and client secret, its Directory (tenant) ID for an app in your tenant only (empty: any tenant), and only_microsoft_sign_up to create new accounts only with Microsoft. Register the redirect URI https://opengeni.<domain>/v1/auth/callback/microsoft (docs/self-hosting.md#sign-in-with-microsoft--entra-id)."
+  type = object({
+    client_id              = string
+    client_secret          = string
+    tenant_id              = optional(string, "")
+    only_microsoft_sign_up = optional(bool, false)
+  })
+  default   = null
+  sensitive = true
+
+  validation {
+    condition     = var.microsoft_sign_in == null || (can(regex("^[0-9a-fA-F-]{36}$", var.microsoft_sign_in.client_id)) && (var.microsoft_sign_in.tenant_id == "" || can(regex("^[0-9a-fA-F-]{36}$", var.microsoft_sign_in.tenant_id))) && var.microsoft_sign_in.client_secret != "")
+    error_message = "microsoft_sign_in needs the Application (client) ID and Directory (tenant) ID as GUIDs, and a client secret."
+  }
+  validation {
+    condition     = var.microsoft_sign_in == null || var.existing_control == null
+    error_message = "microsoft_sign_in configures the stack machine, which existing_control does not create."
+  }
+}
+
 variable "public_identity_documents" {
   description = "Open HTTPS to everyone for the organization identity documents only (OpenID configuration and keys), so AWS and Microsoft Entra ID can trust workspace identities Opengeni issues (docs/credentials.md, Cloud identities). Every other path and hostname still answers only allowed_cidrs (and the hosts)."
   type        = bool

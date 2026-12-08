@@ -16824,6 +16824,7 @@
         "$.auth|mode=managedSession.session": "const!=[\"\\\"cookie\\\"\"]",
         "$.auth|mode=managedSession.setupCodeRequired": "boolean?",
         "$.auth|mode=managedSession.signInChallengeRequired": "boolean?",
+        "$.auth|mode=managedSession.signUpMicrosoftOnly": "boolean?",
         "$.auth|mode=managedSession.signupChallengeSiteKey": "string?",
         "$.auth|mode=managedSession.socialProviders": "array!",
         "$.auth|mode=managedSession.socialProviders[]": "ref(ManagedSignInProvider)",

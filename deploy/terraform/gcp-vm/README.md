@@ -136,10 +136,15 @@ certificate with an instance identity token, so nothing is issued by hand.
 
 ## Limits
 
-- Sign-in: only `admin_email` can sign up and sign in, because the stack
-  sends no email, so nothing would prove a colleague owns the address they
-  sign up with (`docs/self-hosting.md#email`); this module does not set up
-  email yet. `allowed_cidrs` limits who reaches the URL at all. To change
+- Sign-in: only `admin_email` can sign up with email and a password,
+  because the stack sends no email, so nothing would prove a colleague owns
+  the address they sign up with (`docs/self-hosting.md#email`); this module
+  does not set up email yet. To let colleagues in, set `microsoft_sign_in`
+  (register the redirect URI in its description) and your company's domain
+  in `allowed_email_domains`: Microsoft proves they own the address, and
+  `only_microsoft_sign_up` makes Microsoft the only way to create an
+  account. Both need an `opengeni_ref` and images from main after they
+  landed. `allowed_cidrs` limits who reaches the URL at all. To change
   the setup code before the first account exists, add a new version (16 or
   more letters, digits or symbols, no spaces) to its secret; within 5
   minutes the machine applies it. A value the app would refuse is replaced
