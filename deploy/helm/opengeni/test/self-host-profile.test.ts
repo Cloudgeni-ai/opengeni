@@ -585,6 +585,20 @@ describe("generated secrets", () => {
     expect(() => planSecretWrites(compute, { "compute-keys": { keys: "operator op1" } })).toThrow(
       "no key of the opengeni team",
     );
+    expect(() =>
+      planSecretWrites(compute, {
+        "compute-keys": { keys: "opengeni one" },
+        runtime: { OPENGENI_COMPUTE_API_KEY: "two" },
+      }),
+    ).toThrow("differs from OPENGENI_COMPUTE_API_KEY");
+  });
+
+  test("a runtime Secret outside the chart gets no key it could not deliver", () => {
+    const external = { compute: compute.compute };
+    expect(() => planSecretWrites(external, {})).toThrow("managed outside the chart");
+    const writes = planSecretWrites(external, { "compute-keys": { keys: "opengeni kept" } });
+    expect(writes["compute-keys"]).toBeUndefined();
+    expect(writes.runtime).toBeUndefined();
   });
 
   test("half a certificate set is an error, not a silent new set", () => {

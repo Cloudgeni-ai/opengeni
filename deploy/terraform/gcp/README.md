@@ -110,11 +110,15 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
      --from-file=ca.key=<(terraform output -raw host_authority_key_pem)
    ```
 
-3. Install the chart with these values beside your own. With
-   `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
-   creates compute-control's other Secrets (database password, API keys,
-   agent-link key, API certificate) and puts the API key in the runtime
-   Secret.
+3. The other Secrets. With the self-host profile (values.self-host.yaml,
+   `generatedSecrets`), the chart creates them: the database password, the
+   API keys (with the `opengeni` key in the runtime Secret), the agent-link
+   key and the API certificate. With the managed profile
+   (values.gcp-managed.example.yaml: External Secrets and Cloud SQL), make
+   them yourself as [compute/docs/operations.md](../../../compute/docs/operations.md),
+   The control service, steps 1, 2, 5 and 6 show, and put the `opengeni` key
+   in your runtime secret store as `OPENGENI_COMPUTE_API_KEY`.
+4. Install the chart with these values beside your own:
 
    ```yaml
    config:
@@ -131,7 +135,7 @@ identity token and gets its certificate itself. Tested on GKE 1.36 with
    computeControl:
      enabled: true
      image: {tag: "<compute release tag>"}
-     database: {existingSecret: compute-db}
+     database: {existingSecret: compute-db}   # Cloud SQL: also host: <address>, provision: false
      keys: {existingSecret: compute-keys}
      link: {existingSecret: compute-link}
      apiTls: {secretName: compute-api-tls}

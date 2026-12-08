@@ -422,16 +422,26 @@ export function planSecretWrites(plan, existing) {
     }
     if (keys) {
       // The opengeni team's key is both a line of the list and the runtime
-      // Secret's OPENGENI_COMPUTE_API_KEY.
+      // Secret's OPENGENI_COMPUTE_API_KEY; a mismatch would only show as 401s.
+      const team = keys.opengeniTeam;
+      const fix = `put a line "${team} <key>" in Secret ${keys.secret} and the same key as OPENGENI_COMPUTE_API_KEY in Opengeni's runtime Secret (compute/docs/operations.md, The control service, step 2)`;
       const list = current(keys.secret)[keys.key];
       const listed = list
         ?.split("\n")
         .map((line) => line.trim().split(/\s+/u))
-        .find(([team]) => team === keys.opengeniTeam)?.[1];
+        .find(([name]) => name === team)?.[1];
       const runtimeKey = current(runtime?.secret).OPENGENI_COMPUTE_API_KEY;
-      if (list !== undefined && listed === undefined && runtimeKey === undefined) {
+      if (list === undefined && !runtime) {
         throw new Error(
-          `Secret ${keys.secret} has no key of the ${keys.opengeniTeam} team. Add a line "${keys.opengeniTeam} <key>", and the same key as OPENGENI_COMPUTE_API_KEY in Opengeni's runtime Secret.`,
+          `Opengeni's runtime Secret is managed outside the chart, so the chart cannot give it a compute key: ${fix}.`,
+        );
+      }
+      if (list !== undefined && listed === undefined) {
+        throw new Error(`Secret ${keys.secret} has no key of the ${team} team: ${fix}.`);
+      }
+      if (listed !== undefined && runtimeKey !== undefined && listed !== runtimeKey) {
+        throw new Error(
+          `The ${team} key in Secret ${keys.secret} differs from OPENGENI_COMPUTE_API_KEY in ${runtime.secret}: make them the same.`,
         );
       }
       const own = listed ?? runtimeKey ?? randomHex();
