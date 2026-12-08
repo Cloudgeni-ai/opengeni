@@ -56,7 +56,10 @@ db.close()
 
 const WORKLOADS: [string, string][] = [
   ["fsync-4k-x1000", `t fsync-4k-x1000 python3 -c '${PY_FSYNC}' 1000`],
-  ["sqlite-delete-x500", `rm -f d1.db*; t sqlite-delete-x500 python3 -c '${PY_SQLITE}' d1.db DELETE 500`],
+  [
+    "sqlite-delete-x500",
+    `rm -f d1.db*; t sqlite-delete-x500 python3 -c '${PY_SQLITE}' d1.db DELETE 500`,
+  ],
   ["sqlite-wal-x500", `rm -f d2.db*; t sqlite-wal-x500 python3 -c '${PY_SQLITE}' d2.db WAL 500`],
   ["git-clone", "rm -rf repo; t git-clone git clone -q --no-local /opt/work/express repo"],
   [
@@ -69,7 +72,10 @@ const WORKLOADS: [string, string][] = [
     "rm -rf app; cp -a /opt/work/express app; rm -rf app/node_modules; cd app; t npm-install-offline npm install --offline --no-audit --no-fund --loglevel=error; cd ..",
   ],
   ["copy-node-modules", "rm -rf nm; t copy-node-modules cp -a /opt/work/express/node_modules nm"],
-  ["write-1g-then-fsync", "t write-1g-then-fsync dd if=/dev/zero of=big bs=1M count=1024 conv=fsync"],
+  [
+    "write-1g-then-fsync",
+    "t write-1g-then-fsync dd if=/dev/zero of=big bs=1M count=1024 conv=fsync",
+  ],
   ["sync-after-all", "t sync-after-all sync"],
 ];
 
@@ -194,10 +200,12 @@ async function crash() {
         const vm = new Vm(id, CUT_DIR);
         // A full copy, made durable before the VM starts: only what the
         // guest writes can be lost.
-        await vm.boot({ cacheType: mode, reflink: "never", vcpus: 2, memMib: 2048 }).catch(async (e) => {
-          await vm.kill();
-          throw e;
-        });
+        await vm
+          .boot({ cacheType: mode, reflink: "never", vcpus: 2, memMib: 2048 })
+          .catch(async (e) => {
+            await vm.kill();
+            throw e;
+          });
         sh(`sync -f ${vm.dir}/rootfs.ext4`);
         // The boot itself wrote (journal, logs); make it durable too, so the
         // count starts from a booted, synced disk in both modes.
@@ -209,7 +217,10 @@ async function crash() {
         powerCut(loop, sectors);
         await vm.kill();
         powerBack(loop, sectors);
-        const fsckBefore = Bun.spawnSync(["e2fsck", "-fn", `${vm.dir}/rootfs.ext4`], { stdout: "pipe", stderr: "pipe" });
+        const fsckBefore = Bun.spawnSync(["e2fsck", "-fn", `${vm.dir}/rootfs.ext4`], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
         const fsckLines = (fsckBefore.stdout.toString() + fsckBefore.stderr.toString()).split("\n");
         // The guest's own journal replay runs at its mount, as it would on a host's restart.
         const after = new Vm(id, CUT_DIR);
@@ -222,7 +233,10 @@ async function crash() {
           bootError = String(e).slice(0, 300);
         }
         await after.kill();
-        const fsckAfter = Bun.spawnSync(["e2fsck", "-fn", `${after.dir}/rootfs.ext4`], { stdout: "pipe", stderr: "pipe" });
+        const fsckAfter = Bun.spawnSync(["e2fsck", "-fn", `${after.dir}/rootfs.ext4`], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
         emit({
           round,
           mode,
@@ -230,7 +244,9 @@ async function crash() {
           gitAcked,
           writerTail: w.out.split("\n").slice(-4),
           fsckBeforeReplayExit: fsckBefore.exitCode,
-          fsckBeforeReplay: fsckLines.filter((l) => /error|inode|block|journal|clean/i.test(l)).slice(0, 8),
+          fsckBeforeReplay: fsckLines
+            .filter((l) => /error|inode|block|journal|clean/i.test(l))
+            .slice(0, 8),
           fsckAfterBootExit: fsckAfter.exitCode,
           check: check.trim().split("\n"),
           bootError,

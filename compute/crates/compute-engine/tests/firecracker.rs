@@ -264,9 +264,10 @@ fn jailed_spec(lab: &Path, name: &str, uid: u32) -> VmSpec {
     jailed_spec_in(lab, &lab.join("rust-test/vm/firecracker"), name, uid)
 }
 
-/// [`jailed_spec`] with the VM's directory under `root`, which may be on
-/// another file system than the lab: the base disk is then copied block
-/// by block and the kernel copied too.
+/// [`jailed_spec`] with the VM's directory under `root`, which must end in
+/// `firecracker` as the jail expects and may be on another file system
+/// than the lab: the base disk is then copied block by block and the
+/// kernel copied too.
 fn jailed_spec_in(lab: &Path, root: &Path, name: &str, uid: u32) -> VmSpec {
     let dir = root.join(name);
     let jail = dir.join("root");
@@ -441,7 +442,10 @@ impl PowerCut {
 impl Drop for PowerCut {
     fn drop(&mut self) {
         let check = self.mount.with_extension("check");
-        let _ = std::process::Command::new("umount").arg(&check).status();
+        let _ = std::process::Command::new("umount")
+            .arg(&check)
+            .stderr(std::process::Stdio::null())
+            .status();
         let _ = std::fs::remove_dir(&check);
         let _ = std::process::Command::new("umount")
             .arg("--lazy")
@@ -488,7 +492,7 @@ async fn what_a_guest_made_durable_survives_its_host_losing_power() {
     let Some(lab) = lab() else { return };
     let name = format!("power-cut-test-{}", std::process::id());
     let disk = PowerCut::new(&lab, &name);
-    let spec = jailed_spec_in(&lab, &disk.mount.join("vm"), &name, 3_900_005);
+    let spec = jailed_spec_in(&lab, &disk.mount.join("vm/firecracker"), &name, 3_900_005);
     let rootfs = spec.drives[0].path.clone();
     let uds = spec.vsock_path();
     let engine = engine(&lab);
