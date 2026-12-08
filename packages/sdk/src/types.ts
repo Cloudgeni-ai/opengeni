@@ -9770,6 +9770,11 @@ export type FileAccess = {
   whoCanOpen: string;
 };
 
+/** A long text pasted into the composer and sent as a file: its line count. */
+export type PastedTextInfo = {
+  lines: number;
+};
+
 /**
  * An app-shot: a screenshot of another app's window, sent from a desktop app,
  * with the window it shows and the text the window exposed. Stored with the
@@ -9833,6 +9838,8 @@ export type FileAsset = {
   access?: FileAccess | undefined;
   /** A screenshot sent as an app-shot: the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** A long text the person pasted, sent as a file: how many lines it had. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type UpdateFileVisibilityRequest = {
@@ -10106,6 +10113,8 @@ export type CreateFileUploadRequest = {
   sha256?: string | undefined;
   /** The upload is an app-shot (images only). */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type CreateFileUploadResponse = {
@@ -10174,6 +10183,8 @@ export type UploadFileInput = {
   signal?: AbortSignal | undefined;
   /** The upload is an app-shot (images only): the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 // --- Documents -------------------------------------------------------------------

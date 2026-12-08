@@ -259,3 +259,34 @@ test("an app-shot travels with its screenshot and only with an image", async () 
   });
   expect(notAnImage.status).toBe(422);
 });
+
+test("a pasted text keeps its line count, and only a text file has one", async () => {
+  const f = await fixture();
+  const pasted = await f.call(f.owner, "POST", "/files/uploads", {
+    filename: "Pasted text.txt",
+    contentType: "text/plain",
+    sizeBytes: 4,
+    pastedText: { lines: 31 },
+  });
+  expect(pasted.status, await pasted.clone().text()).toBe(201);
+  const { fileId } = (await pasted.json()) as { fileId: string };
+  const [row] = await shared.admin`select pasted_text_lines from files where id = ${fileId}`;
+  expect(row!.pasted_text_lines).toBe(31);
+  const read = await f.call(f.owner, "GET", `/files/${fileId}`);
+  expect(read.status, await read.clone().text()).toBe(200);
+  expect(((await read.json()) as { pastedText?: unknown }).pastedText).toEqual({ lines: 31 });
+
+  // On anything that isn't text the count is ignored, and the upload still works.
+  const image = await f.call(f.owner, "POST", "/files/uploads", {
+    filename: "photo.png",
+    contentType: "image/png",
+    sizeBytes: 4,
+    pastedText: { lines: 3 },
+  });
+  expect(image.status, await image.clone().text()).toBe(201);
+  const imageId = ((await image.json()) as { fileId: string }).fileId;
+  const [imageRow] = await shared.admin`select pasted_text_lines from files where id = ${imageId}`;
+  expect(imageRow!.pasted_text_lines).toBeNull();
+  const imageRead = await f.call(f.owner, "GET", `/files/${imageId}`);
+  expect("pastedText" in ((await imageRead.json()) as object)).toBe(false);
+});

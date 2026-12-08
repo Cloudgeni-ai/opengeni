@@ -164,4 +164,65 @@ describe("sessions-index post-create authority", () => {
     expect(navigationAttempts).toBe(2);
     expect(authority).toBeNull();
   });
+
+  test("with nothing changed since Send, the chat opens before the draft settles", async () => {
+    let authority: CreatedSessionRouteAuthority | null = null;
+    const order: string[] = [];
+    let finishSettlement!: (settled: boolean) => void;
+    const create = async () => {
+      order.push("create");
+      return {
+        sessionId: "opened-first",
+        settleDraft: () => {
+          order.push("settle");
+          return new Promise<boolean>((resolve) => (finishSettlement = resolve));
+        },
+        settlesAfterOpening: () => true,
+      };
+    };
+    const navigate = async (sessionId: string) => {
+      order.push(`navigate:${sessionId}`);
+    };
+    const onAuthorityChange = (next: CreatedSessionRouteAuthority | null) => {
+      authority = next;
+    };
+    expect(
+      await runNewSessionRouteSubmission({ authority, create, navigate, onAuthorityChange }),
+    ).toBe(true);
+    // Opening never waited on the settlement read.
+    expect(order).toEqual(["create", "navigate:opened-first", "settle"]);
+    expect(authority).toBeNull();
+    finishSettlement(false);
+  });
+
+  test("a failed opening keeps the created chat for a retry that opens it, not another create", async () => {
+    let authority: CreatedSessionRouteAuthority | null = null;
+    let creates = 0;
+    let navigations = 0;
+    const create = async () => {
+      creates += 1;
+      return {
+        sessionId: "created-once",
+        settleDraft: async () => true,
+        settlesAfterOpening: () => true,
+      };
+    };
+    const navigate = async () => {
+      navigations += 1;
+      if (navigations === 1) throw new Error("router unavailable");
+    };
+    const onAuthorityChange = (next: CreatedSessionRouteAuthority | null) => {
+      authority = next;
+    };
+    await expect(
+      runNewSessionRouteSubmission({ authority, create, navigate, onAuthorityChange }),
+    ).rejects.toThrow("router unavailable");
+    expect((authority as CreatedSessionRouteAuthority | null)?.sessionId).toBe("created-once");
+    expect(
+      await runNewSessionRouteSubmission({ authority, create, navigate, onAuthorityChange }),
+    ).toBe(true);
+    expect(creates).toBe(1);
+    expect(navigations).toBe(2);
+    expect(authority).toBeNull();
+  });
 });

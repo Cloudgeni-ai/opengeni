@@ -223,7 +223,7 @@ import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
 import { useSessionOpening } from "../lib/session-opening";
-import { creationHandoffReconciled } from "../lib/session-creation-handoff";
+import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { FollowUpRepositoryMenuBody } from "../components/follow-up-repository-picker";
 import { MarkdownText } from "../components/markdown";
 import { ModelPicker, type SessionToolSelection } from "../components/pickers";
@@ -624,11 +624,12 @@ export function SessionRoute({
   useReportSessionState({ sessionId, status: sessionStatus, events, initialLoading }, routed);
   const sessionDetailReadOwner = useRef<object>({});
   const beginSessionDetailRead = useCallback(
-    () =>
-      context.sessionChannelProjectionAuthority.beginDetailRead(sessionDetailReadOwner.current, {
-        id: sessionId,
-        workspaceId,
-      }),
+    (startedAt?: number) =>
+      context.sessionChannelProjectionAuthority.beginDetailRead(
+        sessionDetailReadOwner.current,
+        { id: sessionId, workspaceId },
+        startedAt,
+      ),
     [context.sessionChannelProjectionAuthority, sessionId, workspaceId],
   );
   const {
@@ -686,7 +687,11 @@ export function SessionRoute({
   const queue = useTurnQueue(sessionId, { events });
   const goal = useGoal(sessionId, { events });
   const humanInput = useHumanInputRequests(sessionId, { events });
-  const sessionSeed = fetchedSession ?? creationHandoff?.session ?? null;
+  // The handoff's session stays the seed until the detail read answers, also
+  // after the app retires the handoff, unless that read failed.
+  const handoffSeed = useCreationHandoffSeed(sessionId, creationHandoff?.session);
+  const sessionSeed =
+    fetchedSession ?? creationHandoff?.session ?? (loadError ? null : handoffSeed);
   const session = useMemo(
     () =>
       sessionSeed

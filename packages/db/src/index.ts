@@ -9389,6 +9389,8 @@ export async function createFileUpload(
     expiresAt: Date;
     /** An app-shot's capture, stored with the file once. */
     appShot?: AppShotCapture | null;
+    /** A pasted text's line count, stored with the file once. */
+    pastedTextLines?: number | null;
   },
 ): Promise<{ file: FileAsset; uploadId: string; expiresAt: string }> {
   return await withRlsContext(
@@ -9413,6 +9415,7 @@ export async function createFileUpload(
             bucket: input.bucket,
             objectKey: input.objectKey,
             appShot: input.appShot ?? null,
+            pastedTextLines: input.pastedTextLines ?? null,
             status: "pending_upload",
           })
           .returning();
@@ -104202,6 +104205,7 @@ function mapFile(row: typeof schema.files.$inferSelect): FileAsset {
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     ...appShotOfRow(row.appShot),
+    ...pastedTextOfRow(row.pastedTextLines),
   };
 }
 
@@ -104210,6 +104214,13 @@ function appShotOfRow(value: unknown): { appShot?: AppShotCapture } {
   if (value === null || value === undefined) return {};
   const parsed = AppShotCapture.safeParse(value);
   return parsed.success ? { appShot: parsed.data } : {};
+}
+
+/** A stored pasted text's line count as the contract reads it. */
+export function pastedTextOfRow(lines: unknown): { pastedText?: { lines: number } } {
+  return typeof lines === "number" && Number.isInteger(lines) && lines > 0
+    ? { pastedText: { lines } }
+    : {};
 }
 
 function mapRetainedScreenshotArtifact(

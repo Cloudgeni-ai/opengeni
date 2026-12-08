@@ -42,6 +42,11 @@ export type FileAttachment = {
    */
   appShot?: AppShotCapture | undefined;
   /**
+   * Long text the person pasted, kept as a file so the message stays readable.
+   * The chip reads "Pasted text" with its line count.
+   */
+  pastedText?: { lines: number } | undefined;
+  /**
    * Brought back with a saved draft (`restoreReadyFiles`) rather than added
    * by the person just now.
    */
@@ -64,7 +69,7 @@ export type UseFileAttachmentsResult = {
    */
   hasUnresolved: boolean;
   /** Explicit picker / drop path — uploads every file, no filter. */
-  addFiles: (files: Iterable<File>) => void;
+  addFiles: (files: Iterable<File>, options?: { pastedText?: { lines: number } }) => void;
   /**
    * Attach a window screenshot as an app-shot: the image plus the window it
    * shows and the text it exposed, stored with the file. Optional so custom
@@ -180,6 +185,8 @@ export function useFileAttachments(
   // in place. Cleared on remove/clear so it never outlives its attachment.
   const sources = useRef<Map<string, File>>(new Map());
   const appShots = useRef<Map<string, AppShotCapture>>(new Map());
+  // A pasted text's line count, sent with its upload and stored with the file.
+  const pastedTexts = useRef<Map<string, { lines: number }>>(new Map());
   // Object URLs must be owned synchronously: React may discard an attachment
   // state update when its component unmounts in the same batch that minted the
   // preview. The registry remains available to cleanup even before a render.
@@ -244,6 +251,7 @@ export function useFileAttachments(
     scopeGeneration.current += 1;
     sources.current.clear();
     appShots.current.clear();
+    pastedTexts.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [client, revokeAllPreviews, workspaceId]);
@@ -270,6 +278,7 @@ export function useFileAttachments(
           data: file,
           ...(options.scope ? { scope: options.scope } : {}),
           ...(appShots.current.has(id) ? { appShot: appShots.current.get(id) } : {}),
+          ...(pastedTexts.current.has(id) ? { pastedText: pastedTexts.current.get(id) } : {}),
         })
         .then((asset) => {
           if (scopeGeneration.current !== generation) return;
@@ -278,6 +287,7 @@ export function useFileAttachments(
           // never retain browser-local byte authority.
           sources.current.delete(id);
           appShots.current.delete(id);
+          pastedTexts.current.delete(id);
           setAttachments((current) =>
             current.map((attachment) =>
               attachment.id === id
@@ -288,6 +298,9 @@ export function useFileAttachments(
                     name: asset.filename,
                     contentType: asset.contentType,
                     sizeBytes: asset.sizeBytes,
+                    ...((asset.pastedText ?? attachment.pastedText)
+                      ? { pastedText: asset.pastedText ?? attachment.pastedText }
+                      : {}),
                     errorCode: undefined,
                     error: undefined,
                     errorCause: undefined,
@@ -317,10 +330,11 @@ export function useFileAttachments(
   );
 
   const addFiles = useCallback(
-    (files: Iterable<File>) => {
+    (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) => {
       for (const file of files) {
         const id = createAttachmentId();
         sources.current.set(id, file);
+        if (addOptions?.pastedText) pastedTexts.current.set(id, addOptions.pastedText);
         const previewUrl = isImage(file) ? URL.createObjectURL(file) : undefined;
         if (previewUrl) previewUrls.current.set(id, previewUrl);
         setAttachments((current) => [
@@ -332,6 +346,7 @@ export function useFileAttachments(
             sizeBytes: file.size,
             status: "uploading",
             ...(previewUrl ? { previewUrl } : {}),
+            ...(addOptions?.pastedText ? { pastedText: addOptions.pastedText } : {}),
           },
         ]);
         startUpload(id, file);
@@ -430,6 +445,7 @@ export function useFileAttachments(
                 status: "ready",
                 file,
                 appShot: file.appShot ?? existing.appShot,
+                pastedText: file.pastedText ?? existing.pastedText,
                 errorCode: undefined,
                 error: undefined,
                 errorCause: undefined,
@@ -443,6 +459,7 @@ export function useFileAttachments(
                 file,
                 restored: true,
                 ...(file.appShot ? { appShot: file.appShot } : {}),
+                ...(file.pastedText ? { pastedText: file.pastedText } : {}),
                 // No source File and no object URL: server metadata is the
                 // only authority restored across page/device boundaries.
               };
@@ -496,6 +513,7 @@ export function useFileAttachments(
     (id: string) => {
       sources.current.delete(id);
       appShots.current.delete(id);
+      pastedTexts.current.delete(id);
       revokePreview(id);
       setAttachments((current) => current.filter((attachment) => attachment.id !== id));
     },
@@ -519,6 +537,7 @@ export function useFileAttachments(
   const clear = useCallback(() => {
     sources.current.clear();
     appShots.current.clear();
+    pastedTexts.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [revokeAllPreviews]);

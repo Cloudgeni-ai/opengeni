@@ -13,6 +13,7 @@ import {
 import { act, startTransition, Suspense } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useFileAttachments } from "../src/hooks/use-file-attachments";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { flush, registerDom, renderHook } from "./render-hook";
@@ -143,6 +144,45 @@ describe("useFileAttachments", () => {
     expect(attachment.status).toBe("ready");
     expect(attachment.appShot).toEqual(capture);
     expect(attachment.previewUrl).toBe(created[0]);
+    await hook.unmount();
+  });
+
+  test("a pasted text uploads its line count and keeps it on the chip and on restore", async () => {
+    const uploads: unknown[] = [];
+    const stored = fakeAsset({
+      filename: "Pasted text.txt",
+      contentType: "text/plain",
+      pastedText: { lines: 31 },
+    });
+    const client = fakeClient({
+      uploadFile: async (_workspaceId: string, input: unknown) => {
+        uploads.push(input);
+        return stored;
+      },
+    });
+    const hook = await renderHook(
+      () => useFileAttachments({ client, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    expect(uploads).toHaveLength(1);
+    expect((uploads[0] as { pastedText?: unknown }).pastedText).toEqual({ lines: 31 });
+    expect(hook.result.current.attachments[0]).toMatchObject({
+      status: "ready",
+      pastedText: { lines: 31 },
+    });
+
+    // A plain file carries no line count.
+    await flushing(() => hook.result.current.addFiles([textFile()]));
+    expect("pastedText" in (uploads[1] as object)).toBe(false);
+
+    await flushing(() => hook.result.current.clear());
+    await flushing(() => hook.result.current.restoreReadyFiles([stored]));
+    expect(hook.result.current.attachments[0]?.pastedText).toEqual({ lines: 31 });
+    expect(storedFileAttachment("sent", stored).pastedText).toEqual({ lines: 31 });
     await hook.unmount();
   });
 

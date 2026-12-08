@@ -74,6 +74,8 @@ import {
   type ProjectAudience,
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
+import { LazyPart } from "../../components/lazy-part";
+import type { PendingFirstMessage } from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
 import { NewSessionDraftSyncNotice } from "../components/new-session-draft-sync-notice";
 import { WorkspaceComposerPlus as ComposerMobilePlus } from "../components/workspace-composer-plus";
@@ -266,6 +268,18 @@ const CreditTopupPrompt = lazy(() =>
     default: module.CreditRequiredPrompt,
   })),
 );
+
+// The pending first message draws the chat's timeline, whose code belongs to
+// the chat page. It is fetched once this page is up, so Send never waits on it.
+type PendingFirstMessageModule = typeof import("../components/session/pending-first-message");
+let pendingFirstMessageModule: PendingFirstMessageModule | null = null;
+const loadPendingFirstMessage = () =>
+  import("../components/session/pending-first-message").then(
+    (module) => (pendingFirstMessageModule = module),
+  );
+const LazyPendingFirstMessageView = lazy(async () => ({
+  default: (await loadPendingFirstMessage()).PendingFirstMessageView,
+}));
 
 export function SessionsIndexRoute({
   workspaceId,
@@ -677,6 +691,11 @@ function SessionsIndexRouteContent({
     context.setSelectedCapabilityToolIds(selection.mcpServerIds);
   };
   const [submitting, setSubmitting] = useState(false);
+  // The message just sent, shown in the chat layout while the chat is created.
+  const [pendingFirstMessage, setPendingFirstMessage] = useState<PendingFirstMessage | null>(null);
+  useEffect(() => {
+    void loadPendingFirstMessage().catch(() => undefined);
+  }, []);
   // The new chat's usage limit: local to this composer (never the synced
   // draft or a remembered default), and only offered when the server can
   // enforce it.
@@ -1379,8 +1398,9 @@ function SessionsIndexRouteContent({
         }
       };
       setSubmitting(true);
+      let opened = false;
       try {
-        return await runNewSessionRouteSubmission({
+        opened = await runNewSessionRouteSubmission({
           authority: createdSessionAuthority,
           onAuthorityChange: setCreatedSessionAuthority,
           create: async () => {
@@ -1477,6 +1497,12 @@ function SessionsIndexRouteContent({
             }
 
             const submittedResources = submittedSnapshot.resources;
+            // The message shows at once, as the chat will show it.
+            setPendingFirstMessage({
+              text,
+              resources: submittedResources,
+              sentAt: new Date().toISOString(),
+            });
             // Send carries the clicked snapshot. Saving it first only keeps
             // the draft in step; the server clears the draft afterwards only
             // if nothing newer replaced it on another device.
@@ -1608,6 +1634,8 @@ function SessionsIndexRouteContent({
             setUsageLimitSendBlocked(false);
             return {
               sessionId: created.id,
+              // Nothing typed here since Send: open the chat, then settle.
+              settlesAfterOpening: () => newSessionDraft.isCurrentSignature(visibleSignature),
               settleDraft: async () => {
                 const acknowledged = await newSessionDraft.acknowledgeConsumed(
                   flushed,
@@ -1681,7 +1709,10 @@ function SessionsIndexRouteContent({
             }
           },
         });
+        return opened;
       } finally {
+        // A chat that didn't open brings the form back, message and all.
+        if (!opened) setPendingFirstMessage(null);
         setSubmitting(false);
       }
     },
@@ -1984,6 +2015,42 @@ function SessionsIndexRouteContent({
         }
       />
     ) : null;
+
+  if (pendingFirstMessage) {
+    // Sent: the message shows in the chat layout while the chat is created.
+    // The composer below it is the chat's, empty and inert until it opens.
+    const PendingFirstMessageView =
+      pendingFirstMessageModule?.PendingFirstMessageView ?? LazyPendingFirstMessageView;
+    return createElement(
+      LightboxProvider,
+      null,
+      <LazyPart onLoadFailure="hide">
+        <PendingFirstMessageView
+          message={pendingFirstMessage}
+          renderComposer={(placeholder) => (
+            <ConsoleComposer
+              workspaceId={workspaceId}
+              composer={{
+                ...createComposer,
+                value: "",
+                setValue: () => {},
+                hasDraftContent: () => false,
+                send: async () => false,
+                steer: async () => false,
+                canSend: false,
+                sending: false,
+                error: null,
+              }}
+              attachments={{ ...attachments, attachments: [] }}
+              fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
+              disabled
+              placeholder={placeholder}
+            />
+          )}
+        />
+      </LazyPart>,
+    );
+  }
 
   return createElement(
     LightboxProvider,

@@ -46,7 +46,12 @@ const appShot = {
   platform: "macos" as const,
   text: "error: missing semicolon",
 };
-async function fixture(managed = false, startPrivate = false, withAppShot = false) {
+async function fixture(
+  managed = false,
+  startPrivate = false,
+  withAppShot = false,
+  pastedTextLines?: number,
+) {
   const id = crypto.randomUUID();
   const access = managed
     ? await ensureManagedAccessForUser(client.db, {
@@ -85,6 +90,7 @@ async function fixture(managed = false, startPrivate = false, withAppShot = fals
       objectKey: crypto.randomUUID(),
       expiresAt: new Date(Date.now() + 60000),
       ...(withAppShot ? { appShot } : {}),
+      ...(pastedTextLines ? { pastedTextLines } : {}),
     });
     return completeFileUpload(client.db, grant.workspaceId!, uploaded.uploadId);
   });
@@ -166,6 +172,12 @@ test("an accepted app-shot reads back with its stored capture", async () => {
   await withSessionRlsActorContext(f.owner, f.accept);
   const [file] = await f.read(f.grant.subjectId);
   expect(file?.appShot).toEqual(appShot);
+});
+test("an accepted pasted text reads back with its line count", async () => {
+  const f = await fixture(false, false, false, 31);
+  await withSessionRlsActorContext(f.owner, f.accept);
+  const [file] = await f.read(f.grant.subjectId);
+  expect(file?.pastedText).toEqual({ lines: 31 });
 });
 test("inherited human and arbitrary file IDs do not mint attachment grants", async () => {
   const f = await fixture();

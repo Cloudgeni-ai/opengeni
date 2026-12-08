@@ -70,9 +70,15 @@ export class SessionChannelProjectionAuthority {
   beginDetailRead(
     owner: object,
     projection: Pick<SessionChannelProjection, "id" | "workspaceId">,
+    // The read's own start on this clock, when the client stamped it (a read
+    // started ahead of the open); otherwise the read starts now.
+    startedAt?: number,
   ): number {
     this.finishDetailReads(owner);
-    const readGeneration = this.beginRead();
+    const readGeneration =
+      startedAt !== undefined && startedAt > 0 && startedAt <= this.readClock
+        ? startedAt
+        : this.beginRead();
     this.detailReads.set(
       owner,
       new Map([[readGeneration, sessionChannelProjectionKey(projection)]]),

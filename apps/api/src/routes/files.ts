@@ -255,6 +255,12 @@ export function registerFileRoutes(app: Hono, deps: ApiRouteDeps): void {
       objectKey,
       expiresAt: signed.expiresAt,
       appShot: payload.appShot ?? null,
+      // Only a text upload is a pasted text; on anything else the count is
+      // ignored rather than refused, so the upload still goes through.
+      pastedTextLines:
+        payload.pastedText && payload.contentType.toLowerCase().startsWith("text/")
+          ? payload.pastedText.lines
+          : null,
     });
     // Every principal-facing signed URL issuance is a
     // metadata-only audit fact. Awaited before the URL leaves the platform:

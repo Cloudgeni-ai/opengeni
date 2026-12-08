@@ -19097,6 +19097,7 @@
         "$.appShot": "ref(AppShotCapture)?",
         "$.contentType": "string!",
         "$.filename": "string!",
+        "$.pastedText": "ref(PastedTextInfo)?",
         "$.scope": "ref(ConnectionOwnership)?",
         "$.sha256": "string?",
         "$.sizeBytes": "integer!"
@@ -21062,6 +21063,7 @@
         "$.id": "string!",
         "$.objectKey": "string!",
         "$.ownerSubjectId": "string? null",
+        "$.pastedText": "ref(PastedTextInfo)?",
         "$.reachWorkspaceIds": "array? null",
         "$.reachWorkspaceIds[]": "string",
         "$.safeFilename": "string!",
@@ -28032,6 +28034,16 @@
         "$.rpId": "string!",
         "$.signCount": "integer!",
         "$.userName": "string! null"
+      }
+    },
+    "PastedTextInfo": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.lines": "integer!"
       }
     },
     "Permission": {
@@ -41198,6 +41210,7 @@
       "parseToolDisplayMetadata": "value",
       "parseWorkspaceLiveEvent": "value",
       "PasskeySummary": "type",
+      "PastedTextInfo": "type",
       "Permission": "type",
       "PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING": "value",
       "PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING_VERSION": "value",

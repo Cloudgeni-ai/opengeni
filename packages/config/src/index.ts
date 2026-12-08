@@ -5808,7 +5808,7 @@ export const OPENGENI_GATEWAY_MODELS = {
     workspaceProductId: `${WORKSPACE_GATEWAY_MODEL_ID_PREFIX}deepseek-v4-flash-0731`,
     upstreamModelId: "deepseek/deepseek-v4-flash-0731",
     label: "DeepSeek V4 Flash 0731",
-    shortLabel: "V4 Flash",
+    shortLabel: "DeepSeek V4 Flash",
     providers: ["baseten", "novita", "deepinfra"],
     implicitCaching: true,
   },
@@ -10145,42 +10145,6 @@ export function productLabelForModelId(modelId: string): string {
   return suffix.length > 0 ? `${family} ${suffix}` : family;
 }
 
-/**
- * Curated compact product labels for dense UI. Unknown model slugs return null
- * so callers fall back to the full `label`.
- */
-export function productShortLabelForModelId(modelId: string): string | null {
-  const slug = modelId.startsWith(CODEX_MODEL_ID_PREFIX)
-    ? modelId.slice(CODEX_MODEL_ID_PREFIX.length)
-    : modelId;
-  switch (slug) {
-    case "grok-4.7":
-      return "4.7";
-    case "gpt-5.6-sol":
-      return "5.6 Sol";
-    case "gpt-5.6-terra":
-      return "5.6 Terra";
-    case "gpt-5.6-luna":
-      return "5.6 Luna";
-    case "gpt-6-astra":
-      return "6 Astra";
-    case "gpt-6-sol":
-      return "6 Sol";
-    case "gpt-6-luna":
-      return "6 Luna";
-    case "gpt-6.1-sol":
-      return "6.1 Sol";
-    case "gpt-6.1-terra":
-      return "6.1 Terra";
-    case "gpt-6.2-astra":
-      return "6.2 Astra";
-    case "gpt-6.2-sol":
-      return "6.2 Sol";
-    default:
-      return null;
-  }
-}
-
 const BUILTIN_GPT56_MODEL_IDS = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] as const;
 
 function isBuiltinGpt56ModelId(modelId: string): boolean {
@@ -11387,9 +11351,6 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
           id: `${CODEX_MODEL_ID_PREFIX}${slug}`,
           upstreamModelId: slug,
           label: productLabelForModelId(slug),
-          ...(productShortLabelForModelId(slug)
-            ? { shortLabel: productShortLabelForModelId(slug)! }
-            : {}),
           reasoningEffort: true,
           // The ChatGPT/Codex Responses backend accepts the native web_search
           // hosted tool (unlike hosted apply_patch/computer transports). Declaring
@@ -11458,9 +11419,6 @@ export function withXaiSubscriptionCatalogProvider(settings: Settings): Settings
         id: `${XAI_SUBSCRIPTION_MODEL_ID_PREFIX}${slug}`,
         upstreamModelId: slug,
         label: productLabelForModelId(slug),
-        ...(productShortLabelForModelId(slug)
-          ? { shortLabel: productShortLabelForModelId(slug)! }
-          : {}),
         reasoningEffort: true,
         hostedWebSearch: true,
         capabilities,
@@ -11730,9 +11688,6 @@ export function configuredModels(
         id,
         aliases: [],
         label: productLabelForModelId(id),
-        ...(productShortLabelForModelId(id)
-          ? { shortLabel: productShortLabelForModelId(id)! }
-          : {}),
         providerId: builtinId,
         providerLabel: builtinLabel,
         api: "responses" as const,
@@ -11769,11 +11724,7 @@ export function configuredModels(
           aliases: [...(model.aliases ?? [])],
           label: model.label ?? productLabelForModelId(model.id),
           ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
-          ...(model.shortLabel
-            ? { shortLabel: model.shortLabel }
-            : productShortLabelForModelId(model.id)
-              ? { shortLabel: productShortLabelForModelId(model.id)! }
-              : {}),
+          ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
           providerId: provider.id,
           providerLabel,
           api: provider.api,
