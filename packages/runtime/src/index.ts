@@ -152,6 +152,17 @@ import {
 } from "@opengeni/contracts";
 export { RunMcpCredentials, RunMcpCredentialError } from "./mcp-run-credentials";
 export { AnthropicRequestError } from "./anthropic-request-error";
+export {
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  classifyModelProviderFailure,
+  isTransientModelProviderFailure,
+  modelProviderHttpStatus,
+  providerErrorFields,
+  type ModelProviderFailure,
+  type ModelProviderFailureClass,
+  type ModelProviderFailureEvidence,
+} from "./model-provider-failure";
+import { providerErrorFields } from "./model-provider-failure";
 export { currentBedrockCaller, startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
 export {
   assumeAwsRole,
@@ -10626,6 +10637,30 @@ export function isMcpServiceUnavailableError(error: unknown): boolean {
  */
 export function isMcpRequestTimeoutError(error: unknown, seen = new WeakSet<object>()): boolean {
   return inspectMcpTransportError(error, seen).hasRequestTimeout;
+}
+
+const MCP_TIMEOUT_WORDING =
+  /(?:request\s+timed\s+out|request\s+timeout|\btimed\s+out\b|\btimeout\b|ETIMEDOUT)/i;
+
+/**
+ * An MCP transport/request timeout that escaped the SDK's per-tool error
+ * boundary: the SDK's own typed timeout, or MCP-qualified timeout text in the
+ * MCP error format (connect, tools/list or next-loop transport work can
+ * reject after a prior tool output was published). An unrelated sandbox or
+ * model timeout and MCP's application-defined "Authentication required"
+ * signal never match. Returns the matched MCP text, if any, as evidence.
+ */
+export function classifyMcpTransportTimeout(error: unknown): { evidence?: string } | null {
+  const fields = providerErrorFields(error);
+  const matchedText = fields.find(
+    (value) =>
+      /\bmcp\b/i.test(value) &&
+      MCP_TIMEOUT_WORDING.test(value) &&
+      !/authentication\s+required/i.test(value),
+  );
+  if (!matchedText && !isMcpRequestTimeoutError(error)) return null;
+  const matched = matchedText ?? fields.find((value) => /\bmcp\b/i.test(value));
+  return matched ? { evidence: matched } : {};
 }
 
 function markFirstPartyMcpSetupFailure(error: object, options: McpTransportErrorOptions): void {
