@@ -86,6 +86,7 @@ import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
 import { startMemorySlackPublicationPump } from "./memory-slack-delivery";
 import { startTemporalScheduleCleanupPump } from "./temporal-schedule-cleanup";
+import { startWorkspaceDeletionCleanupPump } from "./workspace-deletion-cleanup";
 import { closeNativeExternalVaultProviders } from "./integrations/external-vault-providers";
 import { startScheduledTaskLifecyclePump } from "./scheduled-task-lifecycle";
 import { createTemporalScheduleSynchronizer } from "./temporal-schedule-sync";
@@ -95,9 +96,11 @@ import { startAppSyncPump } from "./app-sync/service";
 import { startAppPackageExportSweepPump } from "./app-packages/exports";
 import {
   startEventIntakePrunePump,
+  startGitHubWebhookReconcilerPump,
   startEventTriggerDispatchPump,
   startEventSubscriptionPump,
 } from "./event-trigger-dispatch";
+import { githubWebhookRedeliveryPort } from "./github-access";
 import {
   EDITABLE_ARTIFACT_LIVE_WEBSOCKET_MAX_MESSAGE_BYTES,
   EditableArtifactWebSocketTransport,
@@ -905,6 +908,12 @@ export async function startApi(options: StartApiOptions = {}) {
     },
     observability,
   });
+  const stopWorkspaceDeletionCleanupPump = startWorkspaceDeletionCleanupPump({
+    db: dbClient.db,
+    settings,
+    objectStorage: routeDeps.objectStorage ?? null,
+    observability,
+  });
   const stopAccountDeletionDispatch = startAccountDeletionDispatch(routeDeps);
   const stopScheduledTaskLifecyclePump = startScheduledTaskLifecyclePump({
     db: dbClient.db,
@@ -929,6 +938,15 @@ export async function startApi(options: StartApiOptions = {}) {
     observability,
   });
   const stopEventIntakePrunePump = startEventIntakePrunePump({ db: dbClient.db, observability });
+  const githubRedelivery = githubWebhookRedeliveryPort(routeDeps);
+  const stopGitHubWebhookReconcilerPump = githubRedelivery
+    ? startGitHubWebhookReconcilerPump({
+        db: dbClient.db,
+        settings,
+        github: githubRedelivery,
+        observability,
+      })
+    : async () => undefined;
   const stopBrowserHoldRenewalPump = startBrowserHoldRenewalPump(renewBrowserHolds, observability);
   const stopEventSubscriptionPump = startEventSubscriptionPump({
     db: dbClient.db,
@@ -1026,12 +1044,14 @@ export async function startApi(options: StartApiOptions = {}) {
       stopMetricsIngestion?.();
       stopHelloIngestion?.();
       await stopTemporalScheduleCleanupPump();
+      await stopWorkspaceDeletionCleanupPump();
       await stopAccountDeletionDispatch();
       await stopScheduledTaskLifecyclePump();
       await stopEventTriggerDispatchPump();
       await stopAppSyncPump();
       await stopAppPackageExportSweepPump();
       await stopEventIntakePrunePump();
+      await stopGitHubWebhookReconcilerPump();
       await stopBrowserHoldRenewalPump();
       await stopEventSubscriptionPump();
       await stopWorkspaceWebhookDispatchPump();

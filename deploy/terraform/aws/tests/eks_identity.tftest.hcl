@@ -40,6 +40,10 @@ run "defaults_add_no_bedrock_or_compute_control_role" {
     error_message = "Bedrock permissions must stay off unless bedrock is set."
   }
   assert {
+    condition     = length([for s in data.aws_iam_policy_document.runtime.statement : s if s.sid == "AgentRoles"]) == 0
+    error_message = "The runtime role may assume no role unless agent_role_arns is set."
+  }
+  assert {
     condition     = length(aws_iam_role.compute_control) == 0 && length(aws_iam_role_policy.compute_control) == 0
     error_message = "No compute-control role without compute_control."
   }
@@ -93,6 +97,23 @@ run "bedrock_resources_override_the_default" {
     condition     = anytrue([for s in data.aws_iam_policy_document.runtime.statement : s.sid == "BedrockInvoke" && s.resources == toset(["arn:aws:bedrock:eu-north-1::foundation-model/amazon.nova-lite-v1:0"])])
     error_message = "bedrock.resources must replace the default model list."
   }
+}
+
+run "agent_roles_are_assumable_exactly" {
+  command = plan
+  variables { agent_role_arns = ["arn:aws:iam::210987654321:role/opengeni-agent"] }
+  assert {
+    condition = anytrue([for s in data.aws_iam_policy_document.runtime.statement :
+      s.sid == "AgentRoles" && s.actions == toset(["sts:AssumeRole"]) && s.resources == toset(["arn:aws:iam::210987654321:role/opengeni-agent"])
+    ])
+    error_message = "agent_role_arns must let the runtime role assume exactly those roles."
+  }
+}
+
+run "refuses_agent_roles_that_are_not_roles" {
+  command = plan
+  variables { agent_role_arns = ["arn:aws:iam::210987654321:user/someone"] }
+  expect_failures = [var.agent_role_arns]
 }
 
 run "compute_control_role_trusts_its_service_account" {

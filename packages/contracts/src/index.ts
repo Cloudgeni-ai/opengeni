@@ -978,6 +978,8 @@ export const ErrorCode = /* @__PURE__ */ defineSchema(() =>
     "action_timeout",
     "tab_not_responding",
     "tab_crashed",
+    /** A person's own Chrome can't be reached now (HTTP 409): the profile is disconnected or its computer is offline. The person reconnects it; agents show them the Chrome setup card. */
+    "attached_browser_unavailable",
     /** EU-only refusal (HTTP 422): content from an EU-only workspace may only reach other EU-only workspaces, and EU-only inference refuses a model-backed feature with no EU route (details.code "region_restricted"). */
     "region_restricted",
     /** The resource or route no longer exists (HTTP 410). */
@@ -1641,8 +1643,9 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
 export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
 
 /**
- * Connector-wide tools are explicit-only except prepared bot sending. Ordinary
- * chats may select the bot's explicit channel without borrowing a personal
+ * Connector-wide tools are explicit-only except prepared bot sending and the
+ * channel and people lists it needs to choose a destination. Ordinary chats may
+ * select the bot's explicit channel or person without borrowing a personal
  * account; accepted turn/task policies and permission ceilings remain fixed.
  * The first-party MCP lists the selected bot tools only while the workspace has
  * a Slack bot available, and an attended bot send follows the person's own
@@ -1659,6 +1662,7 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("reddit_") &&
     (!name.startsWith("slack_bot_") ||
       name === "slack_bot_list_channels" ||
+      name === "slack_bot_list_users" ||
       name === "slack_bot_prepare_message" ||
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.
@@ -2521,6 +2525,19 @@ export const Workspace = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type Workspace = z.infer<typeof Workspace>;
+
+/**
+ * One page of `GET /v1/workspaces?view=page`: the caller's workspaces, newest
+ * first. `nextCursor` is opaque; pass it back as `cursor` for the next page,
+ * and stop at null.
+ */
+export const WorkspaceListPage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaces: z.array(Workspace),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+);
+export type WorkspaceListPage = z.infer<typeof WorkspaceListPage>;
 
 export const WorkspaceTranscriptionTarget = /* @__PURE__ */ defineSchema(() =>
   z
@@ -5260,6 +5277,9 @@ export async function verifyEnrollmentBearer(
 export const OPENGENI_BROWSER_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch";
 
+/** The refusal code for a person's own Chrome that isn't connected now. */
+export const ATTACHED_BROWSER_UNAVAILABLE_CODE = "attached_browser_unavailable";
+
 /**
  * A tool refusal the person can fix themselves, such as a missing machine,
  * extension or permission. Every tool that hits one posts the same setup card
@@ -5284,10 +5304,10 @@ export type UserSetupBlocker = {
 
 export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
   {
-    code: "attached_browser_unavailable",
+    code: ATTACHED_BROWSER_UNAVAILABLE_CODE,
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "Their own Chrome isn't connected yet, so you can't use it.",
+    problem: "Their own Chrome isn't connected right now, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
     nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },
