@@ -1125,9 +1125,9 @@ describe("missing quiescence-receipt wake repair", () => {
       new URL("../drizzle/1867_owner_definer_bodies_name_types_by_schema.sql", import.meta.url),
       "utf8",
     );
-    // 1920 then lists pg_temp last on its search path.
+    // 1931 then lists pg_temp last on its search path.
     const pinMigration = await readFile(
-      new URL("../drizzle/1920_owner_routines_catalog_path_temp_last.sql", import.meta.url),
+      new URL("../drizzle/1931_owner_routines_catalog_path_temp_last.sql", import.meta.url),
       "utf8",
     );
     const QUALIFIED_TYPES_1867 = [
@@ -1149,7 +1149,7 @@ describe("missing quiescence-receipt wake repair", () => {
       // Replaying a historical CREATE OR REPLACE resets the routine's settings
       // to its search path, dropping 1671's plan reuse setting; authority is
       // the search path among them. That path is exactly `pg_catalog` until
-      // 1920 lists pg_temp last on it.
+      // 1931 lists pg_temp last on it.
       const readPosture = async () => [
         ...(await tx`
         select proowner, proacl::text, prosecdef, provolatile,
@@ -1279,7 +1279,7 @@ describe("missing quiescence-receipt wake repair", () => {
         expect(current!.body).toBe(latest[0]!.body);
       }
 
-      // 1920 then lists pg_temp last on its path, idempotently, and changes
+      // 1931 then lists pg_temp last on its path, idempotently, and changes
       // nothing else.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(pinMigration);

@@ -72,7 +72,7 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1920)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931)
 
 All four migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
@@ -88,12 +88,12 @@ settings and results do not change. A routine whose installed body differs
 from what the migration expects is left alone with a warning; check the
 migration log for `left alone`.
 
-`1920_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
+`1931_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
 routines to `search_path = pg_catalog, pg_temp`, keeping their other settings.
 Readiness accepts that path from @opengeni/db 6.46.0 (the release with 1866),
-so 1920 is rolling only from 6.46.0 or later; an install upgrading from 6.45.1
+so 1931 is rolling only from 6.46.0 or later; an install upgrading from 6.45.1
 or older applies it in a maintenance window, because its old pods fail
-readiness once 1920 commits. It also appends `pg_temp` to any other routine
+readiness once 1931 commits. It also appends `pg_temp` to any other routine
 the migration owner owns in the data schema or an `opengeni_` schema that
 still pins a path without it, so an install where 1866 left one alone gets a
 second pass. On an install whose data schema is `public` this includes any
