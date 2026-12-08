@@ -478,8 +478,11 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   there, so leave it unset unless you mean to choose the location), or in a
   command the agent writes. The hook refuses one inside the workspace, which
   would put the sign-in back into archives, and fails visibly instead.
-  Commands on a managed box select the directory even when the turn started on
-  a Connected Machine and moved.
+  When a turn moves between a managed box and a Connected Machine, the routing
+  session adds the line only to the commands it sends to the managed box
+  (`managedBackendCommandPrefix` in
+  `packages/runtime/src/sandbox/routing/routing-session.ts`), whichever one the
+  turn started on.
 - **What else lives there.** Everything the Azure CLI keeps in its
   configuration directory: settings from `az config set`, and extensions when
   the image does not set `AZURE_EXTENSION_DIR`. They no longer survive a
@@ -489,9 +492,8 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
   directory is signed in with and signs in again when the configured one
   differs, so a rotated secret takes effect at the next turn on a box that was
   already signed in.
-- **Connected Machines.** The hook never runs there and the directory does not
-  exist, so nothing is selected and the machine's own Azure CLI sign-in is
-  untouched. On the `local` backend the hook's sign-in also goes to
+- **Connected Machines.** The hook never runs there and its commands never
+  get the line, so the machine's own Azure CLI sign-in is untouched. On the `local` backend the hook's sign-in also goes to
   `/tmp/opengeni-azure-cli`, not to the developer's own `~/.azure`, and the
   hook installs nothing in that machine's `/etc/profile.d`.
 

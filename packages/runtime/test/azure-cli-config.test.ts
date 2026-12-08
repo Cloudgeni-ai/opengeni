@@ -21,6 +21,12 @@ import {
   withAzureCliConfigEnvironment,
   withAzureCliConfigSession,
 } from "../src/sandbox/azure-cli-config";
+import {
+  RoutingSandboxSession,
+  withCodemodeTokenSession,
+  type ActivePointer,
+  type RoutableBackendSession,
+} from "../src/sandbox";
 import { isolatedGitEnvironment } from "./isolated-git-home-fixture";
 
 // Every script here runs on the host against an isolated temporary HOME and a
@@ -414,6 +420,65 @@ describe("Azure CLI sign-in directory", () => {
         },
       ]);
       expect(calls[0]?.cmd.split("\n")).toEqual([azureCliConfigEnvironmentLine(), "az group list"]);
+    });
+
+    test("a session that is not a managed box's selects nothing unless direct", async () => {
+      const commands: string[] = [];
+      const session = {
+        exec: async (args: { cmd: string }) => {
+          commands.push(args.cmd);
+        },
+      };
+      await withAzureCliConfigSession(session, { direct: false }).exec({ cmd: "az account show" });
+      expect(commands).toEqual(["az account show"]);
+    });
+
+    test("through a routing session, only commands that land on a managed box select it", async () => {
+      // A turn that starts on a Connected Machine and moves to a managed box,
+      // then back: the real routing proxy decides per command where it lands.
+      let pointer: ActivePointer = { activeSandboxId: "machine", activeEpoch: 1 };
+      const landed: Array<{ backend: string; cmd: string }> = [];
+      const backend = (name: string): RoutableBackendSession => ({
+        exec: async (args: unknown) => {
+          landed.push({ backend: name, cmd: String((args as { cmd: string }).cmd) });
+          return { stdout: name, exitCode: 0 };
+        },
+        execCommand: async (args: unknown) => {
+          landed.push({ backend: name, cmd: String((args as { cmd: string }).cmd) });
+          return name;
+        },
+      });
+      const machine = backend("machine");
+      const managed = backend("managed");
+      const routing = new RoutingSandboxSession({
+        readPointer: async () => ({ ...pointer }),
+        resolveActiveBackend: async (route) =>
+          route.activeSandboxId === "machine"
+            ? { session: machine, sandboxId: "machine", kind: "selfhosted" }
+            : { session: managed, sandboxId: null, kind: "modal" },
+      });
+      // Another decorator between the two, as on a real turn.
+      const between = withCodemodeTokenSession(routing, "/tmp/opengeni-credentials/codemode-token");
+      // `direct: false`: the turn started on the machine.
+      const session = withAzureCliConfigSession(between, { direct: false });
+
+      await session.execCommand({ cmd: "az account show" });
+      pointer = { activeSandboxId: null, activeEpoch: 2 };
+      await session.execCommand({ cmd: "az account show" });
+      await session.exec({ cmd: "az group list" });
+      pointer = { activeSandboxId: "machine", activeEpoch: 3 };
+      await session.exec({ cmd: "az group list" });
+
+      expect(landed.map((entry) => entry.backend)).toEqual([
+        "machine",
+        "managed",
+        "managed",
+        "machine",
+      ]);
+      const selects = (cmd: string) => cmd.split("\n").includes(azureCliConfigEnvironmentLine());
+      expect(landed.map((entry) => selects(entry.cmd))).toEqual([false, true, true, false]);
+      // The agent's own command still ends the script.
+      expect(landed[1]!.cmd.endsWith("\naz account show")).toBe(true);
     });
 
     test("the client decorator covers created and resumed sessions once", async () => {

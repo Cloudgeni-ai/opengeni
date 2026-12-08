@@ -13379,8 +13379,11 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialAgentSession;
-    const agentSession = azureCliSignIn
-      ? withAzureCliConfigSession(codemodeAgentSession)
+    // A routing session adds the selection only to commands it dispatches to a
+    // managed box, so a turn that starts on a Connected Machine and moves to a
+    // managed box finds the sign-in, and the machine's commands stay as they are.
+    const agentSession = azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigSession(codemodeAgentSession, { direct: azureCliSignIn })
       : codemodeAgentSession;
     const runCredentialSetupSession = overrides.runCredentialSessionId
       ? withRunCredentialsSession(setupSession, overrides.runCredentialSessionId)

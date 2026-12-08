@@ -2,6 +2,11 @@ import { posix as posixPath } from "node:path";
 
 import type { ExecCommandArgs, SandboxClient, SandboxSessionLike } from "@openai/agents/sandbox";
 
+import {
+  ROUTING_COMMAND_DISPATCH_OPTIONS,
+  type RoutingCommandDispatchOptions,
+} from "./routing/routing-session";
+
 /**
  * Where the Azure CLI keeps its sign-in on a managed sandbox.
  *
@@ -84,8 +89,30 @@ export function withAzureCliConfigEnvironment(
   return [azureCliConfigEnvironmentLine(directory), cmd].join("\n");
 }
 
-/** Decorate command creation without changing identity, capabilities or trailing options. */
-export function withAzureCliConfigSession<T extends object>(session: T): T {
+export type AzureCliConfigSessionOptions = {
+  /**
+   * Whether to select the directory on a session that cannot say where each
+   * command lands (anything but the routing session). True for a managed box;
+   * false when the turn's session is a Connected Machine's. Default true.
+   */
+  direct?: boolean;
+};
+
+/**
+ * Decorate command creation without changing identity, capabilities or
+ * trailing options.
+ *
+ * A routing session, which can move a turn between a managed box and a
+ * Connected Machine, is asked to add the line only to commands it dispatches
+ * to a managed box: the hook runs there, and a Connected Machine's own Azure
+ * CLI sign-in is never redirected. Any other session gets the line when
+ * `direct` allows it.
+ */
+export function withAzureCliConfigSession<T extends object>(
+  session: T,
+  options: AzureCliConfigSessionOptions = {},
+): T {
+  const direct = options.direct ?? true;
   return new Proxy(session, {
     get(target, property, receiver) {
       if (property === "exec" || property === "execCommand") {
@@ -93,6 +120,27 @@ export function withAzureCliConfigSession<T extends object>(session: T): T {
           | ((args: ExecCommandArgs, ...callArgs: unknown[]) => Promise<unknown>)
           | undefined;
         if (!command) return undefined;
+        if (Reflect.get(target, ROUTING_COMMAND_DISPATCH_OPTIONS, target) === true) {
+          return async (args: ExecCommandArgs, ...callArgs: unknown[]) => {
+            const [dispatch, ...rest] = callArgs as [
+              RoutingCommandDispatchOptions | undefined,
+              ...unknown[],
+            ];
+            return await command.call(
+              target,
+              args,
+              {
+                ...dispatch,
+                managedBackendCommandPrefix: [
+                  azureCliConfigEnvironmentLine(),
+                  ...(dispatch?.managedBackendCommandPrefix ?? []),
+                ],
+              },
+              ...rest,
+            );
+          };
+        }
+        if (!direct) return command.bind(target);
         return async (args: ExecCommandArgs, ...callArgs: unknown[]) =>
           await command.call(
             target,
