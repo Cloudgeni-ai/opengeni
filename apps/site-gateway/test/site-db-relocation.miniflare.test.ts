@@ -27,6 +27,7 @@ const ORIGIN = "https://internal.sites.test";
 const MAX_DB = 50 * 1024 * 1024;
 const LOCATION = "x-og-site-db-location";
 const RELOCATION_ERROR = "x-og-site-db-relocation-error";
+const LEGACY_ERASE = "x-og-site-db-legacy-erase";
 
 let mf: Miniflare | null = null;
 
@@ -375,6 +376,27 @@ describe("Site database location", () => {
       await agentRun(moved, "SELECT count(*) AS n FROM people"),
     );
     expect(rebuilt.rows).toEqual([{ n: 0 }]);
+  });
+
+  test("a reset whose legacy copy cannot be erased says so, and a later reset erases it", async () => {
+    const site = newSiteId();
+    await seedLegacy(site);
+    await ok(await call(site, "inspect", {}));
+    await ok(await legacy(site, "test/refuse-erase", { refuse: true }));
+
+    // The reset stands in the EU, but the frozen legacy copy is still there.
+    const reset = await call(site, "reset", {});
+    expect(reset.status).toBe(200);
+    expect(reset.headers.get(LOCATION)).toBe("eu");
+    expect(reset.headers.get(LEGACY_ERASE)).toBe("pending");
+    expect((await legacyStatus(site)).tables).toContainEqual({ name: "people", rows: 3 });
+
+    // Once the legacy object answers again, the next reset erases it.
+    await ok(await legacy(site, "test/refuse-erase", { refuse: false }));
+    const again = await call(site, "reset", {});
+    expect(again.status).toBe(200);
+    expect(again.headers.get(LEGACY_ERASE)).toBeNull();
+    expect(await legacyStatus(site)).toMatchObject({ moved: { erased: true }, empty: true });
   });
 
   test("text bytes, rowids, FTS5 settings and large values move exactly", async () => {

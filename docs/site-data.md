@@ -612,9 +612,14 @@ storage). The deletion transaction therefore records each of them in
 the same commit, claimed for the request deleting the workspace. Right after
 the commit that request drops each Site SQL database through the gateway
 (`reset`; four at a time, each call bounded to 5 seconds, none started after
-20 seconds) and deletes each stored file (eight at a time, none started after
-20 seconds), so a large workspace cannot hold the request. A record is
-deleted once its object is gone. A failure releases it with a backoff (30
+20 seconds) and deletes each stored file (eight at a time, each removal
+bounded to 15 seconds, none started after 20 seconds), so a large workspace
+or an object store that does not answer cannot hold the request or the pump.
+A record is deleted once its object is gone. A reset counts only when no copy
+is left: when the gateway answers that the database's frozen legacy (pre-EU)
+copy could not be erased yet (`x-og-site-db-legacy-erase: pending`), the
+record stays and the next attempt erases it. A failure, or a removal that
+timed out, releases it with a backoff (30
 seconds, doubling, at most an hour) and its error; what was not tried is
 released at once. Each API replica runs a retry pump
 (`apps/api/src/workspace-deletion-cleanup.ts`) that claims due records, so

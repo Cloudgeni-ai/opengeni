@@ -1121,6 +1121,12 @@ export type SiteDbErrorCode =
 export const SITE_DB_LOCATION_HEADER = "x-og-site-db-location";
 /** On responses served from a legacy (pre-EU) database: why it has not moved yet. */
 export const SITE_DB_RELOCATION_ERROR_HEADER = "x-og-site-db-relocation-error";
+/**
+ * On a reset or rebuild served from the EU database: `pending` when its frozen
+ * legacy (pre-EU) copy could not be erased yet. A later request retries the
+ * erase; a caller that must know the data is gone (workspace deletion) retries.
+ */
+export const SITE_DB_LEGACY_ERASE_HEADER = "x-og-site-db-legacy-erase";
 
 export type SiteDbErrorBody = {
   error: {

@@ -66,6 +66,7 @@ import {
   canEmulateJurisdiction,
   primarySiteDbNamespace,
   siteDbStub,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_DB_LOCATION_HEADER,
   SITE_DB_RELOCATION_ERROR_HEADER,
   SITE_DB_ROLE_HEADER,
@@ -469,17 +470,22 @@ export class SiteDatabase {
       }
       if (home.location === "legacy") return this.relayToLegacy(site, operation, body, home.reason);
       const response = await this.serve(operation, body);
+      let erasePending = false;
       if (erasing && response.ok) {
         // The database was erased here; erase its frozen legacy copy too, so a
         // reset or rebuild never leaves the old data behind.
-        // When that fails, later requests retry it (`home`); the reset stands.
+        // When that fails, later requests retry it (`home`); the reset stands,
+        // and its response says the legacy copy is still there.
         await this.eraseLegacy(site).catch((error: unknown) => {
           console.error(`site-gateway: could not erase the legacy app database ${site}`, error);
+          erasePending = true;
           const record = this.kv.get<HomeRecord>(HOME_KEY);
           if (record) this.kv.put(HOME_KEY, { ...record, erasePending: true } satisfies HomeRecord);
         });
       }
-      return located(response, "eu");
+      const served = located(response, "eu");
+      if (erasePending) served.headers.set(SITE_DB_LEGACY_ERASE_HEADER, "pending");
+      return served;
     }
     // A legacy object: relayed by the Site's EU object, or called by an
     // earlier gateway release that does not know about locations.

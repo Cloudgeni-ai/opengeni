@@ -11,6 +11,7 @@ import {
   isSiteSqlPrincipalParam,
   isSiteSqlTableName,
   quoteSiteSqlIdentifier,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_SQL_HARD_LIMITS,
   SITE_SQL_IDENTIFIER,
   SITE_SQL_NAME,
@@ -1927,6 +1928,8 @@ export type SiteSqlDropResult = {
   dropped: string[];
   failed: string[];
   skipped: string[];
+  /** Why each failed id failed. */
+  errors: Record<string, string>;
 };
 
 /**
@@ -1934,7 +1937,8 @@ export type SiteSqlDropResult = {
  * time, each call bounded, none started after a deadline. Ids that failed or
  * were not tried are logged in one structured line and returned, so the
  * caller keeps its cleanup record and retries them (docs/site-data.md,
- * "Workspace deletion").
+ * "Workspace deletion"). A reset counts as dropped only when no copy is left:
+ * one whose frozen legacy (pre-EU) copy could not be erased yet has failed.
  */
 export async function dropSiteSqlDatabases(
   deps: { settings?: SiteSqlDeps["settings"] | undefined },
@@ -1947,6 +1951,7 @@ export async function dropSiteSqlDatabases(
     dropped: [],
     failed: [],
     skipped: [],
+    errors: {},
   };
   if (!configured || siteIds.length === 0) return result;
   const gateway = {
@@ -1954,7 +1959,7 @@ export async function dropSiteSqlDatabases(
     timeoutMs: Math.min(configured.timeoutMs, DROP_CALL_TIMEOUT_MS),
   };
   const deadline = Date.now() + DROP_DEADLINE_MS;
-  const errors: Record<string, string> = {};
+  const errors = result.errors;
   let next = 0;
   const worker = async () => {
     while (next < siteIds.length) {
@@ -1965,8 +1970,18 @@ export async function dropSiteSqlDatabases(
         continue;
       }
       try {
-        await callSiteDb<SiteDbMeter>(gateway, siteId, "reset", {}, siteSqlTransport.fetch);
-        result.dropped.push(siteId);
+        let legacyLeft = false;
+        await callSiteDb<SiteDbMeter>(gateway, siteId, "reset", {}, async (input, init) => {
+          const response = await siteSqlTransport.fetch(input, init);
+          legacyLeft = response.headers.get(SITE_DB_LEGACY_ERASE_HEADER) === "pending";
+          return response;
+        });
+        if (legacyLeft) {
+          result.failed.push(siteId);
+          errors[siteId] = "The legacy copy of the app database is not erased yet";
+        } else {
+          result.dropped.push(siteId);
+        }
       } catch (error) {
         result.failed.push(siteId);
         errors[siteId] = errorMessage(error).slice(0, 200);

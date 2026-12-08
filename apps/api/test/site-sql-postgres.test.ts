@@ -1812,14 +1812,20 @@ test("a deleted workspace's Site databases are dropped from their Durable Object
       { settings: { ...f.settings, sitesGatewaySecret: undefined } },
       sites,
     ),
-  ).toEqual({ status: "not_configured", dropped: [], failed: [], skipped: [] });
+  ).toEqual({ status: "not_configured", dropped: [], failed: [], skipped: [], errors: {} });
   // A gateway that refuses the call leaves the database and reports it.
   const refused = await dropSiteSqlDatabases(
     { settings: { ...f.settings, sitesGatewaySecret: "x".repeat(48) } },
     sites,
     { workspaceId: f.workspace.id },
   );
-  expect(refused).toEqual({ status: "configured", dropped: [], failed: [siteId], skipped: [] });
+  expect(refused).toMatchObject({
+    status: "configured",
+    dropped: [],
+    failed: [siteId],
+    skipped: [],
+  });
+  expect(refused.errors[siteId]).toBeTruthy();
   expect((await s.request(f.owner, "GET", "/inspect")).json.tables).toHaveLength(1);
   const other = crypto.randomUUID();
   const dropped = await dropSiteSqlDatabases({ settings: f.settings }, [...sites, other]);

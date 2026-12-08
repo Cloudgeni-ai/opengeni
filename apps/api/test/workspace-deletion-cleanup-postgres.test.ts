@@ -205,6 +205,83 @@ describe("workspace deletion cleanup outbox", () => {
     expect(await outbox(f.doomed.id)).toEqual([]);
   }, 180_000);
 
+  test("a removal that never answers or leaves a copy behind keeps its row; other workspaces settle", async () => {
+    if (!client) return;
+    const stuck = await fixture();
+    const healthy = await fixture();
+    for (const f of [stuck, healthy]) {
+      await deleteWorkspaceForRequest(
+        deps({
+          bucket: BUCKET,
+          deleteObject: async () => {
+            throw new Error("object storage is down");
+          },
+        }),
+        { accountId: f.accountId, workspaceId: f.doomed.id },
+      );
+      await makeDue(f.doomed.id);
+    }
+
+    // The stuck workspace's stored files never answer, and its Site database
+    // resets but its legacy (pre-EU) copy cannot be erased yet.
+    const stuckKeys = new Set([stuck.objects.exportKey, stuck.objects.fileKey]);
+    const removed: string[] = [];
+    const realFetch = siteSqlTransport.fetch;
+    siteSqlTransport.fetch = async (input) =>
+      new Response("{}", {
+        status: 200,
+        headers: {
+          "content-type": "application/json",
+          ...(String(input).includes(stuck.objects.siteId)
+            ? { "x-og-site-db-legacy-erase": "pending" }
+            : {}),
+        },
+      });
+    const started = Date.now();
+    try {
+      await drainWorkspaceDeletionCleanups({
+        db: client!.db,
+        settings: testSettings({ sandboxBackend: "none", ...GATEWAY }),
+        objectDeleteTimeoutMs: 200,
+        objectStorage: {
+          bucket: BUCKET,
+          deleteObject: async (key) => {
+            if (stuckKeys.has(key)) return await new Promise<void>(() => undefined);
+            removed.push(key);
+          },
+        },
+      });
+    } finally {
+      siteSqlTransport.fetch = realFetch;
+    }
+    expect(Date.now() - started).toBeLessThan(10_000);
+
+    // The healthy workspace's objects are gone with their records.
+    expect(removed).toEqual(
+      expect.arrayContaining([healthy.objects.exportKey, healthy.objects.fileKey]),
+    );
+    expect(await outbox(healthy.doomed.id)).toEqual([]);
+    // The stuck workspace's records stay, released with a backoff and the reason.
+    const kept = await outbox(stuck.doomed.id);
+    expect(kept.map((row) => [row.kind, row.target_key])).toEqual(
+      [
+        ["object", stuck.objects.exportKey],
+        ["object", stuck.objects.fileKey],
+        ["site_sql", stuck.objects.siteId],
+      ].toSorted((a, b) => `${a[0]}${a[1]}`.localeCompare(`${b[0]}${b[1]}`)),
+    );
+    for (const row of kept) {
+      expect(row.claim_id).toBeNull();
+      expect(row.attempt_count).toBe(2);
+      expect(row.due).toBe(false);
+      expect(row.last_error).toMatch(
+        row.kind === "object"
+          ? /did not answer within 200 ms/
+          : /Site SQL reset failed: The legacy copy of the app database is not erased yet/,
+      );
+    }
+  }, 180_000);
+
   test("a held claim is not taken again or settled by anyone else", async () => {
     if (!client) return;
     const f = await fixture();

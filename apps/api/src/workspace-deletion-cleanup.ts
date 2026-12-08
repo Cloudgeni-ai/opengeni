@@ -29,6 +29,8 @@ type WorkspaceDeletionCleanupDependencies = {
     "bucket" | "deleteObject"
   > | null;
   observability?: Pick<Observability, "info" | "warn" | "error"> | undefined;
+  /** How long one stored-file removal may take (tests shorten it). */
+  objectDeleteTimeoutMs?: number | undefined;
 };
 
 export type WorkspaceDeletionCleanupResult = {
@@ -40,6 +42,12 @@ export type WorkspaceDeletionCleanupResult = {
 
 /** Stored files removed at once. */
 const OBJECT_CONCURRENCY = 8;
+/**
+ * One stored-file removal gets at most this long. The storage client has no
+ * request timeout of its own, and a removal that never answers must not hold
+ * the other workspaces, the pump or shutdown.
+ */
+const OBJECT_DELETE_TIMEOUT_MS = 15_000;
 /** No object removal starts after this long; the rest wait for the pump. */
 const OBJECT_DEADLINE_MS = 20_000;
 const BATCH_SIZE = 64;
@@ -59,6 +67,32 @@ function errorText(error: unknown): string {
 
 type Outcome = { removed: string[]; failed: { id: string; error: string }[]; released: string[] };
 
+class ObjectDeleteTimeout extends Error {
+  override name = "ObjectDeleteTimeout";
+}
+
+/**
+ * Settle within `ms`. The storage client takes no abort signal, so a removal
+ * that times out may still finish later; removals are idempotent, and its row
+ * is kept and retried either way.
+ */
+async function within(work: Promise<void>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new ObjectDeleteTimeout(`the object store did not answer within ${ms} ms`)),
+          ms,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function removeSiteSqlDatabases(
   deps: WorkspaceDeletionCleanupDependencies,
   claims: readonly WorkspaceDeletionCleanupClaim[],
@@ -77,7 +111,10 @@ async function removeSiteSqlDatabases(
   }
   for (const siteId of result.dropped) outcome.removed.push(bySite.get(siteId)!.id);
   for (const siteId of result.failed)
-    outcome.failed.push({ id: bySite.get(siteId)!.id, error: "Site SQL reset failed" });
+    outcome.failed.push({
+      id: bySite.get(siteId)!.id,
+      error: `Site SQL reset failed: ${result.errors[siteId] ?? "unknown error"}`,
+    });
   for (const siteId of result.skipped) outcome.released.push(bySite.get(siteId)!.id);
 }
 
@@ -87,6 +124,7 @@ async function removeObjects(
   outcome: Outcome,
 ): Promise<void> {
   const storage = deps.objectStorage;
+  const timeoutMs = deps.objectDeleteTimeoutMs ?? OBJECT_DELETE_TIMEOUT_MS;
   const deadline = Date.now() + OBJECT_DEADLINE_MS;
   let next = 0;
   const worker = async () => {
@@ -107,8 +145,9 @@ async function removeObjects(
         continue;
       }
       try {
-        // Idempotent: a missing object counts as removed.
-        await storage.deleteObject(claim.targetKey);
+        // Idempotent: a missing object counts as removed. A removal that does
+        // not answer in time has failed: its row waits out a backoff.
+        await within(storage.deleteObject(claim.targetKey), timeoutMs);
         outcome.removed.push(claim.id);
       } catch (error) {
         outcome.failed.push({ id: claim.id, error: errorText(error) });
