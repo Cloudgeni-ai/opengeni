@@ -174,7 +174,7 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
-  test("the activation check falls back while the runtime role lacks grants (42501), with a warning", async () => {
+  test("the activation check falls back while the runtime role lacks grants (42501), with a warning, except for the marker", async () => {
     if (!client) return;
     await clear();
     const db = client.db;
@@ -191,7 +191,7 @@ describe("orchestrator workspace engines", () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("permission denied");
       await shared!.admin.unsafe(
-        `revoke all on ${shared!.schema}.orchestrator_workspace_engines, ${shared!.schema}.orchestrator_cutover_marker from opengeni_app`,
+        `revoke all on ${shared!.schema}.orchestrator_workspace_engines from opengeni_app`,
       );
       expect(
         await orchestratorEngineActivation(db, {
@@ -199,7 +199,18 @@ describe("orchestrator workspace engines", () => {
           warn: (message) => void warnings.push(message),
         }),
       ).toEqual({ marker: false, workspaceIds: [] });
-      expect(warnings).toHaveLength(4);
+      expect(warnings).toHaveLength(3);
+      // The marker must be readable: no acknowledgement gates it, so a process
+      // never settles on Temporal only while a marker it cannot read may exist.
+      await shared!.admin.unsafe(
+        `revoke all on ${shared!.schema}.orchestrator_cutover_marker from opengeni_app`,
+      );
+      await expect(
+        orchestratorEngineActivation(db, {
+          process: proc("control"),
+          warn: (message) => void warnings.push(message),
+        }),
+      ).rejects.toThrow();
     } finally {
       await shared!.admin.unsafe(
         `grant select, insert, update, delete on ${table} to opengeni_app;
@@ -368,7 +379,11 @@ describe("orchestrator workspace engines", () => {
         after = await stats();
       }
       expect(after.upd - before.upd).toBe(2_000);
-      expect(after.hot - before.hot).toBe(2_000);
+      // An update that changes an indexed column is never HOT (0 of 2,000).
+      // A HOT-eligible one is not HOT only when its page is full and cannot be
+      // pruned, as while another test in this shared database holds an older
+      // snapshot: then about one update per page of versions (3.5% seen).
+      expect(after.hot - before.hot).toBeGreaterThanOrEqual(1_800);
     } finally {
       await single.close();
     }

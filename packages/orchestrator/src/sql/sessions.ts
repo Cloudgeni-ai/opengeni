@@ -1594,17 +1594,14 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 }
 
 /**
- * Whether the Postgres engine ran on this database. A missing table (SQLSTATE
- * 42P01: migration 1895 not applied yet) means "no marker", and so does a
- * missing grant (42501: the migration ran before role provisioning), which is
- * reported through `warn`; any other error is thrown, so a process never
- * settles on Temporal only (unfenced and not draining) because of a
- * transient failure.
+ * Whether the Postgres engine ran on this database. Only a missing table
+ * (SQLSTATE 42P01: migration 1895 not applied yet) means "no marker"; any
+ * other error, a missing grant (42501) included, is thrown, so a process never
+ * settles on Temporal only (unfenced and not draining) while a marker it
+ * cannot read may exist. Unlike the workspace list, no acknowledgement gates
+ * the marker.
  */
-export async function orchestratorCutoverMarkerExists(
-  db: Database,
-  warn?: (message: string) => void,
-): Promise<boolean> {
+export async function orchestratorCutoverMarkerExists(db: Database): Promise<boolean> {
   try {
     const rows = await rawRows<{ singleton: boolean }>(
       db,
@@ -1612,14 +1609,7 @@ export async function orchestratorCutoverMarkerExists(
     );
     return rows.length > 0;
   } catch (error) {
-    const code = nestedPostgresSqlState(error);
-    if (code === "42501") {
-      warn?.(
-        `Postgres orchestrator cannot read the cutover marker (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
-      );
-      return false;
-    }
-    if (code === "42P01") return false;
+    if (nestedPostgresSqlState(error) === "42P01") return false;
     throw error;
   }
 }

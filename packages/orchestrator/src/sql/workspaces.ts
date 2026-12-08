@@ -317,48 +317,57 @@ export type OrchestratorEngineActivationState = {
  * applied, or while the runtime role lacks their grants (42501, between a
  * migration and role provisioning), it falls back to what it can read and
  * says why through `warn`.
+ * The marker itself must be readable (see orchestratorCutoverMarkerExists).
  */
 export async function orchestratorEngineActivation(
   db: Database,
   input: { process?: OrchestratorProcess; warn?: (message: string) => void } = {},
 ): Promise<OrchestratorEngineActivationState> {
   type Row = { marker: boolean; workspace_ids: string | null };
-  const read = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
+  const both = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
       (select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)
         as workspace_ids`;
   const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
     marker: row?.marker === true,
     workspaceIds: row?.workspace_ids ? row.workspace_ids.split(",") : [],
   });
+  // Reported only once the check succeeds: when the marker itself is
+  // unreadable the check fails with that cause instead.
+  const unreadable: string[] = [];
   const fallBack = (error: unknown, what: string) => {
     const code = nestedPostgresSqlState(error);
     if (code !== "42P01" && code !== "42501") throw error;
     if (code === "42501") {
-      input.warn?.(
+      unreadable.push(
         `Postgres orchestrator cannot read ${what} (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
       );
     }
   };
-  if (input.process) {
+  const read = async (): Promise<OrchestratorEngineActivationState> => {
+    if (input.process) {
+      try {
+        const [row] = await rawRows<Row>(
+          db,
+          sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
+            forgotten as (${forgetStale(input.process)})
+            ${both}`,
+        );
+        return state(row);
+      } catch (error) {
+        fallBack(error, "the process registry (migration 1899)");
+      }
+    }
     try {
-      const [row] = await rawRows<Row>(
-        db,
-        sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
-          forgotten as (${forgetStale(input.process)})
-          ${read}`,
-      );
+      const [row] = await rawRows<Row>(db, both);
       return state(row);
     } catch (error) {
-      fallBack(error, "the process registry (migration 1899)");
+      fallBack(error, "the workspace list (migration 1898)");
     }
-  }
-  try {
-    const [row] = await rawRows<Row>(db, read);
-    return state(row);
-  } catch (error) {
-    fallBack(error, "the workspace list (migration 1898)");
-  }
-  return { marker: await orchestratorCutoverMarkerExists(db, input.warn), workspaceIds: [] };
+    return { marker: await orchestratorCutoverMarkerExists(db), workspaceIds: [] };
+  };
+  const result = await read();
+  for (const message of unreadable) input.warn?.(message);
+  return result;
 }
 
 /** What a workspace still has on each engine (a move settles when the old engine's side is 0). */
