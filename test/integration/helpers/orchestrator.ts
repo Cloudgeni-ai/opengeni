@@ -1,4 +1,4 @@
-import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
+import { WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { createDb, type Database } from "@opengeni/db";
 import {
@@ -525,16 +525,7 @@ export async function openPostgresJobClient(
   const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
   await boss.start();
   const jobs = new OrchestratorJobs(boss, database.db, { dbSchema: "" });
-  const facade = createOrchestratorWorkflowFacade(jobs, {
-    alreadyStarted: (workflowId, workflowType) =>
-      new WorkflowExecutionAlreadyStartedError(
-        "Workflow execution already started",
-        workflowId,
-        workflowType,
-      ),
-    notFound: (workflowId) =>
-      new WorkflowNotFoundError(`Workflow ${workflowId} not found`, workflowId, undefined),
-  });
+  const facade = createOrchestratorWorkflowFacade(jobs);
   const schema = orchestratorJobsSchema("");
   const workflowTypes = new Map<string, string>();
   const jobsOf = async (workflowId: string) => {

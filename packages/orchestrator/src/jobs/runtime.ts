@@ -1,4 +1,3 @@
-import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import {
@@ -102,20 +101,6 @@ export type PostgresJobsRuntime = {
   drain(): void;
   close(): Promise<void>;
 };
-
-/** Temporal's errors, so start sites keep their WorkflowExecutionAlreadyStartedError handling. */
-function temporalShapedWorkflowFacade(jobs: OrchestratorJobs): OrchestratorWorkflowFacade {
-  return createOrchestratorWorkflowFacade(jobs, {
-    alreadyStarted: (workflowId, workflowType) =>
-      new WorkflowExecutionAlreadyStartedError(
-        "Workflow execution already started",
-        workflowId,
-        workflowType,
-      ),
-    notFound: (workflowId) =>
-      new WorkflowNotFoundError(`Workflow ${workflowId} not found`, workflowId, undefined),
-  });
-}
 
 type FetchedJob = {
   id: string;
@@ -504,7 +489,7 @@ export async function openPostgresJobsRuntime(
   let closed: Promise<void> | undefined;
   return {
     jobs,
-    workflow: temporalShapedWorkflowFacade(jobs),
+    workflow: createOrchestratorWorkflowFacade(jobs),
     boss,
     runLanes: (registered) => {
       if (loops.length > 0 || draining) return;

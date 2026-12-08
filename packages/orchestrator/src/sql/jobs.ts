@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
 import { rawRows, type Database } from "@opengeni/db";
@@ -726,9 +727,8 @@ export type OrchestratorFacadeStartOptions = {
 
 /**
  * A Temporal-shaped `client.workflow` over pg-boss, so the existing start
- * sites (and their WorkflowExecutionAlreadyStartedError handling) run
- * unchanged against the Postgres engine. Each app passes its own error
- * constructors, so this package does not depend on the Temporal SDK.
+ * sites run unchanged against the Postgres engine, with Temporal's
+ * WorkflowExecutionAlreadyStartedError and WorkflowNotFoundError.
  */
 export type OrchestratorWorkflowFacade = {
   start(
@@ -747,10 +747,6 @@ export type OrchestratorWorkflowFacade = {
 
 export function createOrchestratorWorkflowFacade(
   jobs: OrchestratorJobs,
-  errors: {
-    alreadyStarted: (workflowId: string, workflowType: string) => Error;
-    notFound: (workflowId: string) => Error;
-  },
 ): OrchestratorWorkflowFacade {
   const reusePolicy = (value: string | undefined): WorkflowIdReusePolicy => {
     if (
@@ -784,8 +780,13 @@ export function createOrchestratorWorkflowFacade(
           ? { startAfter: new Date(Date.now() + options.startDelay) }
           : {}),
       });
-      if (result === "already_started")
-        throw errors.alreadyStarted(options.workflowId, workflowType);
+      if (result === "already_started") {
+        throw new WorkflowExecutionAlreadyStartedError(
+          "Workflow execution already started",
+          options.workflowId,
+          workflowType,
+        );
+      }
       return { workflowId: options.workflowId, firstExecutionRunId: runId };
     },
     signalWithStart: async (workflowType, options) => {
@@ -802,7 +803,13 @@ export function createOrchestratorWorkflowFacade(
       workflowId,
       describe: async () => {
         const status = await jobs.latestRun(workflowId);
-        if (status === null) throw errors.notFound(workflowId);
+        if (status === null) {
+          throw new WorkflowNotFoundError(
+            `Workflow ${workflowId} not found`,
+            workflowId,
+            undefined,
+          );
+        }
         return { workflowId, status: { name: status } };
       },
     }),
