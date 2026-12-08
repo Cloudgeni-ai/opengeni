@@ -6568,6 +6568,7 @@ describe("runtime event normalization", () => {
     const agent = buildOpenGeniAgent(testSettings(codemodeOn), [], {
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(staticInstructions(agent.instructions)).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     // No exact-attempt authority means no advertised programmatic surface.
@@ -6611,6 +6612,7 @@ describe("runtime event normalization", () => {
         codemodeAvailable: false,
         codemodeTokenSeed: "ogd_seed",
         codemodeTokenSessionId: "session-instructions",
+        codemodeTokenAttemptId: "attempt-fixture",
       }),
     ).toThrow("codemodeAvailable cannot be false");
   });
@@ -6620,7 +6622,17 @@ describe("runtime event normalization", () => {
       buildOpenGeniAgent(testSettings(codemodeOn), [], {
         codemodeTokenSeed: "ogd_unscoped",
       }),
-    ).toThrow("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
+    expect(() =>
+      buildOpenGeniAgent(testSettings(codemodeOn), [], {
+        codemodeTokenSeed: "ogd_unscoped",
+        codemodeTokenSessionId: "session-instructions",
+      }),
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   });
 
   test("the codemode directive composes AFTER the workspace persona + CORE but BEFORE the per-session slice", () => {
@@ -6630,6 +6642,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     // Exact ordering: workspace persona + CORE, then the codemode directive,
     // then the session slice last (host/session specificity wins).
@@ -6652,6 +6665,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
 
     expect(staticInstructions(agent.instructions)).toBe(
@@ -6673,6 +6687,7 @@ describe("runtime event normalization", () => {
       missingSessionTitleHint: true,
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(agent.instructions).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     expect(agent.instructions).not.toContain(GENESIS_TITLE_DIRECTIVE);

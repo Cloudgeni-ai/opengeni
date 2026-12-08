@@ -146,6 +146,7 @@ describe("a prestarted setup on a full /workspace", () => {
       sandboxEnvironment: environment,
       codemodeTokenSeed: "fixture-token",
       codemodeTokenSessionId: "fixture-session",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     const { deps, rebind } = depsFor(sandbox);
     (deps as { agent: unknown }).agent = agent;

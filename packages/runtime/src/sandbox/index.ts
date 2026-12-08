@@ -498,16 +498,18 @@ export {
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
 
-// Session-specific Codemode token routing. The manifest retains one stable
-// legacy pointer for warm-box env parity; every session command selects its own
-// hashed token file off-manifest.
+// Attempt-specific Codemode token routing. The manifest retains one stable
+// legacy pointer for warm-box env parity; every command selects the hashed
+// token file of the turn attempt that started it, off-manifest.
 export {
   CodemodeTokenPathError,
-  codemodeTokenFileForSession,
+  NO_CODEMODE_TOKEN_FILE,
+  codemodeTokenFileForAttempt,
   codemodeTokenFileFromEnvironment,
   withCodemodeTokenEnvironment,
   withCodemodeTokenSession,
   withCodemodeTokenClient,
+  type CodemodeTokenOwner,
 } from "./codemode-token";
 
 // Platform credential files (Git tokens, Codemode bearer) live outside the

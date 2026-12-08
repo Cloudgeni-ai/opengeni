@@ -35,7 +35,7 @@ import {
   isProviderSandboxNotFoundError,
   materializeRunCredentials,
   clearRunCredentials,
-  codemodeTokenFileForSession,
+  codemodeTokenFileForAttempt,
   SandboxBackendNotServedError,
 } from "../src/index";
 
@@ -198,14 +198,18 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     liveSessions.push(liveSession);
     const codemodeSessionId = crypto.randomUUID();
     const sandboxEnvironment = codemodeTokenEnvironment(settings);
-    const tokenFile = codemodeTokenFileForSession(
+    const tokenFile = codemodeTokenFileForAttempt(
       sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
-      codemodeSessionId,
+      {
+        sessionId: codemodeSessionId,
+        attemptId: "attempt-fixture",
+      },
     );
     const agent = buildOpenGeniAgent(settings, [], {
       model: new ScriptedModel([{ output: [assistantMessage("done")] }]),
       codemodeTokenSeed: "ogd_initial_owned",
       codemodeTokenSessionId: codemodeSessionId,
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     let observedToken: string | null = null;
 
@@ -315,14 +319,18 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     };
     const codemodeSessionId = crypto.randomUUID();
     const sandboxEnvironment = codemodeTokenEnvironment(settings);
-    const tokenFile = codemodeTokenFileForSession(
+    const tokenFile = codemodeTokenFileForAttempt(
       sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
-      codemodeSessionId,
+      {
+        sessionId: codemodeSessionId,
+        attemptId: "attempt-fixture",
+      },
     );
     const agent = buildOpenGeniAgent(settings, [], {
       model: new ScriptedModel([{ output: [assistantMessage("done")] }]),
       codemodeTokenSeed: "ogd_initial_legacy",
       codemodeTokenSessionId: codemodeSessionId,
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     let observedToken: string | null = null;
 
