@@ -257,6 +257,10 @@
       "types": "./src/session-list-model.ts",
       "default": "./src/session-list-model.ts"
     },
+    "./chat-search": {
+      "types": "./src/chat-search.ts",
+      "default": "./src/chat-search.ts"
+    },
     "./automation-model": {
       "types": "./src/automation-model.ts",
       "default": "./src/automation-model.ts"

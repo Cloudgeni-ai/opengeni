@@ -11,6 +11,7 @@ import {
 import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
+  fontStyle,
   Icon,
   ModelMark,
   ModelPickerSheet,
@@ -380,6 +381,9 @@ function LiveSession(props: {
   // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
+  // A sub-agent chat says which chat it belongs to and leads back there, as
+  // the web header does; it may have been opened straight from search.
+  const parent = controller.lineage.lineage?.ancestors.at(-1) ?? null;
   // The agent's (or the chat's own) avatar beside the title, as on the web header.
   const identity = useNativeSessionIdentity(session, props.client);
   const agentCall = useAgentCall();
@@ -667,6 +671,14 @@ function LiveSession(props: {
         answerStore={answerStore}
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
+        topBar={
+          parent ? (
+            <ParentChatLink
+              title={sessionDisplayTitle(parent)}
+              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+            />
+          ) : undefined
+        }
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         computeLabel={computeLabel}
@@ -728,5 +740,47 @@ function LiveSession(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** The chat a sub-agent chat belongs to, above its timeline: a tap opens it. */
+function ParentChatLink(props: { title: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`Back to ${props.title}`}
+      onPress={props.onPress}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 4,
+        maxWidth: "100%",
+        marginHorizontal: 12,
+        marginTop: 4,
+        marginBottom: 2,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: theme.radius.sm,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Icon scaleWithText name="chevron-left" size={12} color={c["fg-muted"]} />
+      <Text
+        numberOfLines={1}
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+        }}
+      >
+        {props.title}
+      </Text>
+    </Pressable>
   );
 }

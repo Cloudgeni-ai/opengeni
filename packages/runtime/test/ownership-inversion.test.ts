@@ -18,7 +18,7 @@
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { collectSandboxEnvironment, type Settings } from "@opengeni/config";
+import { collectSandboxEnvironment, type Settings, admitSandboxCreate } from "@opengeni/config";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 import { run } from "@openai/agents";
@@ -35,9 +35,19 @@ import {
   isProviderSandboxNotFoundError,
   materializeRunCredentials,
   clearRunCredentials,
-  codemodeTokenFileForSession,
+  codemodeTokenFileForAttempt,
   SandboxBackendNotServedError,
+  SandboxCreateNotAdmittedError,
 } from "../src/index";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 // local backend, web search OFF (the hosted web_search tool would try the
 // network), one canonical history store, one model call per turn cap is
@@ -198,14 +208,18 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     liveSessions.push(liveSession);
     const codemodeSessionId = crypto.randomUUID();
     const sandboxEnvironment = codemodeTokenEnvironment(settings);
-    const tokenFile = codemodeTokenFileForSession(
+    const tokenFile = codemodeTokenFileForAttempt(
       sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
-      codemodeSessionId,
+      {
+        sessionId: codemodeSessionId,
+        attemptId: "attempt-fixture",
+      },
     );
     const agent = buildOpenGeniAgent(settings, [], {
       model: new ScriptedModel([{ output: [assistantMessage("done")] }]),
       codemodeTokenSeed: "ogd_initial_owned",
       codemodeTokenSessionId: codemodeSessionId,
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     let observedToken: string | null = null;
 
@@ -315,14 +329,18 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
     };
     const codemodeSessionId = crypto.randomUUID();
     const sandboxEnvironment = codemodeTokenEnvironment(settings);
-    const tokenFile = codemodeTokenFileForSession(
+    const tokenFile = codemodeTokenFileForAttempt(
       sandboxEnvironment.OPENGENI_CODEMODE_TOKEN_FILE!,
-      codemodeSessionId,
+      {
+        sessionId: codemodeSessionId,
+        attemptId: "attempt-fixture",
+      },
     );
     const agent = buildOpenGeniAgent(settings, [], {
       model: new ScriptedModel([{ output: [assistantMessage("done")] }]),
       codemodeTokenSeed: "ogd_initial_legacy",
       codemodeTokenSessionId: codemodeSessionId,
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     let observedToken: string | null = null;
 
@@ -378,11 +396,28 @@ describe("P1.2 ownership inversion — runAgentStream owned branch (unix_local, 
 });
 
 describe("P1.2 establishSandboxSessionFromEnvelope (unix_local)", () => {
+  test("a create without its lease admission is refused before any provider call", async () => {
+    const settings = localSettings();
+    let clientBuilt = false;
+    const refused = await establishSandboxSessionFromEnvelope(settings, null, {
+      sessionId: "sess-unadmitted",
+      recovery: "create-or-restore",
+      backendOverride: "local",
+      clientFactory: () => {
+        clientBuilt = true;
+        return undefined;
+      },
+    } as never).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(SandboxCreateNotAdmittedError);
+    expect(clientBuilt).toBe(false);
+  });
+
   test("a null envelope cold-creates a live session (the cold-session path)", async () => {
     const settings = localSettings();
     const established = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: "sess-cold",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     });
     expect(established.backendId).toBe("unix_local");
@@ -401,6 +436,7 @@ describe("P1.2 establishSandboxSessionFromEnvelope (unix_local)", () => {
     const refused = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: "sess-override",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
     }).catch((error: unknown) => error);
     expect(refused).toBeInstanceOf(SandboxBackendNotServedError);
@@ -437,6 +473,7 @@ describe("P1.2 establishSandboxSessionFromEnvelope (unix_local)", () => {
     const established = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: "sess-env",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
       environment: sandboxEnvironment,
     });

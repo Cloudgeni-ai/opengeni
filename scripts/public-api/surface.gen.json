@@ -44976,6 +44976,26 @@
       "withEventArgument": "value",
       "withTemplateSources": "value"
     },
+    "@opengeni/react/chat-search": {
+      "CHAT_SEARCH_DEBOUNCE_MS": "value",
+      "chatParentPageOptions": "value",
+      "ChatSearchCandidate": "type",
+      "ChatSearchMatch": "type",
+      "ChatSearchPageLoader": "type",
+      "chatSearchPageOptions": "value",
+      "ChatSearchRequest": "type",
+      "chatSearchRequests": "value",
+      "hasRealChatMatch": "value",
+      "listsAsTopLevel": "value",
+      "OTHER_WORKSPACES_SEARCHED": "value",
+      "pickChatSearchResults": "value",
+      "scoreChatSearch": "value",
+      "SERVER_SUBAGENT_LIMIT": "value",
+      "ServerChatMatch": "type",
+      "ServerChatSearchState": "type",
+      "SUBAGENT_RESULT_LIMIT": "value",
+      "useServerChatSearch": "value"
+    },
     "@opengeni/react/clipboard": {
       "copyTextToClipboard": "value"
     },
