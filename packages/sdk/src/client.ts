@@ -670,6 +670,7 @@ import type {
   CreateCheckoutResponse,
   OpenGeniSlackBotInstallRequest,
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
   OpenGeniSlackBotInstallStart,
@@ -970,6 +971,8 @@ import type {
   WorkspaceMember,
   WorkspaceMemberCandidate,
   Workspace,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   ListConnectionsResponse,
   ListSlackInstallationBindingsResponse,
   SlackInstallationBinding,
@@ -1200,6 +1203,22 @@ function hasSessionPageFilters(options: SessionListPageOptions): boolean {
     Boolean(options.mineOnly) ||
     SESSION_PAGE_FILTER_KEYS.some((key) => options[key] !== undefined)
   );
+}
+
+/** A workspace list page; an older API's historical array is its whole list. */
+function workspaceListPage(
+  response: WorkspaceListPage | Workspace[],
+  cursor: string | undefined,
+): WorkspaceListPage {
+  if (!Array.isArray(response)) {
+    if (!Array.isArray(response?.workspaces))
+      throw new Error("The workspace list page has no workspaces");
+    return { workspaces: response.workspaces, nextCursor: response.nextCursor ?? null };
+  }
+  // Rolling compatibility: an older API ignores `view=page` and returns its
+  // historical array. Never pretend it honored a cursor.
+  if (cursor) throw new Error("The connected API does not support workspace pages");
+  return { workspaces: response, nextCursor: null };
 }
 
 function unsupportedSessionPage(feature: string): Error {
@@ -7889,8 +7908,33 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * Every workspace the caller can read, in one request. It reads the
+   * complete list rather than following pages: until the database grants the
+   * bounded organization page (migration 1917), each organization page reads
+   * the whole inventory, so paging the whole list would multiply that work.
+   */
   async listWorkspaces(): Promise<Workspace[]> {
     return await this.requestJson<Workspace[]>("GET", "/v1/workspaces");
+  }
+
+  /**
+   * One page of the caller's workspaces with a cursor for the next. An older
+   * API answers with its complete list as a single page.
+   */
+  async listWorkspacesPage(options: WorkspaceListPageOptions = {}): Promise<WorkspaceListPage> {
+    const query: Record<string, string> = { view: "page" };
+    if (options.limit !== undefined) query.limit = String(options.limit);
+    if (options.cursor !== undefined) query.cursor = options.cursor;
+    return workspaceListPage(
+      await this.requestJson<WorkspaceListPage | Workspace[]>(
+        "GET",
+        "/v1/workspaces",
+        undefined,
+        query,
+      ),
+      options.cursor,
+    );
   }
 
   /** Uses this client's fixed actor and standard contract/error/abort handling.
@@ -12556,6 +12600,11 @@ export class OpenGeniClient {
   /** List verified local and explicitly organization-shared bots, excluding personal accounts. */
   async listAvailableOpenGeniSlackBots(workspaceId: string): Promise<AvailableOpenGeniSlackBots> {
     return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/available`);
+  }
+
+  /** For an admin of a self-hosted install without a Slack app: how to create one. */
+  async getOpenGeniSlackAppSetup(workspaceId: string): Promise<OpenGeniSlackAppSetup> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/app-setup`);
   }
 
   /** Read configured sharing independently of installation credential health. */

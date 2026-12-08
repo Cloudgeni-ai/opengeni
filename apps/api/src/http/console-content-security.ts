@@ -1,4 +1,9 @@
-import { configuredModels, sandboxBackendServed, type Settings } from "@opengeni/config";
+import {
+  configuredModels,
+  githubAppManifestSetupOpen,
+  sandboxBackendServed,
+  type Settings,
+} from "@opengeni/config";
 import { sitesHtmlFrameHostOrigin } from "@opengeni/contracts/html-frame-host";
 import { normalizeSitesDomain } from "@opengeni/contracts";
 import type { ObjectStorage } from "@opengeni/storage";
@@ -171,8 +176,9 @@ export async function consoleContentSecuritySources(
 
   // Self-hosted operators create their GitHub App by posting its manifest
   // form to GitHub (submitGitHubManifest in @opengeni/react); platform-managed
-  // deployments do not offer that flow.
-  if (settings.productAccessMode !== "managed") add(["form-action"], GITHUB_ORIGIN);
+  // deployments offer it only while opted in with no App configured.
+  if (settings.productAccessMode !== "managed" || githubAppManifestSetupOpen(settings))
+    add(["form-action"], GITHUB_ORIGIN);
 
   const sitesDomain = configuredSitesDomain(settings);
   const htmlFrameHost = sitesDomain ? sitesHtmlFrameHostOrigin(sitesDomain) : null;

@@ -66,6 +66,7 @@ import {
   canEmulateJurisdiction,
   primarySiteDbNamespace,
   siteDbStub,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_DB_LOCATION_HEADER,
   SITE_DB_RELOCATION_ERROR_HEADER,
   SITE_DB_ROLE_HEADER,
@@ -467,19 +468,31 @@ export class SiteDatabase {
         console.error("site-gateway: app database location check failed", error);
         return unavailable("The app database is temporarily unavailable");
       }
-      if (home.location === "legacy") return this.relayToLegacy(site, operation, body, home.reason);
+      if (home.location === "legacy") {
+        // Served by the legacy object, the only copy: an erase there leaves nothing.
+        const relayed = await this.relayToLegacy(site, operation, body, home.reason);
+        if (erasing && relayed.ok) relayed.headers.set(SITE_DB_LEGACY_ERASE_HEADER, "erased");
+        return relayed;
+      }
       const response = await this.serve(operation, body);
+      let erasePending = false;
       if (erasing && response.ok) {
         // The database was erased here; erase its frozen legacy copy too, so a
         // reset or rebuild never leaves the old data behind.
-        // When that fails, later requests retry it (`home`); the reset stands.
+        // When that fails, later requests retry it (`home`); the reset stands,
+        // and its response says the legacy copy is still there.
         await this.eraseLegacy(site).catch((error: unknown) => {
           console.error(`site-gateway: could not erase the legacy app database ${site}`, error);
+          erasePending = true;
           const record = this.kv.get<HomeRecord>(HOME_KEY);
           if (record) this.kv.put(HOME_KEY, { ...record, erasePending: true } satisfies HomeRecord);
         });
       }
-      return located(response, "eu");
+      const served = located(response, "eu");
+      // Callers that must know the data is gone (workspace deletion) wait for `erased`.
+      if (erasing && response.ok)
+        served.headers.set(SITE_DB_LEGACY_ERASE_HEADER, erasePending ? "pending" : "erased");
+      return served;
     }
     // A legacy object: relayed by the Site's EU object, or called by an
     // earlier gateway release that does not know about locations.

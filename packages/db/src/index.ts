@@ -30,6 +30,7 @@ export * from "./setup-connection-requests";
 export * from "./app-server";
 export * from "./site-tool-data";
 export * from "./app-package-exports";
+export * from "./workspace-deletion-cleanup";
 export * from "./app-package-installs";
 export * from "./organization-connectors";
 import {
@@ -38,6 +39,10 @@ import {
 } from "./organization-connectors";
 import { siteSessionAccessFilter } from "./site-session-access";
 import { terminalTurnContentPayload, withTurnUsage } from "./turn-credit-usage";
+import {
+  recordWorkspaceDeletionCleanups,
+  type WorkspaceDeletionCleanupClaim,
+} from "./workspace-deletion-cleanup";
 export { turnUsageByTurn, withTurnUsage } from "./turn-credit-usage";
 import {
   decodeActivityXid,
@@ -728,6 +733,12 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  claimScheduledTaskFire,
+  markScheduledTaskTemporalSpecSynced,
+  SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
+  type ScheduledTaskFireClaim,
+} from "./scheduled-task-fire-state";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,
@@ -1565,6 +1576,7 @@ export * from "./oauth-grant-siblings";
 import { oauthGrantReauthSiblings } from "./oauth-grant-siblings";
 export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
+export * from "./connection-oauth-client";
 export * from "./generated-images";
 export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
@@ -1802,6 +1814,7 @@ import {
   type ConnectionTokenResolverOptions,
 } from "./connection-token-resolver";
 import { resolveAcceptedConnectionUse } from "./connection-authority";
+import { parseConnectionOAuthClient, type ConnectionOAuthClient } from "./connection-oauth-client";
 
 function parsedPersonalConnectionDelegations(
   value: unknown,
@@ -3606,6 +3619,228 @@ export async function listSharedWorkspacesForAccount(
   );
 }
 
+/** The most workspaces one list page holds. */
+export const WORKSPACE_PAGE_MAX_LIMIT = 200;
+/** A list page's size when the caller names none. */
+export const WORKSPACE_PAGE_DEFAULT_LIMIT = 100;
+
+/**
+ * Which workspaces a list page draws from: a subject's shared workspace
+ * memberships, an organization's shared workspaces (optionally narrowed to
+ * an API key's scope), or exact ids already granted to the caller.
+ */
+export type WorkspacePageSource =
+  | { kind: "subject"; subjectId: string }
+  | { kind: "organization"; accountId: string; workspaceIds?: readonly string[] | null }
+  | { kind: "ids"; workspaceIds: readonly string[] };
+
+export type WorkspacePage = { workspaces: Workspace[]; nextCursor: string | null };
+
+export class WorkspacePageCursorError extends Error {
+  constructor() {
+    super("cursor is not a workspace list cursor");
+    this.name = "WorkspacePageCursorError";
+  }
+}
+
+const WORKSPACE_PAGE_CURSOR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u;
+const WORKSPACE_PAGE_CURSOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function encodeWorkspacePageCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify([createdAt, id]), "utf8").toString("base64url");
+}
+
+/** A real calendar time (no 30 February or 25 o'clock) PostgreSQL can read; microseconds kept. */
+function isWorkspacePageCursorTime(text: string): boolean {
+  if (!WORKSPACE_PAGE_CURSOR_TIME.test(text) || text.startsWith("0000")) return false;
+  const millis = `${text.slice(0, 23)}Z`;
+  const parsed = new Date(millis);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === millis;
+}
+
+function decodeWorkspacePageCursor(cursor: string): { createdAt: string; id: string } {
+  let value: unknown;
+  try {
+    value =
+      cursor.length <= 256 ? JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) : null;
+  } catch {
+    value = null;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    typeof value[0] !== "string" ||
+    typeof value[1] !== "string" ||
+    !isWorkspacePageCursorTime(value[0]) ||
+    !WORKSPACE_PAGE_CURSOR_ID.test(value[1])
+  )
+    throw new WorkspacePageCursorError();
+  return { createdAt: value[0], id: value[1] };
+}
+
+const ORGANIZATION_WORKSPACE_PAGE_ROUTINE =
+  "opengeni_private.list_organization_workspace_page_v1(uuid,timestamptz,uuid,uuid[],integer)";
+
+/**
+ * One page of workspaces, newest first (creation time, then id), with an
+ * opaque cursor for the next page. Only the page's rows are projected, so a
+ * caller with many workspaces does bounded work per request.
+ */
+export async function listWorkspacePage(
+  db: Database,
+  input: { source: WorkspacePageSource; limit?: number | undefined; cursor?: string | null },
+): Promise<WorkspacePage> {
+  const limit = Math.max(
+    1,
+    Math.min(WORKSPACE_PAGE_MAX_LIMIT, Math.trunc(input.limit ?? WORKSPACE_PAGE_DEFAULT_LIMIT)),
+  );
+  const after = input.cursor ? decodeWorkspacePageCursor(input.cursor) : null;
+  const workspaces = schema.workspaces;
+  const keyset = after
+    ? sql`(${workspaces.createdAt}, ${workspaces.id}) < (${after.createdAt}::timestamptz, ${after.id}::uuid)`
+    : undefined;
+  // Microsecond-exact and zone-free, so the cursor resumes exactly after its row.
+  const cursorCreatedAt = sql<string>`to_char(${workspaces.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+  const order = [desc(workspaces.createdAt), desc(workspaces.id)] as const;
+  const source = input.source;
+  let rows: Array<{ workspace: typeof workspaces.$inferSelect; cursorCreatedAt: string }>;
+  if (source.kind === "subject") {
+    rows = await db
+      .select({ workspace: workspaces, cursorCreatedAt })
+      .from(schema.workspaceMemberships)
+      .innerJoin(workspaces, eq(schema.workspaceMemberships.workspaceId, workspaces.id))
+      .where(
+        and(
+          eq(schema.workspaceMemberships.subjectId, source.subjectId),
+          joinedWorkspaceIsNotPersonal(),
+          keyset,
+        ),
+      )
+      .orderBy(...order)
+      .limit(limit + 1);
+  } else if (source.kind === "organization") {
+    if (source.workspaceIds && source.workspaceIds.length === 0)
+      return { workspaces: [], nextCursor: null };
+    const scope = source.workspaceIds ? [...new Set(source.workspaceIds)] : null;
+    rows = await withRlsContext(
+      db,
+      { accountId: source.accountId, workspaceId: null },
+      async (scopedDb) => {
+        // A separate statement: EXECUTE is checked when a statement starts.
+        const [page] = await rawRows<{ granted: boolean | null }>(
+          scopedDb,
+          sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_WORKSPACE_PAGE_ROUTINE})::oid, 'EXECUTE')
+            as granted`,
+        );
+        // Migration 1917 creates the page capability withheld; a later
+        // migration grants it. Until then each page reads the inventory.
+        const inventory =
+          page?.granted === true
+            ? sql`${workspaces.id} in (
+                select workspace_id from opengeni_private.list_organization_workspace_page_v1(
+                  ${source.accountId}::uuid,
+                  ${after?.createdAt ?? null}::timestamptz,
+                  ${after?.id ?? null}::uuid,
+                  ${
+                    scope
+                      ? sql`array[${sql.join(
+                          scope.map((id) => sql`${id}::uuid`),
+                          sql`, `,
+                        )}]::uuid[]`
+                      : sql`null::uuid[]`
+                  },
+                  ${limit + 1}::integer
+                )
+              )`
+            : and(
+                sql`${workspaces.id} in (
+                  select workspace_id from list_organization_workspace_ids(${source.accountId}::uuid)
+                )`,
+                scope ? inArray(workspaces.id, scope) : undefined,
+                keyset,
+              );
+        return await scopedDb
+          .select({ workspace: workspaces, cursorCreatedAt })
+          .from(workspaces)
+          .where(and(eq(workspaces.accountId, source.accountId), inventory))
+          .orderBy(...order)
+          .limit(limit + 1);
+      },
+    );
+  } else {
+    if (source.workspaceIds.length === 0) return { workspaces: [], nextCursor: null };
+    rows = await db
+      .select({ workspace: workspaces, cursorCreatedAt })
+      .from(workspaces)
+      .where(and(inArray(workspaces.id, [...new Set(source.workspaceIds)]), keyset))
+      .orderBy(...order)
+      .limit(limit + 1);
+  }
+  const pageRows = rows.slice(0, limit);
+  const projected = await mapWorkspaceProjections(db, pageRows, async ({ workspace }) => {
+    if (source.kind === "organization")
+      return mapWorkspace(workspace, await workspaceControlProjection(db, workspace.id), "shared");
+    // One workspace-scoped transaction reads both projections.
+    const mapped = await withWorkspaceRls(db, workspace.id, async (scopedDb) => {
+      const control = await readWorkspaceControlProjection(scopedDb, workspace.id);
+      if (!control) return null;
+      return mapWorkspace(
+        workspace,
+        control,
+        await readWorkspaceKindProjection(scopedDb, workspace),
+      );
+    });
+    if (!mapped) throw new Error(`Workspace ${workspace.id} has no inference control`);
+    return mapped;
+  });
+  const last = pageRows.at(-1);
+  return {
+    workspaces: projected,
+    nextCursor:
+      rows.length > limit && last
+        ? encodeWorkspacePageCursor(last.cursorCreatedAt, last.workspace.id)
+        : null,
+  };
+}
+
+/**
+ * Page a list the caller already holds (a small, already bounded inventory)
+ * in the same order and with the same cursor shape as `listWorkspacePage`.
+ */
+export function pageWorkspaceList(
+  list: readonly Workspace[],
+  input: { limit?: number | undefined; cursor?: string | null },
+): WorkspacePage {
+  const limit = Math.max(
+    1,
+    Math.min(WORKSPACE_PAGE_MAX_LIMIT, Math.trunc(input.limit ?? WORKSPACE_PAGE_DEFAULT_LIMIT)),
+  );
+  const after = input.cursor ? decodeWorkspacePageCursor(input.cursor) : null;
+  // Workspace timestamps carry milliseconds; pad them to the cursor's microseconds.
+  const key = (workspace: Workspace) => ({
+    createdAt: `${new Date(workspace.createdAt).toISOString().slice(0, 23)}000Z`,
+    id: workspace.id.toLowerCase(),
+  });
+  const descending = (a: string, b: string) => (a === b ? 0 : a > b ? -1 : 1);
+  const newerFirst = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
+    descending(a.createdAt, b.createdAt) || descending(a.id, b.id);
+  const sorted = [...new Map(list.map((workspace) => [workspace.id, workspace])).values()]
+    .map((workspace) => ({ workspace, key: key(workspace) }))
+    .sort((a, b) => newerFirst(a.key, b.key));
+  const remaining = after
+    ? sorted.filter((entry) => newerFirst({ ...after, id: after.id.toLowerCase() }, entry.key) < 0)
+    : sorted;
+  const page = remaining.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    workspaces: page.map((entry) => entry.workspace),
+    nextCursor:
+      remaining.length > limit && last
+        ? encodeWorkspacePageCursor(last.key.createdAt, last.key.id)
+        : null,
+  };
+}
+
 /** Ids of the organization's shared workspaces, newest first; no projections. */
 export async function listOrganizationWorkspaceIds(
   db: Database,
@@ -4666,6 +4901,8 @@ export type DeleteWorkspaceIfQuiescentResult =
   | {
       status: "deleted";
       temporalScheduleCleanups: TemporalScheduleCleanupClaim[];
+      /** The workspace's objects outside Postgres, claimed for the caller to remove. */
+      externalCleanups: WorkspaceDeletionCleanupClaim[];
     }
   | {
       status:
@@ -4700,7 +4937,8 @@ export type WorkspaceDeleteInventoryKind =
   | "unsettled_sandbox_admissions"
   | "active_retained_processes"
   | "open_ptys"
-  | "temporal_schedules";
+  | "temporal_schedules"
+  | "external_objects";
 
 export type WorkspaceDeleteObservation = {
   phase: WorkspaceDeletePhase;
@@ -4789,6 +5027,8 @@ export async function deleteWorkspaceIfQuiescent(
     /** Internal closure only; checked against the locked account row. */
     accountDeletionRequestId?: string;
     beforeClosureCascade?: (tx: Database) => Promise<unknown>;
+    /** The configured object storage bucket; stored files are recorded for cleanup in it. */
+    objectBucket?: string | null;
   },
 ): Promise<DeleteWorkspaceIfQuiescentResult> {
   const transactionStartedAt = performance.now();
@@ -5234,11 +5474,31 @@ export async function deleteWorkspaceIfQuiescent(
               ${input.workspaceId}::uuid
             )
           `);
+          // The workspace row is locked against new children, so this is
+          // every object outside Postgres the cascade below orphans. An
+          // account deletion's closure records the same objects in its own
+          // inventory (beforeClosureCascade) and removes them itself.
+          const closureCascade = Boolean(
+            input.beforeClosureCascade &&
+            input.accountDeletionRequestId &&
+            account.closedByDeletion === input.accountDeletionRequestId,
+          );
+          const externalCleanups = closureCascade
+            ? []
+            : await recordWorkspaceDeletionCleanups(tx, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                objectBucket: input.objectBucket ?? null,
+                claimId: cleanupClaimId,
+              });
           observeWorkspaceDeletePhase(input.observer, {
             phase: "external_cleanup",
             outcome: "ok",
             durationSeconds: workspaceDeletePhaseDuration(externalCleanupStartedAt),
-            inventory: { temporal_schedules: schedules.length },
+            inventory: {
+              temporal_schedules: schedules.length,
+              external_objects: externalCleanups.length,
+            },
           });
           // Variable-set attachment guards intentionally prevent deleting a set
           // while any session still selects it. A workspace cascade owns both
@@ -5281,10 +5541,7 @@ export async function deleteWorkspaceIfQuiescent(
           // cascade, not between rows. Activity and retention constraint
           // triggers stay immediate.
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
-          if (
-            input.accountDeletionRequestId &&
-            account.closedByDeletion === input.accountDeletionRequestId
-          ) {
+          if (closureCascade) {
             await input.beforeClosureCascade?.(tx);
           }
           const deleted = await tx
@@ -5315,6 +5572,7 @@ export async function deleteWorkspaceIfQuiescent(
               ...cleanup,
               claimId: cleanupClaimId,
             })),
+            externalCleanups,
           };
         }),
     );
@@ -8334,6 +8592,11 @@ export type CreateConnectionInput = {
   accountIdentityKey?: string | null;
   /** The person's own name for the connection (already normalized). */
   label?: string | null;
+  /**
+   * OAuth connections: the client their refresh authenticates with. Only the
+   * server's own connect flows pass it; see connection-oauth-client.ts.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   createdBySubjectId?: string | null;
   updatedBySubjectId?: string | null;
 };
@@ -8422,6 +8685,12 @@ export type UpdateConnectionInput = {
   vouchedAccountIdentityKey?: string | null;
   /** Rename: display only, so it changes neither `version` nor authority. */
   label?: string | null;
+  /**
+   * The OAuth client the credential refreshes with (connection-oauth-client.ts).
+   * Undefined keeps the stored one, unless the update replaces the credential:
+   * a credential the writer did not bind to a client loses the binding.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   updatedBySubjectId?: string | null;
 };
 
@@ -14059,6 +14328,7 @@ async function createConnectionInScope(
       metadata: input.metadata ?? {},
       accountIdentityKey: input.accountIdentityKey ?? null,
       label: input.label ?? null,
+      oauthClient: input.oauthClient ?? null,
       createdBySubjectId: input.createdBySubjectId ?? null,
       updatedBySubjectId: input.updatedBySubjectId ?? input.createdBySubjectId ?? null,
     })
@@ -14810,6 +15080,7 @@ export async function persistProviderOAuthConnection(
           accountIdentityKey,
           // Matched on the same provider principal: the same account.
           previousAccountIdentityKey: accountIdentityKey,
+          ...(input.oauthClient !== undefined ? { oauthClient: input.oauthClient } : {}),
           metadata: {
             ...existing.metadata,
             ...(input.metadata ?? {}),
@@ -15038,6 +15309,11 @@ async function updateConnectionInScope(
         ? { accountIdentityKey: null }
         : {}),
     ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.oauthClient !== undefined
+      ? { oauthClient: input.oauthClient }
+      : input.credentialEncrypted !== undefined
+        ? { oauthClient: null }
+        : {}),
     ...(input.updatedBySubjectId !== undefined
       ? { updatedBySubjectId: input.updatedBySubjectId }
       : {}),
@@ -18868,6 +19144,12 @@ export async function claimSlackBotDeleteOperation(
     requestDigest: string;
     claimHolderId: string;
     claimLeaseMs: number;
+    /**
+     * A row whose principal, tool, channel and timestamp all match is the same
+     * request whatever its digest. The digest hashes those same fields plus the
+     * operationId's spelling, which a UUID key does not distinguish.
+     */
+    matchRequestFields?: boolean;
   },
 ): Promise<ClaimSlackBotDeleteOperationResult> {
   if (input.toolName !== "slack_bot_delete_message") {
@@ -18946,7 +19228,7 @@ export async function claimSlackBotDeleteOperation(
           existing.toolName !== input.toolName ||
           existing.channelId !== input.channelId ||
           existing.messageTimestamp !== input.messageTimestamp ||
-          existing.requestDigest !== input.requestDigest
+          (!input.matchRequestFields && existing.requestDigest !== input.requestDigest)
         ) {
           return { kind: "conflict" } as const;
         }
@@ -19278,6 +19560,7 @@ export async function loadConnectionCredentialForBroker(
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
         lastError: row.lastError,
+        oauthClient: parseConnectionOAuthClient(row.oauthClient),
       };
     },
   );
@@ -49231,32 +49514,6 @@ export async function getSessionHistoryItems(
       ...row,
       item: fromPostgresLosslessJson(row.item, itemCodecVersion),
     }));
-  });
-}
-
-/** One stored history item of a session by its row id, or null. */
-export async function getSessionHistoryItemById(
-  db: Database,
-  workspaceId: string,
-  sessionId: string,
-  historyItemId: string,
-): Promise<Record<string, unknown> | null> {
-  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [row] = await scopedDb
-      .select({
-        item: schema.sessionHistoryItems.item,
-        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-      })
-      .from(schema.sessionHistoryItems)
-      .where(
-        and(
-          eq(schema.sessionHistoryItems.workspaceId, workspaceId),
-          eq(schema.sessionHistoryItems.sessionId, sessionId),
-          eq(schema.sessionHistoryItems.id, historyItemId),
-        ),
-      )
-      .limit(1);
-    return row ? fromPostgresLosslessJson(row.item, row.itemCodecVersion) : null;
   });
 }
 
@@ -105364,6 +105621,7 @@ export * from "./governed-learning-activation";
 export * from "./event-triggers";
 export * from "./mcp-event-subscriptions";
 export * from "./event-source-feeds";
+export * from "./github-webhook-reconciliations";
 export * from "./automation-templates";
 export * from "./organization-model-providers";
 export * from "./organization-compatible-model-endpoints";
