@@ -16,15 +16,22 @@ type Data = { items: Array<{ id: string }>; notices: never[] };
 let data: Data | null = null;
 let status = "ready";
 const synced: Array<Data> = [];
+const subjects: Array<string | null> = [];
 mock.module("@opengeni/react-native/timeline", () => ({
   useNativeInbox: () => ({ data, error: null, loading: false, refresh: async () => {} }),
 }));
 mock.module("@/account", () => ({
-  useAccount: () => ({ client: {}, status, workspaceId: "workspace" }),
+  useAccount: () => ({
+    account: { subjectId: "user:active" },
+    client: {},
+    status,
+    workspaceId: "workspace",
+  }),
 }));
 mock.module("@/notifications", () => ({
-  syncInboxBadge: async (inbox: Data) => {
+  syncInboxBadge: async (inbox: Data, subjectId: string | null) => {
     synced.push(inbox);
+    subjects.push(subjectId);
   },
 }));
 const { AppInboxProvider } = await import("./inbox-store");
@@ -45,6 +52,8 @@ test("each inbox read moves the app-icon badge with no Inbox screen mounted", as
     await view.rerender(tree());
     await view.rerender(tree());
     expect(synced).toEqual([first, afterRead]);
+    // Only the active account's notifications are cleared.
+    expect(subjects).toEqual(["user:active", "user:active"]);
 
     // A signed-out account leaves the badge alone.
     status = "signIn";

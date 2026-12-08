@@ -12,9 +12,10 @@ import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Linking, Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
+import { closedNotifications } from "@/inbox-badge";
 import type { SettingsSection } from "@/settings-model";
 import {
   useFullScreenRings,
@@ -176,30 +177,22 @@ async function actOnNotification(
 export async function syncInboxBadge(inbox: {
   items: readonly InboxEntry[];
   notices?: readonly InboxEntry[] | undefined;
-}): Promise<void> {
+}, activeSubjectId: string | null = null): Promise<void> {
   // Counted as the web rail and the desktop Dock count, notices included;
   // billing notices, which the app does not show, are left out.
   const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
-  for (const notification of presented) {
-    const data = notification.request.content.data as PushData | undefined;
-    if (!data?.sessionId) continue;
-    const kinds =
-      data.rule === "needs_input"
-        ? ["question", "approval", "goal_paused"]
-        : data.rule === "agent"
-          ? ["notification"]
-          : null;
-    if (!kinds) continue;
-    const stillOpen = inbox.items.some(
-      (item) => item.sessionId === data.sessionId && kinds.includes(item.kind),
-    );
-    if (!stillOpen) {
-      await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
-        () => undefined,
-      );
-    }
+  const closed = closedNotifications(
+    presented.map((notification) => ({
+      identifier: notification.request.identifier,
+      data: notification.request.content.data as PushData | undefined,
+    })),
+    inbox.items,
+    activeSubjectId,
+  );
+  for (const identifier of closed) {
+    await Notifications.dismissNotificationAsync(identifier).catch(() => undefined);
   }
 }
 
@@ -556,6 +549,8 @@ export function NotificationRouting() {
   openRef.current = open;
   const clientRef = useRef(client);
   clientRef.current = client;
+  const subjectRef = useRef(account?.subjectId ?? null);
+  subjectRef.current = account?.subjectId ?? null;
   const respond = useCallback((response: Notifications.NotificationResponse) => {
     const id = response.notification.request.identifier;
     const action = response.actionIdentifier;
@@ -576,7 +571,7 @@ export function NotificationRouting() {
           }
           await Notifications.dismissNotificationAsync(id).catch(() => undefined);
           const inbox = await clientRef.current.listInbox().catch(() => null);
-          if (inbox) await syncInboxBadge(inbox);
+          if (inbox) await syncInboxBadge(inbox, subjectRef.current);
         })
         .catch(() => openRef.current(data));
       return;
@@ -596,21 +591,8 @@ export function NotificationRouting() {
     });
   }, [respond, status]);
 
-  // Coming to the foreground brings the badge and Notification Center in step
-  // with the inbox, so answered or withdrawn items don't linger on the phone.
-  useEffect(() => {
-    if (status !== "ready") return;
-    const sync = () =>
-      void client
-        .listInbox()
-        .then(syncInboxBadge)
-        .catch(() => undefined);
-    sync();
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") sync();
-    });
-    return () => subscription.remove();
-  }, [client, status]);
+  // The badge and Notification Center follow every read of the shared inbox,
+  // coming to the foreground included (AppInboxProvider).
 
   // Tokens rotate: re-register the current tokens for the active account.
   const voipToken = useNativeVoipToken(sharedCallAdapter());

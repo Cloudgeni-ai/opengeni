@@ -15,19 +15,21 @@ type AppInbox = ReturnType<typeof useNativeInbox>;
 const InboxContext = createContext<AppInbox | null>(null);
 
 export function AppInboxProvider({ children }: { children: ReactNode }) {
-  const { client, status, workspaceId } = useAccount();
+  const { account, client, status, workspaceId } = useAccount();
   // Only a signed-in account reads its inbox; its workspace's live stream
   // says when it changed.
   const inbox = useNativeInbox(client, {
     enabled: status === "ready",
     liveWorkspaceId: workspaceId,
   });
-  // Every read moves the app-icon badge and clears delivered notifications
-  // that are no longer open, including reads a live hint triggers.
+  // Every read moves the app-icon badge and clears this account's delivered
+  // notifications that are no longer open: on mount, coming to the
+  // foreground, polls and reads a live hint triggers.
   const data = inbox.data;
+  const subjectId = account?.subjectId ?? null;
   useEffect(() => {
-    if (status === "ready" && data) void syncInboxBadge(data);
-  }, [data, status]);
+    if (status === "ready" && data) void syncInboxBadge(data, subjectId);
+  }, [data, status, subjectId]);
   return <InboxContext.Provider value={inbox}>{children}</InboxContext.Provider>;
 }
 
