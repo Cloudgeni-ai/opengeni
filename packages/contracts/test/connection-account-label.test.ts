@@ -10,8 +10,8 @@ import {
 
 test("the signed-in account is the provider's identity only, never the person's name for it", () => {
   expect(
-    connectionSignedInAccountLabel({ oidcEmail: "jorgen@contoso.com", oidcName: "Jørgen" }),
-  ).toBe("jorgen@contoso.com");
+    connectionSignedInAccountLabel({ oidcEmail: "dana@contoso.com", oidcName: "Dana" }),
+  ).toBe("dana@contoso.com");
   expect(connectionSignedInAccountLabel({ slackUserName: "ana", slackTeamName: "Acme" })).toBe(
     "ana · Acme",
   );

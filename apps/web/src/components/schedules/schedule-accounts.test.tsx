@@ -149,7 +149,7 @@ describe("schedule accounts", () => {
   });
 
   test("two connectors of one service differ by address, and a signed-out one says so once with Reconnect", async () => {
-    const jorgen = "44444444-4444-4444-8444-444444444444";
+    const dana = "44444444-4444-4444-8444-444444444444";
     const dynamics: ScheduledTaskAccountPlan = {
       connectors: [
         {
@@ -162,8 +162,8 @@ describe("schedule accounts", () => {
           unavailablePins: [],
           signedOutAccounts: [
             {
-              connectionId: jorgen,
-              label: "jorgen@contoso.com",
+              connectionId: dana,
+              label: "dana@contoso.com",
               scope: "personal",
               status: "needs_reauth",
             },
@@ -196,7 +196,7 @@ describe("schedule accounts", () => {
       const text = view.container.textContent ?? "";
       expect(text).toContain("Microsoft Dynamics · contoso.crm4.dynamics.com");
       expect(text).toContain("Microsoft Dynamics · contoso-service.crm4.dynamics.com");
-      expect(text).toContain("jorgen@contoso.comSigned out. Runs go without Microsoft Dynamics.");
+      expect(text).toContain("dana@contoso.comSigned out. Runs go without Microsoft Dynamics.");
       expect(text).not.toContain("No account connected");
       expect(text.match(/Signed out/gu)).toHaveLength(1);
       const buttons = [...view.container.querySelectorAll("button")];

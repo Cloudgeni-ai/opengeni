@@ -268,7 +268,7 @@ describe("scheduled task account plan", () => {
         ["dynamics-sales", "Microsoft Dynamics"],
         ["dynamics-service", "Microsoft Dynamics"],
       ]),
-      signedOut: [signedOut("dynamics-sales", "jorgen")],
+      signedOut: [signedOut("dynamics-sales", "dana")],
       addresses: new Map([
         ["dynamics-sales", "contoso.crm4.dynamics.com"],
         ["dynamics-service", "contoso-service.crm4.dynamics.com"],
@@ -285,8 +285,8 @@ describe("scheduled task account plan", () => {
         unavailablePins: [],
         signedOutAccounts: [
           {
-            connectionId: "jorgen",
-            label: "jorgen@contoso.com",
+            connectionId: "dana",
+            label: "dana@contoso.com",
             scope: "personal",
             status: "needs_reauth",
           },
