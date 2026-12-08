@@ -5212,8 +5212,7 @@ environment holds only deployment constants. The SDK's other run-start
 refusals (root, users, groups, mounts, existing entries) carry the code
 `provided_session_manifest_refused`. When one refuses a later run of the
 attempt on a real backend other than the attempt's baseline (the first real
-box it reached) or the last real backend a run of it checked, the session
-moved under the attempt: the stream loop raises
+box it reached), the session moved under the attempt: the stream loop raises
 `provided_session_changed_this_attempt` and the route recovery boundary
 continues the same logical turn in a fresh attempt built for the committed
 route. The move is proven by the backend object the check reads, not by run
@@ -5222,8 +5221,8 @@ placeholder whose manifest is the agent's own, so that check passes vacuously
 and proves nothing about the box. Such an attempt's baseline is therefore the
 first box its routing proxy resolves, which covers a lazy turn that provisions
 its home box and moves to a Connected Machine within its first run. A refusal
-of a first run, or on the baseline with no other real backend checked in
-between, is the agent's own conflict with the box and still fails the turn. A
+of a first run, or on the baseline (even after the session moved away and
+back), is the agent's own conflict with the box and still fails the turn. A
 fresh attempt's baseline is the committed route, so each recovery needs a new
 move and a fresh attempt never repeats it. A root that differs after a move to
 a Connected Machine is already a route fence of its own

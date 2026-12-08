@@ -3408,10 +3408,9 @@ export async function runTurnStreamAttempt(
         return result;
       } catch (attemptError) {
         // Only a refusal on a real backend other than the first one this
-        // attempt reached, or the last one a run of it checked, is a move.
-        // Any other refusal is the agent's own conflict with the box and fails
-        // the turn as before, so each recovery needs a new move and a fresh
-        // attempt never repeats it.
+        // attempt reached is a move. Any other refusal is the agent's own
+        // conflict with the box and fails the turn as before, so each recovery
+        // needs a new move and a fresh attempt never repeats it.
         if (
           isProvidedSessionManifestRefusal(attemptError) &&
           providedSessionMoves.movedUnderAttempt()

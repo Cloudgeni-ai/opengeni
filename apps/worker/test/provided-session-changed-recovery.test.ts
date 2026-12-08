@@ -202,6 +202,32 @@ describe("provided session move proof", () => {
     expect(await current.run()).toBe("failed");
   });
 
+  test("a lazy turn that moves away and back is not a move when the home box conflicts with itself", async () => {
+    const home = box(agentEntries());
+    const backends = { home, machine: box(agentEntries()) };
+    let activeSandboxId: string | null = null;
+    let activeEpoch = 0;
+    const pointer = (): ActivePointer => ({ activeSandboxId, activeEpoch });
+    const lazyTurn = attempt({ agentManifest, backends, pointer, lazy: true });
+    // Run 1 checks the placeholder; a home operation sets the baseline
+    // without any SDK check of the home box.
+    expect(await lazyTurn.run()).toBe("passed");
+    await lazyTurn.operate();
+    activeSandboxId = "machine";
+    activeEpoch = 1;
+    await lazyTurn.operate();
+    expect(await lazyTurn.run()).toBe("passed");
+    activeSandboxId = null;
+    activeEpoch = 2;
+    await lazyTurn.operate();
+    // Back on the baseline, the home box's own conflict refuses run 3.
+    (home as unknown as { state: { manifest: Manifest } }).state.manifest = new Manifest({
+      root: "/workspace",
+      entries: conflictingEntries(),
+    });
+    expect(await lazyTurn.run()).toBe("failed");
+  });
+
   test("the incident's sequence is a move: lazy run 1, home box, swap, machine, compaction run", async () => {
     // Exactly what happened: the lazy turn's first run checked the
     // placeholder, then provisioned the home box, swapped to a Connected
