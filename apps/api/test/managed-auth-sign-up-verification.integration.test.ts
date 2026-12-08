@@ -269,6 +269,52 @@ describe("email verification keeps the newest sign-up's password", () => {
   }
 });
 
+// Without a stored password there is nothing a link can be bound to, so the
+// deployment's secret alone must never verify such an account (or, in legacy
+// mode, sign the holder in).
+describe("an account without a password is never verified by a link", () => {
+  for (const mode of ["legacy", "dual", "broker"] as const) {
+    test(`a link signed with the deployment secret is refused in ${mode} mode`, async () => {
+      if (!shared || !client) return;
+      await shared!.admin`delete from auth_rate_limits where key like '%verify-email%'`;
+      const h = harness(mode);
+      const email = `passwordless-${mode}-${crypto.randomUUID()}@example.test`;
+      await h.signUp(email, "Passwordless", "passwordless-password-1");
+      const [user] = await shared!.admin<Array<{ id: string }>>`
+        select id from auth_users where lower(email) = lower(${email})`;
+      await shared!.admin`
+        delete from auth_identities where user_id = ${user!.id} and provider_id = 'credential'`;
+
+      // Signed exactly as Better Auth signs its own verification links.
+      const token = await new SignJWT({ email, userId: user!.id })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(new TextEncoder().encode(SECRET));
+      const forgedLink = new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`);
+      const forged = await h.follow(forgedLink);
+      expect(forged.status).toBe(401);
+      expect(((await forged.json()) as { code?: string }).code).toBe("INVALID_TOKEN");
+      expect(signedIn(forged)).toBe(false);
+      forgedLink.searchParams.set("callbackURL", "/");
+      const redirected = await h.follow(forgedLink);
+      expect(redirected.headers.get("location")).toBe("/?error=INVALID_TOKEN");
+      expect(signedIn(redirected)).toBe(false);
+      expect(await accountState(email)).toEqual({ users: 1, verified: false });
+
+      // Nor is a verification email sent: no link could verify the account.
+      const before = mail.length;
+      const resend = await h.app.request("/v1/auth/send-verification-email", {
+        method: "POST",
+        headers: requestHeaders(),
+        body: JSON.stringify({ email }),
+      });
+      expect(resend.status).toBe(200);
+      expect(verificationMailTo(email, before)).toEqual([]);
+    }, 120_000);
+  }
+});
+
 // Opengeni never sends change-email links, but Better Auth's verify-email
 // moves an account to a correctly signed token's `updateTo` address and keeps
 // it verified, after which a password reset goes to the new address. Holding

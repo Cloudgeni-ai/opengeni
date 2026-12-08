@@ -853,7 +853,8 @@ export function createManagedAuth(
                   userId: user.id,
                   passwordHash: await context.password.hash(password),
                 });
-          if (passwordHash === "verified") return;
+          // No password to activate: no link could verify this account.
+          if (passwordHash === "verified" || passwordHash === null) return;
           const url = await verificationUrl(
             settings,
             request,
@@ -889,6 +890,9 @@ export function createManagedAuth(
       // like a repeated sign-up's.
       sendVerificationEmail: async ({ user, url: providerUrl }) => {
         const { secret } = await auth.$context;
+        const passwordHash = await currentManagedSignUpPasswordHash(pool, user.id);
+        // No password to activate: no link could verify this account.
+        if (!passwordHash) return;
         const url = new URL(providerUrl);
         url.searchParams.set(
           "token",
@@ -897,11 +901,7 @@ export function createManagedAuth(
             user.email,
             undefined,
             undefined,
-            managedSignUpVerificationClaims(
-              secret,
-              user.id,
-              await currentManagedSignUpPasswordHash(pool, user.id),
-            ),
+            managedSignUpVerificationClaims(secret, user.id, passwordHash),
           ),
         );
         await sendManagedAuthEmail(
@@ -910,14 +910,15 @@ export function createManagedAuth(
         );
       },
       // Only the newest sign-up's link verifies the address, keeping that
-      // sign-up's password; an earlier link is refused like an invalid one.
+      // sign-up's password; an earlier link, or any link for an account
+      // without a password, is refused like an invalid one.
       beforeEmailVerification: async (user, request) => {
         const outcome = await verifyManagedSignUpEmail(pool, {
           secret: (await auth.$context).secret,
           userId: user.id,
           signUp: managedSignUpOfVerificationRequest(request),
         });
-        if (outcome === "superseded") throw invalidManagedVerificationLink(request);
+        if (outcome === "refused") throw invalidManagedVerificationLink(request);
       },
       afterEmailVerification: async (user) => {
         funnel?.recordEmailVerified();
