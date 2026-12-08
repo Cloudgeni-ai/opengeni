@@ -1,7 +1,9 @@
 # Postgres-native orchestrator
 
-Status: behind `OPENGENI_ORCHESTRATOR=postgres`. **Temporal remains the
-default**, and with the default settings no new code path runs.
+Status: **Temporal remains the default.** The Postgres engine runs only with
+`OPENGENI_ORCHESTRATOR=postgres`, during a drain (§3), or for workspaces
+listed in §3.1; with the default settings and an empty list, no new code
+path runs beyond one cheap check per process every 30 s.
 
 PostgreSQL is already Opengeni's durable truth (architecture.md §3.1–3.2):
 sessions, turns, attempts, queues, wake revisions, capacity waiters,
@@ -540,6 +542,21 @@ the marker and the list in one round trip. On PostgreSQL 17 its mean execution t
 tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
 50 listed workspaces (one buffer hit), over 2,000 calls each.
 
+**Cost once activated.** A process whose engine started for the list keeps
+it running until the list is empty and its Postgres-owned work is gone,
+even while the listed workspaces are idle. Measured on PostgreSQL 17 with
+one idle listed workspace, over 120 s: a control worker ran 5.8 statements
+per second on 5 database connections, a turn worker 1.8 per second on 3.
+Per control worker that is the pg-boss lane fetches (1.5 per second over its
+lanes), the schedule tick (1 per second), the coordinator's due scan (about
+1 per second), the routing refresh (every 5 s), the dispatch purge and stale
+dispatch checks, and the 30 s registration, owned and overdue work and
+marker checks; the 60 s stuck-work checker and the 30 s migration sweep
+(one process at a time, under its advisory lock) come on top. A turn worker
+polls its turn dispatches (1 per second), its pg-boss lane and the routing.
+Each process also keeps one Temporal connection and one LISTEN connection,
+and a worker's engine pool holds at most 10 connections (opened on demand).
+
 ## 4. Interface and code map
 
 `@opengeni/orchestrator` has three entry points. The main one does not load
@@ -656,9 +673,10 @@ last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
-the engine's own pool of at most 3 connections for claims, lease renewals,
+the engine's own pool of at most 10 connections for claims, lease renewals,
 releases, dispatch insert, pickup and completion, sweeps and hint flushes, so
-they never queue behind activities on the shared pool. Its connections open
+they never queue behind activities on the shared pool (with 3, the bench's
+loops queued for it: `wake_to_loop` p50 1.4 s instead of 9 ms). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
 pg-boss and activities use the shared pool.
 
@@ -691,15 +709,16 @@ sessions × 3 turns of 3 s (which parks each loop while its turn runs):
 | Per turn | 50 ms turns | 3 s turns |
 | --- | --- | --- |
 | Statements | 12.0 | 15.6 |
-| WAL bytes (orchestrator / all sources) | 5,850 / 6,500 | 7,520 / 8,260 |
-| Buffer hits | 212 | 230 |
+| WAL bytes (orchestrator / all sources) | 5,890 / 6,540 | 7,520 / 8,260 |
+| Buffer hits | 192 | 230 |
 | Rows locked / written | 2.1 / 8.4 | 3.4 / 10.6 |
-| NOTIFY statements / notifications received | 1.15 / 3 | 1.36 / 4 |
-| `wake_to_loop` p50 / p95 / p99 ms | 8.4 / 97 / 288 | 10.6 / 42 / 74 |
-| `dispatch_to_start` p50 / p95 / p99 ms | 6.7 / 15 / 21 | 8.0 / 23 / 53 |
+| NOTIFY statements / notifications received | 1.21 / 3 | 1.36 / 4 |
+| `wake_to_loop` p50 / p95 / p99 ms | 8.6 / 43 / 81 | 10.6 / 42 / 74 |
+| `dispatch_to_start` p50 / p95 / p99 ms | 7.0 / 15 / 23 | 8.0 / 23 / 53 |
 | `settle_to_loop` p50 / p95 / p99 ms | — | 8.4 / 27 / 39 |
 
-Per process: the control pool holds 10 connections and the turn pool 6–9,
+Per process: the engine's pool opened 10 connections in the control worker
+and 9 in the turn worker,
 plus one LISTEN connection each; idle, a control worker runs 1.2 statements
 per second and a turn worker 1.0. The most frequent statements per turn are
 the fence check (3) and the dispatch read (2–3), each without measurable WAL;
