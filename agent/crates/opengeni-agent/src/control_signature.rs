@@ -22,7 +22,8 @@ const SIGNATURE_DOMAIN: &[u8] = b"opengeni-control-request/v1\n";
 
 /// The bytes a control signature covers.
 fn signed_message(subject: &str, payload: &[u8]) -> Vec<u8> {
-    let mut message = Vec::with_capacity(SIGNATURE_DOMAIN.len() + subject.len() + 1 + payload.len());
+    let mut message =
+        Vec::with_capacity(SIGNATURE_DOMAIN.len() + subject.len() + 1 + payload.len());
     message.extend_from_slice(SIGNATURE_DOMAIN);
     message.extend_from_slice(subject.as_bytes());
     message.push(b'\n');
@@ -113,12 +114,27 @@ mod tests {
         assert!(!request_is_authorized(&keys, SUBJECT, None, b"request"));
         let mut garbage = async_nats::HeaderMap::new();
         garbage.insert(CONTROL_SIGNATURE_HEADER, "not-a-signature");
-        assert!(!request_is_authorized(&keys, SUBJECT, Some(&garbage), b"request"));
+        assert!(!request_is_authorized(
+            &keys,
+            SUBJECT,
+            Some(&garbage),
+            b"request"
+        ));
         let headers = signed(&foreign, SUBJECT, b"request");
-        assert!(!request_is_authorized(&keys, SUBJECT, Some(&headers), b"request"));
+        assert!(!request_is_authorized(
+            &keys,
+            SUBJECT,
+            Some(&headers),
+            b"request"
+        ));
         // A valid signature does not carry over to other bytes or another subject.
         let headers = signed(&signing, SUBJECT, b"request");
-        assert!(!request_is_authorized(&keys, SUBJECT, Some(&headers), b"other"));
+        assert!(!request_is_authorized(
+            &keys,
+            SUBJECT,
+            Some(&headers),
+            b"other"
+        ));
         assert!(!request_is_authorized(
             &keys,
             "agent.ws.other.connection.instance.rpc",

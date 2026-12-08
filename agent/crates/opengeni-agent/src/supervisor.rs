@@ -2210,7 +2210,10 @@ impl<P: Platform + 'static> Supervisor<P> {
                 publish_response(
                     client,
                     reply,
-                    dispatch::protocol_error(request_id, "control request signature is missing or invalid"),
+                    dispatch::protocol_error(
+                        request_id,
+                        "control request signature is missing or invalid",
+                    ),
                     "control_signature",
                     client.server_info().max_payload,
                 )
