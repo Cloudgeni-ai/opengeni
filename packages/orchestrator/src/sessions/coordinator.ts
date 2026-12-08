@@ -212,8 +212,8 @@ type LoopState = {
   /** When this loop last saw a wake (for the loop-to-dispatch stage). */
   lastWakeObservedAtMs: number | null;
   /**
-   * Local clock bound of the lease: when the last successful claim or renewal
-   * was requested, plus the lease. Past it another process may own the
+   * Local bound of the lease on the monotonic clock (performance.now()):
+   * when the last successful claim or renewal was requested, plus the lease. Past it another process may own the
    * session, so the loop stops before acting again.
    */
   leaseValidUntilMs: number;
@@ -570,7 +570,8 @@ export class PostgresSessionCoordinator {
             this.expiredScanDue = false;
             this.lastExpiredScanAtMs = Date.now();
           }
-          const requestedAtMs = Date.now();
+          // Local lease deadlines use the monotonic clock.
+          const requestedAtMs = performance.now();
           const rows = await claimDueOrchestratorSessions(this.db, {
             taskQueue: this.taskQueue,
             owner: this.owner,
@@ -861,7 +862,7 @@ export class PostgresSessionCoordinator {
 
   /** Stop a loop whose lease may have expired: another process may own the session now. */
   private leaseExpired(state: LoopState): boolean {
-    if (Date.now() < state.leaseValidUntilMs) return false;
+    if (performance.now() < state.leaseValidUntilMs) return false;
     this.stopLoop(state, "lease expired");
     return true;
   }
@@ -881,7 +882,7 @@ export class PostgresSessionCoordinator {
       (loop) => !loop.stop.signal.aborted && !this.leaseExpired(loop),
     );
     if (loops.length === 0) return;
-    const requestedAtMs = Date.now();
+    const requestedAtMs = performance.now();
     try {
       // Rows another transaction holds are skipped (busy), not waited on:
       // they keep their old database lease and local deadline and are

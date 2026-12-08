@@ -70,8 +70,9 @@ suites listed in §5.
    epoch; every write a loop makes (dispatch insert, outcome processed,
    cancel, park, release, close) is a compare-and-set on owner and epoch.
    A loop stops before its local lease deadline, which moves only on a
-   renewal the database confirmed, so it is gone before anyone can take the
-   lease over.
+   renewal the database confirmed and runs on the monotonic clock
+   (`performance.now()`, so a wall clock step does not move it), so it is
+   gone before anyone can take the lease over.
 2. **One run per turn.** `orchestrator_turn_dispatches` has one row per
    turn (unique `attempt_id`). A turn worker holds a lease on the row; only
    the holder can complete it, and a row whose lease expired is declared
@@ -182,7 +183,10 @@ Temporal workflow file is unchanged in behaviour.
 - **Lease.** The turn runs inside a Temporal-shaped activity Context
   (`activity-context.ts`), whose heartbeat renews the lease every 10 s
   (`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL). A failed renewal is retried
-  every second and at once on a LISTEN reconnect.
+  every second and at once on a LISTEN reconnect. Once renewals have failed
+  for a whole lease (monotonic clock), the worker cancels the turn itself
+  (`TIMED_OUT`, event `turn_lease_expired`) before the sweeper can declare
+  it lost and the session runs it again.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login

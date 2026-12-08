@@ -89,7 +89,15 @@ async function until(predicate: () => Promise<boolean> | boolean, timeoutMs = 10
 }
 
 /** A running turn whose activity waits until released or cancelled. */
-async function runningTurn() {
+async function runningTurn(
+  options: {
+    /** The runner's own pool (default: the suite's). */
+    runnerDb?: DbClient["db"];
+    leaseMs?: number;
+    renewEveryMs?: number;
+    renewRetryMs?: number;
+  } = {},
+) {
   const db = client!.db;
   const sessionId = randomUUID();
   const accountId = randomUUID();
@@ -142,27 +150,36 @@ async function runningTurn() {
     release = () => resolve({ status: "unclaimed", reason: "no-work" });
   });
   let started = false;
+  const cancelled: { reason?: string; atMs?: number } = {};
   const runner = new PostgresTurnRunner({
     turn: ORCHESTRATOR_TURN_ACTIVITY,
-    db,
+    db: options.runnerDb ?? db,
     taskQueue: TURN_QUEUE,
     activities: {
       runAgentTurn: async () => {
         started = true;
-        return await Promise.race([released, Context.current().cancelled]);
+        return await Promise.race([
+          released,
+          Context.current().cancelled.catch((error: unknown) => {
+            cancelled.reason = error instanceof Error ? error.message : String(error);
+            cancelled.atMs = Date.now();
+            throw error;
+          }),
+        ]);
       },
     },
     admission: fixedTurnAdmission(1),
     notifications: notifications!,
     owner: `rs-turn-${sessionId}`,
     // Renewal far apart, so a prompt stop can only come from the NOTIFY path.
-    leaseMs: 60_000,
-    renewEveryMs: 20_000,
+    leaseMs: options.leaseMs ?? 60_000,
+    renewEveryMs: options.renewEveryMs ?? 20_000,
+    ...(options.renewRetryMs !== undefined ? { renewRetryMs: options.renewRetryMs } : {}),
     pollMs: 100,
   });
   runner.start();
   await until(() => started);
-  return { runner, dispatchId, release };
+  return { runner, dispatchId, release, cancelled };
 }
 
 describe("turn runner cancel channel", () => {
@@ -212,6 +229,34 @@ describe("turn runner cancel channel", () => {
     } finally {
       release();
       await runner.shutdown();
+    }
+  }, 60_000);
+
+  test("a turn whose lease renewals keep failing stops locally once its lease ran out", async () => {
+    if (!shared || !client) return;
+    // The runner's own pool, closed under it: every renewal fails from then on.
+    const runnerPool = createDb(shared.appUrl, { max: 2, searchPath: shared.schema });
+    const leaseMs = 3_000;
+    const { runner, dispatchId, release, cancelled } = await runningTurn({
+      runnerDb: runnerPool.db,
+      leaseMs,
+      renewEveryMs: 1_000,
+      renewRetryMs: 200,
+    });
+    try {
+      const cutAt = Date.now();
+      await runnerPool.close();
+      await until(() => cancelled.reason !== undefined, leaseMs + 5_000);
+      expect(cancelled.reason).toBe("TIMED_OUT");
+      // Not before the lease the last renewal gave it, and soon after it ran out.
+      expect(cancelled.atMs! - cutAt).toBeLessThan(leaseMs + 2_000);
+      await until(() => runner.runningTurns === 0);
+      // The dispatch row still shows the turn running: the sweeper reports it
+      // lost once the database lease expires, and the session recovers it.
+      expect((await readOrchestratorTurnDispatch(client.db, dispatchId))?.state).toBe("running");
+    } finally {
+      release();
+      await runner.shutdown().catch(() => undefined);
     }
   }, 60_000);
 
