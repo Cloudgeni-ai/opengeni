@@ -2625,12 +2625,9 @@ ${parser}`,
         "artifact-runtime-inputs=${{ runner.temp }}/artifact-runtime",
       );
       const wait = steps.find((step) => step.id === "runtime_inputs")!;
-      const download = steps.find(
-        (step) => step.name === "Download exact artifact runtime inputs",
-      )!;
-      const order = [warm, wait, download, finalBuild].map((step) => steps.indexOf(step));
+      const order = [warm, wait, finalBuild].map((step) => steps.indexOf(step));
       expect(order).toEqual([...order].sort((a, b) => a - b));
-      expect(download.with?.path).toBe("${{ runner.temp }}/artifact-runtime");
+      expect(wait.run).toEndWith('--path "$RUNNER_TEMP/artifact-runtime"');
     }
 
     const expectedCacheScopes = new Map([
