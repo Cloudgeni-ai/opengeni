@@ -1398,7 +1398,8 @@ export async function runTurnStreamAttempt(
           sandboxEnvironment,
           // Settled by turn input above; the same for every model call of the run.
           searchRecordForm: searchRecords.form,
-          onModelVisibleContext: async (snapshot) => {
+          onModelVisibleContext: async (snapshot, capture) => {
+            const requestSettings = eventing.modelRunSettings;
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
@@ -1407,6 +1408,17 @@ export async function runTurnStreamAttempt(
               attemptId: input.attemptId,
               executionGeneration: attempt.executionGeneration,
               snapshot,
+              // The chat Details panel reads this instead of the snapshot.
+              contextSummary: {
+                v: 1,
+                requestIndex: snapshot.requestIndex,
+                windowTokens:
+                  requestSettings.contextWindowTokens > 0
+                    ? requestSettings.contextWindowTokens
+                    : null,
+                compactAtTokens: compactionThresholdTokens(requestSettings) || null,
+                parts: capture?.contextParts ?? null,
+              },
               contentCache: modelContextContentCache,
             });
           },

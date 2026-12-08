@@ -159,3 +159,91 @@ export const SessionModelContextResponse = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type SessionModelContextResponse = z.infer<typeof SessionModelContextResponse>;
+
+/** What a share of a chat's context is spent on, for the chat's Details panel. */
+export const SessionContextPartId = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["instructions", "tools", "skills", "conversation", "tool_results", "files", "other"]),
+);
+export type SessionContextPartId = z.infer<typeof SessionContextPartId>;
+
+/**
+ * Content-free summary stored beside each model-context snapshot when it is
+ * captured, so a chat's details read one small row and never the snapshot's
+ * content. `parts` are local estimates of the provider request (null when its
+ * body was unavailable); `unknownItems` counts items of a part whose size
+ * cannot be estimated locally (images, files, encrypted reasoning). Readers
+ * accept later versions' extra fields.
+ */
+export const ModelContextUsageSummary = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    v: z.literal(1),
+    requestIndex: primitives.nonnegativeInteger,
+    /** The serving model's context window, as the run was configured. */
+    windowTokens: primitives.positiveInteger.nullable(),
+    /** The effective auto-compaction threshold of the run. */
+    compactAtTokens: primitives.positiveInteger.nullable(),
+    parts: z
+      .array(
+        z.object({
+          id: SessionContextPartId,
+          estimatedTokens: primitives.nonnegativeInteger,
+          unknownItems: primitives.nonnegativeInteger,
+        }),
+      )
+      .max(7)
+      .nullable(),
+  }),
+);
+export type ModelContextUsageSummary = z.infer<typeof ModelContextUsageSummary>;
+
+export const SessionDetailsKnowledgeScope = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["organization", "workspace", "personal"]),
+);
+export type SessionDetailsKnowledgeScope = z.infer<typeof SessionDetailsKnowledgeScope>;
+
+/**
+ * A cheap summary of one chat for its Details panel, computed from stored data
+ * without model calls. A field the server cannot know honestly is null.
+ */
+export const SessionDetailsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    sessionId: primitives.uuid,
+    /** Null until a model response of the chat reported its input tokens. */
+    context: z
+      .object({
+        /** Provider-reported input tokens of the latest model response, cached included. */
+        usedTokens: primitives.positiveInteger,
+        windowTokens: primitives.positiveInteger.nullable(),
+        compactAtTokens: primitives.positiveInteger.nullable(),
+        /**
+         * Largest first, summing exactly to `usedTokens`: local estimates of
+         * the latest request scaled to the provider's count. Null when that
+         * request could not be broken down.
+         */
+        parts: z
+          .array(z.object({ id: SessionContextPartId, tokens: primitives.positiveInteger }))
+          .max(7)
+          .nullable(),
+        /** When the latest model request was captured; null when none was. */
+        capturedAt: primitives.dateTime.nullable(),
+      })
+      .nullable(),
+    /** The chat's connectors, and how many have an account the reader must sign in to again. */
+    connections: z
+      .object({
+        total: primitives.nonnegativeInteger,
+        needsReconnect: primitives.nonnegativeInteger,
+      })
+      .nullable(),
+    /** Instruction layers applied to the chat's latest model request. */
+    instructions: z.object({ active: primitives.nonnegativeInteger }).nullable(),
+    /** The Knowledge scopes the chat's agent can search. */
+    knowledge: z
+      .object({
+        active: primitives.nonnegativeInteger,
+        scopes: z.array(SessionDetailsKnowledgeScope).max(3),
+      })
+      .nullable(),
+  }),
+);
+export type SessionDetailsResponse = z.infer<typeof SessionDetailsResponse>;

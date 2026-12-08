@@ -1,3 +1,4 @@
+import type { McpConnectorAccountNeedingReconnect } from "@opengeni/core";
 import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
@@ -608,20 +609,7 @@ export type UnavailableMcpConnector = {
   reason: UnavailableMcpConnectorReason;
 };
 
-/**
- * A connector's account that was connected but stopped working: its provider
- * rejected the saved sign-in, so nothing can use it until it is reconnected.
- */
-export type McpConnectorAccountNeedingReconnect = {
-  /** The connector it belongs to, as configured for this chat. */
-  connector: { id: string; name?: string | undefined };
-  account: string;
-  ownership: "personal" | "workspace";
-  /** The day it stopped working, YYYY-MM-DD. */
-  stoppedWorkingOn: string;
-  /** Added in this workspace, so a card in this chat can reconnect it. */
-  reconnectHere: boolean;
-};
+export type { McpConnectorAccountNeedingReconnect };
 
 /** Connectors listed by name in the notice; the rest are counted. */
 const UNAVAILABLE_MCP_NOTICE_MAX_LISTED = 8;

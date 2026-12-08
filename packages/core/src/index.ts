@@ -165,6 +165,7 @@ export {
 export * from "./domain/resources";
 export * from "./domain/github-repository-bindings";
 export * from "./domain/github-action-policies";
+export * from "./domain/session-details";
 export * from "./domain/session-tool-policy";
 export * from "./domain/agent-config-resolution";
 export * from "./domain/scheduled-tasks";

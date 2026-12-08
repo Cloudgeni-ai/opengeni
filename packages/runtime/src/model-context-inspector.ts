@@ -6,8 +6,14 @@ import type {
   ModelContextSkill,
   ModelContextSnapshot,
   ModelContextTool,
+  ModelContextUsageSummary,
+  SessionContextPartId,
 } from "@opengeni/contracts";
-import { MODEL_CONTEXT_SNAPSHOT_VERSION } from "@opengeni/contracts";
+import {
+  MODEL_CONTEXT_SNAPSHOT_VERSION,
+  readSkillCatalogContext,
+  SKILL_CATALOG_CONTEXT_PREFIX,
+} from "@opengeni/contracts";
 import { estimateTextTokens } from "./context-compaction";
 import { lazyToolRuntimeForAgent } from "./lazy-tool-transport";
 import type { EffectiveSkillSelection } from "./runtime-skills";
@@ -48,7 +54,7 @@ function contextTextEstimate(value: unknown, serialized?: string): number | null
   );
 }
 
-export function buildProviderRequestSnapshot(input: {
+type ProviderRequestSnapshotInput = {
   provider: string;
   body: string | null;
   unavailableReason?: string;
@@ -62,7 +68,31 @@ export function buildProviderRequestSnapshot(input: {
    */
   persistentLayers?: readonly PersistentAgentInstructionLayerDraft[];
   genesisTitleDirective?: string;
-}): ModelContextSnapshot {
+};
+
+/** Estimated parts of one provider request; see `ModelContextUsageSummary`. */
+export type ModelContextParts = NonNullable<ModelContextUsageSummary["parts"]>;
+
+/** What the capture of one provider request carries beside its snapshot. */
+export type ModelVisibleContextCapture = {
+  /** Null when the request body is unavailable or cannot be broken down. */
+  contextParts: ModelContextParts | null;
+};
+
+export function buildProviderRequestSnapshot(
+  input: ProviderRequestSnapshotInput,
+): ModelContextSnapshot {
+  return buildProviderRequestCapture(input).snapshot;
+}
+
+/**
+ * The snapshot of one provider request and the content-free breakdown of its
+ * context, both from the one parse of the body.
+ */
+export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput): {
+  snapshot: ModelContextSnapshot;
+  contextParts: ModelContextParts | null;
+} {
   let body = input.body;
   let unavailableReason = input.unavailableReason;
   let payload: Record<string, unknown> = {};
@@ -110,7 +140,7 @@ export function buildProviderRequestSnapshot(input: {
     ? sectionLayers
     : [];
   const toolsTokens = parts.find((part) => part.key === "tools")?.estimatedTokens ?? 0;
-  return {
+  const snapshot: ModelContextSnapshot = {
     version: MODEL_CONTEXT_SNAPSHOT_VERSION,
     source: "model_request",
     capturedAt: new Date().toISOString(),
@@ -133,6 +163,173 @@ export function buildProviderRequestSnapshot(input: {
       parts,
     },
   };
+  let contextParts: ModelContextParts | null = null;
+  try {
+    contextParts =
+      body === null
+        ? null
+        : providerRequestContextParts({
+            payload,
+            parts,
+            layers,
+            anthropicInstructions: anthropic?.instructions ?? null,
+          });
+  } catch {
+    // An unexpected body shape leaves the breakdown unknown, never the snapshot.
+  }
+  return { snapshot, contextParts };
+}
+
+/** Request settings, not context: they are not input tokens of the request. */
+const PROVIDER_REQUEST_SETTING_KEYS = new Set([
+  "model",
+  "stream",
+  "stream_options",
+  "store",
+  "temperature",
+  "top_p",
+  "top_k",
+  "max_output_tokens",
+  "max_tokens",
+  "max_completion_tokens",
+  "reasoning",
+  "reasoning_effort",
+  "thinking",
+  "include",
+  "text",
+  "metadata",
+  "prompt_cache_key",
+  "prompt_cache_retention",
+  "safety_identifier",
+  "service_tier",
+  "tool_choice",
+  "parallel_tool_calls",
+  "truncation",
+  "user",
+  "stop",
+  "stop_sequences",
+  "context_management",
+  "output_config",
+  "response_format",
+  "seed",
+  "n",
+]);
+
+const SKILL_LAYER_IDS = new Set<ModelContextInstructionLayerId>([
+  "skill_catalog",
+  "builtin_skills",
+]);
+const FILE_PART_TYPES = new Set(["input_image", "input_file", "image_url", "image", "document"]);
+
+function containsFilePart(value: unknown, depth = 0): boolean {
+  if (depth > 4 || !value || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((part) => containsFilePart(part, depth + 1));
+  const record = value as Record<string, unknown>;
+  if (FILE_PART_TYPES.has(String(record.type))) return true;
+  return Array.isArray(record.content) && containsFilePart(record.content, depth + 1);
+}
+
+function isToolResultItem(record: Record<string, unknown>): boolean {
+  const type = typeof record.type === "string" ? record.type : "";
+  if (type.endsWith("_output") || type === "mcp_call" || record.role === "tool") return true;
+  // Anthropic Messages: a user message carrying the tool results.
+  return (
+    Array.isArray(record.content) &&
+    record.content.some(
+      (block) =>
+        !!block &&
+        typeof block === "object" &&
+        (block as { type?: unknown }).type === "tool_result",
+    )
+  );
+}
+
+function historyItemPart(item: unknown, index: number): SessionContextPartId {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return "conversation";
+  const record = item as Record<string, unknown>;
+  if (readSkillCatalogContext(record) !== null) return "skills";
+  if (isToolResultItem(record)) return "tool_results";
+  // Chat Completions carry the instructions as the leading system message.
+  if (index === 0 && (record.role === "system" || record.role === "developer"))
+    return "instructions";
+  if (containsFilePart(record)) return "files";
+  return "conversation";
+}
+
+/**
+ * Break one provider request down by what its context is spent on, from the
+ * estimates the snapshot already holds. Content-free; null when the request
+ * continues server-side state this body does not carry.
+ */
+export function providerRequestContextParts(input: {
+  payload: Record<string, unknown>;
+  parts: readonly {
+    key: string;
+    estimatedTokens: number | null;
+    itemEstimatedTokens?: readonly (number | null)[];
+  }[];
+  layers: readonly Pick<ModelContextInstructionLayer, "id" | "estimatedTokens">[];
+  /** The agent instructions of an Anthropic `system`, when the body is one. */
+  anthropicInstructions: string | null;
+}): ModelContextParts | null {
+  const { payload } = input;
+  if (payload.previous_response_id !== undefined && payload.previous_response_id !== null)
+    return null;
+  const totals = new Map<SessionContextPartId, { estimatedTokens: number; unknownItems: number }>();
+  const add = (id: SessionContextPartId, tokens: number | null) => {
+    const current = totals.get(id) ?? { estimatedTokens: 0, unknownItems: 0 };
+    if (tokens === null) current.unknownItems += 1;
+    else current.estimatedTokens += Math.max(0, tokens);
+    totals.set(id, current);
+  };
+  const skillLayerTokens = input.layers
+    .filter((layer) => SKILL_LAYER_IDS.has(layer.id))
+    .reduce((sum, layer) => sum + layer.estimatedTokens, 0);
+  const splitInstructions = (tokens: number) => {
+    const skills = Math.min(tokens, skillLayerTokens);
+    add("instructions", tokens - skills);
+    if (skills > 0) add("skills", skills);
+  };
+  for (const part of input.parts) {
+    const value = payload[part.key];
+    if (PROVIDER_REQUEST_SETTING_KEYS.has(part.key) || part.key === "previous_response_id")
+      continue;
+    if (part.key === "instructions") {
+      splitInstructions(part.estimatedTokens ?? 0);
+    } else if (part.key === "system") {
+      // Anthropic: the agent instructions, then history folded into `system`.
+      const total = part.estimatedTokens ?? 0;
+      const instructions = Math.min(
+        total,
+        input.anthropicInstructions ? estimateTextTokens(input.anthropicInstructions) : 0,
+      );
+      const catalog = Math.min(
+        total - instructions,
+        (Array.isArray(value) ? value : []).reduce<number>((sum, block) => {
+          const text = (block as { text?: unknown } | null)?.text;
+          return typeof text === "string" && text.startsWith(SKILL_CATALOG_CONTEXT_PREFIX)
+            ? sum + estimateTextTokens(text)
+            : sum;
+        }, 0),
+      );
+      splitInstructions(instructions);
+      if (catalog > 0) add("skills", catalog);
+      if (total - instructions - catalog > 0) add("conversation", total - instructions - catalog);
+    } else if (part.key === "tools") {
+      add("tools", part.estimatedTokens);
+    } else if ((part.key === "input" || part.key === "messages") && Array.isArray(value)) {
+      value.forEach((item, index) => {
+        add(historyItemPart(item, index), part.itemEstimatedTokens?.[index] ?? null);
+      });
+    } else if (part.key === "input" && typeof value === "string") {
+      add("conversation", part.estimatedTokens);
+    } else {
+      add("other", part.estimatedTokens);
+    }
+  }
+  return [...totals.entries()]
+    .filter(([, total]) => total.estimatedTokens > 0 || total.unknownItems > 0)
+    .map(([id, total]) => ({ id, ...total }));
 }
 
 /**

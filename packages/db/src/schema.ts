@@ -9089,6 +9089,11 @@ export const sessionAttemptModelContextSnapshots = pgTable(
       skills: string;
       body: string[] | null;
     }>(),
+    /**
+     * Content-free ModelContextUsageSummary of the captured request (1931);
+     * null for captures of earlier releases. Parsed leniently by readers.
+     */
+    contextSummary: jsonb("context_summary").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
   },

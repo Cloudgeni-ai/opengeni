@@ -6273,6 +6273,41 @@ Find, and preserve full content for copying. New captures wait for an
 explicit Load latest action while a user inspects an existing request. This is the
 last captured model request, not an archive of the entire session.
 
+### Chat details summary
+
+`GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` (SDK
+`getSessionDetails`) feeds the chat Details panel from stored data, with no
+model calls, and is readable by exactly those who can read the chat. Each value
+the server cannot know honestly is null.
+
+- `context.usedTokens` is the session's `lastInputTokens`: the provider-reported
+  input tokens (cached included) of the latest terminal model response. Null
+  before the first response and after a context transition clears it.
+- When the worker captures a provider request it also stores a content-free
+  `context_summary` beside the snapshot (`ModelContextUsageSummary`): the run's
+  context window, its effective auto-compaction threshold and the request's
+  local estimates by part (instructions, tools, skills, conversation, tool
+  results, files, other), from the one parse the snapshot already makes. The
+  read takes that one small row, never the snapshot content. Parts are scaled
+  to `usedTokens` exactly (items without a local estimate, such as images or
+  encrypted reasoning, take the unexplained remainder) and listed largest
+  first. A body that continues server-side state (`previous_response_id`), an
+  unavailable body and captures from before migration 1931 have no parts.
+- `connections` counts the chat's effective connectors (built-in Opengeni
+  servers excluded) and those with an account of the reader, or a shared one,
+  that needs reconnecting, using the same pairing as the turn's reconnect
+  notice (`mcpAccountsNeedingReconnect`).
+- `instructions.active` counts the workspace instruction-policy layers (or the
+  legacy workspace instructions) the latest recorded model call applied, plus
+  the chat's own instructions.
+- `knowledge.scopes` lists what the chat's agent can search: none without
+  `knowledge_search`, otherwise organization and workspace Knowledge, plus the
+  owner's personal Knowledge in an Only me chat.
+
+The API memoizes a computed summary per reader for ten seconds, keyed also by
+the latest input tokens and tool-policy version; authorization is checked on
+every request before the memo is consulted.
+
 ### Operational notice and attachment replay stability
 
 Runtime internal context is labeled as an Opengeni turn-scoped operational notice.
