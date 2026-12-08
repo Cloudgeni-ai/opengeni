@@ -294,22 +294,41 @@ function listsTempLast(setting: string | null): boolean {
   return entries.length > 1 && entries.at(-1) === "pg_temp" && temporary.length === 1;
 }
 
-// Where a body sets search_path itself (set_config('search_path', ...) or
-// SET [LOCAL] search_path), the path it sets, unless that ends in a literal
-// pg_temp. Later statements resolve names with that path.
+// Where a body changes search_path itself (set_config('search_path', ...),
+// SET [LOCAL | SESSION] search_path, RESET search_path or RESET ALL, also
+// inside dynamic SQL strings), the path it sets, unless that lists pg_temp
+// once and last. Later statements resolve names with that path; RESET goes
+// back to the session's own path, which searches pg_temp first.
 function pathChangesWithoutTempLast(source: string): string[] {
   const list = tokens(source);
   const found: string[] = [];
-  const endsInTemp = (path: Token[]) => {
+  // A concatenated path passes only if its last piece is a literal ending in
+  // pg_temp and no other piece names a temporary schema.
+  const concatenatedEndsInTemp = (path: Token[]) => {
     const last = path.at(-1);
-    if (last?.kind === "string") return /(^|,)\s*"?pg_temp"?\s*$/.test(last.text);
-    return last?.kind === "word" && last.text === "pg_temp";
+    const strings = path.filter((item) => item.kind === "string").map((item) => item.text);
+    return (
+      last?.kind === "string" &&
+      /(^|,)\s*"?pg_temp"?\s*$/.test(last.text) &&
+      strings.join(",").match(/pg_temp/gi)?.length === 1
+    );
   };
   list.forEach((token, index) => {
+    if (token.kind === "string") {
+      // Dynamic SQL that changes the path is held to the same rule.
+      if (
+        /\bsearch_path\b/i.test(token.text) &&
+        token.text.trim().toLowerCase() !== "search_path"
+      ) {
+        found.push(...pathChangesWithoutTempLast(token.text));
+      }
+      return;
+    }
+    if (token.kind !== "word") return;
+    const next = list[index + 1];
     if (
-      token.kind === "word" &&
       token.text === "set_config" &&
-      list[index + 1]?.text === "(" &&
+      next?.text === "(" &&
       list[index + 2]?.kind === "string" &&
       list[index + 2]!.text.toLowerCase() === "search_path"
     ) {
@@ -324,22 +343,28 @@ function pathChangesWithoutTempLast(source: string): string[] {
         if (depth < 0) break;
         path.push(item);
       }
-      if (!endsInTemp(path)) found.push(path.map((item) => item.text).join(" "));
+      const safe =
+        path.length === 1 && path[0]!.kind === "string"
+          ? listsTempLast(path[0]!.text)
+          : concatenatedEndsInTemp(path);
+      if (!safe) found.push(path.map((item) => item.text).join(" "));
       return;
     }
-    if (
-      token.kind === "word" &&
-      token.text === "set" &&
-      (list[index + 1]?.text === "search_path" ||
-        (list[index + 1]?.text === "local" && list[index + 2]?.text === "search_path"))
-    ) {
-      const start = list[index + 1]?.text === "local" ? index + 4 : index + 3;
-      const path: Token[] = [];
-      for (let at = start; at < list.length && list[at]!.text !== ";"; at++) {
-        path.push(list[at]!);
-      }
-      if (!endsInTemp(path)) found.push(path.map((item) => item.text).join(" "));
+    if (token.text === "reset" && (next?.text === "search_path" || next?.text === "all")) {
+      found.push(`reset ${next.text}`);
+      return;
     }
+    if (token.text !== "set") return;
+    const scoped = next?.text === "local" || next?.text === "session";
+    if (list[index + (scoped ? 2 : 1)]?.text !== "search_path") return;
+    // Skip `=` or TO, then read the entries up to the end of the statement.
+    const entries: string[] = [];
+    for (let at = index + (scoped ? 4 : 3); at < list.length && list[at]!.text !== ";"; at++) {
+      const item = list[at]!;
+      if (item.text === ",") continue;
+      entries.push(item.kind === "word" ? item.text : `"${item.text.replaceAll('"', '""')}"`);
+    }
+    if (!listsTempLast(entries.join(", "))) found.push(entries.join(", "));
   });
   return found;
 }
@@ -786,8 +811,37 @@ test("the temporary-schema rule parses search paths as PostgreSQL does", () => {
     pathChangesWithoutTempLast("PERFORM set_config('search_path', 'pg_catalog, data', true)"),
   ).toEqual(["pg_catalog, data"]);
   expect(pathChangesWithoutTempLast("SET search_path TO pg_catalog, data;")).toEqual([
-    "pg_catalog , data",
+    "pg_catalog, data",
   ]);
+  expect(pathChangesWithoutTempLast("SET SESSION search_path = pg_catalog, data;")).toEqual([
+    "pg_catalog, data",
+  ]);
+  expect(pathChangesWithoutTempLast("RESET search_path; RESET ALL;")).toEqual([
+    "reset search_path",
+    "reset all",
+  ]);
+  expect(
+    pathChangesWithoutTempLast(
+      "PERFORM set_config('search_path', 'pg_temp, pg_catalog, pg_temp', true)",
+    ),
+  ).toEqual(["pg_temp, pg_catalog, pg_temp"]);
+  expect(
+    pathChangesWithoutTempLast(
+      "PERFORM set_config('search_path', 'pg_temp_3, pg_catalog, pg_temp', true)",
+    ),
+  ).toEqual(["pg_temp_3, pg_catalog, pg_temp"]);
+  expect(
+    pathChangesWithoutTempLast(
+      "PERFORM set_config('search_path', 'pg_temp,' || quote_ident(s) || ',pg_temp', true)",
+    ),
+  ).toHaveLength(1);
+  expect(pathChangesWithoutTempLast("EXECUTE 'SET LOCAL search_path = pg_catalog, data';")).toEqual(
+    ["pg_catalog, data"],
+  );
+  expect(pathChangesWithoutTempLast("EXECUTE 'RESET search_path';")).toEqual(["reset search_path"]);
+  expect(pathChangesWithoutTempLast("EXECUTE 'SET search_path = pg_catalog, pg_temp';")).toEqual(
+    [],
+  );
   expect(
     pathChangesWithoutTempLast("PERFORM set_config('search_path', original_path, true)"),
   ).toEqual(["original_path"]);
