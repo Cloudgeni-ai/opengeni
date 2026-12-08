@@ -2300,6 +2300,8 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",
   "governed_learning_decision_receipts",
@@ -2882,6 +2884,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "host_mcp_bindings",
   "host_mcp_delegations",
   "image_generation_operations",
