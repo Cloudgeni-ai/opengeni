@@ -15,6 +15,14 @@ export type NativeInboxClient = Pick<
   | "submitHumanInputResponse"
 >;
 
+/** A client that can follow a workspace's live stream (older SDKs can't). */
+type NativeInboxLiveClient = {
+  streamWorkspaceLiveEvents?: OpenGeniClient["streamWorkspaceLiveEvents"];
+};
+
+/** The re-read after the live stream comes back is spread over this long: a deploy drops every app at once. */
+const LIVE_RECONNECT_REREAD_JITTER_MS = 5_000;
+
 /**
  * The inbox as the app shows it: items from chats and notices about something
  * else (such as a subscription account that needs signing in again) in one
@@ -68,11 +76,13 @@ const NOTHING_YET: InboxState = { data: null, error: null, loading: true };
 
 /**
  * The person's inbox, refreshed on an interval, on foreground and after every
- * action. `enabled: false` (signed out, still loading) reads nothing.
+ * action, and, while the app is in front, whenever the live stream of
+ * `liveWorkspaceId` says it changed (as on the web and desktop). `enabled:
+ * false` (signed out, still loading) reads nothing.
  */
 export function useNativeInbox(
   client: NativeInboxClient,
-  options: { pollMs?: number; enabled?: boolean } = {},
+  options: { pollMs?: number; enabled?: boolean; liveWorkspaceId?: string | null } = {},
 ) {
   // What was read belongs to the client that read it: another account's
   // client starts empty, and a late answer for the last client never shows.
@@ -83,6 +93,7 @@ export function useNativeInbox(
   const state: InboxState = held.client === client ? held : NOTHING_YET;
   const enabled = options.enabled ?? true;
   const pollMs = options.pollMs ?? 30_000;
+  const liveWorkspaceId = options.liveWorkspaceId ?? null;
   const generation = useRef(0);
   const refresh = useCallback(async () => {
     if (!enabled) return;
@@ -118,6 +129,65 @@ export function useNativeInbox(
       subscription.remove();
     };
   }, [enabled, pollMs, refresh]);
+  useEffect(() => {
+    const open = (client as NativeInboxClient & NativeInboxLiveClient).streamWorkspaceLiveEvents;
+    if (!enabled || !liveWorkspaceId || typeof open !== "function") return;
+    let controller: AbortController | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reread = (delayMs: number) => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        void refresh();
+      }, delayMs);
+    };
+    const start = () => {
+      if (controller) return;
+      const current = new AbortController();
+      controller = current;
+      let wasLive = false;
+      let lost = false;
+      void (async () => {
+        try {
+          const stream = open.call(client, liveWorkspaceId, {
+            signal: current.signal,
+            onStateChange: (state) => {
+              if (state === "live") {
+                // Back after a drop: what changed meanwhile was not hinted.
+                if (wasLive && lost) reread(Math.random() * LIVE_RECONNECT_REREAD_JITTER_MS);
+                wasLive = true;
+                lost = false;
+              } else if (wasLive) lost = true;
+            },
+          });
+          for await (const event of stream) {
+            if (current.signal.aborted) return;
+            if (event.type === "workspace.inbox.changed") reread(0);
+          }
+        } catch {
+          // The poll keeps the inbox current without the stream.
+        } finally {
+          if (controller === current) controller = null;
+        }
+      })();
+    };
+    const stop = () => {
+      controller?.abort();
+      controller = null;
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    // Only while the app is in front; coming back reads anew (above).
+    if (AppState.currentState !== "background") start();
+    const subscription = AppState.addEventListener("change", (next) => {
+      if (next === "active") start();
+      else if (next === "background") stop();
+    });
+    return () => {
+      subscription.remove();
+      stop();
+    };
+  }, [client, enabled, liveWorkspaceId, refresh]);
   const patch = useCallback((update: (items: InboxEntry[]) => InboxEntry[]) => {
     setHeld((current) =>
       current.data

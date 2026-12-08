@@ -15,6 +15,7 @@ ALTER TABLE opengeni_private.inbox_items
   ADD COLUMN posted_turn_id uuid,
   ADD COLUMN superseded_by_item_id uuid,
   ADD COLUMN thread_earlier_count integer,
+  ADD COLUMN thread_run_at timestamptz,
   ADD COLUMN thread_aware boolean;
 ALTER TABLE opengeni_private.inbox_items
   ALTER COLUMN thread_aware SET DEFAULT true;
@@ -26,5 +27,7 @@ COMMENT ON COLUMN opengeni_private.inbox_items.superseded_by_item_id IS
   'The later note of the same thread that resolved this one (1938); null otherwise.';
 COMMENT ON COLUMN opengeni_private.inbox_items.thread_earlier_count IS
   'For a thread''s current note: how many notes the thread has replaced (1938). Null otherwise.';
+COMMENT ON COLUMN opengeni_private.inbox_items.thread_run_at IS
+  'When the scheduled run that posted a thread''s note started (1938): a late note from an older run never replaces a newer run''s note. Null otherwise.';
 COMMENT ON COLUMN opengeni_private.inbox_items.thread_aware IS
   'True for items written since inbox threads (1936); null for older items.';

@@ -271,8 +271,8 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const task = await schedule(owner, "new_session_per_run");
     const ids: string[] = [];
     for (const [index, title] of ["Deploys OK", "Deploys OK", "Deploy failed: api"].entries()) {
-      const run = await chat(owner, `run ${index}`);
-      await note(owner, run.id, await turn(owner, run.id, task.id), {
+      const runChat = await chat(owner, `run ${index}`);
+      await note(owner, runChat.id, await turn(owner, runChat.id, task.id), {
         key: `daily-${index}`,
         title,
         body: "",
@@ -423,6 +423,47 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
       "Report",
       "Schedule is blocked",
     ]);
+
+    // A blocker notice from before threads stays too: it clears with its blocker.
+    await note(owner, first.chat.id, null, {
+      key: `schedule-${task.id}`,
+      title: "Schedule needs attention",
+    });
+    const blocker = (await openNotes(owner)).find(
+      (open) => open.title === "Schedule needs attention",
+    )!;
+    await owned!.admin`
+      update opengeni_private.inbox_items set thread_aware = null where id = ${blocker.id}`;
+    const third = await run(owner, task.id, "retry");
+    await note(owner, third.chat.id, third.turnId, { key: "report", title: "Report again" });
+    expect((await openNotes(owner)).map((open) => open.title).sort()).toEqual([
+      "Report again",
+      "Schedule is blocked",
+      "Schedule needs attention",
+    ]);
+  });
+
+  test("a late note from an older run is listed under the newer run's note and alerts nothing", async () => {
+    if (!client) return;
+    const owner = await person("late");
+    const task = await schedule(owner, "new_session_per_run");
+    // Two occurrences overlap: the older run started first but reports last.
+    const older = await run(owner, task.id, "older");
+    const newer = await run(owner, task.id, "newer");
+    await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
+    await note(owner, older.chat.id, older.turnId, { key: "r", title: "Deploy failed" });
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title)).toEqual(["Deploy OK"]);
+    expect(open[0]!.thread!.earlierCount).toBe(1);
+    expect(open[0]!.thread!.earlier.map((earlier) => earlier.title)).toEqual(["Deploy failed"]);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploy OK"]);
+
+    // The next run replaces it as usual, with the late one still counted.
+    const next = await run(owner, task.id, "next");
+    await note(owner, next.chat.id, next.turnId, { key: "r", title: "Deploy OK, verified" });
+    const [latest] = await openNotes(owner);
+    expect(latest!.title).toBe("Deploy OK, verified");
+    expect(latest!.thread!.earlierCount).toBe(2);
   });
 
   test("an event-triggered run's notes stay separate alerts", async () => {
@@ -530,13 +571,13 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const task = await schedule(owner, "new_session_per_run");
     const runs = await Promise.all(
       Array.from({ length: 6 }, async (_, index) => {
-        const run = await chat(owner, `concurrent ${index}`);
-        return { run, turnId: await turn(owner, run.id, task.id), index };
+        const runChat = await chat(owner, `concurrent ${index}`);
+        return { runChat, turnId: await turn(owner, runChat.id, task.id), index };
       }),
     );
     await Promise.all(
-      runs.map(({ run, turnId, index }) =>
-        note(owner, run.id, turnId, { key: `k-${index}`, title: `Run ${index}` }),
+      runs.map(({ runChat, turnId, index }) =>
+        note(owner, runChat.id, turnId, { key: `k-${index}`, title: `Run ${index}` }),
       ),
     );
     const open = await openNotes(owner);
@@ -548,9 +589,9 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     if (!client) return;
     const owner = await person("lock-order");
     const task = await schedule(owner, "new_session_per_run");
-    const run = await chat(owner, "lock-order");
-    const runTurn = await turn(owner, run.id, task.id);
-    await note(owner, run.id, runTurn, { key: "k", title: "Checking" });
+    const runChat = await chat(owner, "lock-order");
+    const runTurn = await turn(owner, runChat.id, task.id);
+    await note(owner, runChat.id, runTurn, { key: "k", title: "Checking" });
     const [current] = await openNotes(owner);
     // The next run holds the thread and is about to replace this note.
     const next = await owned!.admin.reserve();
@@ -558,7 +599,7 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
       await next`begin`;
       await next`select pg_advisory_xact_lock(hashtextextended(${`inbox-thread:${owner.scope.accountId}:${owner.subjectId}:schedule:${task.id}`}, 0))`;
       // Meanwhile this run updates its own note in place.
-      const update = note(owner, run.id, runTurn, { key: "k", title: "Checked: all good" });
+      const update = note(owner, runChat.id, runTurn, { key: "k", title: "Checked: all good" });
       for (let attempt = 0; attempt < 200; attempt += 1) {
         const [waiting] = await owned!.admin<Array<{ count: number }>>`
           select count(*)::int as count from pg_locks

@@ -15,7 +15,9 @@
 -- `superseded_by_item_id` set, so only the current note stays open, counts
 -- and alerts the phone. Notes posted by the same turn never replace each
 -- other, nor do connection cards (which wait on the person) or notes sent to
--- another member. A repeat keeps the snooze of the note it repeats. A note
+-- another member. A note from an older run posted after a newer run's note
+-- (overlapping runs) is listed under the newer note instead, silently. A
+-- repeat keeps the snooze of the note it repeats. A note
 -- that repeats the title and message of a replaced note the person has not
 -- read alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
@@ -63,7 +65,10 @@ DECLARE
   v_held_sequence integer;
   v_thread_task uuid;
   v_thread_mode text;
+  v_thread_run_at timestamptz;
   v_thread text;
+  v_newer uuid;
+  v_late boolean;
   v_item record;
   v_repeat boolean;
   v_urgent boolean;
@@ -433,9 +438,11 @@ BEGIN
       -- alert). A connection card waits on the person and never joins one.
       v_thread_task := NULL;
       v_thread_mode := NULL;
+      v_thread_run_at := NULL;
       IF v_target = v_recipient AND NEW.turn_id IS NOT NULL
         AND NOT starts_with(coalesce(NEW.payload ->> 'key', ''), 'connection-card:') THEN
-        SELECT run.task_id, task.run_mode INTO v_thread_task, v_thread_mode
+        SELECT run.task_id, task.run_mode, run.created_at
+          INTO v_thread_task, v_thread_mode, v_thread_run_at
         FROM session_turns turn
         JOIN scheduled_task_runs run
           ON run.workspace_id = turn.workspace_id AND run.id = turn.scheduled_task_run_id
@@ -444,7 +451,8 @@ BEGIN
           AND turn.session_id = NEW.session_id
           AND run.trigger_type IN ('scheduled', 'manual', 'initial');
         IF v_thread_task IS NULL THEN
-          SELECT run.task_id, task.run_mode INTO v_thread_task, v_thread_mode
+          SELECT run.task_id, task.run_mode, run.created_at
+          INTO v_thread_task, v_thread_mode, v_thread_run_at
           FROM sessions session
           JOIN scheduled_task_runs run
             ON run.workspace_id = session.workspace_id
@@ -491,6 +499,7 @@ BEGIN
         sender_label = v_sender_label,
         thread_key = v_thread,
         posted_turn_id = NEW.turn_id,
+        thread_run_at = v_thread_run_at,
         superseded_by_item_id = NULL,
         thread_aware = true
       FROM opengeni_private.inbox_items prior
@@ -511,7 +520,37 @@ BEGIN
       v_repeat := false;
       v_snooze := NULL;
       v_replaced := 0;
+      v_late := false;
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
+        -- A note from an older run posted after a newer run's note (runs may
+        -- overlap) is history under the newer note: it replaces nothing and
+        -- alerts no phone.
+        SELECT item.id INTO v_newer
+        FROM opengeni_private.inbox_items item
+        WHERE item.account_id = NEW.account_id
+          AND item.recipient_subject_id = v_target
+          AND item.status = 'open'
+          AND item.kind = 'notification'
+          AND item.id <> v_item.id
+          AND item.thread_key = v_thread
+          AND item.thread_run_at > v_thread_run_at
+        ORDER BY item.thread_run_at DESC, item.created_at DESC
+        LIMIT 1;
+        v_late := v_newer IS NOT NULL;
+      END IF;
+      IF v_late THEN
+        UPDATE opengeni_private.inbox_items item
+        SET status = 'resolved', resolved_at = now(), updated_at = now(),
+          superseded_by_item_id = v_newer
+        WHERE item.id = v_item.id
+        RETURNING coalesce(item.thread_earlier_count, 0) INTO v_replaced;
+        -- A reopened note was counted when it was first replaced.
+        IF NOT v_item.reopened THEN
+          UPDATE opengeni_private.inbox_items item
+          SET thread_earlier_count = coalesce(item.thread_earlier_count, 0) + 1 + v_replaced
+          WHERE item.id = v_newer;
+        END IF;
+      ELSIF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         WITH replaced AS (
           UPDATE opengeni_private.inbox_items item
           SET status = 'resolved', resolved_at = now(), updated_at = now(),
@@ -533,6 +572,8 @@ BEGIN
               OR (v_thread_mode = 'new_session_per_run'
                 AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
                 AND item.thread_aware IS NULL
+                -- The schedule's blocker notice clears with its blocker.
+                AND item.source_key <> 'schedule-' || v_thread_task::text
                 AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
                 AND item.workspace_id = NEW.workspace_id
                 AND EXISTS (
@@ -578,7 +619,7 @@ BEGIN
       -- 1938: so is a thread's note that only repeats an unread one it
       -- replaced (unless time-sensitive) or keeps a replaced note's snooze;
       -- another replaces the thread's earlier notification on the phone.
-      IF v_new AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL THEN
+      IF v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL THEN
         PERFORM opengeni_private.enqueue_native_push_v3(
           NEW.session_id, 'agent',
           CASE WHEN v_target = v_recipient THEN NEW.id::text

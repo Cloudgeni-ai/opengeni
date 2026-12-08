@@ -13,9 +13,13 @@ type AppInbox = ReturnType<typeof useNativeInbox>;
 const InboxContext = createContext<AppInbox | null>(null);
 
 export function AppInboxProvider({ children }: { children: ReactNode }) {
-  const { client, status } = useAccount();
-  // Only a signed-in account reads its inbox.
-  const inbox = useNativeInbox(client, { enabled: status === "ready" });
+  const { client, status, workspaceId } = useAccount();
+  // Only a signed-in account reads its inbox; its workspace's live stream
+  // says when it changed.
+  const inbox = useNativeInbox(client, {
+    enabled: status === "ready",
+    liveWorkspaceId: workspaceId,
+  });
   return <InboxContext.Provider value={inbox}>{children}</InboxContext.Provider>;
 }
 
