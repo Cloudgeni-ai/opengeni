@@ -152,9 +152,13 @@ describe("install profiles", () => {
     // eight agent turns at once alike, but only single-node leaves pods
     // uncapped, so a one-machine trial can't hit a per-pod limit.
     const guide = await Bun.file(resolve(chart, "../../../docs-site/guides/self-host.mdx")).text();
-    const oneMachine = guide.match(/^To try Opengeni on one machine[^\n]*$/mu)?.[0] ?? "";
-    expect(oneMachine).toContain("values.single-node.example.yaml");
+    const oneMachine = guide.match(/^To run Opengeni on one machine[^\n]*$/mu)?.[0] ?? "";
+    expect(oneMachine).toContain("self-hosting.md");
     expect(oneMachine).not.toContain("values.small.yaml");
+    // The self-hosting guide layers the self-host profile on single-node.
+    const selfHosting = await Bun.file(resolve(chart, "../../../docs/self-hosting.md")).text();
+    expect(selfHosting).toContain("values.single-node.example.yaml");
+    expect(selfHosting).not.toMatch(/-f [^\n]*values\.small\.yaml/u);
     const small = guide.match(/^[^\n]*use the small profile[^\n]*$/mu)?.[0] ?? "";
     expect(small).not.toMatch(/trial/iu);
     for (const path of ["README.md", "values.small.yaml"]) {

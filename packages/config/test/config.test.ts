@@ -915,6 +915,57 @@ describe("managed auth social providers", () => {
     }
     expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft sign-in can be limited to one Entra tenant, and SSO offered to everyone", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+    };
+    expect(withEnv(managed, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftTenantId: undefined,
+      entraSsoForAllOrganizations: false,
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: " 017DCEE4-ABAB-4D45-9546-A26F65D15431 ",
+          OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({
+      managedAuthMicrosoftTenantId: "017dcee4-abab-4d45-9546-a26f65d15431",
+      entraSsoForAllOrganizations: true,
+    });
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com" }, () =>
+        getSettings(),
+      ),
+    ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
+  });
+  test("the first-account setup code is optional and at least 16 characters", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    expect(withEnv(managed, () => getSettings()).firstAccountSetupCode).toBeUndefined();
+    expect(
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 " }, () =>
+        getSettings(),
+      ).firstAccountSetupCode,
+    ).toBe("0123456789abcdef01234567");
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: "short" }, () => getSettings()),
+    ).toThrow(/OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(
@@ -2574,6 +2625,27 @@ describe("managed email delivery", () => {
     ).toThrow(
       "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
     );
+  });
+
+  test("Amazon SES delivery needs a region and a sender, and no Resend key", () => {
+    const sesEnv = {
+      ...managedEnv,
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "ses",
+      OPENGENI_SES_REGION: "eu-west-1",
+      OPENGENI_EMAIL_FROM: "Opengeni <opengeni@example.com>",
+    };
+    const settings = withEnv(sesEnv, () => getSettings());
+    expect(settings.managedEmailDelivery).toBe("ses");
+    expect(settings.sesRegion).toBe("eu-west-1");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_SES_REGION: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_EMAIL_FROM: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_RESEND_API_KEY: "re_test" }, () => getSettings()),
+    ).toThrow("OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
   });
 });
 

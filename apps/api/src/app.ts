@@ -291,6 +291,7 @@ import {
   browserExtension,
 } from "@opengeni/core";
 import { createManagedAuthNewSignupsGate } from "./auth/new-signups-gate";
+import { createDatabaseFirstAccountSetupGate } from "./auth/first-account-setup";
 import {
   createManagedAuth,
   isolatedManagedAuthOAuthCallbackRequest,
@@ -694,11 +695,13 @@ export function createAppComposition(
     settings: deps.settings,
     observability,
   });
+  const firstAccountSetupGate = createDatabaseFirstAccountSetupGate(deps.db, deps.settings);
   const managedAuth =
     deps.managedAuth ??
     createManagedAuth(deps.settings, deps.db, managedEmailTransport, {
       observability,
       newSignupsGate: managedAuthNewSignupsGate,
+      firstAccountSetupGate,
     });
   const managedAuthSessionAdapter =
     deps.managedAuthSessionAdapter ??
@@ -2092,6 +2095,14 @@ export function createAppComposition(
           deps.settings.productAccessMode === "managed" && heedeoKeysConfigured(deps.settings)
             ? heedeoClientConfig(deps.settings, await readHeedeoSignupMode(deps.db))
             : undefined,
+          deps.settings.productAccessMode === "managed" &&
+            // The server still enforces the code at sign-up if this read fails.
+            (await firstAccountSetupGate.required().catch((error: unknown) => {
+              observability.warn("Could not check whether the first account exists", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return false;
+            })),
         ),
         documentationUrl: deps.settings.documentationUrl,
         analytics: clientAnalyticsConfig(deps.settings),
@@ -3441,6 +3452,7 @@ function clientAuthConfig(
   settings: AppDependencies["settings"],
   newSignupsEnabled: boolean,
   heedeo?: { publishableKey: string; scriptUrl: string },
+  setupCodeRequired = false,
 ) {
   if (settings.productAccessMode === "managed") {
     return {
@@ -3454,6 +3466,7 @@ function clientAuthConfig(
         ? { signupChallengeSiteKey: settings.signupChallengeSiteKey }
         : {}),
       ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
+      ...(setupCodeRequired ? { setupCodeRequired: true } : {}),
       ...(heedeo ? { heedeo } : {}),
       socialProviders: ManagedSignInProvider.options.filter((provider) =>
         managedSocialClientId(settings, provider),

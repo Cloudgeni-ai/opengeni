@@ -305,6 +305,8 @@ export function RootRouteComponent() {
     setCreditRequired,
     mutationBusy,
   } = useAppState(webAppStateHost, { bootstrapSuspended: isPublicDevHarness });
+  const managedSetupCodeRequired =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.setupCodeRequired === true;
   // Keys the meeting recorder on the browser-accounts actor (see below).
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
@@ -395,6 +397,7 @@ export function RootRouteComponent() {
                     onSubmit={async (_mode, input) => await handleManagedSessionSetSignup(input)}
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
+                    setupCodeRequired={managedSetupCodeRequired}
                     heedeo={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.heedeo
@@ -423,6 +426,7 @@ export function RootRouteComponent() {
                   onSubmit={handleManagedAuth}
                   emailVerificationRequired={managedEmailVerificationRequired}
                   newSignupsEnabled={managedNewSignupsEnabled}
+                  setupCodeRequired={managedSetupCodeRequired}
                   heedeo={
                     clientConfig?.auth.mode === "managedSession"
                       ? clientConfig.auth.heedeo
@@ -457,6 +461,7 @@ export function RootRouteComponent() {
               onSubmit={handleManagedAuth}
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
+              setupCodeRequired={managedSetupCodeRequired}
               heedeo={
                 clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
               }

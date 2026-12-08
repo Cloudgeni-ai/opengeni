@@ -107,6 +107,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     organizationUserSetupQueryEdgeSanitizationConfirmed: false,
     billingMode: "disabled",
     subscriptionPlansEnabled: false,
+    entraSsoForAllOrganizations: false,
     billingAutoTopUpEnabled: false,
     // Off in fixtures; bring-your-own-key fee tests opt in.
     byokPlatformFeeBps: 0,
@@ -243,6 +244,9 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     betterAuthTrustedOrigins: "",
     managedEmailDelivery: "resend",
     resendApiKey: undefined,
+    sesRegion: undefined,
+    sesEndpointUrl: undefined,
+    sesConfigurationSet: undefined,
     emailFrom: "Opengeni <auth@mail.opengeni.ai>",
     stripeSecretKey: undefined,
     stripePublishableKey: undefined,

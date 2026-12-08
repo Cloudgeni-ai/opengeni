@@ -1,5 +1,9 @@
 # Deployment
 
+To install Opengeni for your team on one VM or your own Kubernetes cluster,
+start with the short [self-hosting guide](self-hosting.md). This document is
+the full reference.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -896,6 +900,15 @@ kubectl -n opengeni create secret generic opengeni-runtime \
 
 ### Single-machine Kubernetes
 
+For a new server people sign in to over https, layer `values.self-host.yaml`
+on this profile as in the [self-hosting guide](self-hosting.md): the chart
+then creates the Secrets itself (`generatedSecrets`), serves everything at
+`publicUrl` through the Ingress, and installs in one step without a checkout
+or Bun. It is for new installs only: it switches sign-in to email and password
+accounts (`OPENGENI_PRODUCT_ACCESS_MODE=managed`), so don't layer it on an
+existing install that uses local access. The steps below remain for
+private-network installs.
+
 `deploy/helm/opengeni/values.single-node.example.yaml` is the supported
 persistent, non-HA profile for running the complete control plane on one
 machine. Kubernetes is used only as the process, restart, volume, and upgrade
@@ -1657,7 +1670,9 @@ Register a dedicated app in Microsoft Entra (**App registrations > New
 registration**), separate from any Teams or Dynamics app:
 
 - Supported account types: **Accounts in any organizational directory and
-  personal Microsoft accounts**.
+  personal Microsoft accounts**, or, for people of one tenant only,
+  **Accounts in this organizational directory only** with
+  `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` set to its Directory (tenant) ID.
 - Web redirect URIs: `<OPENGENI_PUBLIC_BASE_URL>/v1/auth/callback/microsoft`
   (sign-in) and `<OPENGENI_PUBLIC_BASE_URL>/v1/sso/microsoft/callback`
   (organizations connecting Entra ID SSO).
@@ -1676,6 +1691,8 @@ registration**), separate from any Teams or Dynamics app:
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY` | The certificate's RSA private key, PEM (literal `\n` line breaks accepted) |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT` | The certificate's SHA-256 thumbprint, hex or base64url |
 | `OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET` | Instead of the certificate: a client secret |
+| `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` | Optional: the tenant ID of a single-tenant app. Sign-in, ID tokens and SSO consent are then limited to that tenant; unset uses `common` |
+| `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` | Optional, `true` offers Entra ID SSO to every organization instead of only those on the `enterprise` plan (the self-host profile sets it) |
 
 Set the client ID with either the key and thumbprint or the secret, not both.
 Apply migration `1703_microsoft_sign_in_entra_sso` before enabling the
@@ -1813,7 +1830,15 @@ with its errorClass, the provider's status and error name, and the sender
 domain. `OPENGENI_MANAGED_EMAIL_DELIVERY=disabled` is for
 deployments that provision accounts another way: the provider key must then be
 unset, nothing is ever sent, and sign-up verification, organization user setup
-and sign-in method notices settle as failed with `delivery_disabled`. Embedded hosts may bind an
+and sign-in method notices settle as failed with `delivery_disabled`.
+`OPENGENI_MANAGED_EMAIL_DELIVERY=ses` sends through Amazon SES (SESv2
+SendEmail) with the AWS SDK default credential chain instead, so no email key
+is stored: set `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` (an identity
+verified in SES), leave `OPENGENI_RESEND_API_KEY` unset, and allow
+`ses:SendEmail` on that identity. SES has no idempotency keys, so a send whose
+outcome was lost is not retried (it may not arrive). Optional:
+`OPENGENI_SES_CONFIGURATION_SET` and `OPENGENI_SES_ENDPOINT_URL`. See
+[Email](self-hosting.md#email). Embedded hosts may bind an
 equivalent host-owned `ManagedEmailTransport` at API composition, but that seam
 does not relax the deployment preflight today. Keep
 `OPENGENI_PUBLIC_BASE_URL` and `OPENGENI_BETTER_AUTH_SECRET` stable: invitation
@@ -5226,6 +5251,13 @@ Addresses are case-insensitive; email verification follows the
 [password sign-up setting](#password-sign-up-email-verification). Unset keeps
 open registration; an explicitly empty or invalid list fails startup. Apply the
 same value to all API replicas and restart them when changing the list.
+
+`OPENGENI_FIRST_ACCOUNT_SETUP_CODE` (at least 16 characters) protects a new
+deployment's first account: while no account exists, email sign-up needs this
+code, and the client config reports `setupCodeRequired` so the sign-up form
+asks for it. Once any account exists the code is neither asked for nor
+accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
+need no code. The Helm self-host profile generates it in the runtime Secret.
 
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,

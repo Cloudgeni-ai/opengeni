@@ -2506,7 +2506,9 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(emailProvider === "resend" || emailProvider === "ses" || emailProvider === "none"
+      ? { emailProvider }
+      : {}),
     ...(typeof providerErrorName === "string" &&
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }

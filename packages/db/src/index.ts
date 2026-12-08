@@ -4426,6 +4426,14 @@ export async function getManagedUserByEmail(db: Database, email: string): Promis
   return (rows as unknown as Array<{ id?: string }>)[0]?.id ?? null;
 }
 
+/** True once any managed account exists (the first-account setup code). */
+export async function managedAccountsExist(db: Database): Promise<boolean> {
+  const rows = await db.execute(sql<{ present: boolean }>`
+    select exists (select 1 from auth_users) as present
+  `);
+  return (rows as unknown as Array<{ present?: boolean }>)[0]?.present === true;
+}
+
 /**
  * Resolve the safe profile fields organization administrators need to manage
  * their own roster. Embedded deployments can provide the same projection

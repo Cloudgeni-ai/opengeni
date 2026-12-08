@@ -2703,11 +2703,34 @@ const SettingsSchema = z.object({
   managedAuthMicrosoftPrivateKey: z.string().optional(),
   managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
   managedAuthMicrosoftClientSecret: z.string().optional(),
+  // Microsoft sign-in through a single-tenant app registration: the Entra
+  // tenant ID it is registered in. Unset signs in through `common`
+  // (multi-tenant app with personal accounts).
+  managedAuthMicrosoftTenantId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID (a GUID, shown as Directory (tenant) ID on the app registration)",
+    )
+    .optional(),
+  // Offer Entra ID single sign-on to every organization instead of only
+  // those on the operator-only `enterprise` plan (self-hosted installs).
+  entraSsoForAllOrganizations: EnvBoolean.default(false),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
+    .optional(),
+  // While no account exists yet, email sign-up needs this code, so nobody who
+  // learns an allowed address and the URL can create that account first. The
+  // Helm self-host profile generates it. Unset asks for no code.
+  firstAccountSetupCode: z
+    .string()
+    .trim()
+    .min(16, "OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters")
     .optional(),
   managedAuthSessionSetMode: z.enum(["legacy", "dual", "broker"]).default("legacy"),
   // Owners and admins confirm admin changes in a browser session confirmed
@@ -2775,8 +2798,26 @@ const SettingsSchema = z.object({
   // method notices by email. "disabled" is an explicit operator choice for
   // deployments that provision accounts another way: nothing is ever sent, and
   // those deliveries settle as failed with errorClass "delivery_disabled".
-  managedEmailDelivery: z.enum(["resend", "disabled"]).default("resend"),
+  // "ses" sends through Amazon SES with the AWS SDK default credential chain
+  // (instance role, IRSA, Pod Identity), so no email key is stored.
+  managedEmailDelivery: z.enum(["resend", "ses", "disabled"]).default("resend"),
   resendApiKey: z.string().optional(),
+  // Amazon SES region for managed email ("ses" delivery only).
+  sesRegion: z
+    .string()
+    .regex(/^[a-z]{2}(-[a-z]+)+-\d+$/u, "must be an AWS region such as eu-west-1")
+    .optional(),
+  // SES endpoint override, such as a VPC interface endpoint URL.
+  sesEndpointUrl: z
+    .string()
+    .url()
+    .refine((value) => value.startsWith("https://"), "must be an https:// URL")
+    .optional(),
+  // Optional SES configuration set applied to every managed email.
+  sesConfigurationSet: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u, "must be an SES configuration set name")
+    .optional(),
   emailFrom: z.string().default(DEFAULT_MANAGED_EMAIL_FROM),
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
@@ -7335,10 +7376,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
     ),
     managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
+    managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
+    entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
     aiProcessingConsentProviders: optional("OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS")
@@ -7376,6 +7420,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     managedEmailDelivery: optional("OPENGENI_MANAGED_EMAIL_DELIVERY"),
     resendApiKey: optional("OPENGENI_RESEND_API_KEY"),
+    sesRegion: optional("OPENGENI_SES_REGION"),
+    sesEndpointUrl: optional("OPENGENI_SES_ENDPOINT_URL"),
+    sesConfigurationSet: optional("OPENGENI_SES_CONFIGURATION_SET"),
     emailFrom: optional("OPENGENI_EMAIL_FROM"),
     stripeSecretKey: optional("OPENGENI_STRIPE_SECRET_KEY"),
     stripeAccountDeletionOtherModeSecretKey: optional(
@@ -14721,6 +14768,26 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       throw new Error(
         "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
       );
+    }
+    if (settings.managedEmailDelivery === "ses") {
+      if (settings.resendApiKey) {
+        throw new Error(
+          "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses",
+        );
+      }
+      if (!settings.sesRegion) {
+        throw new Error(
+          "OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses; set it to the AWS region where your sender identity is verified, for example eu-west-1",
+        );
+      }
+      if (
+        settings.emailFrom === DEFAULT_MANAGED_EMAIL_FROM &&
+        !["local", "test"].includes(settings.environment)
+      ) {
+        throw new Error(
+          'OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses; set it to a sender on an identity verified in Amazon SES, for example "Opengeni <opengeni@example.com>"',
+        );
+      }
     }
     if (!["local", "test"].includes(settings.environment) && !settings.environmentsEncryptionKey) {
       throw new Error(

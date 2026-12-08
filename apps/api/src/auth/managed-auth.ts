@@ -8,6 +8,12 @@ import {
 } from "./password-breach";
 import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
 import { requireSignupChallenge } from "./signup-challenge";
+import {
+  createDatabaseFirstAccountSetupGate,
+  firstAccountSetupCodeMatches,
+  ManagedAuthSetupCodeRequiredError,
+  type FirstAccountSetupGate,
+} from "./first-account-setup";
 import { canonicalPublicOrigin, managedUserEmailAllowed, type Settings } from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
@@ -526,6 +532,7 @@ export function createManagedAuth(
   options: {
     observability?: ManagedAuthPoolObservability;
     newSignupsGate?: ManagedAuthNewSignupsGate;
+    firstAccountSetupGate?: FirstAccountSetupGate;
     /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
     passwordBreachLookup?: PasswordBreachLookup;
     /** Heedeo signup scoring's HTTP client; fetch unless a test replaces it. */
@@ -556,6 +563,8 @@ export function createManagedAuth(
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
+  const firstAccountSetupGate =
+    options.firstAccountSetupGate ?? createDatabaseFirstAccountSetupGate(db, settings);
   const auth = betterAuth({
     appName: "Opengeni",
     baseURL: betterAuthBaseUrl(settings),
@@ -625,6 +634,12 @@ export function createManagedAuth(
           const email = (body as { email?: unknown } | undefined)?.email;
           if (typeof email === "string" && managedAuthSignupEmailNotAllowed(settings, email)) {
             throw new ManagedAuthSignupEmailNotAllowedError();
+          }
+          if (
+            (await firstAccountSetupGate.required()) &&
+            !firstAccountSetupCodeMatches(settings, (body as { setupCode?: unknown })?.setupCode)
+          ) {
+            throw new ManagedAuthSetupCodeRequiredError();
           }
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
         },

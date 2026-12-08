@@ -45,6 +45,10 @@
       "types": "./src/bedrock.ts",
       "default": "./src/bedrock.ts"
     },
+    "./aws-ses": {
+      "types": "./src/aws-ses.ts",
+      "default": "./src/aws-ses.ts"
+    },
     "./gmail-rest-mcp": {
       "types": "./src/gmail-rest-mcp.ts",
       "default": "./src/gmail-rest-mcp.ts"
