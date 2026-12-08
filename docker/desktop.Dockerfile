@@ -546,12 +546,12 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
     bash -n /usr/local/bin/opengeni-browser; \
     # (ii) make the wrapper the XFCE default WebBrowser so exo-open --launch WebBrowser
     #      (the panel/menu "Web Browser") resolves to it instead of debian-sensible-browser.
-    #      Write helpers.rc both system-wide (/etc/xdg) and into the /workspace skel so a
-    #      HOME=/workspace session picks it up. The up-script also re-asserts the HOME copy.
+    #      Write helpers.rc system-wide (/etc/xdg); opengeni-desktop-up writes the
+    #      HOME=/workspace copy at session start. Nothing is baked into /workspace: on
+    #      overlayfs a directory from an image layer cannot be renamed (EXDEV), which
+    #      the workspace restore swap does.
     install -d -m 0755 /etc/xdg/xfce4; \
     printf '[Default]\nWebBrowser=opengeni-browser\n' > /etc/xdg/xfce4/helpers.rc; \
-    install -d -m 0755 /workspace/.config/xfce4; \
-    printf '[Default]\nWebBrowser=opengeni-browser\n' > /workspace/.config/xfce4/helpers.rc; \
     # (iii) repoint the debian x-www-browser / sensible-browser alternatives at the
     #       wrapper too, so even the fallback chain is container-safe.
     update-alternatives --install /usr/bin/x-www-browser  x-www-browser  /usr/local/bin/opengeni-browser 250; \
@@ -783,6 +783,12 @@ RUN set -eux; \
 # docker/sandbox.Dockerfile): anything a deployment, user or repository sets wins.
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
+
+# The image leaves /workspace empty: the desktop startup script writes HOME's
+# files, and a cold restore swaps every /workspace entry for the archive's.
+RUN if [ -d /workspace ] && [ -n "$(ls -A /workspace)" ]; then \
+        echo "desktop image must not bake files into /workspace:" >&2; ls -A /workspace >&2; exit 1; \
+    fi
 
 # Last build step: every default command an agent may reach for is present
 # and runs (docker/check-default-commands.sh), so a regression fails the build.

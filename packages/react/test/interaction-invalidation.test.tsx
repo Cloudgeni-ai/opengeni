@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { WorkspaceInteractionRevisionEvent } from "@opengeni/sdk";
 import { useCallback } from "react";
 import { useInteractionInvalidation } from "../src/hooks/use-interaction-invalidation";
-import { flush, registerDom, renderHook } from "./render-hook";
+import { flush, registerDom, renderHook, withVirtualClock } from "./render-hook";
 
 registerDom();
 
@@ -83,4 +83,40 @@ test("unversioned live lists consume each workspace invalidation once per filter
   await hook.rerender({ key: "settled", event: event(5) });
   expect(refreshes).toBe(2);
   await hook.unmount();
+});
+
+test("a list whose state changes with time refreshes on its own interval while the stream is live", async () => {
+  await withVirtualClock(async () => {
+    let refreshes = 0;
+    const hook = await renderHook<void, { livenessRefreshIntervalMs: number | undefined }>(
+      (props: { livenessRefreshIntervalMs: number | undefined }) => {
+        const refresh = useCallback(async () => {
+          refreshes += 1;
+        }, []);
+        useInteractionInvalidation({
+          workspaceId: WORKSPACE_ID,
+          key: WORKSPACE_ID,
+          enabled: true,
+          event: null,
+          connectionState: "live",
+          knownRevision: 1,
+          refresh,
+          livenessRefreshIntervalMs: props.livenessRefreshIntervalMs,
+        });
+      },
+      { livenessRefreshIntervalMs: undefined },
+    );
+    // A live stream with no new revision: nothing to reread.
+    await flush(60_000);
+    expect(refreshes).toBe(0);
+
+    await hook.rerender({ livenessRefreshIntervalMs: 20_000 });
+    await flush(19_000);
+    expect(refreshes).toBe(0);
+    await flush(2_000);
+    expect(refreshes).toBe(1);
+    await flush(20_000);
+    expect(refreshes).toBe(2);
+    await hook.unmount();
+  });
 });

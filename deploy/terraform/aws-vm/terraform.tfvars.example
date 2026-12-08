@@ -31,3 +31,7 @@ images = {
 # Optional: IAM roles agents may work in (workspace AWS IAM role setting;
 # needs a release with #8572, newer than the commit above).
 # agent_role_arns = ["arn:aws:iam::<account>:role/<role>"]
+
+# Optional: private destinations sandboxes may open, such as VPC interface
+# endpoints with private DNS in this VPC.
+# host_args = "--reach sts.eu-north-1.amazonaws.com:443 --reach secretsmanager.eu-north-1.amazonaws.com:443"
