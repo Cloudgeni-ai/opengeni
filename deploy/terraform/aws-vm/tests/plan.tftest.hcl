@@ -232,6 +232,16 @@ run "refuses_a_microsoft_client_id_that_is_not_a_guid" {
   expect_failures = [var.microsoft_sign_in]
 }
 
+run "refuses_a_microsoft_tenant_id_without_guid_hyphens" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", tenant_id = "000000000000000000000000000000000002" }
+  }
+
+  expect_failures = [var.microsoft_sign_in]
+}
+
 run "refuses_a_wildcard_domain" {
   command = plan
 

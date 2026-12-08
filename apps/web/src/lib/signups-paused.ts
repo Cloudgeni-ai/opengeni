@@ -28,8 +28,7 @@ export const SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE =
   "This email can't sign in here. Ask your admin for access.";
 
 /** Shown when a deployment that creates new accounts only with Microsoft refuses another method. */
-export const SIGNUP_MICROSOFT_ONLY_MESSAGE =
-  "Create your account with Sign in with Microsoft.";
+export const SIGNUP_MICROSOFT_ONLY_MESSAGE = "Create your account with Sign in with Microsoft.";
 
 /** Entra ID single sign-on refused another method (Require SSO, or Microsoft no longer confirms the person). */
 export const SSO_REQUIRED_CODE = "SSO_REQUIRED";

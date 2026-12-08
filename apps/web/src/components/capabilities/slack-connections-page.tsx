@@ -145,10 +145,14 @@ export function SlackConnectionsPage(props: {
   }
   function copySlackAppManifest() {
     if (!appSetup?.manifest) return;
-    void copyText(appSetup.manifest).then((copied) =>
-      copied ? toast.success("Manifest copied") : toast.error("Couldn't copy the manifest"),
-    );
-    setAppSetupStarted(true);
+    void copyText(appSetup.manifest).then((copied) => {
+      if (!copied) {
+        toast.error("Couldn't copy the manifest");
+        return;
+      }
+      toast.success("Manifest copied");
+      setAppSetupStarted(true);
+    });
   }
   const personal = hostedSlackConnections(props.connections ?? []).filter(
     (row) => row.subjectId === accessContext.subjectId && row.status !== "revoked",

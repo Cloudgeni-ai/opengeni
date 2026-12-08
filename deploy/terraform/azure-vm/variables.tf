@@ -94,7 +94,7 @@ variable "microsoft_sign_in" {
   sensitive = true
 
   validation {
-    condition     = var.microsoft_sign_in == null || (can(regex("^[0-9a-fA-F-]{36}$", var.microsoft_sign_in.client_id)) && (var.microsoft_sign_in.tenant_id == "" || can(regex("^[0-9a-fA-F-]{36}$", var.microsoft_sign_in.tenant_id))) && var.microsoft_sign_in.client_secret != "")
+    condition     = var.microsoft_sign_in == null || (can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.client_id)) && (var.microsoft_sign_in.tenant_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.tenant_id))) && var.microsoft_sign_in.client_secret != "")
     error_message = "microsoft_sign_in needs the Application (client) ID and Directory (tenant) ID as GUIDs, and a client secret."
   }
   validation {

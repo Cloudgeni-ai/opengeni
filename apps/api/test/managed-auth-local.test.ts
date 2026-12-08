@@ -9,6 +9,7 @@ import {
   managedAuthSocialSignupOptions,
   managedAuthUserCreateAdmission,
   managedAuthUserCreateOverride,
+  managedGoogleEmailVerified,
   resolveManagedAuthOAuthAttempt,
 } from "../src/auth/managed-auth";
 import {
@@ -375,6 +376,30 @@ describe("company domain and Microsoft-only sign-up", () => {
         providerId: "microsoft",
         firstAccountSetup: false,
         emailVerified: false,
+      }),
+    ).toBe("email_not_allowed");
+  });
+
+  test("Google admits a domain address only from a Workspace account of that domain", () => {
+    const workspace = { email: "colleague@example.com", email_verified: true, hd: "Example.com" };
+    expect(managedGoogleEmailVerified(domain, workspace)).toBe(true);
+    // A consumer Google account made with the work address has no `hd`.
+    const { hd: _hd, ...consumer } = workspace;
+    expect(managedGoogleEmailVerified(domain, consumer)).toBe(false);
+    expect(managedGoogleEmailVerified(domain, { ...workspace, hd: "other.example" })).toBe(false);
+    expect(managedGoogleEmailVerified(domain, { ...workspace, email_verified: false })).toBe(false);
+    // A listed address, or a deployment without a list, keeps Google's own verification.
+    expect(managedGoogleEmailVerified(domain, { ...consumer, email: "admin@example.com" })).toBe(
+      true,
+    );
+    expect(managedGoogleEmailVerified({}, consumer)).toBe(true);
+    // The refusal then answers email_not_allowed.
+    expect(
+      managedAuthSignupRuleRefusal(domain, {
+        email: consumer.email,
+        providerId: "google",
+        firstAccountSetup: false,
+        emailVerified: managedGoogleEmailVerified(domain, consumer),
       }),
     ).toBe("email_not_allowed");
   });

@@ -390,8 +390,12 @@ export function RootRouteComponent() {
               search={window.location.search}
               invitation={organizationInvitationContinuation}
               emptySetRegistrationPanel={
-                clientConfig?.managedAuthSessionSetMode === "broker" ||
-                clientConfig?.managedAuthSessionSetMode === "dual" ? (
+                (clientConfig?.managedAuthSessionSetMode === "broker" ||
+                  clientConfig?.managedAuthSessionSetMode === "dual") &&
+                // With Microsoft-only sign-up, new accounts come from the
+                // sign-in window's Microsoft button; the email form here is
+                // only for the first account, made with the setup code.
+                (!managedSignUpMicrosoftOnly || managedSetupCodeRequired) ? (
                   <ManagedAuthPanel
                     initialMode="signup"
                     allowedModes={["signup"]}

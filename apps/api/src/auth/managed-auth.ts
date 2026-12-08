@@ -258,6 +258,28 @@ export function managedAuthSignupRuleRefusal(
 }
 
 /**
+ * Whether Google vouches for the address. One the deployment admits only by
+ * its domain needs a Google Workspace account of that domain (`hd`): a
+ * consumer Google account made with a company address stays verified after
+ * its owner leaves the company.
+ */
+export function managedGoogleEmailVerified(
+  settings: {
+    allowedUserEmails?: readonly string[] | undefined;
+    allowedUserEmailDomains?: readonly string[] | undefined;
+  },
+  profile: { email?: unknown; email_verified?: unknown; hd?: unknown },
+): boolean {
+  if (profile.email_verified !== true) return false;
+  if (managedUserEmailAdmission(settings, profile.email) !== "domain") return true;
+  const email = String(profile.email).trim().toLowerCase();
+  return (
+    typeof profile.hd === "string" &&
+    profile.hd.trim().toLowerCase() === email.slice(email.lastIndexOf("@") + 1)
+  );
+}
+
+/**
  * Thrown when a deployment that restricts accounts to `allowedUserEmails` is
  * asked to sign in an address that isn't on the list. Without it, the session
  * hook's refusal reached the person as Better Auth's generic
@@ -659,6 +681,7 @@ export function createManagedAuth(
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
   const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
     ssoDomain: (email) => isEntraSsoDomain(db, email),
+    domainAdmissionOnly: (email) => managedUserEmailAdmission(settings, email) === "domain",
   });
   const newSignupsGate =
     options.newSignupsGate ??
@@ -913,6 +936,11 @@ export function createManagedAuth(
               clientId: settings.managedAuthGoogleClientId,
               clientSecret: settings.managedAuthGoogleClientSecret,
               prompt: "select_account" as const,
+              mapProfileToUser: (profile: {
+                email?: unknown;
+                email_verified?: unknown;
+                hd?: unknown;
+              }) => ({ emailVerified: managedGoogleEmailVerified(settings, profile) }),
               ...newSignupsSocialProviderOptions,
             },
           }

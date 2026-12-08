@@ -89,6 +89,10 @@ describe("deployment model catalog source", () => {
     expect(() => validateModelCatalogSettings(settings)).not.toThrow();
     expect(configuredModelCostPolicy(settings)).toEqual({ [`openrouter/${retired}`]: "free" });
     expect(configuredModelNotes(settings)).toEqual({ [`workspace-openrouter/${retired}`]: "Note" });
+    // Callers passing only the notes still get them as saved.
+    expect(
+      configuredModelNotes({ modelNotesJson: JSON.stringify({ [`openrouter/${retired}`]: "N" }) }),
+    ).toEqual({ [`openrouter/${retired}`]: "N" });
   });
 
   test("database logo updates preserve execution identity and reject unsafe URLs", () => {

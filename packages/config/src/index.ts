@@ -4799,8 +4799,16 @@ export function configuredModelCostPolicy(settings: Settings): Record<string, Mo
   );
 }
 
-export function configuredModelNotes(settings: Settings): Record<string, string> {
-  return withCatalogAliasesResolved(settings, parseModelNotesJson(settings.modelNotesJson));
+/**
+ * The deployment's model notes. Given the full settings, entries under
+ * catalog aliases move to their model; given only `modelNotesJson`, they are
+ * returned as saved.
+ */
+export function configuredModelNotes(
+  settings: Pick<Settings, "modelNotesJson"> | Settings,
+): Record<string, string> {
+  const notes = parseModelNotesJson(settings.modelNotesJson);
+  return "modelCatalogSource" in settings ? withCatalogAliasesResolved(settings, notes) : notes;
 }
 
 export const GatewayCatalogModel = z
