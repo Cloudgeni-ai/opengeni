@@ -25,7 +25,9 @@ export const ContentPage = /* @__PURE__ */ forwardRef<
     <div
       data-slot="content-page"
       data-workspace-scroll-owner="page"
-      className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain"
+      // A stable gutter: a page that starts or stops scrolling (a tab with a
+      // short list) never shifts its content sideways.
+      className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-y-contain [scrollbar-gutter:stable]"
       ref={ref}
       {...props}
     >

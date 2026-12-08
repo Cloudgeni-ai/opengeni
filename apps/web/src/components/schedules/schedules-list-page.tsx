@@ -6,13 +6,21 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { LayoutTemplateIcon, LockIcon, PlusIcon, RadioTowerIcon, ZapIcon } from "lucide-react";
+import {
+  LayoutTemplateIcon,
+  LockIcon,
+  PlusIcon,
+  RadioTowerIcon,
+  SparklesIcon,
+  ZapIcon,
+} from "lucide-react";
 
 import { eventStatusReasonText, type AutomationTemplate } from "@opengeni/react/automations";
 import { t } from "@opengeni/react/app/lib/console-text";
 import type { EventSource } from "@opengeni/sdk";
 
 import { Button } from "@opengeni/react/ui/button";
+import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import {
   EmptyState,
   EmptyStateTemplate,
@@ -22,6 +30,7 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
+import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
@@ -160,7 +169,7 @@ export function SchedulesListPage({
   const isAdmin = hasWorkspacePermission(accessContext, workspaceId, "workspace:admin");
   const go = useScheduleNavigation(workspaceId);
   const eventTriggers = useEventTriggersEnabled();
-  const { simplified } = useSimplifiedInterface();
+  const { simplified, productName } = useSimplifiedInterface();
   // Source names for the rows' "When" words; rows read without them meanwhile.
   const { sources } = useEventSources(workspaceId, eventTriggers);
   const [list, setList] = useState<ScheduleListSnapshot>(EMPTY_LIST);
@@ -355,44 +364,40 @@ export function SchedulesListPage({
         actions={
           canCreate || eventTriggers ? (
             <>
-              {canCreate && !targetSessionId ? (
+              {/* Shown while loading too, so the header never changes under the pointer. */}
+              {canCreate && !empty ? (
                 <Button
                   type="button"
-                  variant="outline"
-                  onClick={go.templates}
+                  onClick={() =>
+                    go.create(targetSessionId ? { sourceSessionId: targetSessionId } : undefined)
+                  }
                   className="pointer-coarse:h-11"
                 >
-                  <LayoutTemplateIcon aria-hidden="true" />
-                  Templates
+                  <PlusIcon aria-hidden="true" />
+                  New automation
                 </Button>
               ) : null}
-              {eventTriggers && !targetSessionId ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={go.sources}
-                  className="pointer-coarse:h-11"
-                >
-                  <RadioTowerIcon aria-hidden="true" />
-                  Event sources
-                </Button>
-              ) : null}
-              {canCreate && !empty && viewState !== "loading" ? (
-                <>
-                  {canAsk && !targetSessionId ? (
-                    <CreateWithOpenGeniButton onClick={ask.open} />
+              {!targetSessionId && (canCreate || eventTriggers) ? (
+                <MoreMenu label="More automation actions">
+                  {canCreate && canAsk && !empty ? (
+                    <DropdownMenuItem onSelect={ask.open}>
+                      <SparklesIcon />
+                      Create with {productName}
+                    </DropdownMenuItem>
                   ) : null}
-                  <Button
-                    type="button"
-                    onClick={() =>
-                      go.create(targetSessionId ? { sourceSessionId: targetSessionId } : undefined)
-                    }
-                    className="pointer-coarse:h-11"
-                  >
-                    <PlusIcon aria-hidden="true" />
-                    New automation
-                  </Button>
-                </>
+                  {canCreate ? (
+                    <DropdownMenuItem onSelect={go.templates}>
+                      <LayoutTemplateIcon />
+                      Templates
+                    </DropdownMenuItem>
+                  ) : null}
+                  {eventTriggers ? (
+                    <DropdownMenuItem onSelect={go.sources}>
+                      <RadioTowerIcon />
+                      Event sources
+                    </DropdownMenuItem>
+                  ) : null}
+                </MoreMenu>
               ) : null}
             </>
           ) : undefined
