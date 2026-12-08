@@ -273,13 +273,14 @@ test("a chat's details come from its latest captured request and the provider's 
   expect(peer.body).toEqual(read.body);
 
   // A count from another request (a compaction reset, a later call that
-  // recorded no summary) is never paired with this breakdown.
+  // recorded no summary) is never paired with this summary's breakdown,
+  // window or threshold, which may describe another request or model.
   await shared.admin`update sessions set last_input_tokens = 9_124 where id = ${sessionId}`;
   const unpaired = SessionDetailsResponse.parse((await details(f, sessionId, f.owner)).body);
   expect(unpaired.context).toEqual({
     usedTokens: 9_124,
-    windowTokens: 272_000,
-    compactAtTokens: 244_800,
+    windowTokens: null,
+    compactAtTokens: null,
     parts: null,
     capturedAt: null,
   });

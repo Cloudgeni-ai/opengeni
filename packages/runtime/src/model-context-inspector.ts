@@ -352,10 +352,18 @@ function dropsEarlierTurnReasoning(payload: Record<string, unknown>): boolean {
   return /^(?:o\d+|gpt-5(?:\.[0-5])?)(?:-|$)/i.test(model.slice(model.lastIndexOf("/") + 1));
 }
 
-function isUserMessage(item: unknown): boolean {
-  if (!item || typeof item !== "object") return false;
-  const record = item as Record<string, unknown>;
-  return record.role === "user" && (record.type === undefined || record.type === "message");
+function lastUserMessageIndex(items: readonly unknown[]): number {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const record = items[index] as Record<string, unknown> | null;
+    if (
+      record &&
+      typeof record === "object" &&
+      record.role === "user" &&
+      (record.type === undefined || record.type === "message")
+    )
+      return index;
+  }
+  return -1;
 }
 
 /**
@@ -426,7 +434,7 @@ export function providerRequestContextParts(input: {
       const searchCallIds = toolSearchCallIds(value);
       const currentTurnStart =
         part.key === "input" && dropsEarlierTurnReasoning(payload)
-          ? value.findLastIndex(isUserMessage)
+          ? lastUserMessageIndex(value)
           : -1;
       value.forEach((item, index) => {
         if (index < currentTurnStart && (item as { type?: unknown } | null)?.type === "reasoning")
