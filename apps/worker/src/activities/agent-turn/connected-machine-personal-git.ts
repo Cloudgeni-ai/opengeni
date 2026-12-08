@@ -33,6 +33,8 @@ import type { GitCredentialBindingSeed } from "../environment";
  * an actionable message instead of falling back to the machine's identity.
  * `insteadOf` also applies to a clone's explicit https `remote.<name>.pushurl`,
  * so such a push goes through the broker too; SSH remotes are not rewritten.
+ * A machine rule for exactly a repository's URL wins the tie with ours (Git
+ * keeps the first equally long match, and command config is read last).
  */
 
 export const PERSONAL_GIT_PASS_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_";
