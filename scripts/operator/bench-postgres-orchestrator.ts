@@ -55,7 +55,7 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
   let connectionsOpened = 0;
   // The engine's own pool, as the worker opens it (activities keep the shared pool).
   const client = createDb(appUrl, {
-    max: ORCHESTRATOR_CONTROL_POOL_MAX,
+    max: ORCHESTRATOR_CONTROL_POOL_MAX[childRole],
     poolObserver: (observation) => {
       if (observation.kind === "connection_opened") connectionsOpened += 1;
     },

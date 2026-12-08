@@ -83,13 +83,18 @@ const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
  */
 const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
 /**
- * Connections of the engine's own pool (claims, lease renewals, releases,
- * dispatch insert, pickup and completion, sweeps, hint flushes), so they never
- * queue behind activities on the shared pool. pg-boss keeps the shared pool.
- * The bench (500 sessions) needs about 10: with 3 the loops queue for the pool
- * and wake_to_loop p50 grows from 9 ms to 1.4 s (8: 19 ms, 6: 0.5 s).
+ * Connections of the engine's own pool by role (claims, lease renewals,
+ * releases, dispatch insert, pickup and completion, sweeps, hint flushes), so
+ * they never queue behind activities on the shared pool. pg-boss keeps the
+ * shared pool. The coordinator's loops need about 10 in the bench (500
+ * sessions): with 5 its wake_to_loop p50 grows from 9 ms to 0.9 s, with 3 to
+ * 1.8 s. The turn runner's dispatch_to_start is unchanged with 3. Each
+ * connection counts against max_connections, so the turn role keeps 3.
  */
-export const ORCHESTRATOR_CONTROL_POOL_MAX = 10;
+export const ORCHESTRATOR_CONTROL_POOL_MAX: Record<OrchestratorWorkerRole, number> = {
+  control: 10,
+  turn: 3,
+};
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
@@ -330,7 +335,7 @@ async function createActiveOrchestratorWorkerRuntime(
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
   // Opens its connections only when the coordinator or turn runner runs.
-  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX);
+  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX[role]);
   const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN

@@ -559,7 +559,8 @@ marker checks; the 60 s stuck-work checker and the 30 s migration sweep
 (one process at a time, under its advisory lock) come on top. A turn worker
 polls its turn dispatches (1 per second), its pg-boss lane and the routing.
 Each process also keeps one Temporal connection and one LISTEN connection,
-and a worker's engine pool holds at most 10 connections (opened on demand).
+and a worker's engine pool holds at most 10 connections in a control worker
+and 3 in a turn worker (opened on demand).
 
 ## 4. Interface and code map
 
@@ -677,10 +678,11 @@ last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
-the engine's own pool of at most 10 connections for claims, lease renewals,
-releases, dispatch insert, pickup and completion, sweeps and hint flushes, so
-they never queue behind activities on the shared pool (with 3, the bench's
-loops queued for it: `wake_to_loop` p50 1.4 s instead of 9 ms). Its connections open
+the engine's own pool for claims, lease renewals, releases, dispatch insert,
+pickup and completion, sweeps and hint flushes, so they never queue behind
+activities on the shared pool: at most 10 connections in a control worker
+(with 5, the bench's loops queued for it: `wake_to_loop` p50 0.9 s instead of
+9 ms) and 3 in a turn worker (its `dispatch_to_start` is the same as with 10). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
 pg-boss and activities use the shared pool.
 
