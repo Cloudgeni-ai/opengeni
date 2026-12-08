@@ -796,7 +796,9 @@ message is never redirected or exposed. A top-level direct message to the bot
 still starts the person's own chat.
 
 A reply in the thread of a direct message a chat sent reaches that chat as a new
-message. Only the person the message went to can reply into it, and only under
+message, whether or not it mentions the bot; it never starts a chat of its own,
+and a thread that already has its own Slack chat keeps it. Only the person the
+message went to can reply into it, and only under
 the checks any Slack message continuing a chat passes: a linked Slack identity
 (otherwise the reply gets a link prompt), access to the chat's workspace with
 `sessions:control`, the chat's own rules (an Only-me or private-Slack chat takes

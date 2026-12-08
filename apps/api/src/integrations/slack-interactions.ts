@@ -3125,8 +3125,20 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     connectionId: entry.connectionId,
     routeKey,
   });
-  if (entry.triggerKind === "thread_reply" && !existing) {
-    await continueSlackBotDirectMessageThread(deps, client, home, installation.botUserId, entry);
+  // A message in the thread of a direct message a chat sent, mentioning the
+  // bot or not, belongs to that chat rather than starting one. A thread that
+  // already has its own Slack chat keeps it.
+  if (
+    !existing &&
+    ((await continueSlackBotDirectMessageThread(
+      deps,
+      client,
+      home,
+      installation.botUserId,
+      entry,
+    )) ||
+      entry.triggerKind === "thread_reply")
+  ) {
     return;
   }
   // A hand-off frees the thread before it is queued. If another chat holds the
@@ -5933,8 +5945,7 @@ async function acceptSlackReactionTask(
  * message continuing a chat passes: their linked identity, their access to the
  * chat's workspace, and to the chat itself, and the bot still serving that
  * workspace. A refused reply says so in the thread; a reply from anyone else,
- * or in a thread no chat sent, is dropped, as an unmapped thread reply always
- * was.
+ * is dropped. False when no chat sent the thread's direct message.
  */
 async function continueSlackBotDirectMessageThread(
   deps: ApiRouteDeps,
@@ -5942,15 +5953,16 @@ async function continueSlackBotDirectMessageThread(
   home: SlackRouteTenancy,
   botUserId: string,
   entry: SlackInteractionInboxEntry,
-) {
-  if (!entry.slackThreadTs || !slackChannelIsDirectMessage(entry.slackChannelId)) return;
+): Promise<boolean> {
+  if (!entry.slackThreadTs || !slackChannelIsDirectMessage(entry.slackChannelId)) return false;
   const sent = await findSlackBotDirectMessageThread(deps.db, {
     ...home,
     connectionId: entry.connectionId,
     slackChannelId: entry.slackChannelId,
     slackThreadTs: entry.slackThreadTs,
   });
-  if (!sent || sent.slackUserId !== entry.slackUserId) return;
+  if (!sent) return false;
+  if (sent.slackUserId !== entry.slackUserId) return true;
   const inThread = { channelId: entry.slackChannelId, threadTimestamp: entry.slackThreadTs };
   const link = await getSlackBotUserLink(
     deps.db,
@@ -5964,7 +5976,7 @@ async function continueSlackBotDirectMessageThread(
       ...inThread,
       text: `Link your Slack identity to Opengeni so your reply reaches the chat that messaged you: ${linkUrl(deps, entry, entry.createdAt.getTime())}.`,
     });
-    return;
+    return true;
   }
   let grant: AccessGrant;
   try {
@@ -6018,6 +6030,7 @@ async function continueSlackBotDirectMessageThread(
       );
     },
   );
+  return true;
 }
 
 /**

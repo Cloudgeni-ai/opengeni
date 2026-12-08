@@ -2269,7 +2269,40 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     ]);
     expect(value.slack.posts.at(-1)!.text).not.toContain("No session was created");
     expect(await userMessages(sharedChat.id)).toHaveLength(before + 2);
-  });
+
+    // A reply that mentions the bot is the same reply: it reaches the chat
+    // that sent the message and starts no chat of its own.
+    const chatsBefore = (await interactions(value.owner.workspaceId)).length;
+    await reply(recipient, "1730000000.000100", `<@${value.botUserId}> Tuesday works too.`);
+    expect((await userMessages(sharedChat.id)).at(-1)).toMatchObject({
+      text: "Tuesday works too.",
+    });
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 3);
+    expect(await interactions(value.owner.workspaceId)).toHaveLength(chatsBefore);
+    // A refused mention gets the refusal line and starts nothing either.
+    const refusedMentionPosts = value.slack.posts.length;
+    await reply(recipient, "1730000000.000200", `<@${value.botUserId}> Into the private chat`);
+    expect(value.slack.posts.slice(refusedMentionPosts)).toEqual([
+      expect.objectContaining(refusal("1730000000.000200")),
+    ]);
+    expect(await interactions(value.owner.workspaceId)).toHaveLength(chatsBefore);
+
+    // A mention in a thread no chat sent still starts a chat, as before; that
+    // chat keeps the thread even if a sent message is recorded there later.
+    value.slack.reactionContexts.set("D0SENTDM01:1730000000.000999", {
+      messages: [{ ts: "1730000000.000999", user: recipient, text: "An unrelated thread" }],
+    });
+    await reply(recipient, "1730000000.000999", `<@${value.botUserId}> Start something new`);
+    const started = (await interactions(value.owner.workspaceId)).filter(
+      (row) => row.slack_thread_ts === "1730000000.000999",
+    );
+    expect(started).toHaveLength(1);
+    await sent(sharedChat.id, "D0SENTDM01", "1730000000.000999");
+    const startedBefore = (await userMessages(started[0]!.session_id)).length;
+    await reply(recipient, "1730000000.000999", "Still about the new thing");
+    expect(await userMessages(started[0]!.session_id)).toHaveLength(startedBefore + 1);
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 3);
+  }, 60_000);
 
   test("App Home publishes only currently authorized tasks from the linked workspace", async () => {
     if (!available) return;
