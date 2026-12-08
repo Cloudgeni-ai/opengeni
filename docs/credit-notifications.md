@@ -107,6 +107,26 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   ends then. It counts exactly what the spending notices count (every debit but
   accounting movements, media included) and splits out `nonModelMicros`. One
   account's bounded window, read through `(account_id, created_at)`.
+  Each day and the hour add `sources: [{ source, spendMicros, workerMicros }]`
+  (order interactive, schedule, app, other; only sources with spend; amounts add
+  up to `spendMicros`). The source is the debit's `spend_source`, the root
+  origin of the work: interactive (a person in web, Slack or voice), schedule
+  (scheduled tasks, automations, event triggers), app (API keys, SDK/embedding
+  hosts, MCP clients, Sites and Site platform usage), other (Opengeni's own
+  work, spend without a chat, unknown origin, and debits not yet backfilled).
+  A worker (child session) counts under its root's source: from its turn's
+  causal chain, else the chain its session was created with, the latest
+  scheduled or automation turn (each run starts a new request, even when it
+  keeps its creator's chain), else the first turn; else its root session's
+  first turn; `workerMicros` is that part. The source is how work
+  entered, not the funding origin (`usage_origin`), so `app` is not Billing's
+  API usage, nor Insights' per-turn `source` (where workers are `agent`). A
+  model call an agent makes through the API counts like the turn that made it
+  (`agentTurnId` and `agentSessionId` on the debit); such calls settled before
+  this release backfill as other. A chat deleted with its whole tree keeps only
+  the funding origin and person recorded at deletion (app, interactive or
+  other). Stamped by the database on insert (migration 1881, immutable); older
+  debits are classified by the post-release backfill 1883.
 - Usage notices (`unusual_spend`, `low_balance`, `exhausted`) open the
   organization usage view `?section=insights&view=credits` ("See usage"); a
   spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage

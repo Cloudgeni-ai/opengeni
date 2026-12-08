@@ -8,6 +8,7 @@ import {
   createDb,
   createOrganizationInvitation,
   createSession,
+  deleteSessionTreeIfQuiescent,
   claimSessionWorkForAttempt,
   ensureManagedAccessForUser,
   forkSessionContent,
@@ -514,6 +515,26 @@ describe("Only-me sessions on a shared sandbox", () => {
       select visibility from sessions where id = ${joined.id}`;
     expect(joinedRow?.visibility).toBe("user_private");
     expect(await getSessionForSubject(client.db, org.workspaceId, joined.id, org.owner)).toBeNull();
+    // Group removal is about physical membership, not about who may read the
+    // other chats. Check a separate group without a fork that could also veto
+    // deletion, and return no private peer identity to the caller.
+    const lone = await createSession(client.db, sessionInput(org, org.owner, "shared root"));
+    await withSessionRlsActorContext({ subjectId: org.member }, () =>
+      createSession(client.db, {
+        ...sessionInput(org, org.member, "hidden peer"),
+        visibility: "user_private",
+        subjectId: org.member,
+        createdByContext: {},
+        sandboxGroupId: lone.sandboxGroupId,
+      }),
+    );
+    expect(
+      await deleteSessionTreeIfQuiescent(client.db, {
+        workspaceId: org.workspaceId,
+        subjectId: org.owner,
+        sessionId: lone.id,
+      }),
+    ).toEqual({ status: "externally_referenced" });
   }, 180_000);
 
   test("a private create cannot join a box whose sessions the creator cannot see", async () => {

@@ -142,15 +142,27 @@ test("credit spend per day counts every debit the spending notice counts, for bi
     accountId: org.accountId,
     from: "2026-11-24",
     to: "2026-12-07",
+    // Debits without a chat are spend from "other" sources.
     days: [
-      { day: "2026-12-05", spendMicros: 2_000_000, nonModelMicros: 0 },
-      { day: "2026-12-07", spendMicros: 13_500_000, nonModelMicros: 4_500_000 },
+      {
+        day: "2026-12-05",
+        spendMicros: 2_000_000,
+        nonModelMicros: 0,
+        sources: [{ source: "other", spendMicros: 2_000_000, workerMicros: 0 }],
+      },
+      {
+        day: "2026-12-07",
+        spendMicros: 13_500_000,
+        nonModelMicros: 4_500_000,
+        sources: [{ source: "other", spendMicros: 13_500_000, workerMicros: 0 }],
+      },
     ],
     hour: {
       start: "2026-12-07T12:07:30.000Z",
       end: "2026-12-07T13:07:30.000Z",
       spendMicros: 13_000_000,
       nonModelMicros: 4_000_000,
+      sources: [{ source: "other", spendMicros: 13_000_000, workerMicros: 0 }],
     },
   });
   // Bounded: at most 31 days, real days only, nothing unknown.

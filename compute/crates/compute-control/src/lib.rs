@@ -196,6 +196,12 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         pointers.clone(),
     );
     let api_router = api::router(Arc::clone(&service), config.operator, Arc::clone(&metrics));
+    // From the first create on, a name this release builds an image for
+    // waits for its build if no image stands for it yet.
+    service
+        .settings()
+        .images
+        .await_builds(config.image_sources.keys().map(String::as_str));
     let mut tasks = vec![
         tokio::spawn(view::follow(Arc::clone(&view), Arc::clone(&store))),
         tokio::spawn(leader::lead(

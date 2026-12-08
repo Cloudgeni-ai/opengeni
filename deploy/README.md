@@ -13,7 +13,7 @@ infrastructure carries them.
 | --- | --- | --- |
 | Cloud base: network, bucket, secrets, identities | in `terraform/<cloud>-vm` | in `terraform/<cloud>` |
 | Control plane: the Helm chart, compute-control | k3s on one VM (`terraform/<cloud>-vm`) | EKS, GKE or AKS (`terraform/<cloud>`), or the customer's cluster |
-| Sandboxes: Firecracker microVMs on compute hosts | on the same VM, or separate host VMs (`terraform/<cloud>-vm`) | host VMs next to the cluster (`terraform/<cloud>-vm` with `existing_control`) |
+| Sandboxes: Firecracker microVMs on compute hosts | on the same VM, or separate host VMs (`terraform/<cloud>-vm`) | host VMs next to the cluster (`terraform/<cloud>-vm` with `existing_control`; on GCP `terraform/gcp-compute`) |
 
 Every machine, on every cloud, runs the same scripts from
 [bootstrap/](bootstrap): `opengeni-vm.sh` (the Opengeni VM) and
@@ -24,12 +24,18 @@ each cloud's resources around them.
 | Cloud | `vm` | `kubernetes` substrate | Hosts for a cluster |
 | --- | --- | --- | --- |
 | AWS | `terraform/aws-vm` | `terraform/aws` (EKS) | `terraform/aws-vm` with `existing_control` |
-| GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-vm` with `existing_control`, or `terraform/gcp-compute` (a group compute-control grows) |
+| GCP | `terraform/gcp-vm` | `terraform/gcp` (GKE) | `terraform/gcp-compute` (a group compute-control grows; steps in `terraform/gcp/README.md`) |
 | Azure | `terraform/azure-vm` | `terraform/azure` (AKS) | `terraform/azure-vm` with `existing_control` |
 
-`terraform/gcp-vm` and `terraform/azure-vm` are being added; until they
-land, use the AWS root's layout as the reference. A nested-virtualization
-node pool that runs compute hosts inside the cluster is not packaged yet.
+`terraform/azure-vm` is being added; until it lands, use the AWS root's
+layout as the reference.
+
+Compute hosts inside the cluster, as a nested-virtualization node pool,
+are not supported. Sandboxes there can't reach the ingress's load balancer
+address: the node forwards it to pod addresses, which sandboxes may not
+reach, so the relay and file transfers fail. Kubelet also doesn't see the
+sandboxes, so autoscaling and node upgrades remove a node without moving
+them. Run hosts as separate machines.
 
 ## Questions to ask
 
@@ -44,7 +50,8 @@ node pool that runs compute hosts inside the cluster is not packaged yet.
      one (the chart only), otherwise `terraform/<cloud>`.
 3. **How many people and agents at once?** Small (a team, a few agents
    awake at a time): one machine (`opengeni_vm_runs_sandboxes = true`,
-   `host_count = 0`, an 8 vCPU / 32 GiB nested-virt type). Larger: the
+   `host_count = 0`, an 8 vCPU / 32 GiB nested-virt type, which holds about
+   3 awake sandboxes beside Opengeni). Larger: the
    Opengeni VM plus separate hosts; each 8 vCPU / 32 GiB host holds about
    6 awake and 30 sleeping sandboxes. Add hosts with `host_count`.
 4. **Existing Postgres or object storage?** The `vm` platform keeps
@@ -113,7 +120,10 @@ temporary disk) and archives them to the cloud's bucket.
 - **Separate host VMs** (`host_count`): behind the Opengeni VM they reach
   it privately.
 - **For a control plane elsewhere** (EKS, GKE, AKS or the customer's
-  cluster):
+  cluster): on GCP, use `terraform/gcp-compute`, whose hosts join with
+  instance identity tokens (no certificate step) and which compute-control
+  grows and shrinks; [terraform/gcp/README.md](terraform/gcp/README.md)
+  gives the steps and the chart values. Elsewhere:
 
 1. Expose compute-control's hosts port over TCP pass-through
    (`computeControl.hostsService`, for example a network load balancer).
@@ -123,6 +133,10 @@ temporary disk) and archives them to the cloud's bucket.
    archive policy for compute-control's workload identity.
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
+
+On EKS, [terraform/aws/README.md](terraform/aws/README.md#opengeni-with-sandbox-hosts-on-eks)
+has the tested apply order, the two IRSA roles and the ingress, Postgres
+and `dial_cidrs` notes.
 
 On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
 through Docker's forward chain at every boot. Without a Terraform root,
@@ -142,6 +156,9 @@ install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
 
 - An agent turn runs a command in a sandbox, for example "run `uname -a`
   and tell me the kernel": the answer names a Firecracker guest kernel.
+  A host builds the sandbox image when a chat first asks for it: if a
+  chat right after install fails with "no such image: opengeni", ask
+  again about 4 minutes later.
 - With the chart's self-host profile, `helm test` runs the smoke checks
   (`docs/self-hosting.md#check-that-it-works`).
 

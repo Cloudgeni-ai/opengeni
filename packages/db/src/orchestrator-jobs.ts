@@ -5,7 +5,7 @@ import type { Database } from "./database";
 
 /**
  * The Postgres orchestrator's background jobs (docs/postgres-orchestrator.md
- * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 1882).
+ * §2.3), on pg-boss 12.41.0 (schema version 48, created by migration 1887).
  *
  * Only the API and worker processes that run the Postgres engine import this
  * module (dynamically), so a default install never loads pg-boss.
@@ -29,10 +29,10 @@ export const ORCHESTRATOR_JOB_QUEUES = {
 export type OrchestratorJobLane = keyof typeof ORCHESTRATOR_JOB_QUEUES;
 export const ORCHESTRATOR_JOB_QUEUE_NAMES = Object.values(ORCHESTRATOR_JOB_QUEUES);
 
-/** pg-boss schema version migration 1882 creates. */
+/** pg-boss schema version migration 1887 creates. */
 export const ORCHESTRATOR_JOBS_SCHEMA_VERSION = 48;
 
-/** Same name migration 1882 gives the schema (per data schema). */
+/** Same name migration 1887 gives the schema (per data schema). */
 export function orchestratorJobsSchema(dbSchema: string): string {
   const schema = dbSchema.trim();
   return schema === "" || schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
@@ -663,7 +663,7 @@ export class OrchestratorJobs {
     const version = Number(rows[0]?.version);
     if (version !== ORCHESTRATOR_JOBS_SCHEMA_VERSION) {
       throw new Error(
-        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 1882)`,
+        `The Postgres orchestrator's job schema ${this.schema} is at version ${rows[0]?.version ?? "none"}, expected ${ORCHESTRATOR_JOBS_SCHEMA_VERSION} (migration 1887)`,
       );
     }
   }

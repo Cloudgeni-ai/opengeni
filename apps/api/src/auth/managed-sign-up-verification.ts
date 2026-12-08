@@ -19,6 +19,11 @@ import type { Pool } from "pg";
  *   refused like any invalid link; the person can request a new email.
  * - Following the current link verifies the address with that sign-up's
  *   password, from any browser or device, and revokes existing sessions.
+ *
+ * The password hash is also what makes a link unforgeable: the Better Auth
+ * secret signs links, but anyone holding a copy of it still can't produce the
+ * digest without the stored hash. So an account without a password (nothing
+ * to activate, nothing to bind to) is never verified by a link at all.
  */
 
 const SIGN_UP_CLAIM = "signUp";
@@ -102,14 +107,20 @@ export async function replaceManagedSignUpPassword(
 
 /**
  * Verify an address through a link, under the auth user's row lock: refuse a
- * link whose sign-up a newer one has replaced; otherwise revoke the user's
- * sessions and mark the address verified, keeping the stored password. A
- * repeated click finds the address already verified and changes nothing.
+ * link whose sign-up a newer one has replaced, and any link for an account
+ * without a password; otherwise revoke the user's sessions and mark the
+ * address verified, keeping the stored password. A repeated click finds the
+ * address already verified and changes nothing.
+ *
+ * The link is checked before the verified state: Better Auth reads that state
+ * without a lock before calling this, so an address verified meanwhile (its
+ * owner's own click) must not let a link that was never valid through to the
+ * sign-in Better Auth performs next.
  */
 export async function verifyManagedSignUpEmail(
   pool: Pool,
   input: { secret: string; userId: string; signUp: string | null },
-): Promise<"verified" | "already_verified" | "superseded"> {
+): Promise<"verified" | "already_verified" | "refused"> {
   const client = await pool.connect();
   try {
     await client.query("begin");
@@ -117,10 +128,6 @@ export async function verifyManagedSignUpEmail(
       "select email_verified from auth_users where id = $1 for update",
       [input.userId],
     );
-    if (!locked.rows[0] || locked.rows[0].email_verified) {
-      await client.query("commit");
-      return "already_verified";
-    }
     const identity = await client.query<{ password: string | null }>(
       `select password from auth_identities
         where user_id = $1 and provider_id = 'credential'
@@ -128,9 +135,13 @@ export async function verifyManagedSignUpEmail(
       [input.userId],
     );
     const expected = signUpDigest(input.secret, input.userId, identity.rows[0]?.password ?? null);
-    if (expected !== input.signUp) {
+    if (!locked.rows[0] || expected === null || expected !== input.signUp) {
       await client.query("rollback");
-      return "superseded";
+      return "refused";
+    }
+    if (locked.rows[0].email_verified) {
+      await client.query("commit");
+      return "already_verified";
     }
     await client.query("delete from auth_sessions where user_id = $1", [input.userId]);
     await client.query(

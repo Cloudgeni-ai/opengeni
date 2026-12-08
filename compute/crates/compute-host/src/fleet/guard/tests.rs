@@ -93,7 +93,10 @@ fn a_count_the_guard_cannot_write_is_not_said() {
                 &mut last,
                 saying,
                 &mut fencing,
-                false,
+                Asked {
+                    stopping: false,
+                    going_down: false
+                },
             )
             .feed
         );
@@ -186,7 +189,10 @@ fn past_the_deadline_only_the_vms_still_running_are_killed() {
         &mut last,
         &mut saying,
         &mut fencing,
-        false,
+        Asked {
+            stopping: false,
+            going_down: false,
+        },
     )
     .feed;
     assert_eq!(last.vms, Some(GuardAction::Kill));
@@ -208,7 +214,10 @@ fn past_the_deadline_only_the_vms_still_running_are_killed() {
             &mut last,
             &mut saying,
             &mut fencing,
-            false,
+            Asked {
+                stopping: false,
+                going_down: false
+            },
         )
         .feed
     );
@@ -224,7 +233,10 @@ fn past_the_deadline_only_the_vms_still_running_are_killed() {
             &mut last,
             &mut saying,
             &mut fencing,
-            false,
+            Asked {
+                stopping: false,
+                going_down: false
+            },
         )
         .feed
     );
@@ -344,7 +356,10 @@ fn the_guard_leaves_a_vm_that_is_its_sandboxes_only_copy_running() {
             &mut last,
             &mut saying,
             &mut fencing,
-            false,
+            Asked {
+                stopping: false,
+                going_down: false,
+            },
         )
     };
     let stepped = step(&config);
@@ -431,7 +446,10 @@ fn the_guard_takes_over_and_hands_over_vms_frozen_as_a_whole() {
             &mut last,
             &mut saying,
             &mut fencing,
-            stopping,
+            Asked {
+                stopping,
+                going_down: false,
+            },
         )
     };
     let stepped = step(false);
@@ -491,7 +509,7 @@ fn a_guard_is_ready_only_once_its_watchdog_is_armed() {
             }
         })
     };
-    assert!(run_guard(&broken, &AtomicBool::new(false)).is_err());
+    assert!(run_guard(&broken, &Stop::new()).is_err());
     watcher.join().unwrap();
     assert!(!guard_ready(&broken.lock).unwrap());
     assert!(!held(&broken.lock).unwrap(), "its lock went with it");
@@ -505,7 +523,7 @@ fn a_guard_is_ready_only_once_its_watchdog_is_armed() {
     // odd while it cannot read the freezer, saying so at every step.
     Freezes::beside(&lock).say(1, 6).unwrap();
     let earlier = Freezes::beside(&lock).read().unwrap();
-    std::thread::spawn(move || run_guard(&working, &AtomicBool::new(false)));
+    std::thread::spawn(move || run_guard(&working, &Stop::new()));
     let started = std::time::Instant::now();
     while !guard_ready(&lock).unwrap() {
         assert!(started.elapsed() < Duration::from_secs(5), "never ready");
@@ -535,7 +553,7 @@ fn a_look_at_whether_the_guard_is_ready_does_not_end_it() {
     // One look, held for longer than a moment.
     let watcher = File::create(ready_lock(&lock)).unwrap();
     flock(&watcher, FlockOperation::NonBlockingLockShared).unwrap();
-    let guard = std::thread::spawn(move || run_guard(&working, &AtomicBool::new(false)));
+    let guard = std::thread::spawn(move || run_guard(&working, &Stop::new()));
     std::thread::sleep(STEP * 3);
     assert!(!guard.is_finished(), "the guard runs on");
     assert!(!guard_ready(&lock).unwrap(), "not ready while looked at");
@@ -570,7 +588,7 @@ fn a_guard_asked_to_stop_stops_only_at_a_step_that_may_feed_the_watchdog() {
     lapsed.cgroup = group.clone();
     // No lease file: the lease has run out.
     let valid = lapsed.clone();
-    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let stop = std::sync::Arc::new(Stop::new());
     let guard = {
         let stop = std::sync::Arc::clone(&stop);
         std::thread::spawn(move || run_guard(&lapsed, &stop))
@@ -580,7 +598,7 @@ fn a_guard_asked_to_stop_stops_only_at_a_step_that_may_feed_the_watchdog() {
         assert!(started.elapsed() < Duration::from_secs(5), "never ready");
         std::thread::sleep(Duration::from_millis(10));
     }
-    stop.store(true, Ordering::Relaxed);
+    stop.ask(false);
     // It goes on killing them: a kill written after it was asked to
     // stop, however slowly the steps come on a busy machine.
     let kill = vm.join("cgroup.kill");
@@ -616,11 +634,101 @@ fn a_guard_asked_to_stop_stops_only_at_a_step_that_may_feed_the_watchdog() {
     .write(&valid.lease_file)
     .unwrap();
     let started = std::time::Instant::now();
-    run_guard(&valid, &AtomicBool::new(true)).unwrap();
+    let asked = Stop::new();
+    asked.ask(false);
+    run_guard(&valid, &asked).unwrap();
     assert!(
         started.elapsed() < STEP * 5,
         "a valid lease, it stops at once"
     );
+}
+
+/// The VMs' cgroup holding one VM in a group of its own, running, as
+/// `vm_events` says.
+fn one_vm(dir: &Path, vm_events: &str) -> (PathBuf, PathBuf) {
+    let group = dir.join("vms");
+    let vm = group.join("vm");
+    for path in [&group, &vm] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("cgroup.freeze"), "0").unwrap();
+        std::fs::write(path.join("cgroup.procs"), "").unwrap();
+    }
+    std::fs::write(group.join("cgroup.events"), vm_events).unwrap();
+    std::fs::write(vm.join("cgroup.events"), vm_events).unwrap();
+    (group, vm)
+}
+
+/// A guard asked to stop as its machine goes down (shuts down or
+/// restarts) with its lease valid freezes the VMs first, as before a
+/// suspend, and ends only once they are frozen: a machine that goes on
+/// down with them running for as long as it takes to finish is then no
+/// risk. Before, it ended at once, and its watchdog reset the machine
+/// 3 s later, before it was down, so a power-off became a restart. Asked
+/// at any other time, it still ends at once.
+#[test]
+fn a_guard_whose_machine_goes_down_stops_the_vms_before_it_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (group, vm) = one_vm(dir.path(), "populated 1\nfrozen 0\n");
+    let mut config = config(dir.path(), None);
+    config.cgroup = group.clone();
+    LeaseFile {
+        host: Some(1),
+        epoch: Some(1),
+        deadline_ns: nanos(boot_now() + Duration::from_secs(600)),
+        seq: 1,
+    }
+    .write(&config.lease_file)
+    .unwrap();
+    let stop = Arc::new(Stop::new());
+    stop.ask(true);
+    let guard = {
+        let (config, stop) = (config.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || run_guard(&config, &stop))
+    };
+    let started = std::time::Instant::now();
+    while freeze_of(&group) != "1" && freeze_of(&vm) != "1" {
+        assert!(started.elapsed() < Duration::from_secs(5), "never frozen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(STEP * 3);
+    assert!(!guard.is_finished(), "it ended with the VMs running");
+    // The kernel has frozen them: it ends.
+    std::fs::write(group.join("cgroup.events"), "populated 1\nfrozen 1\n").unwrap();
+    std::fs::write(vm.join("cgroup.events"), "populated 1\nfrozen 1\n").unwrap();
+    let started = std::time::Instant::now();
+    while !guard.is_finished() {
+        assert!(started.elapsed() < Duration::from_secs(5), "never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    guard.join().unwrap().unwrap();
+
+    // Asked at any other time with the lease valid, it ends at once and
+    // leaves the VMs running.
+    let (group, _) = one_vm(&dir.path().join("again"), "populated 1\nfrozen 0\n");
+    config.cgroup = group.clone();
+    let asked = Stop::new();
+    asked.ask(false);
+    let started = std::time::Instant::now();
+    run_guard(&config, &asked).unwrap();
+    assert!(started.elapsed() < STEP * 5, "it ended at once");
+    assert_eq!(freeze_of(&group), "0", "the VMs run on");
+}
+
+/// systemd says a machine is going down while it shuts down or restarts,
+/// and only then.
+#[test]
+fn a_machine_goes_down_only_while_systemd_stops_it() {
+    assert!(going_down("stopping\n"));
+    for state in [
+        "running",
+        "degraded",
+        "starting",
+        "maintenance",
+        "offline",
+        "",
+    ] {
+        assert!(!going_down(state), "{state}");
+    }
 }
 
 /// A stand-in for systemd's notification socket, as systemd 255

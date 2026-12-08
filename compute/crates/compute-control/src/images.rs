@@ -14,8 +14,10 @@
 //! creates of the name start from it. Until then they start from the first
 //! image built from the OCI image with any programs (a rollback's), or
 //! else the image recorded under the name last, the release before's, or
-//! failing that the one `--stored-image` names. A replica keeps looking
-//! for as long as it runs.
+//! failing that the one `--stored-image` names. A name with none of
+//! those, as in a new fleet, has a create of it wait for the build
+//! ([`Images::built`]) rather than refuse a name it will know in minutes.
+//! A replica keeps looking for as long as it runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, PoisonError, RwLock};
@@ -75,6 +77,11 @@ pub struct Images {
     /// a template just captured, with the image each was made from and
     /// until when.
     spread: Arc<RwLock<Spread>>,
+    /// Names whose release image is being built and that no image stands
+    /// for yet: a create of one waits for it ([`Self::built`]).
+    awaited: Arc<RwLock<BTreeSet<String>>>,
+    /// Told each time a name is given an image.
+    named_now: Arc<tokio::sync::Notify>,
 }
 
 /// Images spread to every live host: each with the image it was made from,
@@ -90,6 +97,8 @@ impl Images {
             named: Arc::new(RwLock::new(images)),
             befores: Arc::default(),
             spread: Arc::default(),
+            awaited: Arc::default(),
+            named_now: Arc::default(),
         }
     }
 
@@ -116,6 +125,54 @@ impl Images {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(image, before);
+        }
+        self.awaited
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
+        self.named_now.notify_waiters();
+    }
+
+    /// Has a create of each of `names` that no image stands for yet wait
+    /// for the one being built for it ([`Self::built`]), as one of a new
+    /// fleet does: the release builds an image for each (`--image-source`).
+    pub fn await_builds<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
+        let known = self.named.read().unwrap_or_else(PoisonError::into_inner);
+        let mut awaited = self.awaited.write().unwrap_or_else(PoisonError::into_inner);
+        for name in names {
+            if !known.contains_key(name) {
+                awaited.insert(name.to_owned());
+            }
+        }
+    }
+
+    /// Whether `name`'s image is being built, no image standing for it
+    /// yet.
+    #[must_use]
+    pub fn building(&self, name: &str) -> bool {
+        self.awaited
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+    }
+
+    /// The image named `name`, once there is one: at once if there is,
+    /// and while one is being built for it ([`Self::building`]), as soon
+    /// as it is, waiting up to `within`. `None` if there is still none.
+    pub async fn built(&self, name: &str, within: Duration) -> Option<Option<ImageId>> {
+        let until = Instant::now() + within;
+        loop {
+            // Listening before looking, so an image given in between is
+            // not missed.
+            let told = self.named_now.notified();
+            tokio::pin!(told);
+            told.as_mut().enable();
+            if let Some(image) = self.get(name) {
+                return Some(image);
+            }
+            if !self.building(name) || tokio::time::timeout_at(until, told).await.is_err() {
+                return self.get(name);
+            }
         }
     }
 

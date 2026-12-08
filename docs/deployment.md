@@ -1271,7 +1271,7 @@ instead of draining the built-in loopback address.
 #### Scheduled tasks on the Postgres orchestrator
 
 Control workers fire due schedules from
-`scheduled_task_orchestration_claims` (migration 1883), a table that holds
+`scheduled_task_orchestration_claims` (migration 1888), a table that holds
 only ids, the owning engine and the next fire time; the task itself is read
 inside its workspace when it fires. No new `SECURITY DEFINER` routine is
 involved, so the previous release's readiness check and role provisioning

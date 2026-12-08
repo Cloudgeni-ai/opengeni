@@ -35664,11 +35664,10 @@ export type DeleteSessionTreeIfQuiescentResult =
  * Permanently delete one complete root session tree after proving that no
  * runtime or provider-side owner can still act on it.
  *
- * The workspace-control and tree row locks fence new sessions and concurrent
- * lifecycle changes. Session-owned evidence follows the migration-owned
- * cascade; immutable workspace-level provenance and independent forks
- * deliberately retain RESTRICT and surface `externally_referenced` instead of
- * being orphaned.
+ * The workspace lifecycle prefix stays shared. Row and sandbox-group fences
+ * exclude admissions only to the affected tree. Session-owned evidence follows
+ * the atomic cascade; immutable workspace provenance and independent forks
+ * deliberately retain RESTRICT instead of being orphaned.
  */
 export async function deleteSessionTreeIfQuiescent(
   db: Database,
@@ -35692,15 +35691,21 @@ export async function deleteSessionTreeIfQuiescent(
       async (scopedDb) =>
         await scopedDb.transaction(async (txRaw) => {
           const tx = txRaw as unknown as Database;
-          // Match the canonical session-control lock prefix. Session creation
-          // takes this row FOR SHARE, so the update lock also fences a new
-          // descendant or shared-sandbox peer from appearing after our tree
-          // and group checks.
-          await lockWorkspaceInferenceControl(tx, input.workspaceId, "update", {
+          // Unrelated Send/create can share this prefix through the cascade.
+          await lockWorkspaceInferenceControl(tx, input.workspaceId, "share", {
             ...(input.controlLockTimeoutMs !== undefined
               ? { lockTimeoutMs: input.controlLockTimeoutMs }
               : {}),
           });
+          // A nested caller cannot change an already-established snapshot.
+          // Never prove absence of concurrently committed members from one.
+          const [isolation] = await rawRows<{ read_committed: boolean }>(
+            tx,
+            sql`select current_setting('transaction_isolation') = 'read committed' as read_committed`,
+          );
+          if (!isolation?.read_committed) {
+            throw new Error("Session tree deletion requires READ COMMITTED isolation");
+          }
           const [root] = await tx
             .select({
               id: schema.sessions.id,
@@ -35734,6 +35739,55 @@ export async function deleteSessionTreeIfQuiescent(
             .for("update", { noWait: true });
           const sessionIds = tree.map((session) => session.id);
           const groupIds = [...new Set(tree.map((session) => session.sandboxGroupId))];
+          // Collides with joining a group or creating its first lease, not
+          // other groups. Do not wait with tree rows already locked: session
+          // admission and sandbox work can already hold one of these keys.
+          const [groupFence] = await rawRows<{ locked: boolean }>(
+            tx,
+            sql`
+            select bool_and(pg_try_advisory_xact_lock(hashtextextended(
+              'sandbox-lease-admission:' || ${input.workspaceId}::uuid::text || ':' || group_id::text,
+              0))) as locked
+            from unnest(array[${sql.join(
+              groupIds.map((id) => sql`${id}::uuid`),
+              sql`, `,
+            )}]::uuid[]) groups(group_id)
+          `,
+          );
+          if (!groupFence?.locked) return { status: "live_sandboxes" as const };
+
+          // A grandchild can commit against its parent after the locking
+          // SELECT's snapshot but before that parent was locked. Re-read at
+          // READ COMMITTED after all known parents and groups are fenced. A
+          // hidden session must also never disappear through an FK cascade.
+          const sessionIdList = sql.join(
+            sessionIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          );
+          const groupIdList = sql.join(
+            groupIds.map((id) => sql`${id}::uuid`),
+            sql`, `,
+          );
+          const [references] = await withCompleteSandboxGroupScope(tx, () =>
+            rawRows<{ tree_changed: boolean; external_peer: boolean }>(
+              tx,
+              sql`
+              with outside_tree as not materialized (
+                select root_session_id, sandbox_group_id from sessions
+                where workspace_id = ${input.workspaceId}
+                  and id not in (${sessionIdList})
+              )
+              select exists (
+                select 1 from outside_tree where root_session_id = ${input.sessionId}
+              ) as tree_changed, exists (
+                select 1 from outside_tree
+                where sandbox_group_id in (${groupIdList})
+              ) as external_peer
+            `,
+            ),
+          );
+          if (references?.tree_changed) return { status: "live_sandboxes" as const };
+
           if (
             tree.some((session) =>
               ["queued", "running", "requires_action", "recovering", "waiting_capacity"].includes(
@@ -35744,68 +35798,55 @@ export async function deleteSessionTreeIfQuiescent(
             return { status: "active_sessions" as const };
           }
 
-          const [liveAttempts, activeVideoGenerations, externalForks, sharedGroups] =
-            await Promise.all([
-              tx
-                .select({ id: schema.sessionTurnAttempts.id })
-                .from(schema.sessionTurnAttempts)
-                .where(
-                  and(
-                    eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
-                    inArray(schema.sessionTurnAttempts.sessionId, sessionIds),
-                    inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
-                  ),
-                )
-                .for("update", { noWait: true }),
-              tx
-                .select({ id: schema.videoGenerationOperations.id })
-                .from(schema.videoGenerationOperations)
-                .where(
-                  and(
-                    eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
-                    inArray(schema.videoGenerationOperations.sessionId, sessionIds),
-                    inArray(schema.videoGenerationOperations.status, [
-                      "preparing",
-                      "prepared",
-                      "accepted",
-                      "submission_uncertain",
-                      "provider_started",
-                      "retaining",
-                    ]),
-                  ),
-                )
-                .for("update", { noWait: true }),
-              tx
-                .select({ id: schema.sessions.id })
-                .from(schema.sessions)
-                .where(
-                  and(
-                    eq(schema.sessions.workspaceId, input.workspaceId),
-                    inArray(schema.sessions.forkedFromSessionId, sessionIds),
-                    notInArray(schema.sessions.id, sessionIds),
-                  ),
-                )
-                .limit(1),
-              tx
-                .select({ id: schema.sessions.id })
-                .from(schema.sessions)
-                .where(
-                  and(
-                    eq(schema.sessions.workspaceId, input.workspaceId),
-                    inArray(schema.sessions.sandboxGroupId, groupIds),
-                    notInArray(schema.sessions.id, sessionIds),
-                  ),
-                )
-                .limit(1),
-            ]);
+          const [liveAttempts, activeVideoGenerations, externalForks] = await Promise.all([
+            tx
+              .select({ id: schema.sessionTurnAttempts.id })
+              .from(schema.sessionTurnAttempts)
+              .where(
+                and(
+                  eq(schema.sessionTurnAttempts.workspaceId, input.workspaceId),
+                  inArray(schema.sessionTurnAttempts.sessionId, sessionIds),
+                  inArray(schema.sessionTurnAttempts.state, ["claimed", "running"]),
+                ),
+              )
+              .for("update", { noWait: true }),
+            tx
+              .select({ id: schema.videoGenerationOperations.id })
+              .from(schema.videoGenerationOperations)
+              .where(
+                and(
+                  eq(schema.videoGenerationOperations.workspaceId, input.workspaceId),
+                  inArray(schema.videoGenerationOperations.sessionId, sessionIds),
+                  inArray(schema.videoGenerationOperations.status, [
+                    "preparing",
+                    "prepared",
+                    "accepted",
+                    "submission_uncertain",
+                    "provider_started",
+                    "retaining",
+                  ]),
+                ),
+              )
+              .for("update", { noWait: true }),
+            tx
+              .select({ id: schema.sessions.id })
+              .from(schema.sessions)
+              .where(
+                and(
+                  eq(schema.sessions.workspaceId, input.workspaceId),
+                  inArray(schema.sessions.forkedFromSessionId, sessionIds),
+                  notInArray(schema.sessions.id, sessionIds),
+                ),
+              )
+              .limit(1),
+          ]);
           if (liveAttempts.length > 0) return { status: "active_sessions" as const };
           if (activeVideoGenerations.length > 0) {
             return { status: "active_video_generations" as const };
           }
-          if (externalForks.length > 0 || sharedGroups.length > 0) {
+          if (externalForks.length > 0 || references?.external_peer) {
             return { status: "externally_referenced" as const };
           }
-
           // A command already asked to stop on one of this tree's own compute
           // sandboxes does not hold the deletion: ending the group deletes
           // that sandbox, which ends the command physically, and the lease
@@ -35985,10 +36026,12 @@ export async function deleteSessionTreeIfQuiescent(
               t.billing_origin, t.initiating_human_subject_id
             from session_turns t
             where t.workspace_id = ${input.workspaceId}
-              and t.session_id in (${sql.join(
-                sessionIds.map((id) => sql`${id}::uuid`),
-                sql`, `,
-              )})
+              and t.session_id in (${sessionIdList})
+          `);
+          await tx.execute(sql`
+            insert into retired_session_sandbox_groups (account_id, workspace_id, sandbox_group_id)
+            select distinct s.account_id, s.workspace_id, s.sandbox_group_id from sessions s
+            where s.workspace_id = ${input.workspaceId} and s.root_session_id = ${input.sessionId}
           `);
           const deleted = await tx
             .delete(schema.sessions)
@@ -36010,6 +36053,7 @@ export async function deleteSessionTreeIfQuiescent(
             deletedSessionCount: sessionIds.length,
           };
         }),
+      { isolationLevel: "read committed" },
     );
   } catch (error) {
     let current: unknown = error;
