@@ -347,7 +347,7 @@ describe("workspace control lock fairness", () => {
           holderId: crypto.randomUUID(),
           backend: "modal",
           leaseTtlMs: 30_000,
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
         }),
       );
       // Attach rejection handlers immediately so one may fail before the gate is released.

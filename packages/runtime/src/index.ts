@@ -202,6 +202,7 @@ import {
   resolveFirstPartyDelegationSecret,
   resolveFirstPartyDelegationVerificationSecrets,
   sandboxLifecycleHookIds,
+  unownedSandboxCreateIssue,
 } from "@opengeni/config";
 import {
   AttemptToolApprovalRequiredError,
@@ -13543,6 +13544,13 @@ async function runAgentStreamInternal(
     );
   }
 
+  // UNOWNED PATH: the SDK creates this run's box with no lease, so no compute
+  // admission applies. Refuse it while the deployment configures compute bounds
+  // (getSettings refuses the same configuration at startup).
+  if (!overrides.sandboxClient) {
+    const unownedCreateIssue = unownedSandboxCreateIssue(settings);
+    if (unownedCreateIssue) throw new Error(unownedCreateIssue);
+  }
   const rawClient = overrides.sandboxClient ?? createSandboxClient(settings, environment);
   const refreshedClient = rawClient
     ? withManifestRefreshOnResume(

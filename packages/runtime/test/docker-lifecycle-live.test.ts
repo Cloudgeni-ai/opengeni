@@ -20,6 +20,16 @@ import {
   withCodemodeTokenSession,
   withRunCredentialsSession,
 } from "../src/sandbox";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const execFileAsync = promisify(execFile);
 const enabled = process.env.OPENGENI_DOCKER_LIFECYCLE_LIVE === "1";
@@ -67,6 +77,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "docker-import-created",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -149,6 +160,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(before, null, {
         sessionId: "docker-upgrade-created",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -217,6 +229,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "docker-lifecycle-created",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -257,6 +270,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
         {
           sessionId: "docker-lifecycle-restarted",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "docker",
           environment: {},
           onSandboxCreated: async (established) => {
@@ -295,6 +309,7 @@ describe("Docker sandbox lifecycle (live daemon)", () => {
         {
           sessionId: "docker-lifecycle-restored",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "docker",
           environment: {},
         },
