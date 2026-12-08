@@ -319,8 +319,8 @@ describe("orchestrator workspace engines", () => {
     const first = proc("control");
     const second = proc("control");
     const api = proc("api");
-    // Not registered yet: it reports (as every process did before the registry).
-    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    // Not registered (its registration failed): it does not report.
+    expect(await orchestratorProcessLeads(db, first)).toBe(false);
     await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
     await Bun.sleep(20);
     await registerOrchestratorProcess(db, second, { engineRunning: true, listReadAtMs: "now" });

@@ -404,9 +404,27 @@ async function createActiveOrchestratorWorkerRuntime(
         labels: { state },
         value,
       });
+    const work = (kind: string, value: number) =>
+      setGauge({
+        name: ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC,
+        help: "Work Temporal still owns besides session loops (the drain check: remove Temporal only when every kind is 0): scheduled-task Temporal Schedules, schedule rows recorded as Temporal's or mid-handover, and running Temporal workflows of any type.",
+        labels: { kind },
+        value,
+      });
+    let leading = false;
     const drainGauge = async () => {
       try {
-        if (input.process && !(await orchestratorProcessLeads(db, input.process))) return;
+        if (input.process && !(await orchestratorProcessLeads(db, input.process))) {
+          // No longer the leader: leave no stale values behind (the
+          // dashboard takes the max per state, which skips NaN).
+          if (leading) {
+            for (const state of ["start_owed", "handover_pending", "running"]) emit(state, NaN);
+            for (const kind of ["schedule_rows", "schedules", "workflows"]) work(kind, NaN);
+          }
+          leading = false;
+          return;
+        }
+        leading = true;
         const counts = await orchestratorTemporalDrainCounts(db, { taskQueue: baseQueue });
         emit("start_owed", counts.startOwed);
         emit("handover_pending", counts.handoverPending);
@@ -416,13 +434,6 @@ async function createActiveOrchestratorWorkerRuntime(
         emit("running", running.count);
         // Schedules and every other Temporal workflow (scheduled runs,
         // background jobs): removing Temporal needs these at 0 too.
-        const work = (kind: string, value: number) =>
-          setGauge({
-            name: ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC,
-            help: "Work Temporal still owns besides session loops (the drain check: remove Temporal only when every kind is 0): scheduled-task Temporal Schedules, schedule rows recorded as Temporal's or mid-handover, and running Temporal workflows of any type.",
-            labels: { kind },
-            value,
-          });
         work("schedule_rows", await orchestratorTemporalScheduleDrainCount(db));
         let schedules = 0;
         for await (const summary of client.schedule.list({ pageSize: 100 })) {
