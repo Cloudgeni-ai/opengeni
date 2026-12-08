@@ -51,9 +51,10 @@
 --     the ledger forgets them through the normal tombstone prune.
 --   'release' hands reserved artifacts back to delete_fenced if the delete
 --     did not happen.
--- All require a note, kept in last_delete_error; reserve and deleted
--- require the artifact ids, so artifacts fenced after the operator listed
--- them are never touched unseen. Named ids must all be artifacts of that
+-- All require a note, kept in last_delete_error; reserve, deleted and
+-- release require the artifact ids, so artifacts fenced after the operator
+-- listed them are never touched unseen and one operator never releases
+-- another's reservation. Named ids must all be artifacts of that
 -- binding in the state the resolution starts from, or nothing changes and it
 -- raises. A provider-object re-registration, which revives a failed
 -- artifact, is refused for a fenced or reserved one.
@@ -208,8 +209,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         RAISE EXCEPTION 'artifact ids must be null or name 1 to 1000 artifacts, none null'
           USING ERRCODE = '22023';
       END IF;
-      IF p_resolution IN ('reserve', 'deleted') AND p_artifact_ids IS NULL THEN
-        RAISE EXCEPTION '%% needs the ids of the artifacts whose objects are deleted', p_resolution
+      IF p_resolution IN ('reserve', 'deleted', 'release') AND p_artifact_ids IS NULL THEN
+        RAISE EXCEPTION '%% needs the ids of the artifacts it applies to', p_resolution
           USING ERRCODE = '22023';
       END IF;
       from_state := CASE WHEN p_resolution IN ('requeue', 'reserve')

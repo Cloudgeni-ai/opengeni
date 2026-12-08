@@ -238,7 +238,7 @@ skips sandbox enrollments, and machine routes list machines only.
   its object is deleted), delete the objects, then record `'deleted'` for
   those ids so the ledger prunes them like other deleted checkpoints, or
   `'release'` them back to `delete_fenced` if the delete did not happen.
-  Reserve and deleted require the ids. Never delete them with another
+  Reserve, deleted and release require the ids. Never delete them with another
   credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service

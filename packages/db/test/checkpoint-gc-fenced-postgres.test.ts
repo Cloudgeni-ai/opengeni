@@ -334,6 +334,7 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
     ["forget", "note", null],
     // Reserving and forgetting objects need the exact ids the operator deletes.
     ["reserve", "ops job 123", null],
+    ["release", "ops job 123", null],
     ["deleted", "removed by ops job", null],
     ["deleted", "removed by ops job", [main[0]!.id, null]],
     ["deleted", "removed by ops job", []],
@@ -374,6 +375,15 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
       [other.id, "delete_fenced"],
     ]),
   );
+  // GC never claims or counts as due a reserved checkpoint; the inventory
+  // counts it under its own state.
+  await makeDue(main[0]!.id);
+  const [due] = await runtime<{ due: boolean }[]>`
+    SELECT opengeni_private.sandbox_checkpoint_artifact_gc_due_v1(60000) AS due`;
+  expect(due!.due).toBe(false);
+  expect(await gcPass(FENCE)).toHaveLength(0);
+  const counts = await countSandboxCheckpointArtifactsByState(app.db);
+  expect(counts).toMatchObject({ delete_reserved: 2, delete_fenced: 2 });
   // While its object is being deleted, nothing but the owner's resolve moves a
   // reserved checkpoint: a binding-wide requeue takes only the fenced one.
   expect(await resolveAsOwner(key, "requeue", "credential owns main again", null)).toBe(1);
