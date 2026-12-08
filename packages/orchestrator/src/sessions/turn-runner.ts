@@ -505,9 +505,15 @@ export class PostgresTurnRunner {
     if (turns.length === 0) return;
     const now = performance.now();
     for (const turn of turns) {
-      // Renewals failed until the lease ran out: the sweeper may report the
-      // turn lost and the session run it again, so stop it here first.
-      if (now >= turn.leaseValidUntilMs) {
+      // Renewals kept failing for a lease past the last one confirmed. A
+      // worker cut off alone is declared lost about one lease after its last
+      // renewal and the session runs the turn again, so stop it here: the two
+      // runs overlap for at most a lease. A database outage alone does not
+      // end the turn earlier: the sweeper declares no turn lost until its own
+      // process reached the database for a whole lease, and this worker renews
+      // within a retry once it is back, so failovers shorter than about two
+      // leases keep the turn.
+      if (now >= turn.leaseValidUntilMs + this.options.leaseMs) {
         turn.lost = true;
         turn.execution.cancel("TIMED_OUT");
         countOrchestratorEvent(this.config.observability, "turn_lease_expired");

@@ -1438,12 +1438,11 @@ and a turn worker, steady state):
 | Item | Measured |
 | --- | --- |
 | Orchestrator work per turn | About 17 statements, 6.4 KB of WAL and 175 shared blocks per turn, including the message's signal and the NOTIFY hint statements; no `Lock:object` waits (hints are sent after commit). The application's own turn statements (events, messages) come on top. |
-| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 2, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds. Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process. |
+| Database connections per process, `OPENGENI_ORCHESTRATOR=postgres` | API 2, control worker 10, turn worker 5 established after startup, including the one LISTEN connection each process with the Postgres engine holds. Pools open lazily up to their maxima (API `OPENGENI_API_DATABASE_POOL_MAX`, default 32; workers 10 per pool), so size for the maxima plus one LISTEN connection per worker and API process and the Postgres engine's own pool of at most 10 per control worker and 3 per turn worker. |
 | Database connections per process, default (Temporal) mode | API 3, control worker 10, turn worker 4 (with the Postgres drain engine started by the marker: API 3, control 7, turn 5). |
 | Parked and idle sessions | Cost nothing: no lease, no renewal and no read until their timer is due or a signal arrives. |
 | Autovacuum | Default settings kept up at 500 active sessions: `orchestrator_sessions` was vacuumed about every 2 minutes and each `orchestrator_turn_dispatches` vacuum touched about 1.3% of its pages. No per-table overrides are needed at that scale. |
 | `max_connections` | Sum of the pool maxima and LISTEN connections of all API and worker pods, plus migrations and operators. The chart's Postgres keeps the image default (100) unless you set `postgres.parameters.max_connections`; the Postgres-only single-node example suggests 200 in a comment. |
-| CPU and IOPS per 1,000 active sessions on Azure | _Pending: Azure load-test figures._ |
 
 Set server parameters through `postgres.parameters` for the chart's Postgres
 or your provider's server parameters for managed Postgres.

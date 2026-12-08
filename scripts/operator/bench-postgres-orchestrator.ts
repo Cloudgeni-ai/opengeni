@@ -55,7 +55,7 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
   let connectionsOpened = 0;
   // The engine's own pool, as the worker opens it (activities keep the shared pool).
   const client = createDb(appUrl, {
-    max: ORCHESTRATOR_CONTROL_POOL_MAX,
+    max: ORCHESTRATOR_CONTROL_POOL_MAX[childRole],
     poolObserver: (observation) => {
       if (observation.kind === "connection_opened") connectionsOpened += 1;
     },
@@ -125,7 +125,9 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
     stop = () => runner.shutdown();
   }
   process.stdout.write(`${JSON.stringify({ ready: childRole })}\n`);
-  await new Promise<void>((resolve) => process.once("SIGTERM", () => resolve()));
+  // A persistent listener: a dependency's SIGTERM cleanup exits the process
+  // when no other listener is left, which would cut the shutdown short.
+  await new Promise<void>((resolve) => process.on("SIGTERM", () => resolve()));
   await stop();
   await notifications.close();
   await work.end();

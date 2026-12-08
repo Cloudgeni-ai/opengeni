@@ -10,9 +10,11 @@ import {
 import {
   describeOrchestratorError,
   orchestratorCutoverMarkerExists,
+  orchestratorJobRows,
   orchestratorJobTableCount,
   type OrchestratorBackend,
 } from "./sessions";
+import type { OrchestratorJobData, OrchestratorWorkflowCatalogue } from "./jobs";
 
 /**
  * Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
@@ -207,6 +209,27 @@ export async function deregisterOrchestratorProcess(
   }
 }
 
+/**
+ * Whether `process` is the oldest live control process running the engine,
+ * the one that reports deployment-wide gauges. Sticky: a newer process never
+ * takes over from a live one, so no other process keeps a stale value. True
+ * when the process is not registered yet (or before migration 1899).
+ */
+export async function orchestratorProcessLeads(
+  db: Database,
+  process: OrchestratorProcess,
+): Promise<boolean> {
+  const [row] = await rawRows<{ leads: boolean }>(
+    db,
+    sql`select not exists (select 1 from orchestrator_processes p, orchestrator_processes me
+        where me.process_id = ${process.processId}
+          and p.role = 'control' and p.engine_running and p.process_id <> me.process_id
+          and p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
+          and (p.started_at, p.process_id) < (me.started_at, me.process_id)) as leads`,
+  );
+  return row?.leads !== false;
+}
+
 export type OrchestratorProcessRow = OrchestratorProcess & {
   engineRunning: boolean;
   listReadAtMs: number | null;
@@ -294,48 +317,57 @@ export type OrchestratorEngineActivationState = {
  * applied, or while the runtime role lacks their grants (42501, between a
  * migration and role provisioning), it falls back to what it can read and
  * says why through `warn`.
+ * The marker itself must be readable (see orchestratorCutoverMarkerExists).
  */
 export async function orchestratorEngineActivation(
   db: Database,
   input: { process?: OrchestratorProcess; warn?: (message: string) => void } = {},
 ): Promise<OrchestratorEngineActivationState> {
   type Row = { marker: boolean; workspace_ids: string | null };
-  const read = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
+  const both = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
       (select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)
         as workspace_ids`;
   const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
     marker: row?.marker === true,
     workspaceIds: row?.workspace_ids ? row.workspace_ids.split(",") : [],
   });
+  // Reported only once the check succeeds: when the marker itself is
+  // unreadable the check fails with that cause instead.
+  const unreadable: string[] = [];
   const fallBack = (error: unknown, what: string) => {
     const code = nestedPostgresSqlState(error);
     if (code !== "42P01" && code !== "42501") throw error;
     if (code === "42501") {
-      input.warn?.(
+      unreadable.push(
         `Postgres orchestrator cannot read ${what} (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
       );
     }
   };
-  if (input.process) {
+  const read = async (): Promise<OrchestratorEngineActivationState> => {
+    if (input.process) {
+      try {
+        const [row] = await rawRows<Row>(
+          db,
+          sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
+            forgotten as (${forgetStale(input.process)})
+            ${both}`,
+        );
+        return state(row);
+      } catch (error) {
+        fallBack(error, "the process registry (migration 1899)");
+      }
+    }
     try {
-      const [row] = await rawRows<Row>(
-        db,
-        sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
-          forgotten as (${forgetStale(input.process)})
-          ${read}`,
-      );
+      const [row] = await rawRows<Row>(db, both);
       return state(row);
     } catch (error) {
-      fallBack(error, "the process registry (migration 1899)");
+      fallBack(error, "the workspace list (migration 1898)");
     }
-  }
-  try {
-    const [row] = await rawRows<Row>(db, read);
-    return state(row);
-  } catch (error) {
-    fallBack(error, "the workspace list (migration 1898)");
-  }
-  return { marker: await orchestratorCutoverMarkerExists(db, input.warn), workspaceIds: [] };
+    return { marker: await orchestratorCutoverMarkerExists(db), workspaceIds: [] };
+  };
+  const result = await read();
+  for (const message of unreadable) input.warn?.(message);
+  return result;
 }
 
 /** What a workspace still has on each engine (a move settles when the old engine's side is 0). */
@@ -352,6 +384,10 @@ export type OrchestratorWorkspaceWork = {
   temporalSchedules: number;
   /** pg-boss jobs of the workspace waiting or running. */
   jobs: number;
+  /** Of `jobs`, those waiting for a later start (a delayed workflow step). */
+  delayedJobs: number;
+  /** When the first delayed job starts (null without one). */
+  firstDelayedJobAtMs: number | null;
 };
 
 export async function orchestratorWorkspaceWork(
@@ -393,9 +429,15 @@ export async function orchestratorWorkspaceWork(
     if (error instanceof WorkspaceNotFoundError) return [{ n: 0 }];
     throw error;
   });
+  const ofWorkspace = sql`data->'input'->>'workspaceId' = ${workspaceId}`;
   const jobs = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry', 'active') and data->'input'->>'workspaceId' = ${workspaceId}`,
+    sql`state in ('created', 'retry', 'active') and ${ofWorkspace}`,
+  );
+  const delayed = await orchestratorJobTableCount(
+    db,
+    sql`state in ('created', 'retry') and start_after > now() and ${ofWorkspace}`,
+    { oldestColumn: "start_after" },
   );
   return {
     postgresSessions: Number(row?.postgres_sessions ?? 0),
@@ -404,7 +446,79 @@ export async function orchestratorWorkspaceWork(
     postgresSchedules: Number(row?.postgres_schedules ?? 0),
     temporalSchedules: Number(temporal?.n ?? 0),
     jobs: jobs.count,
+    delayedJobs: delayed.count,
+    // The "oldest age" of a future start is negative: the time until it.
+    firstDelayedJobAtMs: delayed.oldestAgeMs === null ? null : Date.now() - delayed.oldestAgeMs,
   };
+}
+
+/** A workflow start the Postgres engine has not begun, due `delayMs` from now. */
+export type OrchestratorDelayedWorkflowStart = {
+  workflowType: string;
+  workflowId: string;
+  input: unknown;
+  delayMs: number;
+};
+
+/**
+ * On a move back to Temporal (§3.1), hand the workspace's delayed workflow
+ * starts to `start` (Temporal, with the remaining delay) instead of keeping
+ * the move open until they run: jobs at their workflow's first step, never
+ * attempted and due more than `minDelayMs` from now. One transaction locks
+ * them (a lane cannot fetch them meanwhile), starts each and cancels them, so
+ * a failed start leaves them on Postgres. Delayed later steps of a running
+ * workflow stay: a workflow never splits across engines. Returns how many
+ * moved.
+ */
+export async function handOverDelayedOrchestratorWorkflowStarts(
+  db: Database,
+  input: {
+    workspaceId: string;
+    workflows: OrchestratorWorkflowCatalogue;
+    start: (job: OrchestratorDelayedWorkflowStart) => Promise<void>;
+    minDelayMs?: number;
+  },
+): Promise<number> {
+  const minDelayMs = input.minDelayMs ?? 60_000;
+  return await db.transaction(async (tx) => {
+    const rows = await orchestratorJobRows<{
+      id: string;
+      data: OrchestratorJobData;
+      delay_ms: number;
+    }>(
+      tx,
+      (table) => sql`select id::text as id, data,
+          (extract(epoch from (start_after - now())) * 1000)::float8 as delay_ms
+        from ${table}
+        where state = 'created' and retry_count = 0
+          and start_after > now() + ${minDelayMs} * interval '1 millisecond'
+          and data->'input'->>'workspaceId' = ${input.workspaceId}
+        order by start_after limit 100
+        for update skip locked`,
+    );
+    const starts = rows.filter(
+      (row) => input.workflows[row.data.workflowType]?.firstStep === row.data.step,
+    );
+    for (const row of starts) {
+      await input.start({
+        workflowType: row.data.workflowType,
+        workflowId: row.data.workflowId,
+        input: row.data.input,
+        delayMs: Math.max(0, Number(row.delay_ms)),
+      });
+    }
+    if (starts.length === 0) return 0;
+    const ids = sql.join(
+      starts.map((row) => sql`${row.id}::uuid`),
+      sql`, `,
+    );
+    await orchestratorJobRows(
+      tx,
+      (table) => sql`update ${table} set state = 'cancelled', completed_on = now()
+        where id in (${ids}) and state = 'created' returning id`,
+    );
+    return starts.length;
+  });
 }
 
 /**

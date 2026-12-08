@@ -2,6 +2,7 @@ import { Context } from "@temporalio/activity";
 import {
   Client as TemporalClient,
   defaultPayloadConverter,
+  WorkflowExecutionAlreadyStartedError,
   WorkflowNotFoundError,
 } from "@temporalio/client";
 import {
@@ -25,9 +26,11 @@ import { temporalSignalArgs, type TemporalSessionSignalPort } from "./routing";
 import type { Database } from "@opengeni/db";
 import { isPostgresOrchestratorRunId } from "../activity-context";
 import type { OrchestratorObservability } from "../metrics";
+import type { OrchestratorWorkflowCatalogue } from "../sql/jobs";
 import {
   asOrchestratorMigrationSweeper,
   forgetSettledOrchestratorWorkspaces,
+  handOverDelayedOrchestratorWorkflowStarts,
   listOrchestratorWorkspaceLoopCandidates,
   orchestratorWorkspaceWork,
   settleOrchestratorWorkspaceEngine,
@@ -186,6 +189,8 @@ export type OrchestratorMigrationSweepReport = {
   temporalStarts: number;
   /** Workspace moves recorded as settled (§3.1). */
   workspacesSettled?: number;
+  /** Delayed workflow starts of workspaces moving back, handed to Temporal (§3.1). */
+  delayedStartsToTemporal?: number;
 };
 
 /** Paging state the sweep carries between passes. */
@@ -247,6 +252,8 @@ export async function runOrchestratorMigrationSweep(input: {
   taskQueue: string;
   limit: number;
   workspaces?: OrchestratorWorkspaceRouting;
+  /** The job workflows: with it, a workspace moving back hands its delayed starts to Temporal. */
+  workflows?: OrchestratorWorkflowCatalogue;
   /** Carried between passes, so every pass moves on to sessions the previous one did not reach. */
   cursor?: OrchestratorMigrationSweepCursor;
 }): Promise<OrchestratorMigrationSweepReport> {
@@ -328,7 +335,7 @@ export async function runOrchestratorMigrationSweep(input: {
   }
   for (const workspaceId of scans.keys()) if (!moving.has(workspaceId)) scans.delete(workspaceId);
   if (moving.size > 0) await flipClosedTemporalHandovers(input, report);
-  report.workspacesSettled = await settleWorkspaceMoves(db, workspaces, scans);
+  report.workspacesSettled = await settleWorkspaceMoves(input, workspaces, scans, report);
   return report;
 }
 
@@ -479,10 +486,12 @@ async function flipClosedTemporalHandovers(
  * workspace finish on Temporal.
  */
 async function settleWorkspaceMoves(
-  db: Database,
+  input: Parameters<typeof runOrchestratorMigrationSweep>[0],
   workspaces: OrchestratorWorkspaceRouting,
   scans: ReadonlyMap<string, WorkspaceScan>,
+  report: OrchestratorMigrationSweepReport,
 ): Promise<number> {
+  const { db, workflows } = input;
   let settled = 0;
   for (const row of workspaces.rows()) {
     if (row.state !== "moving") continue;
@@ -493,6 +502,25 @@ async function settleWorkspaceMoves(
       const work = await orchestratorWorkspaceWork(db, row.workspaceId);
       if (work.temporalHandovers > 0 || work.temporalSchedules > 0) continue;
     } else {
+      if (workflows) {
+        const moved = await handOverDelayedOrchestratorWorkflowStarts(db, {
+          workspaceId: row.workspaceId,
+          workflows,
+          start: async (job) => {
+            try {
+              await input.temporal.workflow.start(job.workflowType, {
+                taskQueue: input.taskQueue,
+                workflowId: job.workflowId,
+                args: job.input === null ? [] : [job.input],
+                startDelay: job.delayMs,
+              });
+            } catch (error) {
+              if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+            }
+          },
+        });
+        report.delayedStartsToTemporal = (report.delayedStartsToTemporal ?? 0) + moved;
+      }
       const work = await orchestratorWorkspaceWork(db, row.workspaceId);
       if (work.postgresSessions + work.dispatches + work.postgresSchedules + work.jobs > 0)
         continue;
@@ -514,6 +542,7 @@ export function startOrchestratorMigrationSweep(input: {
   everyMs?: number;
   limit?: number;
   workspaces?: OrchestratorWorkspaceRouting;
+  workflows?: OrchestratorWorkflowCatalogue;
   observability?: OrchestratorObservability;
 }): { close(): Promise<void>; runOnce(): Promise<OrchestratorMigrationSweepReport> } {
   const cursor: OrchestratorMigrationSweepCursor = {};
@@ -534,6 +563,7 @@ export function startOrchestratorMigrationSweep(input: {
         taskQueue: input.taskQueue,
         limit: input.limit ?? 50,
         ...(input.workspaces ? { workspaces: input.workspaces } : {}),
+        ...(input.workflows ? { workflows: input.workflows } : {}),
         cursor,
       }),
     )

@@ -1,7 +1,9 @@
 # Postgres-native orchestrator
 
-Status: behind `OPENGENI_ORCHESTRATOR=postgres`. **Temporal remains the
-default**, and with the default settings no new code path runs.
+Status: **Temporal remains the default.** The Postgres engine runs only with
+`OPENGENI_ORCHESTRATOR=postgres`, during a drain (§3), or for workspaces
+listed in §3.1; with the default settings and an empty list, no new code
+path runs beyond one cheap check per process every 30 s.
 
 PostgreSQL is already Opengeni's durable truth (architecture.md §3.1–3.2):
 sessions, turns, attempts, queues, wake revisions, capacity waiters,
@@ -50,7 +52,10 @@ target.
   and Postgres owns nothing (§3.1). A failed start is retried at the next
   check, and a failed check is logged with its cause (one expected SQLSTATE
   42501 right after migration 1895, before role provisioning grants the
-  table).
+  table). Without grants on the process registry or the workspace list
+  (42501), the check reads the rest with a warning; an unreadable marker
+  always fails the check, since a process must never settle on Temporal only
+  while a marker may exist.
 - **`DRAIN=false` with Temporal primary** never runs the Postgres engine. It
   checks every 30 s whether Postgres still owns open work (the Postgres-owned
   drain check, §3); while it does it logs an error and a worker fails
@@ -184,9 +189,13 @@ Temporal workflow file is unchanged in behaviour.
   (`activity-context.ts`), whose heartbeat renews the lease every 10 s
   (`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL). A failed renewal is retried
   every second and at once on a LISTEN reconnect. Once renewals have failed
-  for a whole lease (monotonic clock), the worker cancels the turn itself
-  (`TIMED_OUT`, event `turn_lease_expired`) before the sweeper can declare
-  it lost and the session runs it again.
+  for a lease past the last confirmed one (monotonic clock), the worker
+  cancels the turn itself (`TIMED_OUT`, event `turn_lease_expired`). A worker
+  cut off alone is declared lost about one lease after its last renewal and
+  the session runs the turn again, so the two runs overlap for at most a
+  lease; a database failover shorter than about two leases keeps the turn,
+  because the sweeper declares nothing lost until its own process reached
+  the database for a whole lease.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login
@@ -412,7 +421,18 @@ select
 **Rollback** flips `OPENGENI_ORCHESTRATOR` back to `temporal`. The marker
 keeps the Postgres engine draining what it owns (`DRAIN=auto`); do not set
 `DRAIN=false` until the Postgres-owned drain check is 0. Schedules move back
-once no Postgres-primary API ran a sweep for two minutes.
+once no Postgres-primary API ran a sweep for two minutes. Then
+`orchestrator-workspace-engine.ts marker clear` removes the marker; it
+refuses while a Postgres-primary process ran in the last two minutes or the
+Postgres-owned drain check is above 0. `DRAIN=auto` processes stop the
+engine at their next check unless workspaces are listed (§3.1); `DRAIN=true`
+processes keep it until rolled out with `DRAIN=auto`. Only processes whose
+settings run the engine write the marker, so a cleared marker stays cleared
+until one starts again. Without the marker the missing-drain-phase warning
+(above) relies on the database evidence only.
+
+The Temporal-owned drain gauges come from one control worker: the oldest live
+one in `orchestrator_processes` running the engine.
 
 **Image rollback below this release.** Older releases run nothing Postgres
 owns. First roll out `OPENGENI_ORCHESTRATOR=temporal` with `DRAIN=auto` and
@@ -440,10 +460,15 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
 ```
 
-`status` prints the row and what the workspace still has on each engine
-(Postgres-owned sessions, unprocessed turns, schedules and unfinished jobs;
-Temporal sessions and schedules still to hand over), and while a move to
-Postgres waits, the processes it waits for.
+`status` prints the row, while a move to Postgres waits the processes it
+waits for, and what is left on the engine the workspace moves away from:
+Temporal sessions handing over and Temporal schedules (target `postgres`), or
+Postgres sessions, unprocessed turns, schedules and unfinished jobs (target
+`temporal`), with why a `moving` row has not settled. `move` refuses an id
+not found in the workspaces table and any move under a global Postgres
+primary; moving an unlisted workspace to Temporal changes nothing. Ids are
+case-insensitive. Usage errors exit 2, refusals and failures exit 1 with one
+line on stderr; the script uses `OPENGENI_DB_SCHEMA` like the services.
 
 **Process registry.** Every API and worker process of this release
 registers in `orchestrator_processes` (migration 1899): role, release,
@@ -498,9 +523,15 @@ schedule is left there; the sweep then stops scanning the workspace.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
-while Postgres keeps running its queued jobs and their next steps; the
-move settles when the workspace has no Postgres-owned session, unprocessed
-turn, schedule or job. A settled `temporal` row is deleted two minutes
+while Postgres keeps running its queued jobs and their next steps. A
+delayed workflow start (a job at its first step, never attempted, due more
+than a minute later, such as a browser recording's deletion six hours out)
+does not hold the move: the migration sweep starts it on Temporal with its
+remaining delay and cancels the job in the same transaction that locked
+it. A delayed later step of a running job workflow stays on Postgres, and
+`status` lists it with the time of the first one. The move settles when
+the workspace has no Postgres-owned session, unprocessed turn, schedule or
+job. A settled `temporal` row is deleted two minutes
 later (longer than the routing refresh). Once the list is empty and the
 Postgres-owned drain check (§3) is 0, every process stops its Postgres
 engine again.
@@ -508,8 +539,7 @@ engine again.
 **Edges.** An in-flight Temporal job finishes on Temporal. A job started
 right at a move boundary can start on both engines only if two processes
 route it at different sides of the boundary within one 5 s refresh; jobs
-are idempotent by workflow id on each engine, not across them. Without the
-marker `opengeni_orchestrator_coordinator_seen_seconds` reads -1. The
+are idempotent by workflow id on each engine, not across them. The
 per-workspace work count scans the session and dispatch tables by
 workspace and runs only while a move is unsettled.
 
@@ -518,6 +548,22 @@ every 30 s: it registers the process (a HOT update of its own row) and reads
 the marker and the list in one round trip. On PostgreSQL 17 its mean execution time was 3.7 µs with both
 tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
 50 listed workspaces (one buffer hit), over 2,000 calls each.
+
+**Cost once activated.** A process whose engine started for the list keeps
+it running until the list is empty and its Postgres-owned work is gone,
+even while the listed workspaces are idle. Measured on PostgreSQL 17 with
+one idle listed workspace, over 120 s: a control worker ran 5.8 statements
+per second on 5 database connections, a turn worker 1.8 per second on 3.
+Per control worker that is the pg-boss lane fetches (1.5 per second over its
+lanes), the schedule tick (1 per second), the coordinator's due scan (about
+1 per second), the routing refresh (every 5 s), the dispatch purge and stale
+dispatch checks, and the 30 s registration, owned and overdue work and
+marker checks; the 60 s stuck-work checker and the 30 s migration sweep
+(one process at a time, under its advisory lock) come on top. A turn worker
+polls its turn dispatches (1 per second), its pg-boss lane and the routing.
+Each process also keeps one Temporal connection and one LISTEN connection,
+and a worker's engine pool holds at most 10 connections in a control worker
+and 3 in a turn worker (opened on demand).
 
 ## 4. Interface and code map
 
@@ -607,10 +653,25 @@ profile.
 `opengeni_orchestrator_due_sessions`, `..._oldest_due_seconds`,
 `..._active_loops`, `..._parked_sessions` (per control queue, every 15 s),
 `..._listen_connected`, `..._purge_backlog`, `..._coordinator_seen_seconds`
-(API), `..._events_total{event}` (`lost_dispatch`, `purged_dispatch`,
+(API: since a control process with the engine last registered in
+`orchestrator_processes`, -1 when none is registered), `..._events_total{event}` (`lost_dispatch`, `purged_dispatch`,
 `takeover`, `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
 `read_error`, `session_failed`), `..._hint_statements_total{outcome}`,
 `..._hints_total`, and the drain gauges of §3.
+
+**Alerts** (`deploy/helm/opengeni/templates/prometheusrule.yaml`; their
+series exist only where the engine is active). The stuck-work alerts
+("Stuck work") cover work a running checker sees. Four cover what it cannot
+see because no control worker runs the engine, each paging for one cause:
+`OpenGeniOrchestratorOverdueWork` (`postgres_overdue_work` above 0 for
+5 minutes, only while no stuck-work checker reports),
+`OpenGeniOrchestratorCoordinatorMissing` (the API's
+`unattended_due_sessions`: sessions due over a minute while no control
+process with the engine is registered), `OpenGeniOrchestratorEngineNotRunning`
+(a pod with listed workspaces or the marker whose engine has not started for
+10 minutes) and `OpenGeniOrchestratorListenDisconnected` (a control
+worker's LISTEN connection down for 10 minutes; wake-ups then wait for the
+polls).
 
 **Readiness.** With the Postgres engine running, `/readyz` reports
 `orchestrator`, and `temporal` only where the process uses Temporal; without
@@ -620,9 +681,11 @@ last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
 (`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
-the engine's own pool of at most 3 connections for claims, lease renewals,
-releases, dispatch insert, pickup and completion, sweeps and hint flushes, so
-they never queue behind activities on the shared pool. Its connections open
+the engine's own pool for claims, lease renewals, releases, dispatch insert,
+pickup and completion, sweeps and hint flushes, so they never queue behind
+activities on the shared pool: at most 10 connections in a control worker
+(with 5, the bench's loops queued for it: `wake_to_loop` p50 0.9 s instead of
+9 ms) and 3 in a turn worker (its `dispatch_to_start` is the same as with 10). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
 pg-boss and activities use the shared pool.
 
@@ -630,12 +693,12 @@ pg-boss and activities use the shared pool.
 
 | Symptom | Check | Action |
 | --- | --- | --- |
-| Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check their setting or the marker (§1) |
+| Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check they run this release with `DRAIN=auto` (`orchestrator-workspace-engine.ts status` lists the processes) |
 | Turns queued, not started | turn backlog gauges, turn worker readiness | Turn workers saturated or not running the engine |
 | `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
-| A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle |
+| A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle. A move to Postgres also waits for one migration sweep pass that starts 10 s after `effective_at`. If it never settles, check that processes run with `DRAIN=auto` and that the primary is Temporal |
 | A stuck-work alert | the checker's log lines (below) | See "Stuck work" |
 
 **Benchmark.** `scripts/operator/bench-postgres-orchestrator.ts` runs a
@@ -654,18 +717,19 @@ sessions × 3 turns of 3 s (which parks each loop while its turn runs):
 
 | Per turn | 50 ms turns | 3 s turns |
 | --- | --- | --- |
-| Statements | 12.0 | 15.6 |
-| WAL bytes (orchestrator / all sources) | 5,850 / 6,500 | 7,520 / 8,260 |
-| Buffer hits | 212 | 230 |
-| Rows locked / written | 2.1 / 8.4 | 3.4 / 10.6 |
-| NOTIFY statements / notifications received | 1.15 / 3 | 1.36 / 4 |
-| `wake_to_loop` p50 / p95 / p99 ms | 8.4 / 97 / 288 | 10.6 / 42 / 74 |
-| `dispatch_to_start` p50 / p95 / p99 ms | 6.7 / 15 / 21 | 8.0 / 23 / 53 |
-| `settle_to_loop` p50 / p95 / p99 ms | — | 8.4 / 27 / 39 |
+| Statements | 12.1 | 15.4 |
+| WAL bytes (orchestrator / all sources) | 5,880 / 6,590 | 7,510 / 8,230 |
+| Buffer hits | 190 | 225 |
+| Rows locked / written | 2.1 / 8.5 | 3.1 / 10.9 |
+| NOTIFY statements / notifications received | 1.22 / 3 | 1.20 / 4 |
+| `wake_to_loop` p50 / p95 / p99 ms | 9.1 / 47 / 101 | 13 / 62 / 82 |
+| `dispatch_to_start` p50 / p95 / p99 ms | 8.1 / 18 / 32 | 7.7 / 18 / 28 |
+| `settle_to_loop` p50 / p95 / p99 ms | — | 8.2 / 50 / 67 |
 
-Per process: the control pool holds 10 connections and the turn pool 6–9,
-plus one LISTEN connection each; idle, a control worker runs 1.2 statements
-per second and a turn worker 1.0. The most frequent statements per turn are
+Per process: the engine's pool opened 10 connections in the control worker
+and 3 in the turn worker (its maxima),
+plus one LISTEN connection each; idle, a control worker runs 1.1 statements
+per second and a turn worker 1.05. The most frequent statements per turn are
 the fence check (3) and the dispatch read (2–3), each without measurable WAL;
 the writes are one session upsert, one dispatch insert/update pair and one
 lease update.

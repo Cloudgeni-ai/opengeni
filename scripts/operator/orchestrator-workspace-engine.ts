@@ -6,6 +6,12 @@
  *
  *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal
  *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts status [workspaceId]
+ *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts marker clear
+ *
+ * `marker clear` removes the cutover marker after a rollback to Temporal
+ * (docs/postgres-orchestrator.md §3), so DRAIN=auto processes stop the
+ * Postgres engine again; it refuses while Postgres is primary anywhere or
+ * still owns work.
  *
  * Preconditions: every API and worker runs this release with
  * OPENGENI_ORCHESTRATOR_DRAIN=auto (the default). Processes of this release
@@ -15,52 +21,65 @@
  * not waited for: roll out this release everywhere before the first move
  * (docs/postgres-orchestrator.md §3.1).
  */
-import { createDb, type Database } from "@opengeni/db";
+import { dbSearchPath } from "@opengeni/config";
+import {
+  createDb,
+  nestedPostgresSqlState,
+  rlsContextForWorkspace,
+  WorkspaceNotFoundError,
+  type Database,
+} from "@opengeni/db";
 import {
   listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
+  orchestratorOwnedWorkText,
   orchestratorProcessAcknowledged,
   orchestratorWorkspaceWork,
   type OrchestratorWorkspaceEngineRow,
 } from "@opengeni/orchestrator";
-import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
+import {
+  clearOrchestratorCutoverMarker,
+  orchestratorPostgresPrimarySeen,
+  requestOrchestratorWorkspaceEngine,
+} from "@opengeni/orchestrator/operator";
 
-const USAGE =
-  "usage: orchestrator-workspace-engine.ts move <workspaceId> postgres|temporal | status [workspaceId]";
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const USAGE = `usage: orchestrator-workspace-engine.ts <command>
+  move <workspaceId> postgres|temporal   move a workspace between engines
+  status [workspaceId]                    listed workspaces, their state and remaining work
+  marker clear                            remove the cutover marker after a rollback to Temporal`;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Wrong arguments: the usage, exit 2. */
+export class UsageError extends Error {
+  constructor() {
+    super(USAGE);
+  }
+}
+
+/** A refusal or a missing precondition, already worded for the operator: exit 1. */
+class OperatorError extends Error {}
 
 export async function runWorkspaceEngineCommand(
   db: Database,
   argv: readonly string[],
   print: (line: string) => void = console.log,
 ): Promise<void> {
-  const [command, workspaceId, engine] = argv;
-  if (workspaceId !== undefined && !UUID.test(workspaceId)) throw new Error(USAGE);
-  if (command === "move") {
-    if (!workspaceId || (engine !== "postgres" && engine !== "temporal")) throw new Error(USAGE);
-    if (engine === "postgres") {
-      const neverStarts = (await listLiveOrchestratorProcesses(db)).filter(
-        (process) => process.drain === "false" && !process.engineRunning,
-      );
-      if (neverStarts.length > 0) {
-        throw new Error(
-          `Refusing to move workspace ${workspaceId} to Postgres: ${neverStarts.length} live processes run with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine, so the move could not take effect (${neverStarts.map((process) => `${process.role} ${process.processId}`).join(", ")}). Set OPENGENI_ORCHESTRATOR_DRAIN=auto on them first.`,
-        );
-      }
-    }
-    await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine });
-    const [row] = (await listOrchestratorWorkspaceEngines(db)).rows.filter(
-      (listed) => listed.workspaceId === workspaceId,
-    );
-    print(
-      engine === "postgres"
-        ? `Workspace ${workspaceId} moves to Postgres. New work routes there once every live API and worker process runs its Postgres engine and has read the move ("status" lists the ones still missing). Running Temporal sessions and schedules hand over as they go idle.`
-        : `Workspace ${workspaceId} moves back to Temporal now. Postgres-owned sessions and schedules hand over as they go idle.`,
-    );
-    await printStatus(db, [row!], print);
+  const [command, argument, engine] = argv;
+  const workspaceId = argument?.toLowerCase();
+  if (command === "marker") {
+    if (argument !== "clear" || argv.length !== 2) throw new UsageError();
+    await clearMarker(db, print);
     return;
   }
-  if (command === "status") {
+  if (workspaceId !== undefined && !UUID.test(workspaceId)) throw new UsageError();
+  if (command === "move") {
+    if (!workspaceId || (engine !== "postgres" && engine !== "temporal") || argv.length !== 3) {
+      throw new UsageError();
+    }
+    await move(db, workspaceId, engine, print);
+    return;
+  }
+  if (command === "status" && argv.length <= 2) {
     const { rows } = await listOrchestratorWorkspaceEngines(db);
     const selected = workspaceId ? rows.filter((row) => row.workspaceId === workspaceId) : rows;
     if (selected.length === 0) {
@@ -74,8 +93,74 @@ export async function runWorkspaceEngineCommand(
     await printStatus(db, selected, print);
     return;
   }
-  throw new Error(USAGE);
+  throw new UsageError();
 }
+
+async function move(
+  db: Database,
+  workspaceId: string,
+  engine: "postgres" | "temporal",
+  print: (line: string) => void,
+): Promise<void> {
+  try {
+    await rlsContextForWorkspace(db, workspaceId);
+  } catch (error) {
+    if (!(error instanceof WorkspaceNotFoundError)) throw error;
+    throw new OperatorError(
+      `Workspace ${workspaceId} not found in this database. Check the id and the database URL.`,
+    );
+  }
+  if (await orchestratorPostgresPrimarySeen(db, 120_000)) {
+    throw new OperatorError(
+      `This deployment runs Postgres as its primary engine, so it ignores per-workspace moves. To go back to Temporal, follow "Rollback" in docs/postgres-orchestrator.md §3.`,
+    );
+  }
+  const listed = (await listOrchestratorWorkspaceEngines(db)).rows.find(
+    (row) => row.workspaceId === workspaceId,
+  );
+  if (engine === "temporal" && !listed) {
+    print(`Workspace ${workspaceId} is not listed: it already runs on Temporal.`);
+    return;
+  }
+  if (engine === "postgres") {
+    const neverStarts = (await listLiveOrchestratorProcesses(db)).filter(
+      (process) => process.drain === "false" && !process.engineRunning,
+    );
+    if (neverStarts.length > 0) {
+      throw new OperatorError(
+        `Refusing to move workspace ${workspaceId} to Postgres: ${count(neverStarts.length, "live process", "live processes")} ${neverStarts.length === 1 ? "runs" : "run"} with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine, so the move could not take effect (${neverStarts.map((process) => `${process.role} ${process.processId}`).join(", ")}). Set OPENGENI_ORCHESTRATOR_DRAIN=auto on them first.`,
+      );
+    }
+  }
+  const row = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine });
+  print(
+    engine === "postgres"
+      ? `Workspace ${workspaceId} moves to Postgres. New work routes there once every live API and worker process runs its Postgres engine and has read the move ("status" lists the ones still missing). Running Temporal sessions and schedules hand over as they go idle.`
+      : `Workspace ${workspaceId} moves back to Temporal now. Postgres-owned sessions and schedules hand over as they go idle.`,
+  );
+  await printStatus(db, [row], print);
+}
+
+async function clearMarker(db: Database, print: (line: string) => void): Promise<void> {
+  const result = await clearOrchestratorCutoverMarker(db);
+  if (result.cleared) {
+    print(
+      "Cutover marker cleared. Processes with OPENGENI_ORCHESTRATOR_DRAIN=auto stop the Postgres engine at their next check (within 30 s) unless workspaces are listed; processes with DRAIN=true keep it until they run with DRAIN=auto.",
+    );
+    return;
+  }
+  if (result.reason === "absent") {
+    print("There is no cutover marker: nothing to clear.");
+    return;
+  }
+  throw new OperatorError(
+    result.reason === "postgres_primary"
+      ? `Refusing to clear the cutover marker: a process ran with OPENGENI_ORCHESTRATOR=postgres in the last 2 minutes. Roll out OPENGENI_ORCHESTRATOR=temporal everywhere first ("Rollback" in docs/postgres-orchestrator.md §3).`
+      : `Refusing to clear the cutover marker: Postgres still owns ${orchestratorOwnedWorkText(result.owned)}. Wait until the Postgres-owned drain check reads 0 (docs/postgres-orchestrator.md §3).`,
+  );
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 async function printStatus(
   db: Database,
@@ -85,20 +170,18 @@ async function printStatus(
   const processes = await listLiveOrchestratorProcesses(db);
   for (const row of rows) {
     const work = await orchestratorWorkspaceWork(db, row.workspaceId);
+    const waiting = !Number.isFinite(row.effectiveAtMs);
     const settled =
       row.settledAtMs === null ? "" : ` settled ${new Date(row.settledAtMs).toISOString()}`;
-    const effective = Number.isFinite(row.effectiveAtMs)
-      ? new Date(row.effectiveAtMs).toISOString()
-      : "waiting";
     print(
-      `${row.workspaceId} engine=${row.engine} state=${row.state} effective=${effective}${settled}`,
+      `${row.workspaceId} engine=${row.engine} state=${row.state} effective=${waiting ? "waiting" : new Date(row.effectiveAtMs).toISOString()}${settled}`,
     );
-    if (!Number.isFinite(row.effectiveAtMs)) {
+    if (waiting) {
       const laggards = processes.filter(
         (process) => !orchestratorProcessAcknowledged(process, row.requestedAtMs),
       );
       print(
-        `  waiting for ${laggards.length} of ${processes.length} live processes to run the Postgres engine and read the move:`,
+        `  waiting for ${laggards.length} of ${count(processes.length, "live process", "live processes")} to run the Postgres engine and read the move:`,
       );
       for (const process of laggards) {
         print(
@@ -106,19 +189,63 @@ async function printStatus(
         );
       }
     }
-    print(
-      `  on Postgres: ${work.postgresSessions} sessions, ${work.dispatches} unprocessed turns, ${work.postgresSchedules} schedules, ${work.jobs} unfinished jobs; still to hand over from Temporal: ${work.temporalHandovers} sessions, ${work.temporalSchedules} schedules`,
-    );
+    const moving = row.state === "moving" && !waiting;
+    if (row.engine === "postgres") {
+      print(
+        `  left on Temporal: ${count(work.temporalHandovers, "session")} handing over, ${count(work.temporalSchedules, "schedule")}${moving ? " (settles after a migration sweep pass that starts 10 s after the move took effect and finds none)" : ""}`,
+      );
+    } else {
+      // Delayed later steps of a running job workflow stay on Postgres until they run.
+      const delayed =
+        work.delayedJobs > 0 && work.firstDelayedJobAtMs !== null
+          ? ` (${work.delayedJobs} delayed, the first at ${new Date(work.firstDelayedJobAtMs).toISOString()})`
+          : "";
+      print(
+        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${moving ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)" : ""}`,
+      );
+    }
   }
 }
 
+/** The innermost error's message (a failed query wraps the Postgres error in its SQL text). */
+function rootMessage(error: unknown): string {
+  let current = error;
+  while (current instanceof Error && current.cause instanceof Error) current = current.cause;
+  const message = current instanceof Error ? current.message : String(current);
+  const state = nestedPostgresSqlState(error);
+  return state && !message.includes(state) ? `${message} (SQLSTATE ${state})` : message;
+}
+
 if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
+    console.log(USAGE);
+    process.exit(0);
+  }
   const url = process.env.OPENGENI_MAINTENANCE_DATABASE_URL;
-  if (!url)
-    throw new Error("Set OPENGENI_MAINTENANCE_DATABASE_URL to the operator database connection");
-  const client = createDb(url, { max: 1 });
+  if (!url) {
+    console.error("Set OPENGENI_MAINTENANCE_DATABASE_URL to the operator database connection.");
+    process.exit(2);
+  }
+  const searchPath = dbSearchPath({ dbSchema: process.env.OPENGENI_DB_SCHEMA ?? "" });
+  const client = createDb(url, { max: 1, ...(searchPath ? { searchPath } : {}) });
   try {
-    await runWorkspaceEngineCommand(client.db, process.argv.slice(2));
+    await runWorkspaceEngineCommand(client.db, argv);
+  } catch (error) {
+    if (error instanceof UsageError) {
+      console.error(USAGE);
+      process.exitCode = 2;
+    } else {
+      const missing = /relation "([^"]+)" does not exist/.exec(rootMessage(error))?.[1];
+      console.error(
+        error instanceof OperatorError
+          ? error.message
+          : nestedPostgresSqlState(error) === "42P01"
+            ? `${missing ?? "An orchestrator table"} is missing: run this release's migrations (1898 and 1899) first.`
+            : rootMessage(error),
+      );
+      process.exitCode = 1;
+    }
   } finally {
     await client.close();
   }

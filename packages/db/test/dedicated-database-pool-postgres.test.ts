@@ -9,7 +9,10 @@ import { createDb, dedicatedDatabasePoolFor, rawRows, type Database } from "../s
 let shared: RestrictedRuntimeTestDatabase | null = null;
 
 beforeAll(async () => {
-  shared = await acquireRestrictedRuntimeTestDatabase("dedicated-database-pool", "og_dedicated_pool");
+  shared = await acquireRestrictedRuntimeTestDatabase(
+    "dedicated-database-pool",
+    "og_dedicated_pool",
+  );
   if (!shared && process.env.OPENGENI_REQUIRE_REAL_DB === "1") {
     throw new Error("PostgreSQL required");
   }

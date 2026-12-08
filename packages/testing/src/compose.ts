@@ -731,6 +731,10 @@ function composeYaml(
   postgres:
     image: ${TEST_POSTGRES_IMAGE}
     pull_policy: never
+    # Temporal keeps about 40 connections in this server, and the API (pool of
+    # 32) and the workers (shared pool, LISTEN and the Postgres engine's own
+    # pool) reach about 60 at their peaks: the default 100 left no headroom.
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_DB: opengeni
       POSTGRES_USER: opengeni

@@ -98,8 +98,7 @@ export async function createOrchestratorWorkspaceRouting(input: {
 
   if (input.primary === "postgres") {
     // Every workspace is on Postgres: this process acknowledges any move.
-    const beat = () =>
-      void register("now").then(recovered, report);
+    const beat = () => void register("now").then(recovered, report);
     beat();
     const timer = process ? setInterval(beat, ORCHESTRATOR_PROCESS_REGISTER_MS) : undefined;
     timer?.unref?.();

@@ -1,7 +1,7 @@
 {
   "uid": "opengeni-postgres-orchestrator",
   "title": "Opengeni · Postgres Orchestrator",
-  "description": "Postgres orchestrator (OPENGENI_ORCHESTRATOR=postgres): stage latency, claim lag, live and parked session loops, lost turns and takeovers, LISTEN health, dispatch retention, coordinator liveness and the Temporal drain check.",
+  "description": "Postgres orchestrator (full cutover or per-workspace, docs/postgres-orchestrator.md §3.1): stage latency, claim lag, live and parked session loops, lost turns and takeovers, LISTEN health, dispatch retention, coordinator liveness and the Temporal drain check.",
   "schemaVersion": 39,
   "version": 1,
   "editable": true,

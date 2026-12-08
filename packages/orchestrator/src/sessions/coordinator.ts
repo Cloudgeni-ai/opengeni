@@ -16,7 +16,6 @@ import {
   orchestratorCoordinatorStatus,
   orchestratorSessionFenceHolds,
   readOrchestratorSession,
-  recordOrchestratorCoordinatorSeen,
   readOrchestratorTurnDispatches,
   releaseOrchestratorSession,
   removeIdleOrchestratorSessions,
@@ -978,8 +977,8 @@ export class PostgresSessionCoordinator {
   }
 
   /**
-   * On a slow cadence: record that a coordinator is alive (the API warns when
-   * due sessions wait and none was seen), report claim lag, and remove idle
+   * On a slow cadence: report claim lag (the API warns when due sessions wait
+   * and no control process runs the engine), and remove idle
    * rows of sessions that no longer exist (deleted sessions, workspaces or
    * accounts; a live loop removes its own row when it sees the deletion).
    */
@@ -987,7 +986,6 @@ export class PostgresSessionCoordinator {
     if (this.reporting || this.stopping) return;
     this.reporting = true;
     try {
-      await recordOrchestratorCoordinatorSeen(this.db);
       const status = await orchestratorCoordinatorStatus(this.db, {
         taskQueue: this.taskQueue,
         ...(this.sweepBacklogged ? { retentionMs: this.options.dispatchRetentionMs } : {}),
@@ -1022,12 +1020,15 @@ export class PostgresSessionCoordinator {
         help: "Postgres orchestrator: processed turn dispatches past retention not yet removed (counted up to 10000).",
         value: status.purgeBacklog ?? 0,
       });
-      gauge?.({
-        name: ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
-        help: "Postgres orchestrator: 1 while this process's LISTEN connection is up (wake-ups then arrive without waiting for the polls).",
-        labels: { role: "control" },
-        value: this.config.notifications?.connected() ? 1 : 0,
-      });
+      // Through a transaction pooler there is no LISTEN connection to report.
+      if (this.config.notifications) {
+        gauge?.({
+          name: ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
+          help: "Postgres orchestrator: 1 while this process's LISTEN connection is up (wake-ups then arrive without waiting for the polls).",
+          labels: { role: "control" },
+          value: this.config.notifications.connected() ? 1 : 0,
+        });
+      }
       if (Date.now() - this.lastRetentionAtMs >= this.options.retentionIdleMs / 4) {
         this.lastRetentionAtMs = Date.now();
         await this.removeDeletedSessions();

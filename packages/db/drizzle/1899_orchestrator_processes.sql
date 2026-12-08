@@ -14,6 +14,8 @@
 --   drain           OPENGENI_ORCHESTRATOR_DRAIN (false: never starts the engine)
 --   engine_running  the Postgres engine runs in this process
 --   list_read_at    database time of the last read of the workspace list
+--   started_at      first registration; the oldest live control process with
+--                   the engine reports the Temporal drain gauge
 --
 -- Content-free coordination state like orchestrator_cutover_marker, so its
 -- policy admits every row to the runtime role. Only the primary key is indexed
@@ -29,7 +31,8 @@ CREATE TABLE orchestrator_processes (
   drain text NOT NULL,
   engine_running boolean NOT NULL,
   list_read_at timestamptz,
-  seen_at timestamptz NOT NULL DEFAULT now()
+  seen_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz NOT NULL DEFAULT now()
 ) WITH (fillfactor = 50);
 COMMENT ON TABLE orchestrator_processes IS
   'API and worker processes that can run the Postgres orchestrator: a workspace move to Postgres waits until every live one runs its engine and has read the move (docs/postgres-orchestrator.md §3.1).';

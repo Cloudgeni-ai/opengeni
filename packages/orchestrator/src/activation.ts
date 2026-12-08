@@ -52,8 +52,8 @@ export type OrchestratorActivation<R> = {
  * place through `open` once the marker exists or a workspace is listed. Each
  * check also registers the process (orchestrator_processes, engine not
  * running), so moves to Postgres wait until its engine runs.
- * Started for listed workspaces only, it stops again once the list is empty
- * and Postgres owns nothing. Mode `drain_disabled`
+ * It stops again once the marker is gone (marker clear, §3), the list is
+ * empty and Postgres owns nothing. Mode `drain_disabled`
  * (OPENGENI_ORCHESTRATOR_DRAIN=false) never starts it and logs an error
  * while Postgres still owns open work.
  */
@@ -83,7 +83,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   const attributes = { surface: SURFACE, ...input.logAttributes };
   const every = `every ${Math.round(recheckMs / 1000)} s`;
   let active: R | undefined;
-  let activatedBy: "marker" | "workspaces" | undefined;
   let activating: Promise<void> | null = null;
   let closed = false;
   let consecutiveFailures = 0;
@@ -121,7 +120,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           return;
         }
         active = runtime;
-        activatedBy = by;
         consecutiveFailures = 0;
         observability?.warn?.(
           `${by === "marker" ? "Postgres orchestrator cutover marker appeared" : "Workspaces are listed to run on the Postgres orchestrator"}: started it in ${where}`,
@@ -137,35 +135,32 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       }
     });
 
-  // Started for listed workspaces only: the marker makes it permanent; an
-  // empty list with nothing left on Postgres stops it.
+  // No marker (never written or cleared), no listed workspace and nothing
+  // left on Postgres stops it.
   const recheckActive = () =>
     guarded(async () => {
-      if (activatedBy === "workspaces") {
-        try {
-          const activation = await orchestratorEngineActivation(db, { warn });
-          consecutiveFailures = 0;
-          listed = new Set(activation.workspaceIds);
-          markerSeen = activation.marker;
-          if (activation.marker) activatedBy = "marker";
-          else if (
-            activation.workspaceIds.length === 0 &&
-            orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
-          ) {
-            const runtime = active!;
-            observability?.warn?.(
-              `No workspace is listed to run on the Postgres orchestrator and it owns no work: stopping it in ${where}`,
-              attributes,
-            );
-            await input.beforeStop?.();
-            active = undefined;
-            activatedBy = undefined;
-            await runtime.close();
-            return;
-          }
-        } catch (error) {
-          reportFailure("workspace list check", error);
+      try {
+        const activation = await orchestratorEngineActivation(db, { warn });
+        consecutiveFailures = 0;
+        listed = new Set(activation.workspaceIds);
+        markerSeen = activation.marker;
+        if (
+          !activation.marker &&
+          activation.workspaceIds.length === 0 &&
+          orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
+        ) {
+          const runtime = active!;
+          observability?.warn?.(
+            `No cutover marker and no workspace is listed to run on the Postgres orchestrator, and it owns no work: stopping it in ${where}`,
+            attributes,
+          );
+          await input.beforeStop?.();
+          active = undefined;
+          await runtime.close();
+          return;
         }
+      } catch (error) {
+        reportFailure("workspace list check", error);
       }
       await input.whileActive?.();
     });
@@ -222,7 +217,16 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     await activate("workspaces");
     reportNotRunning();
   }
-  const timer = setInterval(() => void recheck(), recheckMs);
+  // One check at a time: a check slower than the interval (a slow database)
+  // must not open a second engine next to the first.
+  let checking = false;
+  const timer = setInterval(() => {
+    if (checking) return;
+    checking = true;
+    void recheck().finally(() => {
+      checking = false;
+    });
+  }, recheckMs);
   timer.unref?.();
   return {
     get active() {
@@ -259,13 +263,15 @@ export function repeatOrchestratorCheck(check: () => Promise<void>, everyMs: num
   return () => clearInterval(timer);
 }
 
-/** "2 sessions, 1 unprocessed turns, 3 schedules, 4 unfinished jobs" (nonzero kinds only). */
+/** "2 sessions, 1 unprocessed turn, 3 schedules, 4 unfinished jobs" (nonzero kinds only). */
 export function orchestratorOwnedWorkText(owned: OrchestratorPostgresOwnedWork): string {
+  const count = (n: number, one: string, many: string) =>
+    n === 0 ? "" : `${n} ${n === 1 ? one : many}`;
   return [
-    owned.sessions > 0 ? `${owned.sessions} sessions` : "",
-    owned.dispatches > 0 ? `${owned.dispatches} unprocessed turns` : "",
-    owned.schedules > 0 ? `${owned.schedules} schedules` : "",
-    owned.jobs > 0 ? `${owned.jobs} unfinished jobs` : "",
+    count(owned.sessions, "session", "sessions"),
+    count(owned.dispatches, "unprocessed turn", "unprocessed turns"),
+    count(owned.schedules, "schedule", "schedules"),
+    count(owned.jobs, "unfinished job", "unfinished jobs"),
   ]
     .filter(Boolean)
     .join(", ");
@@ -304,7 +310,7 @@ export async function reportOrchestratorOverdueWork(
   ];
   (observability?.error ?? observability?.warn)?.call(
     observability,
-    `Postgres orchestrator work is overdue: ${parts.join(", ")}. Check that control workers run the Postgres engine (OPENGENI_ORCHESTRATOR=postgres or OPENGENI_ORCHESTRATOR_DRAIN) with its schedule tick and job lanes, and are not saturated.`,
+    `Postgres orchestrator work is overdue: ${parts.join(", ")}. Check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (or OPENGENI_ORCHESTRATOR=postgres), with the schedule tick and job lanes, and are not saturated.`,
     { surface: SURFACE },
   );
 }

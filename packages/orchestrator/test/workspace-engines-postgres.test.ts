@@ -10,17 +10,21 @@ import {
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,
   orchestratorProcessAcknowledged,
+  orchestratorProcessLeads,
   orchestratorTemporalPeekFence,
   type OrchestratorProcess,
   forgetSettledOrchestratorWorkspaces,
   listOrchestratorWorkspaceEngines,
   listPostgresOwnedOrchestratorSessions,
+  orchestratorCoordinatorStatus,
   orchestratorEngineActivation,
+  registerOrchestratorProcess,
   orchestratorWorkspaceWork,
   requestOrchestratorWorkspaceEngine,
   settleOrchestratorWorkspaceEngine,
   signalOrchestratorSession,
 } from "../src/testing";
+import { startOrchestratorActivation } from "../src/activation";
 
 // Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
 // §3.1) on PostgreSQL with the production posture: FORCE RLS and the
@@ -170,7 +174,7 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
-  test("the activation check falls back while the runtime role lacks grants (42501), with a warning", async () => {
+  test("the activation check falls back while the runtime role lacks grants (42501), with a warning, except for the marker", async () => {
     if (!client) return;
     await clear();
     const db = client.db;
@@ -187,7 +191,7 @@ describe("orchestrator workspace engines", () => {
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("permission denied");
       await shared!.admin.unsafe(
-        `revoke all on ${shared!.schema}.orchestrator_workspace_engines, ${shared!.schema}.orchestrator_cutover_marker from opengeni_app`,
+        `revoke all on ${shared!.schema}.orchestrator_workspace_engines from opengeni_app`,
       );
       expect(
         await orchestratorEngineActivation(db, {
@@ -195,7 +199,18 @@ describe("orchestrator workspace engines", () => {
           warn: (message) => void warnings.push(message),
         }),
       ).toEqual({ marker: false, workspaceIds: [] });
-      expect(warnings).toHaveLength(4);
+      expect(warnings).toHaveLength(3);
+      // The marker must be readable: no acknowledgement gates it, so a process
+      // never settles on Temporal only while a marker it cannot read may exist.
+      await shared!.admin.unsafe(
+        `revoke all on ${shared!.schema}.orchestrator_cutover_marker from opengeni_app`,
+      );
+      await expect(
+        orchestratorEngineActivation(db, {
+          process: proc("control"),
+          warn: (message) => void warnings.push(message),
+        }),
+      ).rejects.toThrow();
     } finally {
       await shared!.admin.unsafe(
         `grant select, insert, update, delete on ${table} to opengeni_app;
@@ -203,6 +218,88 @@ describe("orchestrator workspace engines", () => {
          grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
       );
     }
+  });
+
+  test("a check slower than the recheck interval starts the engine once", async () => {
+    if (!client) return;
+    await clear();
+    await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId: crypto.randomUUID(),
+      engine: "postgres",
+    });
+    // Every statement takes 300 ms; the check runs every 50 ms.
+    const slow = {
+      execute: async (query: never) => {
+        await Bun.sleep(300);
+        return await client!.db.execute(query);
+      },
+    } as unknown as Database;
+    let opens = 0;
+    const activation = await startOrchestratorActivation({
+      db: slow,
+      mode: "marker",
+      recheckMs: 50,
+      where: "this test",
+      open: async () => {
+        opens += 1;
+        return { close: async () => undefined };
+      },
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!activation.active && Date.now() < deadline) await Bun.sleep(20);
+      await Bun.sleep(1_000);
+      expect(opens).toBe(1);
+    } finally {
+      await activation.close();
+      await clear();
+    }
+  });
+
+  test("a session coordinator is seen while a control process runs the engine, without the cutover marker", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const seen = async () =>
+      (await orchestratorCoordinatorStatus(db, { taskQueue: "q", parked: false }))
+        .coordinatorSeenAgeMs;
+    expect(await orchestratorEngineActivation(db)).toMatchObject({ marker: false });
+    expect(await seen()).toBeNull();
+    // An API with the engine, or a control worker without it, runs no coordinator.
+    const api = proc("api");
+    const dormant = proc("control");
+    await registerOrchestratorProcess(db, api, { engineRunning: true, listReadAtMs: "now" });
+    await registerOrchestratorProcess(db, dormant, { engineRunning: false, listReadAtMs: null });
+    expect(await seen()).toBeNull();
+    const control = proc("control");
+    await registerOrchestratorProcess(db, control, { engineRunning: true, listReadAtMs: "now" });
+    expect(await seen()).toBeLessThan(5_000);
+    await deregisterOrchestratorProcess(db, control);
+    expect(await seen()).toBeNull();
+    await clear();
+  });
+
+  test("the oldest live control process with the engine leads, and a newer one never takes over", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const first = proc("control");
+    const second = proc("control");
+    const api = proc("api");
+    // Not registered yet: it reports (as every process did before the registry).
+    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
+    await Bun.sleep(20);
+    await registerOrchestratorProcess(db, second, { engineRunning: true, listReadAtMs: "now" });
+    await registerOrchestratorProcess(db, api, { engineRunning: true, listReadAtMs: "now" });
+    // Re-registration keeps the start time.
+    await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
+    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    expect(await orchestratorProcessLeads(db, second)).toBe(false);
+    // Once the leader is gone, the next oldest takes over.
+    await deregisterOrchestratorProcess(db, first);
+    expect(await orchestratorProcessLeads(db, second)).toBe(true);
+    await clear();
   });
 
   test("routing keeps its last view when the list cannot be read, and a Postgres primary reads nothing", async () => {
@@ -282,7 +379,11 @@ describe("orchestrator workspace engines", () => {
         after = await stats();
       }
       expect(after.upd - before.upd).toBe(2_000);
-      expect(after.hot - before.hot).toBe(2_000);
+      // An update that changes an indexed column is never HOT (0 of 2,000).
+      // A HOT-eligible one is not HOT only when its page is full and cannot be
+      // pruned, as while another test in this shared database holds an older
+      // snapshot: then about one update per page of versions (3.5% seen).
+      expect(after.hot - before.hot).toBeGreaterThanOrEqual(1_800);
     } finally {
       await single.close();
     }
@@ -323,6 +424,8 @@ describe("orchestrator workspace engines", () => {
       postgresSchedules: 0,
       temporalSchedules: 0,
       jobs: 0,
+      delayedJobs: 0,
+      firstDelayedJobAtMs: null,
     });
     expect((await orchestratorWorkspaceWork(db, other)).postgresSessions).toBe(1);
     expect((await orchestratorWorkspaceWork(db, crypto.randomUUID())).postgresSessions).toBe(0);
