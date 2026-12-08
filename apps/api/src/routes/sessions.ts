@@ -15,7 +15,11 @@ import {
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
 import { UnsupportedLatencyModeError } from "@opengeni/config";
-import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
+import {
+  searchSessionMessagesForSubject,
+  SessionMessageSearchCursorError,
+  withDatabaseQueryCancellation,
+} from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
 import { GoalStoppedWithFailedChatError } from "@opengeni/db";
@@ -1242,188 +1246,205 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions", async (c) => {
     const workspaceId = c.req.param("workspaceId");
+    // First-use authorization may admit a member. Do not cancel that write.
     const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
       workspaceId,
       "sessions:read",
     );
-    const grant = authorization.grant;
-    let authorizationScope;
-    try {
-      authorizationScope = await requireSessionAuthorizationListScope(deps, grant, "http");
-    } catch (error) {
-      throw sessionAuthorizationHttpError(error);
-    }
-    // Console-only command projection shares chat discovery authorization; it
-    // neither adds a command lifecycle nor changes ordinary session responses.
-    if (c.req.query("view") === "running_commands") {
-      const cursor = c.req.query("cursor");
-      if (cursor !== undefined && !z.string().uuid().safeParse(cursor).success)
-        throw new HTTPException(400, { message: "Invalid running command cursor" });
+    const signal = c.req.raw.signal;
+    const readSessionList = async () => {
+      const grant = authorization.grant;
+      let authorizationScope;
       try {
-        return c.json(
-          await listWorkspaceBackgroundCommandsForSubject(
-            db,
-            workspaceId,
-            {
-              subjectId: grant.subjectId,
-              ...(authorizationScope ? { authorizationScope } : {}),
-              personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
-            },
-            cursor,
-          ),
-        );
+        authorizationScope = await requireSessionAuthorizationListScope(deps, grant, "http");
       } catch (error) {
-        if (error instanceof SessionListAccessError)
+        throw sessionAuthorizationHttpError(error);
+      }
+      // Console-only command projection shares chat discovery authorization; it
+      // neither adds a command lifecycle nor changes ordinary session responses.
+      if (c.req.query("view") === "running_commands") {
+        const cursor = c.req.query("cursor");
+        if (cursor !== undefined && !z.string().uuid().safeParse(cursor).success)
+          throw new HTTPException(400, { message: "Invalid running command cursor" });
+        try {
+          return c.json(
+            await listWorkspaceBackgroundCommandsForSubject(
+              db,
+              workspaceId,
+              {
+                subjectId: grant.subjectId,
+                ...(authorizationScope ? { authorizationScope } : {}),
+                personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+              },
+              cursor,
+            ),
+          );
+        } catch (error) {
+          if (error instanceof SessionListAccessError)
+            throw new HTTPException(403, { message: error.message, cause: error });
+          throw error;
+        }
+      }
+      const pageView = c.req.query("view") === "page";
+      const query = sessionListQuery(c.req.query(), pageView);
+      const projection = c.req.query("projection");
+      if (projection !== undefined && projection !== "summary")
+        throw new HTTPException(400, { message: 'projection must be "summary"' });
+      if (projection && !pageView)
+        throw new HTTPException(400, { message: 'summary projection requires view="page"' });
+      const summary = projection === "summary";
+      let page:
+        | SessionListWithoutSkillsResponse
+        | Awaited<ReturnType<typeof listSessionEntriesForSubject>>;
+      try {
+        const listOptions: Parameters<typeof listSessionsForSubject>[2] = {
+          subjectId: grant.subjectId,
+          limit: boundedLimit(query.limit),
+          materializeSnapshot: pageView,
+          ...(query.cursor ? { cursor: query.cursor } : {}),
+          ...(query.search ? { search: query.search } : {}),
+          ...(query.pinsOnly ? { pinsOnly: true } : {}),
+          ...(query.includeTotals ? { includeTotals: true } : {}),
+          ...(query.needsYouOnly ? { needsYouOnly: true } : {}),
+          ...(query.contentArchivedOnly ? { contentArchivedOnly: true } : {}),
+          ...(query.mineOnly ? { mineOnly: true } : {}),
+          ...(query.includePinned === false ? { includePinned: false } : {}),
+          ...(query.archivedOnly ? { archivedOnly: true } : {}),
+          ...(query.sortBy ? { sortBy: query.sortBy } : {}),
+          ...(query.archiveStatus ? { archiveStatus: query.archiveStatus } : {}),
+          ...(query.parentSessionId !== undefined
+            ? { parentSessionId: query.parentSessionId }
+            : {}),
+          ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
+          ...(query.createdBy ? { createdBy: query.createdBy } : {}),
+          ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
+          ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
+          ...(query.createdFrom ? { createdFrom: query.createdFrom } : {}),
+          ...(query.createdBefore ? { createdBefore: query.createdBefore } : {}),
+          ...(query.scopeSubjectId ? { scopeSubjectId: query.scopeSubjectId } : {}),
+          ...(query.sessionIds ? { sessionIds: query.sessionIds } : {}),
+          ...(authorizationScope ? { authorizationScope } : {}),
+          // A managed human's own personal workspace has no membership row, so
+          // the list's removal fence must fall back to the organization-membership
+          // pointer, only with verified native or external owning-user provenance.
+          personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+        };
+        // A compact response never carries Skill folders, so its read leaves them unread.
+        page = summary
+          ? await listSessionEntriesForSubject(db, workspaceId, listOptions)
+          : await listSessionsForSubject(
+              db,
+              workspaceId,
+              listOptions,
+              acceptsCompactSessionResponse(c) ? "omit" : "read",
+            );
+      } catch (error) {
+        if (error instanceof SessionListAccessError) {
           throw new HTTPException(403, { message: error.message, cause: error });
+        }
+        if (error instanceof SessionListCursorExpiredError) {
+          // The caller's short-lived snapshot is no longer usable. Keep this
+          // distinct from auth, network, and validation failures so clients can
+          // rebase a retained continuation exactly once instead of retrying the
+          // expired cursor forever.
+          throw new HTTPException(410, { message: error.message });
+        }
+        if (error instanceof SessionListCursorError) {
+          throw new HTTPException(400, { message: error.message });
+        }
         throw error;
       }
-    }
-    const pageView = c.req.query("view") === "page";
-    const query = sessionListQuery(c.req.query(), pageView);
-    const projection = c.req.query("projection");
-    if (projection !== undefined && projection !== "summary")
-      throw new HTTPException(400, { message: 'projection must be "summary"' });
-    if (projection && !pageView)
-      throw new HTTPException(400, { message: 'summary projection requires view="page"' });
-    const summary = projection === "summary";
-    let page:
-      | SessionListWithoutSkillsResponse
-      | Awaited<ReturnType<typeof listSessionEntriesForSubject>>;
-    try {
-      const listOptions: Parameters<typeof listSessionsForSubject>[2] = {
-        subjectId: grant.subjectId,
-        limit: boundedLimit(query.limit),
-        materializeSnapshot: pageView,
-        ...(query.cursor ? { cursor: query.cursor } : {}),
-        ...(query.search ? { search: query.search } : {}),
-        ...(query.pinsOnly ? { pinsOnly: true } : {}),
-        ...(query.includeTotals ? { includeTotals: true } : {}),
-        ...(query.needsYouOnly ? { needsYouOnly: true } : {}),
-        ...(query.contentArchivedOnly ? { contentArchivedOnly: true } : {}),
-        ...(query.mineOnly ? { mineOnly: true } : {}),
-        ...(query.includePinned === false ? { includePinned: false } : {}),
-        ...(query.archivedOnly ? { archivedOnly: true } : {}),
-        ...(query.sortBy ? { sortBy: query.sortBy } : {}),
-        ...(query.archiveStatus ? { archiveStatus: query.archiveStatus } : {}),
-        ...(query.parentSessionId !== undefined ? { parentSessionId: query.parentSessionId } : {}),
-        ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
-        ...(query.createdBy ? { createdBy: query.createdBy } : {}),
-        ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
-        ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
-        ...(query.createdFrom ? { createdFrom: query.createdFrom } : {}),
-        ...(query.createdBefore ? { createdBefore: query.createdBefore } : {}),
-        ...(query.scopeSubjectId ? { scopeSubjectId: query.scopeSubjectId } : {}),
-        ...(query.sessionIds ? { sessionIds: query.sessionIds } : {}),
-        ...(authorizationScope ? { authorizationScope } : {}),
-        // A managed human's own personal workspace has no membership row, so
-        // the list's removal fence must fall back to the organization-membership
-        // pointer, only with verified native or external owning-user provenance.
-        personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+      // The page body carries this fact directly. Preserve the historical array
+      // body for older clients while still making its older-pin omission visible
+      // to raw HTTP consumers without changing that response shape.
+      c.header("x-opengeni-pinned-truncated", page.pinnedTruncated === true ? "true" : "false");
+      const pageSessionIds = [...page.pinned, ...page.sessions].map((session) => session.id);
+      // The decorations read independent facts about the same page, so they run
+      // together instead of adding one database round trip after another. The
+      // compact projection carries no execution configuration to decorate.
+      const policyRead =
+        "projection" in page
+          ? null
+          : loadEffectivePolicyContext(
+              deps,
+              workspaceId,
+              grant.subjectId,
+              [...page.pinned, ...page.sessions],
+              acceptsCompactSessionResponse(c),
+            );
+      // Its failure is reported below, after the reads before it, as before.
+      void policyRead?.catch(() => undefined);
+      const [commandActivity, scheduleTargets] = await allSettledInOrder([
+        backgroundCommandActivityForSessions(db, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionIds: pageSessionIds,
+        }),
+        sessionScheduleTargetsForGrant(db, grant, workspaceId, pageSessionIds),
+      ] as const);
+      if ("projection" in page) {
+        const decorateEntry = (session: (typeof page.sessions)[number]) => ({
+          ...session,
+          ...sessionAutomationFacts(scheduleTargets, session.id),
+          ...(commandActivity.has(session.id)
+            ? { backgroundCommandActivity: commandActivity.get(session.id)! }
+            : {}),
+        });
+        return c.json({
+          ...page,
+          ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          pinned: page.pinned.map(decorateEntry),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          sessions: page.sessions.map(decorateEntry),
+        });
+      }
+      // The response varies by Accept from the point the policy read used to start.
+      compactSessionResponse(c);
+      const policy = await policyRead;
+      if (!policy) throw new Error("Session list policy context was not loaded");
+      const decorate = (session: SessionWithoutSkills): SessionChatResponse => {
+        const activity = commandActivity.get(session.id);
+        const decorated = {
+          ...session,
+          ...sessionAutomationFacts(scheduleTargets, session.id),
+          ...(activity ? { backgroundCommandActivity: activity } : {}),
+        };
+        return sessionResponse(decorated, policy);
       };
-      // A compact response never carries Skill folders, so its read leaves them unread.
-      page = summary
-        ? await listSessionEntriesForSubject(db, workspaceId, listOptions)
-        : await listSessionsForSubject(
-            db,
-            workspaceId,
-            listOptions,
-            acceptsCompactSessionResponse(c) ? "omit" : "read",
-          );
+      if (pageView) {
+        return c.json({
+          ...page,
+          ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          pinned: page.pinned.map(decorate),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          sessions: page.sessions.map(decorate),
+        });
+      }
+      // Same-major compatibility: listSessions() has historically returned an
+      // array. Preserve that wire shape while adding personal pin metadata/order;
+      // cursor consumers opt into the additive page view. A query flag rather
+      // than a /sessions/page path is deliberate: an older API safely ignores it
+      // and returns its historical array instead of treating "page" as a UUID.
+      return c.json([...page.pinned, ...page.sessions].map(decorate));
+    };
+    try {
+      signal.throwIfAborted();
+      // PostgreSQL joins its protocol cancel before returning the transaction
+      // connection to the pool.
+      const response = await withDatabaseQueryCancellation(db, signal, readSessionList);
+      return signal.aborted ? new Response(null, { status: 499 }) : response;
     } catch (error) {
-      if (error instanceof SessionListAccessError) {
-        throw new HTTPException(403, { message: error.message, cause: error });
-      }
-      if (error instanceof SessionListCursorExpiredError) {
-        // The caller's short-lived snapshot is no longer usable. Keep this
-        // distinct from auth, network, and validation failures so clients can
-        // rebase a retained continuation exactly once instead of retrying the
-        // expired cursor forever.
-        throw new HTTPException(410, { message: error.message });
-      }
-      if (error instanceof SessionListCursorError) {
-        throw new HTTPException(400, { message: error.message });
-      }
+      // A superseded search is a client disconnect, not a server failure.
+      if (signal.aborted) return new Response(null, { status: 499 });
       throw error;
     }
-    // The page body carries this fact directly. Preserve the historical array
-    // body for older clients while still making its older-pin omission visible
-    // to raw HTTP consumers without changing that response shape.
-    c.header("x-opengeni-pinned-truncated", page.pinnedTruncated === true ? "true" : "false");
-    const pageSessionIds = [...page.pinned, ...page.sessions].map((session) => session.id);
-    // The decorations read independent facts about the same page, so they run
-    // together instead of adding one database round trip after another. The
-    // compact projection carries no execution configuration to decorate.
-    const policyRead =
-      "projection" in page
-        ? null
-        : loadEffectivePolicyContext(
-            deps,
-            workspaceId,
-            grant.subjectId,
-            [...page.pinned, ...page.sessions],
-            acceptsCompactSessionResponse(c),
-          );
-    // Its failure is reported below, after the reads before it, as before.
-    void policyRead?.catch(() => undefined);
-    const [commandActivity, scheduleTargets] = await allSettledInOrder([
-      backgroundCommandActivityForSessions(db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sessionIds: pageSessionIds,
-      }),
-      sessionScheduleTargetsForGrant(db, grant, workspaceId, pageSessionIds),
-    ] as const);
-    if ("projection" in page) {
-      const decorateEntry = (session: (typeof page.sessions)[number]) => ({
-        ...session,
-        ...sessionAutomationFacts(scheduleTargets, session.id),
-        ...(commandActivity.has(session.id)
-          ? { backgroundCommandActivity: commandActivity.get(session.id)! }
-          : {}),
-      });
-      return c.json({
-        ...page,
-        ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        pinned: page.pinned.map(decorateEntry),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        sessions: page.sessions.map(decorateEntry),
-      });
-    }
-    // The response varies by Accept from the point the policy read used to start.
-    compactSessionResponse(c);
-    const policy = await policyRead;
-    if (!policy) throw new Error("Session list policy context was not loaded");
-    const decorate = (session: SessionWithoutSkills): SessionChatResponse => {
-      const activity = commandActivity.get(session.id);
-      const decorated = {
-        ...session,
-        ...sessionAutomationFacts(scheduleTargets, session.id),
-        ...(activity ? { backgroundCommandActivity: activity } : {}),
-      };
-      return sessionResponse(decorated, policy);
-    };
-    if (pageView) {
-      return c.json({
-        ...page,
-        ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        pinned: page.pinned.map(decorate),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        sessions: page.sessions.map(decorate),
-      });
-    }
-    // Same-major compatibility: listSessions() has historically returned an
-    // array. Preserve that wire shape while adding personal pin metadata/order;
-    // cursor consumers opt into the additive page view. A query flag rather
-    // than a /sessions/page path is deliberate: an older API safely ignores it
-    // and returns its historical array instead of treating "page" as a UUID.
-    return c.json([...page.pinned, ...page.sessions].map(decorate));
   });
 
   app.get("/v1/workspaces/:workspaceId/agent-topology", async (c) => {
