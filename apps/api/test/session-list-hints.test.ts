@@ -443,13 +443,18 @@ test("app badge changes never become a session-list hint", async () => {
 });
 
 function inboxFixture(
-  options: { minIntervalMs?: number; workspaceId?: string; connectJitterMs?: number } = {},
+  options: {
+    minIntervalMs?: number;
+    workspaceId?: string;
+    connectJitterMs?: number;
+    startDisconnected?: boolean;
+  } = {},
 ) {
   let listener: ((event: SessionListNotification) => void) | undefined;
   const source: SessionListChangeSource = {
     subscribe(fn) {
       listener = fn;
-      fn({ type: "connected" });
+      fn({ type: options.startDisconnected ? "disconnected" : "connected" });
       return () => {
         listener = undefined;
       };
@@ -511,6 +516,16 @@ test("a stream hints its viewer's inbox when it reconnects, as changes while awa
   f.event({ type: "connected" });
   await waitFor(() => f.inbox.length === 1);
   expect(f.inbox[0]!.hint).toEqual({ type: "workspace.inbox.changed", workspaceId: "workspace" });
+  f.stop();
+});
+
+test("a stream opened while nothing listens hints once listening starts", async () => {
+  const f = inboxFixture({ startDisconnected: true });
+  await Bun.sleep(20);
+  expect(f.inbox).toHaveLength(0);
+  // Changes since the app's read went unheard until now.
+  f.event({ type: "connected" });
+  await waitFor(() => f.inbox.length === 1);
   f.stop();
 });
 

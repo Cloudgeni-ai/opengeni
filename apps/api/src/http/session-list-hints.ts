@@ -138,12 +138,13 @@ export function subscribeSessionListHints(options: {
       enqueue(() => emit(available, null));
       // After a lost connection the viewer's inbox may have changed while
       // nothing was listening; spread out, as every stream of every process
-      // reconnects at once. A new stream's app has just read its inbox.
+      // reconnects at once. A new stream's app has just read its inbox, unless
+      // nothing was listening when it opened.
       if (available && connectedBefore)
         scheduleInbox(
           Math.random() * (options.inboxConnectJitterMs ?? INBOX_HINT_CONNECT_JITTER_MS),
         );
-      if (available) connectedBefore = true;
+      connectedBefore = true;
       return;
     }
     const change = event.change;

@@ -304,6 +304,22 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const pushes = await agentPushes(owner);
     expect(pushes.map((push) => push.title)).toEqual(["Deploys OK", "Deploy failed: api"]);
     expect(pushes.every((push) => push.collapseKey === `schedule:${task.id}`)).toBe(true);
+
+    // The history reads only replaced notes, newest first, through the thread index.
+    const plan = await owned!.admin.begin(async (tx) => {
+      await tx`set local enable_seqscan = off`;
+      return await tx<Array<{ "QUERY PLAN": string }>>`
+        explain select replaced.id from opengeni_private.inbox_items replaced
+        where replaced.account_id = ${owner.scope.accountId}
+          and replaced.recipient_subject_id = ${owner.subjectId}
+          and replaced.thread_key = ${`schedule:${task.id}`}
+          and replaced.status = 'resolved'
+          and replaced.superseded_by_item_id is not null
+        order by replaced.created_at desc limit 20`;
+    });
+    expect(plan.map((row) => row["QUERY PLAN"]).join("\n")).toContain(
+      "Index Scan using inbox_items_thread_idx",
+    );
   });
 
   test("one run's notes stay side by side, in its own chat as in a reused one", async () => {
