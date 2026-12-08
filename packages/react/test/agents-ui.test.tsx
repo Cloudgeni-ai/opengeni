@@ -1362,6 +1362,29 @@ const TRIAGE_TEMPLATE = {
   ],
 };
 
+test("a mention trigger says the GitHub App's handle before and after it is turned on", async () => {
+  const agent = makeAgent({ name: "Standup" });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const row = container.querySelector<HTMLElement>(
+    "[data-agent-common-trigger='mentioned_on_pull_request']",
+  )!;
+  expect(row.textContent).toContain("A comment that mentions @opengeni-ai and says “Standup”");
+  await act(async () => row.querySelector<HTMLElement>("[role='switch']")!.click());
+  await flush();
+  expect(container.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
+    "When someone mentions @opengeni-ai and says “Standup” on a pull request",
+  );
+});
+
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
   const agent = makeAgent({
     name: "Triage",

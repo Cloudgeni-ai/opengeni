@@ -36,7 +36,7 @@ import {
   agentTriggerSaveError,
   agentTriggerOnError,
   agentUsesGitHub,
-  mentionHint,
+  suggestionMentionHint,
   type AgentTriggerOffer,
   type AgentTriggerChat,
 } from "./agent-trigger-model";
@@ -298,6 +298,8 @@ export function AgentWhenItWorks({
     }
   };
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
+  // What a pull request comment mentions to start it ("@opengeni-ai").
+  const githubMention = context.githubStatus?.mentionHandle ?? null;
   // A ready-made agent's own suggestions; otherwise (or when its template
   // can't be read) the common triggers it can use. Each is offered until it
   // is set up; none while its template is still being read.
@@ -348,6 +350,7 @@ export function AgentWhenItWorks({
           agentName: agent.name,
           now,
           eventDescription,
+          githubMention,
         });
         const access = agentTriggerAccess(task, viewer);
         const lastRun = lastRuns.get(task.id);
@@ -413,9 +416,8 @@ export function AgentWhenItWorks({
               data-agent-common-trigger={offer.common}
               label={offer.suggestion.name}
               description={
-                offer.common === "mentioned_on_pull_request"
-                  ? mentionHint(agent.name, productName)
-                  : "Suggested"
+                // A ready-made agent's own mention trigger gets the hint too.
+                suggestionMentionHint(offer.suggestion, productName, githubMention) ?? "Suggested"
               }
               control={
                 offer.suggestion.oneClick ? (

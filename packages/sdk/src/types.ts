@@ -11377,6 +11377,11 @@ export type GitHubAppInfo = {
   appId: string | null;
   clientId: string | null;
   appSlug: string | null;
+  /**
+   * What to write in a pull request or issue comment to mention the GitHub
+   * App ("@opengeni-ai"). Null without a configured App. Older servers omit it.
+   */
+  mentionHandle?: string | null | undefined;
   /** Fresh OAuth-first existing-installation discovery and install entry point. */
   installUrl: string | null;
   /** Compatibility alias for installUrl. */

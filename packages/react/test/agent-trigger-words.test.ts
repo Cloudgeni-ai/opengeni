@@ -5,6 +5,7 @@ import {
   agentTriggerAccess,
   agentTriggerConfirmation,
   agentTriggerDetails,
+  agentTriggerOutcomeCards,
   agentTriggerOutcomeSuggestion,
   agentTriggerRepositoriesOf,
   agentTriggerRunsAs,
@@ -81,6 +82,56 @@ test("a trigger reads as a sentence in the catalog's plain words, never its even
   expect(agentTriggerSentence(t, failed, context)).toBe(
     "When an event arrives from This workspace",
   );
+});
+
+test("a mention trigger says the GitHub App's handle, which GitHub neither suggests nor links", () => {
+  const known = { ...context, githubMention: "@opengeni-ai" };
+  // A common trigger names the agent, so the comment has to say its name too.
+  const named = agentTriggerShapeOfSuggestion(agentTriggerOutcomeSuggestion("mentioned", context)!);
+  expect(agentTriggerSentence(t, named, known)).toBe(
+    "When someone mentions @opengeni-ai and says “Bug fixer” on a pull request",
+  );
+  // A ready-made agent's own trigger starts on any mention of the App.
+  const any = agentTriggerShapeOfTask(
+    task({
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["issue_comment.created"],
+            conditions: [
+              { field: "data.issue.pull_request", op: "equals", value: true },
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.repository.full_name", op: "equals", value: "acme/api" },
+            ],
+          },
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request_review_comment.created"],
+            conditions: [
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.repository.full_name", op: "equals", value: "acme/api" },
+            ],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerSentence(t, any, known)).toBe(
+    "When someone mentions @opengeni-ai on a pull request in acme/api",
+  );
+  // Until the handle is known (an older server), the sentence is as before.
+  expect(agentTriggerSentence(t, any, { ...context, githubMention: null })).toBe(
+    "When someone mentions Bug fixer on a pull request in acme/api",
+  );
+  const card = (handle?: string | null) =>
+    agentTriggerOutcomeCards("Bug fixer", handle).find((entry) => entry.value === "mentioned")!
+      .description;
+  expect(card("@opengeni-ai")).toBe(
+    "A comment on a pull request that mentions @opengeni-ai and says “Bug fixer”.",
+  );
+  expect(card()).toBe("A comment on a pull request that says “Bug fixer”.");
 });
 
 test("a schedule trigger names the repository its runs open, and reads it back", () => {
