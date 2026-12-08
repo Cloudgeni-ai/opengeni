@@ -7,6 +7,7 @@ import {
   createDb,
   createScheduledTask,
   deleteScheduledTask,
+  recordOrchestratorPostgresPrimarySeen,
   updateScheduledTask,
   type DbClient,
 } from "@opengeni/db";
@@ -33,7 +34,14 @@ import {
   createScheduledTaskSynchronizer,
   type ScheduledTaskSynchronizer,
 } from "../src/orchestrator/scheduled-task-sync";
-import { runScheduledTaskHandoverSweep } from "../src/orchestrator/scheduled-task-handover";
+import {
+  runScheduledTaskHandoverSweep,
+  startScheduledTaskHandoverSweep,
+} from "../src/orchestrator/scheduled-task-handover";
+import type {
+  ScheduledTaskTemporalPort,
+  TemporalScheduledTaskSchedule,
+} from "../src/orchestrator/scheduled-task-temporal-port";
 import {
   processTemporalScheduleCleanupClaims,
   scheduleCleanupDeleteInput,
@@ -181,6 +189,66 @@ async function claimsRows(ids: string[]): Promise<number> {
     select count(*)::int as n from scheduled_task_orchestration_claims
     where task_id = any(${ids}::uuid[])`;
   return found!.n;
+}
+
+/** An in-memory Temporal Schedule port, for the handover's moves to Temporal. */
+function fakeTemporalPort(
+  options: {
+    upsert?: (task: ScheduledTask) => Promise<void>;
+    list?: () => Promise<TemporalScheduledTaskSchedule[]>;
+  } = {},
+) {
+  const schedules = new Map<string, { createdAtMs: number; paused: boolean }>();
+  const upserts: string[] = [];
+  const port: ScheduledTaskTemporalPort = {
+    withDeadline: async (_deadline, work) => await work(),
+    upsert: async (latest) => {
+      await options.upsert?.(latest);
+      upserts.push(latest.id);
+      schedules.set(latest.temporalScheduleId, {
+        createdAtMs: schedules.get(latest.temporalScheduleId)?.createdAtMs ?? Date.now(),
+        paused: latest.status === "paused",
+      });
+    },
+    remove: async (temporalScheduleId) => {
+      schedules.delete(temporalScheduleId);
+    },
+    describe: async (temporalScheduleId) => {
+      const schedule = schedules.get(temporalScheduleId);
+      if (!schedule) return null;
+      return {
+        paused: schedule.paused,
+        note: null,
+        remainingActions: null,
+        runningActions: 0,
+        lastActionScheduledMs: null,
+        nextActionMs: null,
+        createdAtMs: schedule.createdAtMs,
+        lastUpdatedAtMs: null,
+      };
+    },
+    pause: async () => undefined,
+    backfill: async () => undefined,
+    listScheduledTaskSchedules: async () => (await options.list?.()) ?? [],
+  };
+  return { port, upserts };
+}
+
+/** When a Postgres-primary sweep last refreshed its precedence (ms), or null. */
+async function postgresPrimarySeenAtMs(): Promise<number | null> {
+  const [found] = await shared!.admin<{ ms: number | null }[]>`
+    select (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as ms
+    from orchestrator_cutover_marker`;
+  return found?.ms ?? null;
+}
+
+async function setPostgresPrimarySeenAgo(interval: string | null) {
+  await shared!.admin.unsafe(
+    `insert into orchestrator_cutover_marker as m (singleton, postgres_primary_seen_at)
+     values (true, ${interval === null ? "null" : "now() - $1::interval"})
+     on conflict (singleton) do update set postgres_primary_seen_at = excluded.postgres_primary_seen_at`,
+    interval === null ? [] : [interval],
+  );
 }
 
 describe("Postgres schedule synchronizer", () => {
@@ -419,5 +487,121 @@ describe("Postgres schedule synchronizer", () => {
       where task_id = ${created.id}::uuid`;
     const claimed = await claimDueScheduledTaskFires(client.db, { limit: 500, leaseSeconds: 5 });
     expect(claimed.map((ref) => ref.taskId)).toContain(created.id);
+  });
+});
+
+// Review findings on the handover precedence (review 6232504459): APIs of
+// both primaries run at once during a mixed-primary rollout.
+describe("Postgres-primary precedence over Temporal-primary APIs", () => {
+  const postgresSweep = () =>
+    runScheduledTaskHandoverSweep({
+      db: client!.db,
+      jobs: jobs!,
+      temporal: null,
+      primary: "postgres",
+    });
+
+  test("a Temporal-primary edit between two Postgres sweeps leaves the schedule with Postgres", async () => {
+    if (!client) return;
+    const subject = await task();
+    await sync!.sync(subject);
+    expect((await postgresSweep()).failed).toBe(0);
+    const temporal = fakeTemporalPort();
+    const temporalPrimary = createScheduledTaskSynchronizer({
+      engines: { primary: "temporal", temporal: true, postgres: true },
+      temporalSynchronizer: unusedTemporal,
+      db: client.db,
+      jobs: jobs!,
+      temporal: temporal.port,
+    });
+    await updateScheduledTask(client.db, scope.workspaceId, subject.id, {
+      schedule: { type: "interval", everySeconds: 300 },
+    });
+    await temporalPrimary.sync(subject);
+    // The edit went to the current owner; nothing moved to Temporal.
+    expect(await row(subject)).toMatchObject({
+      backend: "postgres",
+      appliedSchedule: { type: "interval", everySeconds: 300 },
+      handover: null,
+    });
+    expect(temporal.upserts).toEqual([]);
+    expect((await postgresSweep()).failed).toBe(0);
+    expect((await row(subject))?.backend).toBe("postgres");
+  });
+
+  test("a slow Postgres-primary sweep keeps its precedence alive while its pass runs", async () => {
+    if (!client) return;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let listing!: () => void;
+    const listed = new Promise<void>((resolve) => (listing = resolve));
+    // A pass held up listing Temporal schedules, longer than the window below.
+    const slow = fakeTemporalPort({
+      list: async () => {
+        listing();
+        await released;
+        return [];
+      },
+    });
+    const handle = startScheduledTaskHandoverSweep({
+      db: client.db,
+      jobs: jobs!,
+      temporal: slow.port,
+      primary: "postgres",
+      intervalMs: 60_000,
+      primaryHeartbeatMs: 200,
+    });
+    try {
+      await listed;
+      const passStartedAtMs = (await postgresPrimarySeenAtMs())!;
+      await Bun.sleep(1_200);
+      // Same pass, refreshed since it began.
+      expect((await postgresPrimarySeenAtMs())!).toBeGreaterThan(passStartedAtMs + 600);
+      const temporal = fakeTemporalPort();
+      const yielded = await runScheduledTaskHandoverSweep({
+        db: client.db,
+        jobs: jobs!,
+        temporal: temporal.port,
+        primary: "temporal",
+        postgresPrecedenceMs: 600,
+      });
+      expect(yielded).toMatchObject({ yieldedToPostgresPrimary: true, listed: 0 });
+      expect(temporal.upserts).toEqual([]);
+    } finally {
+      release();
+      await handle.close();
+    }
+  });
+
+  test("a running Temporal-primary sweep stops once a Postgres-primary sweep refreshes precedence", async () => {
+    if (!client) return;
+    const subjects = [await task(), await task(), await task()];
+    for (const subject of subjects) await sync!.sync(subject);
+    // A rollback: no Postgres-primary sweep for a long time.
+    await setPostgresPrimarySeenAgo("1 hour");
+    let refreshed = false;
+    // A Postgres-primary API comes back while the first move runs.
+    const temporal = fakeTemporalPort({
+      upsert: async () => {
+        if (refreshed) return;
+        refreshed = true;
+        await recordOrchestratorPostgresPrimarySeen(client!.db);
+      },
+    });
+    const swept = await runScheduledTaskHandoverSweep({
+      db: client.db,
+      jobs: jobs!,
+      temporal: temporal.port,
+      primary: "temporal",
+    });
+    expect(swept.yieldedToPostgresPrimary).toBe(true);
+    expect(swept.failed).toBe(0);
+    // The started move finished; no other one began.
+    expect(temporal.upserts).toHaveLength(1);
+    const owners = await Promise.all(
+      subjects.map(async (subject) => (await row(subject))?.backend),
+    );
+    expect(owners.filter((owner) => owner === "postgres").length).toBeGreaterThanOrEqual(2);
+    await setPostgresPrimarySeenAgo(null);
   });
 });

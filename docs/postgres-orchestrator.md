@@ -221,7 +221,8 @@ These refine §2.1–§2.2 as built (worker W1):
   engines refresh `temporal_engine_seen_at` every 30 s (see §3, drain check);
   running coordinators refresh `coordinator_seen_at` every 15 s; the
   scheduled-task handover sweep of a Postgres-primary API refreshes
-  `postgres_primary_seen_at` on each pass (§2.4, handover precedence).
+  `postgres_primary_seen_at` at the start of each pass and every 30 s while
+  it runs (§2.4, handover precedence).
 - **Coordinator liveness.** An API running the Postgres engine reports
   `opengeni_orchestrator_coordinator_seen_seconds` (-1: never) and logs an
   error every 30 s while due sessions have waited over a minute and no
@@ -437,12 +438,19 @@ would leave Postgres-only installs unable to fire schedules in this one).
   When APIs of both primaries run at once (`OPENGENI_ORCHESTRATOR=postgres`
   on some APIs only, or during the flip, while Temporal-primary APIs of this
   release run the Postgres engine because the marker exists), the Postgres
-  primary takes precedence: each Postgres-primary pass records
-  `postgres_primary_seen_at` in the cutover marker, and a Temporal-primary
-  sweep moves nothing while that is under two minutes old
-  (`POSTGRES_PRIMARY_PRECEDENCE_MS`; it logs once at info when it starts and
-  stops deferring). Without this the two sweeps would move every schedule
-  back and forth on each pass.
+  primary takes precedence. A running Postgres-primary sweep records
+  `postgres_primary_seen_at` in the cutover marker at the start of each pass
+  and every 30 s on its own timer (`POSTGRES_PRIMARY_HEARTBEAT_MS`), so a
+  long pass never looks stopped. While that is under two minutes old
+  (`POSTGRES_PRIMARY_PRECEDENCE_MS`), nothing moves a schedule from Postgres
+  to Temporal: the rule is checked under the task's schedule writer lock
+  before each such move starts (a move already started finishes). A
+  Temporal-primary sweep then moves nothing and stops at the first move that
+  yields, including one already running when a Postgres-primary API comes
+  back; it logs once at info when it starts and stops deferring. A schedule
+  edit or reconciliation on a Temporal-primary API applies the edit to the
+  Postgres row instead of moving the schedule. Without this the two kinds of
+  API would move schedules back and forth on each pass or edit.
 
 ## 3. Cutover and rollback
 
@@ -598,7 +606,8 @@ pending this way.
   `DRAIN=false` until Postgres owns no open work (§1). User schedules move
   back to Temporal once no Postgres-primary API has run a handover pass for
   two minutes (§2.4, handover sweep); until then the Temporal-primary APIs'
-  sweeps defer and the schedules keep firing from Postgres.
+  sweeps defer, their schedule edits apply to the Postgres rows, and the
+  schedules keep firing from Postgres.
 
 **Postgres-owned drain check.** The mirror of the drain check above, for
 leaving the Postgres engine: `opengeni_orchestrator_postgres_owned_work{kind}`,

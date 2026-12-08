@@ -35,6 +35,9 @@ import type { ScheduledTaskTemporalPort } from "./scheduled-task-temporal-port";
  * schedule writer lock, applies the task to its owner: the Temporal Schedule
  * upsert/remove the Temporal synchronizer does, or the Postgres row
  * (process due fires under the old schedule, apply the update, drain).
+ * A Temporal-primary sync does not move a Postgres-owned task while a
+ * Postgres-primary API has precedence (checked under the writer lock, see
+ * postgresPrimaryHasPrecedence): the edit goes to the Postgres row.
  */
 export type ScheduledTaskSynchronizer = {
   sync(

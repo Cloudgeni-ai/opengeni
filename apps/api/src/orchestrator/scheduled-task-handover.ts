@@ -67,6 +67,8 @@ export type ScheduledTaskHandoverContext = {
   /** Null when this process runs no Temporal engine (Postgres-only). */
   temporal: ScheduledTaskTemporalPort | null;
   logger?: Pick<Console, "info" | "warn" | "error">;
+  /** Defaults to POSTGRES_PRIMARY_PRECEDENCE_MS (tests shorten it). */
+  postgresPrecedenceMs?: number;
 };
 
 export type ScheduledTaskHandoverTask = Pick<
@@ -84,8 +86,11 @@ export type ScheduledTaskHandoverResult = {
    *   the current owner. Retry later.
    * - `pending`: a step is unfinished (the Temporal schedule is paused for
    *   the move, or its re-creation is incomplete); retry later.
+   * - `yielded`: a move to Temporal that did not start because a
+   *   Postgres-primary API has precedence (postgresPrimaryHasPrecedence);
+   *   Postgres keeps the schedule and writes go to it.
    */
-  state: "settled" | "deferred" | "pending";
+  state: "settled" | "deferred" | "pending" | "yielded";
 };
 
 const LOCK_TIMEOUT = "5s";
@@ -273,6 +278,10 @@ async function handoverStep(
 
   // Postgres to Temporal.
   if (!row) return stop("temporal", "settled");
+  // Checked under the writer lock before the move starts (a started one
+  // finishes above): while a Postgres-primary API runs, Postgres keeps the
+  // schedule, whether a Temporal-primary sweep or schedule edit asks.
+  if (await postgresPrimaryHasPrecedence(tx, context)) return stop("postgres", "yielded");
   const advance = await advanceScheduledTaskFires({ tx, jobs: context.jobs, row, nowMs });
   if (await scheduledFireRunning(tx, context.jobs, advance.row)) {
     await saveScheduledTaskOrchestration(tx, advance.row);
@@ -464,12 +473,37 @@ export type ScheduledTaskHandoverSweepResult = {
 export const POSTGRES_PRIMARY_PRECEDENCE_MS = 2 * 60_000;
 
 /**
+ * How often a running Postgres-primary handover sweep refreshes
+ * `postgres_primary_seen_at`, on its own timer: a pass can take longer than
+ * the precedence window, and must not look stopped while it runs.
+ */
+export const POSTGRES_PRIMARY_HEARTBEAT_MS = 30_000;
+
+/**
+ * The shared precedence rule: a Postgres-primary sweep refreshed the cutover
+ * marker within the precedence window, so nothing moves a schedule from
+ * Postgres to Temporal (neither a Temporal-primary sweep nor a
+ * Temporal-primary schedule edit).
+ */
+export async function postgresPrimaryHasPrecedence(
+  db: Database,
+  context: Pick<ScheduledTaskHandoverContext, "postgresPrecedenceMs">,
+): Promise<boolean> {
+  return await orchestratorPostgresPrimarySeen(
+    db,
+    context.postgresPrecedenceMs ?? POSTGRES_PRIMARY_PRECEDENCE_MS,
+  );
+}
+
+/**
  * Move every task the other backend owns (and finish unfinished handovers)
  * to `primary`, a page at a time. Transitional and Postgres-only API
  * processes run it on an interval. Tasks with an orchestration row are listed
  * from its content-free claims row; a task Temporal owns without a row yet
  * is found from its Temporal Schedule (transitional mode, Postgres primary).
  * Either way the task itself is read inside its workspace scope.
+ * A Temporal-primary sweep stops at the first move that yields to a
+ * Postgres-primary API (each move checks precedence under its lock).
  */
 export async function runScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
@@ -487,7 +521,7 @@ export async function runScheduledTaskHandoverSweep(
   };
   if (context.primary === "postgres") {
     await recordOrchestratorPostgresPrimarySeen(context.db);
-  } else if (await orchestratorPostgresPrimarySeen(context.db, POSTGRES_PRIMARY_PRECEDENCE_MS)) {
+  } else if (await postgresPrimaryHasPrecedence(context.db, context)) {
     return { ...result, yieldedToPostgresPrimary: true };
   }
   const logger = context.logger ?? console;
@@ -514,6 +548,10 @@ export async function runScheduledTaskHandoverSweep(
         return;
       }
       const moved = await moveScheduledTaskSchedule(context, task, context.primary);
+      if (moved.state === "yielded") {
+        result.yieldedToPostgresPrimary = true;
+        return;
+      }
       result[moved.state] += 1;
     } catch (error) {
       result.failed += 1;
@@ -534,7 +572,10 @@ export async function runScheduledTaskHandoverSweep(
     });
     if (refs.length === 0) break;
     result.listed += refs.length;
-    for (const ref of refs) await move(ref, null);
+    for (const ref of refs) {
+      await move(ref, null);
+      if (result.yieldedToPostgresPrimary) return result;
+    }
     after = refs[refs.length - 1]!.taskId;
     if (refs.length < pageSize) break;
   }
@@ -580,11 +621,16 @@ async function forgetOrphanedScheduledTask(
 
 export type ScheduledTaskHandoverSweepHandle = { close(): Promise<void> };
 
-/** Run the handover sweep every `intervalMs` until closed. */
+/**
+ * Run the handover sweep every `intervalMs` until closed. A Postgres-primary
+ * sweep also refreshes its precedence every `primaryHeartbeatMs`, however
+ * long a pass takes.
+ */
 export function startScheduledTaskHandoverSweep(
   context: ScheduledTaskHandoverContext & {
     primary: ScheduledTaskOrchestrationBackend;
     intervalMs?: number;
+    primaryHeartbeatMs?: number;
   },
 ): ScheduledTaskHandoverSweepHandle {
   const logger = context.logger ?? console;
@@ -593,6 +639,23 @@ export function startScheduledTaskHandoverSweep(
   let yielding = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
+  let beating = false;
+  const heartbeat =
+    context.primary === "postgres"
+      ? setInterval(() => {
+          if (beating || state.closed) return;
+          beating = true;
+          recordOrchestratorPostgresPrimarySeen(context.db)
+            .catch((error: unknown) => {
+              logger.warn("Refreshing the Postgres-primary schedule handover precedence failed", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            })
+            .finally(() => {
+              beating = false;
+            });
+        }, context.primaryHeartbeatMs ?? POSTGRES_PRIMARY_HEARTBEAT_MS)
+      : null;
   const loop = (async () => {
     while (!state.closed) {
       try {
@@ -625,6 +688,7 @@ export function startScheduledTaskHandoverSweep(
   return {
     async close() {
       state.closed = true;
+      if (heartbeat) clearInterval(heartbeat);
       if (timer) clearTimeout(timer);
       (wake as (() => void) | null)?.();
       await loop;
