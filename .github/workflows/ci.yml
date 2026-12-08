@@ -873,6 +873,13 @@ jobs:
       - name: Install dependencies
         run: bun packages/testing/src/acquisition-diagnostics.ts -- bun install --frozen-lockfile
 
+      # Tests that evaluate alert rules use the real promtool; they never
+      # download it themselves.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
+
       - name: Download exact impact plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1720,6 +1727,13 @@ jobs:
               exit 1
             fi
           done
+
+      # Both pinned Prometheus engines, so the alert-rule tests never download
+      # one while they run.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0 promtool-2.55.1
 
       - name: Run deployment tests
         run: |

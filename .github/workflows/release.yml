@@ -705,7 +705,8 @@ jobs:
       contents: write # publish the immutable source-SHA release BOM asset
       packages: write # publish via built-in GitHub auth when GHCR is configured
       actions: read # retrieve only the already-proven candidate artifact
-      id-token: write # mint a short-lived credential when OIDC registry auth is configured
+      id-token: write # mint a short-lived credential when OIDC registry auth is configured; sign the chart attestation
+      attestations: write # record the chart's build provenance attestation
     env:
       OPENGENI_RELEASE_OCI_PREFIX: ${{ vars.OPENGENI_RELEASE_OCI_PREFIX || 'ghcr.io/cloudgeni-ai' }}
       OPENGENI_RELEASE_REGISTRY_AUTH: ${{ vars.OPENGENI_RELEASE_REGISTRY_AUTH || 'github' }}
@@ -884,6 +885,19 @@ jobs:
             echo "$chart_json"
             echo 'RELEASE_CHART_JSON'
           } >> "$GITHUB_OUTPUT"
+
+      # Sigstore keyless build provenance for the exact chart OCI manifest. It
+      # runs on the converged digest whether this attempt pushed the chart or
+      # reconciled an earlier push, and before any BOM or moving alias, so a
+      # failure here leaves aliases and the BOM untouched and a rerun reconciles
+      # the same immutable chart and attests it again. The release images were
+      # attested by the candidate run that built them, by the same digests.
+      - name: Attest the exact official Helm chart artifact
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni
+          subject-digest: ${{ steps.release-chart.outputs.manifest_digest }}
+          push-to-registry: true
 
       # The immutable BOM is the rerun fence for moving image aliases. Exact
       # package and chart versions may already have converged idempotently, but

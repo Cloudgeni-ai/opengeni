@@ -1216,7 +1216,10 @@ describe("Meeting page", () => {
       // The transcript has loaded once the header counts its speakers.
       await waitForText(view.container, "4\u00a0speakers");
       await openTab(view.container, "Transcript");
-      const turns = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
+      const rows = [...view.container.querySelectorAll('ol[aria-label="Transcript"] > li')];
+      // The meeting's two images sit between the turns, at their moments.
+      expect(rows.filter((row) => row.hasAttribute("data-meeting-image")).length).toBe(2);
+      const turns = rows.filter((row) => !row.hasAttribute("data-meeting-image"));
       expect(turns.length).toBeGreaterThan(3);
       for (const turn of turns) {
         // The name once per turn, in the speaker's colour, above one bubble.

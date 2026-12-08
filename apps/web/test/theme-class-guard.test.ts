@@ -80,7 +80,7 @@ async function offenders(globs: string[], theme: Theme): Promise<string[]> {
   const found: string[] = [];
   for (const pattern of globs) {
     for await (const file of new Glob(pattern).scan(repo)) {
-      if (file.includes("visualization-assets")) continue;
+      if (file.includes("visualization-assets") || file.includes("visualization-icons")) continue;
       for (const utility of unknownThemeClasses(await readFile(join(repo, file), "utf8"), theme)) {
         found.push(`${file}: ${utility}`);
       }

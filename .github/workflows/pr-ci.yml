@@ -36,6 +36,7 @@ jobs:
       agent: ${{ steps.identity.outputs.agent }}
       head: ${{ steps.identity.outputs.head }}
       unit_count: ${{ steps.plan.outputs.unit_count }}
+      react_clean: ${{ steps.plan.outputs.react_clean }}
       web_bundle: ${{ steps.plan.outputs.web_bundle }}
       e2e_count: ${{ steps.plan.outputs.e2e_count }}
       e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
@@ -65,6 +66,11 @@ jobs:
           bun scripts/ci/impact.ts --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/pr-impact.json"
           bun scripts/ci/pr-fast-plan.ts --plan "$RUNNER_TEMP/pr-impact.json" --output "$RUNNER_TEMP/pr-plan.json"
           echo "unit_count=$(jq '.unitTests | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          # Batch's whole React warning-free gate runs when the full impacted
+          # set (not the capped unit sample) holds a React test, or a React
+          # test imports a changed file or changed workspace manifest through
+          # a package React does not declare.
+          echo "react_clean=$(jq -n --slurpfile impact "$RUNNER_TEMP/pr-impact.json" --slurpfile pr "$RUNNER_TEMP/pr-plan.json" 'any($impact[0].unitTests[]?; startswith("packages/react/")) or $pr[0].prReactTestReachesChange == true')" >> "$GITHUB_OUTPUT"
           echo "web_bundle=$(jq '.prWebBundle == true' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           # The plan runs the PR head's pr-fast-plan.ts. A head older than the PR
           # browser selection passes Batch's whole impacted set through with no
@@ -150,6 +156,11 @@ jobs:
           NODE_ENV: production
         run: >-
           bash -euo pipefail -c 'bun run --cwd apps/web build && bun run check:web-bundle-budget && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
+      - name: Install pinned test tools
+        if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
       - name: Test every selected unit file
         if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
         env:
@@ -158,6 +169,31 @@ jobs:
           set -euo pipefail
           bun scripts/ci/batch-setup.ts postgres
           bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-plan/pr-plan.json" --shard 0 --shards 1
+
+  # Batch's "React warning-free test gate" (ci.yml test-suite): the same
+  # command over every React unit file, at Batch's test concurrency, whenever
+  # the change impacts a React test. A React warning such as an update not
+  # wrapped in act otherwise fails a whole batch. It runs beside the fast checks.
+  react:
+    name: PR React warning-free tests
+    needs: plan
+    if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OPENGENI_TEST_MAX_CONCURRENCY: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: React warning-free test gate
+        run: bun run test:react:clean
 
   # Batch CI's own E2E and browser jobs, for the impacted subset that
   # pr-fast-plan.ts selects, so a PR's deterministic browser failure is found
@@ -194,7 +230,7 @@ jobs:
 
   ready:
     name: PR CI
-    needs: [plan, fast, e2e, browser, agent]
+    needs: [plan, fast, react, e2e, browser, agent]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -203,6 +239,8 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           FAST: ${{ needs.fast.result }}
+          REACT: ${{ needs.react.result }}
+          REACT_SELECTED: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}
           E2E: ${{ needs.e2e.result }}
           E2E_COUNT: ${{ needs.plan.outputs.e2e_count }}
           BROWSER: ${{ needs.browser.result }}
@@ -213,6 +251,7 @@ jobs:
           set -euo pipefail
           test "$PLAN" = success
           test "$FAST" = success
+          if [ "$REACT_SELECTED" = true ]; then test "$REACT" = success; else test "$REACT" = skipped; fi
           if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi
           if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi
           if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi

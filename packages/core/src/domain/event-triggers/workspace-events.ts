@@ -223,6 +223,9 @@ const RECORDING_TYPES: Record<RecordingEventType, CatalogEntry> = {
   "recording.notes.updated": {
     description: "A meeting's notes were saved, by a person or an agent",
   },
+  "recording.images.updated": {
+    description: "An image was added to a meeting or removed from it",
+  },
   "recording.deleted": {
     description: "A meeting recording was deleted",
   },
@@ -246,6 +249,11 @@ const TYPE_FIELDS: Partial<Record<RecordingEventType, Array<[string, string]>>> 
   "recording.notes.updated": [
     ["data.noteRevision", "The notes' revision; each save adds one"],
     ["data.sessionId", "The chat whose agent saved them; null when a person did"],
+  ],
+  "recording.images.updated": [
+    ["data.imageId", "The image added or removed"],
+    ["data.imageChange", "added or removed"],
+    ["data.imageCount", "How many images the meeting has now"],
   ],
 };
 

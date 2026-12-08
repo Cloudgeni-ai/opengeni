@@ -2467,6 +2467,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "dismissBillingCreditNotification",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
+  },
+  {
     "id": "downloadEditableArtifactMaterialization",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/materializations/:jobId/download",

@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "a6fcbd64cff7fc9e2ced04c03952a26d3a75ef4f600c94adb291d519ee919876"
+      "sha256": "d585e6b430d20e36f1b764ceb8aaf33db71851b19fb57153e5839c9213414105"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
+      "sha256": "7ede19e0456b98f5fca18834e8c84b5040db923cf8f58567ce58b1a77d25c154"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -150,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "8b2e9d169e7b91fac09312054156824da5bc2a44fbbaa642808ab122410e6380"
+      "sha256": "edc3ad8111f837429b926a02b98d84ef9f03a343b28b0a61973720ab003bdfc5"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "ce4ee0caaed450d8304a01eeaf711f0330cd2d6a8c23dc9ab5a339b96b9d433d"
+      "sha256": "9090609d139db821cc433851b776e5e7cdb23efb83de5401e5add5c1c20fffb0"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "4d47e4d8993c28809ba21bd39f042896ddd7ee8e92f44604bf16cff798998375"
+      "sha256": "472b47d60600238692d4ee3e1c72e9c2e75e6207ce780086dde7807bc22d746e"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -213,6 +213,10 @@
     {
       "path": ".github/actions/setup-agent-test-nats/action.yml",
       "sha256": "98f53e5931ddeb517e694afb99b6c4139e61e69b126a275bffbe898b8ca48df8"
+    },
+    {
+      "path": ".github/actions/test-tools/action.yml",
+      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
     }
   ],
   "generatedLocalTargets": [
@@ -1641,13 +1645,25 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "a6364e92b52f4316ff7c9ba4c11266f433b5c3c0e4544ba88a6eff1fe97bdcc5"
+      "sha256": "9151322ca396d1cfd18354317f67796274d50ba46fd1aa0ec2bde86ea43b30ad"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "Install dependencies",
+      "sha256": "64ad1b6c64f322729ffd7088d14544c186ccd1872b3d80ceaa4221484c97fc43"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "React warning-free test gate",
+      "sha256": "c0b739fef8373885332c92b489fb44a1883ac6267270c32371b6a277c70a352f"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
+      "sha256": "cd8ff1fe050bf7190ecec7484e32a995fd17e3b2d8073e8a246d8d6fd2f88e74"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

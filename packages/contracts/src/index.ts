@@ -18349,6 +18349,21 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
      */
     requiresActionSince: z.string().nullable().optional(),
     /**
+     * Only on rows of a list read with `scheduledRuns: "group"`: this row is
+     * the first, in the list's order, of `count` runs of its automation
+     * (chats the scheduler started for `metadata.scheduledTaskId`) that match
+     * the same filters and the caller's access, itself included. The others are not listed; read them
+     * with the `scheduledTaskId` filter. `truncated` makes `count` a lower
+     * bound (counting stops at 100). Omitted by older servers and on rows of
+     * no automation.
+     */
+    scheduledRuns: z
+      .object({
+        count: z.number().int().positive(),
+        truncated: z.literal(true).optional(),
+      })
+      .optional(),
+    /**
      * When the agent started waiting on a connection card (connect, reconnect
      * or more access) in this chat that is still open; null when none is.
      * While the session is idle it needs the person, as an approval does.
@@ -18460,6 +18475,8 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     sortBy: z.enum(["updatedAt", "createdAt", "name", "archivedAt"]).optional(),
     archiveStatus: z.enum(["active", "archived", "all"]).optional(),
     originSiteId: primitives.optionalUuid,
+    /** Receipt for the `scheduledTaskId` filter; older servers ignore the filter. */
+    scheduledTaskId: z.string().optional(),
     /**
      * Receipt for `siteConversations`. `include` lists Site conversations as
      * ordinary rows; `group` keeps them out of the rows and returns
@@ -18470,6 +18487,14 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     siteGroups: z.array(SiteConversationGroup).optional(),
     /** True when Site rows beyond the server bound were omitted. */
     siteGroupsTruncated: z.literal(true).optional(),
+    /**
+     * Receipt for `scheduledRuns: "group"`: runs of one automation that match
+     * the page's filters are one row (its first run in the page's order,
+     * placed by its own sort key, with `scheduledRuns` set), and the cursor
+     * pages by those rows. Absent: every run is its own row, as before (and
+     * from older servers).
+     */
+    scheduledRuns: z.literal("group").optional(),
     /** True when older matching pins were omitted from this bounded page. */
     pinnedTruncated: primitives.optionalBoolean,
     sessions: z.array(Session),
@@ -18533,6 +18558,7 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     archiveVersion: true,
     treeStats: true,
     requiresActionSince: true,
+    scheduledRuns: true,
     awaitingConnectionSince: true,
     admissionBlock: true,
     createdAt: true,
@@ -18540,6 +18566,11 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
   }).extend({
     displayTitle: primitives.string,
     renameSeed: primitives.string,
+    /**
+     * The automation named in `metadata.scheduledTaskId`. On a
+     * `scheduledRuns: "group"` page, set only for chats the scheduler started
+     * for that automation (its runs); null for any other chat.
+     */
     scheduledTaskId: primitives.nullableString,
     siteOrigin: z.object({ siteId: primitives.uuid, title: primitives.string }).nullable(),
     /**
