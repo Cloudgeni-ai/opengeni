@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Context } from "@temporalio/activity";
 import type { ScheduledTask } from "@opengeni/contracts";
@@ -73,7 +74,10 @@ beforeAll(async () => {
   // Another process (the API): it sends jobs, never wakes this process's lanes.
   apiBoss = new PgBoss(orchestratorPgBossOptions({ db: second.db, dbSchema: SCHEMA, role: "api" }));
   await apiBoss.start();
-  apiJobs = new OrchestratorJobs(apiBoss, second.db, { dbSchema: SCHEMA });
+  apiJobs = new OrchestratorJobs(apiBoss, second.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
 }, 300_000);
 
 afterAll(async () => {
@@ -432,6 +436,7 @@ describe("stuck pg-boss jobs", () => {
   const runtimes: PostgresJobsRuntime[] = [];
   const open = async (activities: Record<string, unknown>, idlePollMs: number) => {
     const opened = await openPostgresJobsRuntime({
+      workflows: ORCHESTRATOR_WORKFLOWS,
       settings: { dbSchema: SCHEMA },
       db: first!.db,
       role: "control",

@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import {
@@ -49,8 +50,14 @@ beforeAll(async () => {
   // The API's send-only options.
   boss = new PgBoss(orchestratorPgBossOptions({ db: first.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, first.db, { dbSchema: SCHEMA });
-  secondJobs = new OrchestratorJobs(boss, second.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, first.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  secondJobs = new OrchestratorJobs(boss, second.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
 }, 300_000);
 
 afterAll(async () => {

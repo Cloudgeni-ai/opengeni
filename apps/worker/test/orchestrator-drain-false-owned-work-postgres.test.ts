@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import { orchestratorPostgresOwnedWork } from "@opengeni/orchestrator";
@@ -74,7 +75,10 @@ describe("DRAIN=false with Temporal primary", () => {
       metadata: {},
       createdBy: { kind: "subject", subjectId: scope.subjectId },
     });
-    const jobs = new OrchestratorJobs(boss, db, { dbSchema: SCHEMA });
+    const jobs = new OrchestratorJobs(boss, db, {
+      dbSchema: SCHEMA,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
     // Postgres was primary for a while: the schedule is Postgres-owned.
     await createScheduledTaskSynchronizer({
       engines: { primary: "postgres", temporal: false, postgres: true },

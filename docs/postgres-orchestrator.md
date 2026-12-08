@@ -222,7 +222,7 @@ turn must never run twice and pg-boss has no fencing token (§6).
 - **Steps.** A workflow is a chain of step jobs sharing a `pg:` run id
   (`apps/worker/src/orchestrator/jobs/definitions.ts`). Each step calls the
   same activity function in the activity Context with that call's Temporal
-  options (`ORCHESTRATOR_STEP_POLICIES`), and completes its job and sends the
+  options (`ORCHESTRATOR_STEP_POLICIES` in `@opengeni/core`), and completes its job and sends the
   next in one transaction fenced on job id and attempt. The last job carries
   the outcome that `describe()` reads.
 - **Id reuse.** The singleton key is the workflow id. `ALLOW_DUPLICATE`
@@ -523,12 +523,14 @@ when the Postgres engine runs.
 
 **`@opengeni/orchestrator`: the session engine.**
 
-- `PostgresSessionCoordinator({ db, taskQueue, workflow, activities, notifications, observability, … })`:
+- `PostgresSessionCoordinator({ db, taskQueue, workflow, activities, wakeOutbox, notifications, observability, … })`:
   claims sessions and runs `workflow(host)` for each, with the control
-  `activities` the Temporal worker registers. `start()`, `stop()`,
+  `activities` the Temporal worker registers; `wakeOutbox` names the
+  activity that delivers the workflow-wake outbox. `start()`, `stop()`,
   `status()`; defaults in `ORCHESTRATOR_DEFAULTS`.
-- `PostgresTurnRunner({ db, taskQueue, runTurn, admission, … })`: picks up
-  and runs turns; `fixedTurnAdmission(n)` for a fixed slot count.
+- `PostgresTurnRunner({ db, taskQueue, activities, turn, admission, … })`:
+  picks up and runs turns with the `turn` activity; `fixedTurnAdmission(n)`
+  for a fixed slot count.
 - The workflow contract: `SessionLoopHost<T>` with `counters()`, `wait()`
   (which may park), `control()`, `peek()`, `turn.dispatch/outcome/cancel/processed`,
   `close()` and the re-attached turn; `SessionWorkflowTypes` carries the
@@ -557,10 +559,17 @@ when the Postgres engine runs.
   the statements in `sql.ts`).
 
 **`@opengeni/orchestrator/jobs`: background workflows.**
-`openPostgresJobsRuntime({ definitions, activities, … })` runs the lanes of a
-role; a workflow is `(data) => JobStepDefinition`, built from `next`, `done`,
-`failed`. `OrchestratorJobs` and `createOrchestratorWorkflowFacade` start
-jobs.
+`openPostgresJobsRuntime({ workflows, definitions, activities, … })` runs
+the lanes of a role; a workflow is `(data) => JobStepDefinition`, built from
+`next`, `done`, `failed`. `OrchestratorJobs` and
+`createOrchestratorWorkflowFacade` start jobs. `workflows` is the
+application's catalogue: each workflow type's lane, first step and policy.
+
+The application owns every workflow name and policy: `@opengeni/core`
+(`orchestrator-workflows.ts`) holds `ORCHESTRATOR_WORKFLOWS`,
+`ORCHESTRATOR_STEP_POLICIES`, the turn activity
+(`ORCHESTRATOR_TURN_ACTIVITY`) and the wake dispatcher
+(`ORCHESTRATOR_WAKE_DISPATCHER`), which the API and the worker pass in.
 
 **`@opengeni/orchestrator/schedules`: user schedules.**
 `createScheduledTaskSynchronizer`, `startScheduledTaskTick`,
@@ -573,7 +582,7 @@ jobs.
 | --- | --- |
 | Settings | `packages/config` (`resolveOrchestratorEngines`) |
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
-| Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
+| Workflows on top | `packages/core/src/orchestrator-workflows.ts` (catalogue), `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
 | Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list), `1899_*` (process registry) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |

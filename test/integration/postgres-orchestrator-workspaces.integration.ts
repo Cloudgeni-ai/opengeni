@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
@@ -84,7 +85,10 @@ beforeAll(async () => {
   operator = createDb(shared.adminUrl, { max: 2, searchPath: SCHEMA });
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, client.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   connection = await Connection.connect({ address: temporalAddress });
   temporal = new Client({ connection, namespace: "default" });
   port = createTemporalSchedulePort({

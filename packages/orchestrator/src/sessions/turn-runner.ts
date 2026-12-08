@@ -18,6 +18,7 @@ import {
   createOrchestratorActivityExecution,
   runInOrchestratorActivityContext,
   type OrchestratorActivityExecution,
+  type OrchestratorNamedActivity,
 } from "../activity-context";
 import { defaultOrchestratorOwner } from "./coordinator";
 import { encodeActivityFailure } from "../failure-codec";
@@ -61,8 +62,10 @@ export type PostgresTurnRunnerOptions = {
   db: Database;
   /** Turn queue (`<base>-turns`). */
   taskQueue: string;
-  /** Activities with `runAgentTurn` (the turn worker's activity object). */
+  /** The turn worker's activity object, which has the turn activity. */
   activities: object;
+  /** The turn activity (in `activities`) and the session workflow it runs for. */
+  turn: OrchestratorNamedActivity;
   admission: TurnAdmissionPort;
   notifications?: OrchestratorNotificationSource;
   observability?: OrchestratorObservability;
@@ -389,11 +392,11 @@ export class PostgresTurnRunner {
     turn.execution = createOrchestratorActivityExecution(
       {
         activityId: row.id,
-        activityType: "runAgentTurn",
+        activityType: this.config.turn.activityType,
         taskQueue: row.taskQueue,
         workflowId: row.workflowId,
         workflowRunId: row.workflowRunId,
-        workflowType: "sessionWorkflow",
+        workflowType: this.config.turn.workflowType,
         attempt: 1,
         heartbeatTimeoutMs: this.options.heartbeatTimeoutMs,
         startToCloseTimeoutMs: 30 * 24 * 60 * 60_000,
@@ -408,20 +411,19 @@ export class PostgresTurnRunner {
       },
     );
     this.running.set(row.id, turn);
-    const slot = { permit, slotInfo: { activityType: "runAgentTurn" } };
+    const activityType = this.config.turn.activityType;
+    const slot = { permit, slotInfo: { activityType } };
     this.config.admission.markSlotUsed(slot);
-    const run = this.config.activities as {
-      runAgentTurn?: (input: unknown) => Promise<unknown>;
-    };
+    const runTurn = (this.config.activities as Record<string, unknown>)[activityType] as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined;
     turn.done = (async () => {
       let state: "completed" | "failed" | "cancelled" = "completed";
       let result: unknown;
       let failure: unknown;
       try {
-        if (!run.runAgentTurn) throw new Error("runAgentTurn is not registered on this worker");
-        result = await runInOrchestratorActivityContext(turn.execution, () =>
-          run.runAgentTurn!(start.turn),
-        );
+        if (!runTurn) throw new Error(`${activityType} is not registered on this worker`);
+        result = await runInOrchestratorActivityContext(turn.execution, () => runTurn(start.turn));
       } catch (error) {
         const encoded = encodeActivityFailure(error, {
           cancelRequested: turn.execution.cancelReason() !== undefined,

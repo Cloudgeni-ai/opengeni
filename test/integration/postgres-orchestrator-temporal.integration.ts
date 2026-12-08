@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
@@ -115,7 +116,10 @@ beforeAll(async () => {
   // The API's send-only options.
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, client.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   connection = await Connection.connect({ address: temporalAddress });
   temporal = new Client({ connection, namespace: "default" });
   port = createTemporalSchedulePort({
@@ -637,7 +641,10 @@ suite("user schedules on a freshly migrated database, with Temporal", () => {
     const schema = fresh.shared!.schema;
     freshBoss = new PgBoss(orchestratorPgBossOptions({ db, dbSchema: schema, role: "api" }));
     await freshBoss.start();
-    const freshJobs = new OrchestratorJobs(freshBoss, db, { dbSchema: schema });
+    const freshJobs = new OrchestratorJobs(freshBoss, db, {
+      dbSchema: schema,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
     const access = await bootstrapWorkspace(db, {
       accountExternalSource: "test",
       accountExternalId: crypto.randomUUID(),
@@ -1079,7 +1086,10 @@ suite("in-place activation of a control worker, with Temporal", () => {
       // The Postgres-primary API queued a job before any worker ran the engine.
       apiBoss = new PgBoss(orchestratorPgBossOptions({ db, dbSchema: schema, role: "api" }));
       await apiBoss.start();
-      await new OrchestratorJobs(apiBoss, db, { dbSchema: schema }).startWorkflow({
+      await new OrchestratorJobs(apiBoss, db, {
+        dbSchema: schema,
+        workflows: ORCHESTRATOR_WORKFLOWS,
+      }).startWorkflow({
         workflowType: "siteAuthMaintenanceWorkflow",
         workflowId: `site-auth-maintenance-${crypto.randomUUID()}`,
         input: null,

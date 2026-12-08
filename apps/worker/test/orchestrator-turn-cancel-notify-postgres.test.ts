@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { Context } from "@temporalio/activity";
@@ -142,6 +143,7 @@ async function runningTurn() {
   });
   let started = false;
   const runner = new PostgresTurnRunner({
+    turn: ORCHESTRATOR_TURN_ACTIVITY,
     db,
     taskQueue: TURN_QUEUE,
     activities: {

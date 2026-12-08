@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import {
@@ -2143,6 +2144,7 @@ describe("Postgres orchestrator", () => {
         release = resolve;
       });
       const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
         db,
         taskQueue,
         activities: {

@@ -1,11 +1,5 @@
 import { ApplicationFailure, CancelledFailure } from "@temporalio/activity";
-import {
-  ORCHESTRATOR_STEP_POLICIES,
-  type OrchestratorJobData,
-  type OrchestratorJobs,
-  type OrchestratorStepPolicy,
-  type OrchestratorStepPolicyName,
-} from "../sql/jobs";
+import type { OrchestratorJobData, OrchestratorJobs, OrchestratorStepPolicy } from "../sql/jobs";
 
 /**
  * A job workflow is a chain of steps (docs/postgres-orchestrator.md, "Jobs").
@@ -72,12 +66,12 @@ export type JobStepDefinition = {
 
 export const next = (
   step: string,
-  policy: OrchestratorStepPolicyName | OrchestratorStepPolicy,
+  policy: OrchestratorStepPolicy,
   options: { state?: unknown; input?: unknown; delayMs?: number; extraAttempts?: number } = {},
 ): JobStepOutcome => ({
   kind: "next",
   step,
-  policy: typeof policy === "string" ? ORCHESTRATOR_STEP_POLICIES[policy] : policy,
+  policy,
   ...(options.state !== undefined ? { state: options.state } : {}),
   ...(options.input !== undefined ? { input: options.input } : {}),
   ...(options.delayMs !== undefined && options.delayMs > 0 ? { delayMs: options.delayMs } : {}),

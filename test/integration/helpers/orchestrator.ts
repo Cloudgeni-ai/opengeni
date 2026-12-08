@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS, ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { createDb, type Database } from "@opengeni/db";
@@ -233,13 +234,13 @@ export function postgresTestWorker(
         ...(options.hintClaimJitterMs !== undefined
           ? { hintClaimJitterMs: options.hintClaimJitterMs }
           : {}),
-        wakeOutboxPump: false,
         onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),
       })
     : undefined;
   const runner =
     roles.includes("turn") && runAgentTurn
       ? new PostgresTurnRunner({
+          turn: ORCHESTRATOR_TURN_ACTIVITY,
           db: options.db ?? database.db,
           taskQueue: turnTaskQueue(taskQueue),
           activities: { runAgentTurn },
@@ -480,6 +481,7 @@ export async function postgresJobWorker(
   activities: Record<string, (...args: any[]) => Promise<unknown>>,
 ): Promise<PostgresTestWorker> {
   const runtime = await openPostgresJobsRuntime({
+    workflows: ORCHESTRATOR_WORKFLOWS,
     settings: { dbSchema: "" },
     db: database.db,
     role: "control",
@@ -542,7 +544,10 @@ export async function openPostgresJobClient(
 ): Promise<PostgresJobClient> {
   const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
   await boss.start();
-  const jobs = new OrchestratorJobs(boss, database.db, { dbSchema: "" });
+  const jobs = new OrchestratorJobs(boss, database.db, {
+    dbSchema: "",
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   const facade = createOrchestratorWorkflowFacade(jobs);
   const schema = orchestratorJobsSchema("");
   const workflowTypes = new Map<string, string>();

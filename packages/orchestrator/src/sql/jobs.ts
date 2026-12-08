@@ -112,159 +112,12 @@ export type OrchestratorWorkflowEntry = {
   extraAttempts?: number;
 };
 
-const minutes = (value: number) => value * 60;
-const unlimited = (
-  startToCloseSeconds: number,
-  initialIntervalSeconds = 1,
-  maximumIntervalSeconds = 100 * initialIntervalSeconds,
-  heartbeatSeconds?: number,
-): OrchestratorStepPolicy => ({
-  startToCloseSeconds,
-  maximumAttempts: 0,
-  initialIntervalSeconds,
-  maximumIntervalSeconds,
-  ...(heartbeatSeconds !== undefined ? { heartbeatSeconds } : {}),
-});
-const limited = (
-  maximumAttempts: number,
-  startToCloseSeconds: number,
-  initialIntervalSeconds = 1,
-  maximumIntervalSeconds = 100 * initialIntervalSeconds,
-  heartbeatSeconds?: number,
-): OrchestratorStepPolicy => ({
-  startToCloseSeconds,
-  maximumAttempts,
-  initialIntervalSeconds,
-  maximumIntervalSeconds,
-  ...(heartbeatSeconds !== undefined ? { heartbeatSeconds } : {}),
-});
-
 /**
- * Every Temporal activity option the ported workflows use, by step name, so
- * the worker's step definitions and every starter agree. Values are the
- * proxyActivities options in apps/worker/src/workflows.
+ * Every workflow type the engine can run as jobs, by name. The application
+ * defines it (@opengeni/core ORCHESTRATOR_WORKFLOWS) and passes the same one
+ * to every starter and worker.
  */
-export const ORCHESTRATOR_STEP_POLICIES = {
-  // document-index.ts / activities.ts documentActivity
-  indexDocument: limited(1, minutes(30)),
-  // knowledge-indexing.ts
-  indexKnowledge: limited(1, minutes(5), 1, 100, 60),
-  // account-deletion.ts
-  advanceAccountDeletion: unlimited(90, 10, minutes(5)),
-  // site-auth-maintenance.ts
-  maintainSiteAuth: limited(1, minutes(5), 1, 100, 60),
-  // session-storage.ts
-  maintainSessionStorage: limited(1, minutes(15), 1, 100, 60),
-  archiveIdleSessions: limited(1, minutes(60), 1, 100, 60),
-  // session-title.ts (turn queue)
-  reconcileSessionTitle: limited(3, 60, 1, 10),
-  // transient-object-deletion.ts
-  deleteTransientObjects: limited(50, minutes(2), 30, minutes(60)),
-  // rig-verification.ts
-  verifyRig: limited(1, minutes(15), 1, 100, 10),
-  // video-generation.ts (turn queue)
-  reconcileVideoGeneration: limited(3, minutes(20), 1, 30),
-  // file-upload-reaper.ts: each sweep is one attempt of at most five minutes
-  fileUploadSweep: limited(1, minutes(5)),
-  // browser-deadline-checkpoint.ts
-  listDueBrowserCheckpoints: unlimited(minutes(5), 1, 100, 20),
-  checkpointBrowserBeforeDeadline: unlimited(minutes(25), 1, 30, 20),
-  // workflow-wake.ts
-  dispatchSessionWorkflowWakes: unlimited(minutes(5), 1, 30, 15),
-  maintainSessionWorkflowWakes: unlimited(minutes(5), 1, 30, 60),
-  // scheduled-tasks.ts
-  reserveScheduledTaskStartSlot: limited(2, 10),
-  dispatchScheduledTaskRun: limited(5, minutes(2), 1, 30),
-  recordScheduledTaskDispatchFailure: unlimited(minutes(2)),
-  // session-archive-request.ts
-  stopArchivedSessionWork: unlimited(minutes(2), 5, minutes(2)),
-  storeArchivedSession: limited(30, minutes(30), 15, minutes(5)),
-  restoreArchivedSessions: limited(20, minutes(30), 15, minutes(5)),
-  // org-agent-publish-move.ts
-  orgAgentPublishMove: limited(10, minutes(10), 5, minutes(2)),
-  // recordings.ts
-  transcribeRecordingVersion: limited(6, minutes(12 * 60), 30, minutes(15), minutes(3)),
-  failRecordingTranscript: unlimited(60, 5, minutes(5)),
-  recordingMedia: limited(50, minutes(10), 30, minutes(60), minutes(2)),
-  summarizeImportedRecording: limited(5, minutes(5), 10, minutes(5), minutes(2)),
-  scanRecordingSpeakers: limited(3, minutes(20), 30, minutes(5), minutes(2)),
-  browserRecordingVideo: limited(6, minutes(30), 10, minutes(5), minutes(10)),
-  failBrowserRecording: unlimited(60, 5, minutes(5)),
-  // sandbox-reaper.ts
-  prepareSandboxLeaseSweep: unlimited(minutes(5), 1, 30, 20),
-  drainSandboxLeaseFast: unlimited(minutes(5), 1, 30, 20),
-  drainSandboxLeaseExtended: unlimited(minutes(65), 1, 30, 20),
-  maintainSandboxLeaseSweep: limited(1, minutes(5), 1, 100, 20),
-  listIdleSandboxCheckpoints: limited(3, minutes(5), 1, 30, 20),
-  checkpointIdleSandboxLeaseFast: limited(3, minutes(5), 1, 30, 20),
-  checkpointIdleSandboxLeaseExtended: limited(3, minutes(65), 1, 30, 20),
-  reapSandboxLeases: limited(1, minutes(65)),
-  // Orchestration bookkeeping steps that call no activity.
-  orchestrate: unlimited(60, 1, 30),
-} satisfies Record<string, OrchestratorStepPolicy>;
-export type OrchestratorStepPolicyName = keyof typeof ORCHESTRATOR_STEP_POLICIES;
-
-/** Exact policies are checked against the workflow sources by the worker's job tests. */
-const entry = (
-  lane: OrchestratorJobLane,
-  firstStep: string,
-  policy: OrchestratorStepPolicyName,
-  extraAttempts = 0,
-): OrchestratorWorkflowEntry => ({
-  lane,
-  firstStep,
-  policy: ORCHESTRATOR_STEP_POLICIES[policy],
-  ...(extraAttempts ? { extraAttempts } : {}),
-});
-
-export const ORCHESTRATOR_WORKFLOW_ENTRIES: Record<string, OrchestratorWorkflowEntry> = {
-  accountDeletionWorkflow: entry("control", "advance", "advanceAccountDeletion"),
-  browserDeadlineCheckpointSweepWorkflow: entry("browser", "list", "listDueBrowserCheckpoints"),
-  browserDeadlineCheckpointWorkflow: entry(
-    "browser",
-    "checkpoint",
-    "checkpointBrowserBeforeDeadline",
-  ),
-  documentIndexWorkflow: entry("control", "index", "indexDocument"),
-  fileUploadReaperWorkflow: entry("control", "sweep", "fileUploadSweep"),
-  knowledgeIndexingWorkflow: entry("control", "index", "indexKnowledge"),
-  orgAgentPublishMoveWorkflow: entry("control", "begin", "orgAgentPublishMove"),
-  recordingTranscriptWorkflow: entry("control", "transcribe", "transcribeRecordingVersion", 1),
-  recordingDeletionWorkflow: entry("control", "archive", "recordingMedia"),
-  recordingSpeakerScanWorkflow: entry("control", "scan", "scanRecordingSpeakers", 1),
-  recordingImportedSummaryWorkflow: entry("control", "summarize", "summarizeImportedRecording"),
-  browserRecordingVideoWorkflow: entry("control", "create", "browserRecordingVideo"),
-  rigVerificationWorkflow: entry("control", "verify", "verifyRig"),
-  sandboxReaperWorkflowV2: entry("lifecycle", "prepare", "prepareSandboxLeaseSweep"),
-  sandboxDrainWorkflow: entry("lifecycle", "drain", "drainSandboxLeaseFast"),
-  sandboxReaperMaintenanceWorkflow: entry("lifecycle", "maintain", "maintainSandboxLeaseSweep", 1),
-  sandboxIdleCheckpointSweepWorkflow: entry("lifecycle", "list", "listIdleSandboxCheckpoints"),
-  sandboxIdleCheckpointWorkflow: entry(
-    "lifecycle",
-    "checkpoint",
-    "checkpointIdleSandboxLeaseFast",
-    1,
-  ),
-  sandboxReaperWorkflow: entry("lifecycle", "reap", "reapSandboxLeases"),
-  scheduledTaskFireWorkflow: entry("control", "reserve", "reserveScheduledTaskStartSlot", 1),
-  sessionArchiveRequestWorkflow: entry("control", "stop", "stopArchivedSessionWork"),
-  sessionArchiveRestoreWorkflow: entry("control", "restore", "restoreArchivedSessions"),
-  sessionStorageMaintenanceWorkflow: entry("control", "maintain", "maintainSessionStorage"),
-  sessionTitleWorkflow: entry("turn", "reconcile", "reconcileSessionTitle"),
-  siteAuthMaintenanceWorkflow: entry("control", "maintain", "maintainSiteAuth"),
-  transientObjectDeletionWorkflow: entry("control", "delete", "deleteTransientObjects"),
-  videoGenerationWorkflow: entry("turn", "reconcile", "reconcileVideoGeneration"),
-  sessionWorkflowWakeDispatcherWorkflow: entry(
-    "control",
-    "dispatch",
-    "dispatchSessionWorkflowWakes",
-  ),
-  sessionWorkflowWakeMaintenanceWorkflow: entry(
-    "control",
-    "maintain",
-    "maintainSessionWorkflowWakes",
-  ),
-};
+export type OrchestratorWorkflowCatalogue = Readonly<Record<string, OrchestratorWorkflowEntry>>;
 
 class UnknownOrchestratorWorkflowError extends Error {
   constructor(readonly workflowType: string) {
@@ -273,8 +126,11 @@ class UnknownOrchestratorWorkflowError extends Error {
   }
 }
 
-export function orchestratorWorkflowEntry(workflowType: string): OrchestratorWorkflowEntry {
-  const found = ORCHESTRATOR_WORKFLOW_ENTRIES[workflowType];
+export function orchestratorWorkflowEntry(
+  workflows: OrchestratorWorkflowCatalogue,
+  workflowType: string,
+): OrchestratorWorkflowEntry {
+  const found = workflows[workflowType];
   if (!found) throw new UnknownOrchestratorWorkflowError(workflowType);
   return found;
 }
@@ -456,6 +312,7 @@ export type OrchestratorWorkflowStatus = "RUNNING" | "COMPLETED" | "FAILED";
  */
 export class OrchestratorJobs {
   readonly schema: string;
+  readonly workflows: OrchestratorWorkflowCatalogue;
   private readonly onStarted?: (lane: OrchestratorJobLane, startAfter?: Date) => boolean;
 
   constructor(
@@ -463,6 +320,7 @@ export class OrchestratorJobs {
     readonly db: Database,
     options: {
       dbSchema: string;
+      workflows: OrchestratorWorkflowCatalogue;
       /**
        * A job became available on `lane` (at `startAfter` when it is delayed).
        * Called after the job is committed; a worker process wakes its own lane
@@ -474,6 +332,7 @@ export class OrchestratorJobs {
     },
   ) {
     this.schema = orchestratorJobsSchema(options.dbSchema);
+    this.workflows = options.workflows;
     if (options.onStarted) this.onStarted = options.onStarted;
   }
 
@@ -492,7 +351,7 @@ export class OrchestratorJobs {
    * does not wake the lane itself: call it after that transaction commits.
    */
   nudgeWorkflow(workflowType: string, startAfter?: Date): void {
-    this.started(orchestratorWorkflowEntry(workflowType).lane, startAfter);
+    this.started(orchestratorWorkflowEntry(this.workflows, workflowType).lane, startAfter);
   }
 
   /**
@@ -508,7 +367,7 @@ export class OrchestratorJobs {
     request: OrchestratorWorkflowStart,
     tx?: Database,
   ): Promise<"started" | "already_started"> {
-    const found = orchestratorWorkflowEntry(request.workflowType);
+    const found = orchestratorWorkflowEntry(this.workflows, request.workflowType);
     const policy = request.idReusePolicy ?? "ALLOW_DUPLICATE";
     const send = async (handle: Database) => {
       if (policy === "ALLOW_DUPLICATE_FAILED_ONLY") {
@@ -557,7 +416,7 @@ export class OrchestratorJobs {
   async signalWithStart(
     request: Omit<OrchestratorWorkflowStart, "idReusePolicy">,
   ): Promise<"started" | "coalesced"> {
-    const found = orchestratorWorkflowEntry(request.workflowType);
+    const found = orchestratorWorkflowEntry(this.workflows, request.workflowType);
     const queue = ORCHESTRATOR_JOB_QUEUES[found.lane];
     const started = await this.db.transaction(async (tx) => {
       await tx.execute(

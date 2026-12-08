@@ -59,6 +59,7 @@ export * from "./domain/vaults/external-provider-connections";
 export * from "./domain/vaults/remote-provider-runtime";
 export * from "./domain/vaults/provider-sync";
 export * from "./workflow-wake-contract";
+export * from "./orchestrator-workflows";
 export * from "./user-presence";
 export * from "./product-usage-metrics";
 

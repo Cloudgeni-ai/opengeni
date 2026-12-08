@@ -17,6 +17,9 @@ type MetricMeter = Context["metricMeter"];
  * The Context constructor is an SDK implementation detail of
  * @temporalio/activity; the orchestrator-activity-context test pins it.
  */
+/** An activity of a workflow, by the names its Temporal identity uses. */
+export type OrchestratorNamedActivity = { workflowType: string; activityType: string };
+
 export type OrchestratorCancelReason = "CANCELLED" | "WORKER_SHUTDOWN" | "TIMED_OUT";
 
 export type OrchestratorActivityIdentity = {

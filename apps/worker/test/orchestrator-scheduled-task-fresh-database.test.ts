@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
@@ -45,7 +46,10 @@ beforeAll(async () => {
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, client.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   const access = await bootstrapWorkspace(client.db, {
     accountExternalSource: "test",
     accountExternalId: crypto.randomUUID(),

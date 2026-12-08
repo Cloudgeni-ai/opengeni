@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY, ORCHESTRATOR_WAKE_DISPATCHER } from "@opengeni/core";
 import { Client as TemporalClient, Connection } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -44,11 +45,7 @@ import {
   type OrchestratorProcess,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
-import {
-  databaseListenConnectionFor,
-  dedicatedDatabasePoolFor,
-  type Database,
-} from "@opengeni/db";
+import { databaseListenConnectionFor, dedicatedDatabasePoolFor, type Database } from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -486,7 +483,7 @@ async function createActiveOrchestratorWorkerRuntime(
           maxConcurrentLoops: settings.orchestratorMaxSessionLoops,
           // The Temporal dispatcher workflow delivers the outbox while
           // Temporal is primary.
-          wakeOutboxPump: engines.primary === "postgres",
+          ...(engines.primary === "postgres" ? { wakeOutbox: ORCHESTRATOR_WAKE_DISPATCHER } : {}),
         });
         health = () => coordinator.health();
         return {
@@ -526,6 +523,7 @@ async function createActiveOrchestratorWorkerRuntime(
       }
       const timing = input.shutdownTiming;
       const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
         db: controlDb,
         taskQueue: turnQueue,
         activities,

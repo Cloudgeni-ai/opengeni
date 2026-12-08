@@ -46,6 +46,7 @@ import {
   isEncodedFailure,
   lostTurnActivityFailure,
 } from "../failure-codec";
+import type { OrchestratorNamedActivity } from "../activity-context";
 import type {
   AttachedTurn,
   SessionLoopHost,
@@ -114,8 +115,11 @@ export type PostgresSessionCoordinatorOptions = {
   sweepEveryMs?: number;
   /** Processed turn dispatches are removed this long after their outcome was processed. */
   dispatchRetentionMs?: number;
-  /** Deliver the workflow-wake outbox from this process. */
-  wakeOutboxPump?: boolean;
+  /**
+   * Deliver the workflow-wake outbox from this process: the activity (in
+   * `activities`) and the workflow identity it runs under.
+   */
+  wakeOutbox?: OrchestratorNamedActivity & { workflowId: string };
   /**
    * Upper bound of the random delay before a wake hint triggers a claim
    * (plus up to the same again in proportion to this process's loop load).
@@ -375,7 +379,7 @@ export class PostgresSessionCoordinator {
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
     every(this.options.statusEveryMs, () => void this.reportStatus());
-    if (this.config.wakeOutboxPump !== false && this.activities.dispatchSessionWorkflowWakes) {
+    if (this.wakeOutboxActivity()) {
       every(this.options.wakeOutboxPollMs, () => void this.maybePumpWakeOutbox());
     }
     this.kickClaim();
@@ -602,11 +606,7 @@ export class PostgresSessionCoordinator {
     lastSucceededAtMs: number | null;
   } {
     return {
-      enabled:
-        this.started &&
-        !this.stopping &&
-        this.config.wakeOutboxPump !== false &&
-        this.activities.dispatchSessionWorkflowWakes !== undefined,
+      enabled: this.started && !this.stopping && this.wakeOutboxActivity() !== undefined,
       inFlightSinceMs: this.outboxRunning ? this.outboxPassStartedAtMs : null,
       lastSucceededAtMs: this.outboxSucceededAtMs,
     };
@@ -1083,10 +1083,15 @@ export class PostgresSessionCoordinator {
     }
   }
 
+  private wakeOutboxActivity(): ActivityRecord[string] | undefined {
+    const identity = this.config.wakeOutbox;
+    return identity ? this.activities[identity.activityType] : undefined;
+  }
+
   private pumpWakeOutbox(): Promise<void> {
-    const dispatch = this.activities.dispatchSessionWorkflowWakes;
-    if (!dispatch || this.stopping || this.config.wakeOutboxPump === false)
-      return Promise.resolve();
+    const dispatch = this.wakeOutboxActivity();
+    const identity = this.config.wakeOutbox;
+    if (!dispatch || !identity || this.stopping) return Promise.resolve();
     if (this.outboxRunning) {
       this.outboxAgain = true;
       return this.outboxRunning;
@@ -1105,11 +1110,11 @@ export class PostgresSessionCoordinator {
             { ...CONTROL_ACTIVITY_OPTIONS, startToCloseTimeoutMs: 5 * 60_000, maximumAttempts: 1 },
             {
               activityId: randomUUID(),
-              activityType: "dispatchSessionWorkflowWakes",
+              activityType: identity.activityType,
               taskQueue: this.taskQueue,
-              workflowId: "session-workflow-wake-dispatcher",
+              workflowId: identity.workflowId,
               workflowRunId: `pg:${randomUUID()}`,
-              workflowType: "sessionWorkflowWakeDispatcherWorkflow",
+              workflowType: identity.workflowType,
             },
             this.lifetime.signal,
           );

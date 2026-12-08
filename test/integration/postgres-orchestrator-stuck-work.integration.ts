@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY, ORCHESTRATOR_WAKE_DISPATCHER } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
@@ -774,6 +775,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
       // A live turn worker whose poll effectively never runs: only a NOTIFY
       // makes it pick up.
       const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
         db,
         taskQueue: turnQueue,
         activities,
@@ -785,6 +787,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
         hintPickupJitterMs: 0,
       });
       const other = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
         db,
         taskQueue: turnQueue,
         activities,
@@ -918,6 +921,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
       // A live runner that renews only rarely (it would read the flag at its
       // next renewal), so only the cancel NOTIFY stops the turn promptly.
       const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
         db,
         taskQueue: turnQueue,
         activities: {
@@ -1008,7 +1012,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
           },
         },
         notifications: database.notifications(),
-        wakeOutboxPump: true,
+        wakeOutbox: ORCHESTRATOR_WAKE_DISPATCHER,
         wakeOutboxPollMs: 3_600_000,
         claimPollMs: 3_600_000,
       });

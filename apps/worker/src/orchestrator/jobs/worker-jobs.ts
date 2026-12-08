@@ -1,4 +1,5 @@
 import type { OrchestratorEngines, Settings } from "@opengeni/config";
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Database } from "@opengeni/db";
 import {
   ORCHESTRATOR_JOB_QUEUES,
@@ -51,7 +52,7 @@ export const POSTGRES_INTERNAL_JOB_SCHEDULES = [
 /** Register the internal maintenance crons (idempotent: schedule() upserts by queue and key). */
 export async function registerPostgresInternalSchedules(boss: PgBoss): Promise<void> {
   for (const schedule of POSTGRES_INTERNAL_JOB_SCHEDULES) {
-    const entry = orchestratorWorkflowEntry(schedule.workflowType);
+    const entry = orchestratorWorkflowEntry(ORCHESTRATOR_WORKFLOWS, schedule.workflowType);
     const data: Omit<OrchestratorJobData, "runId"> = {
       workflowType: schedule.workflowType,
       workflowId: schedule.scheduleId,
@@ -71,7 +72,7 @@ export async function registerPostgresInternalSchedules(boss: PgBoss): Promise<v
 /** Remove the internal crons (Temporal is the primary again); in-flight runs finish. */
 export async function unregisterPostgresInternalSchedules(boss: PgBoss): Promise<void> {
   for (const schedule of POSTGRES_INTERNAL_JOB_SCHEDULES) {
-    const entry = orchestratorWorkflowEntry(schedule.workflowType);
+    const entry = orchestratorWorkflowEntry(ORCHESTRATOR_WORKFLOWS, schedule.workflowType);
     await boss.unschedule(ORCHESTRATOR_JOB_QUEUES[entry.lane], schedule.scheduleId);
   }
 }
@@ -126,6 +127,7 @@ export async function openPostgresWorkerJobs(input: {
     settings: input.settings,
     db: input.db,
     role: input.role,
+    workflows: ORCHESTRATOR_WORKFLOWS,
     definitions: jobStepDefinition,
     log,
     ...(input.notifications ? { notifications: input.notifications } : {}),

@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { availableParallelism } from "node:os";
 import postgres from "postgres";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -98,6 +99,7 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
     stop = () => coordinator.shutdown();
   } else {
     const runner = new PostgresTurnRunner({
+      turn: ORCHESTRATOR_TURN_ACTIVITY,
       db: client.db,
       taskQueue: turnTaskQueue(taskQueue),
       notifications,

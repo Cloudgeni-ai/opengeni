@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ApplicationFailure, Context } from "@temporalio/activity";
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
+import { ORCHESTRATOR_STEP_POLICIES, ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
 import {
   createOrchestratorNotificationSource,
@@ -12,15 +13,11 @@ import {
   createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
   ORCHESTRATOR_JOB_QUEUES,
-  ORCHESTRATOR_STEP_POLICIES,
   OrchestratorJobs,
   orchestratorStepJobOptions,
   type OrchestratorStepPolicy,
 } from "@opengeni/orchestrator/jobs";
-import {
-  ORCHESTRATOR_WORKFLOW_ENTRIES,
-  orchestratorJobsSchema,
-} from "@opengeni/orchestrator/testing";
+import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -101,6 +98,7 @@ async function runtime(
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
+    workflows: ORCHESTRATOR_WORKFLOWS,
     settings: { dbSchema: shared!.schema },
     db: client!.db,
     role: options.role ?? "control",
@@ -154,8 +152,8 @@ describe("job model", () => {
     );
     expect(exported.length).toBeGreaterThanOrEqual(29);
     expect([...JOB_WORKFLOW_TYPES].sort()).toEqual([...exported].sort());
-    expect(Object.keys(ORCHESTRATOR_WORKFLOW_ENTRIES).sort()).toEqual([...exported].sort());
-    for (const [type, entry] of Object.entries(ORCHESTRATOR_WORKFLOW_ENTRIES)) {
+    expect(Object.keys(ORCHESTRATOR_WORKFLOWS).sort()).toEqual([...exported].sort());
+    for (const [type, entry] of Object.entries(ORCHESTRATOR_WORKFLOWS)) {
       const steps = JOB_WORKFLOW_DEFINITIONS[type]!;
       expect(steps[entry.firstStep]).toBeDefined();
       // A first step gets an extra attempt exactly when it handles exhaustion
@@ -474,7 +472,10 @@ describe("job engine on PostgreSQL", () => {
       );
       await boss.start();
       const workflow = createOrchestratorWorkflowFacade(
-        new OrchestratorJobs(boss, api.db, { dbSchema: shared!.schema }),
+        new OrchestratorJobs(boss, api.db, {
+          dbSchema: shared!.schema,
+          workflows: ORCHESTRATOR_WORKFLOWS,
+        }),
       );
       for (const documentId of ["api-1", "api-2", "api-3"]) {
         await Bun.sleep(3_500);
@@ -593,7 +594,10 @@ describe("job engine on PostgreSQL", () => {
       role: "api",
     });
     await thief.start();
-    const jobs = new OrchestratorJobs(thief, client!.db, { dbSchema: shared!.schema });
+    const jobs = new OrchestratorJobs(thief, client!.db, {
+      dbSchema: shared!.schema,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
     await jobs.startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
       workflowId,
@@ -640,7 +644,10 @@ describe("job engine on PostgreSQL", () => {
       role: "api",
     });
     await sender.start();
-    const jobs = new OrchestratorJobs(sender, client!.db, { dbSchema: shared!.schema });
+    const jobs = new OrchestratorJobs(sender, client!.db, {
+      dbSchema: shared!.schema,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
     const workflowId = unique("wake-dispatcher");
     const results = await Promise.all(
       Array.from({ length: 5 }, () =>
