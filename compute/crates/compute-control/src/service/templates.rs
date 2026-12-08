@@ -287,25 +287,8 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: &mut Spec,
     ) -> Result<Option<ImageId>, Failure> {
-        if let Some(image) = self.settings.image_named(&spec.image) {
+        if let Some(image) = self.image_ready(&spec.image).await? {
             return Ok(image);
-        }
-        // A new fleet's image of this name is being built: wait for it
-        // rather than refuse a name it will know in minutes.
-        if self.settings.images.building(&spec.image) {
-            tracing::info!(image = %spec.image, "a create waits for its image's first build");
-            return match self
-                .settings
-                .images
-                .built(&spec.image, self.settings.build_within)
-                .await
-            {
-                Some(image) => Ok(image),
-                None => Err(Failure::Unavailable(format!(
-                    "the image {} is still being built for this release",
-                    spec.image
-                ))),
-            };
         }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
             let template = self
@@ -317,6 +300,38 @@ impl<S: Store> Service<S> {
             return Ok(Some(template.image));
         }
         Err(Failure::Invalid(format!("no such image: {}", spec.image)))
+    }
+
+    /// The fleet's image named `name` (`Some(None)` for the hosts' base
+    /// image), once there is one: while a new fleet's image of that name
+    /// is being built for the first time, as soon as it is, waiting up to
+    /// [`crate::service::Settings::build_within`] rather than refuse a
+    /// name the fleet will know in minutes. `None` for a name that is not
+    /// the fleet's, such as a template's.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Unavailable`], tried again, when the build outlasts the
+    /// wait.
+    pub async fn image_ready(&self, name: &str) -> Result<Option<Option<ImageId>>, Failure> {
+        if let Some(image) = self.settings.image_named(name) {
+            return Ok(Some(image));
+        }
+        if !self.settings.images.building(name) {
+            return Ok(None);
+        }
+        tracing::info!(image = %name, "a create waits for its image's first build");
+        match self
+            .settings
+            .images
+            .built(name, self.settings.build_within)
+            .await
+        {
+            Some(image) => Ok(Some(image)),
+            None => Err(Failure::Unavailable(format!(
+                "the image {name} is still being built for this release"
+            ))),
+        }
     }
 
     /// Forgets the captured and built images nothing has used for
