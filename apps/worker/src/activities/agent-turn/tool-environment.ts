@@ -200,6 +200,7 @@ import { loadConfiguredBundledSkills } from "./skill-selection";
 import { guardSkillFilesystem } from "./skill-transfer";
 import { turnCredentialRestriction } from "./credential-restriction";
 import { attemptSecretResolver, type AttemptVaultAccess } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 /**
  * The largest personal SKILL.md the Skill index reads for showing in full: a
@@ -1639,6 +1640,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       ([key, integration]) => [key, integration.definition] as const,
     ),
   );
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
   try {
     eventing.preparedTools = await waitForTurnOperation(
       runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
@@ -1665,19 +1667,22 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
         attemptId: input.attemptId,
         executionGeneration: attempt.executionGeneration,
         subjectId: "worker:first-party-mcp",
-        secretResolver: attemptSecretResolver({
-          db,
-          bus,
-          settings: githubRestMcp.settings,
-          agentConfig: session.agent,
-          vaultAccess: deps.vaultAccess,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: turn.id,
-          attemptId: input.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        }),
+        secretResolver: secretOutputRedaction.wrapResolver(
+          attemptSecretResolver({
+            db,
+            bus,
+            settings: githubRestMcp.settings,
+            agentConfig: session.agent,
+            vaultAccess: deps.vaultAccess,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: turn.id,
+            attemptId: input.attemptId,
+            executionGeneration: attempt.executionGeneration,
+          }),
+        ),
+        toolOutputSecretRedaction: secretOutputRedaction,
         subjectLabel: "Opengeni worker",
         ...(credentialSubjectId ? { credentialSubjectId } : {}),
         initiatingHumanSubjectId: turn.initiatingHumanSubjectId ?? null,
@@ -1865,6 +1870,12 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
       tools.inputWaitYield,
       // Nobody answers an approval here: a call that needs one is refused.
       unattended,
+      // The timeline's copy hides saved secret values; the program reads the real result.
+      async (output, operation) =>
+        await secretOutputRedaction.redact(output, {
+          toolName: operation.identity.toolName,
+          input: operation.arguments,
+        }),
     );
     eventing.codemodeDispatcher.start();
   };

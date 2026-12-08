@@ -7,3 +7,4 @@ export * from "./splice/index";
 export * from "./item-types";
 export * from "./ssh-keys";
 export * from "./cloud-secret-stores";
+export * from "./output-redaction";

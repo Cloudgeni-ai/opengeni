@@ -744,7 +744,22 @@ reviewer's **Review when mentioned on a PR** is one: it listens for
 `pull_request_review_comment.created` whose `data.comment.mentions_app` is
 true (the comment @mentions Opengeni's GitHub App, as `@slug` or
 `@slug[bot]`) and whose `data.comment.author_association` is `OWNER`,
-`MEMBER` or `COLLABORATOR`; the App's own comments never start it. Ready-made agents
+`MEMBER` or `COLLABORATOR`; the App's own comments never start it. GitHub
+neither suggests nor links an App's handle after `@`, so the agent's pages say
+it: `GET /github/app` returns it as `mentionHandle` (`@<slug>`, also in
+platform deployments, where `appSlug` stays null), and a mention trigger reads
+"When someone mentions @opengeni-ai on a pull request", with "and says
+“<agent name>”" when the trigger also needs the name. Without it (an older
+server) the wording names the agent or the product, as before. Once an agent
+has a GitHub trigger, its page's **Repositories** section (`AgentRepositories`)
+lists each repository the workspace's GitHub App installations share (the
+catalog the trigger dialog chooses from) with the switched-on triggers that
+start it there: "Starts when someone mentions @opengeni-ai on a pull request",
+or "Nothing starts it here" when every trigger is narrowed elsewhere or off
+(`agentRepositoryCoverage` applies each trigger's `data.repository.full_name`
+conditions as the server does). A repository the App wasn't given isn't
+listed, because its events never reach the workspace; **Change repositories**
+opens the GitHub connection on Connected tools. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 

@@ -7,7 +7,7 @@ import { LaptopIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useOpenGeniText } from "../../messages/runtime";
 import { defaultThisComputerLabels, type ThisComputerLabels } from "./labels";
-import type { UseThisComputerResult } from "./use-this-computer";
+import { useReadWhileUnknown, type UseThisComputerResult } from "./use-this-computer";
 
 /** What the status pieces show for a computer, in order of what matters. */
 export type ThisComputerView =
@@ -239,7 +239,28 @@ export function ThisComputerPanel({
     if (view !== "ready" && view !== "reconnecting" && view !== "paused" && view !== "finish_setup")
       setConfirmingOff(false);
   }, [view]);
-  if (view === "hidden") return null;
+  useReadWhileUnknown(computer);
+  if (view === "hidden") {
+    if (status !== null) return null;
+    // Before the app's first reading of this computer (the hook keeps reading
+    // until one succeeds): the panel waits in place, its control still coming.
+    return (
+      <section className={["og-tc-panel", className].filter(Boolean).join(" ")} data-view="waiting">
+        <div className="og-tc-panel-row">
+          <span className="og-tc-offer-mark">{icon ?? <LaptopIcon aria-hidden />}</span>
+          <div className="og-tc-panel-text">
+            <p className="og-tc-offer-title">{labels.title}</p>
+            <p className="og-tc-offer-text" role="status">
+              {labels.card.subtitle}
+            </p>
+          </div>
+          <div className="og-tc-panel-actions">
+            <span className="og-tc-spinner" aria-hidden />
+          </div>
+        </div>
+      </section>
+    );
+  }
   const machineName = status?.machineName ?? "";
   const error = thisComputerError(computer, labels);
 

@@ -480,7 +480,11 @@ function AgentForm({
                   label={common.trigger.name}
                   description={
                     common.key === "mentioned_on_pull_request"
-                      ? mentionHint(name.trim() || "its name", productName)
+                      ? mentionHint(
+                          name.trim() || "its name",
+                          productName,
+                          context.githubStatus?.mentionHandle,
+                        )
                       : undefined
                   }
                   control={

@@ -431,13 +431,15 @@ interface AgentListFacts {
   activity: ReadonlyMap<string, AgentActivity>;
   /** Automations here that run without an agent. */
   withoutAgent: number;
+  /** The GitHub App's handle ("@opengeni-ai"), once GitHub's status is read. */
+  githubMention: string | null;
 }
 
 function useAgentListFacts(
   workspaceId: string,
   agents: readonly AgentSummary[] | undefined,
 ): AgentListFacts {
-  const { client } = useAppContext();
+  const { client, githubStatus } = useAppContext();
   const [tasks, setTasks] = useState<ScheduledTask[] | null>(null);
   const [sources, setSources] = useState<EventSource[]>([]);
   useEffect(() => {
@@ -465,7 +467,13 @@ function useAgentListFacts(
   const withoutAgent = (tasks ?? []).filter(
     (task) => !task.agentConfig.agentId && (task.action?.kind ?? "agent_turn") === "agent_turn",
   ).length;
-  return { triggers, sources, activity, withoutAgent };
+  return {
+    triggers,
+    sources,
+    activity,
+    withoutAgent,
+    githubMention: githubStatus?.mentionHandle ?? null,
+  };
 }
 
 /** One agent's row: its status, what starts it and when it last ran. */
@@ -481,6 +489,7 @@ function agentRowFacts(
     agentTriggerSentence(t, agentTriggerShapeOfTask(task, facts.sources), {
       agentName: agent.name,
       now,
+      githubMention: facts.githubMention,
     }),
   );
   return {
