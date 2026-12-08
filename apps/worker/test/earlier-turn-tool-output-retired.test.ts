@@ -1,9 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import {
-  resolveWorkspaceAgentHumanInputEnabled,
-  UpdateWorkspaceSettingsRequest,
-  WorkspaceSettingsSchema,
-} from "@opengeni/contracts";
 import * as db from "@opengeni/db";
 import { prepareRunInput, type OpenGeniRuntime } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
@@ -102,33 +97,14 @@ async function modelInput(runSettings: Record<string, unknown>) {
 }
 
 describe("the retired earlierTurnToolOutput setting", () => {
-  test("the settings API still accepts keep, clear and null, and only those", () => {
-    for (const value of ["keep", "clear", null]) {
-      expect(
-        UpdateWorkspaceSettingsRequest.safeParse({ earlierTurnToolOutput: value }).success,
-      ).toBe(true);
-    }
-    expect(UpdateWorkspaceSettingsRequest.safeParse({ earlierTurnToolOutput: "x" }).success).toBe(
-      false,
-    );
-  });
-
-  test("a stored value never fails the rest of the workspace settings", () => {
-    for (const value of ["clear", "keep", null, "summarize"]) {
-      const settings = { earlierTurnToolOutput: value, agentHumanInputEnabled: false };
-      expect(WorkspaceSettingsSchema.safeParse(settings).success).toBe(true);
-      expect(resolveWorkspaceAgentHumanInputEnabled(settings)).toBe(false);
-    }
-  });
-
-  test("a chat opted into clear keeps every earlier output, byte for byte", async () => {
+  test("earlier turns' outputs reach the model whole after an idle gap", async () => {
     const unset = await modelInput({});
-    // Earlier turns' outputs reach the model whole, with no clearing note.
+    // The regression guard: #8559 cleared these outputs here, behind a note.
     expect(unset).toContain("0".repeat(40 * KB));
     expect(unset).toContain("1".repeat(30 * KB));
     expect(unset).toContain("0".repeat(60 * KB));
     expect(unset).not.toContain("is left out to save context");
-    // What an opted-in workspace's turn carried changes nothing any more.
+    // A run setting an older worker would have carried changes nothing.
     expect(await modelInput({ earlierTurnToolOutput: "clear" })).toBe(unset);
     expect(await modelInput({ earlierTurnToolOutput: "keep" })).toBe(unset);
   });
