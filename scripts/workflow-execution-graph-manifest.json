@@ -150,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "8b2e9d169e7b91fac09312054156824da5bc2a44fbbaa642808ab122410e6380"
+      "sha256": "edc3ad8111f837429b926a02b98d84ef9f03a343b28b0a61973720ab003bdfc5"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "ce4ee0caaed450d8304a01eeaf711f0330cd2d6a8c23dc9ab5a339b96b9d433d"
+      "sha256": "9090609d139db821cc433851b776e5e7cdb23efb83de5401e5add5c1c20fffb0"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "4d47e4d8993c28809ba21bd39f042896ddd7ee8e92f44604bf16cff798998375"
+      "sha256": "472b47d60600238692d4ee3e1c72e9c2e75e6207ce780086dde7807bc22d746e"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
