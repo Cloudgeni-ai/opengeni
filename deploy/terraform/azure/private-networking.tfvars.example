@@ -104,8 +104,9 @@ storage_data_plane_available = false
 #     link_existing_to_virtual_network = false
 #     # Your statement that the AKS nodes resolve these zones through the hub.
 #     # Closing a public endpoint below needs it, because the module does not
-#     # link the zones. A spoke with custom DNS servers needs it even when the
-#     # module links them. Check from a pod first.
+#     # link the zones. A spoke with custom DNS servers, or an existing
+#     # cluster, needs it even when the module links them. Check from a pod
+#     # first.
 #     resolution_confirmed = true
 #     existing_ids = {
 #       postgres  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-dns-example/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"

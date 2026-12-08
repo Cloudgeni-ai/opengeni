@@ -2170,6 +2170,132 @@ run "rejects_the_module_link_check_on_a_network_in_another_subscription" {
   expect_failures = [data.azurerm_virtual_network.existing_for_private_link_dns[0]]
 }
 
+# Running nodes keep the DNS servers they had when they started, so on an
+# existing cluster the network's current setting does not show what they ask.
+# Closing a service that relies on a module link then needs the operator's
+# statement, and the network is not read.
+
+run "rejects_closing_a_service_with_a_module_link_on_an_existing_cluster_without_confirmation" {
+  command   = plan
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled   = true
+      key_vault = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  expect_failures = [azurerm_kubernetes_cluster.this]
+}
+
+run "closing_a_service_with_a_module_link_on_an_existing_cluster_the_operator_confirms" {
+  command   = plan
+  state_key = "existing_private_cluster"
+  providers = {
+    azurerm = azurerm.private_cluster
+  }
+
+  variables {
+    aks_existing_pool = true
+    postgres = {
+      mode = "external"
+    }
+    aks = {
+      node_count           = 4
+      vm_size              = "Standard_D4ds_v4"
+      auto_scaling_enabled = true
+      min_count            = 4
+      max_count            = 8
+      max_pods             = 30
+      os_disk_size_gb      = 128
+      os_disk_type         = "Managed"
+    }
+    aks_rollout = {
+      phase = "bounds"
+      expected_existing = {
+        auto_scaling_enabled = true
+        vm_size              = "Standard_D4ds_v4"
+        max_pods             = 30
+        os_disk_size_gb      = 128
+        os_disk_type         = "Managed"
+      }
+    }
+    private_networking = {
+      enabled   = true
+      key_vault = { public_network_access_enabled = false }
+      virtual_network = {
+        create      = false
+        existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test"
+      }
+      subnets = {
+        aks_nodes = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/aks-nodes"
+        }
+        private_endpoints = {
+          existing_id = "/subscriptions/test/resourceGroups/rg-network-test/providers/Microsoft.Network/virtualNetworks/hub-spoke-test/subnets/private-endpoints"
+        }
+      }
+      private_dns_zones = { resolution_confirmed = true }
+      aks = {
+        nodes_in_virtual_network = true
+        private_cluster_enabled  = true
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      length(data.azurerm_virtual_network.existing_for_private_link_dns) == 0 &&
+      azurerm_key_vault.this.public_network_access_enabled == false
+    )
+    error_message = "On an existing cluster the operator's statement lets the service close, and the network's DNS servers are not read."
+  }
+}
+
 # --- AKS System private DNS on an existing network ---------------------------
 
 run "rejects_the_aks_managed_zone_on_an_existing_network_with_custom_dns" {

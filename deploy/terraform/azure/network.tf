@@ -127,10 +127,17 @@ locals {
     !var.private_networking.private_dns_zones.resolution_confirmed &&
     anytrue([for key, service in local.private_dns_zone_links : !local.public_network_access_enabled[key]])
   )
+
+  # Running VMs keep the DNS servers they had when they started until they
+  # restart, so on an existing cluster the network's current setting does not
+  # show what its nodes ask. The module refuses that case (a precondition on
+  # the cluster in main.tf) and reads the network only for a new cluster, whose
+  # nodes start with the network's current setting.
+  private_link_dns_existing_cluster_unconfirmed = local.private_link_dns_relies_on_existing_network_link && var.aks_existing_pool
 }
 
 data "azurerm_virtual_network" "existing_for_private_link_dns" {
-  count = local.private_link_dns_relies_on_existing_network_link ? 1 : 0
+  count = local.private_link_dns_relies_on_existing_network_link && !var.aks_existing_pool ? 1 : 0
 
   name                = split("/", var.private_networking.virtual_network.existing_id)[8]
   resource_group_name = split("/", var.private_networking.virtual_network.existing_id)[4]
@@ -143,7 +150,7 @@ data "azurerm_virtual_network" "existing_for_private_link_dns" {
 
     postcondition {
       condition     = length(self.dns_servers) == 0
-      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network with custom DNS servers: the nodes ask those servers, not Azure DNS, so the link alone does not make them resolve the zone and the service would resolve to its closed public address. Make the custom DNS servers resolve the privatelink zones (forward them to 168.63.129.16 from a network linked to the zones, or link the zones where the resolver runs), check from a pod that each closed service resolves to a private address, then set private_dns_zones.resolution_confirmed = true."
+      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network with custom DNS servers: the nodes ask those servers, not Azure DNS, so the link alone does not make them resolve the zone and the service would resolve to its closed public address. Make the custom DNS servers forward each closed service's public DNS zone (postgres.database.azure.com, blob.core.windows.net, vault.azure.net, azurecr.io) to an Azure resolver that can see the linked privatelink zones (168.63.129.16 or a DNS private resolver in a network linked to the zones), check from a pod that each closed service resolves to a private address, then set private_dns_zones.resolution_confirmed = true."
     }
   }
 }

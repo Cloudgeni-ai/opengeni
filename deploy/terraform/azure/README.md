@@ -489,7 +489,8 @@ Two things are deliberately explicit:
   confirm that the nodes already resolve the existing zones with
   `private_dns_zones.resolution_confirmed = true` (see "Existing network and
   hub-and-spoke DNS"). On an existing network a module link counts only when
-  the network uses Azure-provided DNS.
+  the network uses Azure-provided DNS and the cluster is new; an existing
+  cluster always needs the confirmation.
 
 Size the node subnet for Azure CNI: every node reserves `max_pods + 1`
 addresses, for the system pool and the optional sandbox pool together, plus
@@ -547,10 +548,23 @@ private_networking = {
   the zone. When a closed service relies on a link the module makes to an
   existing network, and `resolution_confirmed` is not set, the module reads
   the network at plan time and refuses to close the service if the network
-  has custom DNS servers or is in another subscription. Make your DNS servers
-  resolve the `privatelink` zones (forward them to `168.63.129.16` from a
-  network linked to the zones, or link the zones where the resolver runs),
-  check from a pod, then set `private_dns_zones.resolution_confirmed = true`.
+  has custom DNS servers or is in another subscription. Configure your custom
+  DNS servers to forward each closed service's public DNS zone (for
+  PostgreSQL, `postgres.database.azure.com`; also `blob.core.windows.net`,
+  `vault.azure.net` and `azurecr.io`) to an Azure resolver that can see the
+  linked private DNS zone (`168.63.129.16` or a DNS private resolver in a
+  linked network). Forwarding only the `privatelink` zone is not enough:
+  clients ask for the public name, and the private alias is reached only
+  through Azure's answer. Check from a pod, then set
+  `private_dns_zones.resolution_confirmed = true`.
+- On an existing cluster (`aks_existing_pool = true`) the module does not
+  trust the network's current DNS setting: running nodes keep the DNS servers
+  they had when they started until they restart, so a network switched to
+  Azure DNS can still have nodes asking the old servers. Closing a service
+  that relies on a module link to an existing network then always needs
+  `private_dns_zones.resolution_confirmed = true`. Restart or reimage the
+  nodes if the network's DNS servers changed since they started, check from a
+  pod, then set it.
 - Created zones use the Azure public cloud names. For a sovereign cloud, pass
   the zones with that cloud's names through `existing_ids`.
 - The identity that runs Terraform needs permission to join both subnets and
@@ -694,6 +708,10 @@ Among others, the module rejects:
 - at plan time, a closed public endpoint whose zone the module links to an
   existing network with custom DNS servers (or one it cannot read, in another
   subscription), unless `private_dns_zones.resolution_confirmed` is `true`;
+- a closed public endpoint whose zone the module links to an existing network
+  on an existing cluster (`aks_existing_pool = true`), whatever the network's
+  current DNS setting, unless `private_dns_zones.resolution_confirmed` is
+  `true`;
 - a network that is both created and existing, existing subnets inside a
   created network, a subnet that is not part of the given network, missing
   subnets, and one subnet shared by nodes and endpoints;

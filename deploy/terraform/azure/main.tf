@@ -296,6 +296,11 @@ resource "azurerm_kubernetes_cluster" "this" {
       error_message = "private_networking would move the existing AKS cluster to a different node subnet, change whether its API server is private, or change its service range or cluster DNS address, and each of those replaces the cluster. Turning private_networking off for a cluster built in a virtual network does the same. Keep private_networking.aks.nodes_in_virtual_network, the node subnet, private_cluster_enabled, service_cidr, and dns_service_ip equal to the live cluster (leave service_cidr and dns_service_ip unset to keep the live values), or build a new cluster and migrate to it."
     }
 
+    precondition {
+      condition     = !local.private_link_dns_existing_cluster_unconfirmed
+      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network, on an existing AKS cluster: running nodes keep the DNS servers they had when they started until they restart, so the network's current DNS setting does not show whether they resolve the zone through that link. Check from a pod that each closed service resolves to a private address (restart or reimage the nodes first if the network's DNS servers changed since they started), then set private_networking.private_dns_zones.resolution_confirmed = true."
+    }
+
     # The AKS private DNS zone mode is kept from state for an existing cluster
     # (see private_dns_zone_id above). When state holds a mode, a request for
     # the other one is refused rather than silently ignored.

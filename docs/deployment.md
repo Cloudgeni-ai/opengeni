@@ -4752,8 +4752,12 @@ operator confirms with `aks.cluster_reaches_existing_network = true`. With the
 nodes in the network it must also resolve the service's private zone: a zone
 the module links, or an existing zone the operator confirms with
 `private_dns_zones.resolution_confirmed = true`. A link on an existing network
-counts only when that network uses Azure-provided DNS; with custom DNS servers
-the operator confirms resolution the same way.
+counts only when that network uses Azure-provided DNS and the cluster is new;
+with custom DNS servers, or on an existing cluster whose running nodes may
+still use earlier DNS settings, the operator confirms resolution the same way
+(custom DNS servers must forward each service's public zone, such as
+`postgres.database.azure.com`, to an Azure resolver that sees the private
+zone).
 Closing the storage public endpoint breaks every client of signed Blob URLs
 outside the network: browsers, Modal and other remote sandbox backends that
 download file resources and workspace archives, and Connected Machines. It is
