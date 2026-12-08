@@ -701,6 +701,16 @@ export function SessionRoute({
   useEffect(() => keepSessionOpenReads(workspaceId, sessionId), [workspaceId, sessionId]);
   const sessionSeed =
     fetchedSession ?? creationHandoff?.session ?? (loadError ? null : handoffSeed);
+  // The read's active turn ends with its own newer event, as the status does,
+  // so Pause never stays beside "Done". A value of its own, so the session
+  // below changes only when the turn does, not with every timeline update.
+  const activeTurnId = useMemo(
+    () =>
+      sessionSeed
+        ? activeTurnAfterEvents(sessionSeed.activeTurnId, sessionSeed.lastSequence, events)
+        : null,
+    [events, sessionSeed],
+  );
   const session = useMemo(
     () =>
       sessionSeed
@@ -711,17 +721,11 @@ export function SessionRoute({
               (sessionStatusSequence ?? 0) > sessionSeed.lastSequence
                 ? (sessionStatus ?? sessionSeed.status)
                 : sessionSeed.status,
-            // The read's active turn ends with its own newer event, as the
-            // status does, so Pause never stays beside "Done".
-            activeTurnId: activeTurnAfterEvents(
-              sessionSeed.activeTurnId,
-              sessionSeed.lastSequence,
-              events,
-            ),
+            activeTurnId,
             effectiveControl: queue.effectiveControl ?? sessionSeed.effectiveControl,
           }
         : null,
-    [events, queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
+    [activeTurnId, queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
   );
   // Background-tab cue: mark the title when this open session settles for the user.
   useBackgroundAttentionTitle(sessionId, session?.status ?? null);
