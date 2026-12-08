@@ -249,9 +249,10 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
     expect(columns).toStartWith("-- deployment-mode: rolling");
     expect(columns).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER)|INDEX|\bDO\b/i);
-    // Existing rows keep a null `thread_aware`: the default comes after the column.
+    // Existing rows, and rows the previous writer adds before 1938, keep a
+    // null `thread_aware`: the default comes with the new writer.
     expect(columns).not.toMatch(/ADD COLUMN thread_aware boolean DEFAULT/i);
-    expect(columns).toMatch(/ALTER COLUMN thread_aware SET DEFAULT true/);
+    expect(columns).not.toMatch(/thread_aware SET DEFAULT/i);
     const index = await Bun.file(new URL(`../drizzle/${INDEX}`, import.meta.url)).text();
     expect(index.split("\n").slice(0, 3)).toEqual([
       "-- deployment-mode: rolling",
@@ -261,6 +262,7 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect(index).toMatch(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/);
     const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
+    expect(source).toMatch(/ALTER COLUMN thread_aware SET DEFAULT true/);
     expect(source).not.toMatch(/\bDROP\s+(TABLE|COLUMN|FUNCTION|INDEX)\b/i);
     expect(source).not.toMatch(/CREATE\s+(UNIQUE\s+)?INDEX|ADD\s+COLUMN/i);
   });

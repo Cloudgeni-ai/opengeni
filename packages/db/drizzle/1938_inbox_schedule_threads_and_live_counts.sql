@@ -40,6 +40,11 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
+-- Rows written from here on are thread-aware; rows the previous writer added
+-- after 1936 stay null with older ones, so the catch-up below still sees them.
+ALTER TABLE opengeni_private.inbox_items
+  ALTER COLUMN thread_aware SET DEFAULT true;
+
 CREATE OR REPLACE FUNCTION opengeni_private.project_inbox_for_session_event_v1() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path FROM CURRENT

@@ -307,6 +307,10 @@ describe("native push presentation", () => {
     expect(android.android.collapse_key).toBe("schedule:task-1");
     expect(android.data.tag).toBe("schedule:task-1");
     expect(nativeFcmMessage({ token: "fcm-token-123", payload: base }).data.tag).toBeUndefined();
+    // The app learns the thread, so a silent repeat doesn't clear the alert.
+    expect(nativePushData(schedule).thread).toBe("schedule:task-1");
+    expect(JSON.parse(android.data.body!).thread).toBe("schedule:task-1");
+    expect("thread" in nativePushData(base)).toBe(false);
     // Any other push keeps grouping by its chat, and a notice stays on its own.
     expect(nativeApnsGrouping({ ...base, rule: "agent" })).toEqual({
       threadId: base.sessionId,

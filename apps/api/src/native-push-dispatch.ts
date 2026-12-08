@@ -226,6 +226,8 @@ export function nativePushData(payload: NativePushPayload) {
     workspaceId: payload.workspaceId,
     subjectId: payload.subjectId,
     rule: payload.rule,
+    // A schedule's note (1938): the app keeps its alert while the thread is open.
+    ...(payload.collapseKey ? { thread: payload.collapseKey } : {}),
     ...(payload.eventType ? { eventType: payload.eventType } : {}),
     ...(payload.sequence ? { sequence: payload.sequence } : {}),
     ...(payload.callId ? { callId: payload.callId } : {}),

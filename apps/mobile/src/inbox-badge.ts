@@ -3,13 +3,15 @@ import type { InboxEntry } from "@opengeni/sdk";
 /** What a delivered notification says about where it came from. */
 export type DeliveredNotification = {
   identifier: string;
-  data: { sessionId?: string; subjectId?: string; rule?: string } | undefined;
+  data: { sessionId?: string; subjectId?: string; rule?: string; thread?: string } | undefined;
 };
 
 /**
  * The delivered notifications of the active account whose item is no longer
  * open: answered, decided or withdrawn here or anywhere else. Another signed-in
- * account's notifications stay; its inbox isn't the one that was read.
+ * account's notifications stay; its inbox isn't the one that was read. A
+ * schedule's alert stays while its thread has an open note: a repeat that
+ * replaced its note sends no push of its own.
  */
 export function closedNotifications(
   delivered: readonly DeliveredNotification[],
@@ -28,7 +30,13 @@ export function closedNotifications(
           : null;
     if (!kinds) continue;
     const stillOpen = items.some(
-      (item) => item.sessionId === data.sessionId && kinds.includes(item.kind),
+      (item) =>
+        kinds.includes(item.kind) &&
+        (item.sessionId === data.sessionId ||
+          (data.thread !== undefined && item.thread?.key === data.thread) ||
+          // A push sent before it carried its thread: its note is listed.
+          (item.thread?.earlier.some((earlier) => earlier.sessionId === data.sessionId) ??
+            false)),
     );
     if (!stillOpen) closed.push(identifier);
   }

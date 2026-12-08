@@ -2,11 +2,12 @@
 -- Columns for a schedule's inbox thread (1938 writes and reads them).
 --
 -- All nullable and catalog-only; the previous release never reads them.
--- `thread_aware` is added without a default, so every existing row stays
--- null, then gets a default for new rows: it tells a note written before
--- threads apart from a later note that was posted without a turn (for
--- example a schedule's blocker notice), so only the former is matched by
--- 1938's catch-up for notes from before threads.
+-- `thread_aware` is added without a default, so every existing row and every
+-- row the previous writer adds before 1938 stays null; 1938 sets the default
+-- with its writer. It tells a note written before threads apart from a later
+-- note that was posted without a turn (for example a schedule's blocker
+-- notice), so only the former is matched by 1938's catch-up for notes from
+-- before threads.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -18,8 +19,6 @@ ALTER TABLE opengeni_private.inbox_items
   ADD COLUMN thread_run_at timestamptz,
   ADD COLUMN thread_run_id uuid,
   ADD COLUMN thread_aware boolean;
-ALTER TABLE opengeni_private.inbox_items
-  ALTER COLUMN thread_aware SET DEFAULT true;
 COMMENT ON COLUMN opengeni_private.inbox_items.thread_key IS
   'For a notification the recipient''s own schedule posted: schedule:<task id>. Its open notes from other turns are superseded when one opens (1938). Null otherwise.';
 COMMENT ON COLUMN opengeni_private.inbox_items.posted_turn_id IS

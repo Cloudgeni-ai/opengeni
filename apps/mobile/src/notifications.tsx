@@ -65,6 +65,8 @@ export interface PushData {
   eventType?: string;
   /** The session event the push is about; opening lands on it. */
   sequence?: number;
+  /** A schedule's note: the thread whose open note the alert stands for. */
+  thread?: string;
   /**
    * A notice about something other than a chat (such as a subscription
    * account that needs signing in again): the web address a tap opens.

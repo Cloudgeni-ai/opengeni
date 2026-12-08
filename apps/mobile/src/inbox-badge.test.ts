@@ -18,3 +18,36 @@ test("only the active account's notifications whose item closed leave Notificati
     "no account",
   ]);
 });
+
+test("a schedule's alert stays while a silent repeat holds its thread open", () => {
+  const current = {
+    ...item("run-b", "notification"),
+    thread: {
+      key: "schedule:t",
+      earlierCount: 1,
+      earlier: [
+        {
+          id: "a",
+          title: "Report",
+          subtitle: "",
+          sessionId: "run-a",
+          eventSequence: null,
+          createdAt: "2026-12-08T09:00:00.000Z",
+        },
+      ],
+    },
+  } as InboxEntry;
+  const delivered = [
+    { identifier: "run a", data: { sessionId: "run-a", rule: "agent", thread: "schedule:t" } },
+    // From before pushes carried their thread: found in the thread's history.
+    { identifier: "run a, older push", data: { sessionId: "run-a", rule: "agent" } },
+    { identifier: "other schedule", data: { sessionId: "run-x", rule: "agent", thread: "schedule:x" } },
+  ];
+  expect(closedNotifications(delivered, [current], null)).toEqual(["other schedule"]);
+  // Once the thread's note is closed too, the alert goes.
+  expect(closedNotifications(delivered, [], null)).toEqual([
+    "run a",
+    "run a, older push",
+    "other schedule",
+  ]);
+});
