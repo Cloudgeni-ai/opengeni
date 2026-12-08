@@ -15,10 +15,13 @@ the PR instead of failing a batch of PRs:
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
 - React warnings: whenever the change impacts any React unit test (the full
-  impacted set, not the capped sample below), the **PR React warning-free
-  tests** job runs Batch's whole `bun run test:react:clean` gate at Batch's
-  test concurrency, beside the fast checks. A React runtime warning, such as
-  an update not wrapped in `act`, then fails the PR instead of a batch.
+  impacted set, not the capped sample below), or a React unit test imports or
+  names a changed file (the import graph below; React tests also import
+  packages React does not declare, such as `@opengeni/events`), the **PR
+  React warning-free tests** job runs Batch's whole `bun run test:react:clean`
+  gate at Batch's test concurrency, beside the fast checks. A React runtime
+  warning, such as an update not wrapped in `act`, then fails the PR instead
+  of a batch.
 - Unit tests: the PR's own added or changed test files always run (up to 120;
   more get a warning), whatever the plan's mode, so a workflow, root-file or
   dependency-patch change that makes Batch run everything no longer defers

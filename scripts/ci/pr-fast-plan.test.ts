@@ -21,6 +21,8 @@ import {
   estimatedUnitSeconds,
   isHarnessFile,
   isWorkspaceTestSupport,
+  reactCleanUnitFiles,
+  reactTestReachesChange,
   repositoryHelperImports,
   selectPrBrowserE2e,
   selectPrFastPlan,
@@ -29,7 +31,9 @@ import {
   type PrSelectionSignals,
 } from "./pr-fast-plan";
 import { BROWSER_ACCEPTANCE_TESTS, createImpactPlan } from "./impact";
+import { changeDistances, createFileDependencyGraph } from "./test-dependency-graph";
 import { createWorkspaceGraph } from "./workspace";
+import { reactCleanTestPlan } from "../test-react-clean";
 
 const plan = {
   schemaVersion: 1 as const,
@@ -757,3 +761,37 @@ test("helper imports resolve for every curated browser acceptance test", () => {
       expect(existsSync(helper)).toBe(true);
   }
 });
+
+test("PR CI's React gate selection covers the files Batch's React gate runs", () => {
+  // The same files, discovered the same way, as scripts/test-react-clean.ts runs.
+  const gate = reactCleanTestPlan(process.cwd());
+  const gateFiles = Object.values(gate)
+    .flat()
+    .flatMap((task) => task.files);
+  expect([...reactCleanUnitFiles()].sort()).toEqual([...gateFiles].sort());
+  expect(gateFiles.length).toBeGreaterThan(0);
+
+  const reach = (reached: readonly string[]) => ({
+    distance: (path: string) => (reached.includes(path) ? 3 : undefined),
+  });
+  const tests = ["packages/react/test/a.test.tsx", "packages/react/src/b.test.ts"];
+  expect(reactTestReachesChange(tests, reach(["packages/react/src/b.test.ts"]))).toBe(true);
+  expect(reactTestReachesChange(tests, reach(["packages/sdk/test/c.test.ts"]))).toBe(false);
+  // Without graph signals the impact plan alone decides.
+  expect(reactTestReachesChange(tests, undefined)).toBe(false);
+});
+
+test("a React test importing an undeclared workspace package reaches its change", () => {
+  // React tests import @opengeni/events, which @opengeni/react does not
+  // declare, so the impact plan selects no React test for an events change;
+  // Batch's React gate still runs them.
+  const repository = createFileDependencyGraph();
+  const signals = (changed: string[]) => {
+    const distances = changeDistances(repository, changed);
+    return { distance: (path: string) => distances.get(path) };
+  };
+  const react = reactCleanUnitFiles();
+  expect(react).toContain("packages/react/test/timeline-steer-handover-order.test.ts");
+  expect(reactTestReachesChange(react, signals(["packages/events/src/coalesce.ts"]))).toBe(true);
+  expect(reactTestReachesChange(react, signals(["docs/main-ci.md"]))).toBe(false);
+}, 60_000);

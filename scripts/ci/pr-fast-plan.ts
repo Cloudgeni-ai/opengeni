@@ -13,6 +13,7 @@ import { changeDistances, createFileDependencyGraph, importClosure } from "./tes
 import {
   createWorkspaceGraph,
   deterministicShards,
+  discoverTestFiles,
   e2eShardWeights,
   workspaceForPath,
   type WorkspaceGraph,
@@ -763,6 +764,26 @@ export function prSelectionSignals(
   }
 }
 
+/**
+ * Whether any React unit file reaches a changed file through what it imports
+ * or names (the selection signals' dependency graph). PR CI runs Batch's
+ * whole React warning-free gate when this holds or the impact plan selects a
+ * React test: the impact plan follows only declared package dependencies,
+ * and React tests also import workspace packages React does not declare
+ * (such as @opengeni/events), which Batch's gate still runs.
+ */
+export function reactTestReachesChange(
+  reactTests: readonly string[],
+  signals: Pick<PrSelectionSignals, "distance"> | undefined,
+): boolean {
+  return !!signals && reactTests.some((path) => signals.distance(path) !== undefined);
+}
+
+/** The unit files Batch's React warning-free gate runs (scripts/test-react-clean.ts). */
+export function reactCleanUnitFiles(root = process.cwd()): string[] {
+  return discoverTestFiles(root).unit.filter((path) => path.startsWith("packages/react/"));
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.length !== 4 || args[0] !== "--plan" || args[2] !== "--output")
@@ -806,6 +827,7 @@ if (import.meta.main) {
         prBrowserE2e: lanes.summary,
         prE2eMatrix: shardMatrix(lanes.e2eShards),
         prBrowserLaneMatrix: browserLaneMatrix(lanes.browserAcceptanceLanes),
+        prReactTestReachesChange: reactTestReachesChange(reactCleanUnitFiles(), signals),
       },
       null,
       2,

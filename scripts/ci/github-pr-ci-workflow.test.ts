@@ -200,13 +200,19 @@ test("PR runs Batch's whole React warning-free gate whenever a React test is imp
   const checkout = job.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
   expect(checkout.with.ref).toBe("${{ needs.plan.outputs.head }}");
   expect(checkout.with["persist-credentials"]).toBe(false);
-  // Selection reads the full impacted set, not the capped PR unit sample.
+  // Selection reads the full impacted set, not the capped PR unit sample, or
+  // the PR plan's import graph (pr-fast-plan.ts) for React tests that import
+  // a package React does not declare.
   const plan = pr.jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
   expect(plan).toContain(
-    `react_clean=$(jq 'any(.unitTests[]?; startswith("packages/react/"))' "$RUNNER_TEMP/pr-impact.json")`,
+    `react_clean=$(jq -n --slurpfile impact "$RUNNER_TEMP/pr-impact.json" --slurpfile pr "$RUNNER_TEMP/pr-plan.json" 'any($impact[0].unitTests[]?; startswith("packages/react/")) or $pr[0].prReactTestReachesChange == true')`,
+  );
+  expect(plan.indexOf("pr-fast-plan.ts")).toBeLessThan(plan.indexOf("react_clean="));
+  expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
+    "prReactTestReachesChange: reactTestReachesChange(reactCleanUnitFiles(), signals)",
   );
   expect(pr.jobs.plan.outputs.react_clean).toBe("${{ steps.plan.outputs.react_clean }}");
-  // The selection prefix is the gate's own discovery prefix.
+  // The impact selection prefix is the gate's own discovery prefix.
   expect(readFileSync("scripts/test-react-clean.ts", "utf8")).toContain(
     '.filter((path) => path.startsWith("packages/react/"))',
   );
