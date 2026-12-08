@@ -686,6 +686,21 @@ $$;`;
       "hot-table-lock-upgrade",
     ]);
     expect(hotRules(`DO $$ BEGIN ${staticPolicy} ${trigger} END $$;`)).toEqual([]);
+    // SQL kept in a variable may run after anything in the block.
+    for (const assign of [
+      "q text := 'CREATE POLICY p ON sessions USING (true)';",
+      "q text := format($f$CREATE POLICY p ON %I USING (true)$f$, 'sessions');",
+    ])
+      expect(
+        hotRules(
+          `DO $$ DECLARE ${assign} BEGIN CREATE TRIGGER t AFTER INSERT ON sessions FOR EACH ROW EXECUTE FUNCTION f(); EXECUTE q; END $$;`,
+        ),
+      ).toEqual(["hot-table-lock-upgrade"]);
+    expect(
+      hotRules(
+        `DO $$ BEGIN EXECUTE pg_catalog.format('CREATE POLICY p ON %I USING (true)', 'sessions'); ${trigger} END $$;`,
+      ),
+    ).toEqual([]);
   });
 
   test("drops reach the tables their foreign keys and indexes lock", () => {

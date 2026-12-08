@@ -353,12 +353,23 @@ function tableLocks(
     for (let k = from; k < to; k++)
       if (word(ts[k], "REFERENCES")) push(target(k + 1), SHARE_ROW_EXCLUSIVE, "foreign key");
   };
+  // SQL kept in a variable may run anywhere later; count it at the end.
+  const deferred: TableLock[] = [];
   for (let i = 0; i < ts.length; i++) {
-    // Dynamic SQL in a DO block runs where its string appears.
+    // Dynamic SQL in a DO block runs where its string appears when it is the
+    // direct argument of EXECUTE or of format() inside EXECUTE.
     if (procedural && ts[i]!.kind === "literal" && !/^\d/.test(ts[i]!.value)) {
       const text = ts[i]!.dollar ?? ts[i]!.value.replace(/^[eE]?'|'$/g, "").replaceAll("''", "'");
-      if (/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text))
-        locks.push(...tableLocks(tokens(text), false, fallback, schema, true));
+      if (/\b(?:CREATE|ALTER|DROP|LOCK|TRUNCATE|UPDATE|DELETE|INSERT)\b/i.test(text)) {
+        let k = i - 1;
+        if (ts[k]?.value === "(" && word(ts[k - 1], "FORMAT")) {
+          k -= 2;
+          if (ts[k]?.value === "." && word(ts[k - 1], "PG_CATALOG")) k -= 2;
+        }
+        (word(ts[k], "EXECUTE") ? locks : deferred).push(
+          ...tableLocks(tokens(text), false, fallback, schema, true),
+        );
+      }
       continue;
     }
     if (!commandStart(ts, i, procedural)) continue;
@@ -505,7 +516,7 @@ function tableLocks(
             push(relation(ts, k + 1), ROW_SHARE, "SELECT … FOR UPDATE/SHARE", true);
     }
   }
-  return locks;
+  return [...locks, ...deferred];
 }
 
 /** The foreign keys of `table` that ALTER TABLE actions drop, by constraint or column. */
