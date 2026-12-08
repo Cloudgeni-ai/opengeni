@@ -224,6 +224,7 @@ import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
 import { useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
+import { activeTurnAfterEvents } from "../lib/session-active-turn";
 import { FollowUpRepositoryMenuBody } from "../components/follow-up-repository-picker";
 import { MarkdownText } from "../components/markdown";
 import { ModelPicker, type SessionToolSelection } from "../components/pickers";
@@ -702,10 +703,17 @@ export function SessionRoute({
               (sessionStatusSequence ?? 0) > sessionSeed.lastSequence
                 ? (sessionStatus ?? sessionSeed.status)
                 : sessionSeed.status,
+            // The read's active turn ends with its own newer event, as the
+            // status does, so Pause never stays beside "Done".
+            activeTurnId: activeTurnAfterEvents(
+              sessionSeed.activeTurnId,
+              sessionSeed.lastSequence,
+              events,
+            ),
             effectiveControl: queue.effectiveControl ?? sessionSeed.effectiveControl,
           }
         : null,
-    [queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
+    [events, queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
   );
   // Background-tab cue: mark the title when this open session settles for the user.
   useBackgroundAttentionTitle(sessionId, session?.status ?? null);
