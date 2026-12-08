@@ -655,10 +655,11 @@ fn spec() -> VmSpec {
     }
 }
 
-/// The host gets back what the guest frees on a disk it may write; a
-/// read-only drive takes no discard, which Firecracker refuses for one.
+/// The host gets back what the guest frees on a disk it may write, and the
+/// guest's flushes reach the host's disk; a read-only drive takes no
+/// discard, which Firecracker refuses for one, and has nothing to flush.
 #[test]
-fn writable_drives_take_the_guests_discards() {
+fn writable_drives_take_the_guests_discards_and_flushes() {
     let mut drive = Drive {
         id: "rootfs".into(),
         path: "/lab/vm/firecracker/a/root/rootfs.ext4".into(),
@@ -673,6 +674,7 @@ fn writable_drives_take_the_guests_discards() {
             "path_on_host": "/rootfs.ext4",
             "is_root_device": true,
             "is_read_only": false,
+            "cache_type": "Writeback",
             "discard": true,
         })
     );
@@ -680,6 +682,7 @@ fn writable_drives_take_the_guests_discards() {
     let config = drive_config(&drive, Path::new("/rootfs.ext4"));
     assert_eq!(config["is_read_only"], true);
     assert_eq!(config["discard"], false);
+    assert_eq!(config["cache_type"], "Unsafe");
 }
 
 #[test]

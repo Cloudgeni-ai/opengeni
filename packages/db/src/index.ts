@@ -733,6 +733,12 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  claimScheduledTaskFire,
+  markScheduledTaskTemporalSpecSynced,
+  SCHEDULED_TASK_TEMPORAL_SPEC_REFRESH_MS,
+  type ScheduledTaskFireClaim,
+} from "./scheduled-task-fire-state";
 export * from "./scheduled-human-wait";
 import {
   CODEX_CAPACITY_RECOVERY_KEY,
@@ -1210,6 +1216,7 @@ import {
   VERCEL_AI_GATEWAY_CREDENTIAL_OPERATION_ID_METADATA_KEY,
 } from "@opengeni/contracts";
 import {
+  admitSandboxCreate,
   environmentsEncryptionKeyBytes,
   sandboxPlanLimitForStanding,
   sandboxPlanTierUnpaid,
@@ -1224,6 +1231,8 @@ import {
   WORKSPACE_OPPER_CONNECTION_ROLE,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
   VERCEL_AI_GATEWAY_CONNECTION_ROLE,
+  type SandboxComputePolicy,
+  type SandboxCreateAdmission,
   type SandboxFleetLimits,
   type SandboxPlanLimit,
   type SandboxPlanLimits,
@@ -1566,6 +1575,7 @@ export * from "./oauth-grant-siblings";
 import { oauthGrantReauthSiblings } from "./oauth-grant-siblings";
 export * from "./organization-membership-backfill";
 export * from "./connection-tenancy-backfill";
+export * from "./connection-oauth-client";
 export * from "./generated-images";
 export * from "./model-call-credit-holds";
 export * from "./slack-user-link-access";
@@ -1803,6 +1813,7 @@ import {
   type ConnectionTokenResolverOptions,
 } from "./connection-token-resolver";
 import { resolveAcceptedConnectionUse } from "./connection-authority";
+import { parseConnectionOAuthClient, type ConnectionOAuthClient } from "./connection-oauth-client";
 
 function parsedPersonalConnectionDelegations(
   value: unknown,
@@ -8358,6 +8369,11 @@ export type CreateConnectionInput = {
   accountIdentityKey?: string | null;
   /** The person's own name for the connection (already normalized). */
   label?: string | null;
+  /**
+   * OAuth connections: the client their refresh authenticates with. Only the
+   * server's own connect flows pass it; see connection-oauth-client.ts.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   createdBySubjectId?: string | null;
   updatedBySubjectId?: string | null;
 };
@@ -8446,6 +8462,12 @@ export type UpdateConnectionInput = {
   vouchedAccountIdentityKey?: string | null;
   /** Rename: display only, so it changes neither `version` nor authority. */
   label?: string | null;
+  /**
+   * The OAuth client the credential refreshes with (connection-oauth-client.ts).
+   * Undefined keeps the stored one, unless the update replaces the credential:
+   * a credential the writer did not bind to a client loses the binding.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
   updatedBySubjectId?: string | null;
 };
 
@@ -14083,6 +14105,7 @@ async function createConnectionInScope(
       metadata: input.metadata ?? {},
       accountIdentityKey: input.accountIdentityKey ?? null,
       label: input.label ?? null,
+      oauthClient: input.oauthClient ?? null,
       createdBySubjectId: input.createdBySubjectId ?? null,
       updatedBySubjectId: input.updatedBySubjectId ?? input.createdBySubjectId ?? null,
     })
@@ -14834,6 +14857,7 @@ export async function persistProviderOAuthConnection(
           accountIdentityKey,
           // Matched on the same provider principal: the same account.
           previousAccountIdentityKey: accountIdentityKey,
+          ...(input.oauthClient !== undefined ? { oauthClient: input.oauthClient } : {}),
           metadata: {
             ...existing.metadata,
             ...(input.metadata ?? {}),
@@ -15062,6 +15086,11 @@ async function updateConnectionInScope(
         ? { accountIdentityKey: null }
         : {}),
     ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.oauthClient !== undefined
+      ? { oauthClient: input.oauthClient }
+      : input.credentialEncrypted !== undefined
+        ? { oauthClient: null }
+        : {}),
     ...(input.updatedBySubjectId !== undefined
       ? { updatedBySubjectId: input.updatedBySubjectId }
       : {}),
@@ -19302,6 +19331,7 @@ export async function loadConnectionCredentialForBroker(
         authorityGeneration: row.authorityGeneration,
         metadata: row.metadata,
         lastError: row.lastError,
+        oauthClient: parseConnectionOAuthClient(row.oauthClient),
       };
     },
   );
@@ -38667,6 +38697,7 @@ async function sessionListTotalsInScope(
   workspaceId: string,
   options: ListSessionsForSubjectOptions,
   withSiteRows = false,
+  openingSearch?: SQL,
 ): Promise<SessionListTotals & { sites: SiteConversationGroup[]; sitesTruncated: boolean }> {
   const archiveStatus = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
   // A grouped rail counts Site conversations in its project totals and gets
@@ -38691,13 +38722,16 @@ async function sessionListTotalsInScope(
     !options.authorizationScope?.agentAccessViewer;
   const rootFilters = and(
     eq(schema.sessions.workspaceId, workspaceId),
-    ...sessionFilters({
-      ...options,
-      ...(siteConversations ? { siteConversations } : {}),
-      parentSessionId: null,
-      needsYouOnly: false,
-      archiveStatus: "all",
-    }),
+    ...sessionFilters(
+      {
+        ...options,
+        ...(siteConversations ? { siteConversations } : {}),
+        parentSessionId: null,
+        needsYouOnly: false,
+        archiveStatus: "all",
+      },
+      openingSearch,
+    ),
     ...(archiveStatus === "all"
       ? []
       : [
@@ -39139,6 +39173,7 @@ function sessionFilters(
     | "mineOnly"
     | "sessionIds"
   >,
+  openingSearch?: SQL,
 ): SQL[] {
   const filters: SQL[] = [
     sql`not exists (
@@ -39208,14 +39243,9 @@ function sessionFilters(
   // Every word must appear in the title or the first message, in any order, so
   // "deploy fix" finds "Fix the deploy script". Words are literal,
   // case-insensitive substrings rather than user-authored SQL globbing.
+  if (openingSearch) filters.push(openingSearch);
   for (const word of sessionSearchWords(options.search)) {
-    // PostgreSQL LIKE uses backslash as its default escape. Escape it first so
-    // a literal trailing slash cannot consume our surrounding wildcard; then
-    // escape the two wildcard metacharacters.
-    const pattern = `%${word
-      .replaceAll("\\", "\\\\")
-      .replaceAll("%", "\\%")
-      .replaceAll("_", "\\_")}%`;
+    const pattern = sessionSearchPattern(word);
     filters.push(
       or(ilike(schema.sessions.title, pattern), ilike(schema.sessions.initialMessage, pattern))!,
     );
@@ -39428,6 +39458,49 @@ function sessionParentFilter(parentSessionId: string | null | undefined): string
 /** The words of a chat title search; a long query keeps its first eight words. */
 function sessionSearchWords(search: string | undefined): string[] {
   return [...new Set((search ?? "").trim().split(/\s+/).filter(Boolean))].slice(0, 8);
+}
+
+function sessionSearchPattern(word: string): string {
+  // Backslash is PostgreSQL LIKE's escape character. Escape it first so a
+  // literal trailing backslash cannot consume the surrounding wildcard.
+  return `%${word.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`;
+}
+
+function sessionOpeningSearchCandidate(words: string[]): string | undefined {
+  // Native pg_trgm needs a usable trigram to avoid a whole-index scan.
+  // Prefer the word with the longest alphanumeric span; the live session
+  // predicates still check every word, including short or punctuation terms.
+  const candidates = words.flatMap((word) =>
+    [...word.matchAll(/[A-Za-z0-9]{3,}/g)].map((run) => ({ word, length: run[0].length })),
+  );
+  return candidates.sort((a, b) => b.length - a.length)[0]?.word;
+}
+
+async function sessionOpeningSearchInScope(
+  tx: Database,
+  workspaceId: string,
+  candidate: string | undefined,
+): Promise<SQL | undefined> {
+  if (!candidate) return;
+  const pattern = sessionSearchPattern(candidate);
+  const [state] = await tx.execute<{ ready: boolean }>(sql`
+    select case when exists (
+      select from pg_catalog.pg_index
+      where indexrelid = pg_catalog.to_regclass('session_opening_search_trgm_idx') and indisvalid
+        and indrelid = pg_catalog.to_regclass('session_opening_search')
+    ) then pg_catalog.set_config('opengeni.session_opening_search_pattern',
+      ${pattern}, true) is not null
+    else false end as ready`);
+  if (!state?.ready) return;
+  // Repeat the identical policy predicate with a bind parameter, so a custom
+  // plan can estimate its selectivity. OFFSET 0 keeps that tenant-scoped
+  // candidate scan independent of the outer session/activity join.
+  return sql`${schema.sessions.id} in (
+    select opening.session_id from session_opening_search opening
+    where opening.workspace_id = ${workspaceId}::uuid
+      and opening.document ilike ${pattern}
+    offset 0
+  )`;
 }
 
 function sessionSearchFilter(search: string | undefined): string | null {
@@ -39927,6 +40000,9 @@ async function readSessionListForSubject(
       options.subjectId,
       async (tx) => {
         await requireSessionListReadAuthorityInScope(tx, workspaceId, options);
+        const searchWords = sessionSearchWords(options.search);
+        const openingCandidate = sessionOpeningSearchCandidate(searchWords);
+        const openingSearch = await sessionOpeningSearchInScope(tx, workspaceId, openingCandidate);
 
         const archiveMode = options.archiveStatus ?? (options.archivedOnly ? "archived" : "active");
         const sortBy = options.sortBy ?? (archiveMode === "archived" ? "archivedAt" : "updatedAt");
@@ -39956,6 +40032,7 @@ async function readSessionListForSubject(
                   ? { ...options, archiveStatus: "active", parentSessionId: null }
                   : options,
                 siteGroupsRequested,
+                openingSearch,
               )
             : undefined;
         const totals =
@@ -39964,12 +40041,15 @@ async function readSessionListForSubject(
             : undefined;
         const siteGroups = siteGroupsRequested ? (completeTotals?.sites ?? []) : undefined;
         const siteGroupsTruncated = siteGroupsRequested && completeTotals?.sitesTruncated === true;
-        const filters = [eq(schema.sessions.workspaceId, workspaceId), ...sessionFilters(options)];
+        const filters = [
+          eq(schema.sessions.workspaceId, workspaceId),
+          ...sessionFilters(options, openingSearch),
+        ];
         // A pinned Site conversation is a personal shortcut like any other pin.
         const pinnedFilters = groupSites
           ? [
               eq(schema.sessions.workspaceId, workspaceId),
-              ...sessionFilters({ ...options, siteConversations: "include" }),
+              ...sessionFilters({ ...options, siteConversations: "include" }, openingSearch),
             ]
           : filters;
         const ordinaryPinFilter =
@@ -40021,16 +40101,16 @@ async function readSessionListForSubject(
           eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
           eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
         );
-        // A specific session, branch, project or search can be much sparser
-        // than the workspace's activity; let those queries start with the
-        // selective session predicates rather than scan past unrelated cursors.
+        // A specific session, branch, project or indexed text search can be
+        // much sparser than the workspace's activity. A short literal with no
+        // usable trigram instead walks activity in order and stops at one page.
         const cursorFirst =
           sortBy === "updatedAt" &&
-          archiveMode === "active" &&
+          (archiveMode === "active" || (archiveMode === "all" && searchWords.length > 0)) &&
           !options.authorizationScope &&
           !options.parentSessionId &&
           options.channelId === undefined &&
-          !options.search?.trim() &&
+          !openingCandidate &&
           !options.sessionIds &&
           !options.originSiteId &&
           !options.siteAccessId &&
@@ -51369,18 +51449,23 @@ export interface LiveModalSandboxLeaseAttribution {
 /**
  * The named, explicit opt-out from the organization plan limits. Only a test
  * fixture that exercises lease mechanics without plan bounds may use it;
- * every product caller passes the deployment's limits (sandboxPlanLimits).
+ * every product caller passes the deployment's compute policy
+ * (sandboxComputePolicy(settings)).
  */
 export type SandboxPlanLimitsOptOut = "unbounded_test_fixture";
 
 /**
- * acquireLease input. `sandboxPlanLimits` is required, so no caller can start
- * or keep a box outside the plan, standing and fleet bounds by omission.
+ * acquireLease input. `computePolicy` is required and complete, so no caller
+ * can start or keep a box outside the plan, standing and fleet bounds by
+ * omission.
  */
-export type AcquireLeaseInput = Omit<AcquireLeaseAdmissionInput, "sandboxPlanLimits"> & {
-  /** Organization-wide limits by plan tier (sandboxPlanLimits(settings)), or
-   * the named test-fixture opt-out. */
-  sandboxPlanLimits: SandboxPlanLimits | SandboxPlanLimitsOptOut;
+export type AcquireLeaseInput = Omit<
+  AcquireLeaseAdmissionInput,
+  "sandboxPlanLimits" | "subscriptionPlansEnabled" | "sandboxFleetLimits"
+> & {
+  /** The deployment's compute policy for this request
+   * (sandboxComputePolicy(settings)), or the named test-fixture opt-out. */
+  computePolicy: SandboxComputePolicy | SandboxPlanLimitsOptOut;
 };
 
 interface AcquireLeaseAdmissionInput {
@@ -51457,13 +51542,13 @@ interface AcquireLeaseAdmissionInput {
   /** Whether this deployment has subscription plans
    * (settings.subscriptionPlansEnabled). Without them a plan-less
    * organization (`none`) is not unpaid: none of the unpaid-only bounds or
-   * fleet limits apply to it (sandboxPlanTierUnpaid). Omitted = on. */
-  subscriptionPlansEnabled?: boolean;
+   * fleet limits apply to it (sandboxPlanTierUnpaid). */
+  subscriptionPlansEnabled: boolean;
   /** Fleet-wide bounds on unpaid compute (OPENGENI_SANDBOX_FLEET_LIMITS_JSON),
    * applied with sandboxPlanLimits to a new box of an unpaid organization:
    * the young-organization running limit, the unpaid running cap and box-time
-   * budget, and fleet pressure. Omitted = none. */
-  sandboxFleetLimits?: SandboxFleetLimits;
+   * budget, and fleet pressure. */
+  sandboxFleetLimits: SandboxFleetLimits;
   /** The person on whose behalf the box is held (`user:<id>`): the viewer,
    * the terminal or browser user, or the human who started the turn. With
    * sandboxPlanLimits, their other organizations count toward the per-person
@@ -51495,7 +51580,16 @@ export type AcquireLeaseResult =
   // `sandboxPlanTier` is the organization's plan tier when the admission
   // resolved it (sandboxPlanLimits given): the spawner creates the box with
   // that tier's resource ceilings (settingsForSandboxPlanTier).
-  | { role: "spawner"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
+  //
+  // `createAdmission` is the only permission to create its provider box
+  // (establishSandboxSessionFromEnvelope requires it for a create).
+  | {
+      role: "spawner";
+      lease: LeaseSnapshot;
+      createAdmission: SandboxCreateAdmission;
+      sandboxPlanTier?: string;
+      sandboxPaidHistory?: true;
+    }
   // Box live or being built by someone else: attach (and, for warming, wait).
   | { role: "attached"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
   // Re-armed a draining lease back to warm (box never torn down).
@@ -52276,9 +52370,9 @@ export async function resolveSandboxComputeStanding(
     actingSubjectId?: string | null;
     onFallback?: SandboxComputeStandingFallback | undefined;
     /** Whether this deployment has subscription plans
-     * (settings.subscriptionPlansEnabled; default on). Without them a
+     * (settings.subscriptionPlansEnabled). Without them a
      * plan-less organization (`none`) is not unpaid (sandboxPlanTierUnpaid). */
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxComputeStanding> {
   const plans = { subscriptionPlansEnabled: input.subscriptionPlansEnabled };
@@ -52412,7 +52506,7 @@ async function cachedSandboxPersonStanding(
     accountId: string;
     subjectId: string;
     limits: SandboxPlanLimits;
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxPersonStanding> {
   const key = `${input.accountId}\u0000${input.subjectId}`;
@@ -52442,7 +52536,7 @@ async function readSandboxPersonStanding(
     accountId: string;
     subjectId: string;
     limits: SandboxPlanLimits;
-    subscriptionPlansEnabled?: boolean | undefined;
+    subscriptionPlansEnabled: boolean;
   },
 ): Promise<SandboxPersonStanding> {
   const subjectId = input.subjectId;
@@ -54197,12 +54291,17 @@ async function lockSandboxLeaseAdmission(
 // §4.1 — the get-or-create critical section. ONE transaction:
 // lock the existing lease (or materialize it under the absent-row fence) -> branch -> bump.
 // The single most load-bearing function: the sole double-spawn guard.
+/** One admission attempt; acquireLease issues the spawner's create admission. */
+type AcquireLeaseOnceResult =
+  | Exclude<AcquireLeaseResult, { role: "spawner" }>
+  | Omit<Extract<AcquireLeaseResult, { role: "spawner" }>, "createAdmission">;
+
 async function acquireLeaseOnce(
   db: Database,
   input: AcquireLeaseAdmissionInput,
   standing: SandboxComputeStanding | null = null,
   fleet: SandboxFleetAdmission | null = null,
-): Promise<AcquireLeaseResult> {
+): Promise<AcquireLeaseOnceResult> {
   if (input.kind === "process") {
     throw new Error("Process lease holders are created only by atomic retained-process promotion");
   }
@@ -55320,11 +55419,22 @@ export async function acquireLease(
   db: Database,
   request: AcquireLeaseInput,
 ): Promise<AcquireLeaseResult> {
-  const { sandboxPlanLimits: requestedPlanLimits, ...rest } = request;
+  const { computePolicy, ...rest } = request;
+  // Checked at run time too: an untyped caller must not be admitted unbounded.
+  if (computePolicy === undefined || computePolicy === null) {
+    throw new Error("acquireLease requires a computePolicy");
+  }
+  // The test-fixture opt-out keeps today's defaults for the unbounded path:
+  // no plan limits (so no standing and no fleet admission) and plans on.
   const input: AcquireLeaseAdmissionInput =
-    requestedPlanLimits === "unbounded_test_fixture"
-      ? rest
-      : { ...rest, sandboxPlanLimits: requestedPlanLimits };
+    computePolicy === "unbounded_test_fixture"
+      ? { ...rest, subscriptionPlansEnabled: true, sandboxFleetLimits: {} }
+      : {
+          ...rest,
+          sandboxPlanLimits: computePolicy.planLimits,
+          subscriptionPlansEnabled: computePolicy.subscriptionPlansEnabled,
+          sandboxFleetLimits: computePolicy.fleetLimits,
+        };
   const captureWaitMs = input.captureWaitMs ?? 0;
   if (!Number.isSafeInteger(captureWaitMs) || captureWaitMs < 0 || captureWaitMs > 60 * 60_000) {
     throw new Error("Sandbox lease archive capture wait is invalid");
@@ -55378,7 +55488,20 @@ export async function acquireLease(
       result.reason === "organization_sandbox_capacity" ||
       now >= waitBudget.deadline
     ) {
-      return result;
+      if (result.role !== "spawner") return result;
+      // The holder that won cold->warming is the one licensed to create the
+      // provider box, after admission under this request's compute policy.
+      return {
+        ...result,
+        createAdmission: admitSandboxCreate({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sandboxGroupId: input.sandboxGroupId,
+          leaseId: result.lease.id,
+          leaseEpoch: result.lease.leaseEpoch,
+          bounded: computePolicy !== "unbounded_test_fixture",
+        }),
+      };
     }
     await waitForSandboxTransition(
       Math.min(delayMs, Math.max(1, waitBudget.deadline - now)),

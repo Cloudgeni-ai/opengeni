@@ -74,6 +74,7 @@ variables {
   subscription_id = "00000000-0000-0000-0000-000000000000"
   region          = "norwayeast"
   allowed_cidrs   = ["203.0.113.10/32"]
+  admin_email     = "admin@example.com"
   host_count      = 2
   host_bundle     = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
   opengeni_ref    = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
@@ -115,8 +116,8 @@ run "machines_sync_their_roles_from_the_deployment_container" {
     error_message = "one user data per machine"
   }
   assert {
-    condition     = azurerm_storage_blob.stack_env[0].name == "stack/opengeni-vm.env" && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ACCESS_SECRET='access-key'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ARCHIVE='az://archive/fleet'")
-    error_message = "the Opengeni VM's settings name the access-key secret and the archive"
+    condition     = azurerm_storage_blob.stack_env[0].name == "stack/opengeni-vm.env" && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export SETUP_CODE_SECRET='setup-code'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ADMIN_EMAIL='admin@example.com'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ARCHIVE='az://archive/fleet'")
+    error_message = "the Opengeni VM's settings name the setup-code secret, the first account and the archive"
   }
   assert {
     condition     = strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export HOST_NAME='opengeni-host-1'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export CERT_SECRET='opengeni-host-1-certificate'") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export SHARED=''") && strcontains(azurerm_storage_blob.host_env["opengeni-host-1"].source_content, "export PUBLIC_IP='198.51.100.7'")
@@ -343,4 +344,46 @@ run "refuses_turning_one_machine_into_hosts_only" {
   }
 
   expect_failures = [terraform_data.fixed]
+}
+
+run "company_domain_and_microsoft_sign_up_reach_the_opengeni_vm" {
+  command = apply
+
+  variables {
+    allowed_email_domains = ["example.com"]
+    microsoft_sign_in     = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", tenant_id = "00000000-0000-0000-0000-000000000002", only_microsoft_sign_up = true }
+  }
+
+  assert {
+    condition     = strcontains(azurerm_storage_blob.stack_env[0].source_content, "export ALLOWED_EMAIL_DOMAINS='example.com'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MICROSOFT_CLIENT_ID='00000000-0000-0000-0000-000000000001'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MICROSOFT_TENANT_ID='00000000-0000-0000-0000-000000000002'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MICROSOFT_SIGNUP_ONLY='true'")
+    error_message = "the domains and Microsoft settings are in the Opengeni VM's settings"
+  }
+  assert {
+    condition     = strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MICROSOFT_SECRET='microsoft-client-secret'") && strcontains(azurerm_storage_blob.stack_env[0].source_content, "export MICROSOFT_SECRET_VERSION='${parseint(substr(sha256("s"), 0, 8), 16)}'")
+    error_message = "the client secret stays in Key Vault; its version is in the settings, so a new one is applied"
+  }
+  assert {
+    condition     = azurerm_role_assignment.stack["microsoft"].role_definition_name == "Key Vault Secrets User" && azurerm_role_assignment.stack["setup-code"].role_definition_name == "Key Vault Secrets Officer"
+    error_message = "the Opengeni VM reads the Microsoft client secret and keeps the setup code"
+  }
+}
+
+run "refuses_an_opengeni_vm_without_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = ""
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+run "refuses_a_domain_without_microsoft_sign_in" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
 }

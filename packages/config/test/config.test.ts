@@ -3394,7 +3394,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
   });
 
   test("a plan-less organization is unpaid and bounded like Free only with subscription plans on", () => {
-    const plansOn = withEnv({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true" }, () => getSettings());
+    const plansOn = withEnv(
+      { OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true", OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true" },
+      () => getSettings(),
+    );
     const plansOff = withEnv({}, () => getSettings());
     expect(plansOff.subscriptionPlansEnabled).toBe(false);
     // With plans on, a plan-less organization is waiting for Free enrollment.

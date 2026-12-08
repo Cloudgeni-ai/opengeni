@@ -765,7 +765,7 @@ The managed-human API surface is:
   with `/members`. External (`external_user:`) and service subjects, suspended
   and offboarded people, and other organizations never appear; outsiders get
   `403`. Until the deployment grants the definer it answers
-  `{ "available": false, "members": [] }`, and the People page tells members
+  `{ "available": false, "members": [] }`, and the organization Members page tells members
   only owners and admins can see who is there;
 - `PATCH /v1/organizations/:organizationId/workspaces/:workspaceId` plus its
   `/settings` route, `PUT
@@ -1575,7 +1575,7 @@ organization key provisions (an embedding product's per-tenant
 `ensureWorkspace`/`og.workspaceId({ tenant })`) is an ordinary shared workspace
 in this inventory even though no human is a member of it, so an owner who
 cannot open a tenant's sessions grants themself (or anyone else) a role on it
-from Organization → Workspaces (**Join**) or Organization → People → the person →
+from Organization → Workspaces (**Join**) or Organization → Members → the person →
 **Workspace access**, both of which call the same
 `PUT /v1/organizations/:organizationId/workspaces/:workspaceId/members/:membershipId`
 lifecycle. Lists longer than eight shared workspaces offer a name search.

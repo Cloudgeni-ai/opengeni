@@ -29,8 +29,9 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import {
-  findIntegrationsOauthClient,
+  findIntegrationsOauthClientEntry,
   parseIntegrationsOauthClientsJson,
+  type IntegrationOAuthClientConfig,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -63,11 +64,15 @@ import {
   isConnectionAccountIdentityConflict,
   listConnectionsMetadata,
   loadIntegrationOAuthClient,
+  integrationsOperatorOAuthClientKey,
+  legacyOperatorClientSecretCopy,
   normalizeBearerScheme,
+  ownConnectionOAuthClient,
   replaceIntegrationOAuthClientIfCurrent,
   storeIntegrationOAuthClient,
   updateConnection,
   withDatabaseStatementTimeout,
+  type ConnectionOAuthClient,
   type Database,
 } from "@opengeni/db";
 import { createSignedState, inspectSignedState, readSignedState } from "@opengeni/github";
@@ -280,6 +285,8 @@ type OAuthClientRegistration = {
   clientId: string;
   clientSecret?: string;
   tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
+  /** For `operator`: the configured client's key (connection-oauth-client.ts). */
+  operatorKey?: string;
 };
 
 type OAuthStatePayload = {
@@ -1326,6 +1333,7 @@ async function completeMcpOAuthCallbackWithinDeadline(
         )
       : {};
     const credential = credentialBundle(token, state, client);
+    const oauthClient = connectionOAuthClient(state, client);
     const metadata = {
       resource: state.resource,
       mcpUrl: state.mcpUrl,
@@ -1504,6 +1512,7 @@ async function completeMcpOAuthCallbackWithinDeadline(
             kind: "oauth2",
             status: verification.connectionStatus ?? "active",
             credentialEncrypted,
+            oauthClient,
             grantedScopes: scopes,
             expiresAt: token.expiresAt,
             metadata,
@@ -1519,6 +1528,7 @@ async function completeMcpOAuthCallbackWithinDeadline(
             kind: "oauth2",
             status: verification.connectionStatus ?? "active",
             credentialEncrypted,
+            oauthClient,
             grantedScopes: scopes,
             expiresAt: token.expiresAt,
             metadata,
@@ -2204,12 +2214,13 @@ async function registerOAuthClient(
   const deploymentClient = profile.requireDeploymentClient
     ? deploymentManagedClientFor(settings, profile.requireDeploymentClient.key)
     : null;
-  if (deploymentClient) {
+  if (deploymentClient && profile.requireDeploymentClient) {
     return {
       method: "operator",
       issuer: as.issuer,
       authorizationServer: as.authorizationServer,
       ...deploymentClient,
+      operatorKey: profile.requireDeploymentClient.key,
     };
   }
   const operator = operatorClientForAs(settings, as);
@@ -2472,6 +2483,7 @@ function operatorClientForAs(
       entry.tokenEndpointAuthMethod,
       Boolean(entry.clientSecret),
     ),
+    operatorKey: entry.key,
   };
 }
 
@@ -2487,7 +2499,7 @@ function operatorClientForAs(
 function operatorClientEntryFor(
   settings: Settings,
   as: { issuer: string; authorizationServer: string },
-): ReturnType<typeof parseIntegrationsOauthClientsJson>[string] | null {
+): (IntegrationOAuthClientConfig & { key: string }) | null {
   const candidateOrigins = [as.issuer, as.authorizationServer].flatMap((candidate) => {
     try {
       return [new URL(candidate).origin];
@@ -2501,15 +2513,18 @@ function operatorClientEntryFor(
     }
     const resolved = entry.resolve(settings);
     if (resolved) {
-      return resolved;
+      return { ...resolved, key: entry.key };
     }
   }
-  return findIntegrationsOauthClient(
+  const configured = findIntegrationsOauthClientEntry(
     parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson),
     normalizedIssuerKey(as.issuer) === normalizedIssuerKey(as.authorizationServer)
       ? [as.issuer, as.authorizationServer]
       : [as.authorizationServer],
   );
+  return configured
+    ? { ...configured.entry, key: integrationsOperatorOAuthClientKey(configured.key) }
+    : null;
 }
 
 /** Secret-free readiness for the exact registered client used by Gmail setup. */
@@ -3174,10 +3189,13 @@ async function clientForState(
   }
   // A profile that names its deployment client finishes with that same client.
   const deploymentKey = builtInOAuthProfileFor(state)?.requireDeploymentClient?.key;
-  const entry = deploymentKey
-    ? (deploymentManagedClientFor(settings, deploymentKey) ??
-      operatorClientEntryFor(settings, state))
-    : operatorClientEntryFor(settings, state);
+  const deploymentClient = deploymentKey
+    ? deploymentManagedClientFor(settings, deploymentKey)
+    : null;
+  const entry =
+    deploymentKey && deploymentClient
+      ? { ...deploymentClient, key: deploymentKey }
+      : operatorClientEntryFor(settings, state);
   if (!entry || entry.clientId !== state.clientId) {
     throw new HTTPException(400, {
       message: "operator OAuth client credentials are no longer available",
@@ -3193,6 +3211,7 @@ async function clientForState(
       entry.tokenEndpointAuthMethod,
       Boolean(entry.clientSecret),
     ),
+    operatorKey: entry.key,
   };
 }
 
@@ -4392,12 +4411,39 @@ function credentialBundle(
       ? { refresh_scope: state.authorizeScopes.join(" ") }
       : {}),
     client_id: client.clientId,
-    ...(client.clientSecret
-      ? {
-          client_secret: client.clientSecret,
-          token_endpoint_auth_method: client.tokenEndpointAuthMethod,
-        }
-      : {}),
+    // The connection's own client keeps its secret here. A configured
+    // client's refresh reads the current secret through the connection's
+    // oauth_client binding; its copy here only serves earlier releases.
+    ...(client.method === "operator"
+      ? legacyOperatorClientSecretCopy(client.clientSecret, client.tokenEndpointAuthMethod)
+      : client.clientSecret
+        ? {
+            client_secret: client.clientSecret,
+            token_endpoint_auth_method: client.tokenEndpointAuthMethod,
+          }
+        : {}),
+  };
+}
+
+/** The client a connection saved by this callback refreshes with. */
+function connectionOAuthClient(
+  state: OAuthStatePayload,
+  client: OAuthClientRegistration,
+): ConnectionOAuthClient {
+  if (client.method !== "operator") {
+    return ownConnectionOAuthClient({
+      clientId: client.clientId,
+      tokenEndpoint: state.tokenEndpoint,
+    });
+  }
+  if (!client.operatorKey) {
+    throw new Error("operator OAuth client has no configured key");
+  }
+  return {
+    source: "operator",
+    key: client.operatorKey,
+    clientId: client.clientId,
+    tokenEndpoint: state.tokenEndpoint,
   };
 }
 

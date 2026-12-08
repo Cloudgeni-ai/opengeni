@@ -8,7 +8,8 @@
 // auth-token, nats-server issues an authorization request on $SYS.REQ.USER.AUTH; the
 // responder validates the bearer, confirms the enrollment is active, atomically
 // claims the daemon generation, and returns a SIGNED user JWT scoped to that exact
-// `agent.<ws>.<id>.connection.<instance>.>` subtree (+ `_INBOX.>`).
+// `agent.<ws>.<id>.connection.<instance>.>` subtree, answering requests only
+// through a one-reply response permission.
 //
 // FUNCTIONAL: an agent with a valid bearer for workspace W connects and can pub/sub
 //   `agent.W.<id>.connection.<instance>.rpc` + a control-plane request/reply
@@ -27,16 +28,22 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { signEnrollmentBearer } from "@opengeni/contracts";
+import { generateKeyPairSync } from "node:crypto";
 import {
+  CONTROL_SIGNATURE_HEADER,
   connect,
+  createControlRequestSigner,
+  createNatsEventBus,
   createResponderConnection,
   nkeys,
+  verifyControlSignature,
+  renderNatsAuthCalloutConfig,
   type NatsConnection,
   type ResponderConnection,
 } from "@opengeni/events";
 import {
   AUTH_CALLOUT_SUBJECT,
-  handleAuthorizationRequest,
+  handleAuthorizationMessage,
   type AuthCalloutDeps,
 } from "../../apps/api/src/sandbox/auth-callout";
 import { freePort } from "@opengeni/testing/compose";
@@ -131,6 +138,7 @@ function makeDeps(callout: {
   accountName: string;
   user: string;
   password: string;
+  xkeySeed?: string;
 }): AuthCalloutDeps {
   return {
     // The db is unused beyond getEnrollment (mocked above).
@@ -207,54 +215,34 @@ function natsServerLaunch(
 }
 
 /**
- * Start a real nats-server configured with auth_callout: the AUTH account holds the
- * responder's `auth`/`auth` login (the only configured auth_users), and the callout
- * `issuer` is our account public key. A client presenting any token triggers the
- * callout; the responder mints the scoped JWT placing the user into the AUTH account
- * with `agent.<ws>.>` permissions. The control plane connects as the same `auth` user
- * (broad, account-default permissions) so request/reply routes.
+ * Start a real nats-server with the production auth-callout configuration
+ * (renderNatsAuthCalloutConfig, the same lists the chart and deploy/nats use):
+ * the responder's `auth` login, one login per component, the restricted shared
+ * login of earlier releases, and requests sealed to the responder's xkey. Every
+ * other connection (the agents) is delegated to the callout.
  */
-async function startNatsWithCallout(accountPublicKey: string): Promise<RunningNats> {
+async function startNatsWithCallout(
+  accountPublicKey: string,
+  xkeyPublicKey: string,
+): Promise<RunningNats> {
   const configDir = await mkdtemp(join(tmpdir(), "opengeni-authcallout-"));
   const [port, monitorPort] = await Promise.all([freePort(), freePort()]);
-  // SINGLE-account (APP) server-config-mode auth_callout. THE load-bearing rule
-  // (verified empirically against nats-server 2.10.x): every user in the callout
-  // `account` that is NOT listed in `auth_users` is DELEGATED to the callout
-  // responder; the `auth_users` authenticate DIRECTLY (by password) and bypass the
-  // callout. So:
-  //   - `auth`    — the responder's own login (bypasses the callout, else infinite
-  //                 loop). In auth_users.
-  //   - `control` — the PRIVILEGED control-plane login (api/worker). It must ALSO be
-  //                 in auth_users so it authenticates directly with full account-
-  //                 default permissions (it has no enrollment bearer to present).
-  //   - agents    — NOT in auth_users → delegated to the callout, which validates the
-  //                 bearer and mints a JWT placing them into APP (the user JWT `aud`)
-  //                 scoped to `agent.<ws>.>` + `_INBOX.>`.
-  // All three share APP so exact process request/reply routes; the
-  // per-workspace isolation is carried entirely by each agent's signed subject
-  // permissions.
   const config = `
 port: ${port}
 http_port: ${monitorPort}
 
-accounts {
-  APP: {
-    users: [
-      { user: auth, password: auth }
-      { user: control, password: control }
-    ]
-  }
-  SYS: {}
-}
-system_account: SYS
-
-authorization {
-  auth_callout {
-    issuer: ${accountPublicKey}
-    auth_users: [ auth, control ]
-    account: APP
-  }
-}
+${renderNatsAuthCalloutConfig({
+  accountName: "APP",
+  issuer: accountPublicKey,
+  xkey: xkeyPublicKey,
+  callout: { user: "auth", password: "auth" },
+  components: {
+    api: { user: "api", password: "api" },
+    worker: { user: "worker", password: "worker" },
+    artifactOutbox: { user: "artifact-outbox", password: "artifact-outbox" },
+  },
+  legacyControl: { user: "control", password: "control" },
+})}
 `;
   const configPath = join(configDir, "nats.conf");
   await writeFile(configPath, config);
@@ -331,22 +319,25 @@ describe("NATS auth-callout tenancy boundary (real nats-server)", () => {
     const account = nkeys.createAccount();
     accountSeed = new TextDecoder().decode(account.getSeed());
     accountPublicKey = account.getPublicKey();
+    const xkey = nkeys.createCurve();
 
-    nats = await startNatsWithCallout(accountPublicKey);
+    nats = await startNatsWithCallout(accountPublicKey, xkey.getPublicKey());
 
     // Start the responder in-process as the callout `auth` user — the SAME
-    // handleAuthorizationRequest the API boots, over a standalone connection.
+    // handler the API boots (it opens sealed requests), over a standalone
+    // connection.
     const deps = makeDeps({
       accountSeed,
       accountName: "APP",
       user: "auth",
       password: "auth",
+      xkeySeed: new TextDecoder().decode(xkey.getSeed()),
     });
     responder = await createResponderConnection(
       nats.url,
       { kind: "user-password", user: "auth", pass: "auth" },
       AUTH_CALLOUT_SUBJECT,
-      (bytes) => handleAuthorizationRequest(deps, bytes),
+      (bytes, _subject, headers) => handleAuthorizationMessage(deps, bytes, headers),
       { name: "test-auth-callout" },
     );
   }, 120_000);
@@ -369,15 +360,12 @@ describe("NATS auth-callout tenancy boundary (real nats-server)", () => {
       token: bearer,
       name: connectionName(INSTANCE_A),
     });
-    // The control plane connects as the privileged `auth` user (account-default
-    // permissions — it may request agent.>).
-    // The control plane connects as a REGULAR (non-callout) user in the SAME
-    // account as the agents, so subjects route. `control` is NOT in auth_users, so
-    // the server authenticates it directly (the callout is only for auth_users).
+    // The worker sends control requests with its own login, which the server
+    // authenticates directly (it is in auth_users) in the agents' account.
     const controlPlane: NatsConnection = await connect({
       servers: nats.url,
-      user: "control",
-      pass: "control",
+      user: "worker",
+      pass: "worker",
     });
     try {
       const subject = `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.rpc`;
@@ -565,5 +553,274 @@ describe("NATS auth-callout tenancy boundary (real nats-server)", () => {
     }
     expect(competingError).toBeDefined();
     expect(/auth|denied|violation|another runner|timeout/i.test(String(competingError))).toBe(true);
+  }, 30_000);
+
+  // ── Least privilege: reply inboxes, $SYS and per-component subjects ────────
+
+  /** Server-reported permission violations of a connection, by subject. */
+  function violationsOf(connection: NatsConnection): string[] {
+    const seen: string[] = [];
+    void (async () => {
+      for await (const status of connection.status()) {
+        const text = String(status.data);
+        if (/permission/i.test(text) || /permission/i.test(status.type)) seen.push(text);
+      }
+    })().catch(() => undefined);
+    return seen;
+  }
+
+  /** Subscribe and report whether the server refused the subscription. */
+  async function subscriptionRefused(connection: NatsConnection, subject: string) {
+    let refused = false;
+    const subscription = connection.subscribe(subject);
+    const done = (async () => {
+      try {
+        for await (const _message of subscription) {
+          // Deliveries are not expected here.
+        }
+      } catch (error) {
+        if (/permission/i.test(String(error))) refused = true;
+      }
+    })();
+    await connection.flush();
+    await Bun.sleep(300);
+    if (!subscription.isClosed()) subscription.unsubscribe();
+    await done;
+    return refused;
+  }
+
+  const encoder = new TextEncoder();
+
+  async function agentConnection(workspaceId: string, agentId: string, instanceId: string) {
+    return connect({
+      servers: nats.url,
+      token: await bearerFor(workspaceId, agentId),
+      name: connectionName(instanceId),
+    });
+  }
+
+  async function staticConnection(user: string) {
+    return connect({ servers: nats.url, user, pass: user });
+  }
+
+  test("(7) an agent answers its own request exactly once", async () => {
+    const agent = await agentConnection(WS_A, AGENT_A, INSTANCE_A);
+    const worker = await staticConnection("worker");
+    const agentViolations = violationsOf(agent);
+    try {
+      const subject = `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.rpc`;
+      agent.subscribe(subject, {
+        callback: (_error, message) => {
+          message.respond(encoder.encode("first"));
+          message.respond(encoder.encode("second"));
+        },
+      });
+      await agent.flush();
+      const inbox = `_INBOX.${crypto.randomUUID().replaceAll("-", "")}`;
+      const replies: string[] = [];
+      worker.subscribe(inbox, {
+        callback: (_error, message) => replies.push(new TextDecoder().decode(message.data)),
+      });
+      await worker.flush();
+      worker.publish(subject, encoder.encode("ping"), { reply: inbox });
+      await worker.flush();
+      await Bun.sleep(500);
+      expect(replies).toEqual(["first"]);
+      // The server refused the second reply.
+      expect(agentViolations.length).toBe(1);
+    } finally {
+      await agent.close();
+      await worker.close();
+    }
+  }, 30_000);
+
+  test("(8) an agent cannot publish to another agent's reply inbox or any other inbox", async () => {
+    const agentA = await agentConnection(WS_A, AGENT_A, INSTANCE_A);
+    const agentB = await agentConnection(WS_B, AGENT_B, INSTANCE_B);
+    const worker = await staticConnection("worker");
+    const violations = violationsOf(agentA);
+    try {
+      // Agent B holds a request whose reply inbox agent A has learned.
+      const subjectB = `agent.${WS_B}.${AGENT_B}.connection.${INSTANCE_B}.rpc`;
+      let answerB: (() => void) | undefined;
+      agentB.subscribe(subjectB, {
+        callback: (_error, message) => {
+          answerB = () => message.respond(encoder.encode("from-B"));
+        },
+      });
+      await agentB.flush();
+      const inbox = `_INBOX.${crypto.randomUUID().replaceAll("-", "")}`;
+      const replies: string[] = [];
+      worker.subscribe(inbox, {
+        callback: (_error, message) => replies.push(new TextDecoder().decode(message.data)),
+      });
+      await worker.flush();
+      worker.publish(subjectB, encoder.encode("ping"), { reply: inbox });
+      await worker.flush();
+      await Bun.sleep(200);
+      expect(answerB).toBeDefined();
+
+      agentA.publish(inbox, encoder.encode("forged"));
+      agentA.publish(`_INBOX.${crypto.randomUUID().replaceAll("-", "")}`, encoder.encode("x"));
+      await agentA.flush();
+      answerB!();
+      await agentB.flush();
+      await Bun.sleep(500);
+
+      expect(replies).toEqual(["from-B"]);
+      expect(violations.length).toBe(2);
+      // Nor may it read any reply inbox.
+      expect(await subscriptionRefused(agentA, "_INBOX.>")).toBe(true);
+    } finally {
+      await agentA.close();
+      await agentB.close();
+      await worker.close();
+    }
+  }, 30_000);
+
+  test("(9) only the auth-callout responder can read authorization requests", async () => {
+    for (const user of ["api", "worker", "artifact-outbox", "control"]) {
+      const connection = await staticConnection(user);
+      try {
+        expect({
+          user,
+          refused: await subscriptionRefused(connection, AUTH_CALLOUT_SUBJECT),
+        }).toEqual({ user, refused: true });
+        expect({ user, refused: await subscriptionRefused(connection, "$SYS.>") }).toEqual({
+          user,
+          refused: true,
+        });
+      } finally {
+        await connection.close();
+      }
+    }
+    const agent = await agentConnection(WS_A, AGENT_A, INSTANCE_A);
+    try {
+      expect(await subscriptionRefused(agent, AUTH_CALLOUT_SUBJECT)).toBe(true);
+    } finally {
+      await agent.close();
+    }
+  }, 30_000);
+
+  test("(10) authorization requests arrive sealed, so even the auth login sees no bearer", async () => {
+    const observer = await staticConnection("auth");
+    const sealed: { header: string; data: Uint8Array }[] = [];
+    observer.subscribe(AUTH_CALLOUT_SUBJECT, {
+      callback: (_error, message) =>
+        sealed.push({ header: message.headers?.get("Nats-Server-Xkey") ?? "", data: message.data }),
+    });
+    await observer.flush();
+    const bearer = await bearerFor(WS_A, AGENT_A);
+    const agent = await connect({
+      servers: nats.url,
+      token: bearer,
+      name: connectionName(INSTANCE_A),
+    });
+    try {
+      expect(sealed.length).toBeGreaterThan(0);
+      for (const request of sealed) {
+        expect(request.header).toMatch(/^X/u);
+        const text = Buffer.from(request.data).toString("latin1");
+        expect(text).not.toContain(bearer);
+        expect(text).not.toContain("oge_");
+      }
+    } finally {
+      await agent.close();
+      await observer.close();
+    }
+  }, 30_000);
+
+  test("(11) each component may use only its own subjects", async () => {
+    const outbox = await staticConnection("artifact-outbox");
+    const worker = await staticConnection("worker");
+    const api = await staticConnection("api");
+    const control = await staticConnection("control");
+    const outboxViolations = violationsOf(outbox);
+    const workerViolations = violationsOf(worker);
+    const apiViolations = violationsOf(api);
+    try {
+      // The outbox publishes editable-artifact hints and nothing else.
+      const hints: string[] = [];
+      api.subscribe("editable_artifacts.v1.>", { callback: (_e, m) => hints.push(m.subject) });
+      await api.flush();
+      outbox.publish("editable_artifacts.v1.w.a", encoder.encode("hint"));
+      outbox.publish(`workspaces.${WS_A}.control`, encoder.encode("x"));
+      outbox.publish(`agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.rpc`, encoder.encode("x"));
+      await outbox.flush();
+      await Bun.sleep(300);
+      expect(hints).toEqual(["editable_artifacts.v1.w.a"]);
+      expect(outboxViolations.length).toBe(2);
+      expect(await subscriptionRefused(outbox, "editable_artifacts.v1.>")).toBe(true);
+      expect(await subscriptionRefused(outbox, "_INBOX.>")).toBe(true);
+
+      // Workers send control requests but cannot impersonate an agent or read
+      // Office and editable-artifact traffic.
+      worker.publish(
+        `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.hello`,
+        encoder.encode("x"),
+      );
+      worker.publish("editable_artifacts.v1.w.a", encoder.encode("x"));
+      await worker.flush();
+      await Bun.sleep(300);
+      expect(workerViolations.length).toBe(2);
+      expect(await subscriptionRefused(worker, "office.>")).toBe(true);
+      expect(await subscriptionRefused(worker, "editable_artifacts.v1.>")).toBe(true);
+      expect(
+        await subscriptionRefused(worker, `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.rpc`),
+      ).toBe(true);
+
+      // The API never publishes into $SYS.
+      api.publish("$SYS.REQ.SERVER.PING", encoder.encode(""));
+      await api.flush();
+      await Bun.sleep(300);
+      expect(apiViolations.length).toBe(1);
+
+      // The shared login of earlier releases keeps its old subjects but no $SYS.
+      expect(await subscriptionRefused(control, `agent.${WS_A}.>`)).toBe(false);
+      expect(await subscriptionRefused(control, "$SYS.>")).toBe(true);
+    } finally {
+      await outbox.close();
+      await worker.close();
+      await api.close();
+      await control.close();
+    }
+  }, 30_000);
+
+  test("(12) the worker's event bus sends signed control requests with its own login", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const signer = createControlRequestSigner(
+      privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+    );
+    const bus = await createNatsEventBus(
+      nats.url,
+      { user: "worker", pass: "worker" },
+      { controlRequestSigner: signer },
+    );
+    const agent = await agentConnection(WS_A, AGENT_A, INSTANCE_A);
+    try {
+      const subject = `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}.rpc`;
+      agent.subscribe(subject, {
+        callback: (_error, message) => {
+          const signature = message.headers?.get(CONTROL_SIGNATURE_HEADER) ?? "";
+          const valid = verifyControlSignature(
+            signer.verificationKey,
+            message.subject,
+            message.data,
+            signature,
+          );
+          message.respond(encoder.encode(valid ? "verified" : "unsigned"));
+        },
+      });
+      await agent.flush();
+      const viaBus = await bus.request(subject, encoder.encode("op"), { timeoutMs: 5_000 });
+      expect(new TextDecoder().decode(viaBus.data)).toBe("verified");
+      const viaControlRpc = await bus
+        .getRequestConnection()
+        .request(subject, encoder.encode("op2"), { timeout: 5_000 });
+      expect(new TextDecoder().decode(viaControlRpc.data)).toBe("verified");
+    } finally {
+      await agent.close();
+      await bus.close();
+    }
   }, 30_000);
 });
