@@ -160,11 +160,13 @@ function connectionAccountIdentity(metadata: Record<string, unknown>): {
 }
 
 /**
- * Who a connection is signed in as, as the provider reported it (the user's
- * email or name, then its team or workspace), or null when the provider named
- * no user: a team alone is not an account. Unlike {@link connectionAccountLabel}
- * it never falls back to a name the person gave the connection. Display only;
- * never used to select credentials.
+ * Who a connection is signed in as, from its metadata (the user's email or
+ * name, then its team or workspace), or null when no user is named: a team
+ * alone is not an account. Sign-ins record that metadata from the provider;
+ * connections created through the API carry what their creator supplied, as
+ * {@link connectionAccountLabel} already shows. Unlike it, this never falls
+ * back to a name the person gave the connection. Display only; never used to
+ * select credentials or as proof of identity.
  */
 export function connectionSignedInAccountLabel(metadata: Record<string, unknown>): string | null {
   const { name, workspace } = connectionAccountIdentity(metadata);

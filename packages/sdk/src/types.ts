@@ -1224,9 +1224,10 @@ export type ConnectionMetadata = {
   label?: string | null | undefined;
   /**
    * Who this connection is signed in as: the account's email or name (and its
-   * team or workspace, where the provider names one), as the provider reported
-   * it at connect or the last sign-in. Null when the provider gave none.
-   * Display only. Absent from older servers.
+   * team or workspace, where one is named), read from the connection's
+   * metadata: sign-ins record it from the provider, and connections created
+   * through the API carry what their creator supplied. Null when no user is
+   * named. Display only, not proof of identity. Absent from older servers.
    */
   accountLabel?: string | null | undefined;
   /**

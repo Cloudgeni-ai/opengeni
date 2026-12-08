@@ -16316,11 +16316,11 @@ export const ConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
     label: z.string().min(1).max(CONNECTION_LABEL_MAX_LENGTH).nullable().optional(),
     /**
      * Who this connection is signed in as: the account's email or name (and
-     * its team or workspace, where the provider names one), as the provider
-     * reported it when the account was connected or last signed in again.
-     * Null when the provider gave none; such a connection gets one the next
-     * time someone signs in again. Display only, never used to select
-     * credentials. Absent from older servers.
+     * its team or workspace, where one is named), read from the connection's
+     * metadata. Sign-ins record it from the provider; a connection created
+     * directly through the API carries whatever identity its creator supplied.
+     * Null when no user is named. Display only, never used to select
+     * credentials or as proof of identity. Absent from older servers.
      */
     accountLabel: z.string().min(1).max(512).nullable().optional(),
     /**
