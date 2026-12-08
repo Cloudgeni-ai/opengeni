@@ -175,15 +175,25 @@ interruptions retain their independent receipt gate.
 request whose holder is gone, that was never adopted as a retained process and
 whose provider outcome is still unknown (`crashedWorkerOrphanAdmissionSql`) has
 no owner that can admit more work, and nothing reliably settles it. Two owners
-leave it: a turn attempt closed `lease_lost_recoverable` or `failed` (worker
-death, redispatch exhaustion, credential-lease loss) or closed `completed` with
-a request its finalizer could not settle (for example a credential renewal
-write whose outcome became unknown as the turn ended; a finished turn has no
-replacement attempt), and an API-direct request
+leave it: a turn request the database marked orphaned, and an API-direct request
 (Files, Terminal, Browser and similar surfaces) whose API process died
 mid-operation. A live direct request heartbeats its holder throughout and
 settles before releasing it, so its admission outlives the holder only when the
-holder reaper removed a dead request's holder. Such a request used to refuse
+holder reaper removed a dead request's holder. A turn request is marked
+(`orphaned_at`, migration 1886) by the database itself, in the transaction that
+makes it unsettleable: when its turn reaches a final status (completed,
+failed, cancelled by Stop, superseded by Steer, withdrawn for an edit), since a
+finished turn has no attempt left to settle it, or when its attempt closes
+`lease_lost_recoverable`, since that worker is gone and the turn's next attempt
+never adopts its requests. A deferred check refuses an open, unmarked request
+of a finished turn at commit, so a new way of ending a turn cannot leave a
+request pinning its box. This replaced a list of attempt outcomes that missed
+Stop, Steer and turns that ended after an earlier attempt paused or waited. A
+request of a paused or waiting turn stays unmarked while the turn can still
+resume, because its owner may still be draining it. Stop and Steer drop the
+turn holder eagerly, so a request their worker is still draining counts as
+orphaned once the turn has finished; the capture and fencing rules below are
+what keep that safe. Such a request used to refuse
 every capture, idle drain, idle containment and provider-deadline containment
 of its box, and to hold its attempt's quiescence open, until the provider killed
 the box uncaptured; a Docker box has no provider deadline, so its lease stayed
