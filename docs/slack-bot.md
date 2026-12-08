@@ -795,7 +795,8 @@ person's own chat.
 Where a person can answer, `slack_bot_send_prepared_message` follows the person's
 own Slack send permission: when their Slack connection's `slack_send_message` is
 set to Ask first, the bot send opens the ordinary tool approval request showing
-the channel ID, the thread for a reply, and the message text; when it is blocked,
+the channel ID (or "Direct message to one person", never the conversation ID), the
+thread for a reply, and the message text; when it is blocked,
 the bot send is blocked too. If that permission cannot be read, the send asks.
 With no chosen permission, or no personal Slack account on the turn, the send
 runs at once, as before. Scheduled and unattended runs keep sending without a

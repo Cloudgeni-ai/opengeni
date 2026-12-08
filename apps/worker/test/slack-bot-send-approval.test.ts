@@ -111,7 +111,7 @@ test("a reply names its thread on the card", async () => {
   ]);
 });
 
-test("a message to a person is named as a direct message on the card", async () => {
+test("a message to a person is named as a direct message on the card, without its conversation id", async () => {
   const { prepared, hooks } = wrapped({
     interactive: true,
     personal: "ask",
@@ -119,9 +119,10 @@ test("a message to a person is named as a direct message on the card", async () 
   });
   await hooks.prepare(sendCall());
   expect(prepared[0]!.call.reviewContext?.targetFacts).toEqual([
-    { label: "Direct message", value: "D0DIRECT1" },
+    { label: "Send to", value: "Direct message to one person" },
     { label: "Message", value: "The nightly import failed." },
   ]);
+  expect(JSON.stringify(prepared[0]!.call.reviewContext)).not.toContain("D0DIRECT1");
 });
 
 test("Block on the person's Slack sends blocks the bot send too", async () => {
