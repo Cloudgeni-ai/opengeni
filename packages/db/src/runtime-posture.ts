@@ -2643,6 +2643,8 @@ export const FORCE_RLS_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1901_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",
@@ -3081,6 +3083,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1901_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",

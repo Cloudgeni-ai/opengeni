@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "./database";
 import { getConnectionMetadata, listConnectionsMetadata } from "./connection-metadata";
 import { nestedPostgresSqlState } from "./persistence-errors";
+import { readSlackBotDirectMessageRecipient } from "./slack-bot-direct-messages";
 
 export type SlackBotAccess = {
   connectionId: string;
@@ -298,6 +299,8 @@ export type PreparedBotMessage = {
   channelId: string;
   threadTimestamp: string | null;
   text: string;
+  /** The person's Slack name, for a message to one person prepared by a release that records it. */
+  recipientName?: string | null;
 };
 type MessageScope = {
   accountId: string;
@@ -347,17 +350,24 @@ export async function readPreparedBotMessage(
     ),
   );
   const row = rows[0];
-  return row
-    ? {
-        id: row.id,
-        scheduledTaskId: row.scheduled_task_id,
-        connectionId: row.connection_id,
-        connectionVersion: row.connection_version,
-        homeWorkspaceId: row.home_workspace_id,
-        sharingGeneration: Number(row.sharing_generation),
-        channelId: row.channel_id,
-        threadTimestamp: row.thread_timestamp,
-        text: row.message_text,
-      }
-    : null;
+  if (!row) return null;
+  const message: PreparedBotMessage = {
+    id: row.id,
+    scheduledTaskId: row.scheduled_task_id,
+    connectionId: row.connection_id,
+    connectionVersion: row.connection_version,
+    homeWorkspaceId: row.home_workspace_id,
+    sharingGeneration: Number(row.sharing_generation),
+    channelId: row.channel_id,
+    threadTimestamp: row.thread_timestamp,
+    text: row.message_text,
+  };
+  if (!/^[UW]/.test(message.channelId)) return message;
+  const recipient = await readSlackBotDirectMessageRecipient(db, {
+    accountId: input.accountId,
+    workspaceId: message.homeWorkspaceId,
+    messageId: message.id,
+    sessionId: input.sessionId,
+  });
+  return { ...message, recipientName: recipient?.slackUserName ?? null };
 }

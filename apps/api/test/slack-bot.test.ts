@@ -24,6 +24,9 @@ import {
   ensureExternalIdentity,
   createMemorySlackPublicationConfiguration,
   createSession,
+  findSlackBotDirectMessageThread,
+  prepareBotMessage,
+  readPreparedBotMessage,
   enqueueMemorySlackPublication,
   getConnectionMetadata,
   getSlackBotDeleteOperation,
@@ -55,6 +58,7 @@ import {
   nextSlackFilesListPage,
   prepareScheduledSlackBotPost,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   sendSlackBotPost,
   slackBotDirectMessageOperationId,
   resolveSlackFilesListPage,
@@ -303,6 +307,139 @@ describe("organization bot posting from ordinary chats", () => {
       text: "The nightly import failed.",
     });
     expect(slack.committedPosts).toHaveLength(1);
+  });
+
+  test("a person's message records their name, and its thread once sent, for this chat", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: {
+        U0MEMBER1: slackPerson("U0MEMBER1", {
+          name: "ada",
+          profile: { display_name: "ada", real_name: "Ada Lovelace" },
+        }),
+      },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const scope = { ...f.target, sessionId: f.session.id };
+    const prepare = (threadTimestamp?: string) =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId: "U0MEMBER1",
+        text: "The nightly import failed.",
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+    const send = (messageId: string) =>
+      sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId: f.session.id,
+        messageId,
+        slackFetch: slack.fetch,
+      });
+    const prepared = await prepare();
+    // The send approval card reads the person's name with the message.
+    expect(
+      await readPreparedBotMessage(client.db, { ...scope, id: prepared.messageId }),
+    ).toMatchObject({
+      channelId: "U0MEMBER1",
+      recipientName: "Ada Lovelace",
+    });
+    const target = await resolveSlackBotConnectionForTool({
+      db: client.db,
+      grant: f.grant,
+      sessionId: f.session.id,
+      requestedConnectionId: f.connectionId,
+    });
+    const readable = (sessionId: string, channelId: string, threadTimestamp?: string) =>
+      requireReadableSlackBotConversation({
+        db: client.db,
+        grant: f.grant,
+        sessionId,
+        target,
+        channelId,
+        ...(threadTimestamp ? { threadTimestamp } : {}),
+      });
+    const refused = "This chat can read a direct message only if it started there";
+    // Channels read as before; a person's direct message does not.
+    await readable(f.session.id, CHANNEL);
+    await expect(readable(f.session.id, DIRECT, "1.000")).rejects.toThrow(refused);
+
+    const posted = await send(prepared.messageId);
+    const home = { accountId: f.home.accountId, workspaceId: f.home.workspaceId };
+    const thread = (slackThreadTs: string) =>
+      findSlackBotDirectMessageThread(client.db, {
+        ...home,
+        connectionId: f.connectionId,
+        slackChannelId: DIRECT,
+        slackThreadTs,
+      });
+    expect(await thread(posted.timestamp!)).toEqual({
+      sessionWorkspaceId: f.target.workspaceId,
+      sessionId: f.session.id,
+      slackUserId: "U0MEMBER1",
+    });
+    // The chat reads the thread it sent, but not the rest of the person's
+    // direct message, and no other chat reads it.
+    await readable(f.session.id, DIRECT, posted.timestamp!);
+    await expect(readable(f.session.id, DIRECT)).rejects.toThrow(refused);
+    await expect(readable(f.session.id, DIRECT, "9.000")).rejects.toThrow(refused);
+    const otherChat = await createSession(client.db, {
+      ...f.target,
+      initialMessage: "Another chat",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId: "subject-a" },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await expect(readable(otherChat.id, DIRECT, posted.timestamp!)).rejects.toThrow(refused);
+    await expect(readable(otherChat.id, DIRECT)).rejects.toThrow(refused);
+    // A chat started in a direct message reads that conversation.
+    await shared!.admin`
+      insert into slack_interactions (account_id, workspace_id, connection_id, slack_team_id,
+        slack_channel_id, slack_thread_ts, route_key, triggering_provider_event_id,
+        initiating_slack_user_id, owning_subject_id, visibility, session_reservation_id, session_id)
+      values (${f.target.accountId}, ${f.target.workspaceId}, ${f.connectionId}, 'T_OPEN_GENI',
+        ${DIRECT}, '2.000', ${`${DIRECT}:2.000`}, ${`E_${randomUUID()}`},
+        'U0MEMBER1', 'subject-a', 'workspace', ${otherChat.id}, ${otherChat.id})`;
+    await readable(otherChat.id, DIRECT);
+    await readable(otherChat.id, DIRECT, "7.000");
+
+    // A reply the chat sends in that thread keeps it the thread replies arrive in.
+    const reply = await prepare(posted.timestamp!);
+    const replied = await send(reply.messageId);
+    expect(replied.timestamp).not.toBe(posted.timestamp);
+    expect(await thread(replied.timestamp!)).toBeNull();
+    expect(await thread(posted.timestamp!)).toMatchObject({ sessionId: f.session.id });
+
+    // A message prepared before this release recorded anything (no name, no
+    // row) still shows the person's id, and records its thread when sent.
+    const earlier = await prepareBotMessage(client.db, {
+      ...scope,
+      scheduledTaskId: null,
+      connectionId: f.connectionId,
+      connectionVersion: target.connection.version,
+      homeWorkspaceId: f.home.workspaceId,
+      sharingGeneration: target.sharingGeneration ?? 0,
+      channelId: "U0MEMBER1",
+      threadTimestamp: null,
+      text: "Prepared by the previous release",
+    });
+    expect(await readPreparedBotMessage(client.db, { ...scope, id: earlier.id })).toMatchObject({
+      recipientName: null,
+    });
+    const earlierPosted = await send(earlier.id);
+    expect(await thread(earlierPosted.timestamp!)).toMatchObject({ sessionId: f.session.id });
   });
 
   test("a server on the previous release never sends a person's message or reveals its DM", async () => {

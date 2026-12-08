@@ -659,6 +659,7 @@ import { ensureSessionGroupReady as ensureViewerSessionGroupReady } from "../san
 import {
   createOpenGeniSlackBotClient,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   resolveSlackBotConnectionForTool,
   sendSlackBotPost,
   slackBotToolsAvailable,
@@ -3346,13 +3347,25 @@ function registerSlackBotTools(
   sessionId: string | null,
   json: JsonResult,
 ): void {
-  const clientFor = async (connectionId?: string) => {
+  const clientFor = async (
+    connectionId?: string,
+    conversation?: { channelId: string; threadTimestamp?: string },
+  ) => {
     const resolved = await resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
+    if (conversation) {
+      await requireReadableSlackBotConversation({
+        db: deps.db,
+        grant,
+        sessionId,
+        target: resolved,
+        ...conversation,
+      });
+    }
     return createOpenGeniSlackBotClient(
       {
         ...deps,
@@ -3411,7 +3424,7 @@ function registerSlackBotTools(
     async ({ connectionId, channelId, cursor, limit }) =>
       json(
         await (
-          await clientFor(connectionId)
+          await clientFor(connectionId, { channelId })
         ).channelHistory({
           channelId,
           ...(cursor ? { cursor } : {}),
@@ -3436,7 +3449,7 @@ function registerSlackBotTools(
     async ({ connectionId, channelId, threadTimestamp, cursor, limit }) =>
       json(
         await (
-          await clientFor(connectionId)
+          await clientFor(connectionId, { channelId, threadTimestamp })
         ).threadReplies({
           channelId,
           threadTimestamp,
