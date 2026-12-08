@@ -57,7 +57,7 @@ spec:
                 secretKeyRef:
                   name: {{ include "opengeni.secretName" . }}
                   key: {{ .Values.nats.authCallout.calloutPasswordSecretKey | quote }}
-            {{- if not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray) }}
+            {{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
             {{- range $key := list "OPENGENI_NATS_API_PASSWORD" "OPENGENI_NATS_WORKER_PASSWORD" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" }}
             - name: {{ $key }}
               valueFrom:

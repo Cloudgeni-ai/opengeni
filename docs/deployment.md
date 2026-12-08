@@ -4706,15 +4706,20 @@ and credential renewal and refuse unsigned requests.
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`,
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` and
    `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY`. With `generatedSecrets.enabled`
-   the chart adds them before anything starts. Otherwise, while any of them is
-   missing, an upgrade keeps running as before (every component on the shared
-   `control` login, now restricted) and the `helm upgrade` notes name the
-   missing keys; the next upgrade after you add them starts step 2. The render
-   fails instead when a setting below is forced on, when the release already
-   ran with least privilege, or when the shared `control` login is missing
-   too. If the artifact outbox dispatcher reads a separate
+   the chart adds them before anything starts. Otherwise an upgrade never
+   fails for lack of them, and the `helm upgrade` notes name what is missing:
+   without the three passwords every component stays on the shared `control`
+   login (now restricted); without the xkey pair or the signing key the
+   release stops at step 2. The next upgrade after you add them moves on. The
+   render fails, naming the keys, on a fresh install, when the release already
+   uses what a key enables, when a setting below is forced on, or when the
+   shared `control` login is missing too. Renders without cluster access can't
+   see the Secret, so there the keys must exist before the first sync. A
+   setting turned off (`xkey: false`, `controlSignatures: false`) needs no key.
+   If the artifact outbox dispatcher reads a separate
    `artifactOutboxDispatcher.credentialsSecret`, put
-   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value. The
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value;
+   until it is there, components stay on the shared login. The
    setting `artifactOutboxDispatcher.natsControlPasswordSecretKey` is now
    `natsPasswordSecretKey`; remove the old one from your values.
 2. `helm upgrade`. NATS restarts with the component users and keeps the shared
@@ -4723,9 +4728,10 @@ and credential renewal and refuse unsigned requests.
    older pods keep working until they are replaced. `xkey` and signature
    enforcement stay off.
 3. When that rollout has finished (`kubectl rollout status` for the API,
-   worker, worker-turns and artifact outbox dispatcher Deployments),
-   `helm upgrade` again with the same values. The chart sees that every client
-   runs this release, drops the shared login, turns on `xkey` and tells agents
+   worker, worker-turns and artifact outbox dispatcher Deployments, and no
+   older pod still terminating), `helm upgrade` again with the same values.
+   The chart sees that every client pod runs this release, drops the shared
+   login, turns on `xkey` and tells agents
    to enforce signatures; machines pick up the key at their next credential
    renewal or enrollment. Later upgrades stay in this state.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the

@@ -10,11 +10,15 @@ import { CHART, helmTemplate, parseManifests } from "./live-render";
 // could not deploy until its runtime Secret was patched by hand.
 //
 // Each profile is upgraded from a release whose Secrets hold only what the
-// chart required before (REQUIRED_BEFORE), with the previous release's pods
-// still running and in an offline render. The upgrade must render, and every
-// key a pod can't start without must be one of those. A new key is fine when
-// it is optional or the chart works without it until it exists (as NATS least
-// privilege does, opengeni.natsLeastPrivilegeMissingKeys).
+// chart required before (REQUIRED_BEFORE), once with the previous release's
+// pods still running and once without live client Deployments. The upgrade
+// must render, and every Secret and key a pod can't start without (env
+// secretKeyRef, envFrom, Secret and projected volumes) must be one of those. A
+// new key is fine when it is optional or the chart works without it until it
+// exists (as NATS least privilege does, opengeni.natsLeastPrivilegeMissingKeys).
+//
+// Offline renders (helm template, Argo CD) can't see any Secret and are not
+// covered: there the keys must exist first (docs/deployment.md).
 //
 // Add to REQUIRED_BEFORE only after every deployment provides the key, for
 // Opengeni's own environments through opengeni-ops; never in the change that
@@ -28,7 +32,7 @@ const REQUIRED_BEFORE: Record<string, Record<string, string[]>> = {
       "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
       "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
     ],
-    "opengeni-garage": ["GARAGE_ACCESS_KEY_ID", "GARAGE_SECRET_ACCESS_KEY"],
+    "opengeni-garage": ["GARAGE_ACCESS_KEY_ID", "GARAGE_SECRET_ACCESS_KEY", "garage.toml"],
     "opengeni-migrations": ["OPENGENI_MIGRATIONS_DATABASE_URL"],
     "opengeni-postgres": ["POSTGRES_PASSWORD"],
   },
@@ -38,24 +42,45 @@ const REQUIRED_BEFORE: Record<string, Record<string, string[]>> = {
       "OPENGENI_MIGRATIONS_DATABASE_URL",
     ],
   },
+  "dispatcher-credentials": {
+    "opengeni-runtime": [
+      "OPENGENI_DATABASE_URL",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
+      // The runtime Secret already has the new keys; the dispatcher's own Secret doesn't.
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+    ],
+    "opengeni-outbox": ["OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL"],
+    "opengeni-garage": ["GARAGE_ACCESS_KEY_ID", "GARAGE_SECRET_ACCESS_KEY", "garage.toml"],
+    "opengeni-migrations": ["OPENGENI_MIGRATIONS_DATABASE_URL"],
+    "opengeni-postgres": ["POSTGRES_PASSWORD"],
+  },
 };
 
+// The chart's own NATS with auth callout and Connected Machines (staging's shape).
+const SELF_HOST = [
+  "-f",
+  resolve(CHART, "values.single-node.example.yaml"),
+  "-f",
+  resolve(CHART, "values.self-host.yaml"),
+  "--set",
+  "publicUrl=https://opengeni.example.com/",
+  "--set",
+  "config.OPENGENI_ALLOWED_USER_EMAILS=admin@example.com",
+  "--set",
+  "artifactOutboxDispatcher.enabled=true",
+  "--set",
+  "generatedSecrets.enabled=false",
+];
+
 const PROFILES: Record<string, string[]> = {
-  // The chart's own NATS with auth callout and Connected Machines (staging's shape).
-  "self-host": [
-    "-f",
-    resolve(CHART, "values.single-node.example.yaml"),
-    "-f",
-    resolve(CHART, "values.self-host.yaml"),
-    "--set",
-    "publicUrl=https://opengeni.example.com/",
-    "--set",
-    "config.OPENGENI_ALLOWED_USER_EMAILS=admin@example.com",
-    "--set",
-    "artifactOutboxDispatcher.enabled=true",
-    "--set",
-    "generatedSecrets.enabled=false",
-  ],
+  "self-host": SELF_HOST,
   // External NATS with Connected Machines (production's shape).
   "external-nats": [
     "--set",
@@ -69,20 +94,51 @@ const PROFILES: Record<string, string[]> = {
     "--set",
     "artifactOutboxDispatcher.enabled=true",
   ],
+  // The dispatcher reads its credentials from a Secret of its own.
+  "dispatcher-credentials": [
+    ...SELF_HOST,
+    "--set",
+    "artifactOutboxDispatcher.credentialsSecret=opengeni-outbox",
+  ],
 };
 
-type Ref = { name: string; key: string; optional?: boolean };
+type KeyRef = { name?: string; key?: string; optional?: boolean };
+type SecretSource = {
+  name?: string;
+  secretName?: string;
+  optional?: boolean;
+  items?: { key: string }[];
+};
 
-/** Every secretKeyRef a rendered pod can't start without, as "secret:key". */
-function requiredSecretKeys(stdout: string): string[] {
+/**
+ * Every Secret and key a rendered pod can't start without: "secret:key" for a
+ * key, "secret:*" for the Secret itself.
+ */
+export function requiredSecretKeys(stdout: string): string[] {
   const found = new Set<string>();
+  const source = (secret: SecretSource | undefined, name: string | undefined) => {
+    if (!secret || !name || secret.optional === true) return;
+    found.add(`${name}:*`);
+    for (const item of secret.items ?? []) found.add(`${name}:${item.key}`);
+  };
   const walk = (node: unknown) => {
     if (!node || typeof node !== "object") return;
-    const ref = (node as { secretKeyRef?: Ref }).secretKeyRef;
-    if (ref && ref.optional !== true) found.add(`${ref.name}:${ref.key}`);
+    const entry = node as {
+      secretKeyRef?: KeyRef;
+      secretRef?: SecretSource;
+      secret?: SecretSource;
+    };
+    const ref = entry.secretKeyRef;
+    if (ref?.name && ref.key && ref.optional !== true) found.add(`${ref.name}:${ref.key}`);
+    // envFrom and projected volume sources name the Secret in `name`, Secret volumes in `secretName`.
+    source(entry.secretRef, entry.secretRef?.name);
+    source(entry.secret, entry.secret?.secretName ?? entry.secret?.name);
     for (const value of Object.values(node)) walk(value);
   };
-  for (const manifest of parseManifests<{ kind: string }>(stdout)) walk(manifest);
+  for (const manifest of parseManifests<{ kind: string; spec?: unknown }>(stdout)) {
+    // Only what pods read; a Secret manifest or a ConfigMap is not a requirement.
+    if (manifest.kind !== "Secret") walk(manifest.spec);
+  }
   return [...found].sort();
 }
 
@@ -100,7 +156,10 @@ export async function checkUpgrade(chart: string = CHART) {
   for (const [profile, args] of Object.entries(PROFILES)) {
     const before = REQUIRED_BEFORE[profile]!;
     const allowed = new Set(
-      Object.entries(before).flatMap(([secret, keys]) => keys.map((key) => `${secret}:${key}`)),
+      Object.entries(before).flatMap(([secret, keys]) => [
+        `${secret}:*`,
+        ...keys.map((key) => `${secret}:${key}`),
+      ]),
     );
     const workloads = ["api", "worker-control", "worker-turns", "artifact-outbox-dispatcher"].map(
       previousRelease,
@@ -108,10 +167,10 @@ export async function checkUpgrade(chart: string = CHART) {
     for (const live of [{ workloads }, { workloads: [] }]) {
       const { stdout, stderr, exitCode } = await helmTemplate(
         [...args, "--is-upgrade"],
-        { ...live, secretKeys: before["opengeni-runtime"] },
+        { ...live, secrets: before },
         chart,
       );
-      const label = `${profile}, ${live.workloads.length ? "previous pods running" : "no live pods"}`;
+      const label = `${profile}, ${live.workloads.length ? "previous pods running" : "no live client Deployments"}`;
       if (exitCode !== 0) {
         problems.push(`${label}: upgrade fails: ${stderr.trim()}`);
         continue;

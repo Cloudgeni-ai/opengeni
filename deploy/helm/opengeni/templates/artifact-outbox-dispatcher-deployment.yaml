@@ -2,8 +2,8 @@
 {{- $dispatcher := .Values.artifactOutboxDispatcher }}
 {{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" $dispatcher.priorityClassName "tier" "control") }}
 {{- $credentialsSecret := default (include "opengeni.secretName" .) $dispatcher.credentialsSecret }}
-{{- /* Its own login on the chart's NATS once the runtime Secret holds every least-privilege key. */}}
-{{- $ownLogin := and .Values.nats.enabled .Values.nats.authCallout.enabled (not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray)) }}
+{{- /* Its own login on the chart's NATS once the component logins exist (opengeni.natsLeastPrivilegeMissingKeys). */}}
+{{- $ownLogin := eq (include "opengeni.natsComponentUsers" .) "true" }}
 {{- if hasKey $dispatcher "natsControlPasswordSecretKey" }}
 {{- fail "artifactOutboxDispatcher.natsControlPasswordSecretKey was replaced by natsPasswordSecretKey: the dispatcher now signs in to NATS as its own user (OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD, docs/deployment.md)" }}
 {{- end }}

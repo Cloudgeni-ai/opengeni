@@ -2,8 +2,8 @@
 {{- $permissions := .Files.Get "files/nats-permissions.json" | fromJson }}
 {{- $callout := .Values.nats.authCallout }}
 {{- $users := list (dict "user" $callout.calloutUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD" "permissions" $permissions.callout) }}
-{{- /* Component logins only once the runtime Secret holds every least-privilege key. */}}
-{{- if not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJsonArray) }}
+{{- /* Component logins only once the runtime Secret holds them (opengeni.natsLeastPrivilegeMissingKeys). */}}
+{{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
 {{- $users = concat $users (list
   (dict "user" $callout.componentUsers.api "passwordEnv" "OPENGENI_NATS_API_PASSWORD" "permissions" $permissions.api)
   (dict "user" $callout.componentUsers.worker "passwordEnv" "OPENGENI_NATS_WORKER_PASSWORD" "permissions" $permissions.worker)

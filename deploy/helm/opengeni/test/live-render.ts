@@ -4,20 +4,27 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 // `helm template` has no cluster, so `lookup` returns nothing. Chart tests that
-// depend on the live release substitute its two lookups (the live NATS client
-// Deployments and the runtime Secret's key names) with fixtures.
+// depend on the live release substitute its lookups (the live NATS client
+// Deployments and their pods, and the key names of live Secrets) with fixtures.
 
 export const CHART = resolve(import.meta.dir, "..");
 
 export interface Live {
   workloads?: Record<string, unknown>[];
+  /** Live pods of the NATS client Deployments; defaults to none. */
+  pods?: Record<string, unknown>[];
+  /** Key names of the runtime Secret. */
   secretKeys?: string[];
+  /** Key names of other live Secrets, by name. */
+  secrets?: Record<string, string[]>;
 }
 
+/** Replaces a helper's body; a chart without it (an older chart) is left as is. */
 function replaceDefine(helpers: string, name: string, body: string): string {
   const start = helpers.indexOf(`{{- define "${name}" -}}`);
-  expect(start).toBeGreaterThanOrEqual(0);
+  if (start < 0) return helpers;
   const next = helpers.indexOf("\n{{/*", start);
+  expect(next).toBeGreaterThan(start);
   return `${helpers.slice(0, start)}{{- define "${name}" -}}\n${body}\n{{- end -}}\n${helpers.slice(next)}`;
 }
 
@@ -35,11 +42,33 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
     });
     const helpersPath = join(copy, "templates/_helpers.tpl");
     let helpers = await readFile(helpersPath, "utf8");
+    if (chart === CHART) {
+      for (const name of ["natsLiveWorkloads", "natsLivePods", "liveSecretKeys"]) {
+        expect(helpers).toContain(`{{- define "opengeni.${name}" -}}`);
+      }
+    }
     helpers = replaceDefine(
       helpers,
       "opengeni.natsLiveWorkloads",
       "{{- .Values.testNatsLiveWorkloads | default list | toJson -}}",
     );
+    helpers = replaceDefine(
+      helpers,
+      "opengeni.natsLivePods",
+      "{{- .Values.testNatsLivePods | default list | toJson -}}",
+    );
+    helpers = replaceDefine(
+      helpers,
+      "opengeni.liveSecretKeys",
+      [
+        "{{- $keys := index (.root.Values.testSecretKeys | default dict) .name | default list -}}",
+        '{{- if and (eq .name (include "opengeni.secretName" .root)) (kindIs "slice" .root.Values.testRuntimeSecretKeys) -}}',
+        "{{- $keys = .root.Values.testRuntimeSecretKeys -}}",
+        "{{- end -}}",
+        "{{- $keys | toJson -}}",
+      ].join("\n"),
+    );
+    // Charts from before liveSecretKeys looked up only the runtime Secret.
     helpers = replaceDefine(
       helpers,
       "opengeni.runtimeSecretLiveKeys",
@@ -51,7 +80,9 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
       valuesPath,
       JSON.stringify({
         testNatsLiveWorkloads: live.workloads ?? [],
-        testRuntimeSecretKeys: live.secretKeys ?? [],
+        testNatsLivePods: live.pods ?? [],
+        testRuntimeSecretKeys: live.secretKeys ?? null,
+        testSecretKeys: live.secrets ?? {},
       }),
     );
     const process = Bun.spawn([helm, "template", "t", copy, ...args, "-f", valuesPath], {

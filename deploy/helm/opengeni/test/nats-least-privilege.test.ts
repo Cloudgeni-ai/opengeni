@@ -60,9 +60,9 @@ function env(manifest: Manifest): Env[] {
 /** A live client Deployment as the API server returns it. */
 function workload(
   name: string,
-  options: { annotated?: boolean; enforced?: boolean; rolledOut?: boolean } = {},
+  options: { annotated?: boolean; keys?: boolean; enforced?: boolean; rolledOut?: boolean } = {},
 ) {
-  const { annotated = true, enforced = false, rolledOut = true } = options;
+  const { annotated = true, keys = annotated, enforced = false, rolledOut = true } = options;
   return {
     metadata: { name: `t-opengeni-${name}`, generation: 4 },
     spec: {
@@ -70,6 +70,7 @@ function workload(
         metadata: {
           annotations: {
             ...(annotated ? { "opengeni.ai/nats-component-users": "true" } : {}),
+            ...(keys ? { "opengeni.ai/nats-control-keys": "true" } : {}),
             ...(enforced ? { "opengeni.ai/nats-least-privilege": "true" } : {}),
           },
         },
@@ -146,6 +147,36 @@ describe("NATS least privilege rollout", () => {
   test("the next upgrade after that rollout drops the shared login and enforces", async () => {
     const live = CLIENTS.map((name) => workload(name));
     expect(natsState(await render(["--is-upgrade"], { workloads: live }))).toMatchObject(PHASE_TWO);
+  });
+
+  test("stays in the first step while a pod of an older template still drains", async () => {
+    const workloads = CLIENTS.map((name) => workload(name));
+    const pod = (annotations: Record<string, string>) => ({
+      metadata: { name: "t-opengeni-worker-turns-old", annotations },
+    });
+    // Replica counts leave out terminating pods: an older pod may still hold the shared login.
+    for (const pods of [[pod({})], [pod({ "opengeni.ai/nats-component-users": "true" })]]) {
+      expect(natsState(await render(["--is-upgrade"], { workloads, pods }))).toMatchObject(
+        PHASE_ONE,
+      );
+    }
+    // Pods rendered before nats-control-keys (#8639's first step) may lack the xkey seed and signing key.
+    expect(
+      natsState(
+        await render(["--is-upgrade"], {
+          workloads: CLIENTS.map((name) => workload(name, { keys: false })),
+        }),
+      ),
+    ).toMatchObject(PHASE_ONE);
+    // Once switched, a draining pod never turns it back.
+    expect(
+      natsState(
+        await render(["--is-upgrade"], {
+          workloads: CLIENTS.map((name) => workload(name, { enforced: true })),
+          pods: [pod({})],
+        }),
+      ),
+    ).toMatchObject(PHASE_TWO);
   });
 
   test("once enforced, a later upgrade mid-rollout never turns it back off", async () => {
@@ -267,8 +298,8 @@ describe("NATS least privilege rollout", () => {
     };
 
     test("keeps running as before, on the restricted shared login", async () => {
-      // Any one key missing holds the whole switch, also from an older release's pods.
-      for (const secretKeys of [LEGACY_KEYS, [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 3)]]) {
+      // Any component login missing holds the whole switch, also from an older release's pods.
+      for (const secretKeys of [LEGACY_KEYS, [...LEGACY_KEYS, ...NEW_KEYS.slice(1)]]) {
         for (const workloads of [legacyPods, []]) {
           const manifests = await render(existing.slice(selfHost.length), {
             secretKeys,
@@ -307,6 +338,38 @@ describe("NATS least privilege rollout", () => {
       }
     });
 
+    test("uses the component logins once they exist, and waits for the control keys", async () => {
+      const secretKeys = [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 3)];
+      for (const workloads of [
+        legacyPods,
+        CLIENTS.map((name) => workload(name, { keys: false })),
+      ]) {
+        const manifests = await render(existing.slice(selfHost.length), { secretKeys, workloads });
+        expect(natsState(manifests)).toMatchObject(PHASE_ONE);
+        for (const name of CLIENTS) {
+          const annotations = find(manifests, "Deployment", `t-opengeni-${name}`).spec!.template!
+            .metadata!.annotations!;
+          expect(annotations["opengeni.ai/nats-component-users"]).toBe("true");
+          expect(annotations["opengeni.ai/nats-control-keys"]).toBeUndefined();
+        }
+      }
+      // An explicitly disabled feature needs no key.
+      const off = [
+        "--set",
+        "nats.authCallout.xkey=false",
+        "--set",
+        "selfhosted.controlSignatures=false",
+      ];
+      const state = natsState(
+        await render([...existing.slice(selfHost.length), ...off], {
+          secretKeys,
+          workloads: CLIENTS.map((name) => workload(name)),
+        }),
+      );
+      expect(state.authUsers).toEqual(["auth", "api", "worker", "artifact-outbox"]);
+      expect(state).toMatchObject({ xkey: false, enforced: false, legacyEnv: false });
+    });
+
     test("switches step by step once the keys exist", async () => {
       const secretKeys = [...LEGACY_KEYS, ...NEW_KEYS];
       const first = natsState(
@@ -323,28 +386,54 @@ describe("NATS least privilege rollout", () => {
     });
 
     test("fails by name when waiting is not possible", async () => {
-      const cases: [string[], Live, string][] = [
+      const passwords = "has no OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD";
+      const cases: [string[], Live, string, string][] = [
         [
           [],
           {
             secretKeys: LEGACY_KEYS,
             workloads: CLIENTS.map((n) => workload(n, { enforced: true })),
           },
+          passwords,
           "already runs with NATS least privilege",
+        ],
+        [
+          [],
+          {
+            secretKeys: [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 3)],
+            workloads: CLIENTS.map((n) => workload(n, { enforced: true })),
+          },
+          "has no OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+          "already runs with NATS least privilege",
+        ],
+        [
+          [],
+          { secretKeys: LEGACY_KEYS, workloads: CLIENTS.map((n) => workload(n, { keys: false })) },
+          passwords,
+          "already sign in to NATS as their own component users",
+        ],
+        [
+          ["--is-install"],
+          { secretKeys: LEGACY_KEYS },
+          passwords,
+          "a fresh install has no earlier release",
         ],
         [
           ["--set", "nats.authCallout.legacyControlUser=false"],
           { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          passwords,
           "legacyControlUser is false",
         ],
         [
           ["--set", "nats.authCallout.xkey=true"],
-          { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          { secretKeys: [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 3)], workloads: legacyPods },
+          "has no OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED, OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY, and",
           "xkey is true",
         ],
         [
           ["--set", "selfhosted.controlSignatures=true"],
-          { secretKeys: LEGACY_KEYS, workloads: legacyPods },
+          { secretKeys: [...LEGACY_KEYS, ...NEW_KEYS.slice(0, 5)], workloads: legacyPods },
+          "has no OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY, and",
           "controlSignatures is true",
         ],
         [
@@ -353,15 +442,20 @@ describe("NATS least privilege rollout", () => {
             secretKeys: LEGACY_KEYS.filter((k) => !k.endsWith("CONTROL_PASSWORD")),
             workloads: legacyPods,
           },
+          passwords,
           "has no OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD (the shared login of earlier releases)",
         ],
       ];
-      for (const [args, live, reason] of cases) {
-        const { exitCode, stderr } = await helmTemplate([...existing, ...args], live);
-        expect(exitCode).not.toBe(0);
-        expect(stderr).toContain(
-          "has no OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD",
+      for (const [args, live, keys, reason] of cases) {
+        const install = args[0] === "--is-install";
+        const { exitCode, stderr } = await helmTemplate(
+          install
+            ? [...selfHost, "--set", "generatedSecrets.enabled=false"]
+            : [...existing, ...args],
+          live,
         );
+        expect(exitCode).not.toBe(0);
+        expect(stderr).toContain(keys);
         expect(stderr).toContain(reason);
       }
     });
