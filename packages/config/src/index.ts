@@ -16498,6 +16498,13 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
        * summary; its signature tells it apart from reasoning.
        */
       progressUpdates?: boolean;
+      /**
+       * The model accepts `role: "system"` messages inside `messages`
+       * (mid-conversation system messages). Others, and models without a
+       * profile, refuse them with HTTP 400 on every platform.
+       * https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+       */
+      conversationSystemMessages?: boolean;
     }>
   >
 > = Object.fromEntries([
@@ -16528,6 +16535,10 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
       ...(id === "claude-fable-5-2" || id === "claude-opus-5-5" || id === "claude-sonnet-5-5"
         ? { progressUpdates: true }
         : {}),
+      // Every model in this group except Sonnet 5 and Opus 4.7.
+      ...(id === "claude-sonnet-5" || id === "claude-opus-4-7"
+        ? {}
+        : { conversationSystemMessages: true }),
       ...(id === "claude-haiku-5-5"
         ? { autoCompactTokenLimit: 95_000 }
         : id === "claude-opus-5-5" || id === "claude-fable-5-2"
