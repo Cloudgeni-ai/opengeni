@@ -63,6 +63,7 @@ import {
   sessionFleetContextForCaller,
 } from "../src/sandbox/agent-fleet-context";
 import { listMachines } from "../src/sandbox/machines";
+import { attachedBrowserViewer } from "../src/attached-browser-viewer";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -765,14 +766,22 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     // The agent acts for the person who started its turn, never as itself, so
     // the owner's personal machine its chat may use is reachable.
     expect(JSON.stringify(await agentRequest())).toContain("personal-cross-workspace");
+    expect(await attachedBrowserViewer({ db }, agentGrant, targetWorkspaceId)).toMatchObject({
+      subjectId: ctx.subjectId,
+    });
 
-    // Freeze the next attempt's support provenance without changing the route
-    // or permission the person's ordinary attempt was able to use.
+    // Add the support ceiling without replacing the original test initiator.
     await admin.begin(async (tx) => {
       await tx.unsafe("set local opengeni.host_support_protocol_v1 = '1'");
-      await tx`update session_turns set initiator_context = ${admin.json({ hostSupportOrigins: [{ kind: "host_support", id: "support-only" }] })} where id = ${ctx.attemptAuthority!.turnId}`;
+      await tx`update session_turns set initiator_context = initiator_context || ${admin.json({ hostSupportOrigins: [{ kind: "host_support", id: "support-only" }] })} where id = ${ctx.attemptAuthority!.turnId}`;
     });
     await expect(agentRequest()).rejects.toThrow(HOST_SUPPORT_DEVICE_REFUSAL);
+    await expect(
+      attachedBrowserViewer({ db }, agentGrant, targetWorkspaceId),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: HOST_SUPPORT_DEVICE_REFUSAL,
+    });
     const supportFleet = await sessionFleetContextForCaller({ db }, agentGrant, session.id);
     expect((await listFleet(services, supportFleet)).sandboxes.map(({ id }) => id)).not.toContain(
       machine.sandboxId,
@@ -784,11 +793,10 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     expect((await readActiveSandbox(db, targetWorkspaceId, session.id))?.activeSandboxId).toBe(
       machine.sandboxId,
     );
-    await admin`update session_turns set initiator_context = '{}'::jsonb where id = ${ctx.attemptAuthority!.turnId}`;
-
-    // Without the chat's permission the same request is refused.
+    await expect(
+      admin`update session_turns set initiator_context = initiator_context - 'hostSupportOrigins' where id = ${ctx.attemptAuthority!.turnId}`,
+    ).rejects.toThrow(/initiator is immutable/);
     await revokeThisChat();
-    await expect(agentRequest()).rejects.toThrow();
   }, 60_000);
 
   test("an agent moving onto a machine whose approval ended this turn gets machine access needed, not a raw error", async () => {

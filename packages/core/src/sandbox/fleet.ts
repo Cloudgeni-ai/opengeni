@@ -933,12 +933,16 @@ export async function swapActiveSandbox(
     // so an unestablishable target never mutates the session's routing state.
     return {
       swapped: false,
-      activeSandboxId: pointer.activeSandboxId,
-      activeEpoch: pointer.activeEpoch,
+      activeSandboxId: ctx.hostSupport ? null : pointer.activeSandboxId,
+      activeEpoch: ctx.hostSupport ? 0 : pointer.activeEpoch,
       reason: resolved.reason,
       code: resolved.code,
     };
   }
+
+  // A support attempt already routes to its managed group. Do not move the
+  // owner's durable pointer merely because support selects the group again.
+  if (ctx.hostSupport) return { swapped: true, activeSandboxId: null, activeEpoch: 0 };
 
   let readinessHold: FleetReadinessHold | undefined;
   if (resolved.targetSandboxId === null && services.ensureSessionGroupReady) {

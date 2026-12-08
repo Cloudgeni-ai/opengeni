@@ -1281,6 +1281,7 @@ import {
 import {
   contextForCausalTurn,
   contextWithFrozenCredentialRestrictions,
+  contextWithFrozenHostSupport,
   hostSupportOriginContext,
   creatorColumns,
   frozenInitiatorForCommandActor,
@@ -46314,10 +46315,9 @@ export async function acceptSessionHumanInputResponse(
           await tx
             .update(schema.sessionTurns)
             .set({
-              initiatorContext: contextWithFrozenCredentialRestrictions(
-                turn.initiatorContext ?? {},
-                [hostSupportOriginContext(input.hostSupportOrigin)],
-              ),
+              initiatorContext: contextWithFrozenHostSupport(turn.initiatorContext ?? {}, [
+                hostSupportOriginContext(input.hostSupportOrigin),
+              ]),
             })
             .where(eq(schema.sessionTurns.id, turn.id));
         }
@@ -88131,7 +88131,7 @@ export async function claimSessionWorkForAttempt(
             version: sql`${schema.sessionTurns.version} + 1`,
             startedAt: now,
             updatedAt: now,
-            initiatorContext: contextWithFrozenCredentialRestrictions(
+            initiatorContext: contextWithFrozenHostSupport(
               queuedTurnRow?.initiatorContext ?? {},
               [...waitingMessages, ...queuedBatch.slice(0, -1)].map(
                 (member) => member.initiatorContext,
@@ -88300,7 +88300,7 @@ export async function claimSessionWorkForAttempt(
           .where(
             and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
           );
-        const inboxContext = contextWithFrozenCredentialRestrictions(
+        const inboxContext = contextWithFrozenHostSupport(
           row.initiatorContext ?? {},
           delivered.updates.map((update) => update.lineage),
         );
@@ -101835,10 +101835,9 @@ export async function acceptSessionApprovalDecision(
           await tx
             .update(schema.sessionTurns)
             .set({
-              initiatorContext: contextWithFrozenCredentialRestrictions(
-                liveTurn.initiatorContext ?? {},
-                [hostSupportOriginContext(input.hostSupportOrigin)],
-              ),
+              initiatorContext: contextWithFrozenHostSupport(liveTurn.initiatorContext ?? {}, [
+                hostSupportOriginContext(input.hostSupportOrigin),
+              ]),
             })
             .where(eq(schema.sessionTurns.id, liveTurn.id));
         }

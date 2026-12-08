@@ -303,6 +303,58 @@ async function counts(ctx: GoalFixture) {
 }
 
 describe("durable active-goal wake", () => {
+  test("support resume stamps the resulting goal work and fences old materializers", async () => {
+    const ctx = await runningGoalFixture();
+    const workspaceId = ctx.grant.workspaceId!;
+    await settleIdle(ctx);
+    const origin = { kind: "host_support" as const, id: "resume-occurrence" };
+    const control = (action: "pause" | "resume") =>
+      withWorkspaceRls(client.db, workspaceId, (db) =>
+        db.transaction((tx) =>
+          mutateSessionControlInTransaction(tx as unknown as typeof db, {
+            accountId: ctx.grant.accountId,
+            workspaceId,
+            sessionId: ctx.session.id,
+            actor: {
+              type: "human",
+              subjectId: ctx.grant.subjectId,
+              ...(action === "resume" ? { hostSupportOrigin: origin } : {}),
+            },
+            operationKey: crypto.randomUUID(),
+            action,
+          }),
+        ),
+      );
+    await control("pause");
+    await control("resume");
+    const [goal] = await shared.admin`select id, resume_host_support_origins
+      from session_goals where session_id = ${ctx.session.id}`;
+    expect(goal?.resume_host_support_origins).toEqual([origin]);
+    await expect(
+      shared.admin`insert into session_system_updates
+        (account_id, workspace_id, session_id, kind, classification, source_id, dedupe_key, summary, payload, lineage, state)
+        values (${ctx.grant.accountId}, ${workspaceId}, ${ctx.session.id}, 'goal_continuation', 'info',
+          ${goal!.id}, ${crypto.randomUUID()}, 'legacy writer', '{}'::jsonb, '{}'::jsonb, 'pending')`,
+    ).rejects.toMatchObject({ code: "55000" });
+    expect((await materialize(ctx)).action).toBe("continue");
+    const [pending] = await shared.admin`select lineage from session_system_updates
+      where session_id = ${ctx.session.id} and kind = 'goal_continuation'`;
+    expect(pending?.lineage).toMatchObject({ hostSupportOrigins: [origin] });
+    const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId: ctx.session.id,
+      workflowId: `session-${ctx.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: crypto.randomUUID(),
+      hostSupportProtocol: 1,
+      trigger: { kind: "next" },
+    });
+    expect(claim).toMatchObject({
+      action: "claimed",
+      turn: { initiatorContext: { hostSupportOrigins: [origin] } },
+    });
+  });
+
   test("Resume during accepted work validates its frozen causal human", async () => {
     const ctx = await runningGoalFixture();
     await setSessionGoalStatusWithEvent(client.db, ctx.grant.workspaceId!, ctx.session.id, {

@@ -306,7 +306,8 @@ session-attached remote MCP servers. The signed `credentials.request` carries
 the distinct support occurrences in `initiatorContext.context.hostSupportOrigins`;
 check every one before minting attempt-scoped headers with an expiry. The
 relay does not rotate the chat's stored headers for a support input, and the
-worker does not fall back to those headers. The host's MCP server must check
+worker does not fall back to those headers or to a native connection on an
+attached product route. The host's MCP server must check
 that the support occurrences are still active on **every** call, including
 ones carrying previously issued headers; token expiry alone is not a hard
 cutoff. Roll out the API and workers before enabling the hook. A previous API

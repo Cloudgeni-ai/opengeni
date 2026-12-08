@@ -7329,6 +7329,7 @@ export async function prepareAgentTools(
         }
         const local = localRegistry.get(config.id);
         if (local) {
+          options.runMcpCredentials?.excludePlatformTarget(config.id);
           if (local.resolvedConnectionId) {
             recordResolvedMcpConnectionId(
               resolvedMcpConnectionIds,
@@ -7387,6 +7388,9 @@ export async function prepareAgentTools(
         const url =
           firstPartyMcpServerUrlForRun(settings, config, options.workspaceId) ?? config.url;
         const firstParty = isFirstPartyMcpServer(settings, config);
+        if (firstParty && !config.connectionRef) {
+          options.runMcpCredentials?.excludePlatformTarget(config.id);
+        }
         const baseFetch = isCodexAppsMcpServer(config)
           ? codexAppsSanitizingFetch(
               // The generic network guard forces manual redirects. Core Apps

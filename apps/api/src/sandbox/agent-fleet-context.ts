@@ -84,6 +84,17 @@ export async function requireMachineManagementForCaller(
   }
 }
 
+/** Use the signed caller, not the target chat, for retained operations. */
+export async function isHostSupportAttempt(
+  deps: { db: Database },
+  grant: AccessGrant,
+): Promise<boolean> {
+  const claims = exactAgentAttemptClaims(grant);
+  if (!claims) return false;
+  const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, claims.sessionId);
+  return readFrozenHostSupportOrigins(actor.initiatorContext).length > 0;
+}
+
 /**
  * The fleet context an agent attempt moves or lists its own chat's machines
  * with: it acts for the person who started its turn (so their personal

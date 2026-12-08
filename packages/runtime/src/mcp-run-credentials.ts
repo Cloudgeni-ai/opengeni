@@ -39,7 +39,7 @@ export class RunMcpCredentials {
   #managed = new Set<string>();
   readonly #targets: readonly RunMcpCredentialTarget[];
   readonly #signal: AbortSignal | undefined;
-  readonly #requireAttestedHeaders: boolean;
+  readonly #attestedTargets: Set<string>;
   #remoteTargets: readonly RunMcpCredentialTarget[] | undefined;
   readonly #now: () => number;
   #closed = false;
@@ -47,13 +47,17 @@ export class RunMcpCredentials {
 
   constructor(
     targets: readonly RunMcpCredentialTarget[],
-    options: { signal?: AbortSignal; now?: () => number; requireAttestedHeaders?: true } = {},
+    options: {
+      signal?: AbortSignal;
+      now?: () => number;
+      requireAttestedHeadersFor?: readonly string[];
+    } = {},
   ) {
     this.#targets = targets
       .filter((target) => !target.connectionRef)
       .map(({ id, url }) => ({ id, url }));
     this.#signal = options.signal;
-    this.#requireAttestedHeaders = options.requireAttestedHeaders === true;
+    this.#attestedTargets = new Set(options.requireAttestedHeadersFor);
     this.#now = options.now ?? Date.now;
     this.#signal?.addEventListener("abort", this.#onAbort, { once: true });
   }
@@ -107,7 +111,7 @@ export class RunMcpCredentials {
           ? (material?.expiresAt?.getTime() ?? null)
           : Math.min(expiry, material?.expiresAt?.getTime() ?? Infinity);
       if (
-        (this.#requireAttestedHeaders && expiresAt === null) ||
+        (this.#attestedTargets.has(id) && expiresAt === null) ||
         (expiresAt !== null && (!Number.isFinite(expiresAt) || expiresAt <= this.#now()))
       ) {
         skipped += 1;
@@ -168,6 +172,12 @@ export class RunMcpCredentials {
     this.#dropExcluded();
   }
 
+  /** A trusted in-process or first-party tool is not an attached product server. */
+  excludePlatformTarget(id: string): void {
+    this.#attestedTargets.delete(id);
+    this.excludeLocalTarget(id);
+  }
+
   #dropExcluded(): void {
     let skipped = 0;
     for (const id of this.#managed) {
@@ -189,11 +199,9 @@ export class RunMcpCredentials {
   }
 
   has(id: string): boolean {
-    return (
-      this.#managed.has(id) ||
-      (this.#requireAttestedHeaders &&
-        (this.#remoteTargets ?? this.#targets).some((target) => target.id === id))
-    );
+    // Narrowing eligibility may remove a credential, never the obligation to
+    // authenticate an attached server. Ineligible or ambiguous routes fail closed.
+    return this.#managed.has(id) || this.#attestedTargets.has(id);
   }
 
   assertAvailable(id: string): void {
@@ -217,6 +225,7 @@ export class RunMcpCredentials {
     // replace its bearer or inject alternate authentication headers.
     if (target.connectionRef) {
       this.excludeLocalTarget(target.id);
+      this.assertAvailable(target.id);
       return init;
     }
     this.assertAvailable(target.id);
@@ -236,7 +245,8 @@ export class RunMcpCredentials {
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
     );
-    if (this.#requireAttestedHeaders) {
+    const attested = this.#attestedTargets.has(target.id);
+    if (attested) {
       // Static product headers may belong to a different person. Retain only
       // transport protocol fields and replace all authentication with this attempt's grant.
       const protocol = new Set([
@@ -251,7 +261,7 @@ export class RunMcpCredentials {
     for (const [name, value] of Object.entries(entry.headers)) headers.set(name, value);
     return {
       ...init,
-      ...(this.#requireAttestedHeaders ? { redirect: "error" as const } : {}),
+      ...(attested ? { redirect: "error" as const } : {}),
       headers,
       ...(this.#signal
         ? {

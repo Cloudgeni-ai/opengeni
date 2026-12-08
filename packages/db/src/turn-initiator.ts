@@ -67,19 +67,28 @@ export function contextWithFrozenCredentialRestrictions(
   sources: readonly (Readonly<Record<string, unknown>> | null | undefined)[],
 ): TurnInitiatorContext {
   const restrictions = [context, ...sources].map(frozenCredentialRestriction);
+  const support = contextWithFrozenHostSupport(context, sources);
+  return restrictions.includes("developer_setup") &&
+    support.credentialRestriction !== "developer_setup"
+    ? { ...support, credentialRestriction: "developer_setup" }
+    : support;
+}
+
+/** For an existing turn, leave its original identity and other provenance immutable. */
+export function contextWithFrozenHostSupport(
+  context: TurnInitiatorContext,
+  sources: readonly (Readonly<Record<string, unknown>> | null | undefined)[],
+): TurnInitiatorContext {
+  const existing = readFrozenHostSupportOrigins(context);
   const origins = new Map(
-    [context, ...sources]
-      .flatMap(readFrozenHostSupportOrigins)
-      .map((origin) => [origin.id, origin]),
+    [...existing, ...sources.flatMap(readFrozenHostSupportOrigins)].map((origin) => [
+      origin.id,
+      origin,
+    ]),
   );
-  if (!origins.size && !restrictions.includes("developer_setup")) return context;
-  return {
-    ...context,
-    ...(restrictions.includes("developer_setup")
-      ? { credentialRestriction: "developer_setup" }
-      : {}),
-    ...(origins.size ? { hostSupportOrigins: [...origins.values()] } : {}),
-  };
+  return origins.size > new Set(existing.map(({ id }) => id)).size
+    ? { ...context, hostSupportOrigins: [...origins.values()] }
+    : context;
 }
 
 export function hostSupportOriginContext(

@@ -133,6 +133,7 @@ async function startSession(
     workflowRunId: crypto.randomUUID(),
     attemptId,
     dispatchId: `dispatch-${crypto.randomUUID()}`,
+    hostSupportProtocol: 1,
     trigger: { kind: "next" },
   });
   if (claimed.action !== "claimed") throw new Error("turn was not claimed");
@@ -140,6 +141,19 @@ async function startSession(
 }
 
 type Started = Awaited<ReturnType<typeof startSession>>;
+
+test("a child started by a support turn inherits that turn's ceiling", async () => {
+  const grant = await workspace();
+  const parent = await startSession(grant, { message: "orchestrate" });
+  const origin = { kind: "host_support", id: "parent-occurrence" };
+  await shared.admin.begin(async (tx) => {
+    await tx`set local opengeni.host_support_protocol_v1 = '1'`;
+    await tx`update session_turns set initiator_context = initiator_context || ${shared.admin.json({ hostSupportOrigins: [origin] })}
+      where id = ${parent.turn.id}`;
+  });
+  const child = await startSession(grant, { parent, message: "work" });
+  expect(child.turn.initiatorContext).toMatchObject({ hostSupportOrigins: [origin] });
+});
 
 async function startCommand(grant: Grant, started: Started) {
   const command = {
@@ -1293,11 +1307,13 @@ describe("child lifecycle notices", () => {
       message: "approval",
     });
     await freezeChild(grant, approvalChild, { approvals: [{ id: "tool-call-9" }] });
+    const supportOrigin = { kind: "host_support" as const, id: "approval-occurrence" };
     const decided = await acceptSessionApprovalDecision(client.db, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
       sessionId: approvalChild.session.id,
       subjectId: grant.subjectId,
+      hostSupportOrigin: supportOrigin,
       payload: { approvalId: "tool-call-9", decision: "approve" },
     });
     expect(decided.action).toBe("accepted");
@@ -1314,6 +1330,7 @@ describe("child lifecycle notices", () => {
       ),
     ).toMatchObject({
       kind: "child_requires_action_resolved",
+      lineage: { hostSupportOrigins: [supportOrigin] },
       payload: { approvalId: "tool-call-9", outcome: "approved", respondedByKind: "human" },
     });
 

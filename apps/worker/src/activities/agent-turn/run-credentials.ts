@@ -297,7 +297,9 @@ async function prepareRunCredentialsObserved(
     ),
     {
       ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-      ...(hostSupport ? { requireAttestedHeaders: true } : {}),
+      ...(hostSupport
+        ? { requireAttestedHeadersFor: (session.mcpServers ?? []).map(({ id }) => id) }
+        : {}),
     },
   );
   renewals.runMcpCredentials = runMcpCredentials;

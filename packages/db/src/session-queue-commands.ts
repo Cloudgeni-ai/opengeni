@@ -114,6 +114,7 @@ import * as schema from "./schema";
 import { insertSessionTurnInTransaction } from "./session-turn-creation";
 import {
   contextWithFrozenCredentialRestrictions,
+  contextWithFrozenHostSupport,
   frozenInitiatorForCommandActor,
   initiatorColumns,
   initiatorFromStorage,
@@ -2181,7 +2182,7 @@ export async function steerQueuedTurnInTransaction(
       .update(schema.sessionTurns)
       .set({
         version: row.version + 1,
-        initiatorContext: contextWithFrozenCredentialRestrictions(row.initiatorContext ?? {}, [
+        initiatorContext: contextWithFrozenHostSupport(row.initiatorContext ?? {}, [
           steerInitiator.context,
         ]),
         metadata: {

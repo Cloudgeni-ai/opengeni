@@ -269,6 +269,7 @@ import {
 } from "./connected-machine-card";
 import {
   exactAgentAttemptClaims,
+  isHostSupportAttempt,
   requireMachineManagementForCaller,
   sessionFleetContextForCaller,
 } from "../sandbox/agent-fleet-context";
@@ -7332,7 +7333,8 @@ function registerWorkspaceOrchestrationTools(
               await authorizeFirstPartySession(deps, grant, callerSessionId, "session.events.read");
               authorizedAt = Date.now();
             };
-            const isTerminal = async (id: string) => {
+            const support = await isHostSupportAttempt(deps, grant);
+            const authorizeCommand = async (id: string) => {
               await reauthorize();
               const command = await getSessionBackgroundCommand(deps.db, {
                 ...identity,
@@ -7340,14 +7342,22 @@ function registerWorkspaceOrchestrationTools(
               });
               if (!command)
                 throw new ToolArgumentError("Background command not found in this session");
+              if (support && command.provider === "connected_machine") {
+                await requireMachineManagementForCaller(deps, grant);
+              }
+              return command;
+            };
+            const isTerminal = async (id: string) => {
+              const command = await authorizeCommand(id);
               return command.state === "exited" || command.state === "lost";
             };
             const readOutput = async (
               id: string,
               idCursor: string | undefined,
               budget: number | undefined,
-            ) =>
-              await readSessionBackgroundCommandOutput(deps.db, {
+            ) => {
+              if (support) await authorizeCommand(id);
+              return await readSessionBackgroundCommandOutput(deps.db, {
                 ...identity,
                 commandId: id,
                 ...(idCursor === undefined ? {} : { cursor: idCursor }),
@@ -7357,6 +7367,7 @@ function registerWorkspaceOrchestrationTools(
                 // through an omitted middle does not repeat the tail.
                 headAndTail: idCursor === undefined,
               });
+            };
             const controls = {
               waitSeconds:
                 waitSeconds ??

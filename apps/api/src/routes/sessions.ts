@@ -8,6 +8,10 @@ import { sessionChatResponse, type SessionChatResponse } from "./session-chat-re
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
+  isHostSupportAttempt,
+  requireMachineManagementForCaller,
+} from "../sandbox/agent-fleet-context";
+import {
   assertGoalResumeAllowed,
   GoalResumeBlockedError,
   turnAppActionGrant,
@@ -351,6 +355,7 @@ import {
 } from "@opengeni/db";
 import {
   backgroundCommandActivityForSessions,
+  getSessionBackgroundCommand,
   listSessionBackgroundCommands,
   requestSessionBackgroundCommandCancellation,
 } from "@opengeni/db/session-background-commands";
@@ -1787,7 +1792,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       sessionId,
       activeOnly: true,
     });
-    return c.json({ commands });
+    const support = await isHostSupportAttempt(deps, grant);
+    return c.json({
+      commands: support
+        ? commands.filter(({ provider }) => provider !== "connected_machine")
+        : commands,
+    });
   });
 
   app.delete(
@@ -1800,6 +1810,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         throw new HTTPException(404, { message: "background command not found" });
       }
       const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      if (await isHostSupportAttempt(deps, grant)) {
+        const command = await getSessionBackgroundCommand(db, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionId,
+          commandId,
+        });
+        if (command?.provider === "connected_machine")
+          await requireMachineManagementForCaller(deps, grant);
+      }
       const result = await requestSessionBackgroundCommandCancellation(db, {
         accountId: grant.accountId,
         workspaceId,

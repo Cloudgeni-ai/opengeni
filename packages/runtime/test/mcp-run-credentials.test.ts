@@ -36,7 +36,7 @@ describe("attempt-local MCP credentials", () => {
   test("support product calls cannot use static headers or unexpiring grants", () => {
     let now = new Date("2026-09-30T08:00:00Z").getTime();
     const credentials = new RunMcpCredentials([target], {
-      requireAttestedHeaders: true,
+      requireAttestedHeadersFor: [target.id],
       now: () => now,
     });
     const owner = {
@@ -56,6 +56,17 @@ describe("attempt-local MCP credentials", () => {
     expect(headers.get("mcp-session-id")).toBe("protocol");
     now += 60_000;
     expect(() => credentials.requestInit(target, target.url, owner)).toThrow(/renewal required/);
+  });
+
+  test("an ambiguous or rewritten product route cannot fall back to static or native authentication", () => {
+    const credentials = new RunMcpCredentials([], { requireAttestedHeadersFor: [target.id] });
+    const rewritten = { ...target, url: "https://other.example/mcp" };
+    credentials.assertRemoteTargets([rewritten]);
+    expect(() => credentials.requestInit(rewritten, rewritten.url)).toThrow(/renewal required/);
+    const native = { ...target, connectionRef: { providerDomain: "product.example" } };
+    expect(() => credentials.requestInit(native, native.url)).toThrow(/renewal required/);
+    credentials.excludePlatformTarget(target.id);
+    expect(credentials.has(target.id)).toBe(false);
   });
 
   test("native connection targets never enter provider selection or credential ownership", () => {

@@ -2787,6 +2787,75 @@ describe("Steer several waiting prompts together", () => {
     expect(requested.sort()).toEqual([p1.id, p2.id, p3.id].sort());
   });
 
+  test("coalesced support steers retain both origins without stamping the overlapping owner", async () => {
+    const { grant, session, actor } = await fixture(0);
+    const workspaceId = grant.workspaceId!;
+    const scope = { accountId: grant.accountId, workspaceId, sessionId: session.id };
+    const submit = (text: string) =>
+      withWorkspaceSubjectRls(client.db, workspaceId, actor.subjectId, (db) =>
+        submitHumanPromptInTransaction(db, {
+          ...scope,
+          subjectId: actor.subjectId,
+          actor,
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text,
+          resources: [],
+          reasoningEffortFallback: "medium",
+          source: "user",
+        }),
+      );
+    const claim = () =>
+      claimSessionWorkForAttempt(client.db, workspaceId, {
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: crypto.randomUUID(),
+        dispatchId: crypto.randomUUID(),
+        hostSupportProtocol: 1,
+        trigger: { kind: "next" },
+      });
+    await submit("owner turn already running");
+    const owner = await claim();
+    if (owner.action !== "claimed") throw new Error("owner did not start");
+    await submit("first queued steer");
+    await submit("second queued steer");
+    const queued = await shared.admin<Array<{ id: string; version: number }>>`
+      select id, version from session_turns where session_id = ${session.id}
+        and status = 'queued' order by position`;
+    expect(queued).toHaveLength(2);
+    const origins = queued.map((_turn, i) => ({ kind: "host_support" as const, id: `s${i}` }));
+    for (const [index, turn] of queued.entries()) {
+      await withWorkspaceSubjectRls(client.db, workspaceId, actor.subjectId, (db) =>
+        steerQueuedTurnInTransaction(db, {
+          ...scope,
+          turnId: turn.id,
+          expectedTurnVersion: turn.version,
+          actor: { ...actor, hostSupportOrigin: origins[index]! },
+          operationKey: crypto.randomUUID(),
+        }),
+      );
+    }
+    const [stillOwner] = await shared.admin`select initiator_context from session_turns
+      where id = ${owner.turn.id}`;
+    expect(stillOwner?.initiator_context).not.toHaveProperty("hostSupportOrigins");
+    await applySessionTurnSettlement(client.db, workspaceId, {
+      sessionId: session.id,
+      turnId: owner.turn.id,
+      triggerEventId: owner.turn.triggerEventId,
+      attemptId: owner.turn.activeAttemptId!,
+      turnStatus: "completed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+      events: [],
+    });
+    const support = await claim();
+    expect(support).toMatchObject({
+      action: "claimed",
+      turn: { initiatorContext: { hostSupportOrigins: expect.arrayContaining(origins) } },
+    });
+  });
+
   test("with nothing running they go first, keeping their order", async () => {
     const value = await fixture(3);
     const [p1, p2, p3] = value.turns as [SessionTurnRow, SessionTurnRow, SessionTurnRow];
