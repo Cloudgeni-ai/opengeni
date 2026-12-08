@@ -16238,7 +16238,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"session_closed\\\"\"]"
+        "$": "enum=[\"\\\"later_message\\\"\",\"\\\"no_card\\\"\",\"\\\"not_applicable\\\"\",\"\\\"not_ready\\\"\",\"\\\"not_requester\\\"\",\"\\\"not_waiting\\\"\",\"\\\"session_closed\\\"\"]"
       }
     },
     "CapabilitySource": {
@@ -18593,8 +18593,10 @@
       "shape": {
         "$": "union=[\"0\",\"1\"]",
         "$|0": "object",
+        "$|0.alreadyDone": "boolean?",
         "$|0.capabilityId": "string!",
         "$|1": "object",
+        "$|1.alreadyDone": "boolean?",
         "$|1.connectionId": "string!"
       }
     },
@@ -45079,6 +45081,7 @@
       "registerCodeEditor": "value"
     },
     "@opengeni/react/in-chat-connect-model": {
+      "addedSetupServer": "value",
       "authNeededPresentation": "value",
       "AuthNeededPresentation": "type",
       "canFinishPreparedMcpSetup": "value",
@@ -45103,6 +45106,7 @@
       "isAgentCapabilityRequest": "value",
       "isInChatConnectRequest": "value",
       "isPreparedMcpSetup": "value",
+      "isServerAddRequest": "value",
       "McpCapabilityConnect": "type",
       "McpCapabilityConnectInput": "type",
       "providerLabel": "value",

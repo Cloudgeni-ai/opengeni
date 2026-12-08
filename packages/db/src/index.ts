@@ -98733,6 +98733,11 @@ export type EnqueueCapabilitySetupContinuationInput = {
   toolsVerified: boolean;
   /** The authenticated person who finished setup. */
   requesterSubjectId: string;
+  /**
+   * The card the caller checked readiness against (a card that found its
+   * setup already done). Nothing is queued once a newer card replaced it.
+   */
+  cardEventId?: string;
 };
 
 export type EnqueueCapabilitySetupContinuationResult =
@@ -98748,12 +98753,12 @@ export type EnqueueCapabilitySetupContinuationResult =
       outcome: "not_needed";
       reason: Extract<
         CapabilitySetupContinuationSkipReason,
-        "no_card" | "later_message" | "not_requester" | "session_closed"
+        "no_card" | "later_message" | "not_requester" | "session_closed" | "not_ready"
       >;
     };
 
 class CapabilitySetupContinuationNotNeeded extends Error {
-  constructor(readonly reason: "later_message" | "not_requester") {
+  constructor(readonly reason: "later_message" | "not_requester" | "not_ready") {
     super(`capability setup continuation not needed: ${reason}`);
   }
 }
@@ -98779,6 +98784,10 @@ export async function enqueueCapabilitySetupContinuation(
     const tx = scoped as unknown as Database;
     const [card] = await latestAuthCardTx(tx, input);
     if (!card) return { kind: "skip", reason: "no_card" } as const;
+    // A newer card replaced the one the caller checked: its readiness was
+    // never checked, so the caller checks again before anything is queued.
+    if (input.cardEventId && card.id !== input.cardEventId)
+      return { kind: "skip", reason: "not_ready" } as const;
     const [existing] = await tx
       .select()
       .from(schema.sessionSystemUpdates)
@@ -98915,6 +98924,10 @@ export async function enqueueCapabilitySetupContinuation(
           if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
             throw new CapabilitySetupContinuationNotNeeded("later_message");
           }
+          if (input.cardEventId) {
+            const [latest] = await latestAuthCardTx(tx, input);
+            if (latest?.id !== card.id) throw new CapabilitySetupContinuationNotNeeded("not_ready");
+          }
           if (locked?.executionContextTurnId !== context.id) {
             throw new CapabilitySetupContinuationNotNeeded("not_requester");
           }
@@ -99004,14 +99017,25 @@ export async function latestConnectionAuthNotice(
  * The latest auth notice this chat showed for one capability, such as a
  * Connected Machine, with whom it asked, so the caller can
  * tell which request is still open, and for whom, before it clears that
- * request's wait. Null when the chat showed none.
+ * request's wait. With `endpointUrl`, an agent's request to add that server
+ * (posted before the capability existed) counts as the capability's card.
+ * Null when the chat showed none.
  */
 export async function latestCapabilityAuthNotice(
   db: Database,
-  input: { workspaceId: string; sessionId: string; capabilityId: string },
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    /** Find the account's own card (a reconnect) instead of the capability's. */
+    connectionId?: string;
+  },
 ): Promise<{
   id: string;
   payload: Record<string, unknown>;
+  /** When the card was posted. */
+  occurredAt: string;
   /** The person whose turn posted it, or the chat's creator for a service turn. */
   askedBySubjectId: string;
   /** The notice keys the chat still waits on the person for. */
@@ -99019,10 +99043,16 @@ export async function latestCapabilityAuthNotice(
 } | null> {
   return await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scoped) => {
     const tx = scoped as unknown as Database;
+    const capabilityCard = sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`;
+    // The same address match the continuation uses (latestAuthCardTx).
+    const setupRequestCard = input.endpointUrl
+      ? sql`rtrim(lower(${schema.sessionEvents.payload} -> 'setupRequest' ->> 'endpointUrl'), '/') = rtrim(lower(${input.endpointUrl}), '/')`
+      : null;
     const [card] = await tx
       .select({
         id: schema.sessionEvents.id,
         payload: schema.sessionEvents.payload,
+        occurredAt: schema.sessionEvents.occurredAt,
         initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
       })
       .from(schema.sessionEvents)
@@ -99032,7 +99062,11 @@ export async function latestCapabilityAuthNotice(
           eq(schema.sessionEvents.workspaceId, input.workspaceId),
           eq(schema.sessionEvents.sessionId, input.sessionId),
           eq(schema.sessionEvents.type, "tool.auth_needed"),
-          sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`,
+          input.connectionId
+            ? sql`${schema.sessionEvents.payload} ->> 'connectionId' = ${input.connectionId}`
+            : setupRequestCard
+              ? sql`(${capabilityCard} or ${setupRequestCard})`
+              : capabilityCard,
         ),
       )
       .orderBy(desc(schema.sessionEvents.sequence))
@@ -99058,9 +99092,53 @@ export async function latestCapabilityAuthNotice(
     return {
       id: card.id,
       payload,
+      occurredAt: card.occurredAt.toISOString(),
       askedBySubjectId: card.initiatingHumanSubjectId ?? session?.createdBySubjectId ?? "",
       awaitingConnectionKeys: session?.awaitingKeys ?? [],
     };
+  });
+}
+
+/**
+ * Append events (a card's notice withdrawal) only while `card` is still the
+ * chat's latest auth card for its capability, server or account, checked
+ * under the chat's event lock: a request that read an older card never
+ * clears the wait a newer card opened for the same thing.
+ * With `ownCapabilityId` (an account's card that carries a capability, whose
+ * notice is keyed by it), the card must also still be the latest for that
+ * capability: a newer card for it, from another account, keeps its wait.
+ */
+export async function appendSessionEventsIfLatestAuthCard(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  card: {
+    eventId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    connectionId?: string;
+    ownCapabilityId?: string;
+  },
+  inputs: AppendEventInput[],
+): Promise<SessionEvent[]> {
+  return await appendSessionEvents(db, workspaceId, sessionId, inputs, {
+    onlyIf: async (tx) => {
+      const [latest] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.capabilityId,
+        ...(card.endpointUrl ? { endpointUrl: card.endpointUrl } : {}),
+        ...(card.connectionId ? { connectionId: card.connectionId } : {}),
+      });
+      if (latest?.id !== card.eventId) return false;
+      if (!card.ownCapabilityId) return true;
+      const [latestForCapability] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.ownCapabilityId,
+      });
+      return latestForCapability?.id === card.eventId;
+    },
   });
 }
 
@@ -100613,6 +100691,10 @@ export async function appendSessionEvents(
   workspaceId: string,
   sessionId: string,
   inputs: AppendEventInput[],
+  options: {
+    /** Checked under the chat's event lock; false appends nothing. */
+    onlyIf?: ((tx: Database) => Promise<boolean>) | undefined;
+  } = {},
 ): Promise<SessionEvent[]> {
   if (inputs.length === 0) {
     return [];
@@ -100647,6 +100729,7 @@ export async function appendSessionEvents(
         if (!row) {
           throw new Error(`Session not found: ${sessionId}`);
         }
+        if (options.onlyIf && !(await options.onlyIf(tx as unknown as Database))) return [];
         let sequence = row.lastSequence;
         const values = inputs.map((input) => ({
           accountId: row.accountId,
