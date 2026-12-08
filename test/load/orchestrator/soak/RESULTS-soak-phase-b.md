@@ -11,12 +11,12 @@ are still running). This file is updated as the soak goes on.
 
 | | |
 |---|---|
-| Head | `24e68134a5184fc6f936e809324e7af039ba2e3d` (pgorch/postgres-orchestrator), images `api`, `worker`, `web`, `sandbox` tag `24e6813` |
-| Rolled out | 13:11–13:14 UTC with `IMAGE_TAG=24e6813 SOURCE_REF=24e68134a5… deploy/deploy.sh` (rolling, over the Phase A 17d7fec pods, exerciser running) |
+| Head | from 13:11: `24e68134a5184fc6f936e809324e7af039ba2e3d`, tag `24e6813`; from 16:19: **`81bbc2b85ace2f59cf122ccaffbeeabdac7bb48f`**, tag `81bbc2b` (pgorch/postgres-orchestrator; job-start wake fix, schedule DST/catch-up alignment with main #8640, slimming, main d28199fb) — images `api`, `worker`, `web`, `sandbox` |
+| Rolled out | 13:11–13:14 UTC with `IMAGE_TAG=24e6813 SOURCE_REF=24e68134a5… deploy/deploy.sh` (rolling, over the Phase A 17d7fec pods, exerciser running); 16:19–16:21 UTC with `IMAGE_TAG=81bbc2b SOURCE_REF=81bbc2b85a… deploy/deploy.sh`, same way |
 | Mode | `OPENGENI_ORCHESTRATOR` unset (Temporal default), `OPENGENI_ORCHESTRATOR_DRAIN` unset (auto) on every process |
 | Postgres workspaces | `lt-tenant-000` (edf28a66…) and `lt-tenant-001` (dfe17eea…), moved with the PR's `scripts/operator/orchestrator-workspace-engine.ts` (`soak/engine.sh`, run on the build host); the other 6 tenants stay on Temporal |
 | Exerciser | `SOAK_RUN=soak-b SOAK_RATE=1 ENGINE_SQL=default SOAK_PG_WORKSPACES=lt-tenant-000,lt-tenant-001 STUCK_PROMQL='sum(max by (kind) (opengeni_orchestrator_stuck_work))' soak/deploy.sh`; every occurrence records the engine at its start and at its end |
-| Migrations | 24e6813 applied `1886_orchestrator_sessions` … `1889_orchestrator_workspace_engines` (old ordinals) on the Phase A database |
+| Migrations | 24e6813 applied `1886_orchestrator_sessions` … `1889_orchestrator_workspace_engines` (old ordinals) on the Phase A database. Before the 81bbc2b rollout (16:18:45 UTC), as the lead instructed and **in this test database only**, the four `schema_migrations` rows were renamed to the PR's new ordinals (1886→1895, 1887→1896, 1888→1897, 1889→1898; `APPLY=1 soak/rename-migrations.sh`, one transaction); the rollout then applied main's new `1886_connection_oauth_client` and `1894_scheduled_task_fire_state` normally (16:19:42) |
 
 ## Timeline (UTC, 2026-12-08)
 
@@ -32,6 +32,10 @@ are still running). This file is updated as the soak goes on.
 | 14:12:43 | cycle 2 out: `lt-tenant-001` → temporal (settled 14:15:22) |
 | 14:24:53 | cycle 2 back in: `lt-tenant-001` → postgres (settled 14:29:36) |
 | 14:30 | two matched 24-hour timers started (`wait.days`, one per engine, due 2026-12-09 14:30) |
+| 15:33:08 | cycle 3 out: `lt-tenant-000` → temporal (settled 15:39:38) |
+| 15:50:04 | cycle 3 back in: `lt-tenant-000` → postgres (settled 15:55:21) |
+| 16:18:45 | test-database-only rename of the four PR `schema_migrations` rows to 1895–1898 |
+| 16:19–16:21 | rolling upgrade 24e6813 → 81bbc2b under load (migrations hook, then workloads; runtime Secret changed, second rolling restart); exerciser redeployed 16:22:41 with the same Phase B settings |
 
 ## Moves under load (`engine.move` occurrences)
 
@@ -48,6 +52,8 @@ running turns, open waits, pending human-input requests and active schedules.
 | 13:56:33 | lt-tenant-001 | temporal → postgres | 81.1 | 463.1 | 3, 7, 0, 12 | 3, 8, 0, 12 | settled |
 | 14:12:43 | lt-tenant-001 | postgres → temporal | 4.7 | 158.4 | 3, 8, 0, 14 | 2, 8, 0, 14 | settled |
 | 14:24:53 | lt-tenant-001 | temporal → postgres | 79.1 | 281.9 | 4, 8, 1, 15 | 3, 6, 0, 15 | settled |
+| 15:33:08 | lt-tenant-000 | postgres → temporal | 5.4 | 388.5 | 7, 5, 0, 13 | 4, 5, 1, 12 | settled |
+| 15:50:04 | lt-tenant-000 | temporal → postgres | 80.5 | 315.6 | 7, 3, 1, 15 | 4, 4, 0, 14 | settled |
 
 Occurrences that spanned a move (GROUP=move: engine at start > engine at
 end) all completed: e.g. `turn.followup` temporal>postgres 3/3,
@@ -102,8 +108,9 @@ both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
 
 ## Findings
 
-1. **API-started background jobs on Postgres workspaces wait for the
-   control workers' idle job poll** (reported to the lead 14:31). Document
+1. **API-started background jobs on Postgres workspaces waited for the
+   control workers' idle job poll** (24e6813; reported to the lead 14:31;
+   **fixed in 81bbc2b**). Document
    indexing (knowledge drop → `indexed_at`) takes 712 / 1,076 ms p50 / p95 on
    the Postgres workspaces against 100 / 221 ms on Temporal. Root cause:
    `packages/orchestrator/src/jobs/runtime.ts` wakes only the starting
@@ -112,6 +119,11 @@ both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
    2,000, backing off from 1,000). Suggested fix: NOTIFY on job insert,
    turned into a lane wake by the control workers' existing LISTEN
    connection.
+   Re-measured on 81bbc2b (16:22–16:53, a spaced burst of knowledge drops
+   on two Postgres and two Temporal workspaces plus the exerciser's own):
+   drop → indexed **26 / 76 / 86 ms on Postgres (n=28) against 54 / 188 /
+   381 ms on Temporal (n=29)**, p50 / p95 / p99. The regression is gone and
+   Postgres is now faster.
 2. **Human-input expiry lateness is ≈ 0.2 s higher on Postgres** (330 / 570
    ms against 106 / 275 ms), small samples; still well within the product's
    expectations. Watched as the soak goes on.
@@ -130,6 +142,12 @@ both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
    terminally blocked request and `POST /_og/internal/account-deletion/:id`
    runs a step for an existing request with its ticket. There is no
    operator or admin path that starts a deletion for a throwaway user.
+5. **No DST transition falls inside the soak window.** Checked every IANA
+   zone (tzdata 2026f) from 2026-12-08 for 130 days: the first offset
+   change anywhere is America/Miquelon on 2027-03-14 05:00 UTC (Lord Howe
+   and the southern-hemisphere zones change in April and October). The
+   soak's `calendar_tz` schedules (Europe/Oslo) keep exercising time-zone
+   calendar fires; DST itself is covered only by the PR's oracle tests.
 
 ## Cost log
 
