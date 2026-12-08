@@ -354,7 +354,9 @@ case "$(helm status "$release" -n "$ns" -o json 2>/dev/null | jq -r .info.status
 esac
 helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
 [ -z "$rotated" ] || k rollout restart deploy
-for d in $(k get deploy -o name); do k rollout status "$d" --timeout 15m; done
+# An assignment, so a failed list stops the run (set -e) and keeps the marker.
+deployments=$(k get deploy -o name)
+for d in $deployments; do k rollout status "$d" --timeout 15m; done
 rm -f "$sec/setup-code.pending"
 mark chart
 
