@@ -6021,7 +6021,7 @@ export const deletedSessionTurns = pgTable(
 );
 
 /**
- * Keyed fingerprints of saved secrets a session resolved (migration 1895),
+ * Keyed fingerprints of saved secrets a session resolved (migration 1921),
  * never a value: a 128-bit HMAC of each value and of its encoded forms, and
  * its length, anchor and tail hash sealed with AES-256-GCM, both keyed from
  * the server key (`key_id` names which). Command output and tool results

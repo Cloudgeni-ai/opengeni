@@ -3289,7 +3289,7 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // Written by the invoker-rights 0909 trigger, admitted only as an exact
   // mirror of a visible message event.
   "session_message_search_texts",
-  // 1895_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
+  // 1921_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
   "session_secret_redactions",
   "session_spawn_denials",
   "slack_shared_task_origins",

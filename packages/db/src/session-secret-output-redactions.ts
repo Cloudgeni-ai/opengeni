@@ -11,7 +11,7 @@ import { withRlsContext, type Database } from "./database";
 import * as schema from "./schema";
 
 /**
- * Secret values in tool output (migration 1895, docs/secrets.md, "Secret
+ * Secret values in tool output (migration 1921, docs/secrets.md, "Secret
  * values in tool output"). The resolver records keyed fingerprints of every
  * saved secret a session's tools resolve; command output stored for the
  * session and the output a background command result carries replace
