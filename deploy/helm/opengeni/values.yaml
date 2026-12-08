@@ -63,14 +63,17 @@ selfHost:
 
 # Creates the Secrets this release reads, with random values, before install
 # and upgrade: the in-cluster Postgres passwords and connection strings, Garage
-# keys, and the runtime Secret's signing, encryption and Connected Machine keys.
+# keys, the runtime Secret's signing, encryption and Connected Machine keys,
+# and with computeControl its Secrets (database password, API keys, link key,
+# API certificate, and the hosts' authority unless hostIdentity is set).
 # Off by default. It only creates missing Secrets and adds missing keys, never
 # changing a value that is set, so keys you add yourself (model API keys) stay.
 # The Secrets are kept on `helm uninstall`, with the data they unlock.
 # Uses the names set in postgres.auth.existingSecret,
 # postgres.runtime.existingSecret, migrations.secret.existingSecret,
-# garage.auth.existingSecret and secret.existingSecret; runtime keys are
-# skipped when secret.create or externalSecret.enabled is true.
+# garage.auth.existingSecret, secret.existingSecret and computeControl's;
+# runtime keys are skipped when secret.create or externalSecret.enabled is
+# true (then make computeControl's keys yourself).
 generatedSecrets:
   enabled: false
   # The restricted database login the API and workers use.
@@ -1652,6 +1655,9 @@ selfhosted:
 # Disabled by default; enabling it changes no session's backend
 # (config.OPENGENI_SANDBOX_BACKEND stays as set). The hosts themselves run
 # outside the cluster (compute/deploy). See compute/docs/operations.md.
+# With generatedSecrets.enabled, the chart creates the Secrets named below
+# that don't exist yet (hostsTls only without hostIdentity) and never changes
+# their values.
 computeControl:
   enabled: false
   replicaCount: 2

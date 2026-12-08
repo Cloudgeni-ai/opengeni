@@ -39,6 +39,14 @@ is built twice from two paths and must come out byte for byte the same.
 Enable `computeControl` in the Opengeni chart. It is off by default, and
 enabling it changes no session's backend.
 
+With `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
+creates the Secrets named below that don't exist yet, and never changes a
+value already in them: the database password (with `database.provision`),
+the API keys (and the `opengeni` key in the runtime Secret), the hosts'
+authority (unless `hostIdentity` is set: then it comes from the GCP root,
+step 3), the API certificate and the agent-link key. The commands below are
+for making them yourself.
+
 1. **Its database.** It keeps its state in its own schema and login role
    in Opengeni's Postgres (`computeControl.database`, role and schema
    `compute`). With `database.provision` (the default, for the chart's
@@ -150,7 +158,11 @@ enabling it changes no session's backend.
    `--api-tls-key`), points `OPENGENI_COMPUTE_API_URL` at
    `https://<host>:8080`, and has Opengeni's API and workers trust
    `ca.crt` (`NODE_EXTRA_CA_CERTS`). A cert-manager `Certificate` from a
-   cluster issuer is the usual source.
+   cluster issuer works, or `generatedSecrets` makes one valid for 10
+   years, for the name at the time. To replace a generated one, or after
+   the release, namespace or `apiTls.host` changes: delete the Secret, run
+   `helm upgrade`, then `kubectl rollout restart` compute-control, the API,
+   both workers and any runner pools, which read it only at start.
 6. **Agent links** ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md),
    [agent links](agent-link.md)). Each host keeps one link to its team's
    agent gateway, the Opengeni API's public WSS endpoint, with a token the
