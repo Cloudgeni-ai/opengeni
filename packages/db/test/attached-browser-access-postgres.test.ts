@@ -407,6 +407,38 @@ describe("attached browsers follow their machine's audience", () => {
     ]);
   });
 
+  test("a machine back after its lease ran out tells browser lists to refresh", async () => {
+    const org = await organization();
+    const personal = await machine(org, "user");
+    const leaseMs = 90_000;
+    const snapshot = {
+      bridgeGeneration: "bridge-1",
+      revision: 1,
+      devices: [profile(personal.deviceId, "extension-1", 1)],
+    };
+    const reconcile = async () =>
+      await reconcileAttachedBrowserInventory(client.db, {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        enrollmentId: personal.enrollmentId,
+        snapshot,
+        connectionLeaseMs: leaseMs,
+      });
+    // Steady heartbeats with the same profiles change nothing.
+    const steady = await reconcile();
+    expect(steady).toMatchObject({ accepted: true, changed: false });
+
+    // The same runner resumes after a gap longer than its lease: the profile
+    // read disconnected meanwhile, so the revision moves though no row does.
+    await shared.admin`
+      update attached_browser_inventories set observed_at = now() - interval '5 minutes'
+      where enrollment_id = ${personal.enrollmentId}`;
+    const back = await reconcile();
+    expect(back).toMatchObject({ accepted: true, changed: true });
+    expect(back.revision).toBeGreaterThan(steady.revision);
+    expect(await reconcile()).toMatchObject({ changed: false, revision: back.revision });
+  });
+
   test("a person's computer set up again takes over its Chrome profile once the old one is offline", async () => {
     const org = await organization();
     const asOwner = viewer(org, org.owner);
@@ -433,6 +465,21 @@ describe("attached browsers follow their machine's audience", () => {
     await shared.admin`
       update enrollments set connection_lease_expires_at = now() - interval '10 days'
       where id = ${before.enrollmentId}`;
+    // A heartbeat renewing the old machine's lease right now keeps the
+    // profile there: the move waits for a snapshot after it.
+    await shared.admin
+      .begin(async (heartbeat) => {
+        await heartbeat`
+        update enrollments set connection_lease_expires_at = now() + interval '1 hour'
+        where id = ${before.enrollmentId}`;
+        await expect(announce(after.enrollmentId, "extension-after")).rejects.toBeInstanceOf(
+          AttachedBrowserInventoryConflictError,
+        );
+        throw new Error("rolled back");
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== "rolled back") throw error;
+      });
     expect(await announce(after.enrollmentId, "extension-after")).toMatchObject({
       accepted: true,
       changed: true,
@@ -503,9 +550,13 @@ describe("ending a browser whose controller can never be reached again", () => {
       update enrollments set connection_lease_expires_at = now() - interval '1 minute'
       where id = ${team.enrollmentId}`;
     expect(await interactionControllerGone(client.db, asOwner, managed)).toBe(false);
-    // A Chrome profile holds no Opengeni process, and nobody can reach it
-    // while its machine is offline.
-    expect(await interactionControllerGone(client.db, asOwner, attached)).toBe(true);
+    // Nor is a profile whose machine's lease merely ran out, though it reads
+    // disconnected: the machine may come back still holding a computer
+    // session's native helper, which only ending it there tears down.
+    expect(await interactionControllerGone(client.db, asOwner, attached)).toBe(false);
+    expect(
+      (await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId: team.deviceId })).state,
+    ).toBe("disconnected");
 
     await revokeEnrollment(client.db, {
       accountId: org.accountId,

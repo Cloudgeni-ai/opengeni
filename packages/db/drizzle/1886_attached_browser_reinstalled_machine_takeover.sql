@@ -15,7 +15,8 @@
 -- belongs to anyone else or to the workspace, keeps its profiles as before.
 -- Rolling: the previous release never asks for this move, and this guard
 -- accepts every move the previous one did. CREATE OR REPLACE keeps the
--- owner, grants and the trigger.
+-- owner, grants and the trigger, but not the function's search_path, which
+-- is pinned again below with pg_temp last (as 1866 did for this guard).
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
@@ -88,3 +89,11 @@ BEGIN
   RETURN NEW;
 END
 $$;
+
+-- Unless pg_temp is listed last, a caller's temporary relation named
+-- enrollments would be read in place of the real one.
+DO $guard_search_path$
+BEGIN
+  EXECUTE format('ALTER FUNCTION opengeni_private.attached_browser_devices_update_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
+END
+$guard_search_path$;
