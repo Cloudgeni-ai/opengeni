@@ -135,20 +135,26 @@ must name its base this way, so it is offered even when discovery fails. Anthrop
 Anthropic use-case form and model agreement in the Bedrock console).
 
 Anthropic models on Bedrock are sold through AWS Marketplace. The first call
-to each model subscribes the account to it, and the role making that call
-needs `aws-marketplace:ViewSubscriptions` and `aws-marketplace:Subscribe`.
-A role without them gets `AccessDenied` ("not authorized to perform the
-required AWS Marketplace actions"); such failed calls show in CloudTrail but
-not in CUR. Either have an administrator call each model once (for example
-in the Bedrock console playground) before people use it, or grant the two
-actions to the role that makes the first call: the pod role, or the
-attribution role when per-user attribution is on.
+to each model subscribes the account to it. A role that can't subscribe gets
+`AccessDenied` ("not authorized to perform the required AWS Marketplace
+actions"); such failed calls show in CloudTrail but not in CUR.
+
+The simplest fix is to have an administrator call each model once (for
+example in the Bedrock console playground) before people use it. To let
+Opengeni subscribe on first use instead, grant the Marketplace actions to the
+role that makes the first call: the pod role, or the attribution role when
+per-user attribution is on. The subscription completes in the background, so
+calls can still fail with `AccessDenied` for a while after the first one.
 
 ```json
 {
   "Sid": "SubscribeToModels",
   "Effect": "Allow",
-  "Action": ["aws-marketplace:ViewSubscriptions", "aws-marketplace:Subscribe"],
+  "Action": [
+    "aws-marketplace:ViewSubscriptions",
+    "aws-marketplace:Subscribe",
+    "aws-marketplace:Unsubscribe"
+  ],
   "Resource": "*"
 }
 ```
