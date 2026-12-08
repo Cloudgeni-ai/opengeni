@@ -18,7 +18,14 @@ import {
   type NotificationSpan,
 } from "@opengeni/react/timeline-model";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowRightIcon, ArrowUpRightIcon, CheckIcon, InboxIcon, XIcon } from "lucide-react";
+import {
+  ArrowRightIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  InboxIcon,
+  Settings2Icon,
+  XIcon,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -114,11 +121,11 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
 }
 
 /**
- * An agent's notification: its message (short paragraphs and bullets) and the
- * facts it chose to show, as a quiet two-column list.
+ * A note's facts under its two-line summary. The full message is one click
+ * away in its chat, so the inbox never grows a row past a few lines.
  */
-function NotificationContent({ item }: { item: InboxEntry }) {
-  const blocks = parseNotificationText(item.body);
+function NotificationContent({ item, summary }: { item: InboxEntry; summary?: boolean }) {
+  const blocks = summary ? [] : parseNotificationText(item.body);
   if (blocks.length === 0 && item.facts.length === 0) return null;
   return (
     <div className="mt-0.5 flex min-w-0 flex-col gap-2">
@@ -230,6 +237,18 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   // them to know, then replies.
   const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
   const fromAgents = awake.filter((item) => item.kind === "notification");
+  // Repeats from the same chat (a schedule that reports every day) are one
+  // row: the newest note, with how many there are.
+  const agentGroups = (() => {
+    const groups = new Map<string, InboxEntry[]>();
+    for (const item of fromAgents) {
+      const key = `${item.workspaceId}:${item.sessionTitle ?? item.sessionId ?? item.id}`;
+      const group = groups.get(key);
+      if (group) group.push(item);
+      else groups.set(key, [item]);
+    }
+    return [...groups.values()];
+  })();
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
   const billingNotifications = useMemo(
@@ -406,7 +425,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   // Under the title: what exactly is asked for, or the agent's note.
   const description = (item: InboxEntry): ReactNode => {
     if (!item.body) return undefined;
-    if (item.kind === "reply") return notificationPlainText(item.body) || undefined;
+    if (item.kind === "reply" || item.kind === "notification")
+      return notificationPlainText(item.body) || undefined;
     return undefined;
   };
 
@@ -516,8 +536,11 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     return null;
   };
 
-  const row = (item: InboxEntry) => {
-    const unread = item.unread || unreadThisVisit.current.has(item.id);
+  const row = (item: InboxEntry, repeats: InboxEntry[] = []) => {
+    const group = [item, ...repeats];
+    const unread = group.some((each) => each.unread || unreadThisVisit.current.has(each.id));
+    const rowMeta = meta(item);
+    if (repeats.length > 0) rowMeta.unshift(`${group.length} notes`);
     return (
       <InboxRow
         key={item.id}
@@ -526,8 +549,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         title={item.title}
         subtitle={item.subtitle || undefined}
         body={description(item)}
-        content={item.kind === "notification" ? <NotificationContent item={item} /> : undefined}
-        meta={meta(item)}
+        content={
+          item.kind === "notification" ? <NotificationContent item={item} summary /> : undefined
+        }
+        meta={rowMeta}
         when={item.updatedAt}
         actions={control(item)}
         onOpen={() => openSession(item)}
@@ -535,9 +560,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         dismiss={
           item.kind === "notification" || item.kind === "reply"
             ? {
-                label: "Dismiss",
+                label: repeats.length > 0 ? `Dismiss ${group.length}` : "Dismiss",
                 pending: Boolean(busy[item.id]),
-                onDismiss: () => dismiss(item),
+                onDismiss: () => group.forEach(dismiss),
               }
             : undefined
         }
@@ -561,7 +586,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 </DropdownMenuItem>
               </>
             )}
-            <DropdownMenuItem onSelect={() => dismiss(item)}>
+            <DropdownMenuItem onSelect={() => group.forEach(dismiss)}>
               {item.kind === "notification" || item.kind === "reply"
                 ? "Dismiss"
                 : "Remove from inbox"}
@@ -619,18 +644,20 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           <Section title="Needs you">
             <InboxList label="Needs you">
               {blockingBilling.map(billingRow)}
-              {needsYou.map(row)}
+              {needsYou.map((item) => row(item))}
             </InboxList>
           </Section>
         ) : null}
-        {fromAgents.length > 0 ? (
+        {agentGroups.length > 0 ? (
           <Section title="From your agents">
-            <InboxList label="From your agents">{fromAgents.map(row)}</InboxList>
+            <InboxList label="From your agents">
+              {agentGroups.map(([first, ...repeats]) => row(first!, repeats))}
+            </InboxList>
           </Section>
         ) : null}
         {replies.length > 0 ? (
           <Section title="Replies">
-            <InboxList label="Replies">{replies.map(row)}</InboxList>
+            <InboxList label="Replies">{replies.map((item) => row(item))}</InboxList>
           </Section>
         ) : null}
         <BillingInboxSection
@@ -648,7 +675,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         {snoozed.length > 0 ? (
           <div>
             <Disclosure title="Snoozed" summary={String(snoozed.length)}>
-              <InboxList label="Snoozed">{snoozed.map(row)}</InboxList>
+              <InboxList label="Snoozed">{snoozed.map((item) => row(item))}</InboxList>
             </Disclosure>
           </div>
         ) : null}
@@ -662,7 +689,26 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         <PageHeader
           icon={<InboxIcon />}
           title="Inbox"
-          description="Questions, updates and billing notices for you."
+          actions={
+            personal ? (
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label="Inbox settings"
+                title="Inbox settings"
+                onClick={() =>
+                  void navigate({
+                    to: "/workspaces/$workspaceId/settings",
+                    params: { workspaceId },
+                    search: { section: "preferences" },
+                  })
+                }
+              >
+                <Settings2Icon />
+              </Button>
+            ) : null
+          }
         />
         <div className="flex min-w-0 flex-col gap-4 pt-6">
           {showScope ? (
@@ -681,15 +727,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
               />
             </Toolbar>
           ) : null}
-          <SectionStack>
-            {body}
-            {personal ? (
-              <InboxSettingsSections
-                workspaceId={workspaceId}
-                workspaceName={workspaceNames.get(workspaceId) ?? "this workspace"}
-              />
-            ) : null}
-          </SectionStack>
+          {body}
         </div>
       </div>
       <AnswerDialog
@@ -710,7 +748,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
  * session. The tidy policy decides which agents may remove items; answering
  * and approving stay with the person either way.
  */
-function InboxSettingsSections({
+export function InboxSettingsSections({
   workspaceId,
   workspaceName,
 }: {

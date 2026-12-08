@@ -4,6 +4,7 @@
 // This page also holds the Sidebar and the person's own Agent learning modes
 // for their private chats.
 import { useNavigate } from "@tanstack/react-router";
+import { lazy, Suspense } from "react";
 
 import { AppearanceSection } from "./appearance-section";
 import {
@@ -14,9 +15,16 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import { t } from "@opengeni/react/app/lib/console-text";
 import { orgLabel } from "@opengeni/react/app/lib/org";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
+import { hasInbox } from "@opengeni/react/app/lib/inbox";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingNavRow, SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { Switch } from "@opengeni/react/ui/switch";
+
+// The inbox's own settings live with the person's other preferences; the
+// Inbox header links here.
+const InboxSettingsSections = lazy(() =>
+  import("@/routes/inbox").then((module) => ({ default: module.InboxSettingsSections })),
+);
 
 export function PreferencesPage({ workspaceId }: { workspaceId: string }) {
   const context = useAppContext();
@@ -53,6 +61,14 @@ export function PreferencesPage({ workspaceId }: { workspaceId: string }) {
           />
         </SettingRowGroup>
       </Section>
+      {hasInbox(context.accessContext) ? (
+        <Suspense fallback={null}>
+          <InboxSettingsSections
+            workspaceId={workspaceId}
+            workspaceName={workspace?.name ?? "this workspace"}
+          />
+        </Suspense>
+      ) : null}
       <PrivateChatLearningSection defaults={privateChats} organizationName={organizationName} />
     </SectionStack>
   );
