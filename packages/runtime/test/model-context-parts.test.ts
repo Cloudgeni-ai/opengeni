@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { skillCatalogContextItem, SKILL_CATALOG_CONTEXT_PREFIX } from "@opengeni/contracts";
 import { estimateTextTokens } from "../src/context-compaction";
+import { joinPersistentAgentInstructionLayers } from "../src/index";
 import {
   buildProviderRequestCapture,
   providerRequestContextParts,
@@ -284,6 +285,40 @@ describe("provider request context parts", () => {
   });
 
   test("Chat Completions: the skill catalog layers in the leading system message are skills", () => {
+    const persistentLayers = [
+      { id: "persona_and_core" as const, title: "Core", content: "Core rules. ".repeat(100) },
+      {
+        id: "skill_catalog" as const,
+        title: "Skills",
+        content: `${SKILL_CATALOG_CONTEXT_PREFIX}${"- skill: does things\n".repeat(100)}`,
+      },
+    ];
+    const composed = joinPersistentAgentInstructionLayers(persistentLayers);
+    const capture = (body: Record<string, unknown>) =>
+      byId(
+        buildProviderRequestCapture({
+          provider: "p",
+          body: JSON.stringify({ model: "m", ...body }),
+          requestIndex: 1,
+          persistentLayers,
+        }).contextParts,
+      );
+    const responses = capture({
+      instructions: composed,
+      input: [{ type: "message", role: "user", content: "question" }],
+    });
+    const chat = capture({
+      messages: [
+        { role: "system", content: composed },
+        { role: "user", content: "question" },
+      ],
+    });
+    expect(responses.skills!.estimatedTokens).toBeGreaterThan(400);
+    expect(chat.skills!.estimatedTokens).toBe(responses.skills!.estimatedTokens);
+    expect(chat.instructions!.estimatedTokens).toBeGreaterThan(0);
+  });
+
+  test("a leading system message splits by the given layers", () => {
     const payload = {
       model: "m",
       messages: [

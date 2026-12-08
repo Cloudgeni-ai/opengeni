@@ -169,13 +169,36 @@ export function buildProviderRequestCapture(input: ProviderRequestSnapshotInput)
         : providerRequestContextParts({
             payload,
             parts,
-            layers,
+            layers: wireInstructions ? layers : chatSystemLayers(payload, input),
             anthropicInstructionsTokens: anthropic ? instructionsTokens : null,
           });
   } catch {
     // An unexpected body shape leaves the breakdown unknown, never the snapshot.
   }
   return { snapshot, contextParts };
+}
+
+/**
+ * Chat Completions carry the agent instructions as the leading system
+ * message; its layers give the breakdown its skills share. Breakdown only:
+ * the snapshot's layers are unchanged.
+ */
+function chatSystemLayers(
+  payload: Record<string, unknown>,
+  input: Pick<ProviderRequestSnapshotInput, "persistentLayers" | "genesisTitleDirective">,
+): ModelContextInstructionLayer[] {
+  const first = Array.isArray(payload.messages) ? payload.messages[0] : undefined;
+  if (!first || typeof first !== "object" || !input.persistentLayers?.length) return [];
+  const record = first as Record<string, unknown>;
+  if (record.role !== "system" && record.role !== "developer") return [];
+  const text = messageText(record);
+  if (!text) return [];
+  const layers = splitCapturedInstructions({
+    persistentLayers: input.persistentLayers,
+    capturedInstructions: text,
+    genesisTitleDirective: input.genesisTitleDirective ?? "",
+  });
+  return layers.some((layer) => layer.id !== "sent_system_instructions") ? layers : [];
 }
 
 /** Request settings, not context: they are not input tokens of the request. */
