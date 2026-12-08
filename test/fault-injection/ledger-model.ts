@@ -40,13 +40,13 @@ export type FaultDirective = {
 };
 
 export type LedgerEntry = {
-  ev: "model.start" | "model.end" | "model.abandon" | "process.start";
+  ev: "model.start" | "model.end" | "model.abandon" | "model.aux" | "process.start";
   t: number;
   proc: string;
   pid: number;
   key?: string;
   nonce?: string;
-  step?: "tool" | "reply";
+  step?: "tool" | "reply" | "no_tools" | "no_directive";
   activityId?: string | undefined;
   workflowId?: string | undefined;
   runId?: string | undefined;
@@ -150,6 +150,14 @@ export class LedgerModel implements Model {
       (tool as { name?: string }).name?.endsWith("wait_for_input"),
     ) as { name?: string } | undefined;
     if (!found || (request.tools ?? []).length === 0) {
+      // Recorded so a turn that answered without its directive (no
+      // directive in its input, or a call without tools) is visible.
+      this.ledger.write({
+        ev: "model.aux",
+        ...(found ? { key: found.directive.key } : {}),
+        step: (request.tools ?? []).length === 0 ? "no_tools" : "no_directive",
+        ...activityIdentity(),
+      });
       yield* new ScriptedModel([
         { id: `fi-aux-${crypto.randomUUID()}`, inputTokens: 1, outputText: "Fault injection" },
       ]).getStreamedResponse(request);

@@ -131,6 +131,12 @@ export function readLedger(dir: string): LedgerEntry[] {
 }
 
 const TERMINAL = new Set(["completed", "failed", "cancelled", "superseded", "withdrawn_for_edit"]);
+/**
+ * A run-once task saved this close to (or after) its runAt may be dropped by
+ * design: Temporal discards a nominal time before its scheduler starts, and
+ * the Postgres engine one before the save (see once_due_before_saved).
+ */
+const ONCE_SAVE_MARGIN_MS = 2_000;
 
 /** Faults that can cost a process its leases while they last. */
 const LEASE_FAULTS = new Set(["pause", "pg_partition", "pg_outage", "kill", "cutover_flip", "netcut"]);
@@ -304,6 +310,24 @@ export class InvariantChecker {
       if (index === ordered.length - 1) return true;
       return attempt.outcome !== "completed" && generationOf(ordered[index + 1]!) > attempt.generation;
     });
+    if (!rerun && replyTurns.size === 2) {
+      const wake = await this.failedWaitWake(ordered[ordered.length - 1]!.turn_id);
+      if (wake) {
+        this.report({
+          invariant: "no_double_execution",
+          kind: "wait_timeout_after_failed_wait",
+          key,
+          sessionId,
+          turnId: wake.wakeTurnId,
+          detail: `message ${key} was answered by turn ${ordered[0]!.turn_id} and again by turn ${wake.wakeTurnId}, which the wait_for_input timeout of turn ${wake.waitTurnId} woke; that turn's wait call returned an error to the model (${wake.output.slice(0, 120)}), yet the wait it had armed stayed set and fired`,
+          from,
+          to,
+          evidence: { replies: ordered, wake },
+          known: "a wait whose tool call failed for the model still fires",
+        });
+        return;
+      }
+    }
     const reasons = rerun ? await this.recoveryReasons(replyTurnId) : [];
     this.report({
       invariant: "no_double_execution",
@@ -324,6 +348,29 @@ export class InvariantChecker {
       select payload->>'reason' as reason from session_events
       where turn_id = ${turnId}::uuid and type = 'turn.recovery.requested' order by sequence`;
     return rows.map((row) => row.reason ?? "unknown");
+  }
+
+  /**
+   * The turn was woken by an agent wait's timeout, and the turn that armed
+   * that wait saw its wait_for_input call fail (an interrupted attempt's
+   * "side-effect outcome is unknown", or a failed write whose commit landed).
+   * The wait stays armed by design (it belongs to the logical turn), so the
+   * session wakes once more after the turn already answered.
+   */
+  private async failedWaitWake(
+    turnId: string,
+  ): Promise<{ wakeTurnId: string; waitTurnId: string; output: string } | null> {
+    const rows = await this.sql<Array<{ wait_turn_id: string; output: string }>>`
+      select u.source_id::text as wait_turn_id, (o.payload->'output')::text as output
+      from session_system_updates u
+      join session_events o on o.turn_id::text = u.source_id::text
+        and o.type = 'agent.toolCall.output' and o.payload->'output'->>'isError' = 'true'
+      join session_events c on c.turn_id = o.turn_id and c.type = 'agent.toolCall.created'
+        and c.payload->>'id' = o.payload->>'id' and c.payload->'raw'->>'name' like '%wait_for_input'
+      where u.delivered_turn_id = ${turnId}::uuid and u.kind = 'session_wait_timeout'
+      limit 1`;
+    const row = rows[0];
+    return row ? { wakeTurnId: turnId, waitTurnId: row.wait_turn_id, output: String(row.output ?? "") } : null;
   }
 
   /** Agent waits with a deadline that no later turn followed yet. */
@@ -762,19 +809,47 @@ export class InvariantChecker {
         >`select id::text, task_id::text, status, error, trigger_event_id::text, created_at
           from scheduled_task_runs where task_id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
       : [];
+    // When each task was saved, against its run-once time.
+    const saved = jobs.length
+      ? await this.sql<Array<{ id: string; created_at: Date; run_at: Date | null }>>`
+          select id::text, created_at,
+            case when schedule->>'type' = 'once' then (schedule->>'runAt')::timestamptz end as run_at
+          from scheduled_tasks where id = any(${jobs.map((job) => job.taskId!)}::uuid[])`
+      : [];
+    const savedById = new Map(saved.map((row) => [row.id, row]));
     for (const job of jobs) {
       if (job.outcome !== "accepted") continue;
       stats.jobsAccepted += 1;
       const jobRuns = runs.filter((run) => run.task_id === job.taskId);
       const from = job.sentAt;
       if (jobRuns.length === 0) {
+        // A run-once time that passed before (or within the scheduler's
+        // start-up of) the save is discarded, as Temporal discards a
+        // nominal time before a schedule's creation; the API accepts any
+        // runAt. Reported as a known finding with its margin.
+        const task = job.taskId ? savedById.get(job.taskId) : undefined;
+        const marginMs = task?.run_at ? task.run_at.getTime() - task.created_at.getTime() : null;
+        if (marginMs !== null && marginMs <= ONCE_SAVE_MARGIN_MS) {
+          this.report({
+            invariant: "no_lost_turn",
+            kind: "once_due_before_saved",
+            key: job.key,
+            sessionId: job.sessionId ?? undefined,
+            detail: `job ${job.key} (once scheduled task ${job.taskId}) never ran: its runAt was ${marginMs} ms after the task was saved (slow create under faults), so the schedule discarded it`,
+            from,
+            evidence: { task },
+            known: "a run-once time that passed before its schedule was saved is dropped",
+          });
+          continue;
+        }
         this.report({
           invariant: "no_lost_turn",
           kind: "job_never_ran",
           key: job.key,
           sessionId: job.sessionId ?? undefined,
-          detail: `job ${job.key} (${job.schedule} scheduled task ${job.taskId}) was accepted but never ran`,
+          detail: `job ${job.key} (${job.schedule} scheduled task ${job.taskId}) was accepted but never ran${marginMs !== null ? ` (runAt ${marginMs} ms after the save)` : ""}`,
           from,
+          evidence: { task },
         });
         continue;
       }

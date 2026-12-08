@@ -198,8 +198,8 @@ export class Cluster {
     process.expectingExit = false;
     const command =
       process.kind === "api"
-        ? ["bun", "--no-env-file", "apps/api/src/index.ts"]
-        : ["bun", "--no-env-file", "test/fault-injection/worker.ts"];
+        ? ["bun", "--no-env-file", "--preload", "./test/fault-injection/diagnostics-preload.ts", "apps/api/src/index.ts"]
+        : ["bun", "--no-env-file", "--preload", "./test/fault-injection/diagnostics-preload.ts", "test/fault-injection/worker.ts"];
     const logFd = openSync(process.logFile, "a");
     const startOffset = fileSize(process.logFile);
     const proc = Bun.spawn(command, {

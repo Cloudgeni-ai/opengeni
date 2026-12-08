@@ -477,11 +477,16 @@ async function main(): Promise<number> {
   } catch (error) {
     console.error(error);
     timeline.record("run.error", { error: error instanceof Error ? (error.stack ?? error.message) : String(error) });
+    exitCode = 2;
     return 2;
   } finally {
     await cluster.close().catch(() => undefined);
     await admin.end({ timeout: 5 }).catch(() => undefined);
-    if (!flag("keep-database")) await services.down().catch(() => undefined);
+    // A failed run on external services keeps its database for the
+    // investigation; drop it by hand afterwards.
+    const keepFailed = exitCode !== 0 && servicesMode === "external";
+    if (keepFailed) console.log(`database kept for investigation: ${services.database}`);
+    if (!flag("keep-database") && !keepFailed) await services.down().catch(() => undefined);
   }
 }
 
