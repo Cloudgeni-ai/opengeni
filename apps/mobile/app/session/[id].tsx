@@ -69,6 +69,8 @@ import { useVoiceCommands } from "@/voice-commands";
 
 /** The session menu item that sends outside calls (Siri, Phone, Shortcuts) to this session. */
 const CALL_PIN_ACTION = "opengeni.take-calls-here";
+/** The session menu item that calls this session (the empty composer's call button does too). */
+const CALL_ACTION = "opengeni.call";
 /** The session menu item that makes (or edits) this chat's voice command. */
 const VOICE_COMMAND_ACTION = "opengeni.voice-command";
 /** The session menu item that opens this conversation in the web app. */
@@ -461,36 +463,43 @@ function LiveSession(props: {
           fullAccess={fullAccessOn}
           avatar={identity.avatar}
           agentName={identity.agentName}
+          // One trailing button (the menu) leaves the title the room a back
+          // button takes; on a call the green call button joins it.
+          sideInset={onCall ? 116 : 72}
         />
       </AppThemeProvider>
     ),
-    [fullAccessOn, identity, paused, status, title],
+    [fullAccessOn, identity, onCall, paused, status, title],
   );
   const headerRight = useCallback(
     () =>
       session ? (
         <AppThemeProvider>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={onCall ? "Return to call" : "Call this session"}
-              hitSlop={8}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                agentCall.callSession(props.sessionId, workspaceId);
-              }}
-              style={({ pressed }) => ({
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed ? 0.6 : 1,
-                backgroundColor: onCall ? "#34C759" : "transparent",
-              })}
-            >
-              <Icon name="phone" size={20} color={onCall ? "#FFFFFF" : theme.colors.fg} />
-            </Pressable>
+            {/* The empty composer's call button starts a call; the header only
+                offers the way back while this chat is on one. */}
+            {onCall ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Return to call"
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  agentCall.callSession(props.sessionId, workspaceId);
+                }}
+                style={({ pressed }) => ({
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.6 : 1,
+                  backgroundColor: "#34C759",
+                })}
+              >
+                <Icon name="phone" size={20} color="#FFFFFF" />
+              </Pressable>
+            ) : null}
             <SessionActionsButton
               session={session}
               client={props.client}
@@ -499,6 +508,15 @@ function LiveSession(props: {
               renderMenu={({ actions, trigger }) => (
                 <NativeMenu
                   actions={[
+                    ...(onCall
+                      ? []
+                      : [
+                          {
+                            id: CALL_ACTION,
+                            title: "Call",
+                            image: "phone" as MenuAction["image"],
+                          },
+                        ]),
                     ...(webBaseUrl
                       ? [
                           {
@@ -553,6 +571,11 @@ function LiveSession(props: {
                     })),
                   ]}
                   onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === CALL_ACTION) {
+                      void Haptics.selectionAsync();
+                      agentCall.callSession(props.sessionId, workspaceId);
+                      return;
+                    }
                     if (nativeEvent.event === OPEN_ON_WEB_ACTION) {
                       if (webBaseUrl)
                         openOnWeb(webBaseUrl, webPaths.session(workspaceId, props.sessionId));
@@ -633,7 +656,6 @@ function LiveSession(props: {
       repliesMute,
       session,
       takesCalls,
-      theme.colors.fg,
       title,
       voiceCommand,
       webBaseUrl,
