@@ -152,7 +152,7 @@ describe("RailTrailingMetadata", () => {
 });
 
 describe("RailTrailingMetadata waiting duration", () => {
-  test("shows how long a needs-you row has waited next to the marker", () => {
+  test("keeps how long a needs-you row has waited in the marker's tooltip", () => {
     const tenHoursAgo = new Date(Date.now() - 10 * 3_600_000).toISOString();
     const markup = renderToStaticMarkup(
       <RailTrailingMetadata
@@ -166,8 +166,7 @@ describe("RailTrailingMetadata waiting duration", () => {
         relativeTime="3h"
       />,
     );
-    expect(markup).toContain("data-session-row-waiting");
-    expect(markup).toContain(">10h</span>");
+    expect(markup).not.toContain("data-session-row-waiting");
     expect(markup).toContain('title="2 need you · 10h"');
   });
 

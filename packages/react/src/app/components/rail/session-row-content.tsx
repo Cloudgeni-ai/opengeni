@@ -10,7 +10,6 @@ import { Children, isValidElement, useId, type ReactNode } from "react";
 
 import { CreatorMonogram } from "../creator-monogram";
 import { type CreatorRef, creatorAnnouncement, creatorInitials } from "../../lib/creator-initials";
-import { formatWaitingSince } from "../../lib/format";
 import { t } from "../../lib/console-text";
 import { cn } from "../../lib/utils";
 import type { RailAggregateStatus } from "../../lib/sessions-group";
@@ -199,13 +198,9 @@ export function RailTrailingMetadata({
   const hasStatusMarker = summary.kind !== "neutral";
   const hasRelativeTime = Boolean(relativeTime);
   const hasMonogram = creator ? creatorInitials(creator) !== null : false;
-  // How long the longest-waiting session behind a "needs you" marker has been
-  // blocked on a human. A collapsed parent with a child parked for ten hours
-  // must say so, not hide it behind a dot.
-  const waitingFor =
-    summary.kind === "needs_attention" && summary.attentionSince
-      ? formatWaitingSince(summary.attentionSince)
-      : "";
+  // How long a "needs you" row has waited is in the marker's tooltip (its
+  // label says "2 need you · 10h") and the hover card; the row itself keeps
+  // to its title, marker and time.
   if (
     !automationWait &&
     !hasStatusMarker &&
@@ -222,16 +217,6 @@ export function RailTrailingMetadata({
     ) : null,
     hasMonogram && creator ? (
       <CreatorMonogram key="creator" createdBy={creator} showTitle={false} />
-    ) : null,
-    waitingFor ? (
-      <span
-        key="waiting"
-        data-session-row-waiting
-        title={summary.label}
-        className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-status-waiting"
-      >
-        {waitingFor}
-      </span>
     ) : null,
     badge ? (
       <span key="badge" className="inline-flex shrink-0 items-center">

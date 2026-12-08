@@ -5636,7 +5636,10 @@ function SessionRow(props: {
   const pinKeys = useActionShortcut("chat.pin");
   const hasChildren = props.hasChildren;
   const focusEvents = useUiEventTarget("window");
-  const creator = useResolvedCreator(props.session.workspaceId, railRowCreator(props.session));
+  const resolvedCreator = useResolvedCreator(
+    props.session.workspaceId,
+    railRowCreator(props.session),
+  );
   const jumpKey = usePinnedJumpKey(props.session.id, props.depth, rail.isMobile);
   const pinnedParentTitles = useContext(PinnedParentTitles);
   const parentTitle =
@@ -5659,6 +5662,12 @@ function SessionRow(props: {
     context.workspaces?.find((workspace) => workspace.id === rail.workspaceId) ?? null,
     null,
   );
+  // The chip marks someone else's chat. The person's own chats, and every
+  // chat in a private workspace, show none: it would repeat on every row.
+  const creator =
+    personalWorkspace || resolvedCreator?.subjectId === context.accessContext.subjectId
+      ? null
+      : resolvedCreator;
   const waitingOnLabel = useWaitingOnLabel(rail.workspaceId, props.session.waitingOn);
   const stateLabel = sessionStateLabel(props.session, waitingOnLabel);
   const hoverDescendantCount = props.session.treeStats?.totalDescendants ?? props.childCount;
