@@ -2,9 +2,12 @@ import { expect, test } from "bun:test";
 
 import { t } from "../src/app/lib/console-text";
 import {
+  agentRepositoryCoverage,
+  agentRepositoryStartsWords,
   agentTriggerAccess,
   agentTriggerConfirmation,
   agentTriggerDetails,
+  agentTriggerGitHubShapeAnywhere,
   agentTriggerOutcomeCards,
   agentTriggerOutcomeSuggestion,
   agentTriggerRepositoriesOf,
@@ -269,4 +272,60 @@ test("a ready-made agent's schedule, with no time zone yet, reads in the viewer'
     triggers: [],
   } as never);
   expect(agentTriggerSentence(t, shape, context)).toStartWith("Every Monday");
+});
+
+test("each repository says which of the agent's GitHub triggers start it there", () => {
+  const repositories = [
+    { fullName: "acme/api" },
+    { fullName: "acme/web" },
+    { fullName: "acme/infra" },
+  ];
+  const trigger = (
+    words: string,
+    conditions: { field: string; op: string; value?: unknown }[],
+    on = true,
+  ) => ({
+    words,
+    on,
+    shape: agentTriggerShapeOfTask(
+      task({
+        events: {
+          triggers: [{ sourceId: "source-gh", eventTypes: ["pull_request.opened"], conditions }],
+        },
+      }),
+      [GITHUB],
+    ),
+  });
+  const repository = (op: string, value: unknown) => [
+    { field: "data.repository.full_name", op, value },
+  ];
+  const coverage = agentRepositoryCoverage(repositories, [
+    trigger("someone mentions it", []),
+    trigger("a pull request opens", repository("in", ["acme/api", "acme/web"])),
+    trigger("an issue opens", repository("not_equals", "acme/api")),
+    trigger("a release is published", repository("equals", "acme/infra"), false),
+  ])!;
+  expect(coverage.map((row) => [row.fullName, row.startedBy])).toEqual([
+    ["acme/api", ["someone mentions it", "a pull request opens"]],
+    ["acme/web", ["someone mentions it", "a pull request opens", "an issue opens"]],
+    // Its only narrowed trigger is switched off.
+    ["acme/infra", ["someone mentions it", "an issue opens"]],
+  ]);
+  expect(agentRepositoryStartsWords(coverage[0]!.startedBy)).toBe(
+    "Starts when someone mentions it, or a pull request opens",
+  );
+  // Every trigger narrowed elsewhere leaves a repository with nothing.
+  const narrowed = agentRepositoryCoverage(repositories, [
+    trigger("a pull request opens", repository("equals", "acme/api")),
+  ])!;
+  expect(agentRepositoryStartsWords(narrowed[1]!.startedBy)).toBe("Nothing starts it here");
+  // No GitHub trigger: there is nothing to say about repositories.
+  const scheduled = { words: "", on: true, shape: agentTriggerShapeOfTask(task({}), [GITHUB]) };
+  expect(agentRepositoryCoverage(repositories, [scheduled])).toBeNull();
+  expect(agentTriggerGitHubShapeAnywhere(scheduled.shape)).toBeNull();
+  // The words leave out the repositories a trigger was narrowed to.
+  const anywhere = agentTriggerGitHubShapeAnywhere(
+    trigger("", repository("equals", "acme/api")).shape,
+  )!;
+  expect(agentTriggerSentence(t, anywhere, context)).toBe("When a pull request opens");
 });

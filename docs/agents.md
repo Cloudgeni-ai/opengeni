@@ -750,7 +750,16 @@ it: `GET /github/app` returns it as `mentionHandle` (`@<slug>`, also in
 platform deployments, where `appSlug` stays null), and a mention trigger reads
 "When someone mentions @opengeni-ai on a pull request", with "and says
 “<agent name>”" when the trigger also needs the name. Without it (an older
-server) the wording names the agent or the product, as before. Ready-made agents
+server) the wording names the agent or the product, as before. Once an agent
+has a GitHub trigger, its page's **Repositories** section (`AgentRepositories`)
+lists each repository the workspace's GitHub App installations share (the
+catalog the trigger dialog chooses from) with the switched-on triggers that
+start it there: "Starts when someone mentions @opengeni-ai on a pull request",
+or "Nothing starts it here" when every trigger is narrowed elsewhere or off
+(`agentRepositoryCoverage` applies each trigger's `data.repository.full_name`
+conditions as the server does). A repository the App wasn't given isn't
+listed, because its events never reach the workspace; **Change repositories**
+opens the GitHub connection on Connected tools. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 

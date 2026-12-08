@@ -236,6 +236,99 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
 }
 
 /* ----------------------------------------------------------------------------
+   Repositories: where its GitHub triggers start it.
+   -------------------------------------------------------------------------- */
+
+/** Whether a condition lets an event from this repository (`owner/name`) through. */
+function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
+  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
+  const list = condition.op === "in" || condition.op === "not_in";
+  const raw = condition.value;
+  const values = (
+    Array.isArray(raw) ? raw : typeof raw === "string" && list ? raw.split(",") : [raw]
+  ).map((entry) => String(entry ?? "").trim());
+  const named = values.includes(fullName);
+  if (condition.op === "equals" || condition.op === "in") return named;
+  if (condition.op === "not_equals" || condition.op === "not_in") return !named;
+  return true;
+}
+
+/**
+ * A trigger's GitHub events without the repositories it was narrowed to: what
+ * starts it, wherever. Null when it listens to nothing on GitHub.
+ */
+export function agentTriggerGitHubShapeAnywhere(
+  shape: AgentTriggerShape,
+): AgentTriggerShape | null {
+  const listens = shape.listens
+    .filter((listen) => listen.sourceKind === "github")
+    .map((listen) => ({
+      ...listen,
+      conditions: listen.conditions.filter(
+        (condition) => condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD,
+      ),
+    }));
+  return listens.length > 0 ? { schedule: null, listens, repositories: [] } : null;
+}
+
+export interface AgentRepositoryTrigger {
+  shape: AgentTriggerShape;
+  /** The trigger is switched on. */
+  on: boolean;
+  /** What starts it, in words: "someone mentions @opengeni-ai on a pull request". */
+  words: string;
+}
+
+export interface AgentRepositoryCoverage {
+  /** `owner/name`. */
+  fullName: string;
+  /** The triggers, switched on, that start the agent for this repository. */
+  startedBy: string[];
+}
+
+/**
+ * Where an agent's GitHub triggers work: each repository the GitHub
+ * connection reaches, with the switched-on triggers whose events from it get
+ * through (the same repository conditions the server matches). Null when the
+ * agent has no GitHub trigger, so nothing on GitHub starts it anywhere.
+ */
+export function agentRepositoryCoverage(
+  repositories: readonly { fullName: string }[],
+  triggers: readonly AgentRepositoryTrigger[],
+): AgentRepositoryCoverage[] | null {
+  const onGitHub = triggers.flatMap((trigger) => {
+    const listens = trigger.shape.listens.filter((listen) => listen.sourceKind === "github");
+    return listens.length > 0 ? [{ ...trigger, listens }] : [];
+  });
+  if (onGitHub.length === 0) return null;
+  return repositories.map((repository) => ({
+    fullName: repository.fullName,
+    startedBy: [
+      ...new Set(
+        onGitHub
+          .filter(
+            (trigger) =>
+              trigger.on &&
+              trigger.listens.some((listen) =>
+                listen.conditions.every((condition) =>
+                  repositoryConditionHolds(condition, repository.fullName),
+                ),
+              ),
+          )
+          .map((trigger) => trigger.words),
+      ),
+    ],
+  }));
+}
+
+/** A repository's row: "Starts when a pull request opens, or someone mentions @opengeni-ai on a pull request". */
+export function agentRepositoryStartsWords(startedBy: readonly string[]): string {
+  return startedBy.length === 0
+    ? "Nothing starts it here"
+    : `Starts when ${startedBy.join(", or ")}`;
+}
+
+/* ----------------------------------------------------------------------------
    Runs as, and who may switch or remove it.
    -------------------------------------------------------------------------- */
 
