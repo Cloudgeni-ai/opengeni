@@ -1,5 +1,5 @@
 import type { ChatClient } from "@opengeni/sdk";
-import { isConnectionCardNoticeKey } from "@opengeni/contracts";
+import { isConnectionCardNoticeKey } from "@opengeni/contracts/connection-card-notice";
 import type {
   ChatSession as Session,
   Session as FullSession,
