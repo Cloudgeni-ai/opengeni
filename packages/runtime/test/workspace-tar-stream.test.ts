@@ -863,3 +863,36 @@ describe("Modal workspace tar streams", () => {
     }
   });
 });
+
+describe("hydration failure summary", () => {
+  test("names an extractor's exception without file names", () => {
+    const stderr = [
+      "Traceback (most recent call last):",
+      '  File "<string>", line 118, in <module>',
+      "    os.replace(os.path.join(root, name), os.path.join(backup, name))",
+      "    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "OSError: [Errno 18] Invalid cross-device link: '/workspace/.config' -> '/workspace/.opengeni-old-1d2c'",
+      "",
+    ].join("\n");
+    const error = new SandboxArchiveError("OpenSandbox workspace archive restore failed", {
+      sandboxId: "sbx",
+      exitCode: 1,
+      stderr,
+    });
+    const summary = workspaceArchiveHydrationFailureSummary(error);
+    expect(summary).toBe(
+      "SandboxArchiveError code=archive_error exitCode=1 stderr=\"File '…', line 118, in <module> | os.replace(os.path.join(root, name), os.path.join(backup, name)) | OSError: [Errno 18] Invalid cross-device link: '…' -> '…'\"",
+    );
+    expect(summary).not.toContain(".config");
+  });
+
+  test("keeps unquoted paths out and bounds the length", () => {
+    const error = new SandboxArchiveError("restore failed", {
+      exitCode: 2,
+      stderr: `tar: /workspace/secret-project/notes.txt: Cannot open\n${"x".repeat(2_000)}`,
+    });
+    const summary = workspaceArchiveHydrationFailureSummary(error);
+    expect(summary).not.toContain("secret-project");
+    expect(summary.length).toBeLessThan(500);
+  });
+});

@@ -158,7 +158,8 @@ export class WorkspaceArchiveIntegrityError extends Error {
 /**
  * Why a hydration failed, for the server log, without workspace content: the
  * error's class and code, a tar check's reason with any member path cut off,
- * and an extractor's exit code. Never the extractor's stderr or file names.
+ * and an extractor's exit code and the end of its stderr (the exception it
+ * raised) with quoted text and paths replaced, so file names stay out.
  */
 export function workspaceArchiveHydrationFailureSummary(error: unknown): string {
   if (!(error instanceof Error)) return `non-error ${typeof error}`;
@@ -167,7 +168,11 @@ export function workspaceArchiveHydrationFailureSummary(error: unknown): string 
   if (typeof code === "string" && /^[a-z_]{1,64}$/u.test(code)) parts.push(`code=${code}`);
   const details = (error as { details?: unknown }).details;
   if (details && typeof details === "object") {
-    const { reason, exitCode } = details as { reason?: unknown; exitCode?: unknown };
+    const { reason, exitCode, stderr } = details as {
+      reason?: unknown;
+      exitCode?: unknown;
+      stderr?: unknown;
+    };
     if (typeof reason === "string") {
       const category = reason.split(":")[0]!.trim().slice(0, 80);
       if (category) parts.push(`reason=${JSON.stringify(category)}`);
@@ -175,8 +180,37 @@ export function workspaceArchiveHydrationFailureSummary(error: unknown): string 
     if (typeof exitCode === "number" && Number.isInteger(exitCode)) {
       parts.push(`exitCode=${exitCode}`);
     }
+    if (typeof stderr === "string") {
+      const tail = stderrTailSummary(stderr);
+      if (tail) parts.push(`stderr=${JSON.stringify(tail)}`);
+    }
   }
   return parts.join(" ");
+}
+
+const STDERR_TAIL_LINES = 3;
+const STDERR_TAIL_CHARS = 400;
+
+/**
+ * The last lines of an extractor's stderr (a Python traceback ends with the
+ * failing line and the exception), with quoted text and absolute paths
+ * replaced by `…` and the length bounded.
+ */
+function stderrTailSummary(stderr: string): string {
+  const lines = stderr
+    .slice(-4_000)
+    .split(/\r?\n/u)
+    .map((line) =>
+      line
+        .replace(/'[^'\n]*'|"[^"\n]*"/gu, "'…'")
+        .replace(/(^|[\s(=:,])\/[^\s'",)]*/gu, "$1…")
+        .replace(/\p{Cc}/gu, " ")
+        .replace(/\s+/gu, " ")
+        .trim(),
+    )
+    .filter((line) => line && !/^[\^~ ]+$/u.test(line));
+  const tail = lines.slice(-STDERR_TAIL_LINES).join(" | ");
+  return tail.length > STDERR_TAIL_CHARS ? `…${tail.slice(-STDERR_TAIL_CHARS)}` : tail;
 }
 
 type WorkspaceSession = {
