@@ -241,10 +241,19 @@ export function certificateAuthority(commonName) {
   return { subject, privateKey, keyId, crt, key: pkcs8(privateKey) };
 }
 
-/** A server certificate for `host` (and its cluster.local name), from `authority`. */
-export function serverCertificate(host, authority) {
+/**
+ * A server certificate for `host` (and its cluster.local name), plus the E2B
+ * front door's `e2bDomain` and `*.e2bDomain` when given, from `authority`.
+ */
+export function serverCertificate(host, authority, e2bDomain) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const names = host.endsWith(".svc") ? [host, `${host}.cluster.local`] : [host];
+  const names = [
+    ...new Set([
+      host,
+      ...(host.endsWith(".svc") ? [`${host}.cluster.local`] : []),
+      ...(e2bDomain ? [e2bDomain, `*.${e2bDomain}`] : []),
+    ]),
+  ];
   const crt = certificate({
     subject: [["commonName", host]],
     issuer: authority.subject,
@@ -466,11 +475,21 @@ export function planSecretWrites(plan, existing) {
       });
     }
     if (apiTls) {
+      // The hosts' authority (generated or from the GCP root) has its own
+      // ca.crt, so an API set can't be made into the same Secret.
+      if (
+        apiTls.secret === apiTls.hostsSecret &&
+        ["tls.crt", "tls.key"].some((key) => current(apiTls.secret)[key] === undefined)
+      ) {
+        throw new Error(
+          `computeControl.apiTls.secretName and hostsTls.secretName both name Secret ${apiTls.secret}: give apiTls its own Secret, since each has its own ca.crt.`,
+        );
+      }
       wantAll(apiTls.secret, ["tls.crt", "tls.key", "ca.crt"], () => {
         // The authority's key signs this one certificate and is not kept: a
         // new certificate comes with a new authority.
         const authority = certificateAuthority("Opengeni compute API");
-        const server = serverCertificate(apiTls.host, authority);
+        const server = serverCertificate(apiTls.host, authority, apiTls.e2bDomain);
         return { "tls.crt": server.crt, "tls.key": server.key, "ca.crt": authority.crt };
       });
     }

@@ -2546,6 +2546,7 @@ export const FORCE_RLS_TABLES = [
   "session_list_snapshots",
   "session_mcp_servers",
   "session_message_search_texts",
+  "session_opening_search",
   "session_pending_tool_calls",
   "session_pins",
   "session_realtime_connections",
@@ -3346,6 +3347,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "scheduled_tasks",
   "session_attempt_codemode_calls",
   "session_attempt_model_context_snapshots",
+  "session_opening_search",
   "session_turn_startup_milestones",
   "site_auth_connections",
   // 1557_sticky_tool_data_marks: when a manager last reset a target.

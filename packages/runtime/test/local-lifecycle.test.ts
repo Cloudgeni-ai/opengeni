@@ -7,6 +7,16 @@ import {
   serializeEstablishedSandboxEnvelope,
   terminateManagedSandboxSession,
 } from "../src/sandbox";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const cleanupRoots = new Set<string>();
 
@@ -30,6 +40,7 @@ describe("Local sandbox lifecycle", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "local-lifecycle-created",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "local",
         environment: {},
       });
@@ -73,6 +84,7 @@ describe("Local sandbox lifecycle", () => {
         {
           sessionId: "local-lifecycle-restored",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "local",
           environment: {},
         },

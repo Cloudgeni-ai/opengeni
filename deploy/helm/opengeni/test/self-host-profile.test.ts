@@ -508,7 +508,11 @@ describe("generated secrets", () => {
       },
       link: { secret: "compute-link", key: "link.pem" },
       hostsTls: { secret: "compute-hosts-tls" },
-      apiTls: { secret: "compute-api-tls", host: "t-opengeni-compute-control.ns.svc" },
+      apiTls: {
+        secret: "compute-api-tls",
+        host: "t-opengeni-compute-control.ns.svc",
+        hostsSecret: "compute-hosts-tls",
+      },
     },
   };
 
@@ -614,6 +618,40 @@ describe("generated secrets", () => {
       planSecretWrites(compute, { "compute-api-tls": { "tls.crt": api!["tls.crt"]! } }),
     ).toThrow("Secret compute-api-tls has tls.crt but not tls.key, ca.crt");
   });
+
+  test("the API certificate also names the E2B front door's hosts", () => {
+    const withE2b = (e2bDomain: string) => ({
+      ...compute,
+      compute: { ...compute.compute, apiTls: { ...compute.compute.apiTls, e2bDomain } },
+    });
+    for (const domain of ["t-opengeni-compute-control.ns.svc", "e2b.example.com"]) {
+      const server = new X509Certificate(
+        planSecretWrites(withE2b(domain), {})["compute-api-tls"]!["tls.crt"]!,
+      );
+      expect(server.checkHost(domain)).toBeDefined();
+      expect(server.checkHost(`3000-sandbox.${domain}`)).toBeDefined();
+      expect(server.checkHost("t-opengeni-compute-control.ns.svc.cluster.local")).toBeDefined();
+    }
+  });
+
+  test("one Secret for both certificate sets is refused before anything is written", () => {
+    const apiTls = { ...compute.compute.apiTls, secret: "compute-tls", hostsSecret: "compute-tls" };
+    const shared = {
+      ...compute,
+      compute: { ...compute.compute, hostsTls: { secret: "compute-tls" }, apiTls },
+    };
+    // hostIdentity: the hosts' authority comes from the GCP root, not this plan.
+    const fromGcp = { ...compute, compute: { ...shared.compute, hostsTls: undefined } };
+    const authority = { "ca.crt": "hosts", "ca.key": "hosts" };
+    for (const sharing of [shared, fromGcp]) {
+      for (const existing of [{}, { "compute-tls": authority }]) {
+        expect(() => planSecretWrites(sharing, existing)).toThrow("both name Secret compute-tls");
+      }
+    }
+    // A complete shared Secret the operator made is left alone.
+    const complete = { ...authority, "tls.crt": "api", "tls.key": "api" };
+    expect(planSecretWrites(shared, { "compute-tls": complete })["compute-tls"]).toBeUndefined();
+  });
 });
 
 describe("generated compute-control secrets in the chart", () => {
@@ -656,7 +694,11 @@ describe("generated compute-control secrets in the chart", () => {
       },
       link: { secret: "compute-link", key: "link.pem" },
       hostsTls: { secret: "compute-hosts-tls" },
-      apiTls: { secret: "compute-api-tls", host: "t-opengeni-compute-control.default.svc" },
+      apiTls: {
+        secret: "compute-api-tls",
+        host: "t-opengeni-compute-control.default.svc",
+        hostsSecret: "compute-hosts-tls",
+      },
     });
     const role = find(manifests, "Role", "t-opengeni-generated-secrets");
     expect(role.rules!.flatMap((rule) => rule.resourceNames ?? []).sort()).toEqual([
@@ -688,5 +730,23 @@ describe("generated compute-control secrets in the chart", () => {
     ]);
     const plan = planOf(manifests);
     expect(Object.keys(plan.compute).sort()).toEqual(["apiTls", "keys", "link"]);
+    expect(plan.compute.apiTls.hostsSecret).toBe("compute-hosts-tls");
+  });
+
+  test("with the E2B front door on, its domain goes into the API certificate", async () => {
+    const e2b = ["--set", "computeControl.e2b.enabled=true"];
+    const byDefault = planOf(await render([...selfHost, ...required, ...computeControl, ...e2b]));
+    expect(byDefault.compute.apiTls.e2bDomain).toBe("t-opengeni-compute-control.default.svc");
+    const own = planOf(
+      await render([
+        ...selfHost,
+        ...required,
+        ...computeControl,
+        ...e2b,
+        "--set",
+        "computeControl.e2b.domain=e2b.example.com",
+      ]),
+    );
+    expect(own.compute.apiTls.e2bDomain).toBe("e2b.example.com");
   });
 });

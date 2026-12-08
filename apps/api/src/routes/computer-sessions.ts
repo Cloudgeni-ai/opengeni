@@ -9,10 +9,9 @@ import {
   connectedInteractionRouteSession,
 } from "../connected-interaction-route";
 import {
+  sandboxComputePolicy,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
 import {
@@ -1967,9 +1966,7 @@ export function registerComputerSessionRoutes(
       expectedEpoch: placement.lease.leaseEpoch,
       // The plan's compute bounds apply to a computer session's box like any
       // other holder's (a held or denied organization, a spent daily budget).
-      sandboxPlanLimits: sandboxPlanLimits(deps.settings),
-      subscriptionPlansEnabled: deps.settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(deps.settings),
+      computePolicy: sandboxComputePolicy(deps.settings),
       actingSubjectId: sandboxActingPerson(grant.subjectId),
       onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
       waitSignal,
