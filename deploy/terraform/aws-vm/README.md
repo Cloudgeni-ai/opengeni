@@ -170,14 +170,13 @@ in the cluster's VPC instead is not supported by this module yet.
   the setup code before the first account exists, put a new value (16 or
   more letters, digits or symbols, no spaces) in its secret; within 5
   minutes the machine applies it. A value the app would refuse is replaced
-  by the current code.
-  Installs made with the
-  earlier access key start again with no accounts after this upgrade, and
-  their chats are not carried over.
+  by the current code. Installs made with the earlier access key start
+  again with no accounts after this upgrade, and their chats are not
+  carried over.
 - GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
   GitHub App's webhooks to it. Repositories still connect and agents still
   work on them; events such as new pull requests don't reach Opengeni. Run
-  the command **Create app** shows on the stack machine, with `sudo`.
+  the commands **Create app** shows on the stack machine, after `sudo -i`.
   **Create app** needs an `opengeni_ref` and images from main after it
   landed; with the pinned build in `terraform.tfvars.example`, create the
   GitHub App by hand (`docs/self-hosting.md#github-on-a-self-hosted-install`).
