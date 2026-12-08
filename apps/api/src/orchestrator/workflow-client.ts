@@ -327,7 +327,11 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
     const openedRouting = routing;
     closers.push(async () => openedRouting.close());
     const { openApiPostgresJobs } = await import("./postgres-jobs");
-    jobs = await openApiPostgresJobs({ settings, db });
+    jobs = await openApiPostgresJobs({
+      settings,
+      db,
+      ...(input.logger ? { logger: scheduleLogger(input.logger) } : {}),
+    });
     const openedJobs = jobs;
     closers.push(() => openedJobs.close());
     schedules = await openOrchestratedSchedules({
