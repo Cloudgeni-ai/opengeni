@@ -1,0 +1,280 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  composeTransientExecEnvironments,
+  createPersonalGitExecEnvironment,
+  PERSONAL_GIT_UNAVAILABLE_ROUTE_ID,
+  personalGitBrokerExecEnvironment,
+  personalGitUnavailableExecEnvironment,
+  personalGitUnavailableMessage,
+} from "../src/activities/agent-turn/connected-machine-personal-git";
+import type { GitCredentialBindingSeed } from "../src/activities/environment";
+
+const ORIGIN = "https://api.example.test";
+const ROUTE_A = `${ORIGIN}/v1/git/personal/${"a".repeat(43)}`;
+const ROUTE_B = `${ORIGIN}/v1/git/personal/${"b".repeat(43)}`;
+const SETUP_URL =
+  "https://app.example.test/workspaces/w/plugins?open=integration%3Agithub&github=personal";
+
+function binding(
+  token: string,
+  routes: Array<{ repositoryUri: string; brokerUri: string }>,
+  expiresAt = new Date(Date.now() + 5 * 60_000).toISOString(),
+): GitCredentialBindingSeed {
+  return {
+    credentialBindingId: `binding-${token}`,
+    provider: "github",
+    token,
+    expiresAt,
+    transport: { kind: "http_broker", repositories: routes },
+  };
+}
+
+const scratch = mkdtempSync(join(tmpdir(), "personal-git-"));
+afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+/**
+ * Real Git, as on a machine whose owner has their own credential helper: a
+ * store holding a different password for both github.com and the broker host.
+ */
+function git(args: string[], env: Record<string, string>, input?: string) {
+  const home = mkdtempSync(join(scratch, "home-"));
+  const store = join(home, "machine-credentials");
+  writeFileSync(
+    store,
+    "https://owner:machine-github-secret@github.com\nhttps://owner:machine-broker-secret@api.example.test\n",
+  );
+  writeFileSync(join(home, ".gitconfig"), `[credential]\n\thelper = store --file=${store}\n`);
+  const result = Bun.spawnSync(["git", ...args], {
+    env: {
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_TERMINAL_PROMPT: "0",
+      ...env,
+    },
+    ...(input !== undefined ? { stdin: new TextEncoder().encode(input) } : {}),
+  });
+  return {
+    exitCode: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+describe("Your GitHub for Git on a Connected Machine", () => {
+  const environment = personalGitBrokerExecEnvironment([
+    binding("pass-A", [
+      { repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE_A },
+    ]),
+  ]);
+
+  test("the person's repository, in both spellings, goes to its broker route", () => {
+    for (const remote of [
+      "https://github.com/octocat/private",
+      "https://github.com/octocat/private.git",
+    ]) {
+      expect(git(["ls-remote", "--get-url", remote], environment).stdout.trim()).toBe(ROUTE_A);
+    }
+  });
+
+  test("sibling and other repositories keep the machine's own remotes", () => {
+    for (const remote of [
+      "https://github.com/octocat/private-ops",
+      "https://github.com/octocat/private.github.io",
+      "https://github.com/octocat/privateer",
+      "https://github.com/acme/web",
+    ]) {
+      expect(git(["ls-remote", "--get-url", remote], environment).stdout.trim()).toBe(remote);
+    }
+  });
+
+  test("Git gets the pass only from the command's environment, never the machine's helpers", () => {
+    const filled = git(["credential", "fill"], environment, `url=${ROUTE_A}\n\n`);
+    expect(filled.exitCode).toBe(0);
+    expect(filled.stdout).toContain("username=x-access-token\n");
+    expect(filled.stdout).toContain("password=pass-A\n");
+    expect(filled.stdout).not.toContain("machine-broker-secret");
+    // The pass rides an environment variable; no Git config value holds it.
+    expect(
+      Object.entries(environment).filter(
+        ([name, value]) => name.startsWith("GIT_CONFIG_") && value.includes("pass-A"),
+      ),
+    ).toEqual([]);
+    // The machine's own credentials still serve its other remotes.
+    const other = git(["credential", "fill"], environment, "url=https://github.com/acme/web\n\n");
+    expect(other.stdout).toContain("password=machine-github-secret");
+  });
+
+  test("several bindings each answer only for their own routes", () => {
+    const two = personalGitBrokerExecEnvironment([
+      binding("pass-A", [
+        { repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE_A },
+      ]),
+      binding("pass-B", [{ repositoryUri: "https://github.com/hubot/notes", brokerUri: ROUTE_B }]),
+    ]);
+    expect(git(["credential", "fill"], two, `url=${ROUTE_A}\n\n`).stdout).toContain(
+      "password=pass-A\n",
+    );
+    expect(git(["credential", "fill"], two, `url=${ROUTE_B}\n\n`).stdout).toContain(
+      "password=pass-B\n",
+    );
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/hubot/notes.git"], two).stdout.trim(),
+    ).toBe(ROUTE_B);
+  });
+
+  test("without a broker binding the environment is empty", () => {
+    expect(personalGitBrokerExecEnvironment([])).toEqual({});
+    expect(
+      personalGitBrokerExecEnvironment([
+        { credentialBindingId: "app", provider: "github", token: "app-token" },
+      ]),
+    ).toEqual({});
+  });
+
+  test("when the identity is unavailable Git stops with the reason and the connect link", () => {
+    const message = personalGitUnavailableMessage(
+      new Error("personal GitHub Git connection is unavailable"),
+      SETUP_URL,
+    );
+    const unavailable = personalGitUnavailableExecEnvironment({
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      message,
+    });
+    const target = `${ORIGIN}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
+    expect(PERSONAL_GIT_UNAVAILABLE_ROUTE_ID).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+    expect(
+      git(
+        ["ls-remote", "--get-url", "https://github.com/octocat/private.git"],
+        unavailable,
+      ).stdout.trim(),
+    ).toBe(target);
+    const filled = git(["credential", "fill"], unavailable, `url=${target}\n\n`);
+    expect(filled.exitCode).not.toBe(0);
+    expect(filled.stdout).not.toContain("password=");
+    expect(filled.stderr).toContain("the person’s GitHub connection needs to be reconnected");
+    expect(filled.stderr).toContain(SETUP_URL);
+    expect(filled.stderr).toContain("does not fall back to another GitHub identity");
+    // Other repositories are untouched.
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/acme/web"], unavailable).stdout.trim(),
+    ).toBe("https://github.com/acme/web");
+  });
+
+  test("a hostile message can't escape the helper's quoting", () => {
+    const unavailable = personalGitUnavailableExecEnvironment({
+      repositoryUris: ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      message: "x'; touch /tmp/pwned; echo '\nnext",
+    });
+    const helper = Object.values(unavailable).find((value) => value.startsWith("!f()"))!;
+    expect(helper).toContain("'x’; touch /tmp/pwned; echo ’ next'");
+  });
+});
+
+describe("the per-command provider", () => {
+  const routes = [{ repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE_A }];
+
+  test("mints once for concurrent commands, reuses the pass, and re-mints before it expires", async () => {
+    let clock = 1_000_000;
+    let mints = 0;
+    const provider = createPersonalGitExecEnvironment({
+      mint: async () => {
+        mints += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return [binding(`pass-${mints}`, routes, new Date(clock + 5 * 60_000).toISOString())];
+      },
+      repositoryUris: async () => ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+      now: () => clock,
+    });
+    const [first, second] = await Promise.all([provider(), provider()]);
+    expect(mints).toBe(1);
+    expect(first.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    expect(second).toBe(first);
+    clock += 60_000;
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    clock += 70_000; // under three minutes left
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-2");
+    expect(mints).toBe(2);
+  });
+
+  test("a failed mint yields the unavailable environment, never an error", async () => {
+    const errors: unknown[] = [];
+    const provider = createPersonalGitExecEnvironment({
+      mint: async () => {
+        throw new Error("personal GitHub repository authority changed");
+      },
+      repositoryUris: async () => ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: SETUP_URL,
+      onError: (error) => errors.push(error),
+    });
+    const environment = await provider();
+    expect(errors).toHaveLength(1);
+    expect(
+      Object.keys(environment).some((name) => name.startsWith("OPENGENI_PERSONAL_GIT_PASS")),
+    ).toBe(false);
+    expect(Object.values(environment).join("\n")).toContain(PERSONAL_GIT_UNAVAILABLE_ROUTE_ID);
+    expect(Object.values(environment).join("\n")).toContain(
+      "this repository is no longer one this chat may use as the person",
+    );
+    // Without a broker origin there is nothing to route to: no environment.
+    const bare = createPersonalGitExecEnvironment({
+      mint: async () => {
+        throw new Error("boom");
+      },
+      repositoryUris: async () => ["https://github.com/octocat/private"],
+      brokerOrigin: null,
+      setupUrl: null,
+    });
+    expect(await bare()).toEqual({});
+  });
+
+  test("a stalled mint times out to the unavailable environment", async () => {
+    const provider = createPersonalGitExecEnvironment({
+      mint: () => new Promise(() => undefined),
+      repositoryUris: async () => ["https://github.com/octocat/private"],
+      brokerOrigin: ORIGIN,
+      setupUrl: null,
+      timeoutMs: 10,
+    });
+    expect(Object.values(await provider()).join("\n")).toContain(
+      "the person’s GitHub credentials could not be prepared",
+    );
+  });
+
+  test("two chats on one machine each carry only their own person's pass", async () => {
+    const chat = (pass: string) =>
+      createPersonalGitExecEnvironment({
+        mint: async () => [binding(pass, routes)],
+        repositoryUris: async () => ["https://github.com/octocat/private"],
+        brokerOrigin: ORIGIN,
+        setupUrl: null,
+      });
+    const [bendik, jorgen] = await Promise.all([chat("pass-bendik")(), chat("pass-jorgen")()]);
+    expect(bendik.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-bendik");
+    expect(jorgen.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-jorgen");
+    expect(JSON.stringify(bendik)).not.toContain("pass-jorgen");
+  });
+
+  test("composition keeps the Codemode values and adds the Git config", async () => {
+    const composed = composeTransientExecEnvironments(
+      () => ({ OPENGENI_CODEMODE_TOKEN: "codemode" }),
+      async () => personalGitBrokerExecEnvironment([binding("pass-A", routes)]),
+      async () => {
+        throw new Error("never fails the command");
+      },
+    )!;
+    const environment = await composed();
+    expect(environment.OPENGENI_CODEMODE_TOKEN).toBe("codemode");
+    expect(environment.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-A");
+    expect(Number(environment.GIT_CONFIG_COUNT)).toBeGreaterThan(2);
+    expect(composeTransientExecEnvironments(undefined)).toBeUndefined();
+  });
+});

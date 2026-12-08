@@ -118,8 +118,10 @@ repositories prompt lists each
 mounted GitHub repository's identity (as the person, with their login when
 known, or as the workspace's GitHub app). In a managed sandbox it says that git and `gh`
 act as the person on personal repositories, through the
-[gh gateway](#gh-in-managed-sandboxes); elsewhere (Connected Machines) the
-agent uses plain git and the `github_personal__*` tools.
+[gh gateway](#gh-in-managed-sandboxes); on a Connected Machine it lists each
+personal repository by its https remote, where git acts as the person
+([Git on Connected Machines](#git-on-connected-machines)), and the agent uses
+the `github_personal__*` tools for pull requests and other GitHub API work.
 
 The session repository picker is for picking. With your GitHub connected, each
 switched-on repository says who it acts as: **Acts as You (@login)** or **Acts as
@@ -443,7 +445,7 @@ branch follows the person's policy; one that deletes or force-updates the
 default branch or a tag follows their Settings and deletions policy (Ask unless they chose otherwise; see [Git pushes](#git-pushes)).
 Ordinary pushes are unchanged.
 The standalone consumer remains default-off with personal GitHub OAuth; GitHub
-App and Connected Machine credential paths are unchanged.
+App credential paths are unchanged.
 
 The default-off GitHub API bridge (`OPENGENI_GITHUB_REST_MCP_ENABLED`) consumes
 that same frozen repository authority without exposing the broad OAuth token.
@@ -612,6 +614,45 @@ as a force push; past the 64 MiB inspection limit it uses the commits it read
 before the cut. A push it can't read at all asks.
 Ordinary fast-forward pushes and new branches follow the existing write
 access.
+
+## Git on Connected Machines
+
+A chat with repositories attached as the person works on a Connected Machine
+as it does in a managed sandbox for Git: `git clone`, `fetch`, `pull` and
+`push` over `https://github.com/<owner>/<repo>` (or its `.git` spelling) act
+as the person through the same Git broker, with the same per-repository read
+or write access, push decisions and commit identity rules.
+
+A Connected Machine is shared and owned by someone else, so Opengeni puts
+nothing on it. Each command the chat runs there carries, in that command's
+process environment only:
+
+- `OPENGENI_PERSONAL_GIT_PASS_<n>`: the attempt's broker bearer (five minutes,
+  exact attempt; the worker mints it on the first command and again before it
+  expires, and keeps it in memory only);
+- `GIT_CONFIG_COUNT` entries (Git 2.31 or later) that rewrite the chat's
+  personal repositories to their broker routes, plus identity rules that keep
+  sibling repositories (`<repo>-ops`, `<repo>.github.io`) on the machine's own
+  remotes, and a credential helper for each broker route that reads the bearer
+  from the environment. An empty helper first clears the machine's own helpers
+  for the broker origin, so the bearer is never stored.
+
+Nothing is written to the machine's disk or Git config, and nothing remains
+after the chat's turn: a later command gets the next attempt's values. Other
+chats on the same machine get only their own person's values. Other
+repositories, and SSH remotes, keep the machine's own credentials. A process
+started by a command keeps that command's bearer until it expires.
+
+When the person's identity can't be used (the connection needs reconnecting,
+the repository is no longer theirs to use, or the deployment has no personal
+broker), the same repositories are sent to a broker route that never exists,
+whose helper prints why and the link where the person connects Your GitHub;
+Git then stops. It never falls back to the machine's own identity for them.
+
+`gh` on a Connected Machine still uses the machine's own login: the agent uses
+the `github_personal__*` tools for pull requests, reviews and other GitHub API
+work on these repositories. `run_on` one-off commands carry no personal Git
+values.
 
 ## Durable propagation
 

@@ -21,18 +21,26 @@ import {
   softRunCredentialWriteFailure,
   type SoftSetupFailure,
 } from "@opengeni/runtime";
-import { codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
+import { canonicalPublicOrigin, codemodeWorkspaceUrl, type Settings } from "@opengeni/config";
+import { personalGitHubSetupPath } from "@opengeni/contracts/personal-github";
 import {
   assertGitCredentialRenewalTransportUnchanged,
   gitCredentialAuthorityForTurn,
   mintSandboxCodemodeToken,
+  mintPersonalGitHubRunGitCredentials,
   mintRunGitCredentials,
   mintRunGitCredentialBinding,
+  personalGitHubRepositoryUris,
   sandboxEnvironmentForRun,
   type GitHubTokenMintAuthorization,
   type MintedRunGitCredentials,
   type MintedSandboxCodemodeToken,
 } from "../environment";
+import { personalGitBrokerOrigin } from "../../personal-github-git-credentials";
+import {
+  composeTransientExecEnvironments,
+  createPersonalGitExecEnvironment,
+} from "./connected-machine-personal-git";
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
@@ -454,6 +462,46 @@ async function prepareRunCredentialsObserved(
           : {}),
       })
     : undefined;
+  // Git for the chat's Your GitHub repositories on a Connected Machine acts as
+  // the person: each command carries this attempt's own short-lived broker
+  // pass and routes in its process environment, never on the machine's disk
+  // or shared Git config (connected-machine-personal-git.ts). Minted on the
+  // first command that runs there, so managed sandboxes never mint it.
+  const transientPersonalGitEnvironment = hasPersonalGitHubRepositories(platformGitResources)
+    ? createPersonalGitExecEnvironment({
+        mint: async () =>
+          await mintPersonalGitHubRunGitCredentials(
+            runSettings,
+            await attachedRepositoryResources(liveSession, platformGitResources),
+            {
+              scope: connectionScope,
+              ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+              gitCredentials: connectionCredentials?.gitCredentials,
+              personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+              authorizeGitHubTokenMint,
+            },
+          ),
+        repositoryUris: async () =>
+          personalGitHubRepositoryUris(
+            await attachedRepositoryResources(liveSession, platformGitResources),
+          ),
+        brokerOrigin: safePersonalGitBrokerOrigin(settings),
+        setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+        onError: (error) => {
+          observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
+            sessionId: input.sessionId,
+            turnId: attempt.turnId,
+            errorClass: error instanceof Error ? error.name : typeof error,
+          });
+        },
+      })
+    : undefined;
+  const transientExecEnvironment = transientPersonalGitEnvironment
+    ? composeTransientExecEnvironments(
+        transientCodemodeEnvironment,
+        transientPersonalGitEnvironment,
+      )
+    : transientCodemodeEnvironment;
 
   // This attempt's own file: it seeds and renews only this one, so a process
   // an earlier attempt started keeps that attempt's (now refused) bearer and
@@ -943,7 +991,7 @@ async function prepareRunCredentialsObserved(
     sandboxCodemodeToken,
     sandboxCodemodeTokenExpiresAt,
     sandboxCodemodeTokenFile,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     initialGitCredentials,
     startRunGitCredentialsMint,
     attachGitCredentialRenewal,
@@ -954,3 +1002,30 @@ async function prepareRunCredentialsObserved(
 }
 
 export type PrepareRunCredentialsOk = Awaited<ReturnType<typeof prepareRunCredentials>>;
+
+/** Whether the run has Your GitHub repositories; a malformed set has none here and fails where it is minted. */
+function hasPersonalGitHubRepositories(
+  resources: Parameters<typeof personalGitHubRepositoryUris>[0],
+): boolean {
+  try {
+    return personalGitHubRepositoryUris(resources).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function safePersonalGitBrokerOrigin(settings: Settings): string | null {
+  try {
+    return personalGitBrokerOrigin(settings);
+  } catch {
+    return null;
+  }
+}
+
+/** Console link where the person connects or reconnects Your GitHub; null without a console origin. */
+function personalGitHubSetupUrl(settings: Settings, workspaceId: string): string | null {
+  const base =
+    settings.webBaseUrl?.trim().replace(/\/+$/u, "") ||
+    canonicalPublicOrigin(settings.publicBaseUrl);
+  return base ? `${base}${personalGitHubSetupPath(workspaceId)}` : null;
+}

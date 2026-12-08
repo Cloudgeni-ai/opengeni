@@ -114,6 +114,7 @@ import {
   spliceCarry,
 } from "../secret-delivery";
 import { errorMessage } from "@opengeni/contracts/values";
+import { mergeGitConfigEnvironment } from "../git-config-environment";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -487,7 +488,9 @@ export interface SelfhostedSessionDeps {
    * envelopes, argv, and the machine filesystem. The callback is reread for
    * every exec so worker-side bearer renewal is visible without reconnecting.
    */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
 }
 
 /** A live reconnect changed the effective host root after this session was
@@ -706,7 +709,9 @@ export class SelfhostedSession {
   private readonly defaultOpStreamClient: OpStreamExecClient | undefined;
   /** Exact host-native root bound for this session/attempt. */
   readonly workspaceRoot: string;
-  private readonly transientExecEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  private readonly transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   private readonly resourcePolicy: OperationResourcePolicy | undefined;
   private readonly resourcePolicySupported: boolean;
   private readonly operationCpuQuotaSupported: boolean;
@@ -1396,6 +1401,22 @@ export class SelfhostedSession {
         const commandText = secret?.command ?? args.cmd;
         const spliced = secret?.shell != null;
         const shell = secret?.shell ?? requestedShell;
+        // Attempt-local values (the Codemode bearer, the person's Git broker
+        // credentials) may be prepared on demand. They only enrich the
+        // command: a provider failure runs it without them.
+        const transientEnv = this.transientExecEnvironment
+          ? await beforeExecDeadline(
+              Promise.resolve()
+                .then(() => this.transientExecEnvironment!())
+                .catch((): Readonly<Record<string, string>> => ({})),
+              deadlineAt,
+              expired,
+            )
+          : {};
+        if (deadlineAt > 0) {
+          executionTimeoutMs = deadlineAt - Date.now();
+          if (executionTimeoutMs <= 0) throw expired();
+        }
         execReq = {
           // An explicit shell is encoded as direct argv so every agent version honors
           // it. With no explicit shell, preserve the existing machine-owned default
@@ -1412,10 +1433,11 @@ export class SelfhostedSession {
           // Only attempt-local values explicitly supplied by the worker cross here;
           // snapshot now so a later renewal cannot mutate an in-flight request.
           // Credential profile variables come first, so Opengeni's own values
-          // win over them and the command's own assignments win over both.
+          // win over them and the command's own assignments win over both;
+          // Git config entries from both layers are kept (see
+          // mergeGitConfigEnvironment).
           env: {
-            ...(secret?.profileEnv ?? {}),
-            ...(this.transientExecEnvironment?.() ?? {}),
+            ...mergeGitConfigEnvironment(secret?.profileEnv ?? {}, transientEnv),
             ...(secret?.env ?? {}),
           },
           stdin,
@@ -2894,7 +2916,9 @@ export class SelfhostedSandboxClient {
   private readonly timeoutMs: number | undefined;
   private readonly execTimeoutMs: number | undefined;
   private readonly environment: Record<string, string> | undefined;
-  private readonly transientExecEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  private readonly transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   private readonly workspaceRoot: string;
   private readonly operationResourcePolicy: SelfhostedOperationResourcePolicy | undefined;
   private readonly operationResourcePolicySupported: boolean | undefined;
@@ -2959,7 +2983,9 @@ export class SelfhostedSandboxClient {
      *  Omitted → `{}` (the negotiation-only path; no turn manifest is applied). */
     environment?: Record<string, string>;
     /** Attempt-local child-process environment; never persisted or manifested. */
-    transientExecEnvironment?: () => Readonly<Record<string, string>>;
+    transientExecEnvironment?: () =>
+      | Readonly<Record<string, string>>
+      | Promise<Readonly<Record<string, string>>>;
     /** The per-op observer threaded into every bound session (out-of-band telemetry). */
     onOp?: SelfhostedOpObserver;
     /** The op-stream exec transport threaded into every bound session (present
@@ -3139,7 +3165,9 @@ export interface SelfhostedSessionBuild {
    *  (env-parity; see SelfhostedSessionDeps.environment). */
   environment?: Record<string, string>;
   /** Attempt-local child-process values; see SelfhostedSessionDeps. */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
   /** The control-op timeout (ping/fs/desktop/pty). Absent ⇒ the 30s default. */
   timeoutMs?: number;
   /** The exec process deadline, distinct from `timeoutMs`. 0 = none; absence

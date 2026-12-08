@@ -499,6 +499,7 @@ export {
   type CredentialEnvironment,
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
+export { mergeGitConfigEnvironment } from "./git-config-environment";
 
 // Attempt-specific Codemode token routing. The manifest retains one stable
 // legacy pointer for warm-box env parity; every command selects the hashed

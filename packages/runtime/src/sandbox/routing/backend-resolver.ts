@@ -144,7 +144,9 @@ export interface ActiveBackendResolverDeps {
    */
   environment?: Record<string, string>;
   /** Attempt-local values projected only onto selfhosted child exec requests. */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
   /**
    * A pre-established selfhosted session to PIN for the STEADY-STATE machine
    * pointer (the worker turn's machine-primary path, Stage D). When the pointer

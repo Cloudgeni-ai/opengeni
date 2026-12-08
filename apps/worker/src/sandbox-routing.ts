@@ -216,7 +216,9 @@ export type RoutingWiringIds = {
    */
   environment?: Record<string, string>;
   /** Attempt-local values projected only onto Connected Machine child execs. */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
   /**
    * Stage D machine-primary: PIN the already-established turn SelfhostedSession
    * (the `established` arg's session) for THIS machine pointer `(sandboxId, epoch)`
@@ -1674,7 +1676,9 @@ export type SelfhostedTurnSessionArgs = {
    *  empty. */
   environment: Record<string, string>;
   /** Attempt-local values projected only onto this machine's child execs. */
-  transientExecEnvironment?: () => Readonly<Record<string, string>>;
+  transientExecEnvironment?: () =>
+    | Readonly<Record<string, string>>
+    | Promise<Readonly<Record<string, string>>>;
   /** The session working directory (per-session pointer). Null ⇒ workspace_root. */
   workingDir: string | null;
   /** Effective absolute host-native root frozen for this attempt. */

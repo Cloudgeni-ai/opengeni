@@ -310,6 +310,34 @@ export async function mintRunGitCredentialBinding(
   return binding;
 }
 
+/**
+ * The repository URIs this run reaches through the person's own GitHub
+ * account (Your GitHub). A Connected Machine sends Git for exactly these
+ * remotes to the personal Git broker.
+ */
+export function personalGitHubRepositoryUris(resources: ResourceRef[]): string[] {
+  return gitCredentialSelections(resources)
+    .filter((selection) => selection.personalGitHub)
+    .flatMap((selection) => selection.repositoryRefs.map((ref) => ref.uri));
+}
+
+/**
+ * Mint the personal GitHub broker bindings of this run, and only those: a
+ * Connected Machine keeps its own Git credentials for everything else.
+ * Throws when the person's identity can't be used right now.
+ */
+export async function mintPersonalGitHubRunGitCredentials(
+  settings: Settings,
+  resources: ResourceRef[],
+  options: RunGitCredentialOptions = {},
+): Promise<GitCredentialBindingSeed[]> {
+  const selections = gitCredentialSelections(resources).filter(
+    (selection) => selection.personalGitHub,
+  );
+  if (selections.length === 0) return [];
+  return (await mintRunGitTokensWithIdentity(settings, selections, options)).bindings;
+}
+
 export async function mintRunGitTokens(
   settings: Settings,
   resources: ResourceRef[],

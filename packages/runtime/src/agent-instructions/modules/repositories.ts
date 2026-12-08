@@ -16,6 +16,21 @@ function repositoryIdentityBlock(context: AgentPromptContext): string | null {
   const personal = identities.some((repository) => repository.identity === "personal");
   if (!personal) return null;
   const app = identities.some((repository) => repository.identity === "app");
+  if (context.resources.connectedMachine && !context.resources.managedSandbox) {
+    return blocks(
+      "GitHub identity per repository on this machine:",
+      bullets(
+        ...identities.map(
+          (repository) =>
+            `\`${repository.path}\`: git over this https remote (or its .git spelling) acts as the person${repository.login ? ` (@${repository.login})` : ""}, through Your GitHub. Commits, branches and pull requests appear under their name.`,
+        ),
+      ),
+      sentences(
+        "Other remotes use the machine's own Git credentials.",
+        "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools; gh and raw GitHub API calls on this machine use its own login, not the person's.",
+      ),
+    );
+  }
   return blocks(
     "GitHub identity per mounted repository:",
     bullets(

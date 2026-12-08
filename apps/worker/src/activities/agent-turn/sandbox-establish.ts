@@ -167,7 +167,9 @@ export type EstablishTurnSandboxDeps = SandboxRouteOk & {
   machineOpObserver: ReturnType<typeof makeMachineOpObserver>;
   sandboxOperationObserver: ReturnType<typeof sandboxOperationMetricObserver>;
   sandboxRuntime: SandboxTurnRuntime;
-  transientCodemodeEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   rigVersion: GovernanceModelOk["rigVersion"];
   turnResources: ReturnType<typeof mergeResourceRefs>;
 };
@@ -425,7 +427,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     activeSandboxPointer,
     activeSandboxRecord,
     activeSandboxBackend,
@@ -676,9 +678,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             },
             epoch: activeSandboxPointer!.activeEpoch,
             environment: sandboxEnvironment,
-            ...(transientCodemodeEnvironment
-              ? { transientExecEnvironment: transientCodemodeEnvironment }
-              : {}),
+            ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
             workingDir: activeSandboxPointer!.workingDir,
           },
         );
@@ -719,9 +719,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -982,9 +980,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -1049,7 +1045,7 @@ export async function bindLazySandboxProvisioner(
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     agent,
     attachRunCredentialRenewal,
     attachGitCredentialRenewal,
@@ -1441,9 +1437,7 @@ export async function bindLazySandboxProvisioner(
           executionGeneration: attempt.executionGeneration,
         },
         environment: sandboxEnvironment,
-        ...(transientCodemodeEnvironment
-          ? { transientExecEnvironment: transientCodemodeEnvironment }
-          : {}),
+        ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
         workspaceMutationFence: {
           accountId: input.accountId,
           turnId: turn.id,
