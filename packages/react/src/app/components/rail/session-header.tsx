@@ -46,6 +46,7 @@ import {
   PinIcon,
   SearchIcon,
   Share2Icon,
+  ShareIcon,
   ShieldCheckIcon,
   ShieldOffIcon,
   SmartphoneIcon,
@@ -123,6 +124,20 @@ const SUBSCRIPTION_RAILS: ReadonlySet<BillingClass> = new Set([
   "codex_subscription",
   "claude_subscription",
   "supergrok_subscription",
+]);
+
+/**
+ * A calm top bar: the row holds the title and only what needs attention now.
+ * These parts always live behind Share, the panel and "…" — the composer
+ * already shows the model, the chat's details show the machine, and the
+ * lifecycle is a dot beside the title only while something is happening.
+ */
+const CALM_MENU_PARTS: ReadonlySet<SessionHeaderPart> = new Set([
+  "model",
+  "machine",
+  "find",
+  "access",
+  "status",
 ]);
 
 export function SessionHeader({
@@ -326,6 +341,7 @@ export function SessionHeader({
   const hasSubline = !hasCrumb && sourceLine !== null;
   const overflow = useSessionHeaderOverflow({
     present: SESSION_HEADER_PARTS.filter((part) => {
+      if (CALM_MENU_PARTS.has(part)) return false;
       switch (part) {
         case "panel":
           return Boolean(onToggleInspector);
@@ -352,8 +368,17 @@ export function SessionHeader({
     frozen: rename.editing,
   });
   // In the "…" menu instead of the row (see SESSION_HEADER_PARTS).
-  const inMenu = (part: SessionHeaderPart) => overflow.collapsed.has(part);
+  const inMenu = (part: SessionHeaderPart) =>
+    CALM_MENU_PARTS.has(part) || overflow.collapsed.has(part);
   const part = overflow.partRef;
+  // Menu content shared by Share and "…": run a deferred action after close.
+  const runAfterMenuClose = (event: Event) => {
+    const action = afterMenuClose.current;
+    if (!action) return;
+    afterMenuClose.current = null;
+    event.preventDefault();
+    action();
+  };
   // "Rename" from the ⌘K menu or the desktop menu bar edits this title.
   const startRenaming = rename.startEditing;
   useEffect(() => {
@@ -443,6 +468,7 @@ export function SessionHeader({
             status={displayStatus}
             label={startupLabel}
             always={inMenu("status")}
+            quietWhenSettled
           />
           {accessSlot && !inMenu("access") ? (
             <span ref={part("access")} className="flex shrink-0 items-center">
@@ -580,6 +606,8 @@ export function SessionHeader({
             )}
           </div>
         )}
+        {/* Only a degraded connection shows; a live one says nothing. */}
+        {inMenu("status") ? <ConnectionPill state={connectionState} /> : null}
         <span className={cn("sr-only", !inMenu("status") && "lg:hidden")}>
           Connection {connectionState}.
         </span>
@@ -595,6 +623,52 @@ export function SessionHeader({
           >
             <LockIcon className="size-4" />
           </Button>
+        ) : null}
+        {/* Share: who can see the chat and its link, one quiet icon (phones keep it in "…"). */}
+        {accessSlot || canShare ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Share"
+                title="Share"
+                data-session-share-trigger=""
+                className="hidden sm:inline-flex"
+              >
+                <ShareIcon className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-72" onCloseAutoFocus={runAfterMenuClose}>
+              {accessSlot ? (
+                <div className="flex min-h-9 items-center justify-between gap-2 whitespace-nowrap px-2 text-sm text-fg-muted">
+                  Who can see it
+                  {accessSlot}
+                </div>
+              ) : null}
+              <DropdownMenuItem
+                aria-keyshortcuts={copyLinkKeys?.ariaKeys}
+                onSelect={() => void chatOps.copyLink(session)}
+              >
+                <LinkIcon />
+                Copy link
+                {copyLinkKeys ? (
+                  <DropdownMenuShortcut>{copyLinkKeys.label}</DropdownMenuShortcut>
+                ) : null}
+              </DropdownMenuItem>
+              {canShare ? (
+                <DropdownMenuItem
+                  onSelect={() => {
+                    afterMenuClose.current = () => setShareOpen(true);
+                  }}
+                >
+                  <Share2Icon />
+                  Share link…
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
         ) : null}
         {onToggleInspector && !inMenu("panel") ? (
           <Button
@@ -702,6 +776,7 @@ export function SessionHeader({
               </DropdownMenuItem>
             ) : null}
             <DropdownMenuItem
+              className={accessSlot || canShare ? "sm:hidden" : undefined}
               aria-keyshortcuts={copyLinkKeys?.ariaKeys}
               onSelect={() => void chatOps.copyLink(session)}
             >
@@ -717,6 +792,7 @@ export function SessionHeader({
             </DropdownMenuItem>
             {canShare ? (
               <DropdownMenuItem
+                className="sm:hidden"
                 onSelect={() => {
                   afterMenuClose.current = () => setShareOpen(true);
                 }}
@@ -746,6 +822,18 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
+            {inMenu("model") ? (
+              <>
+                <DropdownMenuSeparator />
+                <div
+                  data-session-header-model=""
+                  className="flex min-h-9 min-w-0 items-center gap-2 px-2 text-xs text-fg-muted"
+                >
+                  {providerControl}
+                  <span className="min-w-0 truncate">{policyBits.join(" · ")}</span>
+                </div>
+              </>
+            ) : null}
             {sandboxSlot ? (
               <div
                 className={cn(
@@ -758,7 +846,7 @@ export function SessionHeader({
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
             {accessSlot && inMenu("access") ? (
-              <div className="flex min-h-9 items-center gap-2 px-2 text-sm text-fg-muted">
+              <div className="flex min-h-9 items-center gap-2 px-2 text-sm text-fg-muted sm:hidden">
                 Access
                 {accessSlot}
               </div>
@@ -966,6 +1054,7 @@ function CompactSessionStatus({
   status,
   label,
   always = false,
+  quietWhenSettled = false,
 }: {
   paused: boolean;
   waiting: boolean;
@@ -973,8 +1062,13 @@ function CompactSessionStatus({
   status: SessionDisplayStatus;
   label?: string | undefined;
   always?: boolean | undefined;
+  /** A finished or idle chat shows nothing: the dot appears only while something happens. */
+  quietWhenSettled?: boolean | undefined;
 }) {
   const className = cn("inline-flex shrink-0 items-center", !always && "lg:hidden");
+  if (quietWhenSettled && !paused && !waiting && !label && status === "idle") {
+    return null;
+  }
   if (paused) {
     return (
       <span data-compact-session-status="paused" title="Paused" className={className}>

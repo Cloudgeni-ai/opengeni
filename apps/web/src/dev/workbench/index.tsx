@@ -57,6 +57,7 @@ export function workbenchSearch() {
   return {
     scene: scene as WorkbenchScene | string,
     tool: params.get("tool") ?? "changes",
+    status: (params.get("status") === "running" ? "running" : "idle") as "running" | "idle",
     phone: window.innerWidth < 1024,
   };
 }
@@ -147,7 +148,7 @@ export function WorkbenchHeader({
   onTogglePanel: () => void;
   title?: string;
 }) {
-  const { phone } = workbenchSearch();
+  const { phone, status } = workbenchSearch();
   const session = useMemo(
     () =>
       ({
@@ -158,17 +159,19 @@ export function WorkbenchHeader({
         model: "opper/aws/claude-opus-5-5",
         reasoningEffort: "high",
         latencyMode: "standard",
-        status: "idle",
+        status,
         pinned: false,
+        parentSessionId: null,
+        createdBy: { kind: "subject", subjectId: "user:workbench-preview" },
       }) as never,
-    [title],
+    [title, status],
   );
   return (
     <SessionHeader
       session={session}
       ancestors={[]}
       connectionState="live"
-      status="idle"
+      status={status}
       keyAuthRequired={false}
       onForgetAccessKey={() => undefined}
       inspectorOpen={panelOpen}
