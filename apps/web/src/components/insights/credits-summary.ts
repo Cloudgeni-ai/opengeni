@@ -160,18 +160,21 @@ export function dailyCredits(
 /**
  * Credits by how the work came in, for the noticed hour or the whole window,
  * largest first; workers count under the chat that started them. Null when
- * the server doesn't break spend down by source.
+ * the server doesn't break spend down by source: it sends sources with every
+ * day and hour, so one without them is an older server. A window without
+ * spend has no days to tell by, and answers an empty list.
  */
 export function creditsSources(
   spend: Pick<BillingCreditDailySpend, "days" | "hour">,
   window: CreditsWindow,
 ): BillingCreditSourceSpend[] | null {
+  const answered = spend.hour ? [...spend.days, spend.hour] : spend.days;
+  if (answered.some((part) => part.sources === undefined)) return null;
   const parts = window.hour
     ? spend.hour
       ? [spend.hour]
       : []
     : spend.days.filter((day) => window.days.includes(day.day));
-  if (!parts.some((part) => part.sources !== undefined)) return null;
   const totals = new Map<BillingCreditSpendSource, BillingCreditSourceSpend>();
   for (const part of parts)
     for (const each of part.sources ?? []) {

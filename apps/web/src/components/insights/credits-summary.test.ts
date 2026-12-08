@@ -198,6 +198,8 @@ test("sources add up the window's days, or the noticed hour, largest first", () 
   ]);
   // Older servers send no sources.
   expect(creditsSources({ days: [day("2026-12-07")], hour: null }, plain)).toBeNull();
+  // A quiet window has no days to tell by: an empty list, not an older server.
+  expect(creditsSources({ days: [], hour: null }, plain)).toEqual([]);
   const spike = creditsWindow("2026-12-07T13:07:15.000Z", NOW);
   const hour = {
     start: "2026-12-07T12:07:15.000Z",

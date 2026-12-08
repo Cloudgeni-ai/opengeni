@@ -57,12 +57,12 @@ export function OrganizationInsightsPage(props: {
           onSearchChange={(next) => props.onSearchChange(creditsSearchParams(next))}
           modelLabels={catalog.models}
           onOpenSession={openSession}
-          onOpenDetails={({ from, to }) =>
+          onOpenDetails={({ from, to, group }) =>
             props.onSearchChange({
               ...creditsSearchParams(creditsSearch),
               view: undefined,
               at: undefined,
-              group: creditsSearch.group,
+              group,
               range: "custom",
               start: from,
               end: to,

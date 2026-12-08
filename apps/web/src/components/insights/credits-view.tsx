@@ -107,7 +107,7 @@ export function CreditsView(props: {
   modelLabels?: ReadonlyArray<{ id: string; label: string }>;
   onOpenSession: (sessionId: string, workspaceId: string) => void;
   /** The full usage dashboard for the same window and filters. */
-  onOpenDetails: (window: { from: string; to: string }) => void;
+  onOpenDetails: (details: { from: string; to: string; group?: CreditsListGroup }) => void;
   deniedMessage: string;
   /** Tests pin the clock. */
   now?: Date;
@@ -137,12 +137,14 @@ export function CreditsView(props: {
         { signal },
       ),
   );
-  // A server without sources answers Source with chats instead.
+  // A server without sources, or without the daily read, answers Source with
+  // chats instead. While the read loads or after it fails, Source stays.
   const sources = spend.value ? creditsSources(spend.value, window) : null;
+  const sourcesUnsupported = Boolean(
+    (spend.value && !sources) || (spend.error && routeUnsupported(spend.error)),
+  );
   const group: CreditsGroup =
-    props.search.group === "source" && (spend.error || (spend.value && !sources))
-      ? "rootSession"
-      : props.search.group;
+    props.search.group === "source" && sourcesUnsupported ? "rootSession" : props.search.group;
   // Where it went: the noticed hour, or the whole window. Credits only.
   const listWindow = window.hour
     ? { from: window.hour.start, to: window.hour.end }
@@ -277,6 +279,7 @@ export function CreditsView(props: {
           when={when}
           search={{ ...props.search, group }}
           sources={group === "source" ? sources : null}
+          sourcesFailed={Boolean(spendFailure)}
           usage={list.value}
           stale={list.previous}
           labels={labels}
@@ -284,14 +287,17 @@ export function CreditsView(props: {
           ledgerModelMicros={ledgerModel}
           groups={CREDITS_GROUPS.filter((option) =>
             option.value === "source"
-              ? sources !== null || group === "source"
+              ? !sourcesUnsupported
               : !list.previous ||
                 option.value === group ||
                 list.previous.capabilities.groupBy.includes(option.value),
           )}
           onSearchChange={props.onSearchChange}
           onOpenSession={props.onOpenSession}
-          onOpenDetails={() => props.onOpenDetails(detailsWindow)}
+          // The dashboard opens on the same grouping; it has no ledger sources.
+          onOpenDetails={() =>
+            props.onOpenDetails({ ...detailsWindow, ...(listGroup ? { group: listGroup } : {}) })
+          }
         />
       )}
     </div>
@@ -303,6 +309,8 @@ function WhereItWent(props: {
   search: CreditsSearch;
   /** Credits by source when the list shows Source; null while they load. */
   sources: BillingCreditSourceSpend[] | null;
+  /** The daily read failed; its notice above offers to try again. */
+  sourcesFailed: boolean;
   usage: UsageResponse | null;
   stale: UsageResponse | null;
   labels: ModelLabelSource;
@@ -376,11 +384,11 @@ function WhereItWent(props: {
     return (
       <section
         aria-label="Where it went"
-        aria-busy={!sources || undefined}
+        aria-busy={(!sources && !props.sourcesFailed) || undefined}
         className="flex min-w-0 flex-col gap-3"
       >
         {header}
-        {!sources ? (
+        {props.sourcesFailed ? null : !sources ? (
           <div className="flex flex-col" aria-hidden="true">
             {[0, 1, 2].map((index) => (
               <ListRowSkeleton key={index} />
@@ -485,7 +493,7 @@ function WhereItWent(props: {
                 />
               );
             }
-            // People, models and agents narrow the list to their chats.
+            // People and models narrow the list to their chats.
             const drill = row.filter && search.group !== "rootSession" ? row.filter : null;
             return (
               <ListRow
