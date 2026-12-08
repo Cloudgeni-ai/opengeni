@@ -2356,6 +2356,21 @@ export class OpenGeniSlackBotClient {
   }
 
   async deleteMessage(input: { operationId: string; channelId: string; timestamp: string }) {
+    // Agents name a direct message by the person's user ID; its conversation
+    // id stays server-side (see prepareSlackBotPost).
+    if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
+      const { channelId } = await this.openDirectMessage(input.channelId);
+      const deleted = await this.deleteConversationMessage({ ...input, channelId });
+      return { ...deleted, channelId: input.channelId };
+    }
+    return await this.deleteConversationMessage(input);
+  }
+
+  private async deleteConversationMessage(input: {
+    operationId: string;
+    channelId: string;
+    timestamp: string;
+  }) {
     const operation = "message.delete" as const;
     const claimHolderId = crypto.randomUUID();
     const principal = this.deletePrincipal();

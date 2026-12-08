@@ -778,8 +778,10 @@ allowed. Only then does it open the bot's direct message with
 `conversations.open` and store the returned `D…` conversation ID as the prepared
 message's channel, so sending, retries, reconciliation and the approval card work
 exactly as for a channel post: one `messageId` posts at most once. The `D…` ID is
-never returned to the agent; it sees the person's user ID instead, so it cannot
-read the person's other conversation with the bot. A new direct
+not returned to the agent once every server runs this release; it sees the
+person's user ID instead, so it cannot read the person's other conversation with
+the bot. `slack_bot_delete_message` also accepts the person's user ID to delete a
+direct message the bot sent. A new direct
 message ends with an "Open in Opengeni" link to the sending chat; replies in an
 existing thread do not. The link is part of the prepared text, so a retry sends the
 same bytes. Scheduled, event-triggered and API-started chats can send direct

@@ -3888,6 +3888,18 @@ describe("Opengeni Slack bot connection", () => {
       parentTimestamp: "3.000",
       hasText: false,
     });
+    // A direct message is deleted by the person's user ID; the conversation
+    // id stays server-side.
+    const deletedDirect = await bot.deleteMessage({
+      operationId: crypto.randomUUID(),
+      channelId: "U0MEMBER1",
+      timestamp: "4.000",
+    });
+    expect(deletedDirect).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
+    expect(JSON.stringify(deletedDirect)).not.toContain("D_MEMBER");
+    expect(slack.calls.filter((call) => call.method === "chat.delete").at(-1)).toMatchObject({
+      channel: "D_MEMBER",
+    });
 
     const audits = await shared!.admin<
       Array<{ action: string; metadata: Record<string, unknown> }>
