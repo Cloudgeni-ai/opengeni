@@ -97,8 +97,9 @@ import {
   getSlackInteractionByClientEventId,
   getSlackInteractionById,
   findSlackBotDirectMessageThread,
+  slackBotDirectMessageSendPending,
   getSlackPrivateSessionOwnerSubjectId,
-  getVisibleSessionTenancyVisibility,
+  getVisibleSessionAudience,
   sharedOrganizationSlackBots,
   getSlackInteractionByConnectionRoute,
   getSlackAgent,
@@ -324,6 +325,10 @@ const MAX_SLACK_REACTION_IMAGE_AGGREGATE_BYTES = 16 * 1024 * 1024;
 const MAX_PROGRESS_MESSAGES = 3;
 const SLACK_USER_LINK_TTL_MS = 15 * 60_000;
 const INBOX_LEASE_MS = 30_000;
+/** An inbox entry fails after this many attempts. */
+const INBOX_MAX_ATTEMPTS = 5;
+/** How long a recent bot post to a person may hold back a reply in their direct message. */
+const DIRECT_MESSAGE_SEND_SETTLE_MS = 2 * 60_000;
 const APP_HOME_LEASE_MS = 300_000;
 const DELIVERY_LEASE_MS = 30_000;
 const MAX_DELIVERY_ATTEMPTS = 8;
@@ -1925,7 +1930,7 @@ export async function drainSlackInboxOnce(
         errorCode: code,
       });
       if (
-        entry.attemptCount >= 5 ||
+        entry.attemptCount >= INBOX_MAX_ATTEMPTS ||
         permanentSlackInteractionError(error) ||
         permanentSlackDeliveryError(error)
       ) {
@@ -5946,8 +5951,10 @@ async function acceptSlackReactionTask(
  * chat's workspace, and to the chat itself, and the bot still serving that
  * workspace. A refused reply says so in the thread; a reply from anyone else,
  * is dropped. Only a message the person wrote counts as a reply: a shortcut on
- * a message there takes its usual path. False when no chat sent the thread's
- * direct message.
+ * a message there takes its usual path. A reply that arrives before a send
+ * just made to the person has recorded its thread waits for it, for the
+ * inbox's retries, then is handled as before. False when no chat sent the
+ * thread's direct message.
  */
 async function continueSlackBotDirectMessageThread(
   deps: ApiRouteDeps,
@@ -5964,7 +5971,22 @@ async function continueSlackBotDirectMessageThread(
     slackChannelId: entry.slackChannelId,
     slackThreadTs: entry.slackThreadTs,
   });
-  if (!sent) return false;
+  if (!sent) {
+    if (
+      entry.attemptCount < INBOX_MAX_ATTEMPTS &&
+      (await slackBotDirectMessageSendPending(deps.db, {
+        ...home,
+        connectionId: entry.connectionId,
+        slackUserId: entry.slackUserId,
+        slackChannelId: entry.slackChannelId,
+        slackThreadTs: entry.slackThreadTs,
+        since: new Date(Date.now() - DIRECT_MESSAGE_SEND_SETTLE_MS),
+      }))
+    ) {
+      throw new SlackInteractionRetryableError("slack_bot_direct_message_send_pending");
+    }
+    return false;
+  }
   if (sent.slackUserId !== entry.slackUserId) return true;
   const inThread = { channelId: entry.slackChannelId, threadTimestamp: entry.slackThreadTs };
   const link = await getSlackBotUserLink(
@@ -5977,7 +5999,7 @@ async function continueSlackBotDirectMessageThread(
     await client.postMessage({
       operationId: deterministicUuid(`slack-link:${entry.id}`),
       ...inThread,
-      text: `Link your Slack identity to Opengeni so your reply reaches the chat that messaged you: ${linkUrl(deps, entry, entry.createdAt.getTime())}.`,
+      text: `Link your Slack identity to Opengeni, then resend your reply in this thread: ${linkUrl(deps, entry, entry.createdAt.getTime())}.`,
     });
     return true;
   }
@@ -6039,8 +6061,8 @@ async function continueSlackBotDirectMessageThread(
 /**
  * Files attached to a reply join the chat with the chat's own audience, as in
  * any continued Slack thread: private to the person in their private Slack
- * chat, the workspace's in a shared chat. An Only-me chat started outside
- * Slack cannot take them, so the chat is told they were left out.
+ * chat or their Only-me chat (only its owner may add to it), the workspace's
+ * in a shared chat. A chat the person cannot see is told they were left out.
  */
 async function slackBotDirectMessageReplyAttachments(
   deps: ApiRouteDeps,
@@ -6054,14 +6076,16 @@ async function slackBotDirectMessageReplyAttachments(
     sent.sessionWorkspaceId,
     sent.sessionId,
   );
+  const audience =
+    slackOwner === null
+      ? await getVisibleSessionAudience(deps.db, sent.sessionWorkspaceId, sent.sessionId)
+      : null;
+  // Only its owner may add to an Only-me chat, so the files stay theirs.
+  const privateOwnerSubjectId =
+    slackOwner ?? (audience?.visibility === "user_private" ? audience.ownerSubjectId : null);
   if (
-    slackOwner !== grant.subjectId &&
-    (slackOwner !== null ||
-      (await getVisibleSessionTenancyVisibility(
-        deps.db,
-        sent.sessionWorkspaceId,
-        sent.sessionId,
-      )) !== "workspace_shared")
+    (slackOwner === null && audience === null) ||
+    (privateOwnerSubjectId !== null && privateOwnerSubjectId !== grant.subjectId)
   ) {
     return {
       resources: [],
@@ -6076,7 +6100,7 @@ async function slackBotDirectMessageReplyAttachments(
     entry,
     { accountId: grant.accountId, workspaceId: sent.sessionWorkspaceId },
     undefined,
-    { privateOwnerSubjectId: slackOwner, recordedThreadContext: async () => null },
+    { privateOwnerSubjectId, recordedThreadContext: async () => null },
   );
   return await remountSlackReactionTaskForSession(
     deps,

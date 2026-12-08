@@ -37,6 +37,7 @@ import {
   setOrganizationSlackBotAccess,
   setWorkspaceDefaultRig,
   bindAuthorizedGitHubInstallationRepositories,
+  claimSlackBotPostOperation,
   enableCapabilityInstallation,
   upsertCapabilityCatalogItem,
   saveNewSessionDraftInTransaction,
@@ -2186,8 +2187,8 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       ).map((row) => row.owners),
     ).toEqual([null]);
 
-    // The person's own Only-me chat takes the reply, but not the image: the
-    // chat is told it was left out rather than the image being shared.
+    // The person's own Only-me chat takes the reply and the image, which stays
+    // private to them.
     await activeOrganizationMember(value.owner.accountId, value.otherSubjectId);
     const theirOnlyMe = await createSession(client.db, {
       accountId: value.owner.accountId,
@@ -2205,6 +2206,13 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
     });
     await sent(theirOnlyMe.id, "D0SENTDM01", "1730000000.000500");
     const ownImageTs = "1730000200.000002";
+    const ownImage = { id: "F_DM_REPLY_OWN", name: "own-chart.png", title: "Own chart" };
+    value.slack.privateFiles.set(ownImage.id, {
+      channelId: "D0SENTDM01",
+      filename: ownImage.name,
+      contentType: "image/png",
+      bytes: fixturePng(),
+    });
     value.slack.reactionContexts.set("D0SENTDM01:1730000000.000500", {
       messages: [
         { ts: "1730000000.000500", user: value.botUserId, text: "Your reminder" },
@@ -2213,7 +2221,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
           thread_ts: "1730000000.000500",
           user: recipient,
           text: "Noted, see the chart.",
-          files: [imageFile],
+          files: [ownImage],
         },
       ],
     });
@@ -2228,7 +2236,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         ts: ownImageTs,
         thread_ts: "1730000000.000500",
         text: "Noted, see the chart.",
-        files: [imageFile],
+        files: [ownImage],
       },
     });
     await drainAll(value.deps);
@@ -2238,10 +2246,23 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         and type = 'user.message'
       order by sequence desc limit 1`;
     expect(ownReply!.payload.text).toBe("Noted, see the chart.");
-    expect(ownReply!.payload.resources ?? []).toEqual([]);
-    expect(ownReply!.payload.modelContext).toContain("attachment_unavailable");
+    expect(
+      (ownReply!.payload.resources as Array<{ mountPath: string }>).map(
+        (resource) => resource.mountPath,
+      ),
+    ).toEqual(["attachments/slack/01-own-chart.png"]);
+    expect(ownReply!.payload.modelContext).not.toContain("attachment_unavailable");
+    expect(
+      (
+        await shared!.admin<{ owners: string[] | null }[]>`
+          select private_owner_subject_ids as owners from files
+          where workspace_id = ${value.owner.workspaceId}
+            and object_key like '%/slack-reactions/own-chart.png'`
+      ).map((row) => row.owners),
+    ).toEqual([[value.otherSubjectId]]);
 
-    // A person whose Slack account is not linked is asked to link it.
+    // A person whose Slack account is not linked is asked to link it and
+    // send the reply again.
     await sent(sharedChat.id, "D0SENTDM02", "1730000000.000300", "U0UNLINKD1");
     const linkPostsBefore = value.slack.posts.length;
     await postEvent(value.app, {
@@ -2263,7 +2284,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         channel: "D0SENTDM02",
         threadTimestamp: "1730000000.000300",
         text: expect.stringContaining(
-          "Link your Slack identity to Opengeni so your reply reaches the chat that messaged you: ",
+          "Link your Slack identity to Opengeni, then resend your reply in this thread: ",
         ),
       }),
     ]);
@@ -2330,6 +2351,61 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
         String(message.text).includes("Can the import wait?"),
       ),
     ).toBe(false);
+
+    // Slack shows a sent message before the send records its thread. A reply
+    // (or mention) arriving in between waits for the record instead of being
+    // dropped or starting a chat, then reaches the sending chat once.
+    const earlyThread = "1730000300.000100";
+    const inFlight = async () => {
+      const operationId = crypto.randomUUID();
+      await claimSlackBotPostOperation(client.db, {
+        accountId: value.owner.accountId,
+        workspaceId: value.owner.workspaceId,
+        connectionId: value.connectionId,
+        operationId,
+        targetKind: "user",
+        targetId: recipient,
+        requestDigest: createHash("sha256").update(operationId).digest("hex"),
+        claimHolderId: crypto.randomUUID(),
+        claimLeaseMs: 30_000,
+      });
+    };
+    const waiting = async (threadTs: string) =>
+      await shared!.admin<{ status: string; error_code: string | null }[]>`
+        select status, last_error_code as error_code from slack_interaction_inbox
+        where slack_channel_id = 'D0SENTDM01' and slack_thread_ts = ${threadTs}`;
+    const retryNow = async (threadTs: string, attempts?: number) => {
+      await shared!.admin`
+        update slack_interaction_inbox
+        set retry_at = now(), attempt_count = coalesce(${attempts ?? null}::int, attempt_count)
+        where slack_channel_id = 'D0SENTDM01' and slack_thread_ts = ${threadTs}
+          and status = 'pending'`;
+      await drainAll(value.deps);
+    };
+    await inFlight();
+    const earlyChats = (await interactions(value.owner.workspaceId)).length;
+    await reply(recipient, earlyThread, `<@${value.botUserId}> Early answer`);
+    expect(await waiting(earlyThread)).toEqual([
+      { status: "pending", error_code: "slack_bot_direct_message_send_pending" },
+    ]);
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 3);
+    expect(await interactions(value.owner.workspaceId)).toHaveLength(earlyChats);
+    await sent(sharedChat.id, "D0SENTDM01", earlyThread);
+    await retryNow(earlyThread);
+    await retryNow(earlyThread);
+    expect(await waiting(earlyThread)).toEqual([expect.objectContaining({ status: "processed" })]);
+    expect(
+      (await userMessages(sharedChat.id)).filter((message) => message.text === "Early answer"),
+    ).toHaveLength(1);
+    expect(await interactions(value.owner.workspaceId)).toHaveLength(earlyChats);
+    // A reply whose thread is never recorded is held only for the inbox's
+    // retries, then handled as before: dropped.
+    const neverThread = "1730000300.000200";
+    await reply(recipient, neverThread, "Was that for me?");
+    expect((await waiting(neverThread))[0]!.status).toBe("pending");
+    await retryNow(neverThread, 4);
+    expect(await waiting(neverThread)).toEqual([expect.objectContaining({ status: "processed" })]);
+    expect(await userMessages(sharedChat.id)).toHaveLength(before + 4);
   }, 60_000);
 
   test("App Home publishes only currently authorized tasks from the linked workspace", async () => {

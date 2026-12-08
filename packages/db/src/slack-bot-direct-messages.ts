@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { withRlsContext, type Database } from "./database";
 import * as schema from "./schema";
 
@@ -108,6 +108,48 @@ export async function findSlackBotDirectMessageThread(
       .orderBy(asc(schema.slackBotDirectMessages.createdAt))
       .limit(1);
     return row ?? null;
+  });
+}
+
+/**
+ * Whether the bot may have just posted to this person a message whose thread
+ * isn't recorded yet: a recent post to them still in flight or with an unknown
+ * outcome, or one posted as this very thread. Slack shows the message before
+ * the send records its thread, so a reply there can arrive first.
+ */
+export async function slackBotDirectMessageSendPending(
+  db: Database,
+  input: HomeScope & {
+    connectionId: string;
+    slackUserId: string;
+    slackChannelId: string;
+    slackThreadTs: string;
+    since: Date;
+  },
+): Promise<boolean> {
+  return await withRlsContext(db, input, async (tx) => {
+    const operations = schema.slackBotPostOperations;
+    const [row] = await tx
+      .select({ id: operations.id })
+      .from(operations)
+      .where(
+        and(
+          eq(operations.workspaceId, input.workspaceId),
+          eq(operations.connectionId, input.connectionId),
+          eq(operations.targetKind, "user"),
+          eq(operations.targetId, input.slackUserId),
+          gt(operations.updatedAt, input.since),
+          or(
+            ne(operations.status, "completed"),
+            and(
+              eq(operations.slackChannelId, input.slackChannelId),
+              eq(operations.slackMessageTimestamp, input.slackThreadTs),
+            ),
+          ),
+        ),
+      )
+      .limit(1);
+    return row !== undefined;
   });
 }
 

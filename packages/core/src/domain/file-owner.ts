@@ -6,6 +6,7 @@ import {
   freezeAgentLearningPolicy,
   getSessionAuthorityProjection,
   getSlackPrivateSessionOwnerSubjectId,
+  getVisibleSessionAudience,
   isAgentAttemptLivenessFence,
   nestedAuthorityRefusalMessage,
   type SessionRlsActorContext,
@@ -32,8 +33,8 @@ export function agentPrivateFileOwnerSubjectId(
 /**
  * File scope for a trusted in-process entry point (the Slack bot) that acts for
  * a person without a request authorization: inside that person's own private
- * Slack session, the files they sent it are theirs to attach. Undefined
- * everywhere else, where such a caller keeps no personal file owner.
+ * Slack session or Only-me chat, the files they sent it are theirs to attach.
+ * Undefined everywhere else, where such a caller keeps no personal file owner.
  */
 export async function inProcessFileOwnerContext(
   deps: Pick<ApiRouteDeps, "db">,
@@ -51,7 +52,10 @@ export async function inProcessFileOwnerContext(
         (resource as { kind?: unknown }).kind === "file",
     );
   if (!attachesFiles) return undefined;
-  const owner = await getSlackPrivateSessionOwnerSubjectId(deps.db, grant.workspaceId, sessionId);
+  const owner =
+    (await getSlackPrivateSessionOwnerSubjectId(deps.db, grant.workspaceId, sessionId)) ??
+    (await getVisibleSessionAudience(deps.db, grant.workspaceId, sessionId))?.ownerSubjectId ??
+    null;
   if (owner === null || owner !== grant.subjectId) return undefined;
   return { subjectId: grant.subjectId, privateFileOwnerSubjectId: owner };
 }
