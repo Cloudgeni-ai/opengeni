@@ -1,4 +1,8 @@
-import { ORCHESTRATOR_TURN_ACTIVITY, ORCHESTRATOR_WAKE_DISPATCHER } from "@opengeni/core";
+import {
+  ORCHESTRATOR_TURN_ACTIVITY,
+  ORCHESTRATOR_WAKE_DISPATCHER,
+  ORCHESTRATOR_WORKFLOWS,
+} from "@opengeni/core";
 import { Client as TemporalClient, Connection } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -515,6 +519,7 @@ async function createActiveOrchestratorWorkerRuntime(
                     port,
                     taskQueue: baseQueue,
                     workspaces: routing,
+                    workflows: ORCHESTRATOR_WORKFLOWS,
                     ...(observability ? { observability } : {}),
                   })
                 : undefined;

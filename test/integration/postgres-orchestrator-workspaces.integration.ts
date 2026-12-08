@@ -41,6 +41,10 @@ import {
 } from "@temporalio/client";
 import { temporalOverlapPolicy, temporalScheduleSpec } from "../../apps/api/src/index";
 import {
+  createOrchestratorWorkspaceRouting,
+  startOrchestratorMigrationSweep,
+} from "@opengeni/orchestrator";
+import {
   createOrchestratorApiWorkflowClient,
   type ApiWorkflowClientBundle,
 } from "../../apps/api/src/orchestrator/workflow-client";
@@ -543,4 +547,63 @@ suite("per-workspace engine selection", () => {
       }
     }
   }, 120_000);
+
+  test("a move back to Temporal hands a delayed job start to Temporal with its remaining delay and settles", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    const { workspaceId } = await workspace("Delayed job");
+    const workflowId = `transient-object-deletion-${workspaceId}-${crypto.randomUUID()}`;
+    const startAfter = new Date(Date.now() + 6 * 3_600_000);
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    // A browser recording's deletion, queued while the workspace ran on Postgres.
+    await jobs!.startWorkflow({
+      workflowType: "transientObjectDeletionWorkflow",
+      workflowId,
+      input: { workspaceId, objectKeys: ["recording.webm"] },
+      startAfter,
+    });
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "temporal" });
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      refreshMs: 100,
+    });
+    const sweep = startOrchestratorMigrationSweep({
+      db,
+      primary: "temporal",
+      temporal: temporal!,
+      port: {} as never,
+      taskQueue: TASK_QUEUE,
+      everyMs: 3_600_000,
+      workspaces: routing,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
+    try {
+      const report = await sweep.runOnce();
+      expect(report.delayedStartsToTemporal).toBe(1);
+      expect(report.workspacesSettled).toBe(1);
+      const [job] = await shared!.admin.unsafe<{ state: string }[]>(
+        `select state from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+        [workflowId],
+      );
+      expect(job?.state).toBe("cancelled");
+      const described = await temporal!.workflow.getHandle(workflowId).describe();
+      expect(described.status.name).toBe("RUNNING");
+      expect(described.taskQueue).toBe(TASK_QUEUE);
+      // It starts when the job would have: the remaining delay, not a new 6 hours.
+      expect(Math.abs(described.executionTime!.getTime() - startAfter.getTime())).toBeLessThan(
+        60_000,
+      );
+      const row = (await listOrchestratorWorkspaceEngines(db)).rows.find(
+        (entry) => entry.workspaceId === workspaceId,
+      );
+      expect(row?.state).not.toBe("moving");
+    } finally {
+      await sweep.close();
+      routing.close();
+      await terminate(workflowId);
+      await clearList();
+    }
+  }, 60_000);
 });

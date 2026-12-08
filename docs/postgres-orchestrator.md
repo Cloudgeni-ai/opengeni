@@ -514,9 +514,15 @@ schedule is left there; the sweep then stops scanning the workspace.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
-while Postgres keeps running its queued jobs and their next steps; the
-move settles when the workspace has no Postgres-owned session, unprocessed
-turn, schedule or job. A settled `temporal` row is deleted two minutes
+while Postgres keeps running its queued jobs and their next steps. A
+delayed workflow start (a job at its first step, never attempted, due more
+than a minute later, such as a browser recording's deletion six hours out)
+does not hold the move: the migration sweep starts it on Temporal with its
+remaining delay and cancels the job in the same transaction that locked
+it. A delayed later step of a running job workflow stays on Postgres, and
+`status` lists it with the time of the first one. The move settles when
+the workspace has no Postgres-owned session, unprocessed turn, schedule or
+job. A settled `temporal` row is deleted two minutes
 later (longer than the routing refresh). Once the list is empty and the
 Postgres-owned drain check (§3) is 0, every process stops its Postgres
 engine again.

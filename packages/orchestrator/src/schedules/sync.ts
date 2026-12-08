@@ -2,7 +2,12 @@ import type { ScheduledTask } from "@opengeni/contracts";
 import type { OrchestratorEngines } from "@opengeni/config";
 import { appliedScheduleOf } from "./state";
 import { applyScheduledTaskSchedule, type ScheduledFireJobs } from "./fires";
-import { getScheduledTaskIncludingDeleted, withWorkspaceRls, type Database } from "@opengeni/db";
+import {
+  getScheduledTaskIncludingDeleted,
+  withWorkspaceRls,
+  WorkspaceNotFoundError,
+  type Database,
+} from "@opengeni/db";
 import {
   databaseClockMs,
   deleteScheduledTaskOrchestration,
@@ -125,11 +130,14 @@ export function createOrchestratedScheduleSynchronizer(input: {
         await lockScheduledTaskScheduleWriter(tx, temporalScheduleId);
         if (temporal) await temporal.remove(temporalScheduleId);
         if (!task) return;
+        // A deleted workspace took its task's orchestration rows with it: done.
         await withWorkspaceRls(tx, task.workspaceId, async (scoped) => {
           const taskId =
             task.taskId ??
             (await scheduledTaskIdForSchedule(scoped, task.workspaceId, temporalScheduleId));
           if (taskId) await forgetRemovedScheduledTask(scoped, taskId, temporalScheduleId);
+        }).catch((error: unknown) => {
+          if (!(error instanceof WorkspaceNotFoundError)) throw error;
         });
       });
     },

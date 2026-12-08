@@ -372,6 +372,8 @@ describe("orchestrator workspace engines", () => {
       postgresSchedules: 0,
       temporalSchedules: 0,
       jobs: 0,
+      delayedJobs: 0,
+      firstDelayedJobAtMs: null,
     });
     expect((await orchestratorWorkspaceWork(db, other)).postgresSessions).toBe(1);
     expect((await orchestratorWorkspaceWork(db, crypto.randomUUID())).postgresSessions).toBe(0);

@@ -195,8 +195,13 @@ async function printStatus(
         `  left on Temporal: ${count(work.temporalHandovers, "session")} handing over, ${count(work.temporalSchedules, "schedule")}${moving ? " (settles after a migration sweep pass that starts 10 s after the move took effect and finds none)" : ""}`,
       );
     } else {
+      // Delayed later steps of a running job workflow stay on Postgres until they run.
+      const delayed =
+        work.delayedJobs > 0 && work.firstDelayedJobAtMs !== null
+          ? ` (${work.delayedJobs} delayed, the first at ${new Date(work.firstDelayedJobAtMs).toISOString()})`
+          : "";
       print(
-        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${moving ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)" : ""}`,
+        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${moving ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)" : ""}`,
       );
     }
   }
