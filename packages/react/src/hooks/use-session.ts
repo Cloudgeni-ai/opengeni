@@ -1,4 +1,5 @@
 import type { ChatClient } from "@opengeni/sdk";
+import { isConnectionCardNoticeKey } from "@opengeni/contracts";
 import type {
   ChatSession as Session,
   Session as FullSession,
@@ -47,18 +48,32 @@ export function isTitleEvent(event: Pick<SessionEvent, "type">): boolean {
   return event.type === "session.title_set";
 }
 
-function isSessionDetailEvent(event: Pick<SessionEvent, "type">): boolean {
+/**
+ * A connection card's notice was posted or withdrawn: the server sets or
+ * clears the chat's `awaitingConnectionSince` in the same commit, and only a
+ * fresh read shows that (a turn starting clears it too, but its status change
+ * already reads the chat again). Other notices leave the wait alone; one
+ * without a key is read to be safe.
+ */
+function isConnectionCardNoticeEvent(event: Pick<SessionEvent, "type" | "payload">): boolean {
+  if (
+    event.type !== "session.notification.posted" &&
+    event.type !== "session.notification.withdrawn"
+  )
+    return false;
+  const key = (event.payload as { key?: unknown } | null | undefined)?.key;
+  return typeof key !== "string" || isConnectionCardNoticeKey(key);
+}
+
+function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): boolean {
   return (
     isTitleEvent(event) ||
     // Description or avatar edits (by a person or the agent) refresh the header.
     event.type === "session.profile_set" ||
     // The agent said it waits on a person, or stopped waiting.
     event.type === "session.waiting_on.changed" ||
-    // A connection card the agent waits on was posted or withdrawn: the
-    // server sets or clears the chat's `awaitingConnectionSince` with it, and
-    // no other event carries that, so an open chat would keep "Waiting on you".
-    event.type === "session.notification.posted" ||
-    event.type === "session.notification.withdrawn" ||
+    // The chat started or stopped waiting on a connection card.
+    isConnectionCardNoticeEvent(event) ||
     // The chat's model, effort or speed changed (for example by the agent).
     event.type === "session.model_settings.updated" ||
     event.type.startsWith("session.command.") ||
