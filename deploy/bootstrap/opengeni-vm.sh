@@ -73,10 +73,11 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  # Any new value runs the full bootstrap, which applies it or, if the app
-  # would refuse it, puts the current code back in the secret.
+  # Any new value, a blank one included, runs the full bootstrap, which
+  # applies it or, if the app would refuse it, puts the current code back in
+  # the secret.
   code=$(secret_get "$SETUP_CODE_SECRET" | trim)
-  [ -n "$code" ] && [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
+  [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
   log "the setup code changed in its secret"
 fi
 

@@ -101,4 +101,16 @@ if command -v helm >/dev/null && command -v jq >/dev/null; then
   [ "$(grep -c 'type: NodePort' "$w/rendered.yaml")" = 1 ] && has 'nodePort: 30843' ||
     fail "only the hosts' port is published on the machine"
 fi
+
+# The setup code the stack accepts from its secret: what the app accepts
+# (16+ characters after trimming), narrowed to printable ASCII without spaces.
+eval "$(sed -n -e '/^trim()/p' -e '/^valid_setup_code() {/,/^}/p' "$here/opengeni-vm.sh")"
+[ "$(printf ' \tcode-1234567890abc \r\n' | trim)" = "code-1234567890abc" ] || fail "trim keeps only the code"
+for ok in 0123456789abcdef01234567 'aB3!_-~+/=.:@#%^&*'; do
+  valid_setup_code "$ok" || fail "setup code [$ok] is refused"
+done
+for bad in '' abcdefghijklmno "abcdefghijklmno$(printf '\302\240')" 'abcdefgh ijklmnop' \
+  "$(printf 'abcdefghijklmnopq\nx')" "$(printf '\303\261')bcdefghijklmnopq"; do
+  valid_setup_code "$bad" && fail "setup code [$bad] is accepted"
+done
 echo "bootstrap tests passed"
