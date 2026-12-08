@@ -320,8 +320,22 @@ secret:
   #                                             control plane signs user JWTs with.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY     the PUBLIC half of the seed —
   #                                             the nats-server callout `issuer`.
-  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the control-plane NATS login.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD       the callout responder login.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED      the curve seed the API opens
+  #                                             sealed auth-callout requests with.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY  its public half, the
+  #                                             nats-server callout `xkey`.
+  #   OPENGENI_NATS_API_PASSWORD                the API's own NATS login.
+  #   OPENGENI_NATS_WORKER_PASSWORD             the workers' own NATS login.
+  #   OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD    the artifact outbox dispatcher's
+  #                                             own NATS login.
+  #   OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY   Ed25519 private key (PEM) the API
+  #                                             and workers sign machine-agent
+  #                                             RPCs with.
+  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the shared control login of
+  #                                             earlier releases; only needed
+  #                                             while upgrading (docs/deployment.md,
+  #                                             NATS least privilege).
   stringData: {}
 
 externalSecret:
@@ -707,10 +721,12 @@ artifactOutboxDispatcher:
   enabled: false
   replicaCount: 1
   # Defaults to secret.existingSecret. Only the dedicated database URL and the
-  # optional NATS control password are projected into this process.
+  # dispatcher's own NATS password are projected into this process. With the
+  # chart's NATS, that password must equal OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
+  # in the runtime Secret, which nats-server reads.
   credentialsSecret: ""
   databaseUrlSecretKey: OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL
-  natsControlPasswordSecretKey: OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD
+  natsPasswordSecretKey: OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
   image:
     repository: opengeni-artifact-outbox-dispatcher
     tag: ""
@@ -1489,11 +1505,12 @@ nats:
   # Accounts + §17). When enabled, the chart-managed nats fixture runs the
   # auth-callout config (deploy/nats/auth-callout.conf is the version-controlled
   # source of truth) with a websocket listener the agents dial over wss through
-  # the ingress. The control plane (api/worker) + the callout responder
-  # authenticate directly with the control/auth users; every enrolled agent is
-  # delegated to the callout responder, which mints a per-workspace-scoped user
-  # JWT. The secret VALUES (callout issuer public key, control/auth passwords)
-  # come from the runtime secret via env-var expansion — never the configmap.
+  # the ingress. The API, workers, artifact outbox dispatcher and callout
+  # responder authenticate directly, each with its own user limited to its own
+  # subjects; every enrolled agent is delegated to the callout responder, which
+  # mints a JWT scoped to that agent's process. The secret VALUES (callout issuer
+  # and xkey public keys, passwords) come from the runtime secret via env-var
+  # expansion — never the configmap.
   #
   # Multi-node deployments typically run NATS outside this chart
   # (nats.enabled=false) and fold the SAME auth-callout.conf into the platform
@@ -1503,12 +1520,34 @@ nats:
     # The websocket listener port (TLS terminates at the ingress; no_tls here).
     websocketPort: 8443
     websocketSameOrigin: false
-    # The shared application account + the two direct-auth users. Match the
-    # control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME / _USER /
-    # _CONTROL_USER) and the responder's expectations.
+    # The shared application account and the users that sign in directly. Match
+    # the control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME /
+    # _USER) and the responder's expectations.
     account: APP
     controlUser: control
     calloutUser: auth
+    # One NATS user per component, each allowed to publish and subscribe only
+    # the subjects it uses (files/nats-permissions.json); only the callout user
+    # may read $SYS. Their passwords are the runtime-Secret keys
+    # OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD and
+    # OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD (generatedSecrets adds them).
+    componentUsers:
+      api: api
+      worker: worker
+      artifactOutbox: artifact-outbox
+    # The shared `control` login of releases before per-component users, kept
+    # restricted to the components' subjects (never $SYS) so their pods keep
+    # working during a rolling upgrade. auto: kept while any live API, worker or
+    # artifact outbox dispatcher Deployment may still run such pods (the first
+    # upgrade to this release, or one whose rollout has not finished); dropped
+    # on a fresh install and on the next upgrade after that rollout completed
+    # (docs/deployment.md, NATS least privilege). true or false force it.
+    legacyControlUser: auto
+    # Seal auth-callout requests (they carry agent bearers) to the API's curve
+    # key, OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED / _XKEY_PUBLIC_KEY in the
+    # runtime Secret. auto: on exactly when legacyControlUser auto drops the
+    # shared login, i.e. once every running API pod can open sealed requests.
+    xkey: auto
     # The runtime-secret keys the callout issuer public key + the two passwords
     # are read from. The issuer is the PUBLIC half of the callout account seed
     # (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED); the chart wires the public
@@ -1662,6 +1701,11 @@ selfhosted:
   natsCalloutAccountName: APP
   natsControlUser: control
   natsCalloutUser: auth
+  # Agents refuse control requests that are not signed with
+  # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
+  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # learn the key at enrollment and credential renewal.
+  controlSignatures: auto
 
 # Optional control service of Opengeni compute, Opengeni's own sandbox system (compute/ in
 # this repository): compute-control, which owns compute's hosts, places and

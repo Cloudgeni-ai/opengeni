@@ -587,8 +587,9 @@ export class CodemodeClient {
     const token =
       typeof this.options.token === "function" ? await this.options.token() : this.options.token;
     // A bearer refused for good never becomes valid again: fail locally with
-    // the same refusal. A renewed bearer (token file rewritten for a new
-    // attempt) has another digest and is sent normally.
+    // the same refusal. A renewed bearer (the attempt's own token file
+    // rewritten before expiry) has another digest and is sent normally. A
+    // later attempt writes a different file, never this process's.
     const refusalKey = codemodeRefusedBearerKey(this.baseUrl, token);
     let refused = staleCallerRefusals.get(refusalKey);
     if (!refused && this.options.refusedBearers) {

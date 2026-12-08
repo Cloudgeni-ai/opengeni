@@ -96,6 +96,7 @@ if (process.env.OPENGENI_VERIFY_SERVER_RUNTIME === "1") {
             if (!sharedMigrations.some(Boolean)) throw new Error('migration shared chunk not verified');
             await import('./packages/db/src/provision-roles.ts');
             await import('./packages/db/src/lifecycle-fact-backfill.ts');
+            await import('./packages/db/src/connection-oauth-client-backfill.ts');
             await import('./packages/db/src/session-content-compaction.ts');
             const catalog = await import('./scripts/import-integrations-catalog.ts');
             if (typeof catalog.normalizeCatalogSnapshot !== 'function') throw new Error('missing catalog importer');
