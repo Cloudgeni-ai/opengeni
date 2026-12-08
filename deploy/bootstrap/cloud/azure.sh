@@ -34,7 +34,7 @@ blob_get() {
     -H 'x-ms-version: 2023-11-03' "${BLOB_URL%/}/$BUCKET/$1"
 }
 
-# secret_get NAME: print a hand-off secret (the access key, the model key, a
+# secret_get NAME: print a hand-off secret (the setup code, the model key, a
 # host's first certificate); nothing while it has no value yet (Terraform
 # creates each with an empty placeholder), and fail on any other error, a
 # missing secret included. secret_put NAME FILE: replace its value.

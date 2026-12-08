@@ -956,9 +956,9 @@ describe("deployment contract", () => {
         ...testImageDigests,
         OPENGENI_MODEL_CATALOG_SOURCE: "database",
         OPENGENI_MODEL_COST_POLICY_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
         OPENGENI_MODEL_NOTES_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
         OPENGENI_OPENAI_API_KEY: "openai",
         OPENGENI_OPENROUTER_API_KEY: "openrouter",
         OPENGENI_OPPER_API_KEY: "opper",
@@ -985,10 +985,10 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain("OPENGENI_DEPLOYMENT_REVISION=test-sha");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_MODEL_CATALOG_SOURCE=database");
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
     );
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
     );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPENROUTER_API_KEY=openrouter");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPPER_API_KEY=opper");

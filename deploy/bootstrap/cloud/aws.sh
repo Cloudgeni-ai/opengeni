@@ -19,7 +19,7 @@ cloud_tools() { command -v aws >/dev/null || snap install aws-cli --classic >/de
 # blob_get KEY FILE: one object of the deployment bucket.
 blob_get() { aws s3 cp --only-show-errors --region "$REGION" "s3://$BUCKET/$1" "$2"; }
 
-# secret_get NAME: print a hand-off secret (the access key, the model key, a
+# secret_get NAME: print a hand-off secret (the setup code, the model key, a
 # host's first certificate); nothing while it has no value yet, and fail on
 # any other error, a missing secret included. secret_put NAME FILE: replace
 # its value.

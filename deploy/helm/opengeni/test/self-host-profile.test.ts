@@ -105,6 +105,8 @@ describe("self-host profile", () => {
     expect(config.OPENGENI_MANAGED_EMAIL_DELIVERY).toBe("disabled");
     expect(config.OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS).toBe("false");
     expect(config.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBe("true");
+    expect(config.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBe("true");
+    expect(config.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBe("true");
 
     const api = find(manifests, "Deployment", "t-opengeni-api");
     const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
@@ -270,6 +272,23 @@ describe("self-host profile", () => {
     expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
   });
 
+  test("a company domain can stand in for the address list", async () => {
+    const manifests = await render([
+      ...selfHost,
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+      "--set",
+      "config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS=example.com",
+      "--set-string",
+      "config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true",
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS).toBe("example.com");
+    expect(config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY).toBe("true");
+    // Left out rather than empty: the API refuses an empty address list.
+    expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
+  });
+
   test("publicUrl without the Ingress derives no routed service URLs", async () => {
     const manifests = await render([
       "-f",
@@ -395,6 +414,8 @@ describe("self-host profile", () => {
         (m) => m.kind === "ConfigMap" && m.metadata.name === "t-opengeni-config",
       );
       expect(config?.data?.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBeUndefined();
+      expect(config?.data?.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
+      expect(config?.data?.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
       const ingress = manifests.find(
         (m) => m.kind === "Ingress" && m.metadata.name === "t-opengeni",
       );

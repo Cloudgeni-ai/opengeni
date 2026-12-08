@@ -834,6 +834,27 @@ theirs: during that rollout, a non-MCP sign-in started on a new replica whose
 callback lands on an old replica returns with an invalid-state error once, and
 the person starts it again.
 
+## GitHub App on a self-hosted install
+
+A self-hosted install can create its GitHub App from the app: with
+`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED=true` (the self-host profile sets
+it), an organization owner or admin gets **Create app** in the repository
+picker while no `OPENGENI_GITHUB_APP_ID` or private key is configured. It
+uses GitHub's manifest flow and shows the settings to add, as in local mode.
+See [GitHub on a self-hosted install](self-hosting.md#github-on-a-self-hosted-install).
+
+## Slack app on a self-hosted install
+
+Likewise, with `OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED=true` (the self-host
+profile sets it) and none of `OPENGENI_SLACK_CLIENT_ID`,
+`OPENGENI_SLACK_CLIENT_SECRET` or `OPENGENI_SLACK_SIGNING_SECRET` configured,
+a workspace admin who also administers the organization gets **Create Slack
+app** on the Slack page. It opens Slack's create-from-manifest page with this
+deployment's manifest (`GET
+/v1/workspaces/{workspaceId}/connections/slack-bot/app-setup`) and names the
+settings still to set. See
+[Slack on a self-hosted install](self-hosting.md#slack-on-a-self-hosted-install).
+
 ## Personal GitHub OAuth
 
 Personal GitHub is disabled by default. Managed staging and production must use
@@ -5494,6 +5515,29 @@ code, and the client config reports `setupCodeRequired` so the sign-up form
 asks for it. Once any account exists the code is neither asked for nor
 accepted. Microsoft, Google, GitHub and Apple sign-up prove the address and
 need no code. The Helm self-host profile generates it in the runtime Secret.
+
+`OPENGENI_ALLOWED_USER_EMAIL_DOMAINS` (comma-separated, such as `example.com`)
+also admits addresses at those domains, an exact match (`example.com` does not
+admit `team.example.com`). A domain match needs proof that the person owns the
+address: Microsoft or Google sign-up with a verified email, or email sign-up
+with email verification on. Microsoft must be a work or school account whose
+tenant verified the domain, and Google a Workspace account (`hd`). Personal
+Microsoft accounts, consumer Google accounts, GitHub, Apple and
+passkey sign-up never admit a domain match, since an address verified there
+stays verified after its owner leaves the company; where Microsoft is
+configured, a refused domain sign-up
+answers `SIGNUP_MICROSOFT_ONLY` so the person is told to use it. While no
+account exists, only email sign-up with the setup code creates the first one.
+With domains set,
+`OPENGENI_ALLOWED_USER_EMAILS` may be empty.
+
+`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true` creates new accounts only with
+Microsoft sign-in (it needs Microsoft sign-in configured, and the client config
+reports `signUpMicrosoftOnly`). Other sign-up methods answer `403
+SIGNUP_MICROSOFT_ONLY`, and OAuth callbacks redirect with
+`error=signup_microsoft_only`. The first account, made with the setup code, and
+invited-user account setup are unaffected, and existing accounts sign in as
+before.
 
 This is deployment admission, not an organization membership grant. It does not
 change organization API keys, external-user authentication, sandbox credentials,

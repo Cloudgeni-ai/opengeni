@@ -80,6 +80,7 @@ export {
   recordManagedAuthLoggedFailure,
   withManagedAuthSessionLookup,
   configureManagedUserAdmission,
+  configureManagedUserDomainAdmission,
   assertManagedUserAdmission,
   ManagedAuthActorLeaseOutcomeUnknownError,
   markManagedAuthRequestActorTransitionApplied,

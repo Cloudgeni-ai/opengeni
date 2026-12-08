@@ -21,7 +21,11 @@ export {
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
 } from "./defaults";
-export { managedUserEmailAllowed } from "./managed-user-admission";
+export {
+  managedUserEmailDomainAllowed,
+  managedUserEmailAdmission,
+  managedUserEmailAllowed,
+} from "./managed-user-admission";
 export * from "./realtime-voice-pricing";
 export * from "./web-search";
 export * from "./side-feature-residency";
@@ -1009,6 +1013,10 @@ const SettingsSchema = z.object({
     .trim()
     .regex(/^\/[a-z0-9_-]{1,31}$/u)
     .default("/opengeni"),
+  // Lets a workspace admin create this deployment's Slack app from the app
+  // (Slack's create-from-manifest page) while none is configured.
+  // Self-hosted installs set it; the hosted service configures its app.
+  slackAppManifestSetupEnabled: EnvBoolean.default(false),
   fikenClientId: z.string().optional(),
   fikenClientSecret: z.string().optional(),
   googleDriveWorkspaceEventsEnabled: EnvBoolean.optional(),
@@ -2630,6 +2638,10 @@ const SettingsSchema = z.object({
   gitCommitterName: z.string().optional(),
   gitCommitterEmail: z.string().optional(),
   githubAppManifestBaseUrl: z.string().optional(),
+  // Lets an organization admin create this deployment's GitHub App from the
+  // app (GitHub's manifest flow) in managed mode while none is configured.
+  // Self-hosted installs set it; the hosted service configures its App.
+  githubAppManifestSetupEnabled: EnvBoolean.default(false),
   githubAppManifestStateSecret: z.string().optional(),
   /** The browser-state secret being retired: still accepted when reading a
    * signed state, never used to sign. Unset outside a rotation. */
@@ -2759,6 +2771,26 @@ const SettingsSchema = z.object({
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
     .optional(),
+  // Addresses at these domains may also sign up, once the address is proven:
+  // a verified email, or Microsoft vouching for it. An exact match, so
+  // `example.com` does not admit `team.example.com`.
+  allowedUserEmailDomains: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(
+          /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u,
+          "OPENGENI_ALLOWED_USER_EMAIL_DOMAINS lists domains such as example.com, separated by commas (no @ and no wildcards)",
+        ),
+    )
+    .min(1)
+    .optional(),
+  // New accounts may be created only with Microsoft sign-in (the first
+  // account, made with the setup code, excepted). Existing accounts keep
+  // signing in as before. Needs Microsoft sign-in configured.
+  managedAuthSignUpMicrosoftOnly: EnvBoolean.default(false),
   // While no account exists yet, email sign-up needs this code, so nobody who
   // learns an allowed address and the URL can create that account first. The
   // Helm self-host profile generates it. Unset asks for no code.
@@ -4735,10 +4767,80 @@ export function parseModelNotesJson(raw: string): Record<string, string> {
   return z.record(z.string().min(1), ModelNote).parse(parsed);
 }
 
+/** Alias → canonical id per effective OpenRouter catalog, keyed by its source text. */
+const openRouterAliasRenames = new Map<string, Map<string, string>>();
+
+function openRouterAliasRenamesFor(settings: Settings): Map<string, string> {
+  const sourceKey =
+    settings.resolvedOpenRouterModelsJson !== undefined
+      ? `resolved:${settings.resolvedOpenRouterModelsJson}`
+      : `managed:${settings.modelCatalogSource === "code" ? (settings.managedModelsJson ?? "") : ""}`;
+  const known = openRouterAliasRenames.get(sourceKey);
+  if (known) return known;
+  const models = configuredOpenRouterCatalogModels(settings);
+  const canonical = new Set(
+    models.flatMap((model) => [
+      `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`,
+      workspaceOpenRouterProductId(model.upstreamModelId),
+    ]),
+  );
+  const renames = new Map<string, string>();
+  for (const model of models) {
+    for (const alias of model.aliases) {
+      const pairs = [
+        [alias, `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`],
+        [workspaceOpenRouterProductId(alias), workspaceOpenRouterProductId(model.upstreamModelId)],
+      ] as const;
+      // An id the catalog still lists as a model of its own keeps its entries.
+      for (const [from, to] of pairs) if (!canonical.has(from)) renames.set(from, to);
+    }
+  }
+  if (openRouterAliasRenames.size >= 16) openRouterAliasRenames.clear();
+  openRouterAliasRenames.set(sourceKey, renames);
+  return renames;
+}
+
+/**
+ * Saved per-model settings keep working when the catalog replaces a model: an
+ * entry under an alias of a model in the effective OpenRouter catalog applies
+ * to that model, and an entry under the model's own id wins.
+ */
+function withCatalogAliasesResolved<T>(
+  settings: Settings,
+  entries: Record<string, T>,
+): Record<string, T> {
+  if (!Object.keys(entries).some((key) => key.includes(OPENROUTER_MODEL_ID_PREFIX))) {
+    return entries;
+  }
+  const renamed = openRouterAliasRenamesFor(settings);
+  if (!Object.keys(entries).some((key) => renamed.has(key))) return entries;
+  const out: Record<string, T> = Object.create(null);
+  for (const [key, value] of Object.entries(entries)) if (!renamed.has(key)) out[key] = value;
+  for (const [key, value] of Object.entries(entries)) {
+    const successor = renamed.get(key);
+    if (successor && !Object.hasOwn(out, successor)) out[successor] = value;
+  }
+  return { ...out };
+}
+
+/** The deployment's cost policy, with entries under catalog aliases moved to their model. */
+export function configuredModelCostPolicy(settings: Settings): Record<string, ModelCostClass> {
+  return withCatalogAliasesResolved(
+    settings,
+    parseModelCostPolicyJson(settings.modelCostPolicyJson),
+  );
+}
+
+/**
+ * The deployment's model notes. Given the full settings, entries under
+ * catalog aliases move to their model; given only `modelNotesJson`, they are
+ * returned as saved.
+ */
 export function configuredModelNotes(
-  settings: Pick<Settings, "modelNotesJson">,
+  settings: Pick<Settings, "modelNotesJson"> | Settings,
 ): Record<string, string> {
-  return parseModelNotesJson(settings.modelNotesJson);
+  const notes = parseModelNotesJson(settings.modelNotesJson);
+  return "modelCatalogSource" in settings ? withCatalogAliasesResolved(settings, notes) : notes;
 }
 
 export const GatewayCatalogModel = z
@@ -5716,10 +5818,12 @@ export const OPENGENI_GATEWAY_MODELS = {
 
 export const OPENGENI_OPENROUTER_MODELS: readonly OpenRouterCatalogModel[] = [
   OpenRouterCatalogModel.parse({
-    upstreamModelId: "nvidia/nemotron-3-super-120b-a12b:free",
-    label: "Nemotron 3 Super 120B",
-    shortLabel: "Nemotron 3 Super",
-    aliases: [],
+    upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Nemotron 3 Ultra",
+    shortLabel: "Nemotron 3 Ultra",
+    // OpenRouter retired the free Nemotron 3 Super (it answers 404), so chats
+    // and defaults that still name it run on its successor.
+    aliases: ["openrouter/nvidia/nemotron-3-super-120b-a12b:free"],
     capabilities: {
       reasoning: {
         upstream: "supported",
@@ -6637,6 +6741,59 @@ export function servedSandboxBackends(settings: Settings): z.infer<typeof Sandbo
   return SandboxBackend.options.filter((backend) => sandboxBackendServed(settings, backend));
 }
 
+/**
+ * Whether this deployment offers its admins "Create Slack app": only when it
+ * opted in and none of the Slack app's settings is configured yet, so a
+ * configured app is never replaced from the browser.
+ */
+export function slackAppManifestSetupOpen(
+  settings: Pick<
+    Settings,
+    "slackAppManifestSetupEnabled" | "slackClientId" | "slackClientSecret" | "slackSigningSecret"
+  >,
+): boolean {
+  return (
+    settings.slackAppManifestSetupEnabled === true &&
+    !settings.slackClientId?.trim() &&
+    !settings.slackClientSecret?.trim() &&
+    !settings.slackSigningSecret?.trim()
+  );
+}
+
+/**
+ * The deployment settings the Opengeni Slack app still needs, in setup order.
+ * The integrations state secret is not listed: startup already refuses
+ * integrations without one, and the chart generates it.
+ */
+export function slackAppMissingSettings(
+  settings: Pick<
+    Settings,
+    "slackClientId" | "slackClientSecret" | "slackSigningSecret" | "integrationsEnabled"
+  >,
+): string[] {
+  return [
+    ...(settings.slackClientId?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_ID"]),
+    ...(settings.slackClientSecret?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_SECRET"]),
+    ...(settings.slackSigningSecret?.trim() ? [] : ["OPENGENI_SLACK_SIGNING_SECRET"]),
+    ...(settings.integrationsEnabled ? [] : ["OPENGENI_INTEGRATIONS_ENABLED"]),
+  ];
+}
+
+/**
+ * Whether a managed deployment lets its organization admins create its GitHub
+ * App in the app: only when it opted in and no App is configured yet, so a
+ * configured App can never be replaced from the browser.
+ */
+export function githubAppManifestSetupOpen(
+  settings: Pick<Settings, "githubAppManifestSetupEnabled" | "githubAppId" | "githubAppPrivateKey">,
+): boolean {
+  return (
+    settings.githubAppManifestSetupEnabled === true &&
+    !settings.githubAppId?.trim() &&
+    !settings.githubAppPrivateKey?.trim()
+  );
+}
+
 /** The actionable create-time error for a backend this deployment does not serve. */
 export function unservedSandboxBackendMessage(
   settings: Settings,
@@ -6843,6 +7000,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     slackAccessMode: optional("OPENGENI_SLACK_ACCESS_MODE"),
     slackBotDisplayName: optional("OPENGENI_SLACK_BOT_DISPLAY_NAME"),
     slackCommand: optional("OPENGENI_SLACK_COMMAND"),
+    slackAppManifestSetupEnabled: optional("OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED"),
     fikenClientId: optional("OPENGENI_FIKEN_OAUTH_CLIENT_ID"),
     fikenClientSecret: optional("OPENGENI_FIKEN_OAUTH_CLIENT_SECRET"),
     googleDriveWorkspaceEventsEnabled: optional("OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED"),
@@ -7383,6 +7541,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     gitCommitterName: optional("OPENGENI_GIT_COMMITTER_NAME"),
     gitCommitterEmail: optional("OPENGENI_GIT_COMMITTER_EMAIL"),
     githubAppManifestBaseUrl: optional("OPENGENI_GITHUB_APP_MANIFEST_BASE_URL"),
+    githubAppManifestSetupEnabled: optional("OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED"),
     githubAppManifestStateSecret: optional("OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET"),
     githubAppManifestStateSecretPrevious: optional(
       "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
@@ -7441,9 +7600,16 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
     entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
-      source.OPENGENI_ALLOWED_USER_EMAILS === undefined
+      source.OPENGENI_ALLOWED_USER_EMAILS === undefined ||
+      (!source.OPENGENI_ALLOWED_USER_EMAILS.trim() &&
+        optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS") !== undefined)
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    allowedUserEmailDomains: optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS")
+      ?.split(",")
+      .map((domain) => domain.trim())
+      .filter(Boolean),
+    managedAuthSignUpMicrosoftOnly: optional("OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY"),
     firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
@@ -7505,6 +7671,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
   const parsed = SettingsSchema.parse(raw);
   const settings = {
     ...parsed,
+    // Listed domains restrict accounts like listed addresses do, so every
+    // "is the address list set" check also covers a domain-only list.
+    allowedUserEmails:
+      parsed.allowedUserEmails ?? (parsed.allowedUserEmailDomains === undefined ? undefined : []),
     deploymentSandboxBackend: parsed.sandboxBackend,
     sandboxIdleGraceMs:
       raw.sandboxIdleGraceMs === undefined && parsed.sandboxBackend === "modal"
@@ -10319,7 +10489,7 @@ function configuredCostForModel(
   if (credentialSource.kind === "workspace_connection") return "workspace";
   if (credentialSource.kind === "organization_connection") return "organization";
   if (credentialSource.kind === "connected_subscription") return "subscription";
-  return parseModelCostPolicyJson(settings.modelCostPolicyJson)[productModelId] ?? "credits";
+  return configuredModelCostPolicy(settings)[productModelId] ?? "credits";
 }
 
 function builtinCredentialSource(settings: Settings): CredentialSourceV1 {
@@ -11392,10 +11562,7 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
   ) {
     return false;
   }
-  return (
-    (parseModelCostPolicyJson(settings.modelCostPolicyJson)[canonicalModelId] ?? "credits") ===
-    "credits"
-  );
+  return (configuredModelCostPolicy(settings)[canonicalModelId] ?? "credits") === "credits";
 }
 
 function resolvedExecutionLimits(
@@ -15080,6 +15247,14 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
     );
   }
+  if (settings.managedAuthSignUpMicrosoftOnly && !microsoftConfigured) {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY needs Microsoft sign-in: set OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID and its client secret or certificate",
+    );
+  }
+  if (settings.allowedUserEmailDomains !== undefined && settings.allowedUserEmails === undefined) {
+    throw new Error("allowedUserEmailDomains needs allowedUserEmails (an empty list lists none)");
+  }
   const managedSocialAuthConfigured = Boolean(
     settings.managedAuthGoogleClientId ||
     settings.managedAuthGithubClientId ||
@@ -15713,8 +15888,8 @@ export function validateModelCatalogSettings(
   settings: Settings,
   source: NodeJS.ProcessEnv = process.env,
 ): ConfiguredModel[] {
-  const costPolicy = parseModelCostPolicyJson(settings.modelCostPolicyJson);
-  const notes = parseModelNotesJson(settings.modelNotesJson);
+  const costPolicy = configuredModelCostPolicy(settings);
+  const notes = configuredModelNotes(settings);
   const registryProviders = parseModelProvidersJson(settings.modelProvidersJson);
   const builtinId = builtinProviderId(settings);
   // A Bedrock application profile chosen as a default or allowed model must
