@@ -4015,27 +4015,58 @@ kubectl -n opensandbox run metadata-probe --rm -i --restart=Never \
     curl -s -m 10 -o /dev/null -w "internet: http %{http_code}\n" https://example.com/'
 ```
 
-Enforced looks like `metadata: http 000` (the request timed out) with
-`internet: http 200`. Any other status on the first line, an error status
-included, means the endpoint answered and the policy is not enforced. Run it
-again after changing the network plugin, the policy engine or the policy.
-
-That probe tests IPv4 only. On a dual-stack cluster, also test your provider's
-IPv6 metadata address from a Pod in the sandbox namespace, together with an
-IPv6 control in the same run. On EKS:
+Any status other than `000` on the first line, an error status included,
+means the endpoint answered and the policy is not enforced. A `000` proves
+something only next to a positive control: the same request from a Pod that no
+egress policy selects must reach the endpoint. A cloud control (an IMDS hop
+limit, the AKS IMDS restriction) or a disabled endpoint also gives `000`, with
+or without the policy. Run the control in a namespace that has no egress
+`NetworkPolicy` (`default`, usually), on the node pool that runs the
+sandboxes:
 
 ```bash
-kubectl -n opensandbox run metadata-probe-v6 --rm -i --restart=Never \
+kubectl -n default run metadata-control --rm -i --restart=Never \
   --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
-    curl -6 -s -m 5 -o /dev/null -w "metadata6: http %{http_code}\n" \
-      "http://[fd00:ec2::254]/latest/meta-data/"
-    curl -6 -s -m 10 -o /dev/null -w "internet6: http %{http_code}\n" https://example.com/'
+    curl -s -m 5 -o /dev/null -w "metadata control: http %{http_code}\n" \
+      -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01"'
+```
+
+Enforced looks like `metadata control` with a status other than `000`, then
+`metadata: http 000` (the request timed out) with `internet: http 200`. When
+the control shows `000` too, the endpoint is closed to Pods by something else
+and the probe cannot tell whether the policy is enforced: treat enforcement as
+unverified. Run both again after changing the network plugin, the policy
+engine, the policy or the node pool's metadata settings.
+
+That probe tests IPv4 only. On a dual-stack cluster, also test your provider's
+IPv6 metadata address, with the same two controls: the same metadata request
+from a Pod outside the sandbox namespace, and an IPv6 request to the internet
+from the sandbox namespace. On EC2 the IPv6 metadata endpoint is a separate
+instance setting, off unless enabled, so a working IPv6 internet path says
+nothing about it. On EKS:
+
+```bash
+probe6='
+  curl -6 -s -m 5 -o /dev/null -w "metadata6: http %{http_code}\n" \
+    "http://[fd00:ec2::254]/latest/meta-data/"
+  curl -6 -s -m 10 -o /dev/null -w "internet6: http %{http_code}\n" https://example.com/'
+
+# Control: outside the sandbox namespace, on the sandboxes' node pool.
+kubectl -n default run metadata-control-v6 --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
+
+# Probe: in the sandbox namespace.
+kubectl -n opensandbox run metadata-probe-v6 --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
 ```
 
 On Google Cloud, probe `http://[fd20:ce::254]/computeMetadata/v1/` with
-`-H "Metadata-Flavor: Google"`. IPv6 is verified only when `metadata6` is
-`000` and `internet6` is `200`. When the control fails too, the Pod has no
-IPv6 path this run can test, so treat IPv6 as unverified, not as protected.
+`-H "Metadata-Flavor: Google"`. IPv6 is verified only when the control shows a
+`metadata6` status other than `000` and the probe shows `metadata6: http 000`
+with `internet6: http 200`. When the control's `metadata6` is `000`, the
+endpoint is off or unreachable for Pods on those nodes; when the probe's
+`internet6` is not `200`, the Pod has no IPv6 path. Either way the run cannot
+test the policy, so treat IPv6 as unverified, not as protected.
 
 `bun run deployment:opensandbox-verify-cluster -- --expect-metadata-egress-denied`
 adds a check of the objects themselves: it reads every `NetworkPolicy` in the
@@ -4069,7 +4100,9 @@ Container Insights among them.
 
 To opt out, plan with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
 The plan then deletes the policy instead of applying it, and says so in its
-notes. Any value other than `enabled` or `disabled` is refused.
+notes. Any value other than `enabled` or `disabled` is refused. To replace the
+default with a policy of your own, follow the order under
+[A stricter egress allowlist](#a-stricter-egress-allowlist).
 
 ```bash
 OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled \
@@ -4080,10 +4113,19 @@ OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled \
 
 `NetworkPolicy` rules only add up: a Pod may reach whatever any one policy
 allows. The default policy allows nearly everything, so a narrower policy
-applied next to it changes nothing. Replace the default: plan with
-`OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled` so the stack stops
-re-applying it, then apply your own policy to the `opensandbox` namespace. With
-no policy at all the namespace is wide open, so apply yours in the same change.
+applied next to it changes nothing. Replace the default in this order, so the
+namespace is never without an egress policy:
+
+1. Apply your own policy (under a name other than `opengeni-sandbox-egress`)
+   to the `opensandbox` namespace. Until step 2 it adds nothing, because the
+   default still allows the rest.
+2. Run the stack with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
+   It deletes only `opengeni-sandbox-egress` and stops re-applying it.
+3. Check that your policy is still there
+   (`kubectl -n opensandbox get networkpolicy`), then run the probe above.
+
+Never delete the default first: with no policy at all the namespace is wide
+open until yours lands, and an interrupted rollout leaves it that way.
 
 A starting point that allows cluster DNS, the Opengeni API inside the cluster
 and HTTPS to public addresses:
@@ -4237,7 +4279,7 @@ pending, terminating or idle Pool Pod is not a valid target.
 ```bash
 kubectl -n opensandbox get pods --sort-by=.metadata.creationTimestamp \
   -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,NODE:.spec.nodeName'
-pod=<the session's Pod>
+pod="REPLACE_WITH_SESSION_POD_NAME"  # the session's Pod from the list above
 kubectl -n opensandbox wait --for=condition=Ready "pod/$pod" --timeout=60s
 target=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.status.podIP}')
 node=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.spec.nodeName}')
@@ -4274,8 +4316,11 @@ policy has not been run on a cluster yet.
 
 To opt out, plan with `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled`.
 The plan then deletes the policy instead of applying it, and says so in its
-notes; apply your own policy in the same change. Any value other than
-`enabled` or `disabled` is refused.
+notes. Any value other than `enabled` or `disabled` is refused. To replace the
+default with your own policy, apply yours first (under a name other than
+`opengeni-sandbox-ingress`), then run the stack with the opt-out, then check
+with `kubectl -n opensandbox get networkpolicy` that yours remains. The other
+order leaves sandbox Pods open to each other until yours lands.
 
 Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
