@@ -34,24 +34,29 @@
 -- The fence itself is unchanged. The owner (the migration principal) lists
 -- fenced artifacts with
 -- opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1 (binding key,
--- object, workspace, when fenced; paged by id), and a fenced artifact leaves
--- the state only through
+-- object, workspace, state, since when; paged by id), and a fenced artifact
+-- leaves the state only through
 -- opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1, which
 -- likewise only the owner can run:
 --   'requeue' hands fenced artifacts of one binding back to GC
 --     (delete_pending, counters reset), for when this deployment's
 --     credential owns that binding again; GC then deletes them through the
 --     fence as usual. Artifact ids may narrow it; null takes them all.
---   'deleted' records that an operator deleted the named objects with the
---     credential that owns them (for example a reviewed ops job), so the
---     ledger forgets them through the normal tombstone prune. It requires
---     the artifact ids, so artifacts fenced after the operator listed them
---     are never forgotten unseen.
--- Both require a note, kept in last_delete_error. Named ids must all be
--- fenced artifacts of that binding, or nothing changes and it raises. Nothing
--- else moves a fenced artifact: a provider-object re-registration, which
--- revives a failed artifact, is refused for a fenced one, so an artifact an
--- operator listed for deletion cannot become live before they delete it.
+--   'reserve' moves the named fenced artifacts to delete_reserved before an
+--     operator deletes their objects with the credential that owns them (for
+--     example a reviewed ops job). Nothing but this routine moves a
+--     reserved artifact: requeue, GC and re-registration all leave it, so it
+--     cannot become live while its object is being deleted.
+--   'deleted' then records that the named reserved objects were deleted, so
+--     the ledger forgets them through the normal tombstone prune.
+--   'release' hands reserved artifacts back to delete_fenced if the delete
+--     did not happen.
+-- All require a note, kept in last_delete_error; reserve and deleted
+-- require the artifact ids, so artifacts fenced after the operator listed
+-- them are never touched unseen. Named ids must all be artifacts of that
+-- binding in the state the resolution starts from, or nothing changes and it
+-- raises. A provider-object re-registration, which revives a failed
+-- artifact, is refused for a fenced or reserved one.
 --
 -- Existing delete_failed artifacts whose last error is that refusal and that
 -- had at least 5 attempts become delete_fenced here, inside the owner-visible
@@ -103,7 +108,7 @@ ALTER TABLE sandbox_checkpoint_artifacts
   ADD CONSTRAINT sandbox_checkpoint_artifacts_state_check CHECK (
     state IN (
       'candidate', 'current', 'previous', 'delete_pending',
-      'deleting', 'delete_failed', 'delete_fenced', 'deleted'
+      'deleting', 'delete_failed', 'delete_fenced', 'delete_reserved', 'deleted'
     )
   ) NOT VALID;
 
@@ -182,14 +187,16 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
       maintenance_claim uuid;
       changed integer;
       named integer;
+      from_state text;
+      to_state text;
     BEGIN
       IF p_provider_binding_key IS NULL
         OR pg_catalog.octet_length(p_provider_binding_key) NOT BETWEEN 1 AND 1024
       THEN
         RAISE EXCEPTION 'a provider binding key is required' USING ERRCODE = '22023';
       END IF;
-      IF p_resolution IS NULL OR p_resolution NOT IN ('requeue', 'deleted') THEN
-        RAISE EXCEPTION 'resolution must be requeue or deleted' USING ERRCODE = '22023';
+      IF p_resolution IS NULL OR p_resolution NOT IN ('requeue', 'reserve', 'deleted', 'release') THEN
+        RAISE EXCEPTION 'resolution must be requeue, reserve, deleted or release' USING ERRCODE = '22023';
       END IF;
       IF p_note IS NULL OR pg_catalog.length(pg_catalog.btrim(p_note)) NOT BETWEEN 1 AND 1000 THEN
         RAISE EXCEPTION 'a note of 1 to 1000 characters is required' USING ERRCODE = '22023';
@@ -201,36 +208,48 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
         RAISE EXCEPTION 'artifact ids must be null or name 1 to 1000 artifacts, none null'
           USING ERRCODE = '22023';
       END IF;
-      IF p_resolution = 'deleted' AND p_artifact_ids IS NULL THEN
-        RAISE EXCEPTION 'deleted needs the ids of the artifacts whose objects were deleted'
+      IF p_resolution IN ('reserve', 'deleted') AND p_artifact_ids IS NULL THEN
+        RAISE EXCEPTION '%% needs the ids of the artifacts whose objects are deleted', p_resolution
           USING ERRCODE = '22023';
       END IF;
+      from_state := CASE WHEN p_resolution IN ('requeue', 'reserve')
+        THEN 'delete_fenced' ELSE 'delete_reserved' END;
+      to_state := CASE p_resolution
+        WHEN 'requeue' THEN 'delete_pending'
+        WHEN 'reserve' THEN 'delete_reserved'
+        WHEN 'deleted' THEN 'deleted'
+        ELSE 'delete_fenced'
+      END;
       SELECT pg_catalog.count(DISTINCT named_id)::integer INTO named
       FROM pg_catalog.unnest(p_artifact_ids) named_id;
 
       maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
       PERFORM pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true);
       UPDATE %1$I.sandbox_checkpoint_artifacts artifact SET
-        state = CASE p_resolution WHEN 'requeue' THEN 'delete_pending' ELSE 'deleted' END,
+        state = to_state,
         delete_after = CASE p_resolution WHEN 'requeue' THEN pg_catalog.now() ELSE null END,
         deleted_at = CASE p_resolution WHEN 'deleted' THEN pg_catalog.now() ELSE null END,
         delete_attempts = CASE p_resolution WHEN 'requeue' THEN 0 ELSE artifact.delete_attempts END,
-        delete_fence_refusals = 0,
+        delete_fence_refusals = CASE p_resolution
+          WHEN 'requeue' THEN 0 ELSE artifact.delete_fence_refusals
+        END,
         last_delete_error = pg_catalog.left(
           CASE p_resolution
             WHEN 'requeue' THEN 'requeued after delete_fenced: '
-            ELSE 'deleted outside GC after delete_fenced: '
+            WHEN 'reserve' THEN 'reserved for deletion outside GC: '
+            WHEN 'deleted' THEN 'deleted outside GC after delete_fenced: '
+            ELSE 'released back to delete_fenced: '
           END || pg_catalog.btrim(p_note),
           4000
         ),
         updated_at = pg_catalog.now()
-      WHERE artifact.state = 'delete_fenced'
+      WHERE artifact.state = from_state
         AND artifact.provider_binding_key = p_provider_binding_key
         AND (p_artifact_ids IS NULL OR artifact.id = ANY (p_artifact_ids));
       GET DIAGNOSTICS changed = ROW_COUNT;
       IF p_artifact_ids IS NOT NULL AND changed <> named THEN
-        RAISE EXCEPTION '%% of the %% named artifacts are not fenced artifacts of that binding; nothing changed',
-          named - changed, named
+        RAISE EXCEPTION '%% of the %% named artifacts are not %% artifacts of that binding; nothing changed',
+          named - changed, named, from_state
           USING ERRCODE = '22023';
       END IF;
       IF maintenance_claim IS NOT NULL THEN
@@ -243,7 +262,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.resolve_fenced_sandbox_checkpoint_ar
   $create$, data_schema);
 
   EXECUTE pg_catalog.format($create$
-CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(p_after_id uuid, p_limit integer) RETURNS TABLE(artifact_id uuid, provider_binding_key text, object_kind text, object_id text, workspace_id uuid, fenced_at timestamp with time zone, last_delete_error text)
+CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(p_after_id uuid, p_limit integer) RETURNS TABLE(artifact_id uuid, provider_binding_key text, object_kind text, object_id text, workspace_id uuid, state text, state_since timestamp with time zone, last_delete_error text)
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
     AS $body$
@@ -256,10 +275,10 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_fenced_sandbox_checkpoint_artif
       maintenance_claim := opengeni_private.maintenance_claim_open('checkpoint_gc');
       RETURN QUERY
         SELECT artifact.id, artifact.provider_binding_key, artifact.object_kind,
-          artifact.object_id, artifact.workspace_id, artifact.updated_at,
-          artifact.last_delete_error
+          artifact.object_id, artifact.workspace_id, artifact.state,
+          artifact.updated_at, artifact.last_delete_error
         FROM %1$I.sandbox_checkpoint_artifacts artifact
-        WHERE artifact.state = 'delete_fenced'
+        WHERE artifact.state IN ('delete_fenced', 'delete_reserved')
           AND (p_after_id IS NULL OR artifact.id > p_after_id)
         ORDER BY artifact.id
         LIMIT p_limit;

@@ -11039,6 +11039,7 @@ export const sandboxCheckpointArtifactStateValues = [
   "deleting",
   "delete_failed",
   "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const;
 
@@ -11153,7 +11154,7 @@ export const sandboxCheckpointArtifacts = pgTable(
       "sandbox_checkpoint_artifacts_state_check",
       sql`${table.state} in (
         'candidate', 'current', 'previous', 'delete_pending',
-        'deleting', 'delete_failed', 'delete_fenced', 'deleted'
+        'deleting', 'delete_failed', 'delete_fenced', 'delete_reserved', 'deleted'
       )`,
     ),
     deleteClaimValid: check(

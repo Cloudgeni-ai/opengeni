@@ -71055,6 +71055,7 @@ export type SandboxCheckpointArtifactState =
   | "deleting"
   | "delete_failed"
   | "delete_fenced"
+  | "delete_reserved"
   | "deleted";
 
 export type SandboxCheckpointArtifactRegistration = {
@@ -71252,11 +71253,15 @@ export async function registerSandboxCheckpointArtifact(
               "Modal checkpoint object was already deleted",
             );
           }
-          if (input.registrationIdentity === "provider_object" && row.state === "delete_fenced") {
-            // A fenced checkpoint leaves that state only through the owner's
-            // resolve routine, so an operator who listed it to delete its
-            // object can never race a revival into a live checkpoint. The
-            // owner requeues it when this deployment owns the binding again.
+          if (
+            input.registrationIdentity === "provider_object" &&
+            (row.state === "delete_fenced" || row.state === "delete_reserved")
+          ) {
+            // A fenced or reserved checkpoint leaves that state only through
+            // the owner's resolve routine, so an object an operator is
+            // deleting can never be revived into a live checkpoint. The owner
+            // requeues a fenced one when this deployment owns the binding
+            // again.
             throw new SandboxCheckpointArtifactRegistrationConflictError(
               "Modal checkpoint object is fenced until its owner resolves it",
             );
@@ -71442,6 +71447,7 @@ export const SANDBOX_CHECKPOINT_ARTIFACT_STATES = [
   "deleting",
   "delete_failed",
   "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const satisfies readonly SandboxCheckpointArtifactState[];
 

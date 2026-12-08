@@ -125,6 +125,7 @@ describe("sandbox checkpoint and deadline metrics", () => {
       deleting: 5,
       delete_failed: 6,
       delete_fenced: 13,
+      delete_reserved: 14,
       deleted: 7,
     });
     recordSandboxRotationBacklogGauges(observability, {
@@ -145,6 +146,7 @@ describe("sandbox checkpoint and deadline metrics", () => {
       deleting: 5,
       delete_failed: 6,
       delete_fenced: 13,
+      delete_reserved: 14,
       deleted: 7,
     })) {
       expect(metrics).toMatch(
