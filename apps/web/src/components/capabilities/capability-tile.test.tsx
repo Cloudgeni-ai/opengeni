@@ -263,6 +263,13 @@ describe("connectorRowHealth", () => {
     expect(
       connectorRowDetail({ name: "Linear", providerDomain: null }, { state: "none" }),
     ).toBeUndefined();
+    // A generic host word or a bare domain names no tenant.
+    for (const providerDomain of ["mcp.linear.app", "api.atlassian.com", "www.googleapis.com"]) {
+      expect(connectorRowDetail({ name: "Other", providerDomain }, ATTENTION)).toBeUndefined();
+    }
+    expect(
+      connectorRowDetail({ name: "Acme", providerDomain: "eu.tools.example.co.uk" }, ATTENTION),
+    ).toBe("eu");
   });
 
   test("a row needing attention names the reason and runs the one repair", async () => {

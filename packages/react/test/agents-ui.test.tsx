@@ -315,7 +315,7 @@ test("Yours asks for the reader's own agents and New agent opens the form", asyn
   const client = fakeAgentsClient([makeAgent({ name: "Mine" })], { yours: () => false });
   let path = "";
   const container = await render(
-    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+    <AgentsTestHost context={canCreate(client)} onLocation={(location) => (path = location.href)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
@@ -328,6 +328,18 @@ test("Yours asks for the reader's own agents and New agent opens the form", asyn
   expect(container.textContent).toContain("You haven't made an agent here yet.");
   await act(async () => button(container, "New agent").click());
   expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/new`);
+});
+
+test("without sessions:create the Agents page offers no way to add one", async () => {
+  const container = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([makeAgent({ name: "Theirs" })]))}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.textContent).toContain("Theirs");
+  expect(container.querySelector("[data-new-agent]")).toBeNull();
+  expect(container.querySelector("[aria-label='More ways to add an agent']")).toBeNull();
 });
 
 // --- Agent page ----------------------------------------------------------------
@@ -1376,7 +1388,7 @@ async function importAgentFile(canCreatePrivate: boolean | "unreadable") {
     };
   }
   const container = await render(
-    <AgentsTestHost context={appContext(client)}>
+    <AgentsTestHost context={canCreate(client)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
@@ -2781,7 +2793,7 @@ test("Add agent offers every ready-made agent's content file not yet added here"
     templates,
   });
   const container = await render(
-    <AgentsTestHost context={appContext(client)}>
+    <AgentsTestHost context={canCreate(client)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
@@ -2795,25 +2807,23 @@ test("Add agent offers every ready-made agent's content file not yet added here"
   }
 });
 
-test("with no agents, the empty state's menu offers ready-made agents; picking one opens its preview and adds nothing", async () => {
+test("with no agents, the empty state holds New agent and its menu, and Ready-made offers the rest", async () => {
   const client = fakeAgentsClient([], { templates: [TRIAGE_TEMPLATE] });
-  let path = "";
   const container = await render(
-    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+    <AgentsTestHost context={canCreate(client)}>
       <AgentsPage workspaceId={WORKSPACE_ID} />
     </AgentsTestHost>,
   );
+  await flush();
   // The empty state holds the one create action and its menu; the header has none.
   expect(container.querySelector("[data-new-agent]")).toBeNull();
-  expect(container.querySelector("[aria-label='More ways to add an agent']")).not.toBeNull();
-  expect(container.textContent).toContain("Sorts new issues");
-  const triage = [...container.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find(
-    (item) => item.textContent?.includes("Triage"),
-  )!;
-  await act(async () => triage.click());
-  await flush();
-  expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/ready-made/triage`);
-  expect(client.calls.some((call) => call[0] === "createAgentFromTemplate")).toBe(false);
+  const empty = container.querySelector<HTMLElement>("[data-agents-list]")!;
+  expect(empty.textContent).toContain("No agents yet");
+  expect(empty.querySelector("[aria-label='More ways to add an agent']")).not.toBeNull();
+  expect(empty.querySelector("[role='radiogroup']")).toBeNull();
+  // Ready-made agents show once, in their own section, never in the menu too.
+  const readyMade = [...container.querySelectorAll<HTMLElement>("[data-ready-made-agent]")];
+  expect(readyMade.map((row) => row.dataset.readyMadeAgent)).toEqual(["triage"]);
 });
 
 function canCreate(client: object) {

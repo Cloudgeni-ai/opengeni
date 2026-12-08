@@ -187,6 +187,8 @@ export interface RowListProps {
 /* Hairlines drawn inside the row padding, so they end where the content does. */
 const FLUSH_LIST = cn(
   "[&>li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-border [&>li+li]:before:content-['']",
+  // The column header is hidden on narrow lists: no hairline above the first row there.
+  "[&>[data-slot=row-list-header]+li]:before:hidden @[640px]/list:[&>[data-slot=row-list-header]+li]:before:block",
   "[&>li>div]:rounded-[10px]",
 );
 

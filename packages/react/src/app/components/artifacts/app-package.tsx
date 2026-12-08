@@ -487,7 +487,7 @@ export function InstallAppButton({
         }}
       />
       {inMenu ? (
-        <MoreMenu label="More app actions">
+        <MoreMenu label="More app actions" size="md">
           <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
             <UploadIcon />
             Install from file

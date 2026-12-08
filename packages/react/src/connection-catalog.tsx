@@ -17,7 +17,11 @@ export type ConnectionCatalogOption = {
   state?: CapabilityCatalogStatus;
   onOpen: () => void;
   action?: ReactNode;
-  /** What tells it apart from another entry of the same name, such as its address. */
+  /**
+   * Which account or address this entry is, such as "opengeni-sales-demo". The
+   * installed list (ConnectionInstalled) shows it beside the status; the
+   * catalog of connectors to add does not.
+   */
   detail?: string | undefined;
 };
 export type ConnectionCatalogService = {

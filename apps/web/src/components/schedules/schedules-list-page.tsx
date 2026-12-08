@@ -378,8 +378,9 @@ export function SchedulesListPage({
         actions={
           canCreate || eventTriggers ? (
             <>
-              {/* Shown while loading too, so the header never changes under the pointer. */}
-              {canCreate && !empty ? (
+              {/* Only once the list has loaded and holds something: an empty
+                  list's empty state holds the create action instead. */}
+              {canCreate && viewState !== "loading" && !empty ? (
                 <Button
                   type="button"
                   onClick={() =>
@@ -392,7 +393,7 @@ export function SchedulesListPage({
                 </Button>
               ) : null}
               {!targetSessionId && (canCreate || eventTriggers) ? (
-                <MoreMenu label="More automation actions">
+                <MoreMenu label="More automation actions" size="md">
                   {canCreate && canAsk && !empty ? (
                     <DropdownMenuItem onSelect={ask.open}>
                       <SparklesIcon />

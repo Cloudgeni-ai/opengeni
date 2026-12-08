@@ -17,11 +17,7 @@ import type { EventSource, ScheduledTask } from "@opengeni/sdk";
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import {
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-} from "../../../ui/dropdown-menu";
+import { DropdownMenuItem, DropdownMenuSeparator } from "../../../ui/dropdown-menu";
 import { EmptyState } from "../../../ui/empty-state";
 import { ErrorMessage } from "../../../ui/error-message";
 import { ListRow, ListRowSkeleton, RowList, type ListRowProps } from "../../../ui/list-row";
@@ -183,24 +179,17 @@ export function AgentsPage({
         }}
       />
       <AddAgentMenu
-        workspaceId={workspaceId}
-        readyMade={readyMade}
-        onPreview={preview}
-        showReadyMade={!readyMadeSection}
         onChat={canAdd ? onCreateWithChat : undefined}
         onImport={() => fileInput.current?.click()}
       />
     </>
   );
   // While nothing is here yet the empty state holds the one create action,
-  // and there is nothing to filter.
-  const noAgents = filter === "all" && agents !== undefined && agents.length === 0;
-  const newAgentButton = !noAgents ? (
-    <Button type="button" onClick={create} className="pointer-coarse:h-11" data-new-agent="">
-      <PlusIcon aria-hidden="true" />
-      New agent
-    </Button>
-  ) : null;
+  // and there is nothing to filter. Until the list loads nothing is offered,
+  // so no action shows and then disappears.
+  const loaded = agents !== undefined;
+  const noAgents = filter === "all" && loaded && agents.length === 0;
+  const headerActions = state.supported && canAdd && loaded && !noAgents;
 
   // The notes show only while the moved agents are here to see.
   const showTemplatesNote =
@@ -216,9 +205,17 @@ export function AgentsPage({
         title="Agents"
         description={AGENTS_SUBTITLE}
         actions={
-          state.supported && !noAgents ? (
+          headerActions ? (
             <>
-              {newAgentButton}
+              <Button
+                type="button"
+                onClick={create}
+                className="pointer-coarse:h-11"
+                data-new-agent=""
+              >
+                <PlusIcon aria-hidden="true" />
+                New agent
+              </Button>
               {actions}
             </>
           ) : undefined
@@ -244,12 +241,10 @@ export function AgentsPage({
       ) : (
         <Section
           title={listedFilter === "yours" ? "Yours" : "Your agents"}
-          // An empty state is its own box: never a card inside the section's card.
-          variant={noAgents ? "open" : "group"}
           className="mt-4"
           data-agents-list=""
           action={
-            noAgents ? undefined : (
+            !loaded || noAgents ? undefined : (
               <SegmentedControl
                 size="sm"
                 aria-label="Show"
@@ -293,18 +288,20 @@ export function AgentsPage({
                   title="No agents yet"
                   description="Make one here, or from a chat with Make this an agent."
                   action={
-                    <div className="flex items-center gap-2">
-                      <Button type="button" size="sm" onClick={create}>
-                        <PlusIcon />
-                        New agent
-                      </Button>
-                      {noAgents ? actions : null}
-                    </div>
+                    canAdd ? (
+                      <div className="flex items-center gap-2">
+                        <Button type="button" size="sm" onClick={create}>
+                          <PlusIcon />
+                          New agent
+                        </Button>
+                        {noAgents ? actions : null}
+                      </div>
+                    ) : undefined
                   }
                 />
               )
             ) : (
-              <RowList label="Agents" variant="resource">
+              <RowList label="Agents" variant="resource" flush>
                 {listed.value.map((agent) => {
                   const row = agentRowFacts(agent, facts, readinessFor(agent.id));
                   return (
@@ -591,26 +588,19 @@ function ReadyMadeAgents({
  * (each added as an ordinary agent the person then sets up on its page; one
  * already added here is not offered), then one imported from a file.
  */
+/**
+ * The ⋯ beside New agent. Ready-made agents are not repeated here: whoever can
+ * add an agent sees them in the page's own Ready-made section.
+ */
 function AddAgentMenu({
-  workspaceId,
-  readyMade,
-  onPreview,
-  showReadyMade,
   onChat,
   onImport,
 }: {
-  workspaceId: string;
-  readyMade: ReadyMadeAgentsState;
-  /** Opens a ready-made agent's preview; nothing is added from the menu. */
-  onPreview: (template: AgentTemplate) => void;
-  /** False while the page's own Ready-made section lists them. */
-  showReadyMade: boolean;
   onChat?: (() => void) | undefined;
   onImport: () => void;
 }) {
-  const { offered } = readyMade;
   return (
-    <MoreMenu label="More ways to add an agent">
+    <MoreMenu label="More ways to add an agent" size="md">
       <div className="w-72" data-add-agent="">
         {onChat ? (
           <>
@@ -618,30 +608,6 @@ function AddAgentMenu({
               <MessageSquarePlusIcon />
               Create with chat
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        ) : null}
-        {showReadyMade && offered.length > 0 ? (
-          <>
-            <DropdownMenuLabel>Ready-made</DropdownMenuLabel>
-            {offered.map((template) => (
-              <DropdownMenuItem
-                key={template.key}
-                data-agent-template={template.key}
-                onSelect={() => onPreview(template)}
-                className="items-start"
-              >
-                {readyMadeAvatar(workspaceId, template, "sm")}
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate">{template.name}</span>
-                  {template.description ? (
-                    <span className="line-clamp-2 text-xs text-fg-muted">
-                      {template.description}
-                    </span>
-                  ) : null}
-                </span>
-              </DropdownMenuItem>
-            ))}
             <DropdownMenuSeparator />
           </>
         ) : null}
