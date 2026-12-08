@@ -1947,6 +1947,84 @@ export function MessageTimeline({
   useEffect(() => stopFollow, [stopFollow]);
   useEffect(() => () => cancelLeaveFallback(), [cancelLeaveFallback]);
 
+  // Back to the live tip and following it: the Jump to latest pill, and the
+  // viewer's own new message.
+  const returnToTip = useCallback(() => {
+    // Returning to the tip explicitly releases reader-owned
+    // prose. Clear only this timeline's selection before the
+    // synchronous ownership check on the next commit.
+    const viewport = scrollRef.current;
+    const selection = viewport?.ownerDocument.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      (viewport?.contains(selection.anchorNode) || viewport?.contains(selection.focusNode))
+    )
+      selection.removeAllRanges();
+    disclosureKeepsUnpinnedRef.current = false;
+    if (hasNewer) {
+      // Do not pin against the current history page — its bottom
+      // is not the tip. The pin + snap run when the tip window
+      // actually lands (`hasNewer` flips false).
+      wantPinRef.current = true;
+      const node = scrollRef.current;
+      if (onJumpToLatest) {
+        void Promise.resolve(onJumpToLatest()).then(
+          () => {
+            // Covers a host that flipped hasNewer before
+            // resolving; otherwise the tip-window commit
+            // consumes the flag.
+            const current = scrollRef.current;
+            if (current && wantPinRef.current && !hasNewerRef.current) {
+              wantPinRef.current = false;
+              applyPinned(true);
+              snapToBottom(current);
+            }
+          },
+          () => {
+            // The tip reload failed (ordinary network error):
+            // an armed latch would fire a surprise snap when
+            // the reader later pages to the tip themselves.
+            wantPinRef.current = false;
+          },
+        );
+      } else if (node) {
+        // No tip reload available: jump within the in-memory
+        // window so the newer sentinel can page forward; the
+        // latch pins if the tip window eventually lands.
+        snapToBottom(node);
+      }
+      return;
+    }
+    const node = scrollRef.current;
+    if (node) {
+      applyPinned(true);
+      snapToBottom(node);
+    }
+  }, [applyPinned, hasNewer, onJumpToLatest, snapToBottom]);
+
+  // The viewer's own new message (typed in the composer, or written by a card's
+  // action for them) takes them back to the live conversation, as in any chat:
+  // what they send, and the work it starts, appear at the tip and are followed
+  // there. Reading further up must not strand that turn out of view, where a
+  // working agent looks like it stopped. Only a message that appears while the
+  // timeline is mounted counts; one already there when it mounts does not.
+  const ownSendKeysRef = useRef<ReadonlySet<string> | null>(null);
+  useLayoutEffect(() => {
+    const keys = new Set<string>();
+    let sent = false;
+    for (const item of resolvedItems) {
+      if (item.kind !== "user-message" || !item.delivery || item.delivery.state === "failed") {
+        continue;
+      }
+      const key = item.reconciliationKey ?? item.id;
+      keys.add(key);
+      if (ownSendKeysRef.current && !ownSendKeysRef.current.has(key)) sent = true;
+    }
+    ownSendKeysRef.current = keys;
+    if (sent && autoFollow) returnToTip();
+  }, [autoFollow, resolvedItems, returnToTip]);
+
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
   // Also the ONLY writer of the prepend-correction baselines
@@ -3135,64 +3213,7 @@ export function MessageTimeline({
                                 type="button"
                                 data-og-jump-to-latest=""
                                 title={t("messageTimeline.jumpToLatest")}
-                                onClick={() => {
-                                  // Returning to the tip explicitly releases reader-owned
-                                  // prose. Clear only this timeline's selection before the
-                                  // synchronous ownership check on the next commit.
-                                  const viewport = scrollRef.current;
-                                  const selection = viewport?.ownerDocument.getSelection();
-                                  if (
-                                    selection &&
-                                    !selection.isCollapsed &&
-                                    (viewport?.contains(selection.anchorNode) ||
-                                      viewport?.contains(selection.focusNode))
-                                  )
-                                    selection.removeAllRanges();
-                                  disclosureKeepsUnpinnedRef.current = false;
-                                  if (hasNewer) {
-                                    // Do not pin against the current history page — its bottom
-                                    // is not the tip. The pin + snap run when the tip window
-                                    // actually lands (`hasNewer` flips false).
-                                    wantPinRef.current = true;
-                                    const node = scrollRef.current;
-                                    if (onJumpToLatest) {
-                                      void Promise.resolve(onJumpToLatest()).then(
-                                        () => {
-                                          // Covers a host that flipped hasNewer before
-                                          // resolving; otherwise the tip-window commit
-                                          // consumes the flag.
-                                          const current = scrollRef.current;
-                                          if (
-                                            current &&
-                                            wantPinRef.current &&
-                                            !hasNewerRef.current
-                                          ) {
-                                            wantPinRef.current = false;
-                                            applyPinned(true);
-                                            snapToBottom(current);
-                                          }
-                                        },
-                                        () => {
-                                          // The tip reload failed (ordinary network error):
-                                          // an armed latch would fire a surprise snap when
-                                          // the reader later pages to the tip themselves.
-                                          wantPinRef.current = false;
-                                        },
-                                      );
-                                    } else if (node) {
-                                      // No tip reload available: jump within the in-memory
-                                      // window so the newer sentinel can page forward; the
-                                      // latch pins if the tip window eventually lands.
-                                      snapToBottom(node);
-                                    }
-                                    return;
-                                  }
-                                  const node = scrollRef.current;
-                                  if (node) {
-                                    applyPinned(true);
-                                    snapToBottom(node);
-                                  }
-                                }}
+                                onClick={returnToTip}
                                 className={NAV_BUTTON_CLASS}
                               >
                                 <ArrowDownIcon aria-hidden className="size-4" />
