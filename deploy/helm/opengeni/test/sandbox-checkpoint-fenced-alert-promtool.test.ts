@@ -71,6 +71,16 @@ test("rendered fenced-checkpoint alert shows the first sample and growth for an 
         { at: "170m", alerts: [] },
       ],
     },
+    {
+      // The inventory goes stale for ten minutes; the steady count is not new.
+      name: "a short inventory gap",
+      values: "66x60 _x10 66x110",
+      checks: [
+        { at: "75m", alerts: [] },
+        { at: "125m", alerts: [] },
+        { at: "135m", alerts: [] },
+      ],
+    },
   ].map(({ name, values, checks }) => ({
     name,
     interval: "1m",

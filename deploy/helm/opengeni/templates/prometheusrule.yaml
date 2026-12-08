@@ -1576,13 +1576,14 @@ spec:
           # Informational: fenced checkpoints are expected after a deliberate
           # credential or environment move. It shows for an hour after their
           # number first appears (a release before 1934 reports no series, so
-          # the migration's backfill shows up as a first sample) or grows, and
-          # then resolves on its own; it never notifies.
+          # the migration's backfill shows up as a first sample; a gap in the
+          # inventory counts only if the whole hour before had no sample) or
+          # grows, and then resolves on its own; it never notifies.
           expr: |
             (
               opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} > 0
               unless
-              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} offset 1h
+              max_over_time(opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}[1h] offset 1h)
             )
             or
             (

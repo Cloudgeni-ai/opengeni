@@ -269,7 +269,9 @@ describe("turn-capacity Prometheus alerts", () => {
     // First sample (the backfill, or the first fence after a release that
     // reported no series) or growth over the last hour.
     const normalized = expression.replace(/\s+/g, " ");
-    expect(normalized).toContain(`( ${fenced} > 0 unless ${fenced} offset 1h ) or`);
+    expect(normalized).toContain(
+      `( ${fenced} > 0 unless max_over_time(${fenced}[1h] offset 1h) ) or`,
+    );
     expect(normalized).toContain(`or ( ${fenced} > ${fenced} offset 1h )`);
     for (const selector of metricSelectors(expression)) {
       expect(selector).toContain(DEPLOYMENT_SCOPE);
