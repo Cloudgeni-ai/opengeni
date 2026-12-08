@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import type { BillingCreditDailySpend, BillingCreditSourceSpend } from "@opengeni/sdk";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -204,6 +204,14 @@ export function CreditsView(props: {
       </Notice>
     </div>
   ) : null;
+  // An Insights problem takes the rows' place; the switch stays, so Source still answers.
+  const listProblem = !listGroup ? null : listUnsupported ? (
+    <p className="py-6 text-center text-sm text-fg-muted">
+      This server can&apos;t show where credits went yet.
+    </p>
+  ) : list.error && !spendFailure ? (
+    failed
+  ) : null;
 
   const daily = spend.value ?? spend.previous;
   const values = daily ? dailyCredits(daily, window.days) : null;
@@ -268,38 +276,31 @@ export function CreditsView(props: {
           )}
         </section>
       )}
-      {listUnsupported && listGroup ? (
-        <p className="py-6 text-center text-sm text-fg-muted">
-          This server can&apos;t show where credits went yet.
-        </p>
-      ) : list.error && listGroup && !spendFailure ? (
-        failed
-      ) : (
-        <WhereItWent
-          when={when}
-          search={{ ...props.search, group }}
-          sources={group === "source" ? sources : null}
-          sourcesFailed={Boolean(spendFailure)}
-          usage={list.value}
-          stale={list.previous}
-          labels={labels}
-          unlistedMicros={unlisted ?? 0}
-          ledgerModelMicros={ledgerModel}
-          groups={CREDITS_GROUPS.filter((option) =>
-            option.value === "source"
-              ? !sourcesUnsupported
-              : !list.previous ||
-                option.value === group ||
-                list.previous.capabilities.groupBy.includes(option.value),
-          )}
-          onSearchChange={props.onSearchChange}
-          onOpenSession={props.onOpenSession}
-          // The dashboard opens on the same grouping; it has no ledger sources.
-          onOpenDetails={() =>
-            props.onOpenDetails({ ...detailsWindow, ...(listGroup ? { group: listGroup } : {}) })
-          }
-        />
-      )}
+      <WhereItWent
+        when={when}
+        search={{ ...props.search, group }}
+        sources={group === "source" ? sources : null}
+        sourcesFailed={Boolean(spendFailure)}
+        listProblem={listProblem}
+        usage={list.value}
+        stale={list.previous}
+        labels={labels}
+        unlistedMicros={unlisted ?? 0}
+        ledgerModelMicros={ledgerModel}
+        groups={CREDITS_GROUPS.filter((option) =>
+          option.value === "source"
+            ? !sourcesUnsupported
+            : !list.previous ||
+              option.value === group ||
+              list.previous.capabilities.groupBy.includes(option.value),
+        )}
+        onSearchChange={props.onSearchChange}
+        onOpenSession={props.onOpenSession}
+        // The dashboard opens on the same grouping; it has no ledger sources.
+        onOpenDetails={() =>
+          props.onOpenDetails({ ...detailsWindow, ...(listGroup ? { group: listGroup } : {}) })
+        }
+      />
     </div>
   );
 }
@@ -311,6 +312,8 @@ function WhereItWent(props: {
   sources: BillingCreditSourceSpend[] | null;
   /** The daily read failed; its notice above offers to try again. */
   sourcesFailed: boolean;
+  /** Why the list's rows can't show, in their place. */
+  listProblem: ReactNode;
   usage: UsageResponse | null;
   stale: UsageResponse | null;
   labels: ModelLabelSource;
@@ -434,7 +437,7 @@ function WhereItWent(props: {
   return (
     <section
       aria-label="Where it went"
-      aria-busy={!props.usage || undefined}
+      aria-busy={(!props.usage && !props.listProblem) || undefined}
       className="flex min-w-0 flex-col gap-3"
     >
       {header}
@@ -443,7 +446,9 @@ function WhereItWent(props: {
         onChange={(field, values) => setFilter(field as UsageFilterField, values)}
         onClear={() => props.onSearchChange({ ...search, filters: {} })}
       />
-      {!usage ? (
+      {props.listProblem ? (
+        props.listProblem
+      ) : !usage ? (
         <div className="flex flex-col" aria-hidden="true">
           {[0, 1, 2, 3].map((index) => (
             <ListRowSkeleton key={index} />

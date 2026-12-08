@@ -17,6 +17,7 @@ let spendMissing = false;
 let usageMissing = false;
 let withSources = true;
 let spendFails = false;
+let usageFails = false;
 let quiet = false;
 let spendGate: Promise<void> | null = null;
 let privateMicros = 4_000_000;
@@ -133,6 +134,7 @@ const context = {
         requests.push({ path, ...query });
         if (denied) throw Object.assign(new Error("Forbidden"), { status: 403 });
         if (usageMissing) throw Object.assign(new Error("Not Found"), { status: 404 });
+        if (usageFails) throw Object.assign(new Error("Unavailable"), { status: 503 });
         return respond(query);
       },
     ),
@@ -170,6 +172,7 @@ beforeEach(() => {
   usageMissing = false;
   withSources = true;
   spendFails = false;
+  usageFails = false;
   quiet = false;
   spendGate = null;
   privateMicros = 4_000_000;
@@ -340,6 +343,8 @@ test("a server without the usage query API shows the chart, not year-to-date row
   expect(view.container.textContent).toContain("can't show where credits went");
   expect(view.container.textContent).not.toContain("Translate the help center");
   expect(context.client.getOrganizationModelUsage).not.toHaveBeenCalled();
+  // The ledger still answers by source, so the switch stays to reach it.
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
   await view.unmount();
 });
 
@@ -445,6 +450,14 @@ test("a window without spend still offers source and says so", async () => {
   const view = await render({ group: "source", filters: {} });
   expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
   expect(view.container.textContent).toContain("No credits were used in the last 14 days.");
+  await view.unmount();
+});
+
+test("a failed chats read keeps the switch, so source still answers", async () => {
+  usageFails = true;
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.textContent).toContain("Usage couldn't load");
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
   await view.unmount();
 });
 
