@@ -40,9 +40,9 @@ wto=$(psql_tools -d soak -At -c "select least('$until'::timestamptz, now())")
 echo "### Load actually offered (app database, all workspaces, 1-minute buckets)"; echo
 psql_tools -d opengeni -X -q --csv -v ON_ERROR_STOP=1 -c "set default_transaction_read_only = on;
   with t as (select turn_id, min(occurred_at) filter (where type = 'turn.started') s,
-      max(occurred_at) filter (where type in ('turn.completed','turn.failed','turn.cancelled')) e
+      max(occurred_at) filter (where type in ('turn.completed','turn.failed','turn.cancelled','turn.superseded')) e
     from session_events where occurred_at >= '$wfrom' and occurred_at < '$wto' and turn_id is not null
-      and type in ('turn.started','turn.completed','turn.failed','turn.cancelled') group by turn_id),
+      and type in ('turn.started','turn.completed','turn.failed','turn.cancelled','turn.superseded') group by turn_id),
   m as (select generate_series(date_trunc('minute', '$wfrom'::timestamptz) + interval '1 minute', '$wto'::timestamptz, interval '1 minute') at),
   c as (select m.at, count(t.turn_id) filter (where t.s <= m.at and coalesce(t.e, 'infinity') > m.at) running,
       count(t.turn_id) filter (where t.s > m.at - interval '1 minute' and t.s <= m.at) started from m left join t on t.s <= m.at and coalesce(t.e, 'infinity') > m.at - interval '1 minute' group by m.at)
@@ -82,7 +82,7 @@ q "with d as (select at, (data->>'xacts')::float8 x, (data->>'statements')::floa
   from r where xps >= 0" | md
 echo "### What active connections wait on (1-minute samples; count of samples where seen, max at once)"; echo
 q "select k.key as wait, count(*) samples_seen, max(k.value::text::int) max_at_once
-  from samples s, jsonb_each(s.data->'waits') k where s.kind = 'db' and s.at >= '$since' and s.at < '$until' group by 1 order by 2 desc limit 15" | md
+  from samples s, jsonb_each(case when jsonb_typeof(s.data->'waits') = 'object' then s.data->'waits' else '{}'::jsonb end) k where s.kind = 'db' and s.at >= '$since' and s.at < '$until' group by 1 order by 2 desc limit 15" | md
 echo "### Hot tables: growth, dead tuples and autovacuum over the window"; echo
 q "with f as (select data from samples where kind = 'tables' and at >= '$since' and at < '$until' order by at limit 1),
   l as (select data from samples where kind = 'tables' and at >= '$since' and at < '$until' order by at desc limit 1),

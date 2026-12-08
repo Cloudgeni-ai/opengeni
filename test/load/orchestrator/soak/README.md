@@ -15,6 +15,8 @@ and Helm chart; profile `profiles/soak.env`. Nothing is publicly exposed: reach
 the API, Grafana-less Prometheus and the databases through `kubectl
 port-forward` or the `loadtest-tools` pod (`psql_tools` in `lib/sql.sh`).
 
+Results: [`RESULTS-soak-temporal-baseline.md`](RESULTS-soak-temporal-baseline.md) (Phase A).
+
 ## Run
 
 ```bash
