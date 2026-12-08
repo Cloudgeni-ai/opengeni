@@ -489,6 +489,10 @@ fn the_leaders_shrinking_is_reported() {
             removals: 4,
             removal_failures: 3,
             taken_back: [2, 1],
+            rotating: true,
+            aged: 2,
+            rotated: 1,
+            replacements: 1,
         }),
         leaving: BTreeSet::new(),
         every: Duration::from_secs(10),
@@ -513,6 +517,10 @@ fn the_leaders_shrinking_is_reported() {
             "compute_fleet_shrink_taken_back_total{reason=\"slow\"}",
             1.0,
         ),
+        ("compute_fleet_rotation_aged_hosts", 2.0),
+        ("compute_fleet_rotation_outgoing", 1.0),
+        ("compute_fleet_rotation_replacements_total", 1.0),
+        ("compute_fleet_rotation_removals_total", 1.0),
     ] {
         assert_eq!(value(&text, series), Some(expected), "{series}");
     }

@@ -9,6 +9,7 @@ import {
   assertWorkspaceModelPolicyAllows,
   canonicalConfiguredModel,
   createAndStartSessionWithOutcome,
+  fitInheritedReasoningEffort,
   recordWorkspaceUsage,
   resolveCatalogSettings,
 } from "@opengeni/core";
@@ -149,7 +150,11 @@ async function dispatchMaintenanceSession(
     requestedAgentRuns: 1,
   });
   if (denial) throw new Error(`site auth maintenance admission denied: ${denial}`);
-  const reasoningEffort = catalogSettings.openaiReasoningEffort;
+  const reasoningEffort = fitInheritedReasoningEffort(
+    catalogSettings,
+    model,
+    catalogSettings.openaiReasoningEffort,
+  );
   const turnExecutionPolicy = resolveTurnExecutionPolicyV1(catalogSettings, {
     modelId: model,
     requestedModelId: null,

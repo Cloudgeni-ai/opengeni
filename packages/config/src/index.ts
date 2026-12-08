@@ -786,6 +786,10 @@ const SettingsSchema = z.object({
   staticEntitlementsJson: z.string().default("{}"),
   staticUsageLimitsJson: z.string().default("{}"),
   delegationSecret: z.string().optional(),
+  /** The delegation secret being retired: still accepted wherever a delegated
+   * token, calling-workspace proof, frame grant or cursor is verified, never
+   * used to sign. Unset outside a rotation. */
+  delegationSecretPrevious: z.string().optional(),
   defaultFirstPartyMcpTools: EnvFirstPartyMcpTools,
   allowedFirstPartyMcpTools: EnvFirstPartyMcpTools,
   // Deployment fact: the isolated artifact materializer workload runs and
@@ -2105,6 +2109,12 @@ const SettingsSchema = z.object({
   // z.coerce.boolean(), which coerces "false" -> true). Flipped per-environment via
   // the deploy-staging IaC secret/configmap pattern.
   sandboxSelfhostedEnabled: EnvBoolean.default(false),
+  // Workspace AWS role run credentials (docs/credentials.md#aws-iam-roles):
+  // the worker assumes a workspace admin's configured IAM role with its own
+  // AWS identity and gives agent commands short-lived credentials. Off unless
+  // the operator opts in, because the worker's identity then signs AssumeRole
+  // for any role an admin names.
+  awsRoleCredentialsEnabled: EnvBoolean.default(false),
   // In-chat app actions (admin_action_call without full access): a change
   // waits for the person's confirmation in the chat, but only when they sent
   // the message signed in to this app itself (its managed or local sign-in).
@@ -2623,6 +2633,9 @@ const SettingsSchema = z.object({
   gitCommitterEmail: z.string().optional(),
   githubAppManifestBaseUrl: z.string().optional(),
   githubAppManifestStateSecret: z.string().optional(),
+  /** The browser-state secret being retired: still accepted when reading a
+   * signed state, never used to sign. Unset outside a rotation. */
+  githubAppManifestStateSecretPrevious: z.string().optional(),
   githubAppId: z.string().optional(),
   githubClientId: z.string().optional(),
   githubClientSecret: z.string().optional(),
@@ -2697,6 +2710,14 @@ const SettingsSchema = z.object({
    */
   signupMailMxLookupTimeoutMs: z.coerce.number().int().nonnegative().max(10_000).default(1_500),
   betterAuthSecret: z.string().optional(),
+  /** The Better Auth secret being retired: still verifies session cookies and
+   * decrypts stored sign-in tokens, never signs or encrypts. Unset outside a
+   * rotation. */
+  betterAuthSecretPrevious: z.string().optional(),
+  /** Keep Better Auth on versioned secrets. Set from the first Better Auth
+   * rotation on and never unset: stored sign-in tokens written since then
+   * carry a secret version that the single-secret configuration can't read. */
+  betterAuthSecretVersioned: EnvBoolean.default(false),
   betterAuthAllowedHosts: z.string().default(""),
   betterAuthCookieDomain: z.string().optional(),
   /** Better Auth cookie name prefix; unset keeps Better Auth's default ("better-auth"). */
@@ -2719,11 +2740,34 @@ const SettingsSchema = z.object({
   managedAuthMicrosoftPrivateKey: z.string().optional(),
   managedAuthMicrosoftCertificateThumbprint: z.string().optional(),
   managedAuthMicrosoftClientSecret: z.string().optional(),
+  // Microsoft sign-in through a single-tenant app registration: the Entra
+  // tenant ID it is registered in. Unset signs in through `common`
+  // (multi-tenant app with personal accounts).
+  managedAuthMicrosoftTenantId: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u,
+      "OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID (a GUID, shown as Directory (tenant) ID on the app registration)",
+    )
+    .optional(),
+  // Offer Entra ID single sign-on to every organization instead of only
+  // those on the operator-only `enterprise` plan (self-hosted installs).
+  entraSsoForAllOrganizations: EnvBoolean.default(false),
   // Rolling browser login-slot compatibility. Repository/deployment default is
   // deliberately legacy; changing to broker is an operator-authorized rollout.
   allowedUserEmails: z
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
+    .optional(),
+  // While no account exists yet, email sign-up needs this code, so nobody who
+  // learns an allowed address and the URL can create that account first. The
+  // Helm self-host profile generates it. Unset asks for no code.
+  firstAccountSetupCode: z
+    .string()
+    .trim()
+    .min(16, "OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters")
     .optional(),
   managedAuthSessionSetMode: z.enum(["legacy", "dual", "broker"]).default("legacy"),
   // Owners and admins confirm admin changes in a browser session confirmed
@@ -2791,8 +2835,26 @@ const SettingsSchema = z.object({
   // method notices by email. "disabled" is an explicit operator choice for
   // deployments that provision accounts another way: nothing is ever sent, and
   // those deliveries settle as failed with errorClass "delivery_disabled".
-  managedEmailDelivery: z.enum(["resend", "disabled"]).default("resend"),
+  // "ses" sends through Amazon SES with the AWS SDK default credential chain
+  // (instance role, IRSA, Pod Identity), so no email key is stored.
+  managedEmailDelivery: z.enum(["resend", "ses", "disabled"]).default("resend"),
   resendApiKey: z.string().optional(),
+  // Amazon SES region for managed email ("ses" delivery only).
+  sesRegion: z
+    .string()
+    .regex(/^[a-z]{2}(-[a-z]+)+-\d+$/u, "must be an AWS region such as eu-west-1")
+    .optional(),
+  // SES endpoint override, such as a VPC interface endpoint URL.
+  sesEndpointUrl: z
+    .string()
+    .url()
+    .refine((value) => value.startsWith("https://"), "must be an https:// URL")
+    .optional(),
+  // Optional SES configuration set applied to every managed email.
+  sesConfigurationSet: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,64}$/u, "must be an SES configuration set name")
+    .optional(),
   emailFrom: z.string().default(DEFAULT_MANAGED_EMAIL_FROM),
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
@@ -6720,6 +6782,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     staticEntitlementsJson: optional("OPENGENI_STATIC_ENTITLEMENTS_JSON"),
     staticUsageLimitsJson: optional("OPENGENI_STATIC_USAGE_LIMITS_JSON"),
     delegationSecret: optional("OPENGENI_DELEGATION_SECRET"),
+    delegationSecretPrevious: optional("OPENGENI_DELEGATION_SECRET_PREVIOUS"),
     defaultFirstPartyMcpTools: optional("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS"),
     allowedFirstPartyMcpTools: optional("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS"),
     artifactMaterializerDeployed: optional("OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED"),
@@ -7105,6 +7168,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     sandboxLazyProvisionEnabled: optional("OPENGENI_SANDBOX_LAZY_PROVISION"),
     sandboxSelfhostedEnabled: optional("OPENGENI_SANDBOX_SELFHOSTED_ENABLED"),
+    awsRoleCredentialsEnabled: optional("OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED"),
     delegatedSignInAppActionChangesEnabled: optional(
       "OPENGENI_DELEGATED_SIGN_IN_APP_ACTION_CHANGES",
     ),
@@ -7306,6 +7370,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     gitCommitterEmail: optional("OPENGENI_GIT_COMMITTER_EMAIL"),
     githubAppManifestBaseUrl: optional("OPENGENI_GITHUB_APP_MANIFEST_BASE_URL"),
     githubAppManifestStateSecret: optional("OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET"),
+    githubAppManifestStateSecretPrevious: optional(
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+    ),
     githubAppId: optional("OPENGENI_GITHUB_APP_ID"),
     githubClientId: optional("OPENGENI_GITHUB_CLIENT_ID"),
     githubClientSecret: optional("OPENGENI_GITHUB_CLIENT_SECRET"),
@@ -7334,6 +7401,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     signupDisposableMailDomains: optional("OPENGENI_SIGNUP_DISPOSABLE_MAIL_DOMAINS"),
     signupMailMxLookupTimeoutMs: optional("OPENGENI_SIGNUP_MAIL_MX_LOOKUP_TIMEOUT_MS"),
     betterAuthSecret: optional("OPENGENI_BETTER_AUTH_SECRET"),
+    betterAuthSecretPrevious: optional("OPENGENI_BETTER_AUTH_SECRET_PREVIOUS"),
+    betterAuthSecretVersioned: optional("OPENGENI_BETTER_AUTH_SECRET_VERSIONED"),
     betterAuthAllowedHosts: optional("OPENGENI_BETTER_AUTH_ALLOWED_HOSTS"),
     betterAuthCookieDomain: optional("OPENGENI_BETTER_AUTH_COOKIE_DOMAIN"),
     betterAuthCookiePrefix: optional("OPENGENI_BETTER_AUTH_COOKIE_PREFIX"),
@@ -7355,10 +7424,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT",
     ),
     managedAuthMicrosoftClientSecret: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET"),
+    managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
+    entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
       source.OPENGENI_ALLOWED_USER_EMAILS === undefined
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
     aiProcessingConsentProviders: optional("OPENGENI_AI_PROCESSING_CONSENT_PROVIDERS")
@@ -7396,6 +7468,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     managedEmailDelivery: optional("OPENGENI_MANAGED_EMAIL_DELIVERY"),
     resendApiKey: optional("OPENGENI_RESEND_API_KEY"),
+    sesRegion: optional("OPENGENI_SES_REGION"),
+    sesEndpointUrl: optional("OPENGENI_SES_ENDPOINT_URL"),
+    sesConfigurationSet: optional("OPENGENI_SES_CONFIGURATION_SET"),
     emailFrom: optional("OPENGENI_EMAIL_FROM"),
     stripeSecretKey: optional("OPENGENI_STRIPE_SECRET_KEY"),
     stripeAccountDeletionOtherModeSecretKey: optional(
@@ -7614,6 +7689,75 @@ export function resolveFirstPartyDelegationSecret(settings: Settings): string | 
     (settings.environment === "local" || settings.environment === "test")
     ? LOCAL_FIRST_PARTY_DELEGATION_SECRET
     : undefined;
+}
+
+/**
+ * Every secret a delegated token, calling-workspace proof, frame grant or
+ * cursor may verify under: the signing secret first, then the explicit
+ * secret being retired (`OPENGENI_DELEGATION_SECRET_PREVIOUS`). Signers always
+ * use {@link resolveFirstPartyDelegationSecret}. Empty when nothing can verify.
+ */
+export function resolveFirstPartyDelegationVerificationSecrets(settings: Settings): string[] {
+  const current = resolveFirstPartyDelegationSecret(settings);
+  if (!current) return [];
+  const previous = settings.delegationSecret?.trim()
+    ? settings.delegationSecretPrevious?.trim()
+    : undefined;
+  return previous && previous !== current ? [current, previous] : [current];
+}
+
+/**
+ * Every Better Auth secret a session cookie, session-set CSRF token or stored
+ * sign-in token may verify or decrypt under: the current secret first, then
+ * the one being retired (`OPENGENI_BETTER_AUTH_SECRET_PREVIOUS`). Only the
+ * current secret signs or encrypts. Empty without a current secret.
+ */
+export function resolveBetterAuthVerificationSecrets(
+  settings: Pick<Settings, "betterAuthSecret" | "betterAuthSecretPrevious">,
+): string[] {
+  const current = settings.betterAuthSecret;
+  if (!current?.trim()) return [];
+  const previous = settings.betterAuthSecretPrevious;
+  return previous?.trim() && previous.trim() !== current.trim() ? [current, previous] : [current];
+}
+
+/** Rotation settings that can't work as configured, as human-readable problems. */
+export function signingSecretRotationIssues(settings: Settings): string[] {
+  const issues: string[] = [];
+  const pairs: Array<[string, string | undefined, string | undefined]> = [
+    ["OPENGENI_DELEGATION_SECRET", settings.delegationSecret, settings.delegationSecretPrevious],
+    ["OPENGENI_BETTER_AUTH_SECRET", settings.betterAuthSecret, settings.betterAuthSecretPrevious],
+    [
+      "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
+      settings.githubAppManifestStateSecret,
+      settings.githubAppManifestStateSecretPrevious,
+    ],
+  ];
+  for (const [name, current, previous] of pairs) {
+    if (!previous?.trim()) continue;
+    if (!current?.trim()) issues.push(`${name}_PREVIOUS requires ${name}`);
+    else if (previous.trim() === current.trim())
+      issues.push(`${name}_PREVIOUS must differ from ${name}`);
+  }
+  // Tokens Better Auth stores during a rotation carry a secret version; the
+  // single-secret configuration can't read them once the rotation ends.
+  if (settings.betterAuthSecretPrevious?.trim() && !settings.betterAuthSecretVersioned)
+    issues.push(
+      "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS requires OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true (keep it set after the rotation)",
+    );
+  // These fall back to the delegation secret when unset, so rotating it would
+  // silently invalidate every enrollment, stream and relay credential too.
+  if (settings.delegationSecretPrevious?.trim()) {
+    if (!settings.enrollmentSigningSecret?.trim())
+      issues.push(
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set to the delegation secret's value from before the rotation (a new value would invalidate every Connected Machine enrollment)",
+      );
+    if (!settings.streamTokenSecret?.trim())
+      issues.push(
+        "OPENGENI_STREAM_TOKEN_SECRET must be set to the delegation secret's value from before the rotation (a new value would invalidate every stream and relay credential)",
+      );
+  }
+  return issues;
 }
 
 export type FirstPartyMcpToolPolicy = {
@@ -14686,6 +14830,8 @@ function validateRecordingTranscriptionSettings(settings: Settings): void {
 
 function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = process.env): void {
   temporalConnectionOptions(settings);
+  const rotationIssues = signingSecretRotationIssues(settings);
+  if (rotationIssues.length > 0) throw new Error(rotationIssues.join("; "));
   localAllowedOriginEntries(settings.localAllowedOrigins);
   interactionViewerOriginEntries(settings.interactionViewerOrigins);
   landingOriginEntries(settings.landingOrigins);
@@ -14777,6 +14923,26 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       throw new Error(
         "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
       );
+    }
+    if (settings.managedEmailDelivery === "ses") {
+      if (settings.resendApiKey) {
+        throw new Error(
+          "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses",
+        );
+      }
+      if (!settings.sesRegion) {
+        throw new Error(
+          "OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses; set it to the AWS region where your sender identity is verified, for example eu-west-1",
+        );
+      }
+      if (
+        settings.emailFrom === DEFAULT_MANAGED_EMAIL_FROM &&
+        !["local", "test"].includes(settings.environment)
+      ) {
+        throw new Error(
+          'OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses; set it to a sender on an identity verified in Amazon SES, for example "Opengeni <opengeni@example.com>"',
+        );
+      }
     }
     if (!["local", "test"].includes(settings.environment) && !settings.environmentsEncryptionKey) {
       throw new Error(

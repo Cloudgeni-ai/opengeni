@@ -454,6 +454,10 @@ export type CodexRealtimeController = {
   prepareIncoming?(input: { callId: string; device: string }): Promise<void>;
   snapshot(): CodexRealtimeControllerSnapshot;
   subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
+  /**
+   * Start a call. Resolves once voice is live, or without connecting when
+   * `stop()` ended the start first: a cancelled start is not a failure.
+   */
   start(): Promise<void>;
   observeLifecycle(lifecycle: SessionRealtimeLifecycleProjection | null): Promise<void>;
   heartbeat(): Promise<void>;
@@ -575,6 +579,22 @@ export function createCodexRealtimeController(
   let lostOwnerExpiryTimer: unknown = null;
   let closed = false;
   let stopping = false;
+  // Counts the host's stop() and close() calls. A start that one of them cut
+  // short was cancelled, not failed: it ends quietly instead of rejecting.
+  let cancellations = 0;
+  // The microphone a starting call warms up while the server admits it.
+  // Closing browser resources (a stop, an end) abandons it, so a capture that
+  // completes after the stop is released instead of kept.
+  let startupMicrophone: AbortController | null = null;
+  // Signals a stop or close aborted. Their abort is the call ending, so a
+  // microphone wait they cut short is no microphone failure, also where the
+  // runtime's abort carries no reason (React Native).
+  const retiredSignals = new WeakSet<AbortSignal>();
+  const retire = (controller: AbortController | null, reason: string): void => {
+    if (!controller) return;
+    retiredSignals.add(controller.signal);
+    controller.abort(domException(reason, "AbortError"));
+  };
   let generation = 0;
   let reconnectAttempt = 0;
   let recoveryTerminal = false;
@@ -765,8 +785,10 @@ export function createCodexRealtimeController(
   const closeBrowserResources = (releaseMedia = true): void => {
     preparation?.abort.abort(domException("Realtime preparation retired", "AbortError"));
     preparation = null;
+    retire(startupMicrophone, "Realtime startup ended");
+    startupMicrophone = null;
     stopTimers();
-    pendingAbort?.abort(domException("Codex realtime browser owner closed", "AbortError"));
+    retire(pendingAbort, "Codex realtime browser owner closed");
     pendingAbort = null;
     pendingGeneration = null;
     closeActive();
@@ -856,6 +878,8 @@ export function createCodexRealtimeController(
   };
 
   const publishMicrophoneFailure = (error: unknown, signal: AbortSignal): unknown => {
+    // Stopping or closing aborts the capture on purpose; that is no failure.
+    if (closed || stopping || retiredSignals.has(signal)) return error;
     const microphoneError =
       error instanceof CodexRealtimeMicrophoneError
         ? error
@@ -1661,7 +1685,8 @@ export function createCodexRealtimeController(
     },
   ): Promise<void> => {
     try {
-      await controller.stop();
+      // The controller's own end, not the host's: it does not cancel a start.
+      await stopRealtime();
     } catch {
       // The lease is no longer extended; a failed graceful end lapses on its own.
       stopping = false;
@@ -1749,6 +1774,8 @@ export function createCodexRealtimeController(
       failureCode: null,
     });
     const microphoneWarmup = new AbortController();
+    startupMicrophone = microphoneWarmup;
+    const cancellation = cancellations;
     // Offer creation overlaps admission and microphone permission/capture.
     void prepare().catch(() => undefined);
     if (!incoming)
@@ -1757,11 +1784,15 @@ export function createCodexRealtimeController(
       await begin(record, false);
     } catch (error) {
       microphoneWarmup.abort(domException("Realtime startup failed", "AbortError"));
+      // The host stopped or closed the call while it was starting. That stop
+      // ends the server's call and releases the media itself; what the
+      // startup threw is only its own abort, not a reason the call failed.
+      if (cancellations !== cancellation) return;
       closeBrowserResources(false);
       const refusal = codexRealtimeRefusal(error);
       const failedMode = state.mode as SessionRealtimeMode | null;
       if (failedMode?.state === "preparing") {
-        await controller.stop().catch(() => undefined);
+        await stopRealtime().catch(() => undefined);
         incoming = null;
       } else if (failedMode?.state === "active") {
         await handleConnectionFailure(error, "reconnect", false);
@@ -1791,6 +1822,81 @@ export function createCodexRealtimeController(
     } finally {
       // A start that ended without connecting must not finish acquiring later.
       if (!active) microphoneWarmup.abort(domException("Realtime startup ended", "AbortError"));
+      if (startupMicrophone === microphoneWarmup) startupMicrophone = null;
+    }
+  };
+
+  const stopRealtime = async (): Promise<void> => {
+    const currentOwner = owner;
+    if (!currentOwner || !state.mode) {
+      if (state.status !== "lost_owner") transitionEnded();
+      return;
+    }
+    stopping = true;
+    publish({
+      status: "stopping",
+      diagnostic: diagnostic("terminal_stop", "Stopping realtime and releasing media", false),
+      error: null,
+    });
+    stopTimers();
+    retire(pendingAbort, "Realtime stopped");
+    pendingGeneration = null;
+    const retiredTask = connectionTask;
+    connectionTask = null;
+    void retiredTask?.catch(() => undefined);
+    try {
+      await active?.transport.drain?.();
+      await active?.bridge.sealAndFlush();
+      closeBrowserResources();
+      let current = state.mode;
+      if (!current) throw new Error("Codex realtime mode disappeared while stopping");
+      let response: SessionRealtimeMutationResponse;
+      try {
+        response = await exclusive(
+          async () =>
+            await options.client.endSessionRealtime(
+              options.workspaceId,
+              options.sessionId,
+              current.id,
+              {
+                browserInstanceId: currentOwner.browserInstanceId,
+                ownerKey: currentOwner.ownerKey,
+                expectedVersion: current.version,
+                reason: "user_stop",
+              },
+            ),
+        );
+      } catch (error) {
+        if (!(error instanceof OpenGeniApiError) || error.status !== 409) throw error;
+        const reconciled = await begin(currentOwner, true, false);
+        if (!reconciled || reconciled.state === "ended") return;
+        current = reconciled;
+        response = await exclusive(
+          async () =>
+            await options.client.endSessionRealtime(
+              options.workspaceId,
+              options.sessionId,
+              current.id,
+              {
+                browserInstanceId: currentOwner.browserInstanceId,
+                ownerKey: currentOwner.ownerKey,
+                expectedVersion: current.version,
+                reason: "user_stop",
+              },
+            ),
+        );
+      }
+      if (response.mode.state === "ended") transitionEnded("Realtime stopped by this browser");
+    } catch (error) {
+      stopping = false;
+      owner = currentOwner;
+      startActiveIntervals();
+      publish({
+        status: "recovering",
+        diagnostic: diagnostic("terminal_stop", safeError(error), true),
+        error: safeError(error),
+      });
+      throw error;
     }
   };
 
@@ -1976,79 +2082,11 @@ export function createCodexRealtimeController(
     setInputMuted,
     setOutputMuted,
     stop: async () => {
-      const currentOwner = owner;
-      if (!currentOwner || !state.mode) {
-        if (state.status !== "lost_owner") transitionEnded();
-        return;
-      }
-      stopping = true;
-      publish({
-        status: "stopping",
-        diagnostic: diagnostic("terminal_stop", "Stopping realtime and releasing media", false),
-        error: null,
-      });
-      stopTimers();
-      pendingAbort?.abort(domException("Realtime stopped", "AbortError"));
-      pendingGeneration = null;
-      const retiredTask = connectionTask;
-      connectionTask = null;
-      void retiredTask?.catch(() => undefined);
-      try {
-        await active?.transport.drain?.();
-        await active?.bridge.sealAndFlush();
-        closeBrowserResources();
-        let current = state.mode;
-        if (!current) throw new Error("Codex realtime mode disappeared while stopping");
-        let response: SessionRealtimeMutationResponse;
-        try {
-          response = await exclusive(
-            async () =>
-              await options.client.endSessionRealtime(
-                options.workspaceId,
-                options.sessionId,
-                current.id,
-                {
-                  browserInstanceId: currentOwner.browserInstanceId,
-                  ownerKey: currentOwner.ownerKey,
-                  expectedVersion: current.version,
-                  reason: "user_stop",
-                },
-              ),
-          );
-        } catch (error) {
-          if (!(error instanceof OpenGeniApiError) || error.status !== 409) throw error;
-          const reconciled = await begin(currentOwner, true, false);
-          if (!reconciled || reconciled.state === "ended") return;
-          current = reconciled;
-          response = await exclusive(
-            async () =>
-              await options.client.endSessionRealtime(
-                options.workspaceId,
-                options.sessionId,
-                current.id,
-                {
-                  browserInstanceId: currentOwner.browserInstanceId,
-                  ownerKey: currentOwner.ownerKey,
-                  expectedVersion: current.version,
-                  reason: "user_stop",
-                },
-              ),
-          );
-        }
-        if (response.mode.state === "ended") transitionEnded("Realtime stopped by this browser");
-      } catch (error) {
-        stopping = false;
-        owner = currentOwner;
-        startActiveIntervals();
-        publish({
-          status: "recovering",
-          diagnostic: diagnostic("terminal_stop", safeError(error), true),
-          error: safeError(error),
-        });
-        throw error;
-      }
+      cancellations += 1;
+      await stopRealtime();
     },
     close: () => {
+      cancellations += 1;
       if (state.mode?.state === "preparing" && owner) {
         void options.client
           .endSessionRealtime(options.workspaceId, options.sessionId, state.mode.id, {

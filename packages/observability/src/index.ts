@@ -554,6 +554,14 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["callerCorrelationId", /^turn_[0-9a-f]{32}$/],
   ["callerCredentialKey", /^cred_[0-9a-f]{32}$/],
   ["callerAgent", /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/],
+  // A request's delegated bearer (apps/api delegatedRequestLogAttributes): its
+  // signed principal kind, which Opengeni minter's subject prefix it carries,
+  // its envelope, and which delegation secret verified it (current or one
+  // being retired). Closed values only. Log only, never a metric label.
+  ["delegatedPrincipalKind", /^(?:human_session|agent_attempt|service)$/],
+  ["delegatedMintedBy", /^(?:worker|sandbox|site|service|user|other)$/],
+  ["delegatedEnvelope", /^(?:standard|service_initiator|developer_setup)$/],
+  ["delegatedKey", /^(?:current|previous|none)$/],
   // Which target a refused request named (apps/api rejectedTargetLogAttributes):
   // domain-separated hashes of the request path and of its workspace id, so
   // one target refused many times can be told from many targets. Never the
@@ -2507,7 +2515,9 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(emailProvider === "resend" || emailProvider === "ses" || emailProvider === "none"
+      ? { emailProvider }
+      : {}),
     ...(typeof providerErrorName === "string" &&
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }

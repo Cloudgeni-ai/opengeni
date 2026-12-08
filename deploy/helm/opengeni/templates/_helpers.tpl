@@ -37,6 +37,80 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
+publicUrl without a trailing slash, or "". Fails with the setting to fix when
+it is not an http(s) origin.
+*/}}
+{{- define "opengeni.publicUrl" -}}
+{{- $url := trimSuffix "/" (toString (.Values.publicUrl | default "")) -}}
+{{- if $url -}}
+{{- $parsed := urlParse $url -}}
+{{- if or (not (has $parsed.scheme (list "http" "https"))) (not $parsed.hostname) $parsed.path $parsed.query $parsed.fragment $parsed.userinfo -}}
+{{- fail (printf "publicUrl must be the address people open, with no path, for example https://opengeni.example.com (it is %q)" $url) -}}
+{{- end -}}
+{{- end -}}
+{{- $url -}}
+{{- end -}}
+
+{{/*
+The Ingress hosts as JSON. With publicUrl, one host for that address with the
+routes of ingress.hosts plus the built-in services that browsers and Connected
+Machines reach there; otherwise ingress.hosts as given.
+*/}}
+{{- define "opengeni.ingressHosts" -}}
+{{- $url := include "opengeni.publicUrl" . -}}
+{{- if and $url .Values.ingress.enabled -}}
+{{- $hostNames := dict -}}
+{{- range .Values.ingress.hosts -}}
+{{- if .host -}}
+{{- $_ := set $hostNames (toString .host) true -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len $hostNames) 1 -}}
+{{- fail (printf "publicUrl serves every route on one host, but ingress.hosts names %d hosts (%s). Unset publicUrl and set config.OPENGENI_PUBLIC_BASE_URL and the service URLs yourself, or list one host." (len $hostNames) (keys $hostNames | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- $paths := list -}}
+{{- $seen := dict -}}
+{{- range .Values.ingress.hosts -}}
+{{- range .paths -}}
+{{- if not (hasKey $seen (toString .path)) -}}
+{{- $_ := set $seen (toString .path) true -}}
+{{- $paths = append $paths . -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $extra := list -}}
+{{- if and .Values.garage.enabled (not .Values.garage.publicEndpoint) -}}
+{{- $extra = append $extra (dict "path" (printf "/%s" .Values.garage.bucket) "pathType" "Prefix" "service" "garage" "portName" "api") -}}
+{{- end -}}
+{{- if and .Values.relay.enabled (not .Values.selfhosted.relayUrl) -}}
+{{- $extra = append $extra (dict "path" "/stream" "pathType" "Prefix" "service" "relay" "portName" "wss") -}}
+{{- end -}}
+{{- if and .Values.selfhosted.enabled .Values.nats.enabled .Values.nats.authCallout.enabled (not .Values.selfhosted.natsUrl) -}}
+{{- $extra = append $extra (dict "path" "/nats" "pathType" "Prefix" "service" "nats" "portName" "websocket") -}}
+{{- end -}}
+{{- range $extra -}}
+{{- if not (hasKey $seen .path) -}}
+{{- $_ := set $seen .path true -}}
+{{- $paths = append $paths . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (list (dict "host" (urlParse $url).hostname "paths" $paths)) -}}
+{{- else -}}
+{{- toJson (.Values.ingress.hosts | default list) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* ingress.tls as JSON; with an https publicUrl and no ingress.tls, a certificate in <release>-tls. */}}
+{{- define "opengeni.ingressTls" -}}
+{{- $url := include "opengeni.publicUrl" . -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.tls) (hasPrefix "https://" $url) -}}
+{{- toJson (list (dict "hosts" (list (urlParse $url).hostname) "secretName" (printf "%s-tls" (include "opengeni.fullname" .)))) -}}
+{{- else -}}
+{{- toJson (.Values.ingress.tls | default list) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 "true" when control workers convert document/presentation exports to PDF: an
 explicit config.OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED (read like the
 config's own booleans) wins, else it follows the materializer and the workers.
@@ -181,6 +255,8 @@ config's own booleans) wins, else it follows the materializer and the workers.
 {{- define "opengeni.garageEndpoint" -}}
 {{- if .Values.garage.publicEndpoint -}}
 {{- .Values.garage.publicEndpoint -}}
+{{- else if and .Values.ingress.enabled (include "opengeni.publicUrl" .) -}}
+{{- include "opengeni.publicUrl" . -}}
 {{- else -}}
 {{- printf "http://%s-garage:%d" (include "opengeni.fullname" .) (.Values.garage.service.apiPort | int) -}}
 {{- end -}}

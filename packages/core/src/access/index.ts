@@ -1,4 +1,4 @@
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import {
   ExternalActorSelection,
   ExternalActorAttribution,
@@ -3072,11 +3072,11 @@ async function delegatedAccessContext(
   mode: "local" | "configured" | "managed",
   token = bearerToken(c),
 ): Promise<AccessContext | null> {
-  const delegationSecret = resolveFirstPartyDelegationSecret(deps.settings);
-  if (!token || !delegationSecret) {
+  const delegationSecrets = resolveFirstPartyDelegationVerificationSecrets(deps.settings);
+  if (!token || delegationSecrets.length === 0) {
     return null;
   }
-  const payload = await verifyDelegatedAccessToken(delegationSecret, token);
+  const payload = await verifyDelegatedAccessToken(delegationSecrets, token);
   if (!payload) {
     return null;
   }

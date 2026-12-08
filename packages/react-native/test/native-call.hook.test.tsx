@@ -298,6 +298,117 @@ describe("native realtime call", () => {
     expect(hook.result.current.phase).toBe("idle");
   });
 
+  describe("ending a call while it is still starting", () => {
+    // React Native has no DOMException: its abort errors are plain errors.
+    const saved = Object.getOwnPropertyDescriptor(globalThis, "DOMException");
+    const withoutDomException = async (run: () => Promise<void>) => {
+      Reflect.deleteProperty(globalThis, "DOMException");
+      try {
+        await run();
+      } finally {
+        if (saved) Object.defineProperty(globalThis, "DOMException", saved);
+      }
+    };
+    const abortError = () => Object.assign(new Error("Realtime stopped"), { name: "AbortError" });
+
+    test("voice still connecting: the start ends quietly, not as a failed call", async () =>
+      await withoutDomException(async () => {
+        const { voice, system, hook } = await setup();
+        let rejectStart!: (error: unknown) => void;
+        voice.realtime.start = async () =>
+          await new Promise<void>((_resolve, reject) => {
+            rejectStart = reject;
+          });
+        // Whatever the stop leaves the start with, an abort included.
+        voice.realtime.stop = async () => {
+          voice.log.push("realtime.stop");
+          rejectStart(abortError());
+        };
+        await hook.rerender({ ...voice.realtime });
+        let starting!: Promise<void>;
+        await act(async () => {
+          starting = hook.result.current.start();
+        });
+        expect(hook.result.current.phase).toBe("connecting");
+        await act(async () => await hook.result.current.end());
+        await act(async () => await expect(starting).resolves.toBeUndefined());
+        expect(voice.log).toContain("realtime.stop");
+        expect(system.log.filter((entry) => entry.startsWith("call.end"))).toEqual([
+          "call.end:ended",
+        ]);
+        expect(hook.result.current.error).toBeNull();
+        expect(hook.result.current.phase).toBe("idle");
+      }));
+
+    test("hung up on the system call screen while voice connects: no failure either", async () =>
+      await withoutDomException(async () => {
+        const { voice, system, hook } = await setup();
+        let rejectStart!: (error: unknown) => void;
+        voice.realtime.start = async () =>
+          await new Promise<void>((_resolve, reject) => {
+            rejectStart = reject;
+          });
+        voice.realtime.stop = async () => {
+          voice.log.push("realtime.stop");
+          rejectStart(abortError());
+        };
+        await hook.rerender({ ...voice.realtime });
+        let starting!: Promise<void>;
+        await act(async () => {
+          starting = hook.result.current.start();
+        });
+        await act(async () => system.emit({ type: "ended", callId: system.callId() }));
+        await act(async () => await expect(starting).resolves.toBeUndefined());
+        expect(voice.log).toContain("realtime.stop");
+        expect(system.log).not.toContain("call.end:failed");
+        expect(hook.result.current.error).toBeNull();
+        expect(hook.result.current.phase).toBe("idle");
+      }));
+
+    test("the system still reporting the call: it is hung up, and voice never starts", async () => {
+      const { voice, system, hook } = await setup();
+      let reported!: () => void;
+      const original = system.call.startCall;
+      system.call.startCall = async (input) => {
+        await original(input);
+        await new Promise<void>((resolve) => {
+          reported = resolve;
+        });
+      };
+      await hook.rerender({ ...voice.realtime });
+      let starting!: Promise<void>;
+      await act(async () => {
+        starting = hook.result.current.start();
+      });
+      await act(async () => await hook.result.current.end());
+      await act(async () => {
+        reported();
+        await starting;
+      });
+      // The end came before the system showed the call; it is ended once shown.
+      expect(system.log.filter((entry) => entry.startsWith("call.end"))).toEqual([
+        "call.end:ended",
+      ]);
+      expect(voice.log).not.toContain("realtime.start");
+      expect(hook.result.current.error).toBeNull();
+      expect(hook.result.current.phase).toBe("idle");
+    });
+
+    test("a real failure while connecting still fails the call", async () => {
+      const { voice, system, hook } = await setup();
+      const failure = new Error("Voice is unavailable for this session");
+      voice.realtime.start = async () => {
+        throw failure;
+      };
+      await hook.rerender({ ...voice.realtime });
+      await act(async () => {
+        await expect(hook.result.current.start()).rejects.toBe(failure);
+      });
+      expect(system.log).toContain("call.end:failed");
+      expect(hook.result.current.phase).toBe("failed");
+    });
+  });
+
   test("mute is mirrored between the app and the system call", async () => {
     const { voice, system, hook, status } = await setup();
     await act(async () => await hook.result.current.start());

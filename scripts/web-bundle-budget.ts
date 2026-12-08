@@ -100,7 +100,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-    measured: { raw: 2_858_075, gzip: 803_522, files: 100 },
+    // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
+    // inline credit rows (#8603).
+    measured: { raw: 2_879_728, gzip: 812_250, files: 102 },
   },
 ];
 

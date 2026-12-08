@@ -26,6 +26,7 @@ import { listWorkspaceBackgroundCommandsInScope } from "./session-background-com
 import { makeConnectedStopsOfConnectionDue } from "./session-background-commands";
 import { automationRunPresentation } from "./automation-run-presentation";
 import { resolveSessionAppActionAuthority } from "./session-admin-access";
+import { sessionActivityAtSql } from "./session-activity-sql";
 export * from "./site-session-access";
 export * from "./app-sync";
 export * from "./app-webhooks";
@@ -1585,6 +1586,7 @@ export {
   consumeIntegrationOAuthPendingState,
 } from "./integration-oauth-pending-states";
 export * from "./workspace-integrations";
+export * from "./workspace-aws-roles";
 export * from "./native-push";
 export * from "./agent-calls";
 export * from "./inbox";
@@ -4428,6 +4430,14 @@ export async function getManagedUserByEmail(db: Database, email: string): Promis
     select id from auth_users where lower(email) = lower(${email}) limit 1
   `);
   return (rows as unknown as Array<{ id?: string }>)[0]?.id ?? null;
+}
+
+/** True once any managed account exists (the first-account setup code). */
+export async function managedAccountsExist(db: Database): Promise<boolean> {
+  const rows = await db.execute(sql<{ present: boolean }>`
+    select exists (select 1 from auth_users) as present
+  `);
+  return (rows as unknown as Array<{ present?: boolean }>)[0]?.present === true;
 }
 
 /**
@@ -35230,9 +35240,17 @@ export async function getInitializedSessionCreateReplay(
       const grouped = await sessionMcpServerMetadataForSessions(scopedDb, input.workspaceId, [
         existing.id,
       ]);
+      const [canonicalExisting] = await canonicalSessionRowsFromEventCursors(
+        scopedDb,
+        input.workspaceId,
+        [existing],
+      );
+      if (!canonicalExisting) {
+        throw new Error(`Session event cursor missing for session ${existing.id}`);
+      }
       const session = await mapSessionWithControl(
         scopedDb,
-        existing,
+        canonicalExisting,
         grouped.get(existing.id) ?? [],
       );
       if (!createdEvent) {
@@ -37588,6 +37606,7 @@ export function currentSessionInputWaitTurnsQuery(
  * Public sequence remains cursor-authoritative. Attention has its own derived
  * meaningful frontier; raw deltas and housekeeping must not create unread dots.
  * The compatibility column may lag raw deltas but cannot lead the durable cursor.
+ * Activity (updatedAt, activityXid) is cursor-authoritative too (1878).
  */
 async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   db: Database,
@@ -37604,6 +37623,8 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
       sessionId: schema.sessionEventCursors.sessionId,
       lastSequence: schema.sessionEventCursors.lastSequence,
       meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
+      activityAt: schema.sessionEventCursors.activityAt,
+      activityXid: schema.sessionEventCursors.activityXid,
     })
     .from(schema.sessionEventCursors)
     .where(
@@ -37615,7 +37636,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   const cursorBySessionId = new Map(cursors.map((cursor) => [cursor.sessionId, cursor]));
   const handledFailures = await sessionIdsWithHandledFailure(db, workspaceId, rows);
   const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
-  const canonical = (await withCurrentSessionInputWait(db, workspaceId, rows)).map((row) => {
+  const active = rows.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
     if (
       !cursor ||
@@ -37627,8 +37648,14 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
     }
     return {
       ...row,
+      ...sessionActivityFromEventCursor(cursor, row),
       lastSequence: cursor.lastSequence,
       meaningfulSequence: cursor.meaningfulSequence,
+    };
+  });
+  const canonical = (await withCurrentSessionInputWait(db, workspaceId, active)).map((row) => {
+    return {
+      ...row,
       ...(handledFailures.has(row.id) ? { failureHandled: true } : {}),
       ...(questionsWithAgent.has(row.id) ? { questionWithAgent: true } : {}),
     };
@@ -37636,6 +37663,21 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   return includeEffectivePolicy
     ? withEffectiveSessionPolicy(db, workspaceId, canonical)
     : canonical;
+}
+
+/**
+ * The session's activity as its event cursor records it (1878). Event appends
+ * stamp the cursor, and a sessions trigger copies every other activity change,
+ * so the cursor is never behind sessions.updated_at; the session row is the
+ * fallback only for a cursor written by a release before 1878.
+ */
+function sessionActivityFromEventCursor(
+  cursor: { activityAt: Date | null; activityXid: string | null },
+  session: { updatedAt: Date; activityXid: string },
+): { updatedAt: Date; activityXid: string } {
+  return cursor.activityAt && cursor.activityXid
+    ? { updatedAt: cursor.activityAt, activityXid: cursor.activityXid }
+    : { updatedAt: session.updatedAt, activityXid: session.activityXid };
 }
 
 function mapSessionAttention(
@@ -38631,7 +38673,6 @@ async function sessionListTotalsInScope(
         ${schema.sessions.awaitingConnectionSince} as awaiting_connection_since,
         ${schema.sessions.siteId} as site_id,
         ${schema.sessions.siteAccessRootId} is not null as site_conversation,
-        ${schema.sessions.updatedAt} as updated_at,
         ${schema.sessions.createdAt} as created_at,
         ${schema.sessions.metadata}->'_opengeniSiteOrigin'->>'title' as origin_title,
         ${sessionRelatedListScope(options.authorizationScope)} as related,
@@ -38710,7 +38751,7 @@ async function sessionListTotalsInScope(
     ), measured as (
       select nodes.*,
         root.site_conversation as root_site_conversation, root.site_id as root_site_id,
-        root.updated_at as root_updated_at, root.created_at as root_created_at,
+        root.created_at as root_created_at,
         root.origin_title as root_origin_title,
         cursor.last_meaningful_sequence > nodes.acknowledged_sequence as unread,
         -- Probed only for unread failures, the only ones it changes.
@@ -38783,8 +38824,10 @@ async function sessionListTotalsInScope(
       from measured group by channel_id
     ), site_conv as (
       -- Site conversations nest under their Site's row in their own project.
-      -- Pinned ones live with pins.
-      select root.*, root.channel_id as row_channel_id
+      -- Pinned ones live with pins. Activity is read only for these rows, from
+      -- the event cursor (1878), never for every listed or archived root.
+      select root.*, root.channel_id as row_channel_id,
+        ${sessionActivityAtSql(sql`root.id`)} as updated_at
       from roots root
       where ${
         withSiteRows
@@ -39128,8 +39171,16 @@ function sessionFilters(
       eq(schema.sessions.createdBySubjectId, options.createdBy.subjectId),
     );
   }
-  if (options.updatedFrom) filters.push(gte(schema.sessions.updatedAt, options.updatedFrom));
-  if (options.updatedBefore) filters.push(lt(schema.sessions.updatedAt, options.updatedBefore));
+  if (options.updatedFrom) {
+    filters.push(
+      sql`${sessionActivityAtSql(schema.sessions.id)} >= ${options.updatedFrom.toISOString()}::timestamptz`,
+    );
+  }
+  if (options.updatedBefore) {
+    filters.push(
+      sql`${sessionActivityAtSql(schema.sessions.id)} < ${options.updatedBefore.toISOString()}::timestamptz`,
+    );
+  }
   if (options.createdFrom) filters.push(gte(schema.sessions.createdAt, options.createdFrom));
   if (options.createdBefore) filters.push(lt(schema.sessions.createdAt, options.createdBefore));
   if (options.scopeSubjectId) {
@@ -39876,7 +39927,7 @@ async function readSessionListForSubject(
               ? schema.sessions.createdAt
               : sortBy === "archivedAt"
                 ? archiveSortAt
-                : schema.sessions.updatedAt;
+                : schema.sessionEventCursors.activityAt;
         const exactOrdinarySortAt =
           sortBy === "name"
             ? sql<string>`${ordinarySortAt}`
@@ -39889,8 +39940,18 @@ async function readSessionListForSubject(
           sortBy === "name"
             ? [asc(ordinarySortAt), asc(schema.sessions.id)]
             : sortBy === "updatedAt"
-              ? [desc(schema.sessions.activityXid), desc(ordinarySortAt), desc(schema.sessions.id)]
+              ? [
+                  desc(schema.sessionEventCursors.activityXid),
+                  desc(ordinarySortAt),
+                  desc(schema.sessionEventCursors.sessionId),
+                ]
               : [desc(ordinarySortAt), desc(schema.sessions.id)];
+        // Activity lives on the compact event cursor row (1878); every ordinary
+        // page joins it, ordering by its (workspace, activity) index.
+        const eventCursorJoin = and(
+          eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+          eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+        );
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40068,6 +40129,7 @@ async function readSessionListForSubject(
               archiveAt: exactArchiveSortAt,
             })
             .from(schema.sessions)
+            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
             .leftJoin(
               schema.sessionPins,
               and(
@@ -40124,7 +40186,7 @@ async function readSessionListForSubject(
             : undefined;
           const cursorPredicate =
             sortBy === "updatedAt" && cursor
-              ? sql`(${schema.sessions.activityXid}, ${schema.sessions.updatedAt}, ${schema.sessions.id})
+              ? sql`(${schema.sessionEventCursors.activityXid}, ${schema.sessionEventCursors.activityAt}, ${schema.sessionEventCursors.sessionId})
                 < (${cursor.sortXid ?? "0"}::xid8, ${cursor.sortAt}::timestamptz, ${cursor.id}::uuid)`
               : timestampCursorPredicate;
           const ordinaryIdRows = await tx
@@ -40134,9 +40196,10 @@ async function readSessionListForSubject(
               pin: schema.sessionPins,
               sortAt: exactOrdinarySortAt,
               archiveAt: exactArchiveSortAt,
-              sortXid: sql<string>`${schema.sessions.activityXid}::text`,
+              sortXid: sql<string>`${schema.sessionEventCursors.activityXid}::text`,
             })
             .from(schema.sessions)
+            .innerJoin(schema.sessionEventCursors, eventCursorJoin)
             .leftJoin(
               schema.sessionPins,
               and(
@@ -40585,6 +40648,7 @@ export async function getSessionForSubject(
     const [session] = await withCurrentSessionInputWait(scopedDb, workspaceId, [
       {
         ...row.session,
+        ...sessionActivityFromEventCursor(row.cursor, row.session),
         lastSequence: row.cursor.lastSequence,
         meaningfulSequence: row.cursor.lastMeaningfulSequence,
         ...(handledFailure ? { failureHandled: true } : {}),
@@ -41391,7 +41455,7 @@ async function selectSessionDiscoveryPageRows(
   }
   if (options.filters.recentHours !== null) {
     authorizationFilters.push(
-      sql`${schema.sessions.updatedAt} >= ${options.snapshotAt}::text::timestamptz
+      sql`${schema.sessionEventCursors.activityAt} >= ${options.snapshotAt}::text::timestamptz
         - (${options.filters.recentHours}::integer * interval '1 hour')`,
     );
   }
@@ -41416,12 +41480,12 @@ async function selectSessionDiscoveryPageRows(
     options.orderBy === "createdAt"
       ? sql`${schema.sessions.createdAt} <= ${options.snapshotAt}::text::timestamptz`
       : options.orderBy === "relevance"
-        ? sql`${schema.sessions.activityXid} < (select watermark from activity_window)`
+        ? sql`${schema.sessionEventCursors.activityXid} < (select watermark from activity_window)`
         : sql`true`,
   );
   if (options.updatedAfter !== null) {
     authorizationFilters.push(
-      sql`${schema.sessions.activityXid} >= ${decodeActivityXid(options.updatedAfter)}::xid8`,
+      sql`${schema.sessionEventCursors.activityXid} >= ${decodeActivityXid(options.updatedAfter)}::xid8`,
     );
   }
   const authorizedPredicate = and(...authorizationFilters) ?? sql`false`;
@@ -41722,9 +41786,12 @@ async function selectSessionDiscoveryPageRows(
           ${schema.sessions.nestedAgentDepth} as nested_agent_depth,
           ${schema.sessions.status} as status,
           ${schema.sessions.createdAt} as created_at,
-          ${schema.sessions.updatedAt} as updated_at,
-          ${schema.sessions.activityXid} as activity_xid
+          ${schema.sessionEventCursors.activityAt} as updated_at,
+          ${schema.sessionEventCursors.activityXid} as activity_xid
         from ${schema.sessions}
+        join ${schema.sessionEventCursors}
+          on ${schema.sessionEventCursors.workspaceId} = ${schema.sessions.workspaceId}
+          and ${schema.sessionEventCursors.sessionId} = ${schema.sessions.id}
         where ${authorizedPredicate}
       ),
       subject_scoped_sessions as materialized (
@@ -42988,8 +43055,8 @@ export async function readSessionEventStorageGapEnd(
             where e.workspace_id = ${workspaceId}::uuid
               and e.session_id = ${sessionId}::uuid
               and e.sequence > ${after}) as next,
-          (select s.last_sequence from sessions s
-            where s.workspace_id = ${workspaceId}::uuid and s.id = ${sessionId}::uuid) as last`,
+          (select c.last_sequence from session_event_cursors c
+            where c.workspace_id = ${workspaceId}::uuid and c.session_id = ${sessionId}::uuid) as last`,
     );
     const next = row?.next === null || row?.next === undefined ? null : Number(row.next);
     const last = row?.last === null || row?.last === undefined ? after : Number(row.last);
@@ -53916,38 +53983,30 @@ async function recomputeAndStampLease(
   leaseTtlMs: number,
   setLiveness: SandboxLeaseLiveness | null,
 ): Promise<LeaseRow> {
-  const counts = await tx.execute<{
-    total: number;
-    turns: number;
-    viewers: number;
-    untracked_writers: number;
-  }>(sql`
-    select count(*)::int as total,
-           count(*) filter (where kind = 'turn')::int   as turns,
-           count(*) filter (where kind = 'viewer')::int as viewers,
-           count(*) filter (where kind in ('viewer', 'interaction'))::int as untracked_writers
-    from sandbox_lease_holders where lease_id = ${leaseId}
-  `);
-  const c = counts[0]!;
   const updated = await tx.execute<LeaseRow>(sql`
+    with counts as (
+      select count(*)::int as total,
+             count(*) filter (where kind = 'turn')::int as turns,
+             count(*) filter (where kind = 'viewer')::int as viewers,
+             count(*) filter (where kind in ('viewer', 'interaction'))::int as untracked_writers
+      from sandbox_lease_holders where lease_id = ${leaseId}
+    )
     update sandbox_leases set
-      refcount       = ${c.total},
-      turn_holders   = ${c.turns},
-      viewer_holders = ${c.viewers},
+      refcount       = counts.total,
+      turn_holders   = counts.turns,
+      viewer_holders = counts.viewers,
       -- A viewer or interaction can write /workspace without a generation
       -- admission. Remember the earliest such attach until a capture taken
       -- with none attached covers it, so a writer that detached before the
       -- next capture still leaves the box dirty.
-      ${
-        c.untracked_writers > 0
-          ? sql`untracked_writer_since = coalesce(untracked_writer_since, now()),`
-          : sql``
-      }
+      untracked_writer_since = case when counts.untracked_writers > 0
+        then coalesce(untracked_writer_since, now()) else untracked_writer_since end,
       expires_at     = now() + (${String(leaseTtlMs)} || ' milliseconds')::interval,
       ${setLiveness ? sql`liveness = ${setLiveness},` : sql``}
       updated_at     = now()
-    where id = ${leaseId}
-    returning *
+    from counts
+    where sandbox_leases.id = ${leaseId}
+    returning sandbox_leases.*
   `);
   return updated[0]!;
 }
@@ -54029,7 +54088,7 @@ async function lockSandboxLeaseAdmission(
 }
 
 // §4.1 — the get-or-create critical section. ONE transaction:
-// insert-or-nothing -> SELECT … FOR UPDATE (block, not skip) -> branch -> bump.
+// lock the existing lease (or materialize it under the absent-row fence) -> branch -> bump.
 // The single most load-bearing function: the sole double-spawn guard.
 async function acquireLeaseOnce(
   db: Database,
@@ -54064,26 +54123,11 @@ async function acquireLeaseOnce(
         const tx = txRaw as unknown as Database;
         const image = input.image ?? null;
         const rigVersionId = input.rigVersionId ?? null;
-        await lockSandboxLeaseAdmission(tx, workspaceId, sandboxGroupId);
-        // (1) Materialize the singleton row if absent. ON CONFLICT DO NOTHING + the
-        // unique index = idempotent under a race; concurrent inserts collapse to
-        // one row. expires_at seeded so a never-warmed cold row has a valid TTL. The
-        // image (B3) + rig version (M3) are stamped on the cold-create so a fresh box
-        // records what it will be built on; a conflict on an EXISTING live box is
-        // handled below.
-        await tx.execute(sql`
-        insert into sandbox_leases
-          (account_id, workspace_id, sandbox_group_id, liveness, backend, os, image, rig_version_id, expires_at)
-        values
-          (${accountId}, ${workspaceId}, ${sandboxGroupId}, 'cold', ${backend}, ${os}, ${image}, ${rigVersionId},
-           now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval)
-        on conflict (workspace_id, sandbox_group_id) do nothing
-      `);
-
-        // (2) Serialize ALL concurrent arrivals on this group's row. Plain FOR
-        // UPDATE (block, do NOT skip) — unlike concurrent enrollment scans,
-        // because we WANT the loser to block then attach, not skip and lose.
-        const rows = await tx.execute<LeaseRow>(sql`
+        // The existing lease is the serialization point for all lifecycle and
+        // holder changes. Do not take the admission advisory lock while waiting
+        // for this tuple: recovery acquires the advisory lock before the tuple.
+        const lockExistingLease = () =>
+          tx.execute<LeaseRow>(sql`
         select lease.*,
           case
             when lease.archive_capture_deadline_at is null then null
@@ -54099,8 +54143,26 @@ async function acquireLeaseOnce(
           and lease.sandbox_group_id = ${sandboxGroupId}
         for update
       `);
-        const row = rows[0];
-        if (!row) throw new Error(`Lease row vanished post-insert: ${sandboxGroupId}`);
+        let [row] = await lockExistingLease();
+        if (!row) {
+          // No tuple was locked. The advisory fence covers the absent-row race
+          // with other materializers and recovery decisions. Re-read under
+          // that fence: every materializer, including older binaries, takes
+          // it before inserting. The row lock also fences archival deletion.
+          await lockSandboxLeaseAdmission(tx, workspaceId, sandboxGroupId);
+          [row] = await lockExistingLease();
+          if (!row) {
+            [row] = await tx.execute<LeaseRow>(sql`
+            insert into sandbox_leases
+              (account_id, workspace_id, sandbox_group_id, liveness, backend, os, image, rig_version_id, expires_at)
+            values
+              (${accountId}, ${workspaceId}, ${sandboxGroupId}, 'cold', ${backend}, ${os}, ${image}, ${rigVersionId},
+               now() + (${String(input.leaseTtlMs)} || ' milliseconds')::interval)
+            returning *
+          `);
+          }
+          if (!row) throw new Error(`Lease row vanished during admission: ${sandboxGroupId}`);
+        }
 
         const liveness = row.liveness;
         // Existing browser control and suspension must remain possible after a
@@ -54134,7 +54196,11 @@ async function acquireLeaseOnce(
         if (row.resume_state?.opengeniWarmBilling && !existingSnapshot) {
           throw new Error("sandbox warm billing snapshot is invalid");
         }
-        const admittedAttribution = await sandboxWarmAdmissionAttribution(tx, input);
+        // Only paid cold admission or persisting a new tariff needs to resolve
+        // the arriving turn's attribution. Warm attaches use the frozen one.
+        let admittedAttribution: Promise<CreditDebitAttribution> | undefined;
+        const resolveAdmittedAttribution = () =>
+          (admittedAttribution ??= sandboxWarmAdmissionAttribution(tx, input));
 
         // Every new paid holder, including direct operations and interaction
         // controllers, passes the same account funding boundary before it can
@@ -54162,7 +54228,7 @@ async function acquireLeaseOnce(
           if (!alreadyHeld[0]?.held) {
             const attribution =
               liveness === "cold"
-                ? admittedAttribution
+                ? await resolveAdmittedAttribution()
                 : (existingSnapshot?.attribution ?? { kind: "unknown" as const });
             if (attribution.kind === "unknown") {
               throw new SandboxDebitAttributionUnavailableError(workspaceId, sandboxGroupId);
@@ -54830,7 +54896,7 @@ async function acquireLeaseOnce(
                 rateMicrosPerSecond: warmPolicy.rateMicrosPerSecond,
                 accountId,
                 workspaceId,
-                attribution: admittedAttribution,
+                attribution: await resolveAdmittedAttribution(),
               })}::jsonb),`
                 : sql``
             }
@@ -98786,6 +98852,11 @@ export type EnqueueCapabilitySetupContinuationInput = {
   toolsVerified: boolean;
   /** The authenticated person who finished setup. */
   requesterSubjectId: string;
+  /**
+   * The card the caller checked readiness against (a card that found its
+   * setup already done). Nothing is queued once a newer card replaced it.
+   */
+  cardEventId?: string;
 };
 
 export type EnqueueCapabilitySetupContinuationResult =
@@ -98801,12 +98872,12 @@ export type EnqueueCapabilitySetupContinuationResult =
       outcome: "not_needed";
       reason: Extract<
         CapabilitySetupContinuationSkipReason,
-        "no_card" | "later_message" | "not_requester" | "session_closed"
+        "no_card" | "later_message" | "not_requester" | "session_closed" | "not_ready"
       >;
     };
 
 class CapabilitySetupContinuationNotNeeded extends Error {
-  constructor(readonly reason: "later_message" | "not_requester") {
+  constructor(readonly reason: "later_message" | "not_requester" | "not_ready") {
     super(`capability setup continuation not needed: ${reason}`);
   }
 }
@@ -98832,6 +98903,10 @@ export async function enqueueCapabilitySetupContinuation(
     const tx = scoped as unknown as Database;
     const [card] = await latestAuthCardTx(tx, input);
     if (!card) return { kind: "skip", reason: "no_card" } as const;
+    // A newer card replaced the one the caller checked: its readiness was
+    // never checked, so the caller checks again before anything is queued.
+    if (input.cardEventId && card.id !== input.cardEventId)
+      return { kind: "skip", reason: "not_ready" } as const;
     const [existing] = await tx
       .select()
       .from(schema.sessionSystemUpdates)
@@ -98968,6 +99043,10 @@ export async function enqueueCapabilitySetupContinuation(
           if (await userMessageAfterSequenceTx(tx, input, card.sequence)) {
             throw new CapabilitySetupContinuationNotNeeded("later_message");
           }
+          if (input.cardEventId) {
+            const [latest] = await latestAuthCardTx(tx, input);
+            if (latest?.id !== card.id) throw new CapabilitySetupContinuationNotNeeded("not_ready");
+          }
           if (locked?.executionContextTurnId !== context.id) {
             throw new CapabilitySetupContinuationNotNeeded("not_requester");
           }
@@ -99057,14 +99136,25 @@ export async function latestConnectionAuthNotice(
  * The latest auth notice this chat showed for one capability, such as a
  * Connected Machine, with whom it asked, so the caller can
  * tell which request is still open, and for whom, before it clears that
- * request's wait. Null when the chat showed none.
+ * request's wait. With `endpointUrl`, an agent's request to add that server
+ * (posted before the capability existed) counts as the capability's card.
+ * Null when the chat showed none.
  */
 export async function latestCapabilityAuthNotice(
   db: Database,
-  input: { workspaceId: string; sessionId: string; capabilityId: string },
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    /** Find the account's own card (a reconnect) instead of the capability's. */
+    connectionId?: string;
+  },
 ): Promise<{
   id: string;
   payload: Record<string, unknown>;
+  /** When the card was posted. */
+  occurredAt: string;
   /** The person whose turn posted it, or the chat's creator for a service turn. */
   askedBySubjectId: string;
   /** The notice keys the chat still waits on the person for. */
@@ -99072,10 +99162,16 @@ export async function latestCapabilityAuthNotice(
 } | null> {
   return await withWorkspaceSessionActivityRls(db, input.workspaceId, async (scoped) => {
     const tx = scoped as unknown as Database;
+    const capabilityCard = sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`;
+    // The same address match the continuation uses (latestAuthCardTx).
+    const setupRequestCard = input.endpointUrl
+      ? sql`rtrim(lower(${schema.sessionEvents.payload} -> 'setupRequest' ->> 'endpointUrl'), '/') = rtrim(lower(${input.endpointUrl}), '/')`
+      : null;
     const [card] = await tx
       .select({
         id: schema.sessionEvents.id,
         payload: schema.sessionEvents.payload,
+        occurredAt: schema.sessionEvents.occurredAt,
         initiatingHumanSubjectId: schema.sessionTurns.initiatingHumanSubjectId,
       })
       .from(schema.sessionEvents)
@@ -99085,7 +99181,11 @@ export async function latestCapabilityAuthNotice(
           eq(schema.sessionEvents.workspaceId, input.workspaceId),
           eq(schema.sessionEvents.sessionId, input.sessionId),
           eq(schema.sessionEvents.type, "tool.auth_needed"),
-          sql`${schema.sessionEvents.payload} -> 'capability' ->> 'id' = ${input.capabilityId}`,
+          input.connectionId
+            ? sql`${schema.sessionEvents.payload} ->> 'connectionId' = ${input.connectionId}`
+            : setupRequestCard
+              ? sql`(${capabilityCard} or ${setupRequestCard})`
+              : capabilityCard,
         ),
       )
       .orderBy(desc(schema.sessionEvents.sequence))
@@ -99111,9 +99211,53 @@ export async function latestCapabilityAuthNotice(
     return {
       id: card.id,
       payload,
+      occurredAt: card.occurredAt.toISOString(),
       askedBySubjectId: card.initiatingHumanSubjectId ?? session?.createdBySubjectId ?? "",
       awaitingConnectionKeys: session?.awaitingKeys ?? [],
     };
+  });
+}
+
+/**
+ * Append events (a card's notice withdrawal) only while `card` is still the
+ * chat's latest auth card for its capability, server or account, checked
+ * under the chat's event lock: a request that read an older card never
+ * clears the wait a newer card opened for the same thing.
+ * With `ownCapabilityId` (an account's card that carries a capability, whose
+ * notice is keyed by it), the card must also still be the latest for that
+ * capability: a newer card for it, from another account, keeps its wait.
+ */
+export async function appendSessionEventsIfLatestAuthCard(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  card: {
+    eventId: string;
+    capabilityId: string;
+    endpointUrl?: string;
+    connectionId?: string;
+    ownCapabilityId?: string;
+  },
+  inputs: AppendEventInput[],
+): Promise<SessionEvent[]> {
+  return await appendSessionEvents(db, workspaceId, sessionId, inputs, {
+    onlyIf: async (tx) => {
+      const [latest] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.capabilityId,
+        ...(card.endpointUrl ? { endpointUrl: card.endpointUrl } : {}),
+        ...(card.connectionId ? { connectionId: card.connectionId } : {}),
+      });
+      if (latest?.id !== card.eventId) return false;
+      if (!card.ownCapabilityId) return true;
+      const [latestForCapability] = await latestAuthCardTx(tx, {
+        workspaceId,
+        sessionId,
+        capabilityId: card.ownCapabilityId,
+      });
+      return latestForCapability?.id === card.eventId;
+    },
   });
 }
 
@@ -100666,6 +100810,10 @@ export async function appendSessionEvents(
   workspaceId: string,
   sessionId: string,
   inputs: AppendEventInput[],
+  options: {
+    /** Checked under the chat's event lock; false appends nothing. */
+    onlyIf?: ((tx: Database) => Promise<boolean>) | undefined;
+  } = {},
 ): Promise<SessionEvent[]> {
   if (inputs.length === 0) {
     return [];
@@ -100700,6 +100848,7 @@ export async function appendSessionEvents(
         if (!row) {
           throw new Error(`Session not found: ${sessionId}`);
         }
+        if (options.onlyIf && !(await options.onlyIf(tx as unknown as Database))) return [];
         let sequence = row.lastSequence;
         const values = inputs.map((input) => ({
           accountId: row.accountId,
@@ -102881,7 +103030,8 @@ export async function appendSessionEventsWithLockedSessionUpdate(
         const withLockedSkills = (row: (typeof locks.sessions)[number]): SessionRowWithSkills => {
           const skills = lockedSkills.get(row.id);
           if (!skills) throw new Error(`Session not found: ${row.id}`);
-          return { ...row, skills };
+          const cursor = locks.cursors.find((candidate) => candidate.sessionId === row.id);
+          return { ...row, ...(cursor ? sessionActivityFromEventCursor(cursor, row) : {}), skills };
         };
         const mappedSession = await mapSessionWithControl(
           tx as unknown as Database,

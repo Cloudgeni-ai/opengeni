@@ -915,6 +915,57 @@ describe("managed auth social providers", () => {
     }
     expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft sign-in can be limited to one Entra tenant, and SSO offered to everyone", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+    };
+    expect(withEnv(managed, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftTenantId: undefined,
+      entraSsoForAllOrganizations: false,
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: " 017DCEE4-ABAB-4D45-9546-A26F65D15431 ",
+          OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({
+      managedAuthMicrosoftTenantId: "017dcee4-abab-4d45-9546-a26f65d15431",
+      entraSsoForAllOrganizations: true,
+    });
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com" }, () =>
+        getSettings(),
+      ),
+    ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
+  });
+  test("the first-account setup code is optional and at least 16 characters", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    expect(withEnv(managed, () => getSettings()).firstAccountSetupCode).toBeUndefined();
+    expect(
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 " }, () =>
+        getSettings(),
+      ).firstAccountSetupCode,
+    ).toBe("0123456789abcdef01234567");
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: "short" }, () => getSettings()),
+    ).toThrow(/OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(
@@ -2131,6 +2182,88 @@ describe("sandbox preparation profiles", () => {
     }
   });
 
+  test("a retired signing secret is accepted only beside a different current one", async () => {
+    const {
+      resolveBetterAuthVerificationSecrets,
+      resolveFirstPartyDelegationSecret,
+      resolveFirstPartyDelegationVerificationSecrets,
+    } = await import("../src/index");
+    const derivedRotation = {
+      OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+      OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+    };
+    const rotating = withEnv(
+      {
+        ...derivedRotation,
+        OPENGENI_DELEGATION_SECRET: "new-delegation",
+        OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+        OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+        OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+      },
+      () => getSettings(),
+    );
+    // Signers keep exactly one secret; verifiers get the current one first.
+    expect(resolveFirstPartyDelegationSecret(rotating)).toBe("new-delegation");
+    expect(resolveFirstPartyDelegationVerificationSecrets(rotating)).toEqual([
+      "new-delegation",
+      "old-delegation",
+    ]);
+    expect(resolveBetterAuthVerificationSecrets(rotating)).toEqual(["new-auth", "old-auth"]);
+
+    // Outside a rotation nothing changes.
+    const steady = withEnv(
+      { OPENGENI_DELEGATION_SECRET: "new-delegation", OPENGENI_BETTER_AUTH_SECRET: "new-auth" },
+      () => getSettings(),
+    );
+    expect(resolveFirstPartyDelegationVerificationSecrets(steady)).toEqual(["new-delegation"]);
+    expect(resolveBetterAuthVerificationSecrets(steady)).toEqual(["new-auth"]);
+
+    for (const [env, message] of [
+      [
+        { ...derivedRotation, OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation" },
+        "OPENGENI_DELEGATION_SECRET_PREVIOUS requires OPENGENI_DELEGATION_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "same",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "same",
+          OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS must differ from OPENGENI_BETTER_AUTH_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS requires OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true",
+      ],
+      [
+        { OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS: "old-state" },
+        "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS requires OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+        },
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+        },
+        "OPENGENI_STREAM_TOKEN_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+    ] as const) {
+      expect(() => withEnv(env, () => getSettings())).toThrow(message);
+    }
+  });
+
   test("parses deployment first-party tool defaults and allowed ceiling", async () => {
     const { resolveFirstPartyMcpToolPolicy } = await import("../src/index");
     const settings = withEnv(
@@ -2574,6 +2707,27 @@ describe("managed email delivery", () => {
     ).toThrow(
       "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
     );
+  });
+
+  test("Amazon SES delivery needs a region and a sender, and no Resend key", () => {
+    const sesEnv = {
+      ...managedEnv,
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "ses",
+      OPENGENI_SES_REGION: "eu-west-1",
+      OPENGENI_EMAIL_FROM: "Opengeni <opengeni@example.com>",
+    };
+    const settings = withEnv(sesEnv, () => getSettings());
+    expect(settings.managedEmailDelivery).toBe("ses");
+    expect(settings.sesRegion).toBe("eu-west-1");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_SES_REGION: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_EMAIL_FROM: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_RESEND_API_KEY: "re_test" }, () => getSettings()),
+    ).toThrow("OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
   });
 });
 

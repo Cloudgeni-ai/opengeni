@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "2503354ef70d7b3ee9cde2a595cf94c45cd8707d96d55ab4c74b8873373f729f"
+      "sha256": "151475b110c3570a3a95136d049b94e81d2f3be01543272329097860b1c5ba10"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "52a517be47b7dd1c53c0da216f933ad2b2df7ff74dda424b95f5f54a2fa425d3"
+      "sha256": "7ee71bd8b3eb0abfaab0064731495c8a4693348af49ceec4289d56c8cbb98c39"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -939,7 +939,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "deployment",
       "step": "Validate Terraform",
-      "sha256": "6d34c2156e766f0928e5d3a9fb18c42909757dd992d3ed0475dbf060f68b40e6"
+      "sha256": "346912d8324c567a9e692c817ab9998638caeeb1d36524ce026afee34677905c"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -970,12 +970,6 @@
       "job": "images",
       "step": "Write exact-main-SHA canary receipt",
       "sha256": "633524a56a53f8265aeda08f2f97ff967523cb489ede3640cf822016c23ba3f6"
-    },
-    {
-      "workflow": ".github/workflows/ci.yml",
-      "job": "integration-shards-postgres-orchestrator",
-      "step": "Install dependencies",
-      "sha256": "d8ff310fe21e608c52590a5bf3bfef24f7849801f63d05b6056edce7e423c33e"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1238,8 +1232,14 @@
     {
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "deploy",
+      "step": "host kernel settings and serial-console log (host-setup, console-log)",
+      "sha256": "395ef3727815c948610f03a4c1cb5d1461a61a72e44913a9a82337f4f9671e7a"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "deploy",
       "step": "shellcheck",
-      "sha256": "45649d8c3e82e0bb4ea97802233cada1411f2a8d818a1854f030fd008b51ff53"
+      "sha256": "722bce7f5aee001a94bcc865e4b3ad672d16c615e22eab84c763d8db5a98fd0a"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",

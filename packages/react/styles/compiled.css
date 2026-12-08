@@ -11515,6 +11515,11 @@
       grid-row-start: 1;
     }
   }
+:where(.og-root).\@md\/notice\:-my-1\.5,:where(.og-root) .\@md\/notice\:-my-1\.5 {
+    @container notice (width >= 28rem) {
+      margin-block: calc(var(--spacing) * -1.5);
+    }
+  }
 :where(.og-root).\@md\/section-header\:mt-1,:where(.og-root) .\@md\/section-header\:mt-1 {
     @container section-header (width >= 28rem) {
       margin-top: calc(var(--spacing) * 1);

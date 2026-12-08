@@ -1784,7 +1784,9 @@ export function requiredRuntimeEnvVars(
       "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
       ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
         ? ["OPENGENI_MANAGED_EMAIL_DELIVERY"]
-        : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
+        : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
+          ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SES_REGION", "OPENGENI_EMAIL_FROM"]
+          : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
       "OPENGENI_GITHUB_APP_ID",
       "OPENGENI_GITHUB_CLIENT_ID",
       "OPENGENI_GITHUB_CLIENT_SECRET",
@@ -2802,13 +2804,25 @@ function runtimeEnvValues(
         : []),
     ...(contract.product.accessMode === "managed" ||
     (contract.product.accessMode === "configured" && contract.access.mode !== "sharedKey")
-      ? [requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET)]
+      ? [
+          requiredEnv("OPENGENI_DELEGATION_SECRET", env.OPENGENI_DELEGATION_SECRET),
+          // Set only while the secret rotates (docs/deployment.md).
+          valueEnv("OPENGENI_DELEGATION_SECRET_PREVIOUS", env.OPENGENI_DELEGATION_SECRET_PREVIOUS),
+        ]
       : []),
     valueEnv("OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_DEFAULT_FIRST_PARTY_MCP_TOOLS),
     valueEnv("OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS", env.OPENGENI_ALLOWED_FIRST_PARTY_MCP_TOOLS),
     ...(contract.product.accessMode === "managed"
       ? [
           requiredEnv("OPENGENI_BETTER_AUTH_SECRET", env.OPENGENI_BETTER_AUTH_SECRET),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS",
+            env.OPENGENI_BETTER_AUTH_SECRET_PREVIOUS,
+          ),
+          valueEnv(
+            "OPENGENI_BETTER_AUTH_SECRET_VERSIONED",
+            env.OPENGENI_BETTER_AUTH_SECRET_VERSIONED,
+          ),
           valueEnv(
             "OPENGENI_SIGNUP_CHALLENGE_ENABLED",
             env.OPENGENI_SIGNUP_CHALLENGE_ENABLED ?? "false",
@@ -2867,13 +2881,22 @@ function runtimeEnvValues(
           ),
           ...(env.OPENGENI_MANAGED_EMAIL_DELIVERY === "disabled"
             ? [valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "disabled")]
-            : [
-                requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
-                valueEnv(
-                  "OPENGENI_EMAIL_FROM",
-                  env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
-                ),
-              ]),
+            : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
+              ? [
+                  // Amazon SES with the pod's AWS identity: no stored key.
+                  valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "ses"),
+                  requiredEnv("OPENGENI_SES_REGION", env.OPENGENI_SES_REGION),
+                  requiredEnv("OPENGENI_EMAIL_FROM", env.OPENGENI_EMAIL_FROM),
+                  valueEnv("OPENGENI_SES_ENDPOINT_URL", env.OPENGENI_SES_ENDPOINT_URL),
+                  valueEnv("OPENGENI_SES_CONFIGURATION_SET", env.OPENGENI_SES_CONFIGURATION_SET),
+                ]
+              : [
+                  requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
+                  valueEnv(
+                    "OPENGENI_EMAIL_FROM",
+                    env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
+                  ),
+                ]),
           valueEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_BASE_URL",
             env.OPENGENI_GITHUB_APP_MANIFEST_BASE_URL ?? publicBaseUrl,
@@ -2881,6 +2904,10 @@ function runtimeEnvValues(
           requiredEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
             env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET,
+          ),
+          valueEnv(
+            "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
+            env.OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS,
           ),
           requiredEnv("OPENGENI_GITHUB_APP_ID", env.OPENGENI_GITHUB_APP_ID),
           requiredEnv("OPENGENI_GITHUB_CLIENT_ID", env.OPENGENI_GITHUB_CLIENT_ID),

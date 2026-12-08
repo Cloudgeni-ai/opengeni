@@ -4853,6 +4853,17 @@ const delegatedRestrictedAccessTokenPrefix = "ogd3_";
  */
 export const DELEGATED_ACCESS_TOKEN_MAX_LIFETIME_SECONDS = 24 * 60 * 60;
 
+/**
+ * The secrets a signed value may verify under: one secret, or a ring whose
+ * first entry is the signing secret and whose later entries are being retired.
+ * Verification accepts any of them; signing always uses a single secret.
+ */
+export type VerificationSecrets = string | readonly string[];
+
+export function verificationSecretList(secrets: VerificationSecrets): readonly string[] {
+  return typeof secrets === "string" ? [secrets] : secrets;
+}
+
 export async function signDelegatedAccessToken(
   secret: string,
   payload: DelegatedAccessTokenPayload,
@@ -4875,11 +4886,11 @@ export async function signDelegatedAccessToken(
 }
 
 export async function verifyDelegatedAccessToken(
-  secret: string,
+  secrets: VerificationSecrets,
   token: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<DelegatedAccessTokenPayload | null> {
-  const payload = await signedDelegatedAccessTokenPayload(secret, token);
+  const payload = await signedDelegatedAccessTokenClaims(secrets, token);
   if (
     !payload ||
     payload.exp < nowSeconds ||
@@ -4897,10 +4908,27 @@ export async function verifyDelegatedAccessToken(
  * and is never authority: only `verifyDelegatedAccessToken` admits a token.
  */
 export async function signedDelegatedAccessTokenClaims(
-  secret: string,
+  secrets: VerificationSecrets,
   token: string,
 ): Promise<DelegatedAccessTokenPayload | null> {
-  return await signedDelegatedAccessTokenPayload(secret, token);
+  return (await signedDelegatedAccessTokenClaimsWithKey(secrets, token))?.payload ?? null;
+}
+
+/**
+ * {@link signedDelegatedAccessTokenClaims}, also saying which secret verified
+ * the signature: the current one, or one being retired during a rotation.
+ * For request telemetry only; never authority.
+ */
+export async function signedDelegatedAccessTokenClaimsWithKey(
+  secrets: VerificationSecrets,
+  token: string,
+): Promise<{ payload: DelegatedAccessTokenPayload; key: "current" | "previous" } | null> {
+  const list = verificationSecretList(secrets);
+  for (const [index, secret] of list.entries()) {
+    const payload = await signedDelegatedAccessTokenPayload(secret, token);
+    if (payload) return { payload, key: index === 0 ? "current" : "previous" };
+  }
+  return null;
 }
 
 async function signedDelegatedAccessTokenPayload(
@@ -5072,19 +5100,31 @@ export async function signCallingWorkspaceProof(
 }
 
 /**
- * What a calling-workspace proof is under `secret`: `valid`; `expired` or
- * `unreadable` when it opens under this secret but is too old or carries a
- * payload this version doesn't accept (so this secret's holder signed it);
- * `foreign` when it doesn't open (malformed, forged or another secret).
+ * What a calling-workspace proof is under `secrets`: `valid`; `expired` or
+ * `unreadable` when it opens under one of them but is too old or carries a
+ * payload this version doesn't accept (so that secret's holder signed it);
+ * `foreign` when it opens under none (malformed, forged or another secret).
  */
 export type CallingWorkspaceProofOutcome =
   | { status: "valid"; proof: CallingWorkspaceProof }
   | { status: "expired" | "unreadable" | "foreign" };
 
 export async function openCallingWorkspaceProof(
-  secret: string,
+  secrets: VerificationSecrets,
   proof: string,
   nowSeconds = Math.floor(Date.now() / 1000),
+): Promise<CallingWorkspaceProofOutcome> {
+  for (const secret of verificationSecretList(secrets)) {
+    const outcome = await openCallingWorkspaceProofUnder(secret, proof, nowSeconds);
+    if (outcome.status !== "foreign") return outcome;
+  }
+  return { status: "foreign" };
+}
+
+async function openCallingWorkspaceProofUnder(
+  secret: string,
+  proof: string,
+  nowSeconds: number,
 ): Promise<CallingWorkspaceProofOutcome> {
   const foreign = { status: "foreign" } as const;
   if (!proof.startsWith(callingWorkspaceProofPrefix) || proof.length > 2_048) return foreign;
@@ -5123,11 +5163,11 @@ export async function openCallingWorkspaceProof(
 
 /** The calling workspace, or null when the proof is malformed, forged or expired. */
 export async function verifyCallingWorkspaceProof(
-  secret: string,
+  secrets: VerificationSecrets,
   proof: string,
   nowSeconds = Math.floor(Date.now() / 1000),
 ): Promise<CallingWorkspaceProof | null> {
-  const outcome = await openCallingWorkspaceProof(secret, proof, nowSeconds);
+  const outcome = await openCallingWorkspaceProof(secrets, proof, nowSeconds);
   return outcome.status === "valid" ? outcome.proof : null;
 }
 
@@ -10082,17 +10122,24 @@ export type UpdateSessionToolPolicyRequest = z.infer<typeof UpdateSessionToolPol
  * or more access a tool needs) that the person just reconnected or allowed:
  * the server finds the latest card for that account and checks the account is
  * active with the access the card asked for.
+ *
+ * `alreadyDone` says the card found its setup already done when it loaded
+ * (finished in another window, on another device, or after the card was
+ * closed) while its chat still waited on it. The server then settles only
+ * this chat, and only for the person the card asked.
  */
 export const ContinueAfterCapabilitySetupRequest = /* @__PURE__ */ defineSchema(() =>
   z.union([
     z
       .object({
         capabilityId: z.string().trim().min(1).max(512),
+        alreadyDone: z.boolean().optional(),
       })
       .strict(),
     z
       .object({
         connectionId: z.string().trim().min(1).max(512),
+        alreadyDone: z.boolean().optional(),
       })
       .strict(),
   ]),
@@ -10104,7 +10151,8 @@ export type ContinueAfterCapabilitySetupRequest = z.infer<
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchema(() =>
   z.enum([
-    // No card for this capability was posted in this chat.
+    // No card for this capability was posted in this chat (for `alreadyDone`,
+    // none the chat still waits on).
     "no_card",
     // The person already wrote after the card; their message carries on.
     "later_message",
@@ -10117,6 +10165,9 @@ export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchem
     "not_requester",
     // The chat is closed or archived.
     "session_closed",
+    // For `alreadyDone`: the chat no longer waits on the person, or the card
+    // was too old to continue its agent and was only cleared.
+    "not_waiting",
   ]),
 );
 export type CapabilitySetupContinuationSkipReason = z.infer<
@@ -23059,6 +23110,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       signupChallengeSiteKey: z.string().optional(),
       /** Email sign-in also needs the challenge (same site key); omitted means no. */
       signInChallengeRequired: primitives.boolean.optional(),
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired: primitives.boolean.optional(),
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo: z
         .object({ publishableKey: z.string(), scriptUrl: z.string() })
@@ -23096,6 +23149,13 @@ export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLO
  * OAuth sign-in refusals redirect with `error=sign_in_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE = "SIGN_IN_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when email sign-up for a
+ * deployment's first account comes without the install's setup code
+ * (`OPENGENI_FIRST_ACCOUNT_SETUP_CODE`), or with a wrong one.
+ */
+export const MANAGED_AUTH_SETUP_CODE_REQUIRED_CODE = "SETUP_CODE_REQUIRED" as const;
 
 // The negotiated capability handshake document (sandbox contract C.3). ONE shape;
 // collapses the parallel per-module definitions. A capability cell is always

@@ -50,7 +50,8 @@ export function CreditTopupRow({
             />
           </div>
           <RowButton
-            variant="default"
+            // Beside plans, the suggested plan is the page's one filled action.
+            variant={hasPlan ? "outline" : "default"}
             {...analyticsAction("buy_credits")}
             disabled={busy || !validTopupAmount(amount)}
             onClick={() => onCheckout(Number(amount))}

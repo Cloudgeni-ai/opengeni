@@ -2719,6 +2719,8 @@ export const FORCE_RLS_TABLES = [
   "workspace_artifact_uploads",
   "workspace_artifact_versions",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
@@ -2908,7 +2910,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
-  // 1877: Postgres orchestrator session leases and turn dispatches.
+  // 1881: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
   "organization_agent_admin_access",
@@ -2976,7 +2978,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
-  // 1879_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
+  // 1883_scheduled_task_orchestration: the Postgres orchestrator's schedule state per task
   // (workspace RLS) and its content-free claim rows (read across workspaces by the tick).
   "scheduled_task_orchestration",
   "scheduled_task_orchestration_claims",
@@ -3131,6 +3133,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "video_generation_references",
   "workspace_artifact_uploads",
   "workspace_artifacts",
+  // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
+  "workspace_aws_roles",
   "workspace_captures",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
@@ -3344,7 +3348,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "interaction_operations",
   "interaction_resource_operations",
   "network_routes",
-  // 1877: set once the Postgres orchestrator ran on this database.
+  // 1881: set once the Postgres orchestrator ran on this database.
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",

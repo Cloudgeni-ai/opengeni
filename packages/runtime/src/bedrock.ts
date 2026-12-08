@@ -12,9 +12,16 @@
  * session name, which AWS CUR 2.0 records as the request's IAM principal.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash, createHmac } from "node:crypto";
-import { defaultProvider } from "@aws-sdk/credential-provider-node";
+import { createHash } from "node:crypto";
 import { SignatureV4 } from "@smithy/signature-v4";
+import {
+  assumeAwsRole,
+  awsDeploymentCredentials,
+  AwsStsError,
+  Sha256,
+  type AwsCredentialProvider,
+  type AwsCredentials,
+} from "./aws-sts";
 import {
   bedrockChatModelProfile,
   bedrockClaudeBaseModelId,
@@ -26,43 +33,12 @@ import {
 } from "@opengeni/config";
 import { BEDROCK_INJECTED_CACHE_HEADER } from "./model-provider-request-policy";
 
-interface AwsCredentials {
-  accessKeyId: string;
-  secretAccessKey: string;
-  sessionToken?: string;
-  expiration?: Date;
-}
-type CredentialProvider = () => Promise<AwsCredentials>;
-
-type SourceData = string | ArrayBuffer | ArrayBufferView;
-const bytes = (data: SourceData): string | Uint8Array =>
-  typeof data === "string"
-    ? data
-    : ArrayBuffer.isView(data)
-      ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-      : new Uint8Array(data);
-
-/** SHA-256 / HMAC-SHA-256 for the SigV4 signer, from node:crypto. */
-class Sha256 {
-  private hash;
-  constructor(private readonly secret?: SourceData) {
-    this.hash = secret ? createHmac("sha256", bytes(secret)) : createHash("sha256");
-  }
-  update(data: SourceData): void {
-    this.hash.update(bytes(data));
-  }
-  async digest(): Promise<Uint8Array> {
-    return new Uint8Array(this.hash.digest());
-  }
-  reset(): void {
-    this.hash = this.secret ? createHmac("sha256", bytes(this.secret)) : createHash("sha256");
-  }
-}
+type CredentialProvider = AwsCredentialProvider;
 
 let baseCredentials: CredentialProvider | undefined;
 /** The process's AWS identity; the SDK provider memoizes and refreshes it. */
 function deploymentCredentials(): CredentialProvider {
-  baseCredentials ??= defaultProvider() as CredentialProvider;
+  baseCredentials ??= awsDeploymentCredentials();
   return baseCredentials;
 }
 
@@ -125,15 +101,10 @@ export function bedrockSessionName(subjectId: string): string {
 
 const SESSION_LIMIT = 2_000;
 const REFRESH_MARGIN_MS = 5 * 60_000;
-const STS_TIMEOUT_MS = 10_000;
 const attributedSessions = new Map<
   string,
   { credentials?: AwsCredentials; pending?: Promise<AwsCredentials> }
 >();
-
-function xmlField(xml: string, name: string): string | undefined {
-  return new RegExp(`<${name}>([^<]*)</${name}>`, "u").exec(xml)?.[1];
-}
 
 /** Keep AWS account ids out of messages people see in a chat. */
 function redactAccountIds(text: string): string {
@@ -146,58 +117,30 @@ async function assumeRole(
   sessionName: string,
   fetchImpl: typeof globalThis.fetch,
 ): Promise<AwsCredentials> {
-  const url = new URL(`https://sts.${region}.amazonaws.com/`);
-  const body = new URLSearchParams({
-    Action: "AssumeRole",
-    Version: "2011-06-15",
-    RoleArn: roleArn,
-    RoleSessionName: sessionName,
-    DurationSeconds: "3600",
-  }).toString();
-  const signed = await new SignatureV4({
-    credentials: deploymentIdentity,
-    region,
-    service: "sts",
-    sha256: Sha256,
-  }).sign({
-    method: "POST",
-    protocol: "https:",
-    hostname: url.hostname,
-    path: "/",
-    headers: { host: url.host, "content-type": "application/x-www-form-urlencoded" },
-    body,
-  });
-  const { host: _host, ...headers } = signed.headers;
-  let response: Response;
-  let xml: string;
   try {
-    response = await fetchImpl(url, {
-      method: "POST",
-      headers,
-      body,
-      signal: AbortSignal.timeout(STS_TIMEOUT_MS),
+    return await assumeAwsRole({
+      region,
+      roleArn,
+      roleSessionName: sessionName,
+      credentials: deploymentIdentity,
+      fetch: fetchImpl,
     });
-    xml = await response.text();
   } catch (error) {
+    if (!(error instanceof AwsStsError) || error.kind === "identity") {
+      throw error instanceof AwsStsError ? error.cause : error;
+    }
+    if (error.kind === "network") {
+      // eslint-disable-next-line preserve-caught-error -- keeps the network failure as the cause, as before
+      throw new Error(
+        `Amazon Bedrock attribution could not reach STS in ${region} to assume ${redactAccountIds(roleArn)} (${error.cause instanceof Error ? error.cause.name : "network error"}).`,
+        { cause: error.cause },
+      );
+    }
+    // eslint-disable-next-line preserve-caught-error -- STS's raw message names the account id
     throw new Error(
-      `Amazon Bedrock attribution could not reach STS in ${region} to assume ${redactAccountIds(roleArn)} (${error instanceof Error ? error.name : "network error"}).`,
-      { cause: error },
+      `Amazon Bedrock attribution could not assume ${redactAccountIds(roleArn)} (${error.details.code ?? `HTTP ${error.details.status}`}). Check the role's trust policy (docs/amazon-bedrock.md).`,
     );
   }
-  const accessKeyId = xmlField(xml, "AccessKeyId");
-  const secretAccessKey = xmlField(xml, "SecretAccessKey");
-  const sessionToken = xmlField(xml, "SessionToken");
-  const expiration = xmlField(xml, "Expiration");
-  if (!response.ok || !accessKeyId || !secretAccessKey || !sessionToken)
-    throw new Error(
-      `Amazon Bedrock attribution could not assume ${redactAccountIds(roleArn)} (${xmlField(xml, "Code") ?? `HTTP ${response.status}`}). Check the role's trust policy (docs/amazon-bedrock.md).`,
-    );
-  return {
-    accessKeyId,
-    secretAccessKey,
-    sessionToken,
-    ...(expiration ? { expiration: new Date(expiration) } : {}),
-  };
 }
 
 /** The credentials one request signs with: the person's role session, or the deployment's. */
@@ -334,6 +277,7 @@ const BETA_RETRY_MS = 60 * 60_000;
 export function resetBedrockFallbacksForTests() {
   refusedBetas.clear();
   refusedCacheBreakpoints.clear();
+  refusedStrictTools.clear();
 }
 
 type Json = Record<string, any>;
@@ -508,16 +452,96 @@ function withoutCacheBreakpoints(body: Json, level: "system" | "none"): boolean 
 }
 
 /**
+ * Bedrock's Chat Completions route refuses a request with more than 20
+ * strict tools, or more than 16 union-typed parameters (`anyOf`/`oneOf` or a
+ * list of types, at any depth) across its strict tools.
+ */
+const STRICT_TOOL_LIMIT = 20;
+const STRICT_UNION_LIMIT = 16;
+
+/** Keywords whose values are data, not schemas. */
+const NON_SCHEMA_KEYWORDS = new Set(["enum", "const", "default", "examples"]);
+/** Keywords whose values map names (any name, `default` included) to schemas. */
+const SCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+
+/** Union-typed schema nodes, counted at any depth (`$defs` included, once). */
+function unionCount(schema: unknown): number {
+  if (Array.isArray(schema)) return schema.reduce((sum: number, item) => sum + unionCount(item), 0);
+  if (!schema || typeof schema !== "object") return 0;
+  const node = schema as Json;
+  const own =
+    Array.isArray(node.anyOf) ||
+    Array.isArray(node.oneOf) ||
+    (Array.isArray(node.type) && node.type.length > 1)
+      ? 1
+      : 0;
+  let nested = 0;
+  for (const [key, value] of Object.entries(node)) {
+    if (NON_SCHEMA_KEYWORDS.has(key)) continue;
+    if (SCHEMA_MAP_KEYWORDS.has(key) && value && typeof value === "object" && !Array.isArray(value))
+      for (const child of Object.values(value)) nested += unionCount(child);
+    else nested += unionCount(value);
+  }
+  return own + nested;
+}
+
+/**
+ * Tool lists (per provider and model) Bedrock refused as strict although they
+ * fit the budget, with when: later requests send them with none strict, so
+ * the refusal is paid once and the request prefix stays stable. Retried
+ * after an hour.
+ */
+const refusedStrictTools = new Map<string, number>();
+const REFUSED_STRICT_LIMIT = 256;
+
+/**
+ * Keep tools strict, in order, while they fit Bedrock's limits; send the rest
+ * with `strict: false` and the same schema. Deterministic for a tool list, so
+ * the request prefix stays cacheable. `all` relaxes every tool.
+ */
+function fitStrictTools(body: Json, all = false): boolean {
+  if (!Array.isArray(body.tools)) return false;
+  let changed = false;
+  let tools = 0;
+  let unions = 0;
+  for (const tool of body.tools as Json[]) {
+    const fn = tool?.function as Json | undefined;
+    if (fn?.strict !== true) continue;
+    const count = all ? Infinity : unionCount(fn.parameters);
+    if (tools + 1 <= STRICT_TOOL_LIMIT && unions + count <= STRICT_UNION_LIMIT) {
+      tools += 1;
+      unions += count;
+      continue;
+    }
+    fn.strict = false;
+    changed = true;
+  }
+  return changed;
+}
+
+/**
  * The fetch the OpenAI client uses on Bedrock's Chat Completions route:
  * drops the SDK's placeholder credential and signs each request with SigV4,
  * using the same identity (and per-person attribution role) as the Messages
  * route. SigV4 signs the body's hash, so the body is read whole first.
  *
+ * Tools past Bedrock's strict-tool limits are sent non-strict (see
+ * {@link fitStrictTools}); if Bedrock still refuses the strict tools, the same
+ * request is retried with none strict, and that tool list keeps none strict
+ * for an hour.
+ *
  * If Bedrock refuses a request because of the cache fields Opengeni added,
  * the same request steps back, first to only the system prompt's
  * breakpoints, then to no cache fields, and that model keeps the reduced
  * form for an hour. A caller's own cache fields, and a refusal for any other
- * reason, are returned as is.
+ * reason, are returned as is. Both refusals are handled in either order,
+ * each step at most once.
  */
 export function bedrockChatFetch(
   provider: ResolvedModelProvider,
@@ -569,31 +593,48 @@ export function bedrockChatFetch(
     if (remembered && Date.now() - remembered.at > BETA_RETRY_MS)
       refusedCacheBreakpoints.delete(key);
     const fallback = injected ? refusedCacheBreakpoints.get(key)?.level : undefined;
+    const strictKey =
+      parsed && Array.isArray(parsed.tools)
+        ? `${key}\0${createHash("sha256").update(JSON.stringify(parsed.tools)).digest("hex")}`
+        : undefined;
+    const strictRefusedAt = strictKey ? refusedStrictTools.get(strictKey) : undefined;
+    if (strictKey && strictRefusedAt !== undefined && Date.now() - strictRefusedAt > BETA_RETRY_MS)
+      refusedStrictTools.delete(strictKey);
+    let strictRelaxed = strictKey !== undefined && refusedStrictTools.has(strictKey);
+    const fitted = parsed ? fitStrictTools(parsed, strictRelaxed) : false;
     let body =
-      parsed && fallback && withoutCacheBreakpoints(parsed, fallback)
+      parsed && ((fallback && withoutCacheBreakpoints(parsed, fallback)) || fitted)
         ? JSON.stringify(parsed)
         : text;
-    const response = await send(url, init, body);
-    if (response.ok) return openAIShaped(response);
-    const error = await response.text();
+    let response = await send(url, init, body);
     const refusesCache = (status: number, message: string) =>
       status === 400 && /prompt.?cache|cache.?(?:breakpoint|point|checkpoint)/iu.test(message);
-    if (!injected || !parsed || fallback === "none" || !refusesCache(response.status, error))
-      return openAIShaped(response, error);
-    // Step back within this request: first to the system prompt's breakpoints, then to none.
-    let level: "system" | "none" = fallback ? "none" : "system";
-    if (level === "system" && !withoutCacheBreakpoints(parsed, "system")) level = "none";
-    for (;;) {
-      if (level === "none") withoutCacheBreakpoints(parsed, "none");
-      refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+    let level = fallback;
+    // At most one strict step and two cache steps, in whichever order Bedrock refuses.
+    for (let step = 0; step < 3 && !response.ok && response.status === 400; step += 1) {
+      if (!parsed) break;
+      const error = await response.text();
+      if (!strictRelaxed && /strict tools/iu.test(error) && fitStrictTools(parsed, true)) {
+        strictRelaxed = true;
+        if (strictKey) {
+          if (refusedStrictTools.size >= REFUSED_STRICT_LIMIT)
+            refusedStrictTools.delete(refusedStrictTools.keys().next().value!);
+          refusedStrictTools.set(strictKey, Date.now());
+        }
+      } else if (injected && level !== "none" && refusesCache(response.status, error)) {
+        // Step back: first to the system prompt's breakpoints, then to none.
+        level =
+          level === undefined && withoutCacheBreakpoints(parsed, "system") ? "system" : "none";
+        if (level === "none") withoutCacheBreakpoints(parsed, "none");
+        refusedCacheBreakpoints.set(key, { level, at: Date.now() });
+      } else {
+        return openAIShaped(response, error);
+      }
       body = JSON.stringify(parsed);
-      const retried = await send(url, init, body);
-      if (retried.ok) return openAIShaped(retried);
-      const retriedError = await retried.text();
-      if (level === "none" || !refusesCache(retried.status, retriedError))
-        return openAIShaped(retried, retriedError);
-      level = "none";
+      response = await send(url, init, body);
     }
+    if (response.ok) return openAIShaped(response);
+    return openAIShaped(response, await response.text());
   };
   return wrapped as typeof globalThis.fetch;
 }

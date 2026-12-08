@@ -137,6 +137,7 @@ exit 0
 EOF
 printf '#!/bin/sh\n# check-host stand-in\n' >"$b/check-host"
 printf '#!/bin/sh\n# host-setup stand-in\n' >"$b/host-setup"
+printf '#!/bin/sh\n# console-log stand-in\n' >"$b/console-log"
 printf '#!/bin/sh\n# compute-host-certificate stand-in\n' >"$b/compute-host-certificate"
 # The agent never runs here, so install.sh always restarts it.
 printf '#!/bin/sh\n[ "$1" = current ] && echo "it does not run"\nexit 1\n' >"$b/agent-inputs"
@@ -208,7 +209,7 @@ agent_first() {
 # it should be; it says what is not.
 whole() {
   local file release=$COMPUTE_OPT/releases/test fc=$COMPUTE_OPT/firecracker/$fc_version
-  for file in compute-host check-host host-setup compute-host-certificate agent-inputs pins.env VERSION SHA256SUMS \
+  for file in compute-host check-host host-setup console-log compute-host-certificate agent-inputs pins.env VERSION SHA256SUMS \
     guest/compute-guest guest/envd guest/bash guest/VERSIONS; do
     cmp -s "$b/$file" "$release/$file" || { echo "release file $file"; return 1; }
   done

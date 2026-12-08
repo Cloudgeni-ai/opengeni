@@ -32,6 +32,7 @@ let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: Hono;
 let productionApp: Hono;
+let awsRoleApp: Hono;
 let workspaceId: string;
 let accountId: string;
 let sessionId: string;
@@ -71,6 +72,11 @@ beforeAll(async () => {
   sessionId = session.id;
   app = new Hono();
   registerWorkspaceIntegrationRoutes(app, { db: client.db, settings } as ApiRouteDeps);
+  awsRoleApp = new Hono();
+  registerWorkspaceIntegrationRoutes(awsRoleApp, {
+    db: client.db,
+    settings: { ...settings, awsRoleCredentialsEnabled: true },
+  } as ApiRouteDeps);
   productionApp = new Hono();
   registerWorkspaceIntegrationRoutes(productionApp, {
     db: client.db,
@@ -200,6 +206,87 @@ describe("workspace integration routes", () => {
       (await call("POST", "/webhooks", { url: "https://x.example", eventTypes: ["user.message"] }))
         .status,
     ).toBe(400);
+  });
+
+  test("AWS role: admins set it, Opengeni picks a lasting external ID, agents cannot", async () => {
+    const target = { target: awsRoleApp };
+    await call("DELETE", "/aws-role", undefined, target);
+    expect(await (await call("GET", "/aws-role", undefined, target)).json()).toEqual({
+      awsRole: null,
+      deploymentEnabled: true,
+    });
+    const roleArn = "arn:aws:iam::111122223333:role/opengeni-agent";
+    const created = await call(
+      "PUT",
+      "/aws-role",
+      { roleArn, region: "eu-north-1", durationSeconds: 3600 },
+      target,
+    );
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("private, no-store");
+    const { awsRole } = (await created.json()) as {
+      awsRole: { externalId: string; roleArn: string; region: string; enabled: boolean };
+    };
+    expect(awsRole).toMatchObject({ roleArn, region: "eu-north-1", enabled: true, workspaceId });
+    expect(awsRole.externalId).toMatch(/^opengeni-[0-9a-f]{32}$/);
+
+    // Changing the role keeps the external ID the trust policy already names.
+    const updated = await call(
+      "PUT",
+      "/aws-role",
+      { roleArn: `${roleArn}-2`, enabled: false },
+      target,
+    );
+    expect(updated.status).toBe(200);
+    expect(((await updated.json()) as { awsRole: unknown }).awsRole).toMatchObject({
+      roleArn: `${roleArn}-2`,
+      externalId: awsRole.externalId,
+      region: null,
+      durationSeconds: null,
+      enabled: false,
+    });
+    // A tenant can never choose the external ID.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, externalId: "victim-id" }, target)).status,
+    ).toBe(400);
+    expect((await call("PUT", "/aws-role", { roleArn, durationSeconds: 60 }, target)).status).toBe(
+      400,
+    );
+    // Only IAM role ARNs and region names: a region becomes the STS hostname.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, region: "x@attacker.example/" }, target)).status,
+    ).toBe(400);
+    // Region-shaped but longer than the database allows: a 400, not a 500.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, region: `eu-${"north-".repeat(11)}1` }, target))
+        .status,
+    ).toBe(400);
+    expect(
+      (await call("PUT", "/aws-role", { roleArn: "arn:aws:iam::1:user/me" }, target)).status,
+    ).toBe(400);
+
+    expect(
+      (await call("PUT", "/aws-role", { roleArn }, { ...target, kind: "agent_attempt" })).status,
+    ).toBe(403);
+    expect((await call("GET", "/aws-role", undefined, { ...target, admin: false })).status).toBe(
+      403,
+    );
+    // A deployment that did not opt in refuses to store a role, with the fix.
+    const off = await call("PUT", "/aws-role", { roleArn });
+    expect(off.status).toBe(409);
+    expect(await off.text()).toContain("OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true");
+    expect(
+      ((await (await call("GET", "/aws-role")).json()) as { deploymentEnabled: boolean })
+        .deploymentEnabled,
+    ).toBe(false);
+
+    // Removing and adding again issues a new external ID (rotation).
+    expect((await call("DELETE", "/aws-role", undefined, target)).status).toBe(204);
+    const recreated = (await (await call("PUT", "/aws-role", { roleArn }, target)).json()) as {
+      awsRole: { externalId: string };
+    };
+    expect(recreated.awsRole.externalId).not.toBe(awsRole.externalId);
+    await call("DELETE", "/aws-role", undefined, target);
   });
 
   test("lists only allowlisted sandbox images", async () => {

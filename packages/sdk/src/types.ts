@@ -1000,11 +1000,13 @@ export type UpdateSessionToolPolicyRequest =
  * that needed the capability. Name the capability from an agent's
  * recommendation card, or the connected account from that account's own card
  * (for example after allowing more access); the account continues only once
- * it is active and holds the access the card asked for.
+ * it is active and holds the access the card asked for. `alreadyDone`: the
+ * card found setup already finished when it loaded while its chat still waited
+ * on it; only the person the card asked can settle that wait.
  */
 export type ContinueAfterCapabilitySetupRequest =
-  | { capabilityId: string }
-  | { connectionId: string };
+  | { capabilityId: string; alreadyDone?: boolean | undefined }
+  | { connectionId: string; alreadyDone?: boolean | undefined };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export type CapabilitySetupContinuationSkipReason =
@@ -1013,7 +1015,8 @@ export type CapabilitySetupContinuationSkipReason =
   | "not_ready"
   | "not_applicable"
   | "not_requester"
-  | "session_closed";
+  | "session_closed"
+  | "not_waiting";
 
 export type ContinueAfterCapabilitySetupResponse =
   | { outcome: "queued" | "already_queued"; updateId: string }
@@ -6495,6 +6498,8 @@ export type ClientAuthConfig =
       signupChallengeSiteKey?: string | undefined;
       /** Email sign-in also needs the challenge (same site key); omitted means no. */
       signInChallengeRequired?: boolean | undefined;
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired?: boolean | undefined;
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */

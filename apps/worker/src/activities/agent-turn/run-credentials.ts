@@ -869,10 +869,11 @@ async function prepareRunCredentialsObserved(
     if (renewals.runCredentialRenewalClosed) return softFailure;
     const controller = startRunCredentialRenewalLoop({
       initialExpiresAt: runCredentialRenewalExpiry(initialMaterial),
-      resolve: async () =>
+      resolve: async ({ scheduled }) =>
         await runCredentialResolver.resolve({
           purpose: "renewal",
           forceRefresh: true,
+          scheduled,
         }),
       write: async (material) => await write(material),
       onSuccess: ({ authNeeded }) => {

@@ -35,6 +35,63 @@ global:
 nameOverride: ""
 fullnameOverride: ""
 
+# The https address people open, for example https://opengeni.example.com,
+# with no path. Optional; everything below works without it. When set, the
+# chart derives what follows from it, unless you set that setting yourself:
+#   - config.OPENGENI_PUBLIC_BASE_URL;
+# With ingress.enabled, also (ingress.hosts must then name at most one host):
+#   - one Ingress host for this address, with the routes in ingress.hosts plus
+#     the built-in services browsers and Connected Machines reach:
+#     /<garage.bucket> (Garage), /stream (relay) and /nats (NATS websocket);
+#   - ingress.tls, with the certificate in Secret <release>-tls, for https;
+#   - garage.publicEndpoint, selfhosted.relayUrl and selfhosted.natsUrl.
+publicUrl: ""
+
+# Checks for the one-address self-host profile (values.self-host.yaml): the
+# install stops, naming the setting to fix, when publicUrl or the sign-up
+# allowlist (config.OPENGENI_ALLOWED_USER_EMAILS) is missing, or publicUrl is
+# not https. openSignup: true drops the allowlist so anyone can sign up; it
+# needs email verification on (or unverifiedSignUps: true).
+selfHost:
+  enabled: false
+  openSignup: false
+  # With email verification off, more than one allowlisted address needs this
+  # explicit opt-in: nothing proves the person signing up owns the address.
+  # These checks read OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION from
+  # `config`, so set it there, not in the runtime Secret.
+  unverifiedSignUps: false
+
+# Creates the Secrets this release reads, with random values, before install
+# and upgrade: the in-cluster Postgres passwords and connection strings, Garage
+# keys, and the runtime Secret's signing, encryption and Connected Machine keys.
+# Off by default. It only creates missing Secrets and adds missing keys, never
+# changing a value that is set, so keys you add yourself (model API keys) stay.
+# The Secrets are kept on `helm uninstall`, with the data they unlock.
+# Uses the names set in postgres.auth.existingSecret,
+# postgres.runtime.existingSecret, migrations.secret.existingSecret,
+# garage.auth.existingSecret and secret.existingSecret; runtime keys are
+# skipped when secret.create or externalSecret.enabled is true.
+generatedSecrets:
+  enabled: false
+  # The restricted database login the API and workers use.
+  runtimeDatabaseUser: opengeni_app
+
+# `helm test <release>` checks the running deployment end to end and prints
+# PASS, FAIL or SKIP per check: the API answers, the public address and its
+# certificate work, sign-in works, a model replies, and a sandbox runs a
+# command. Off by default.
+smokeTest:
+  enabled: false
+  # A Secret with keys `email` and `password` of an account that can sign in
+  # (managed sign-in), or `accessKey` for a deployment that uses an access key.
+  # Without it, the checks that need an account are skipped.
+  existingSecret: ""
+  # Ask the agent to run a command in a sandbox. "auto" checks it when the
+  # deployment has a sandbox backend (with selfhosted, when a Connected Machine
+  # is online); "skip" never does.
+  sandbox: auto
+  timeoutSeconds: 300
+
 serviceAccount:
   create: true
   name: ""
@@ -1485,7 +1542,8 @@ appRuntime:
   # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
   # needs a wildcard host and certificate routed to the gateway.
   sitesDomain: ""
-  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL.
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL,
+  # then publicUrl.
   appOrigin: ""
   image:
     repository: opengeni-app-runtime
@@ -1781,13 +1839,16 @@ computeControl:
   # shrinkAfterSeconds is how long the group must have more spare than it
   # needs, and since it last grew or lost a host, before the leader drains
   # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
-  # the service's default of 30 minutes holds. Other --scale-* flags go in
-  # extraArgs.
+  # the service's default of 30 minutes holds. rotateAfterSeconds is how
+  # long a host may run before the leader replaces it with a new one from
+  # the group's template, one at a time (--scale-rotate-after-s; unset or 0
+  # never). Other --scale-* flags go in extraArgs.
   scaling:
     hostMemoryMib: 0
     min: 1
     max: 10
     shrinkAfterSeconds: null
+    rotateAfterSeconds: null
   # The E2B-compatible front door (compute/docs/adr/0019): E2B's REST API and
   # the sandboxes' envd behind it, on a port of its own of the pods and of
   # the API Service. Clients name a sandbox with E2b-Sandbox-Id and

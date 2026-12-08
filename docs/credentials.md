@@ -30,6 +30,7 @@ rather than choose. The canonical product boundary is in
 | Git credential-binding secret | Contained GitHub/GitLab/Azure DevOps provider token, or host smart-Git broker bearer | Opengeni or embedding host per repository binding | Git provider or host HTTPS smart-Git broker | Provider/host-defined, independently renewed during active managed-sandbox turns | Sandbox git operations; direct provider tokens may also reach the matching provider CLI, while broker bearers are Git-only (delivered via hashed binding files, never baked into manifests/config/remote URIs) |
 | Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active managed-sandbox attempt; delivered through private editor/file ingress, never provider CLIs, Connected Machines, model context, manifests, remotes, argv, logs, events, or audit text |
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
+| Workspace AWS role keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (and `AWS_REGION` when set) delivered as host run credentials | AWS STS `AssumeRole`, signed by the worker's own AWS identity, for the role a workspace admin configured ([below](#aws-iam-roles)) | AWS | `durationSeconds`, one hour by default (up to the role's maximum session duration); renewed during the active attempt at least every 30 minutes and five minutes before expiry | Agent commands on managed sandboxes; never Connected Machines, manifests, model context or the database |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
 | Sandbox Codemode bearer | Narrow `ogd_…`; protected attempt file via `OPENGENI_CODEMODE_TOKEN_FILE` on managed boxes (in `/tmp/opengeni-credentials`, outside the workspace: [below](#platform-credential-files-in-sandboxes)), direct `OPENGENI_CODEMODE_TOKEN` only in an exact Connected Machine child exec | Opengeni worker from first-party signing authority | Exact-attempt Codemode API | One hour per bearer, proactively renewed during the active attempt | `@opengeni/codemode`/`ogtool` on managed sandboxes; native `opengeni-agent codemode` or an installed client in Connected Machine commands. Group-global ttyd and stable machine state receive no bearer |
 | Signed storage URLs | Time-limited URL | API via object storage | Storage provider | Minutes | File upload/download without exposing storage credentials |
@@ -145,6 +146,186 @@ Rules that hold across the table:
   outage backoff or stop established op-stream commands. A
   re-enrollment atomically advances the row's credential generation, so the old
   `oge_` bearer can neither authenticate nor self-revoke the new generation.
+
+## AWS IAM roles
+
+Agents can work in AWS through an IAM role in the customer's account, with no
+long-lived keys anywhere. The Opengeni worker uses its own AWS identity (the
+AWS SDK default chain: EC2 instance profile, EKS IRSA or Pod Identity, ECS
+task role, or environment credentials) to call `sts:AssumeRole` on the role a
+workspace admin configured, with an external ID that Opengeni generated for
+that workspace. Agent commands receive `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and, when a region is set,
+`AWS_REGION` and `AWS_DEFAULT_REGION`. They arrive through the host
+run-credential path above, so they are renewed before they expire during long
+turns and never enter the sandbox manifest. Sandboxes never use the cloud
+metadata service for these keys; Opengeni compute sandboxes cannot reach it at
+all.
+
+The keys are added to whatever the workspace credential provider or the
+embedding host supplies, and win for the same variable names. They are given
+to every agent turn in the workspace on a managed sandbox, whoever or whatever
+started it (members, schedules, event triggers), and any command in the turn
+can read them; scope the role's permissions to what every such turn may do.
+Turns on a Connected Machine do not get them. The AWS CLI is not preinstalled
+in the sandbox image. To have it in every new chat, create a
+[sandbox environment](rigs.md) with the setup script
+`pip install --no-cache-dir awscli` and make it the workspace default;
+otherwise an agent installs it when needed or uses an SDK.
+
+### 1. Operator: turn it on and give the worker an identity
+
+Set `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true` on the API and the worker
+(off by default). Give the worker an AWS identity whose only extra permission
+is assuming the agent roles you list by ARN. This policy is the guard that
+limits which roles a workspace admin can point Opengeni at: AWS ignores the
+external ID when a role's trust policy does not require it, so never allow
+`sts:AssumeRole` on a wildcard.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sts:AssumeRole",
+      "Resource": "arn:aws:iam::<customer account id>:role/opengeni-agent"
+    }
+  ]
+}
+```
+
+Use AWS roles on deployments that serve one customer, or one AWS
+organization, per worker identity. A deployment shared by unrelated customers
+cannot yet tie a role to the workspace allowed to use it: any of its workspace
+admins could name any role the worker policy allows, and a role whose trust
+policy omits the external ID would accept it. Session names start with
+`ogws-`, so a Bedrock attribution role that trusts `og-*` session names
+([`amazon-bedrock.md`](amazon-bedrock.md)) never matches.
+
+On EC2 that is the instance profile's role. When the worker runs in a
+container on EC2, set the instance metadata hop limit to 2 so the container
+reaches IMDSv2 (`aws ec2 modify-instance-metadata-options --instance-id <id>
+--http-put-response-hop-limit 2 --http-tokens required`). On EKS use IRSA or
+Pod Identity ([`amazon-bedrock.md`](amazon-bedrock.md#aws-identity-on-eks)).
+A hop limit of 2 also lets other containers on the instance reach the instance
+profile; that is fine when sandboxes run on Opengeni compute, which blocks
+link-local addresses, but not with sandboxes as local containers on the same
+instance.
+The worker calls the regional STS endpoint (`sts.<region>.amazonaws.com`), so
+private subnets need a NAT gateway or an STS interface VPC endpoint;
+`AWS_ENDPOINT_URL_STS` overrides the endpoint.
+
+The role's trust policy (step 3) names the worker identity's role ARN,
+`arn:aws:iam::<account id>:role/<role name>`. On EC2, `aws sts
+get-caller-identity` on the instance prints
+`arn:aws:sts::<account id>:assumed-role/<role name>/i-…`; use the role name
+from it, or the instance profile's role in the IAM console.
+
+### 2. Workspace admin: set the role and get the external ID
+
+```bash
+curl -X PUT "$OPENGENI_URL/v1/workspaces/$WORKSPACE_ID/aws-role" \
+  -H "authorization: Bearer $OPENGENI_API_KEY" -H "content-type: application/json" \
+  -d '{"roleArn":"arn:aws:iam::<customer account id>:role/opengeni-agent","region":"eu-north-1"}'
+```
+
+The response's `awsRole.externalId` (`opengeni-<32 hex>`) is generated on the
+first save and kept when the role, region or duration changes; deleting the
+role (`DELETE …/aws-role`) and saving again issues a new one. `GET …/aws-role`
+shows the current settings and whether the deployment turned the feature on.
+`PUT` replaces all settings, so send every field you want to keep (to pause
+it, send the same body with `"enabled": false`).
+The SDK has `getWorkspaceAwsRole`, `putWorkspaceAwsRole` and
+`deleteWorkspaceAwsRole` in `@opengeni/sdk/workspace-integrations`. Only
+workspace admins can change it; agents cannot. Optional fields:
+`region` (the STS region and the agents' `AWS_REGION`; without it the worker's
+own `AWS_REGION` is used for STS and agents get no region, and with neither the
+agent and the person see that a region is missing), `durationSeconds`
+(900–43200, default 3600; above one hour the role's maximum
+session duration must allow it, and AWS refuses more than one hour when the
+worker's own identity is itself an assumed role, as with IRSA or Pod Identity,
+though not with an EC2 instance profile) and `enabled` (`false` pauses it).
+Keys are renewed automatically, so the default suits long turns. Changes apply
+at the next turn or renewal. Disabling or deleting the role stops new keys but
+does not revoke keys already issued, which stay valid until they expire; to
+cut them off at once, use **Revoke active sessions** on the role in the IAM
+console.
+
+### 3. Customer: create the role
+
+Trust policy, naming the worker's identity and the external ID from step 2.
+For a self-hosted deployment in the customer's own account, both account ids
+are that account:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::<account id where the worker runs>:role/<worker role>" },
+      "Action": "sts:AssumeRole",
+      "Condition": { "StringEquals": { "sts:ExternalId": "opengeni-<32 hex>" } }
+    }
+  ]
+}
+```
+
+For read-only cost work, attach the AWS managed policies `ViewOnlyAccess`
+(`arn:aws:iam::aws:policy/job-function/ViewOnlyAccess`) and
+`AWSBillingReadOnlyAccess` (`arn:aws:iam::aws:policy/AWSBillingReadOnlyAccess`),
+plus this inline policy:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CostOptimizationReads",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricData",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:ListMetrics",
+        "compute-optimizer:Get*",
+        "compute-optimizer:Describe*",
+        "pi:GetResourceMetrics",
+        "pi:DescribeDimensionKeys"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Compute Optimizer recommendations need the account opted in to Compute
+Optimizer. In an AWS Organizations member account, Cost Explorer data also
+needs the management account to allow member accounts access to it.
+
+CloudTrail records each session as `ogws-<first 8 characters of the workspace
+id>-<chat id>`.
+
+### When it fails
+
+A turn never waits for or fails on the role. If `AssumeRole` fails when a turn
+starts, the agent gets a notice that names the role and what to check: for
+`AccessDenied`, STS's own message (which names the worker's identity, with
+account ids other than the role's own left out) and the exact
+`sts:ExternalId` the trust policy must require; for `ValidationError`, the ARN
+and session duration; a missing region, a missing worker identity or an
+unreachable STS endpoint are named as such. The chat shows a generic
+credential card; the agent relays the details. The turn continues without AWS
+keys, and Opengeni tries again after 30 seconds, backing off to every five
+minutes. A failed renewal keeps the current keys until one minute before they
+expire and retries with backoff; then they are withdrawn with the notice, so
+commands never see expired keys. The workspace credential provider and the
+AWS role renew on their own schedules, so a failure of one never holds back
+the other. Keys are only kept for the same role settings: after the role
+changes, commands get the new role's keys or none.
+
+To check the setup, start a chat in the workspace and ask the agent to run
+`aws sts get-caller-identity`: it prints the role's assumed-role ARN.
 
 ## Platform credential files in sandboxes
 

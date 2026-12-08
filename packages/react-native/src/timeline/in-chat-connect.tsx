@@ -267,6 +267,7 @@ export function useNativeInChatConnect({
             capabilityId={decision.capabilityId}
             name={decision.name}
             rationale={item.capability?.rationale ?? ""}
+            cardId={item.id}
             options={host}
           />
         );
@@ -282,6 +283,7 @@ export function useNativeInChatConnect({
             personalOnly={decision.personalOnly}
             reconnectConnectionId={capabilityReconnectConnectionId(item)}
             rationale={item.capability?.rationale ?? ""}
+            cardId={item.id}
             options={host}
           />
         );
@@ -501,6 +503,7 @@ function CapabilityFrame({
 /** The card's one solid action, with "You choose what to authorize" under it. */
 function PrimaryAction({
   label,
+  accessibilityLabel,
   onPress,
   busy,
   disabled,
@@ -508,6 +511,8 @@ function PrimaryAction({
   secondary,
 }: {
   label: string;
+  /** The full name when the label is only the verb the card's title completes. */
+  accessibilityLabel?: string | undefined;
   onPress: () => void;
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -523,6 +528,7 @@ function PrimaryAction({
         <DecisionButton
           kind="primary"
           label={label}
+          accessibilityLabel={accessibilityLabel}
           busy={busy}
           disabled={disabled}
           onPress={onPress}
@@ -1037,6 +1043,8 @@ type CardProps = {
   name: string;
   rationale: string;
   options: NativeInChatConnectOptions;
+  /** The chat card this is: it settles its own wait, apart from earlier cards. */
+  cardId?: string | undefined;
 };
 
 /** One-tap Connect for a reviewed integration: your own account, then the agent continues. */
@@ -1048,6 +1056,7 @@ export function NativeIntegrationCapabilityCard({
   name,
   rationale,
   options,
+  cardId,
 }: CardProps) {
   const t = useOpenGeniText();
   const [windows] = useState(() => nativeConnectWindowHost(options.browser, options.attemptHints));
@@ -1059,6 +1068,7 @@ export function NativeIntegrationCapabilityCard({
     name,
     returnUrl: options.returnUrl,
     windows,
+    cardId,
   });
   const { availability, attempt, busy, waiting, error } = flow;
   const connected = availability.kind === "connected";
@@ -1142,7 +1152,8 @@ export function NativeIntegrationCapabilityCard({
         </View>
       ) : (
         <PrimaryAction
-          label={t("sessionIntegrationCapabilityCard.connectName", { name })}
+          label={t("sessionIntegrationCapabilityCard.connect")}
+          accessibilityLabel={t("sessionIntegrationCapabilityCard.connectName", { name })}
           busy={busy || availability.kind === "loading"}
           onPress={flow.start}
         />
@@ -1194,6 +1205,7 @@ export function NativeMcpCapabilityCard({
   personalOnly: configuredPersonalOnly,
   reconnectConnectionId,
   options,
+  cardId,
 }: CardProps & { personalOnly: boolean; reconnectConnectionId?: string | undefined }) {
   const t = useOpenGeniText();
   const text = useText();
@@ -1207,6 +1219,7 @@ export function NativeMcpCapabilityCard({
     windows,
     personalOnly: configuredPersonalOnly,
     reconnectConnectionId,
+    cardId,
   });
   const reconnecting = Boolean(reconnectConnectionId);
   const { item, personalOnly, busy, waiting, reconciling, connected, ownership, offHere } = flow;
@@ -1292,6 +1305,13 @@ export function NativeMcpCapabilityCard({
           label={
             connected
               ? t("sessionMcpCapabilityCard.useInThisConversation")
+              : reconnecting
+                ? t("sessionMcpCapabilityCard.reconnect")
+                : t("sessionMcpCapabilityCard.connect")
+          }
+          accessibilityLabel={
+            connected
+              ? undefined
               : reconnecting
                 ? t("sessionMcpCapabilityCard.reconnectName", { name: title })
                 : t("sessionMcpCapabilityCard.connectName", { name: title })
