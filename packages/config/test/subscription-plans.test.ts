@@ -7,7 +7,10 @@ test("subscription plan service paths are default-off and explicitly configurabl
     getSettings({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "false" }).subscriptionPlansEnabled,
   ).toBe(false);
   expect(
-    getSettings({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true" }).subscriptionPlansEnabled,
+    getSettings({
+      OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true",
+      OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
+    }).subscriptionPlansEnabled,
   ).toBe(true);
   expect(() => getSettings({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "maybe" })).toThrow();
 });

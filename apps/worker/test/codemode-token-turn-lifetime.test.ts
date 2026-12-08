@@ -3,7 +3,10 @@ import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
 import { verifyDelegatedAccessToken } from "@opengeni/contracts";
 import { createObservability } from "@opengeni/observability";
 import { buildManifest, buildOpenGeniAgent } from "@opengeni/runtime";
-import { CODEMODE_TOKEN_TTL_SECONDS } from "@opengeni/runtime/sandbox";
+import {
+  CODEMODE_TOKEN_TTL_SECONDS,
+  codemodeTokenFileFromEnvironment,
+} from "@opengeni/runtime/sandbox";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -41,14 +44,15 @@ async function settle(): Promise<void> {
   }
 }
 
-/** A managed box that only remembers what its Codemode token file holds. */
-function tokenFileBox(environment: Record<string, string>) {
-  const writes: Array<{ token: string; atMs: number }> = [];
+/** A managed box that remembers what each Codemode token file holds. */
+function tokenFileBox(environment: Record<string, string>, readFile: string) {
+  const writes: Array<{ token: string; path: string | undefined; atMs: number }> = [];
   const box = {
     state: { manifest: buildManifest(settings, [], environment) },
     exec: async (args: { cmd: string }) => {
       const seed = /OPENGENI_CODEMODE_TOKEN_SEED='([^']+)'/.exec(args.cmd)?.[1];
-      if (seed) writes.push({ token: seed, atMs: Date.now() });
+      const path = /^\s*token_file='([^']+)'$/mu.exec(args.cmd)?.[1];
+      if (seed) writes.push({ token: seed, path, atMs: Date.now() });
       return { exitCode: 0, output: "" };
     },
     createEditor: () => ({
@@ -59,7 +63,8 @@ function tokenFileBox(environment: Record<string, string>) {
   return {
     box,
     writes,
-    current: (): string | undefined => writes.at(-1)?.token,
+    // What the agent's own commands read: the newest write to their file.
+    current: (): string | undefined => writes.findLast((write) => write.path === readFile)?.token,
   };
 }
 
@@ -114,13 +119,20 @@ describe("a managed attempt's Codemode bearer lasts the whole attempt", () => {
     const buildTimeToken = prepared.sandboxCodemodeToken!;
     expect(prepared.sandboxCodemodeTokenExpiresAt!.getTime()).toBe(startedAt + TOKEN_LIFETIME_MS);
 
-    const { box, writes, current } = tokenFileBox(prepared.sandboxEnvironment);
+    // The file this attempt's commands are pointed at.
+    const attemptFile = codemodeTokenFileFromEnvironment(
+      prepared.sandboxEnvironment,
+      { sessionId: scope.sessionId, attemptId: scope.attemptId },
+      "modal",
+    );
+    const { box, writes, current } = tokenFileBox(prepared.sandboxEnvironment, attemptFile);
     // The agent carries the bearer minted when the attempt started.
     const agent = buildOpenGeniAgent(settings, [], {
       model: new ScriptedModel([]),
       sandboxEnvironment: prepared.sandboxEnvironment,
       codemodeTokenSeed: buildTimeToken,
       codemodeTokenSessionId: scope.sessionId,
+      codemodeTokenAttemptId: scope.attemptId,
     });
     const resolvedSandbox = {
       leaseEpoch: 1,
@@ -209,6 +221,8 @@ describe("a managed attempt's Codemode bearer lasts the whole attempt", () => {
 
       // Every bearer ever written was valid when the box received it.
       for (const write of writes) {
+        // Seeding and renewal write only this attempt's own file.
+        expect(write.path).toBe(attemptFile);
         const payload = await verifyDelegatedAccessToken(
           settings.delegationSecret!,
           write.token,
