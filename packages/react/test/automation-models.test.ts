@@ -493,6 +493,18 @@ describe("event sources", () => {
       "Paste the secret you added to the URL, at least 24 letters and digits.",
     );
     expect(pastedWebhookSecretIssue("a".repeat(24), azureSetup)).toBeUndefined();
+    // A source whose saved format renames the query parameter says that name.
+    expect(
+      pastedWebhookSetup(t, {
+        ...azureMonitor,
+        format: {
+          preset: "azure-monitor",
+          signature: { scheme: "url_token", parameter: "key" },
+        },
+      })?.urlStep,
+    ).toBe(
+      "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?key= and a long random secret added at the end, and turn on the common alert schema.",
+    );
     // Another app's hand-written format that can't sign says the same.
     expect(
       pastedWebhookSetup(t, {

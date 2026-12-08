@@ -491,7 +491,7 @@ export const englishMessages = {
   "automations.paste.azureMonitor.secretStep":
     "Azure Monitor can't sign its deliveries, so the URL carries a secret instead. Paste the secret you added to the URL, at least 24 letters and digits.",
   "automations.paste.azureMonitor.urlStep":
-    "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?token= and a long random secret added at the end, and turn on the common alert schema.",
+    "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?{parameter}= and a long random secret added at the end, and turn on the common alert schema.",
   "automations.paste.custom.app": "the app",
   "automations.paste.custom.secretName": "signing secret",
   "automations.paste.custom.secretStep":

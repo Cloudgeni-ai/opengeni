@@ -482,7 +482,7 @@ export function pastedWebhookSetup(
   }
   return {
     app: eventSourceChoiceName(t, app),
-    ...APP_PASTE_STEPS[app](t),
+    ...APP_PASTE_STEPS[app](t, source),
     ...(eventSourceChoiceSecretIsOwn(app) ? { ownSecret: true as const } : {}),
   };
 }
@@ -490,7 +490,7 @@ export function pastedWebhookSetup(
 /** Each app's paste wording, with literal catalog keys so key usage stays checkable. */
 const APP_PASTE_STEPS: Record<
   AppWebhookChoice,
-  (t: OpenGeniText) => Omit<PastedWebhookSetup, "app">
+  (t: OpenGeniText, source: EventSourceChoiceSubject) => Omit<PastedWebhookSetup, "app">
 > = {
   linear: (t) => ({
     secretName: t("automations.paste.linear.secretName"),
@@ -507,9 +507,13 @@ const APP_PASTE_STEPS: Record<
     urlStep: t("automations.paste.tailscale.urlStep"),
     secretStep: t("automations.paste.tailscale.secretStep"),
   }),
-  "azure-monitor": (t) => ({
+  "azure-monitor": (t, source) => ({
     secretName: t("automations.paste.azureMonitor.secretName"),
-    urlStep: t("automations.paste.azureMonitor.urlStep"),
+    // The query parameter the saved format checks, which a source made
+    // through the API may have renamed.
+    urlStep: t("automations.paste.azureMonitor.urlStep", {
+      parameter: source.format?.signature?.parameter ?? "token",
+    }),
     secretStep: t("automations.paste.azureMonitor.secretStep"),
   }),
 };
