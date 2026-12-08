@@ -218,7 +218,9 @@ describe("repositoryRemovalCommand", () => {
       writeFileSync(join(folder, "notes.txt"), "work");
       const kept = join(root, "github.com", "acme", "site");
       mkdirSync(kept, { recursive: true });
-      const credentialDir = join(root, ".opengeni", "git-credentials");
+      // Not the old default under HOME, which commands move to the private
+      // credential directory (sandbox/platform-credentials.ts).
+      const credentialDir = join(root, "credentials", "git-credentials");
       mkdirSync(credentialDir, { recursive: true });
       const removedHash = gitCredentialBindingHash("github-installation:71");
       const keptHash = gitCredentialBindingHash("github-installation:81");

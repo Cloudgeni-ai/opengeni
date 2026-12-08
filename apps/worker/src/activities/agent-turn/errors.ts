@@ -1911,8 +1911,10 @@ export function isProviderUnreachableTransportError(error: unknown): boolean {
   return opaqueConnectionError && !otherCode;
 }
 
+// UND_ERR_CONNECT_TIMEOUT is undici's spelling of a connection that did not
+// open in time (Node's ETIMEDOUT while connecting): nothing was sent.
 const TRANSIENT_TRANSPORT_CODE =
-  /^(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
+  /^(?:ECONNRESET|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
 
 /**
  * A network fault code anywhere on the Error.cause chain. SDK and runner
@@ -2105,6 +2107,15 @@ function isUncertainMutationOutcome(node: unknown): boolean {
     isModalCommandStartOutcomeUnknownError(node) ||
     isProviderCommandObservationUnavailableError(node)
   );
+}
+
+/**
+ * Whether a mutation in this failure may already have taken effect. A
+ * transport failing around it proves nothing about the mutation itself.
+ */
+function hasUncertainMutationOutcome(error: unknown): boolean {
+  const graph = structuredRecoveryCauseGraph(error);
+  return (graph ? [...graph.keys()] : causeChain(error)).some(isUncertainMutationOutcome);
 }
 
 /**
@@ -2401,16 +2412,34 @@ export function agentRunFailurePayload(
   error: unknown,
   options: { isCodexTurn?: boolean } = {},
 ): ReturnType<typeof baseAgentRunFailurePayload> {
-  return withProviderAccountRefusal(
+  return withUncertainMutationVeto(
     error,
-    withProviderCondition(
+    withProviderAccountRefusal(
       error,
-      withSandboxProviderAttribution(
+      withProviderCondition(
         error,
-        withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        withSandboxProviderAttribution(
+          error,
+          withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        ),
       ),
     ),
   );
+}
+
+/**
+ * A retryable failure around a mutation whose outcome is unknown (a routed
+ * write that could not be settled, a command that may have started) stays
+ * terminal: replaying the turn could apply the effect twice. Typed recoveries
+ * already veto this themselves; this covers the generic transport classes,
+ * whose cause-chain match cannot see the mutation wrapped around it.
+ */
+function withUncertainMutationVeto(
+  error: unknown,
+  failure: ReturnType<typeof baseAgentRunFailurePayload>,
+): ReturnType<typeof baseAgentRunFailurePayload> {
+  if (failure.retryable !== true || !hasUncertainMutationOutcome(error)) return failure;
+  return automaticRecoveryUnavailableFailure(failure);
 }
 
 const PROVIDER_WEB_PAGE = /^(\d{3})\s+(?:<!doctype html|<html)/i;
@@ -3473,7 +3502,14 @@ export function codexUsageLimitFailurePayload(
   info: { resetsInSeconds: number | null },
   detail: string,
   opts?: { allAccounts?: boolean; now?: Date },
-): { error: string; code: string; retryable: false; resetsAt?: string; detail?: string } {
+): {
+  error: string;
+  code: string;
+  retryable: false;
+  recoveryHint: "reset" | "automatic";
+  resetsAt?: string;
+  detail?: string;
+} {
   // P3: when EVERY connected subscription is rate-limited the message names the
   // earliest reset across accounts; the single-account message is unchanged.
   const error = opts?.allAccounts
@@ -3490,6 +3526,9 @@ export function codexUsageLimitFailurePayload(
     error,
     code: "codex_usage_limit_reached",
     retryable: false,
+    // A usage limit passes by itself: an automatic goal continuation waits
+    // for `resetsAt` (or its paced retries when the reset is unknown).
+    recoveryHint: resetsAt ? "reset" : "automatic",
     ...(resetsAt ? { resetsAt } : {}),
     ...(detail ? { detail } : {}),
   };

@@ -1,0 +1,99 @@
+{{- /* `helm test <release>`: an end-to-end check of the running deployment (files/smoke-test.mjs). */}}
+{{- if and .Values.smokeTest.enabled .Values.api.enabled }}
+{{- $name := printf "%s-smoke-test" (include "opengeni.fullname" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  smoke-test.mjs: |
+{{ .Files.Get "files/smoke-test.mjs" | indent 4 }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke-test
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    {{- toYaml .Values.api.podSecurityContext | nindent 4 }}
+  {{- with .Values.global.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: smoke-test
+      image: {{ include "opengeni.image" (dict "root" . "image" .Values.api.image) | quote }}
+      imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+      command: ["bun", "/opt/opengeni-smoke-test/smoke-test.mjs"]
+      securityContext:
+        {{- toYaml .Values.api.securityContext | nindent 8 }}
+      env:
+        - name: OPENGENI_SMOKE_API_URL
+          value: {{ printf "http://%s-api:%d" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}
+        - name: OPENGENI_SMOKE_PUBLIC_URL
+          value: {{ include "opengeni.publicUrl" . | default (index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "") | quote }}
+        - name: OPENGENI_SMOKE_ORIGIN
+          value: {{ index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default (include "opengeni.publicUrl" .) | quote }}
+        - name: OPENGENI_SANDBOX_BACKEND
+          value: {{ index .Values.config "OPENGENI_SANDBOX_BACKEND" | default "" | quote }}
+        - name: OPENGENI_SMOKE_SANDBOX
+          value: {{ .Values.smokeTest.sandbox | quote }}
+        - name: OPENGENI_SMOKE_TIMEOUT_SECONDS
+          value: {{ .Values.smokeTest.timeoutSeconds | quote }}
+        - name: OPENGENI_SMOKE_RELEASE
+          value: {{ include "opengeni.fullname" . | quote }}
+        - name: OPENGENI_SMOKE_NAMESPACE
+          value: {{ .Release.Namespace | quote }}
+        {{- with .Values.smokeTest.existingSecret }}
+        - name: OPENGENI_SMOKE_SECRET
+          value: {{ . | quote }}
+        - name: OPENGENI_SMOKE_EMAIL
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: email
+              optional: true
+        - name: OPENGENI_SMOKE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: password
+              optional: true
+        - name: OPENGENI_SMOKE_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ . }}
+              key: accessKey
+              optional: true
+        {{- end }}
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+      volumeMounts:
+        - name: script
+          mountPath: /opt/opengeni-smoke-test
+          readOnly: true
+  volumes:
+    - name: script
+      configMap:
+        name: {{ $name }}
+{{- end }}

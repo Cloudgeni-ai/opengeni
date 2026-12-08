@@ -19,6 +19,7 @@ import { createApp } from "../src/app";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
 import { deliverManagedSignInNotification } from "../src/auth/managed-sign-in-notifications";
+import { SesManagedEmailTransport } from "../src/auth/managed-email";
 import { assertRuntimeDatabasePosture } from "@opengeni/db";
 import {
   bootstrapManagedAuthSessionSet,
@@ -660,6 +661,54 @@ describe("managed sign-in methods restricted PostgreSQL and Better Auth", () => 
       "outcome_unknown",
     );
     expect(sent).toHaveLength(1);
+  });
+  test("an SES notice whose outcome was lost is never sent again", async () => {
+    const user = await fixture();
+    const rt = runtime();
+    const operationId = crypto.randomUUID();
+    let calls = 0;
+    const ses = new SesManagedEmailTransport(
+      {
+        send: async () => {
+          calls += 1;
+          // SES accepted the first send, but its answer never arrived.
+          if (calls === 1) throw new Error("simulated acknowledgement lost");
+          return { kind: "sent", messageId: "ses-late" };
+        },
+      },
+      rt.transport.sender,
+      "eu-west-1",
+      undefined,
+      { warn: () => undefined, error: () => undefined },
+    );
+    Object.assign(rt.transport, { idempotency: ses.idempotency });
+    rt.transport.send = (message) => ses.send(message);
+    const response = await rt.app.request("/v1/auth/sign-in-methods/password", {
+      method: "POST",
+      headers: {
+        cookie: await cookie(rt, user.token),
+        origin: "http://opengeni.test",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        operationId,
+        expectedIdentityId: user.identityId,
+        expectedIdentityRevision: user.revision,
+        currentPassword: password,
+        newPassword: "ses-notification-password-123",
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).notification).toBe("outcome_unknown");
+    expect(calls).toBe(1);
+    // The next drain, a minute later, is past SES's window and sends nothing.
+    await Bun.sleep(1_100);
+    await admin`update managed_sign_in_method_operations set available_at=now()-interval '1 second' where operation_id=${operationId}`;
+    expect(await deliverManagedSignInNotification(client.db, rt.transport, operationId)).toBe(
+      "outcome_unknown",
+    );
+    expect(calls).toBe(1);
   });
   test("crash-recovery notification claims reject provider changes and expired idempotency windows", async () => {
     const user = await fixture();

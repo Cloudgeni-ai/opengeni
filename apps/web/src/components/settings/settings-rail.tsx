@@ -25,7 +25,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
-  UsersIcon,
+  UserRoundCheckIcon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
@@ -70,6 +70,7 @@ import {
 import { canManageWorkspaceSettings } from "@opengeni/react/app/lib/permissions";
 import { currentPageReturnTo, returnToSearch } from "@opengeni/react/app/lib/return-to";
 import { useOrganizationName } from "@/lib/use-organization-name";
+import { useEntraSsoOffered } from "@/lib/use-entra-sso-offered";
 import type {
   WorkspaceManagementLocation,
   WorkspaceSettingsSection,
@@ -90,8 +91,10 @@ export const WORKSPACE_SETTINGS_COPY: Record<
   general: {
     title: "General",
   },
+  // Who can use this workspace. The organization's own list of everyone in it
+  // is Organization > Members; the two never share a name.
   access: {
-    title: "People",
+    title: "Who has access",
     description: ({ workspace, organization }) =>
       `People from ${organization} who can use ${workspace}.`,
   },
@@ -134,7 +137,7 @@ export const WORKSPACE_SETTINGS_COPY: Record<
 
 const SECTION_ICONS = {
   general: SlidersHorizontalIcon,
-  access: UsersIcon,
+  access: UserRoundCheckIcon,
   available: LayersIcon,
   models: SparklesIcon,
   usage: GaugeIcon,
@@ -173,6 +176,24 @@ export const RUNTIME_PAGES = [
 /** The runtime pages there are: This computer only inside a desktop app that has it. */
 export function runtimePages(insideDesktopApp: boolean) {
   return RUNTIME_PAGES.filter((page) => !("desktopOnly" in page) || insideDesktopApp);
+}
+
+/**
+ * Organization pages the simplified interface leaves out of the rail that the
+ * person may still open: search finds them by name (an admin looking for
+ * Models), so leaving a page out of the rail never hides it completely.
+ */
+export function organizationPagesFoundOnlyBySearch(
+  simplified: boolean,
+  visibleSections: ReadonlySet<string>,
+  singleSignOn: boolean,
+) {
+  if (!simplified) return [];
+  return ORGANIZATION_SETTINGS_ITEMS.filter(
+    (item) =>
+      visibleSections.has(item.id) &&
+      !interfaceListsOrganizationSection(simplified, item.id, { singleSignOn }),
+  );
 }
 
 /** The name of a workspace settings page or dashboard. */
@@ -299,6 +320,19 @@ export function useSettingsRail(input: {
     : null;
   // The real name: from the access grant, else (for an admin) the organization overview.
   const knownName = useOrganizationName(accountId ?? "", access?.administrator ?? false);
+  // The simplified interface lists Security & data only for an administrator
+  // whose organization is offered single sign-on, which lives there (shown
+  // when people are managed, as on the page itself).
+  const ssoOffered = useEntraSsoOffered(
+    accountId,
+    simplified &&
+      Boolean(
+        access?.administrator &&
+        access.managedHumanSession &&
+        !access.singleUser &&
+        access.visibleSections.has("security"),
+      ),
+  );
   const organizationName =
     input.organizationName ??
     managedWorkspace?.organizationName ??
@@ -391,7 +425,8 @@ export function useSettingsRail(input: {
     ) : null;
   const organizationTab = (section: OrganizationAdminSection, label: string) => {
     const link =
-      access?.visibleSections.has(section) && interfaceListsOrganizationSection(simplified, section)
+      access?.visibleSections.has(section) &&
+      interfaceListsOrganizationSection(simplified, section, { singleSignOn: ssoOffered })
         ? organizationLink(section, label)
         : null;
     const item = ORGANIZATION_SETTINGS_ITEMS.find((each) => each.id === section);
@@ -409,6 +444,7 @@ export function useSettingsRail(input: {
       searchOnly.push({
         id: tab.id,
         label: tab.searchLabel ?? tab.label,
+        ...(tab.searchKeywords ? { keywords: tab.searchKeywords } : {}),
         icon: tab.icon,
         link: tab.link,
         location: `${scope} · ${place.label}`,
@@ -457,7 +493,6 @@ export function useSettingsRail(input: {
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -487,12 +522,15 @@ export function useSettingsRail(input: {
       const tab = settingsTab(section);
       return tab ? [tab] : [];
     };
+    const usageTab = settingsTab("usage", "Your usage");
     const ownItems = [
       ...row("general"),
       ...row("access"),
       ...placeRow(
+        // Spend leads, so the Usage row opens it; Your usage (a person's limit
+        // and the budget) stays a tab, and section=usage links still open it.
+        // Members can't open Insights, so for them Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
-          settingsTab("usage", "Your usage"),
           listsInsights && {
             id: `workspace:${insights}`,
             label: "Spend",
@@ -523,6 +561,13 @@ export function useSettingsRail(input: {
               />
             ),
           },
+          // Behind Spend, "spend" and "cost" find the Usage row, not Your usage.
+          listsInsights
+            ? usageTab && {
+                ...usageTab,
+                searchKeywords: ["budget", "limit", "monthly", "your usage"],
+              }
+            : usageTab,
         ]),
         "Workspace",
         searchOnly,
@@ -600,6 +645,22 @@ export function useSettingsRail(input: {
             id === "integrations" ? (["integrations", "shared"] as const) : [id],
           ),
         );
+    for (const item of organizationPagesFoundOnlyBySearch(
+      simplified,
+      access.visibleSections,
+      ssoOffered,
+    )) {
+      const link = organizationLink(item.id as OrganizationAdminSection, item.label);
+      if (link)
+        searchOnly.push({
+          id: `organization:${item.id}`,
+          // As in the full rail, search names Shared by what it is.
+          label: item.id === "shared" ? "Shared by the organization" : item.label,
+          icon: item.icon,
+          link,
+          location: "Organization",
+        });
+    }
     sections.push({
       id: "organization",
       label: "Organization",

@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { computerCursorIdentity } from "./computer-cursor-identity";
 import {
   assertEphemeralBrowserCreateEnabled,
@@ -9,11 +9,10 @@ import {
 import { logStalledBrowserFrames } from "../browser-frame-health";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  sandboxComputePolicy,
   environmentsEncryptionKeyBytes,
   resolveFirstPartyDelegationSecret,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   sandboxWarmRateMicrosPerSecond,
 } from "@opengeni/config";
 import {
@@ -4144,12 +4143,12 @@ export function registerBrowserSessionRoutes(
       });
       if (device.state !== "connected") {
         unavailable("disconnected");
-        throw new BrowserSessionStateError("Attached browser is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
         unavailable("machine_unavailable");
-        throw new BrowserSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         unavailable("no_workspace_root");
@@ -6079,9 +6078,7 @@ async function ensureInteractionHolder(
     expectedEpoch: placement.lease.leaseEpoch,
     // The plan's compute bounds apply to a browser session's box like any
     // other holder's (a held or denied organization, a spent daily budget).
-    sandboxPlanLimits: sandboxPlanLimits(deps.settings),
-    subscriptionPlansEnabled: deps.settings.subscriptionPlansEnabled,
-    sandboxFleetLimits: sandboxFleetLimits(deps.settings),
+    computePolicy: sandboxComputePolicy(deps.settings),
     actingSubjectId: sandboxActingPerson(grant.subjectId),
     onComputeStandingFallback: sandboxComputeStandingFallbackObserver(deps.observability),
     waitSignal,

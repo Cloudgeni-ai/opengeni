@@ -21,7 +21,8 @@ export type ExpiringMaterialRenewalOptions<
   ErrorClass extends ExpiringMaterialRenewalPublicErrorClass,
 > = {
   initialExpiresAt: Date | null;
-  resolve: () => Promise<T>;
+  /** `scheduled`: a timer renewal, not an explicit refreshNow(). */
+  resolve: (context: { scheduled: boolean }) => Promise<T>;
   write: (material: T) => Promise<void>;
   expiresAt: (material: T) => Date | null;
   publicErrorClass: ErrorClass;
@@ -71,6 +72,7 @@ export function startExpiringMaterialRenewalLoop<
   let stopped = false;
   let timer: RenewalTimer | null = null;
   let inFlight: Promise<void> | null = null;
+  let inFlightScheduled = false;
   let writeInFlight: Promise<void> | null = null;
   let retryDelayMs = options.policy.minRefreshMs;
 
@@ -84,12 +86,12 @@ export function startExpiringMaterialRenewalLoop<
     clearTimer();
     timer = schedule(() => {
       timer = null;
-      void refreshNow();
+      void run(true);
     }, delayMs);
   };
-  const performRefresh = async (): Promise<void> => {
+  const performRefresh = async (scheduled: boolean): Promise<void> => {
     try {
-      const material = await options.resolve();
+      const material = await options.resolve({ scheduled });
       if (stopped) return;
       const write = options.write(material);
       writeInFlight = write;
@@ -126,17 +128,22 @@ export function startExpiringMaterialRenewalLoop<
       scheduleRefresh(scheduledRetryMs);
     }
   };
-  const refreshNow = (): Promise<void> => {
+  const run = (scheduled: boolean): Promise<void> => {
     if (stopped) return Promise.resolve();
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      // An explicit refresh during a timer renewal runs again after it.
+      return !scheduled && inFlightScheduled ? inFlight.then(() => run(false)) : inFlight;
+    }
     clearTimer();
-    const operation = performRefresh();
+    const operation = performRefresh(scheduled);
     inFlight = operation;
+    inFlightScheduled = scheduled;
     void operation.finally(() => {
       if (inFlight === operation) inFlight = null;
     });
     return operation;
   };
+  const refreshNow = (): Promise<void> => run(false);
 
   scheduleRefresh(
     nextExpiringMaterialRenewalDelay(options.initialExpiresAt, options.policy, now()),

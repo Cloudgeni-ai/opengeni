@@ -66,7 +66,7 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
 
 The chart defaults are highly available: two or more replicas of each process, disruption budgets, and spreading across nodes. Keep them for production clusters. They don't fit on one small machine: on a 4 CPU, 8 GB node they request almost all of it before Postgres and Temporal start, and agents stall under load.
 
-To try Opengeni on one machine, start from `values.single-node.example.yaml` in the same chart. It runs Postgres, Temporal, NATS, and object storage beside one replica of each Opengeni process, with no per-pod CPU or memory caps, so agents can use the whole machine. Follow [Single-machine Kubernetes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#single-machine-kubernetes): it needs a checkout of the repository and Bun to generate the Secrets, then installs in two steps.
+To run Opengeni on one machine, follow the [self-hosting guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/self-hosting.md). It uses `values.self-host.yaml` from the same chart, which runs Postgres, Temporal, NATS, and object storage beside one replica of each Opengeni process, generates the Secrets during install, and needs only your public address and the email addresses allowed to sign in. `helm test` then checks the API, sign-in, a model reply, and a sandbox command.
 
 For a small team on a cluster, or with managed Postgres, Temporal, NATS, and object storage, use the small profile. It runs one replica of each Opengeni process; together they request about 0.5 CPU and 1.75 GiB, against 3.2 CPU and 7.5 GiB for the defaults (Postgres, Temporal, NATS and object storage not included). A restart or node drain briefly interrupts the API and console, and queued turns wait until the turn worker is back. The profile ships inside the chart, so take it from the same chart version you install:
 
@@ -109,7 +109,7 @@ Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_S
 
 ## Email
 
-In `managed` mode Opengeni emails sign-up verification, password reset and organization invitations. It sends through Resend by default (`OPENGENI_RESEND_API_KEY`). To keep email inside your own infrastructure, send through your SMTP relay instead:
+In `managed` mode Opengeni emails sign-up verification, password reset and organization invitations. It sends through Resend by default (`OPENGENI_RESEND_API_KEY`), or through Amazon SES with `OPENGENI_MANAGED_EMAIL_DELIVERY=ses`. To keep email inside your own infrastructure, send through your SMTP relay instead:
 
 ```bash
 OPENGENI_MANAGED_EMAIL_DELIVERY=smtp

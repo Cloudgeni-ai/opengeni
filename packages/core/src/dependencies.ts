@@ -9,6 +9,7 @@ import type {
   ScheduledTaskTriggerType,
   SessionAuthorizationPort,
   TurnInitiator,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { Database, SessionWorkflowWakeDeliveryResult } from "@opengeni/db";
 import type { VaultConnectionCredentialsPort } from "@opengeni/vaults";
@@ -305,7 +306,8 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
-  githubStateSecret?: string;
+  /** The browser-state signing secret, or a ring whose first entry signs. */
+  githubStateSecret?: VerificationSecrets;
   /**
    * Optional host-provided GitHub App API seam. Embedded hosts can authorize
    * users, inspect installations, and list repositories with their own GitHub
@@ -420,7 +422,7 @@ export type ApiRouteDeps = AppDependencies & {
   resolveCatalogSettings: () => Promise<ResolvedCatalogSettings>;
   managedEmailTransport: ManagedEmailTransport;
   objectStorage: ObjectStorageDependency;
-  githubStateSecret: string;
+  githubStateSecret: VerificationSecrets;
   documentIndexer: DocumentIndexClient;
   getDocumentServices: () => DocumentServices;
   // Resolved by createApp from settings: routes always get a concrete

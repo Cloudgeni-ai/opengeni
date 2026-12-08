@@ -64,6 +64,7 @@ import {
   listRecordingNotes,
   listRecordingPeople,
   listRecordingsWithOwnElsewhere,
+  meetingSummaryStatus,
   ownRecordingHome,
   ownMeetingsReaching,
   ownRecordingWorkspaces,
@@ -163,7 +164,10 @@ const clientTimingStages = {
   transcriptWaitMs: "client_transcript_wait",
   stopToTranscriptMs: "stop_to_transcript",
   stopToComposerMs: "stop_to_composer",
-} as const satisfies Record<Exclude<keyof RecordingClientTimings, "purpose">, RecordingTimingStage>;
+} as const satisfies Record<
+  Exclude<keyof RecordingClientTimings, "purpose" | "microphoneSilent">,
+  RecordingTimingStage
+>;
 
 /** The type the worker stored a prepared track with, read from its key's extension. */
 function preparedTrackContentType(objectKey: string): string {
@@ -1476,11 +1480,16 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, RecordingClientTimings);
     const context = recordingTimingContext(recordingId, body.purpose);
+    const microphone =
+      body.microphoneSilent === undefined
+        ? {}
+        : { recordingMicrophone: body.microphoneSilent ? "silent" : "sound" };
     for (const key of Object.keys(clientTimingStages) as Array<keyof typeof clientTimingStages>) {
       const duration = body[key];
       if (duration !== undefined) {
         recordRecordingTiming(observability, context, clientTimingStages[key], duration, {
           recordingTimingSource: "client",
+          ...microphone,
         });
       }
     }
@@ -1663,9 +1672,10 @@ export function registerRecordingRoutes(
   app.get(`${base}/:recordingId/notes`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
     const recordingId = recordingIdParam(c);
-    return c.json({
-      notes: await guard(() => listRecordingNotes(db, { ...actor, recordingId })),
-    });
+    // The summary first: a chat read as finished has saved its notes before the notes are read.
+    const summary = await guard(() => meetingSummaryStatus(db, { ...actor, recordingId }));
+    const notes = await guard(() => listRecordingNotes(db, { ...actor, recordingId }));
+    return c.json({ notes, summary });
   });
 
   app.put(`${base}/:recordingId/notes/:kind`, async (c) => {

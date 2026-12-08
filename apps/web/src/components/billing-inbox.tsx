@@ -2,7 +2,11 @@ import type { BillingCreditNotification, Workspace } from "@opengeni/sdk";
 import { CreditCardIcon } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
-import { billingInboxActionPath, billingInboxCopy } from "@opengeni/react/app/lib/inbox-billing";
+import {
+  billingInboxActionPath,
+  billingInboxCopy,
+  billingInboxUsagePath,
+} from "@opengeni/react/app/lib/inbox-billing";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
@@ -16,12 +20,13 @@ export function BillingInboxSection({
   notifications,
   workspaces,
   markRead,
-  onManageBilling,
+  onOpen,
 }: {
   notifications: BillingCreditNotification[];
   workspaces: Pick<Workspace, "id" | "accountId">[];
   markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
+  /** Opens an in-app path: the usage view or billing. */
+  onOpen: (path: string) => void;
 }) {
   const showPurchasePrompts = useShowPurchasePrompts();
   if (notifications.length === 0) return null;
@@ -35,9 +40,10 @@ export function BillingInboxSection({
           <BillingInboxRow
             key={notice.id}
             notice={notice}
-            path={showPurchasePrompts ? billingInboxActionPath(notice, workspaces) : null}
+            usagePath={billingInboxUsagePath(notice, workspaces)}
+            billingPath={showPurchasePrompts ? billingInboxActionPath(notice, workspaces) : null}
             markRead={markRead}
-            onManageBilling={onManageBilling}
+            onOpen={onOpen}
           />
         ))}
       </ul>
@@ -45,20 +51,33 @@ export function BillingInboxSection({
   );
 }
 
+/**
+ * A usage notice opens the usage view that explains it, with billing as a
+ * quiet second action. Other notices open billing.
+ */
 function BillingInboxRow({
   notice,
-  path,
+  usagePath,
+  billingPath,
   markRead,
-  onManageBilling,
+  onOpen,
 }: {
   notice: BillingCreditNotification;
-  path: string | null;
+  usagePath: string | null;
+  billingPath: string | null;
   markRead: (notice: BillingCreditNotification) => Promise<void>;
-  onManageBilling: (path: string) => void;
+  onOpen: (path: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const showPurchasePrompts = useShowPurchasePrompts();
   const copy = billingInboxCopy(notice, showPurchasePrompts);
+  const primary = usagePath
+    ? { path: usagePath, label: "See usage" }
+    : billingPath
+      ? { path: billingPath, label: "Manage billing" }
+      : null;
+  const secondary =
+    usagePath && billingPath ? { path: billingPath, label: "Manage billing" } : null;
   const read = async () => {
     if (busy || notice.read) return;
     setBusy(true);
@@ -87,29 +106,36 @@ function BillingInboxRow({
         <div className="mt-1 text-xs text-fg-subtle">
           <RelativeTime date={notice.createdAt} />
         </div>
-        {path ? (
-          <RowButton asChild className="mt-3">
-            <a
-              href={path}
-              onClick={(event) => {
-                void read();
-                if (
-                  event.button !== 0 ||
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                )
-                  return;
-                // Keep ordinary navigation in the app so unloading the document
-                // cannot cancel the billing acknowledgement request.
-                event.preventDefault();
-                onManageBilling(path);
-              }}
-            >
-              Manage billing
-            </a>
-          </RowButton>
+        {primary ? (
+          <div className="mt-3 flex flex-wrap items-center gap-1">
+            {[primary, secondary].map((action, index) =>
+              action ? (
+                <RowButton key={action.label} asChild variant={index === 0 ? "outline" : "ghost"}>
+                  <a
+                    href={action.path}
+                    className={index === 0 ? undefined : "text-fg-muted"}
+                    onClick={(event) => {
+                      void read();
+                      if (
+                        event.button !== 0 ||
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      // Keep ordinary navigation in the app so unloading the document
+                      // cannot cancel the billing acknowledgement request.
+                      event.preventDefault();
+                      onOpen(action.path);
+                    }}
+                  >
+                    {action.label}
+                  </a>
+                </RowButton>
+              ) : null,
+            )}
+          </div>
         ) : null}
       </div>
       {!notice.read ? (

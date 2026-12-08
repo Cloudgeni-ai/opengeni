@@ -66,6 +66,62 @@ describe("a compute box whose agent stopped answering a command", () => {
     expect(events).toEqual([]);
   });
 
+  // Staging, 2026-12-04: a box asleep on a full host never woke for the
+  // turn's commands, and was restarted in place; only the control service's
+  // wake moves it to a host with room.
+  test("is woken through the control service before any restart, and left alone once it answers", async () => {
+    const { machine, recovery, events, restarts } = turn();
+    let wakes = 0;
+    const wakeable = {
+      ...machine,
+      wakeAgent: async () => {
+        wakes += 1;
+        return "answering" as const;
+      },
+    };
+    expect(await recoverUnresponsiveComputeAgent(wakeable, recovery)).toBe("answering");
+    expect(wakes).toBe(1);
+    expect(restarts()).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  test("a box the wake booted afresh reads as restarted, without using the turn's restart", async () => {
+    const { machine, recovery, events, restarts } = turn();
+    const booted = { ...machine, wakeAgent: async () => "restarted" as const };
+    expect(await recoverUnresponsiveComputeAgent(booted, recovery)).toBe("restarted");
+    expect(restarts()).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  test("is restarted once when waking it does not bring its agent back", async () => {
+    for (const wakeAgent of [async () => null, async () => Promise.reject(new Error("down"))]) {
+      const { machine, recovery, events, restarts } = turn();
+      expect(await recoverUnresponsiveComputeAgent({ ...machine, wakeAgent }, recovery)).toBe(
+        "restarted",
+      );
+      expect(restarts()).toBe(1);
+      expect(events.map((event) => event.type)).toEqual([
+        "sandbox.operation.started",
+        "sandbox.operation.completed",
+      ]);
+    }
+  });
+
+  test("is not woken while its host is busy handing it off", async () => {
+    const { machine, recovery } = turn();
+    let wakes = 0;
+    const wakeable = {
+      ...machine,
+      wakeAgent: async () => {
+        wakes += 1;
+        return "answering" as const;
+      },
+    };
+    const busy = { ...recovery, hostBusy: async () => true };
+    expect(await recoverUnresponsiveComputeAgent(wakeable, busy)).toBe("host_busy");
+    expect(wakes).toBe(0);
+  });
+
   test("is not restarted while its host is busy handing it off, and nothing is recorded", async () => {
     const { machine, recovery, events, restarts } = turn();
     const busy = { ...recovery, hostBusy: async () => true };

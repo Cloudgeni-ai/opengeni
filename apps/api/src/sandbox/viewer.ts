@@ -21,17 +21,16 @@
 
 import { createHash } from "node:crypto";
 import {
+  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
   sandboxLifecycleTransitionWaitMs,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
 } from "@opengeni/config";
-import type { SandboxPlanLimit, Settings } from "@opengeni/config";
+import type { SandboxComputePolicy, SandboxPlanLimit, Settings } from "@opengeni/config";
 import { type AccessGrant, type Session, type StreamUrlRotatedPayload } from "@opengeni/contracts";
 import {
   acquireLease,
@@ -320,11 +319,9 @@ export async function attachViewer(
         : settings.sandboxMaxViewerOnlyBoxesPerWorkspace,
       // Operation-scoped holds still count toward and respect the running-box
       // limit; only the viewer-only limits exempt them.
-      sandboxPlanLimits: input.operationScoped
-        ? runningLimitsOnly(sandboxPlanLimits(settings))
-        : sandboxPlanLimits(settings),
-      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(settings),
+      computePolicy: input.operationScoped
+        ? runningLimitsOnly(sandboxComputePolicy(settings))
+        : sandboxComputePolicy(settings),
       ...(input.waitSignal ? { waitSignal: input.waitSignal } : {}),
       ...(!input.operationScoped && settings.sandboxViewerIdleDrainMs > 0
         ? { viewerIdleReattachRefusalMs: settings.sandboxViewerIdleDrainMs }
@@ -400,6 +397,7 @@ export async function attachViewer(
         environment,
         expectedEpoch,
         acquiredLease: acquired.lease,
+        createAdmission: acquired.createAdmission,
         fallbackEnvelope: envelope,
         dataPlaneUrl: null,
         ...(services.objectStorage !== undefined ? { objectStorage: services.objectStorage } : {}),
@@ -1704,9 +1702,10 @@ function viewerBoxLimitMessage(error: SandboxViewerBoxLimitError): string {
   }
 }
 
-function runningLimitsOnly(limits: Readonly<Record<string, SandboxPlanLimit>>) {
-  return Object.fromEntries(
-    Object.entries(limits).map(([tier, limit]) => {
+/** `policy` without the viewer-only plan limits. */
+function runningLimitsOnly(policy: SandboxComputePolicy): SandboxComputePolicy {
+  const planLimits: Readonly<Record<string, SandboxPlanLimit>> = Object.fromEntries(
+    Object.entries(policy.planLimits).map(([tier, limit]) => {
       // Every bound but the viewer-only ones: running boxes, per person,
       // daily box time and a closed tier still apply.
       const {
@@ -1717,6 +1716,7 @@ function runningLimitsOnly(limits: Readonly<Record<string, SandboxPlanLimit>>) {
       return [tier, rest];
     }),
   );
+  return { ...policy, planLimits };
 }
 
 /**

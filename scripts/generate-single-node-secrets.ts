@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmod, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { nkeys } from "@opengeni/events";
@@ -130,11 +130,18 @@ export async function generateSingleNodeSecretFiles(
   const environmentsEncryptionKey = randomBytes(32).toString("base64");
   const enrollmentSigningSecret = secret();
   const streamTokenSecret = secret();
-  const natsControlPassword = secret();
   const natsCalloutPassword = secret();
   const natsAccount = nkeys.createAccount();
   const natsAccountSeed = decoder.decode(natsAccount.getSeed());
   const natsAccountPublicKey = natsAccount.getPublicKey();
+  // The auth-callout responder's curve key: nats-server seals authorization
+  // requests to its public half (nats.authCallout.xkey).
+  const natsXkey = nkeys.createCurve();
+  // Connected Machine control requests are signed with this Ed25519 key; an env
+  // file holds one line, so it carries only the base64 PKCS#8 body.
+  const controlSigningKey = generateKeyPairSync("ed25519")
+    .privateKey.export({ format: "der", type: "pkcs8" })
+    .toString("base64");
 
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const temporaryDirectory = await mkdtemp(join(parent, `.${basename(directory)}-`));
@@ -207,8 +214,14 @@ export async function generateSingleNodeSecretFiles(
           OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET: streamTokenSecret,
           OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED: natsAccountSeed,
           OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY: natsAccountPublicKey,
-          OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD: natsControlPassword,
           OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD: natsCalloutPassword,
+          OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED: decoder.decode(natsXkey.getSeed()),
+          OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY: natsXkey.getPublicKey(),
+          // One NATS login per component (nats.authCallout.componentUsers).
+          OPENGENI_NATS_API_PASSWORD: secret(),
+          OPENGENI_NATS_WORKER_PASSWORD: secret(),
+          OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD: secret(),
+          OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY: controlSigningKey,
         }),
         { mode: 0o600, flag: "wx" },
       ),

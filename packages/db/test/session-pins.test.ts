@@ -613,7 +613,7 @@ describe("session pins (real PostgreSQL + FORCE RLS)", () => {
                   const query = proxiedQuery.toSQL().sql;
                   if (
                     !changed &&
-                    query.includes('order by "sessions"."activity_xid"') &&
+                    query.includes('order by "session_event_cursors"."activity_xid"') &&
                     query.includes(" limit ")
                   ) {
                     changed = true;

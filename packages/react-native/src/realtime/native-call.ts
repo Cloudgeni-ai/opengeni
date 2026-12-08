@@ -304,6 +304,10 @@ export function useNativeRealtimeCall(options: {
   const [systemCall, setSystemCall] = useState(false);
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const callIdRef = useRef<string | null>(null);
+  /** The call the person ended (in the app or on the system call screen). */
+  const endedRef = useRef<string | null>(null);
+  /** The call the system itself ended (lock screen, headset, call screen). */
+  const systemEndedRef = useRef<string | null>(null);
   /** The call id the system knows about; null for an in-app call. */
   const systemCallRef = useRef<string | null>(null);
   const connectedRef = useRef<string | null>(null);
@@ -351,6 +355,8 @@ export function useNativeRealtimeCall(options: {
       if (event.type !== "ended" && event.type !== "muteChanged") return;
       if (event.callId !== callIdRef.current) return;
       if (event.type === "ended") {
+        endedRef.current = event.callId;
+        systemEndedRef.current = event.callId;
         callIdRef.current = null;
         systemCallRef.current = null;
         connectedRef.current = null;
@@ -415,6 +421,8 @@ export function useNativeRealtimeCall(options: {
     const answered = options.answeredCallId?.toLowerCase() ?? null;
     const id = answered ?? randomCallId();
     callIdRef.current = id;
+    endedRef.current = null;
+    systemEndedRef.current = null;
     setCallId(id);
     setError(null);
     setMicrophoneFailure(null);
@@ -432,6 +440,10 @@ export function useNativeRealtimeCall(options: {
         if (callIdRef.current === id) {
           systemCallRef.current = id;
           setSystemCall(call.showsSystemCall !== false);
+        } else if (systemEndedRef.current !== id) {
+          // Ended in the app while the system was still reporting the call:
+          // the end could not hang up a call the system did not show yet.
+          await call.endCall(id, "ended").catch(() => undefined);
         }
       } catch (cause) {
         // The system refused the call; talk anyway, without the system call UI.
@@ -443,6 +455,9 @@ export function useNativeRealtimeCall(options: {
     try {
       await current.start();
     } catch (cause) {
+      // Ended while it was still starting: that is the person's cancel, and
+      // the end already stopped voice and closed the call. No failure to show.
+      if (endedRef.current === id) return;
       setError(
         realtimeStartFailureText(t, cause, "app") ??
           t("native.realtime.nativeCall.couldNotStartTheCall"),
@@ -454,7 +469,9 @@ export function useNativeRealtimeCall(options: {
   }, [call, finish, options.answeredCallId, options.target, options.title, t]);
 
   const end = useCallback(async () => {
-    if (!callIdRef.current) return;
+    const id = callIdRef.current;
+    if (!id) return;
+    endedRef.current = id;
     setEnding(true);
     await realtimeRef.current.stop().catch(() => undefined);
     await finish("ended");

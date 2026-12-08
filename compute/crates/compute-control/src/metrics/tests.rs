@@ -50,6 +50,7 @@ fn host(id: u64, name: &str, state: HostState) -> Known {
         },
         restarts: 3,
         leader_drained_ms: None,
+        taken_back_ms: None,
         tally: Tally::default(),
     }
 }
@@ -202,6 +203,115 @@ fn only_the_leader_reports_the_fleet() {
     );
 }
 
+/// A drained host owning no sandbox whose instance its group is deleting
+/// stops renewing as its machine shuts down, as planned: its renewal age is
+/// not reported, so it does not read as a host cut off. A silent host that
+/// still owns a sandbox, is live, or that its group keeps, is reported as
+/// before, and so is every host before the leader has looked at the group.
+#[test]
+fn a_host_its_group_removes_as_planned_reports_no_renewal_age() {
+    let metrics = Metrics::default();
+    metrics.leads(true);
+    let empty = |id, name, state| {
+        let mut host = host(id, name, state);
+        host.capacity.sandboxes = 0;
+        host
+    };
+    let hosts = [
+        empty(1, "hosts-removed", HostState::Draining),
+        host(2, "hosts-holding", HostState::Draining),
+        empty(3, "hosts-live", HostState::Live),
+        empty(4, "hosts-kept", HostState::Draining),
+    ];
+    metrics.still((1..=4).map(|id| (HostId(id), Duration::from_secs(90))));
+    let age = |text: &str, name: &str| {
+        value(
+            text,
+            &format!("compute_fleet_host_renewal_age_seconds{{host_name=\"{name}\"}}"),
+        )
+    };
+    let text = metrics.render(&hosts);
+    for name in ["hosts-removed", "hosts-holding", "hosts-live", "hosts-kept"] {
+        assert_eq!(age(&text, name), Some(90.0), "{name}: {text}");
+    }
+
+    metrics.group(GroupSeen {
+        view: GroupView::default(),
+        size: 1,
+        max: 4,
+        shrink: None,
+        leaving: ["hosts-removed", "hosts-holding", "hosts-live"]
+            .map(str::to_owned)
+            .into(),
+        every: Duration::from_secs(10),
+    });
+    let text = metrics.render(&hosts);
+    assert_eq!(age(&text, "hosts-removed"), None, "{text}");
+    for name in ["hosts-holding", "hosts-live", "hosts-kept"] {
+        assert_eq!(age(&text, name), Some(90.0), "{name}: {text}");
+    }
+    assert!(
+        text.contains("compute_fleet_host_info{host_name=\"hosts-removed\",state=\"draining\""),
+        "{text}"
+    );
+}
+
+/// Which hosts are leaving the group stands only as long as the leader's
+/// looks confirm it: a failed look, a look the leader has not repeated
+/// within six of its looks and at least [`LEAVING_FRESH_FOR`], or a look
+/// that finds the group keeps the host, each has the host's renewal age
+/// reported again.
+#[test]
+fn a_host_leaving_its_group_is_reported_again_without_a_fresh_look() {
+    let metrics = Metrics::default();
+    metrics.leads(true);
+    let mut removed = host(1, "hosts-removed", HostState::Draining);
+    removed.capacity.sandboxes = 0;
+    let hosts = [removed];
+    metrics.still([(HostId(1), Duration::from_secs(90))]);
+    let seen = |leaving: &[&str], every: u64| GroupSeen {
+        view: GroupView::default(),
+        size: 1,
+        max: 4,
+        shrink: None,
+        leaving: leaving.iter().copied().map(str::to_owned).collect(),
+        every: Duration::from_secs(every),
+    };
+    let age = |metrics: &Metrics| {
+        value(
+            &metrics.render(&hosts),
+            "compute_fleet_host_renewal_age_seconds{host_name=\"hosts-removed\"}",
+        )
+    };
+
+    let looked_ago = |ago: Duration| {
+        locked(&metrics.led).looked = Instant::now().checked_sub(ago);
+    };
+    let past_a_minute = LEAVING_FRESH_FOR + Duration::from_secs(1);
+
+    metrics.group(seen(&["hosts-removed"], 10));
+    assert_eq!(age(&metrics), None);
+    metrics.group_failed();
+    assert_eq!(age(&metrics), Some(90.0), "after a failed look");
+
+    metrics.group(seen(&["hosts-removed"], 10));
+    assert_eq!(age(&metrics), None);
+    looked_ago(past_a_minute);
+    assert_eq!(age(&metrics), Some(90.0), "past a stale look");
+
+    // A leader that looks every 30 s waits six looks.
+    metrics.group(seen(&["hosts-removed"], 30));
+    looked_ago(past_a_minute);
+    assert_eq!(age(&metrics), None, "within six slower looks");
+    looked_ago(Duration::from_secs(181));
+    assert_eq!(age(&metrics), Some(90.0), "past six slower looks");
+
+    metrics.group(seen(&["hosts-removed"], 10));
+    assert_eq!(age(&metrics), None);
+    metrics.group(seen(&[], 10));
+    assert_eq!(age(&metrics), Some(90.0), "once the group keeps it");
+}
+
 #[test]
 fn every_replica_reports_each_host_s_registrations_and_refusals() {
     let metrics = Metrics::default();
@@ -331,6 +441,8 @@ fn every_family_says_what_it_is_once() {
         size: 2,
         max: 4,
         shrink: Some(ShrinkSeen::default()),
+        leaving: BTreeSet::new(),
+        every: Duration::from_secs(10),
     });
     let text = metrics.render(&[host(1, "hosts-a", HostState::Live)]);
     let mut families = Vec::new();
@@ -377,7 +489,13 @@ fn the_leaders_shrinking_is_reported() {
             removals: 4,
             removal_failures: 3,
             taken_back: [2, 1],
+            rotating: true,
+            aged: 2,
+            rotated: 1,
+            replacements: 1,
         }),
+        leaving: BTreeSet::new(),
+        every: Duration::from_secs(10),
     });
     let text = metrics.render(&[]);
     for (series, expected) in [
@@ -399,6 +517,10 @@ fn the_leaders_shrinking_is_reported() {
             "compute_fleet_shrink_taken_back_total{reason=\"slow\"}",
             1.0,
         ),
+        ("compute_fleet_rotation_aged_hosts", 2.0),
+        ("compute_fleet_rotation_outgoing", 1.0),
+        ("compute_fleet_rotation_replacements_total", 1.0),
+        ("compute_fleet_rotation_removals_total", 1.0),
     ] {
         assert_eq!(value(&text, series), Some(expected), "{series}");
     }

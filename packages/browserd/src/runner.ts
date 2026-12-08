@@ -27,10 +27,20 @@ import {
   linuxBrowserNetworkIsolation,
   type BrowserNetworkIsolationTools,
 } from "./browser-network-isolation";
+import { detachedBrowserRecordPath } from "./detached-browsers";
 import {
   readLinuxManagedBrowserIdentity,
   type LinuxManagedBrowserIdentity,
 } from "./linux-process-identity";
+import {
+  BROWSER_LEASE_TTL_MS,
+  browserLeasePath,
+  holdProcessLease,
+  processGuardCommand,
+  processGuardTools,
+  startProcessGuard,
+  type ProcessLeaseHold,
+} from "./process-lease";
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 120_000;
 const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -214,6 +224,10 @@ export class ManagedBrowserRunner {
   /** Created by the stderr drain once it has written chromeStderrLog. */
   private readonly chromeStderrDone: string | null;
   private readonly browserScope: LinuxBrowserScope | null;
+  /** The launch wrapper starts the browser's lease guard itself. */
+  private readonly wrapperGuardsBrowser: boolean;
+  private readonly leasePath: string;
+  private leaseHold: ProcessLeaseHold | null = null;
   private readonly recoveredProcess: OwnedManagedBrowserProcess | null;
   /** The launcher daemon of a browser an earlier release started, if it
    * still runs; it does not exit with its browser and is stopped with it. */
@@ -235,6 +249,7 @@ export class ManagedBrowserRunner {
     this.profileDirectory = resolve(options.profileDirectory);
     this.workingDirectory = resolve(options.workingDirectory ?? process.cwd());
     this.browserPidFile = join(this.profileDirectory, "..", "browser.pid");
+    this.leasePath = browserLeasePath(dirname(this.profileDirectory));
     // Only a live browser is reattached; an exited one is launched afresh.
     this.recoveredProcess = launch === null ? (options.recoverOwnedProcess ?? null) : null;
     this.proxyCredentials =
@@ -263,6 +278,7 @@ export class ManagedBrowserRunner {
     this.chromeStderrLog = browserLaunch?.stderrLog ?? null;
     this.chromeStderrDone = browserLaunch?.stderrDone ?? null;
     this.browserScope = browserLaunch?.scope ?? null;
+    this.wrapperGuardsBrowser = browserLaunch?.guarded === true;
     this.networkNotice = browserLaunch?.networkNotice ?? null;
     this.display = managedBrowserDisplay(options);
   }
@@ -275,6 +291,8 @@ export class ManagedBrowserRunner {
       if (state === "live") {
         const runner = new ManagedBrowserRunner(options, proxy, null);
         runner.legacyLauncher = await launchingAgentBrowserDaemon(options.recoverOwnedProcess.pid);
+        // This controller now holds the browser: renew its lease.
+        runner.leaseHold = await holdProcessLease(runner.leasePath, BROWSER_LEASE_TTL_MS);
         return runner;
       }
       // A positively exited process permits a new launch only in this exact
@@ -339,6 +357,17 @@ export class ManagedBrowserRunner {
   }
 
   async terminate(): Promise<void> {
+    try {
+      await this.stopBrowser();
+    } finally {
+      // Nothing holds the browser any more; a browser that is somehow still
+      // running is stopped by its guard once the last renewal lapses.
+      this.leaseHold?.release();
+      this.leaseHold = null;
+    }
+  }
+
+  private async stopBrowser(): Promise<void> {
     if (this.recoveredProcess) {
       if (!this.recoveredBrowserClosed) {
         await terminateOwnedManagedBrowserProcess(this.recoveredProcess);
@@ -438,12 +467,33 @@ export class ManagedBrowserRunner {
     await rm(activePort, { force: true });
     // So is an earlier launch's finished stderr drain.
     if (this.chromeStderrDone) await rm(this.chromeStderrDone, { force: true });
-    const child = spawn(this.launchExecutable, this.launchArguments, {
+    // Held from before the browser exists, so its guard never sees it unheld.
+    this.leaseHold ??= await holdProcessLease(this.leasePath, BROWSER_LEASE_TTL_MS, {
+      starting: true,
+    });
+    try {
+      return await this.spawnBrowser(this.launchExecutable, options, activePort, timeoutMs);
+    } catch (error) {
+      this.leaseHold?.release();
+      this.leaseHold = null;
+      throw error;
+    }
+  }
+
+  private async spawnBrowser(
+    executable: string,
+    options: AgentBrowserRunOptions,
+    activePort: string,
+    timeoutMs: number,
+  ): Promise<LaunchedBrowser> {
+    const child = spawn(executable, this.launchArguments, {
       cwd: this.workingDirectory,
       env: this.environment,
       // Chrome leads its own process group and session, so stopping this
       // controller's group leaves it running for the next controller.
-      detached: true,
+      // Windows never hands a browser to another controller: there Chrome
+      // stays in the job that ends every child when this controller exits.
+      detached: process.platform !== "win32",
       stdio: "ignore",
       windowsHide: true,
     });
@@ -490,8 +540,34 @@ export class ManagedBrowserRunner {
       }
       await writeFile(this.browserPidFile, `${launched.pid}\n`, { mode: 0o600 });
     }
+    if (!this.wrapperGuardsBrowser && launched.pid > 0) {
+      // Launched without the wrapper (a windowed macOS browser): guard the
+      // browser, and the background launcher that keeps it, from here.
+      const browserPid = this.launcherRecordsBrowserPid
+        ? await this.launcherRecordedBrowserPid()
+        : null;
+      await startProcessGuard({
+        leasePath: this.leasePath,
+        recordPath: detachedBrowserRecordPath(dirname(this.profileDirectory)),
+        pids: browserPid === null ? [launched.pid] : [launched.pid, browserPid],
+      });
+    }
     this.launched = launched;
     return launched;
+  }
+
+  /** The background launcher records the browser's PID as soon as
+   * LaunchServices reports it, normally before the DevTools endpoint exists.
+   * Best effort: without it the guard still watches the launcher. */
+  private async launcherRecordedBrowserPid(): Promise<number | null> {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      // A file read while the launcher writes it may not be valid yet.
+      const pid = await readManagedBrowserPid(this.browserPidFile).catch(() => null);
+      if (pid !== null) return pid;
+      if (Date.now() >= deadline) return null;
+      await new Promise((done) => setTimeout(done, 100));
+    }
   }
 
   private async awaitBrowserExit(options: AgentBrowserRunOptions): Promise<void> {
@@ -582,6 +658,11 @@ export function managedChromeArguments(input: {
     "--disable-backgrounding-occluded-windows",
     "--disable-hang-monitor",
     "--disable-prompt-on-repost",
+    // A tab on the browser's error page stays there until the agent or the
+    // person loads it again. Chromium otherwise reloads a shown error page by
+    // itself, which changes the tab under the agent, and while a reload waits
+    // on a server that never answers, every read of the tab is held.
+    "--disable-auto-reload",
     ...(input.windowed ? [] : ["--headless=new", "--window-size=1280,720"]),
     // Headless Chrome elsewhere keeps WebGL through SwiftShader, as on Linux.
     ...(!input.windowed && input.platform !== "linux" ? ["--enable-unsafe-swiftshader"] : []),
@@ -796,6 +877,8 @@ type ManagedBrowserLaunch = {
   stderrDone?: string;
   scope?: LinuxBrowserScope | null;
   networkNotice?: string | null;
+  /** The wrapper starts the browser's lease guard (see process-lease.ts). */
+  guarded?: boolean;
 };
 
 /** One transient systemd user scope per managed Linux browser launch. All
@@ -945,11 +1028,25 @@ async function chromeStderrDrainWrapper(
   const cleanupPaths = isolation
     ? [wrapper, fifo, done, state, resolvOverride]
     : [wrapper, fifo, done];
+  // Started once the wrapper runs in the browser's scope, before it execs
+  // Chrome in place, so the guard watches Chrome's PID ($$). The subshell
+  // leaves it outside Chrome's process tree but in its group and scope.
+  const guardTools = await processGuardTools();
+  const guard = guardTools
+    ? `( ${processGuardCommand(guardTools, {
+        leasePath: browserLeasePath(dirname(resolve(profileDirectory))),
+        recordPath: detachedBrowserRecordPath(dirname(resolve(profileDirectory))),
+        pids: [],
+      })
+        .map(shellQuote)
+        .join(" ")} "$$" </dev/null >/dev/null 2>&1 & )\n`
+    : "";
+  const prologue = `${scopeEntry}${guard}`;
   try {
     await runProcess(mkfifo, ["-m", "600", fifo]);
     // tail writes the log only once Chrome's stderr closes; the done marker
     // tells a failed launch when the log is complete.
-    let script = `#!/bin/sh\numask 077\n${scopeEntry}{ ${shellQuote(tail)} -c ${CHROME_STDERR_DIAGNOSTIC_BYTES} ${shellQuote(fifo)} > ${shellQuote(log)} 2>/dev/null; : > ${shellQuote(done)}; } &\nexec ${shellQuote(executable)}${fixed} "$@"${trailing} 2>${shellQuote(fifo)}\n`;
+    let script = `#!/bin/sh\numask 077\n${prologue}{ ${shellQuote(tail)} -c ${CHROME_STDERR_DIAGNOSTIC_BYTES} ${shellQuote(fifo)} > ${shellQuote(log)} 2>/dev/null; : > ${shellQuote(done)}; } &\nexec ${shellQuote(executable)}${fixed} "$@"${trailing} 2>${shellQuote(fifo)}\n`;
     if (isolation) {
       await mkdir(state, { mode: 0o700 });
       const resolv = await hostNamespaceResolvConf();
@@ -961,7 +1058,7 @@ async function chromeStderrDrainWrapper(
         stateDirectory: state,
         cdpPort,
         resolvOverride: resolv === null ? null : resolvOverride,
-        prologue: scopeEntry,
+        prologue,
         launch: isolatedChromeLaunch({
           tools: isolation,
           cdpPort,
@@ -985,6 +1082,7 @@ async function chromeStderrDrainWrapper(
       stderrLog: log,
       stderrDone: done,
       scope,
+      guarded: guard !== "",
     };
   } catch (error) {
     await Promise.allSettled(

@@ -3374,7 +3374,9 @@ describe("standalone context compaction execution", () => {
     // The provider answered and refused the request: retrying the unchanged
     // history gives the same answer, so the turn fails and machine input that
     // was already pending stays held. The goal must say so instead of
-    // claiming it will continue automatically.
+    // claiming it will continue automatically: the failed goal-owned turn
+    // needs a person, so its settlement pauses the goal once
+    // (docs/goals.md, "Failed automatic continuations").
     const run = await runGoalCheckpointThatThrows(() =>
       Object.assign(new Error("Invalid request"), {
         status: 400,
@@ -3385,9 +3387,12 @@ describe("standalone context compaction execution", () => {
     expect(run.result).toMatchObject({ status: "idle", deferredUntilWake: true });
     expect(run.events.map((event) => event.type)).toContain("turn.failed");
     expect(
-      (await getSessionGoalWithContinuation(client.db, run.grant.workspaceId!, run.session.id))
-        ?.continuation,
-    ).toMatchObject({ state: "blocked", reason: "compaction_failed" });
+      await getSessionGoalWithContinuation(client.db, run.grant.workspaceId!, run.session.id),
+    ).toMatchObject({
+      status: "paused",
+      pausedReason: "continuation_failed",
+      continuation: { state: "inactive", reason: "goal_inactive" },
+    });
 
     const newUpdate = await addSessionSystemUpdate(client.db, {
       accountId: run.grant.accountId,
@@ -3406,14 +3411,19 @@ describe("standalone context compaction execution", () => {
     });
     if (!newUpdate.added) throw new Error("new update was not inserted");
     // Input committed after the failure is new truth and makes one new
-    // attempt, so the goal is no longer blocked by the failure.
+    // attempt. Automated input such as a child result does not resume the
+    // paused goal; only a person's message, an Agent message or Steer, or
+    // Resume does.
     expect(await peekSessionWork(client.db, run.grant.workspaceId!, run.session.id)).toEqual({
       kind: "runnable",
     });
-    expect(
-      (await getSessionGoalWithContinuation(client.db, run.grant.workspaceId!, run.session.id))
-        ?.continuation,
-    ).not.toMatchObject({ reason: "compaction_failed" });
+    const goalAfterInput = await getSessionGoalWithContinuation(
+      client.db,
+      run.grant.workspaceId!,
+      run.session.id,
+    );
+    expect(goalAfterInput).toMatchObject({ status: "paused", pausedReason: "continuation_failed" });
+    expect(goalAfterInput?.continuation).not.toMatchObject({ reason: "compaction_failed" });
   });
 
   test("consumes an operator request without replacing history when its summary is not smaller", async () => {

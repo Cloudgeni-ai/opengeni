@@ -28,6 +28,25 @@ ADD --checksum=sha256:8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731
 ADD --checksum=sha256:a5005b353a1738dd3d239234841cfcc808a7ec9faaebfcede3528f9fab3ae058 https://github.com/lightpanda-io/browser/archive/refs/tags/0.3.5.tar.gz /lightpanda-0.3.5-source.tar.gz
 ADD --checksum=sha256:8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef https://raw.githubusercontent.com/lightpanda-io/browser/0.3.5/LICENSE /lightpanda-LICENSE
 
+# Lightpanda straight from its pinned download as one byte-reproducible layer
+# (fixed owner, modes and times, copied with --link), so a release that keeps
+# the pin keeps the blob and nodes do not pull its 44 MB again.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS lightpanda
+ARG TARGETARCH
+RUN --mount=type=bind,from=lightpanda-assets,target=/lightpanda-assets \
+    set -eux; \
+    case "$TARGETARCH" in \
+      amd64) lightpanda_native=lightpanda-x86_64-linux ;; \
+      arm64) lightpanda_native=lightpanda-aarch64-linux ;; \
+      *) echo "unsupported browser controller architecture=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    install -D -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/usr/local/lib/opengeni/lightpanda; \
+    install -D -m 0644 /lightpanda-assets/lightpanda-LICENSE /out/usr/local/share/licenses/lightpanda/LICENSE; \
+    install -D -m 0644 /lightpanda-assets/lightpanda-0.3.5-source.tar.gz /out/usr/local/share/source/lightpanda-0.3.5.tar.gz; \
+    chown -R 0:0 /out; \
+    find /out -type d -exec chmod 0755 {} +; \
+    find /out -exec touch -h -d @0 {} +
+
 FROM scratch AS chrome-assets
 
 ADD --checksum=sha256:fad824640cf22c30d0107952e4fa725da307e249e3401ffce67106e9229d6c78 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_158.0.8127.107-1_amd64.deb /google-chrome-stable.deb
@@ -227,14 +246,13 @@ COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 WORKDIR /src
 COPY --from=browserd-source-build /src /src
 COPY --from=browserd-source-build /out/codemode-runtime /out/codemode-runtime
-COPY --from=lightpanda-assets / /lightpanda-assets/
 
 ARG TARGETARCH
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
-      amd64) lightpanda_native=lightpanda-x86_64-linux; lightpanda_expected=5713d49d06e8d4948d3358b6ce859ecca8e6f07dc312134d9f54999fb6e66c52 ;; \
-      arm64) lightpanda_native=lightpanda-aarch64-linux; lightpanda_expected=8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731c3d93a ;; \
+      amd64) lightpanda_expected=5713d49d06e8d4948d3358b6ce859ecca8e6f07dc312134d9f54999fb6e66c52 ;; \
+      arm64) lightpanda_expected=8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731c3d93a ;; \
       *) echo "unsupported browser controller architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out; \
@@ -242,12 +260,8 @@ RUN set -eux; \
       packages/browserd/src/main.ts \
       --outfile /out/opengeni-browserd; \
     chmod 0755 /out/opengeni-browserd; \
-    install -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/lightpanda; \
-    test "$(sha256sum /out/lightpanda | awk '{print $1}')" = "$lightpanda_expected"; \
-    install -m 0644 /lightpanda-assets/lightpanda-0.3.5-source.tar.gz /out/lightpanda-0.3.5-source.tar.gz; \
-    test "$(sha256sum /out/lightpanda-0.3.5-source.tar.gz | awk '{print $1}')" = a5005b353a1738dd3d239234841cfcc808a7ec9faaebfcede3528f9fab3ae058; \
-    install -m 0644 /lightpanda-assets/lightpanda-LICENSE /out/lightpanda-LICENSE; \
-    test "$(sha256sum /out/lightpanda-LICENSE | awk '{print $1}')" = 8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef; \
+    # Lightpanda comes from its own stage; the final image checks every
+    # installed file against these sums.
     { \
       printf '%s  %s\n' "$(sha256sum /out/opengeni-browserd | awk '{print $1}')" /usr/local/bin/opengeni-browserd; \
       printf '%s  %s\n' "$lightpanda_expected" /usr/local/lib/opengeni/lightpanda; \
@@ -371,8 +385,8 @@ ARG WEBSOCKIFY_REF=v0.12.0
 ARG TTYD_VERSION=1.7.7
 ARG NODE_MAJOR=20
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.114-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261127T221451Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z
 
 # noninteractive + a fixed TZ on EVERY apt layer (mandatory — see header).
 ENV DEBIAN_FRONTEND=noninteractive
@@ -413,8 +427,12 @@ RUN set -eux; \
 
 # Node.js LTS from NodeSource. Pin the 20.x LTS line instead of inheriting the
 # distribution's moving Node release, mirroring the gh keyring+repo layer.
+# Its C++ headers (49 MB) only build native addons, and this image has no C
+# compiler; node-gyp downloads matching headers itself when one is added.
+# dpkg leaves them out, and the exclude file is removed at the end of the step.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
     mkdir -p -m 755 /etc/apt/keyrings; \
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
@@ -427,6 +445,8 @@ RUN set -eux; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
+    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    test ! -e /usr/include/node/node.h; \
     node --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
@@ -526,12 +546,12 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
     bash -n /usr/local/bin/opengeni-browser; \
     # (ii) make the wrapper the XFCE default WebBrowser so exo-open --launch WebBrowser
     #      (the panel/menu "Web Browser") resolves to it instead of debian-sensible-browser.
-    #      Write helpers.rc both system-wide (/etc/xdg) and into the /workspace skel so a
-    #      HOME=/workspace session picks it up. The up-script also re-asserts the HOME copy.
+    #      Write helpers.rc system-wide (/etc/xdg); opengeni-desktop-up writes the
+    #      HOME=/workspace copy at session start. Nothing is baked into /workspace: on
+    #      overlayfs a directory from an image layer cannot be renamed (EXDEV), which
+    #      the workspace restore swap does.
     install -d -m 0755 /etc/xdg/xfce4; \
     printf '[Default]\nWebBrowser=opengeni-browser\n' > /etc/xdg/xfce4/helpers.rc; \
-    install -d -m 0755 /workspace/.config/xfce4; \
-    printf '[Default]\nWebBrowser=opengeni-browser\n' > /workspace/.config/xfce4/helpers.rc; \
     # (iii) repoint the debian x-www-browser / sensible-browser alternatives at the
     #       wrapper too, so even the fallback chain is container-safe.
     update-alternatives --install /usr/bin/x-www-browser  x-www-browser  /usr/local/bin/opengeni-browser 250; \
@@ -706,9 +726,7 @@ COPY packages/ogtool/package.json             /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
-COPY --from=browserd-build /out/lightpanda /usr/local/lib/opengeni/lightpanda
-COPY --from=browserd-build /out/lightpanda-LICENSE /usr/local/share/licenses/lightpanda/LICENSE
-COPY --from=browserd-build /out/lightpanda-0.3.5-source.tar.gz /usr/local/share/source/lightpanda-0.3.5.tar.gz
+COPY --link --from=lightpanda /out/ /
 COPY --from=browserd-build /out/opengeni-computer-native /usr/local/lib/opengeni/opengeni-computer-native
 COPY --from=browserd-build /out/opengeni-command-supervisor /usr/local/bin/opengeni-command-supervisor
 COPY --from=browserd-build /out/opengeni-terminal-ready.so /usr/local/lib/opengeni/opengeni-terminal-ready.so
@@ -733,7 +751,6 @@ RUN set -eux; \
                /usr/local/bin/opengeni-browserd-up /usr/local/bin/opengeni-browserd-down \
                /usr/local/bin/opengeni-record /usr/local/bin/opengeni-git-askpass \
                /usr/local/bin/opengeni-browserd \
-               /usr/local/lib/opengeni/lightpanda \
                /usr/local/bin/opengeni-command-supervisor \
                /usr/local/lib/opengeni/opengeni-computer-native \
                /usr/local/bin/opengeni-agent; \
@@ -766,6 +783,12 @@ RUN set -eux; \
 # docker/sandbox.Dockerfile): anything a deployment, user or repository sets wins.
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
+
+# The image leaves /workspace empty: the desktop startup script writes HOME's
+# files, and a cold restore swaps every /workspace entry for the archive's.
+RUN if [ -d /workspace ] && [ -n "$(ls -A /workspace)" ]; then \
+        echo "desktop image must not bake files into /workspace:" >&2; ls -A /workspace >&2; exit 1; \
+    fi
 
 # Last build step: every default command an agent may reach for is present
 # and runs (docker/check-default-commands.sh), so a regression fails the build.

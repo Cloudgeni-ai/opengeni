@@ -51,6 +51,11 @@ export type NormalizedRunCredentialMaterial = {
   expiresAt: Date | null;
   authNeeded: RunCredentialAuthNeeded[];
   mcp?: McpMaterial;
+  /**
+   * Host-side renewal schedule, when the resolver sets it: renew at this
+   * time, whatever the expiries. Never written to the sandbox.
+   */
+  renewAt?: Date;
 };
 
 export type RunCredentialCommandSession = Pick<SandboxSessionLike, "exec" | "execCommand">;

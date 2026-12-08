@@ -8,6 +8,12 @@ and security headers. Every authorization decision stays in the Opengeni API
 [docs/design/published-sites-2026-10-14.md](../../docs/design/published-sites-2026-10-14.md);
 shared contracts: `packages/contracts/src/site-publishing.ts`.
 
+Self-hosted installs run the same code on open-source workerd from the Helm
+chart (`ENVIRONMENT=self-hosted`, `runtime/*.capnp`, the supervisor in
+`runtime/supervisor.ts`), with app server code in a separate runner
+(`src/runner.ts`); see
+[docs/self-hosted-app-runtime.md](../../docs/self-hosted-app-runtime.md).
+
 ## HTML frame host on `og.<sites domain>`
 
 The reserved `og` label (no Site can take it) serves the console's HTML frame

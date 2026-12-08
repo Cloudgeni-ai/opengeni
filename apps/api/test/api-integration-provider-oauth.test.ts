@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
@@ -9,6 +9,7 @@ import {
   MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
   MICROSOFT_SHAREPOINT_INTEGRATION_DEFINITION,
   integrationDefinitionById,
+  type IntegrationDefinition,
 } from "@opengeni/capabilities";
 import type { Settings } from "@opengeni/config";
 import {
@@ -30,7 +31,9 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
+import { updateOrganizationIntegrationPolicy } from "@opengeni/db/organization-integration-policy";
 import { createSignedState, readSignedState } from "@opengeni/github";
+import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -189,6 +192,15 @@ function providerFixture() {
           "/me/joinedTeams": {
             get: { operationId: "listJoinedTeams", responses: { "200": { description: "Teams" } } },
           },
+          "/me/calendars": {
+            get: {
+              operationId: "listCalendars",
+              responses: { "200": { description: "Calendars" } },
+            },
+          },
+          "/me/messages": {
+            get: { operationId: "listMessages", responses: { "200": { description: "Messages" } } },
+          },
           "/drives/{drive-id}/items/{driveItem-id}": {
             get: {
               operationId: "getFile",
@@ -322,12 +334,19 @@ async function legacyProviderOAuthState(
     ownership: payload.ownership,
   });
   const raw = new URL(started.authorizationUrl).searchParams.get("state")!;
-  const decoded = readSignedState(raw, STATE_SECRET) as Record<string, unknown>;
+  const decoded = readSignedState(await fullStateOf(raw), STATE_SECRET) as Record<string, unknown>;
   const { personalOwnerVerified: _dropped, ...withoutClaim } = decoded;
   return createSignedState(STATE_SECRET, {
     ...withoutClaim,
     ...(payload.personalOwnerVerified === true ? { personalOwnerVerified: true } : {}),
   });
+}
+
+/** The full signed state a sign-in's short `state` reference stands for. */
+async function fullStateOf(reference: string): Promise<string> {
+  const full = await resolveOAuthStateReference(client.db, settings, reference);
+  expect(full).not.toBe(reference);
+  return full!;
 }
 
 async function callback(
@@ -562,7 +581,10 @@ describe("API Integration provider OAuth", () => {
     }
     expect(fixture.tokenRequests).toHaveLength(0);
     const firstState = await begin();
-    const signed = readSignedState(firstState, STATE_SECRET) as Record<string, unknown>;
+    const signed = readSignedState(await fullStateOf(firstState), STATE_SECRET) as Record<
+      string,
+      unknown
+    >;
     expect(typeof signed.encryptedExternalContinuation).toBe("string");
     expect(JSON.stringify(signed)).not.toContain(reference.externalId);
     fixture.setBeforeTokenReply(async () => {
@@ -867,9 +889,19 @@ describe("API Integration provider OAuth", () => {
     expect(credential?.credential).toMatchObject({
       refresh_token: "microsoft-refresh-token",
       client_id: MICROSOFT_CLIENT_ID,
-      client_secret: MICROSOFT_CLIENT_SECRET,
       token_endpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
     });
+    // The connection names the configured client, so refresh uses its current
+    // secret from settings; the stored copy only serves earlier releases.
+    expect(credential?.credential).toMatchObject({ client_secret: MICROSOFT_CLIENT_SECRET });
+    expect(credential?.oauthClient).toMatchObject({
+      source: "operator",
+      clientId: MICROSOFT_CLIENT_ID,
+      tokenEndpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
+    });
+    expect(credential?.oauthClient?.source === "operator" && credential.oauthClient.key).toMatch(
+      /^integrations:/,
+    );
     expect(fixture.tokenRequests[0]?.body.get("client_secret")).toBe(MICROSOFT_CLIENT_SECRET);
 
     const genericPatch = await testApp(fixture).request(
@@ -894,7 +926,7 @@ describe("API Integration provider OAuth", () => {
     expect(fixture.tokenRequests).toHaveLength(1);
   }, 60_000);
 
-  test("unions Microsoft scopes on reconnect, preserves refresh tokens, and rejects account switch", async () => {
+  test("a reconnect for another service asks for the account's bound services too, preserves refresh tokens, and rejects account switch", async () => {
     if (!available) return;
     const workspace = await freshWorkspace();
     const fixture = providerFixture();
@@ -1129,6 +1161,337 @@ describe("API Integration provider OAuth", () => {
     ).filter((connection) => connection.providerDomain === "graph.microsoft.com");
     expect(connections).toHaveLength(1);
     expect(connections[0]!.subjectId).toBeNull();
+  }, 60_000);
+
+  test("a full state from before references still completes during a rollout", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    fixture.microsoftPlans.push({
+      scopes: [...MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.scopes],
+      refreshToken: "microsoft-refresh-token",
+    });
+    // A full state from before references, as an in-flight sign-in still
+    // carries it during a rollout: it keeps working for its normal lifetime.
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const inFlight = await fullStateOf(
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    const landed = await callback(fixture, inFlight);
+    expect(new URL(landed.headers.get("location")!).searchParams.get("integration_oauth")).toBe(
+      "success",
+    );
+  }, 60_000);
+
+  test("a reference whose state is gone or expired is refused and still returns to its workspace", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const started = await start(fixture, workspace, {
+      definitionId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+      ownership: "workspace",
+    });
+    const state = new URL(started.authorizationUrl).searchParams.get("state")!;
+    const { id, kind } = readSignedState(state, STATE_SECRET) as { id: string; kind: string };
+    // The kind names the flow, so the callback both flows share routes it
+    // without reading the state back.
+    expect(kind).toBe("provider_oauth_reference");
+    await shared!.admin`
+      UPDATE integration_oauth_pending_states SET expires_at = now() - interval '1 second'
+      WHERE id = ${id}`;
+    // A state stored for one workspace never completes another's reference.
+    const other = await freshWorkspace();
+    const foreignId = crypto.randomUUID();
+    await shared!.admin`
+      INSERT INTO integration_oauth_pending_states
+        (id, account_id, workspace_id, state_encrypted, expires_at)
+      SELECT ${foreignId}, ${other.accountId}, ${other.workspaceId}, state_encrypted,
+        now() + interval '5 minutes'
+      FROM integration_oauth_pending_states WHERE id = ${id}`;
+    const foreign = createSignedState(STATE_SECRET, {
+      kind: "provider_oauth_reference",
+      id: foreignId,
+      accountId: other.accountId,
+      workspaceId: other.workspaceId,
+    });
+    for (const path of [
+      "/v1/integrations/provider-oauth/callback",
+      "/v1/integrations/oauth/callback",
+    ]) {
+      for (const [refusedState, home] of [
+        [state, workspace.workspaceId],
+        [foreign, other.workspaceId],
+      ] as const) {
+        // Refused as a sign-in failure that returns the browser, never an
+        // HTTP error, on the route the flow owns and the one it shares.
+        const refused = await callback(fixture, refusedState, "fixture-code", path);
+        expect(refused.status, path).toBe(302);
+        const location = new URL(refused.headers.get("location")!);
+        expect(location.searchParams.get("integration_oauth")).toBe("error");
+        expect(location.searchParams.get("reason")).toBe("state_invalid");
+        expect(location.pathname).toBe(`/workspaces/${home}/plugins`);
+      }
+    }
+    expect(fixture.tokenRequests).toHaveLength(0);
+  }, 60_000);
+
+  test("an external user's reconnect with a long scope list keeps the sign-in URL short", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const token = crypto.randomUUID();
+    await createOrganizationApiKey(client.db, {
+      accountId: workspace.accountId,
+      name: "External reconnect fixture",
+      prefix: "fixture",
+      keyHash: createHash("sha256").update(token).digest("hex"),
+      permissions: ["workspace:read", "connections:read", "connections:write", "members:manage"],
+    });
+    const app = testApp(fixture);
+    const serviceHeaders = {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    // The longest identity an embedding product may send: its continuation
+    // rides with the sign-in.
+    const identity = { externalId: "e".repeat(1024), source: "s".repeat(200) };
+    const onboarding = await app.request(
+      `/v1/workspaces/${workspace.workspaceId}/external-members`,
+      {
+        method: "POST",
+        headers: serviceHeaders,
+        body: JSON.stringify({
+          identity,
+          permissions: ["workspace:read", "connections:read", "connections:write"],
+        }),
+      },
+    );
+    expect(onboarding.status).toBe(200);
+    const headers = {
+      ...serviceHeaders,
+      "x-opengeni-external-actor": encodeURIComponent(
+        JSON.stringify({ mode: "external", identity }),
+      ),
+    };
+    const returnUrl = "https://host.example/finish";
+    const begin = async (reconnectAccountId?: string) => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+            ownership: "workspace",
+            returnUrl,
+            idempotencyKey: crypto.randomUUID(),
+            ...(reconnectAccountId ? { reconnectAccountId } : {}),
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return (await response.json()) as { id: string; nextAction: { url: string } };
+    };
+    // The account holds many permissions Microsoft reports for it; a reconnect
+    // asks only for what Outlook Mail needs.
+    const heldScopes = [
+      "User.Read",
+      "Mail.ReadWrite",
+      "Mail.Send",
+      "MailboxSettings.ReadWrite",
+      "Calendars.ReadWrite",
+      "Contacts.ReadWrite",
+      "People.Read",
+      "Files.ReadWrite.All",
+      "Sites.ReadWrite.All",
+      "User.ReadBasic.All",
+      "Tasks.ReadWrite",
+      "Notes.ReadWrite.All",
+      "Chat.ReadWrite",
+      "ChannelMessage.Send",
+      "Team.ReadBasic.All",
+      "Channel.ReadBasic.All",
+      "openid",
+      "profile",
+      "email",
+    ];
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token" });
+    const first = await begin();
+    expect(
+      (
+        await callback(fixture, new URL(first.nextAction.url).searchParams.get("state")!)
+      ).headers.get("location"),
+    ).toBe(returnUrl);
+    const [account] = await shared!.admin<{ id: string; version: number }[]>`
+      SELECT id, version FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+
+    fixture.microsoftPlans.push({ scopes: heldScopes, refreshToken: "microsoft-refresh-token-2" });
+    const reconnect = await begin(account!.id);
+    const url = new URL(reconnect.nextAction.url);
+    expect(url.searchParams.get("scope")!.split(" ")).toEqual([
+      ...MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes,
+    ]);
+    // Providers refuse a long sign-in URL; Microsoft rejects a long query
+    // string (AADSTS90015). The query stays well under 2 KB.
+    expect(url.search.length).toBeLessThan(2048);
+    expect(url.searchParams.get("state")!.length).toBeLessThanOrEqual(1024);
+    // The full state never leaves: no continuation, verifier or scopes in it.
+    const sent = readSignedState(url.searchParams.get("state")!, STATE_SECRET)!;
+    expect(Object.keys(sent).sort()).toEqual(
+      [
+        "accountId",
+        "connectAttemptId",
+        "iat",
+        "id",
+        "kind",
+        "nonce",
+        "subjectId",
+        "workspaceId",
+      ].sort(),
+    );
+    expect((await callback(fixture, url.searchParams.get("state")!)).headers.get("location")).toBe(
+      returnUrl,
+    );
+    const [reconnected] = await shared!.admin<{ id: string; version: number; status: string }[]>`
+      SELECT id, version, status FROM connections WHERE workspace_id = ${workspace.workspaceId}`;
+    expect(reconnected).toMatchObject({
+      id: account!.id,
+      version: account!.version + 1,
+      status: "active",
+    });
+    expect(fixture.tokenRequests).toHaveLength(2);
+  }, 60_000);
+
+  test("a reconnect asks for no permission the organization approval link leaves out, and for no stale grant", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const begin = async (providerId: string, reconnectAccountId?: string) => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId,
+            ownership: "personal",
+            returnUrl: "https://host.example/finish",
+            idempotencyKey: crypto.randomUUID(),
+            ...(reconnectAccountId ? { reconnectAccountId } : {}),
+          }),
+        },
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      const attempt = (await response.json()) as {
+        nextAction: { url: string; organizationApprovalUrl?: string };
+      };
+      const signIn = new URL(attempt.nextAction.url);
+      return {
+        state: signIn.searchParams.get("state")!,
+        signInScopes: signIn.searchParams.get("scope")!.split(" "),
+        // What the administrator approves, as the card shows it.
+        approvedScopes: new URL(attempt.nextAction.organizationApprovalUrl!).searchParams
+          .get("scope")!
+          .split(" ")
+          .map((scope) => scope.replace("https://graph.microsoft.com/", "")),
+      };
+    };
+    // Sign-in only: an administrator's approval never covers these.
+    const signInOnly = new Set(["openid", "profile", "email", "offline_access"]);
+    const graphScopes = (scopes: string[]) => scopes.filter((scope) => !signInOnly.has(scope));
+    const accountRow = async () =>
+      (await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId))[0]!;
+    // Permissions the account picked up over time from services this
+    // workspace no longer offers or the account never bound.
+    const stale = [
+      "Contacts.ReadWrite",
+      "People.Read",
+      "Files.ReadWrite.All",
+      "Sites.ReadWrite.All",
+      "User.ReadBasic.All",
+    ];
+    const mail = MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes;
+    const calendar = MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes;
+    const held = [
+      ...new Set(
+        [...mail, ...calendar, ...stale, "openid", "profile", "email"].filter(
+          (scope) => scope !== "offline_access",
+        ),
+      ),
+    ];
+
+    fixture.microsoftPlans.push({ scopes: held, refreshToken: "microsoft-refresh-token" });
+    const first = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id);
+    expect(
+      graphScopes(first.signInScopes).every((scope) => first.approvedScopes.includes(scope)),
+    ).toBe(true);
+    await callback(fixture, first.state);
+    const account = await accountRow();
+    expect(account.grantedScopes).toEqual(expect.arrayContaining(stale));
+
+    // Reconnecting Outlook Mail asks for Outlook Mail alone, all of it inside
+    // the approval link, none of the account's stale grants.
+    fixture.microsoftPlans.push({ scopes: held });
+    const reconnect = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect(reconnect.signInScopes).toEqual([...mail]);
+    for (const scope of graphScopes(reconnect.signInScopes))
+      expect(reconnect.approvedScopes).toContain(scope);
+    for (const scope of stale) expect(reconnect.signInScopes).not.toContain(scope);
+    expect(
+      new URL((await callback(fixture, reconnect.state)).headers.get("location")!).toString(),
+    ).toBe("https://host.example/finish");
+    // Microsoft's token still reports everything the account holds, so the
+    // narrower request takes nothing from the account's other services.
+    const reconnected = await accountRow();
+    expect(reconnected.id).toBe(account.id);
+    expect(reconnected.grantedScopes).toEqual(expect.arrayContaining(held));
+
+    // Once Calendar is bound to the account too, a reconnect keeps both
+    // working, still inside the approval link.
+    fixture.microsoftPlans.push({ scopes: held });
+    const addCalendar = await begin(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+      account.id,
+    );
+    await callback(fixture, addCalendar.state);
+    fixture.microsoftPlans.push({ scopes: held });
+    const both = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect([...both.signInScopes].sort()).toEqual([...new Set([...mail, ...calendar])].sort());
+    for (const scope of graphScopes(both.signInScopes))
+      expect(both.approvedScopes).toContain(scope);
+
+    // When the organization stops offering Calendar, neither the approval
+    // link nor the sign-in asks for it any longer.
+    const keyId = crypto.randomUUID();
+    await shared!
+      .admin`insert into api_keys (id, account_id, name, credential_kind, prefix, key_hash, permissions)
+      values (${keyId}, ${workspace.accountId}, 'Policy fixture', 'organization', 'test', ${crypto.randomUUID()}, '["workspace:admin"]'::jsonb)`;
+    await updateOrganizationIntegrationPolicy(
+      client.db,
+      { accountId: workspace.accountId },
+      {
+        mode: "restricted",
+        allowedIntegrationKeys: [MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id],
+        expectedRevision: 0,
+        operationId: crypto.randomUUID(),
+      },
+      async () => ({ accountId: workspace.accountId, subjectId: `api_key:${keyId}` }),
+    );
+    const mailOnly = await begin(MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id, account.id);
+    expect(mailOnly.signInScopes).toEqual([...mail]);
+    expect([...mailOnly.approvedScopes].sort()).toEqual(graphScopes([...mail]).sort());
   }, 60_000);
 
   test("a legacy in-flight state cannot land a personal owner through the callback", async () => {
@@ -1662,6 +2025,445 @@ describe("API Integration provider OAuth", () => {
     function instances() {
       return listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId);
     }
+  }, 60_000);
+
+  test("signing in again to an account that already has the integration adds no second instance", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    // A setup that names no instance, as a connect started anywhere else than
+    // the card's reconnect does: the server names a fresh one per attempt.
+    const signIn = async () => {
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/capabilities",
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      });
+      expect(begun.status).toBe(200);
+      const attempt = await begun.json();
+      const state = new URL(attempt.nextAction.url).searchParams.get("state")!;
+      expect((await callback(fixture, state)).status).toBe(302);
+      return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    };
+    const first = await signIn();
+    expect(first).toMatchObject({ state: "complete", integrationInstalled: true });
+    // The same account again, from a second setup.
+    const second = await signIn();
+    expect(second).toMatchObject({ state: "complete", integrationInstalled: true });
+    expect(second.account.id).toBe(first.account.id);
+    const bound = (
+      await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter(
+      (instance) =>
+        instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+        instance.connectionRef?.connectionId === first.account.id,
+    );
+    // One account is one source of the service, named after the first setup.
+    expect(bound.map((instance) => instance.instanceKey)).toEqual([`account-${first.id}`]);
+
+    // The check for that existing source fails like any other install step:
+    // the sign-in is still saved and the setup finishes later.
+    const unreadable = await shared!.admin<{ id: string; spec: Record<string, unknown> }[]>`
+      SELECT revision.id, revision.spec FROM integration_spec_revisions revision
+      JOIN capability_facet_installations facet ON facet.facet_id = revision.api_facet_id
+      JOIN capability_plugin_installations plugin ON plugin.id = facet.plugin_installation_id
+      WHERE plugin.workspace_id = ${workspace.workspaceId} AND revision.status = 'active'`;
+    expect(unreadable.length).toBeGreaterThan(0);
+    const setRevisions = (spec: (original: Record<string, unknown>) => Record<string, unknown>) =>
+      shared!.admin.begin(async (sql) => {
+        await sql`set local session_replication_role = replica`;
+        for (const revision of unreadable)
+          await sql`UPDATE integration_spec_revisions SET spec = ${sql.json(
+            spec(revision.spec) as never,
+          )}::jsonb WHERE id = ${revision.id}`;
+      });
+    const begun = await app.request(base, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        providerId: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id,
+        ownership: "personal",
+        returnUrl: "https://host.example/capabilities",
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    expect(begun.status).toBe(200);
+    const third = await begun.json();
+    const state = new URL(third.nextAction.url).searchParams.get("state")!;
+    await setRevisions(({ title: _title, ...rest }) => rest);
+    try {
+      expect((await callback(fixture, state)).status).toBe(302);
+    } finally {
+      await setRevisions((original) => original);
+    }
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "connected_but_incomplete",
+      credentialsCommitted: true,
+      integrationInstalled: false,
+      account: { id: first.account.id },
+    });
+    const finished = await app.request(`${base}/finish`, { method: "POST", headers });
+    expect(finished.status).toBe(200);
+    expect(await (await app.request(`${base}/${third.id}`, { headers })).json()).toMatchObject({
+      state: "complete",
+      integrationInstalled: true,
+    });
+    expect(
+      (await listInstalledApiIntegrations(client.db, workspace.workspaceId, workspace.subjectId))
+        .filter(
+          (instance) =>
+            instance.definitionId === MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.id &&
+            instance.connectionRef?.connectionId === first.account.id,
+        )
+        .map((instance) => instance.instanceKey),
+    ).toEqual([`account-${first.id}`]);
+  }, 60_000);
+
+  /**
+   * Connect cards for one person: a workspace member, or an embedded
+   * product's own user acting through the product's key.
+   */
+  async function cardConnector(actor: "member" | "external user") {
+    const workspace = await freshWorkspace();
+    const fixture = providerFixture();
+    const app = testApp(fixture);
+    let headers: Record<string, string> = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    let subjectId = workspace.subjectId;
+    if (actor === "external user") {
+      const token = crypto.randomUUID();
+      await createOrganizationApiKey(client.db, {
+        accountId: workspace.accountId,
+        name: "Embedding product",
+        prefix: "fixture",
+        keyHash: createHash("sha256").update(token).digest("hex"),
+        permissions: [
+          "workspace:read",
+          "connections:read",
+          "connections:write",
+          "members:manage",
+          "capabilities:manage",
+        ],
+      });
+      headers = { ...headers, authorization: `Bearer ${token}` };
+      const identity = { externalId: "embedded-person", source: "embedding-product" };
+      const onboarded = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/external-members`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            identity,
+            permissions: [
+              "workspace:read",
+              "connections:read",
+              "connections:write",
+              "capabilities:manage",
+            ],
+          }),
+        },
+      );
+      expect(onboarded.status).toBe(200);
+      subjectId = (await onboarded.json()).subjectId;
+      headers = {
+        ...headers,
+        "x-opengeni-external-actor": encodeURIComponent(
+          JSON.stringify({ mode: "external", identity }),
+        ),
+      };
+    }
+    const base = `/v1/workspaces/${workspace.workspaceId}/connect/attempts`;
+    // Microsoft reports the resource's consented scopes, never offline_access.
+    const graph = (scopes: readonly string[]) =>
+      scopes.filter((scope) => !["offline_access", "openid", "profile", "email"].includes(scope));
+    /** The card's one-tap Connect, through the provider's redirect back. */
+    const connect = async (
+      definition: IntegrationDefinition,
+      granted: readonly string[],
+      card: Record<string, unknown> = {},
+      checkAuthorize?: (url: URL) => Promise<void> | void,
+    ) => {
+      const begun = await app.request(base, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          providerId: definition.id,
+          ownership: "personal",
+          returnUrl: "https://host.example/chat",
+          idempotencyKey: crypto.randomUUID(),
+          ...card,
+        }),
+      });
+      expect(begun.status).toBe(200);
+      const attempt = await begun.json();
+      fixture.microsoftPlans.push({ scopes: graph(granted), refreshToken: "microsoft-refresh" });
+      const authorize = new URL(attempt.nextAction.url);
+      await checkAuthorize?.(authorize);
+      const returned = await callback(fixture, authorize.searchParams.get("state")!);
+      expect(returned.status).toBe(302);
+      expect(returned.headers.get("location")).toBe("https://host.example/chat");
+      return await (await app.request(`${base}/${attempt.id}`, { headers })).json();
+    };
+    const account = async (id: string) =>
+      (await listConnectionsMetadata(client.db, workspace.workspaceId, subjectId)).find(
+        (connection) => connection.id === id,
+      )!;
+    const boundTo = async (connectionId: string) =>
+      (await listInstalledApiIntegrations(client.db, workspace.workspaceId, subjectId))
+        .filter((instance) => instance.connectionRef?.connectionId === connectionId)
+        .map((instance) => instance.definitionId)
+        .sort();
+    return { workspace, fixture, app, headers, subjectId, base, connect, account, boundTo };
+  }
+
+  const MAIL_AND_CALENDAR = [
+    ...MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.authentication.scopes,
+    ...MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+  ];
+
+  for (const actor of ["member", "external user"] as const)
+    test(`connecting another service on an account that already has one binds it and updates the account (${actor})`, async () => {
+      if (!available) return;
+      const card = await cardConnector(actor);
+      const calendar = await card.connect(
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+      );
+      expect(calendar).toMatchObject({ state: "complete", integrationInstalled: true });
+      const before = await card.account(calendar.account.id);
+
+      const mail = await card.connect(
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MAIL_AND_CALENDAR,
+      );
+      expect(mail).toMatchObject({
+        state: "complete",
+        credentialsCommitted: true,
+        integrationInstalled: true,
+        account: { id: calendar.account.id },
+      });
+      const after = await card.account(calendar.account.id);
+      expect(after.version).toBeGreaterThan(before.version);
+      expect(after.metadata.authorizedDefinitionIds).toEqual(
+        expect.arrayContaining([
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+        ]),
+      );
+      expect(await card.boundTo(calendar.account.id)).toEqual(
+        [
+          MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+          MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+        ].sort(),
+      );
+    }, 60_000);
+
+  async function legacyRevokedMail() {
+    const card = await cardConnector("external user");
+    const calendar = await card.connect(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+    );
+    const mail = await card.connect(
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+      MAIL_AND_CALENDAR,
+    );
+    const live = calendar.account.id as string;
+    expect(mail.account.id).toBe(live);
+    // Before one live row per account was enforced, a second sign-in to the
+    // same account could add a second row. That duplicate was later revoked,
+    // and the Mail it held still points at it.
+    const duplicate = crypto.randomUUID();
+    await shared!.admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`INSERT INTO connections
+        SELECT (jsonb_populate_record(c, jsonb_build_object(
+          'id', ${duplicate}::uuid, 'status', 'revoked', 'version', 5,
+          'authority_id', gen_random_uuid(), 'create_operation_id', null))).*
+        FROM connections c WHERE c.id = ${live}::uuid`;
+      await sql`UPDATE integration_facet_bindings SET connection_id = ${duplicate}::uuid
+        WHERE connection_id = ${live}::uuid
+          AND binding_key = ${mail.installationTarget.instanceKey}`;
+    });
+    expect(await card.boundTo(duplicate)).toEqual([
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+    ]);
+    const before = await card.account(live);
+    const listed = (
+      await (
+        await card.app.request(`/v1/workspaces/${card.workspace.workspaceId}/integrations`, {
+          headers: card.headers,
+        })
+      ).json()
+    ).integrations as Array<Record<string, unknown>>;
+    const lapsed = listed.find(
+      (instance) =>
+        instance.definitionId === MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id &&
+        instance.ownership === "personal" &&
+        !instance.connected,
+    )!;
+    expect(lapsed.connectionId).toBe(duplicate);
+    return { card, live, duplicate, before, lapsed };
+  }
+
+  test("reconnecting a service whose account row was revoked as a duplicate binds it to the live account", async () => {
+    if (!available) return;
+    const { card, live, duplicate, before, lapsed } = await legacyRevokedMail();
+    const reconnected = await card.connect(
+      MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+      MAIL_AND_CALENDAR,
+      {
+        reconnectAccountId: duplicate,
+        installationTarget: {
+          instanceKey: lapsed.instanceKey,
+          displayName: lapsed.displayName,
+          expectedInstanceVersion: lapsed.instanceVersion,
+        },
+      },
+    );
+    expect(reconnected).toMatchObject({
+      state: "complete",
+      credentialsCommitted: true,
+      integrationInstalled: true,
+      account: { id: live },
+    });
+    expect((await card.account(live)).version).toBeGreaterThan(before.version);
+    expect(await card.boundTo(live)).toEqual(
+      [
+        MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+      ].sort(),
+    );
+    expect(await card.boundTo(duplicate)).toEqual([]);
+    expect((await card.account(duplicate))?.status ?? "revoked").toBe("revoked");
+  }, 60_000);
+
+  for (const existingAccount of [false, true]) {
+    test(`a chat card can connect another mailbox when its old Mail instance is bound to a revoked duplicate (${existingAccount ? "existing" : "new"} account)`, async () => {
+      if (!available) return;
+      const { card, live, duplicate, before, lapsed } = await legacyRevokedMail();
+      card.fixture.setMicrosoftPrincipalId("microsoft-principal-2");
+      const calendarDefinition = MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION;
+      const mailDefinition = MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION;
+      const otherAccount = existingAccount
+        ? (await card.connect(calendarDefinition, calendarDefinition.authentication.scopes)).account
+            .id
+        : null;
+      // Follow the card's policy using this workspace's actual installation list.
+      // A revoked binding is history; don't ask for it to be repaired.
+      const connected = await card.connect(
+        mailDefinition,
+        otherAccount ? MAIL_AND_CALENDAR : mailDefinition.authentication.scopes,
+        lapsed.connectionRevoked
+          ? {}
+          : {
+              reconnectAccountId: lapsed.connectionId,
+              installationTarget: {
+                instanceKey: lapsed.instanceKey,
+                displayName: lapsed.displayName,
+                expectedInstanceVersion: lapsed.instanceVersion,
+              },
+            },
+      );
+      expect(connected).toMatchObject({
+        state: "complete",
+        credentialsCommitted: true,
+        integrationInstalled: true,
+      });
+      expect(connected.account.id).not.toBe(live);
+      expect(connected.account.id).not.toBe(duplicate);
+      expect(connected.installationTarget.instanceKey).not.toBe(lapsed.instanceKey);
+      expect(await card.account(connected.account.id)).toMatchObject({
+        subjectId: card.subjectId,
+        metadata: { providerPrincipalId: "microsoft-principal-2" },
+      });
+      if (otherAccount) expect(connected.account.id).toBe(otherAccount);
+      expect(await card.boundTo(connected.account.id)).toEqual(
+        (otherAccount ? [calendarDefinition.id, mailDefinition.id] : [mailDefinition.id]).sort(),
+      );
+      expect(await card.boundTo(live)).toEqual([calendarDefinition.id]);
+      expect(await card.account(live)).toEqual(before);
+      expect(await card.boundTo(duplicate)).toEqual([mailDefinition.id]);
+    }, 60_000);
+  }
+
+  test("a sign-in that cannot be saved ends its attempt failed with the reason, never as finished", async () => {
+    if (!available) return;
+    const card = await cardConnector("external user");
+    const calendar = await card.connect(
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION,
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.authentication.scopes,
+    );
+    const before = await card.account(calendar.account.id);
+    // A reconnect of this account, signed in to another one.
+    card.fixture.setMicrosoftPrincipalId("microsoft-principal-2");
+    const warn = spyOn(console, "warn");
+    const switched = await card
+      .connect(
+        MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION,
+        MAIL_AND_CALENDAR,
+        { reconnectAccountId: calendar.account.id },
+        async (url) => {
+          expect(url.searchParams.get("login_hint")).toBe("microsoft.user@example.com");
+          expect(url.searchParams.has("prompt")).toBe(false);
+          const state = readSignedState(
+            await fullStateOf(url.searchParams.get("state")!),
+            STATE_SECRET,
+          );
+          expect(state).toMatchObject({ expectedProviderPrincipalId: "microsoft-principal-1" });
+        },
+      )
+      .then((result) => {
+        const logged = warn.mock.calls.find(([message]) =>
+          String(message).startsWith("[connect] provider sign-in callback failed "),
+        );
+        expect(logged).toHaveLength(1);
+        expect(logged![0]).not.toContain("\n");
+        expect(
+          JSON.parse(
+            String(logged![0]).slice("[connect] provider sign-in callback failed ".length),
+          ),
+        ).toEqual({
+          providerId: MICROSOFT_OUTLOOK_MAIL_INTEGRATION_DEFINITION.id,
+          attemptId: result.id,
+          reason: "account_mismatch",
+        });
+        return result;
+      })
+      .finally(() => warn.mockRestore());
+    expect(switched).toMatchObject({
+      revision: 2,
+      state: "failed",
+      credentialsCommitted: false,
+      integrationInstalled: false,
+      nextAction: { type: "none" },
+      error: {
+        code: "account_mismatch",
+        message: expect.stringContaining("Sign in as microsoft.user@example.com"),
+        retryable: true,
+      },
+    });
+    expect(await card.account(calendar.account.id)).toMatchObject({ version: before.version });
+    expect(await card.boundTo(calendar.account.id)).toEqual([
+      MICROSOFT_OUTLOOK_CALENDAR_INTEGRATION_DEFINITION.id,
+    ]);
   }, 60_000);
 
   async function beginBuiltIn(

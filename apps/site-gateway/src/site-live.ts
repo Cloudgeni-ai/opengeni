@@ -31,7 +31,7 @@ import {
 } from "@opengeni/contracts";
 import { readBodyCapped, rateLimitKeys, underRateLimit } from "./api";
 import { base64urlDecode, hmacBase64url, timingSafeEqual } from "./crypto";
-import type { GatewayConfig, GatewayEnv } from "./env";
+import { internalTransportAllowed, type GatewayConfig, type GatewayEnv } from "./env";
 import { applySecurityHeaders, jsonError } from "./headers";
 import { signedApiRequest } from "./signing";
 import { isSameOriginRequest, requiresSignIn, siteCaller, type SiteContext } from "./site-context";
@@ -218,7 +218,7 @@ export async function handleSiteLiveInternal(
   const security = { noindex: true, hsts: !config.development };
   const namespace = liveNamespace(env);
   if (!namespace) return jsonError(404, { code: "not_found", message: "Not found" }, security);
-  if (!config.development && url.protocol !== "https:")
+  if (!internalTransportAllowed(config, url))
     return jsonError(400, { code: "https_required", message: "Use https" }, security);
   const siteId = /^\/_og\/internal\/site-live\/([^/]+)$/u.exec(url.pathname)?.[1];
   if (!siteId || !UUID.test(siteId) || url.search)

@@ -28,6 +28,7 @@ All scripts run as root with Bun and append JSON lines to `/lab/results/`.
 | `exp-blob.ts` | Deepest sleep: snapshot and changed disk blocks packed into object storage, then fetched back |
 | `exp-fleet.ts <count> [profile] [levels...]` | Many VMs at once: idle CPU, memory per level, and simultaneous wake times |
 | `exp-density.ts <count> [L2\|L3] [wakeCount]` | Fills a host with sleeping VMs, then wakes a random subset |
+| `exp-flush.ts cost\|crash [rounds]` | Guest work that syncs, with the drive's `cache_type` `Unsafe` and `Writeback`, and what a guest made durable keeps when the host's disk is cut |
 
 Sleep levels:
 

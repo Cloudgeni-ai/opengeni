@@ -36,6 +36,8 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `GET|POST /v1/organizations/:id/invitations` for bounded admin listing and
   creation, plus explicit invitation revoke
 - `GET /v1/organizations/:id/members` and revision-fenced member lifecycle `PATCH`
+- `GET /v1/organizations/:id/product-users` for the end users a product
+  manages through the API, which the member list leaves out
 - `GET|PATCH /v1/organizations/:id/retention-policy`
 - `/v1/organizations/:id/console/*` for organization owners and admins, and
   members by Console role (`GET access`, `GET|PUT member-roles`):
@@ -72,7 +74,7 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
   need `tool_credentials:write`, `GET` returns metadata only and needs
   `agents:read`) and `GET /v1/workspaces/:workspaceId/organization-agents`
   (published organization agents chats in the workspace can name)
-- `GET /v1/workspaces`
+- `GET /v1/workspaces` (`?view=page&limit=&cursor=` returns one page, see below)
 - `POST /v1/workspaces`
 - `POST /v1/workspaces/:workspaceId/sessions`
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId`
@@ -82,6 +84,18 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
 - `POST /v1/workspaces/:workspaceId/sessions/:sessionId/events`
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId/links` (`?fresh=true` skips the status cache), `POST .../links` and `DELETE .../links/:linkId`: the chat's Linked items with live status ([session-status-and-links.md](session-status-and-links.md))
 - `GET /v1/workspaces/:workspaceId/sessions/:sessionId/links/:linkId/pull-request` (`?fresh=true`): a linked pull request's header, files, discussion, commits and checks for the PR tab
+
+`GET /v1/workspaces?view=page` returns `{ workspaces, nextCursor }`: at most
+`limit` (a positive integer, default 100; a larger limit than 200 returns 200)
+of the caller's workspaces, newest first. Pass `nextCursor` back as `cursor`
+until it is null. A `limit` or `cursor` alone also selects the page view. Only
+the page's workspaces are read, so the request costs the same however many
+workspaces the caller has. Without any of them the route returns the
+historical complete array for older clients. SDK: `listWorkspacesPage({ limit,
+cursor })` returns one page (an older API's array is a single last page), and
+`listWorkspaces()` still reads the complete array in one request: until the
+database grants the bounded organization page (migration 1917), each
+organization page reads the organization's whole inventory.
 
 `GET /v1/workspaces/:workspaceId/sessions?view=page&sessionIds=<id>,<id>`
 selects up to 200 known sessions (SDK: `listSessionSummaryPage(workspaceId,

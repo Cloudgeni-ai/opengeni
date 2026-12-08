@@ -275,6 +275,14 @@ test("a welcome is claimed once per window across connections, and only its own 
     expect(first.scopeHash).toMatch(/^[0-9a-f]{64}$/);
     // Inside the window nobody else claims it.
     expect(await claimTeamsWelcome(other.db, chat)).toBeNull();
+    // Each install event is claimed on its own: a redelivery of one is
+    // refused, a reinstall (a new event in the same chat) is welcomed.
+    const install = { ...chat, activityId: "f:install-1" };
+    expect(await claimTeamsWelcome(client!.db, install)).not.toBeNull();
+    expect(await claimTeamsWelcome(other.db, install)).toBeNull();
+    expect(
+      await claimTeamsWelcome(other.db, { ...chat, activityId: "f:install-2" }),
+    ).not.toBeNull();
     // After the window it can be claimed again; the old token then releases nothing.
     await shared!
       .admin`update teams_bot_welcomes set claimed_at=now()-interval '11 minutes' where scope_hash=${first.scopeHash}`;

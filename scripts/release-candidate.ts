@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { parseExpectedPackages, type PublishablePackage } from "./verify-release-packages";
 import {
@@ -23,6 +24,7 @@ export const RELEASE_IMAGE_ROLES = [
   "sandbox",
   "artifact-materializer",
   "artifact-outbox-dispatcher",
+  "app-runtime",
 ] as const;
 export type ReleaseImageRole = (typeof RELEASE_IMAGE_ROLES)[number];
 
@@ -37,7 +39,52 @@ export const RELEASE_IMAGE_NAMES: Record<ReleaseImageRole, string> = {
     DEFAULT_RELEASE_OCI_PREFIX,
     "artifact-outbox-dispatcher",
   ),
+  "app-runtime": releaseImageName(DEFAULT_RELEASE_OCI_PREFIX, "app-runtime"),
 };
+
+/**
+ * Released for self-hosted installs only: hosted Opengeni runs the Sites
+ * gateway on Cloudflare, so its staging and production deployments (and their
+ * acceptance evidence) never carry this image.
+ */
+export const SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES = ["app-runtime"] as const;
+export type DeployedReleaseImageRole = Exclude<
+  ReleaseImageRole,
+  (typeof SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES)[number]
+>;
+export type SelfHostedOnlyReleaseImageRole = (typeof SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES)[number];
+
+/**
+ * Dockerfiles of the roles a source tree can predate. A hotfix candidate is
+ * built by the current controller from an older production source; when that
+ * source has no Dockerfile for a self-hosted-only role, its candidate omits the
+ * role. Any source that has the Dockerfile must carry the image.
+ */
+export const SELF_HOSTED_ONLY_RELEASE_IMAGE_DOCKERFILES: Record<
+  SelfHostedOnlyReleaseImageRole,
+  string
+> = {
+  "app-runtime": "docker/app-runtime.Dockerfile",
+};
+
+function isSelfHostedOnlyRole(role: string): role is SelfHostedOnlyReleaseImageRole {
+  return (SELF_HOSTED_ONLY_RELEASE_IMAGE_ROLES as readonly string[]).includes(role);
+}
+
+/** The image roles a candidate built from `sourceRoot` must carry. */
+export function requiredReleaseImageRoles(sourceRoot: string): ReleaseImageRole[] {
+  return RELEASE_IMAGE_ROLES.filter(
+    (role) =>
+      !isSelfHostedOnlyRole(role) ||
+      existsSync(join(sourceRoot, SELF_HOSTED_ONLY_RELEASE_IMAGE_DOCKERFILES[role])),
+  );
+}
+
+/** Roles every candidate carries, whatever its source predates. */
+export const DEPLOYED_RELEASE_IMAGE_ROLES: readonly DeployedReleaseImageRole[] =
+  RELEASE_IMAGE_ROLES.filter(
+    (role): role is DeployedReleaseImageRole => !isSelfHostedOnlyRole(role),
+  );
 
 export function releaseImageNames(
   ociPrefix: string = DEFAULT_RELEASE_OCI_PREFIX,
@@ -70,7 +117,8 @@ export type ReleaseCandidateReceipt = {
   sourceTreeSha: string;
   releaseVersion: string;
   packages: PublishablePackage[];
-  images: Record<ReleaseImageRole, ReleaseCandidateImage>;
+  images: Record<DeployedReleaseImageRole, ReleaseCandidateImage> &
+    Partial<Record<SelfHostedOnlyReleaseImageRole, ReleaseCandidateImage>>;
   chart: ReleaseChartCandidate;
   producer: ReleaseProducerMetadata;
   aliases: {
@@ -87,10 +135,12 @@ export function buildReleaseCandidateReceipt(input: {
   sourceSha: string;
   sourceTreeSha: string;
   packages: PublishablePackage[];
-  imageDigests: Record<ReleaseImageRole, string>;
+  imageDigests: Partial<Record<ReleaseImageRole, string>>;
   chart: ReleaseChartCandidate;
   producer: ReleaseProducerMetadata;
   ociPrefix?: string;
+  /** Roles that must be present. Defaults to every role. */
+  requiredRoles?: readonly ReleaseImageRole[];
 }): ReleaseCandidateReceipt {
   if (!sourceShaPattern.test(input.sourceSha)) {
     throw new Error("release candidate sourceSha must be 40 lowercase hexadecimal characters");
@@ -108,10 +158,12 @@ export function buildReleaseCandidateReceipt(input: {
   const releaseVersion = chart.version;
   const packages = normalizePackages(input.packages);
   const imageNames = releaseImageNames(input.ociPrefix);
+  const requiredRoles = input.requiredRoles ?? RELEASE_IMAGE_ROLES;
   const images = {} as Record<ReleaseImageRole, ReleaseCandidateImage>;
   for (const role of RELEASE_IMAGE_ROLES) {
     const digest = input.imageDigests[role];
-    if (!digestPattern.test(digest)) {
+    if (!requiredRoles.includes(role) && isSelfHostedOnlyRole(role) && !digest) continue;
+    if (typeof digest !== "string" || !digestPattern.test(digest)) {
       throw new Error(`release candidate ${role} digest must be an exact sha256 digest`);
     }
     images[role] = { name: imageNames[role], digest };
@@ -142,6 +194,13 @@ export function validateReleaseCandidateReceipt(
     packages?: PublishablePackage[];
     producer?: ReleaseProducerMetadata;
     ociPrefix?: string;
+    /**
+     * Roles that must be present. Defaults to the deployed roles: without the
+     * source tree a verifier cannot tell whether it predates a self-hosted-only
+     * image. Pass requiredReleaseImageRoles(sourceRoot) when the source is
+     * checked out.
+     */
+    requiredRoles?: readonly ReleaseImageRole[];
   },
 ): ReleaseCandidateReceipt {
   const receipt = object(value, "release candidate receipt");
@@ -176,13 +235,18 @@ export function validateReleaseCandidateReceipt(
   const packages = normalizePackages(receipt.packages);
 
   const rawImages = object(receipt.images, "release candidate images");
-  exactKeys(rawImages, RELEASE_IMAGE_ROLES, "release candidate images");
+  const requiredRoles: readonly ReleaseImageRole[] =
+    expected?.requiredRoles ?? DEPLOYED_RELEASE_IMAGE_ROLES;
+  const presentRoles = RELEASE_IMAGE_ROLES.filter(
+    (role) => requiredRoles.includes(role) || Object.hasOwn(rawImages, role),
+  );
+  exactKeys(rawImages, presentRoles, "release candidate images");
   const inferredOciPrefix = inferReleaseOciPrefix(rawImages);
   const expectedImageNames = releaseImageNames(
     expected?.ociPrefix ? normalizeReleaseOciPrefix(expected.ociPrefix) : inferredOciPrefix,
   );
-  const imageDigests = {} as Record<ReleaseImageRole, string>;
-  for (const role of RELEASE_IMAGE_ROLES) {
+  const imageDigests: Partial<Record<ReleaseImageRole, string>> = {};
+  for (const role of presentRoles) {
     const image = object(rawImages[role], `release candidate image ${role}`);
     exactKeys(image, ["name", "digest"], `release candidate image ${role}`);
     if (image.name !== expectedImageNames[role]) {
@@ -238,12 +302,13 @@ export function validateReleaseCandidateReceipt(
     chart,
     producer,
     ociPrefix: inferredOciPrefix,
+    requiredRoles: presentRoles,
   });
 }
 
 export function deploymentImageDigests(
   receipt: ReleaseCandidateReceipt,
-): Record<ReleaseImageRole | "migration", string> {
+): Record<DeployedReleaseImageRole | "migration", string> {
   return {
     api: receipt.images.api.digest,
     migration: receipt.images.api.digest,
@@ -257,7 +322,11 @@ export function deploymentImageDigests(
 }
 
 export function releaseBomImages(receipt: ReleaseCandidateReceipt): ReleaseCandidateImage[] {
-  return RELEASE_IMAGE_ROLES.map((role) => receipt.images[role]);
+  const images: Partial<Record<ReleaseImageRole, ReleaseCandidateImage>> = receipt.images;
+  return RELEASE_IMAGE_ROLES.flatMap((role) => {
+    const image = images[role];
+    return image ? [image] : [];
+  });
 }
 
 function normalizePackages(value: unknown): PublishablePackage[] {
@@ -332,6 +401,7 @@ function parseJson<T>(label: string, value: string): T {
 }
 
 async function writeReceiptFromEnvironment(): Promise<void> {
+  const sourceRoot = process.env.OPENGENI_RELEASE_SOURCE_ROOT ?? process.cwd();
   const receipt = buildReleaseCandidateReceipt({
     sourceSha: process.env.OPENGENI_RELEASE_CANDIDATE_SOURCE_SHA ?? "",
     sourceTreeSha: process.env.OPENGENI_RELEASE_CANDIDATE_SOURCE_TREE_SHA ?? "",
@@ -339,7 +409,7 @@ async function writeReceiptFromEnvironment(): Promise<void> {
       "OPENGENI_RELEASE_CANDIDATE_PACKAGES",
       process.env.OPENGENI_RELEASE_CANDIDATE_PACKAGES ?? "",
     ),
-    imageDigests: parseJson<Record<ReleaseImageRole, string>>(
+    imageDigests: parseJson<Partial<Record<ReleaseImageRole, string>>>(
       "OPENGENI_RELEASE_CANDIDATE_IMAGE_DIGESTS",
       process.env.OPENGENI_RELEASE_CANDIDATE_IMAGE_DIGESTS ?? "",
     ),
@@ -352,9 +422,10 @@ async function writeReceiptFromEnvironment(): Promise<void> {
       process.env.OPENGENI_RELEASE_CANDIDATE_PRODUCER ?? "",
     ),
     ociPrefix: releaseOciPrefixFromEnvironment(),
+    requiredRoles: requiredReleaseImageRoles(sourceRoot),
   });
   const outputPath = resolve(
-    process.env.OPENGENI_RELEASE_SOURCE_ROOT ?? process.cwd(),
+    sourceRoot,
     process.env.OPENGENI_RELEASE_CANDIDATE_PATH ?? "evidence/release-candidate.json",
   );
   const serialized = `${JSON.stringify(receipt, null, 2)}\n`;
@@ -385,6 +456,10 @@ export async function verifyReceiptFile(args: {
     {
       sourceSha: args.sourceSha,
       ociPrefix: releaseOciPrefixFromEnvironment(),
+      // The release workflows check the source out at OPENGENI_RELEASE_SOURCE_ROOT.
+      requiredRoles: requiredReleaseImageRoles(
+        process.env.OPENGENI_RELEASE_SOURCE_ROOT ?? process.cwd(),
+      ),
       ...packageExpectation,
     },
   );

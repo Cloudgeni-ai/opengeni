@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import * as db from "@opengeni/db";
+import { turnFailureRecoveryHint } from "@opengeni/contracts";
 import * as coreApi from "@opengeni/core";
 import * as events from "@opengeni/events";
 import {
@@ -29,10 +30,12 @@ import {
   subscriptionCoreFailoverExhaustedFailure,
   subscriptionCoreLeaseBusyChain,
   subscriptionCoreLeaseBusyDelayMs,
+  subscriptionCoreLeaseBusyExhaustedFailure,
   subscriptionCoreLeaseBusyFailure,
   subscriptionCoreUnsupportedFailure,
   SUBSCRIPTION_CORE_LEASE_BUSY_JITTER_MS,
   SUBSCRIPTION_CORE_LEASE_BUSY_MAX_MS,
+  SubscriptionCoreCodexTurnError,
 } from "../src/activities/agent-turn/codex-core-errors";
 import {
   codexRefusalQuotaObservation,
@@ -1280,7 +1283,95 @@ describe("core Codex failure settlement", () => {
       sessionStatus: "idle",
       activeTurnId: null,
     });
+    // It repeats until a person changes the model or accounts: no recovery hint,
+    // so a goal continuation failing like this pauses its goal.
+    const payload = settle.mock.calls[0]![0].events[0]!.payload;
+    expect(payload).not.toHaveProperty("recoveryHint");
+    expect(turnFailureRecoveryHint(payload, { sessionFailed: false })).toBe("user");
+    expect((placement as SubscriptionCoreCodexTurnError).payload.error).toContain("this turn");
   });
+
+  test.each(["sign_in", "forbidden", "entitlement", "access_lost"] as const)(
+    "a mid-turn %s refusal fails the turn without pausing the goal; the next placement decides",
+    async (refusal) => {
+      spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+      const error = subscriptionCoreAccountRefusedFailure(refusal, "SuperGrok");
+      const { deps, settle } = failureDeps(error, null);
+      expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(settle.mock.calls[0]![0]).toMatchObject({
+        events: [
+          {
+            type: "turn.failed",
+            payload: { code: "subscription_account_refused", recoveryHint: "automatic" },
+          },
+          {},
+        ],
+        turnStatus: "failed",
+      });
+      const payload = settle.mock.calls[0]![0].events[0]!.payload;
+      expect(turnFailureRecoveryHint(payload, { sessionFailed: false })).toBe("automatic");
+    },
+  );
+
+  test.each([
+    [
+      "no eligible capacity",
+      () => subscriptionCoreCapacityFailure("no_eligible_capacity", null),
+      "wait",
+    ],
+    [
+      "no eligible capacity with a known reset",
+      () =>
+        subscriptionCoreCapacityFailure("no_eligible_capacity", new Date("2026-12-04T15:00:00Z")),
+      "wait",
+    ],
+    [
+      "an unavailable pinned account",
+      () => subscriptionCoreCapacityFailure("pinned_account_unavailable", null),
+      "wait",
+    ],
+    [
+      "a disabled pinned account",
+      () => subscriptionCoreCapacityFailure("pinned_account_disabled", null),
+      "user",
+    ],
+    [
+      "a model not allowed, even with a known reset",
+      () => subscriptionCoreCapacityFailure("model_not_allowed", new Date("2026-12-04T15:00:00Z")),
+      "user",
+    ],
+    ["the failover bound", () => subscriptionCoreFailoverExhaustedFailure(4, 4), "automatic"],
+    ["an exhausted lease-busy chain", () => subscriptionCoreLeaseBusyExhaustedFailure(), "wait"],
+    [
+      "an account refusal that only names its model",
+      () =>
+        new SubscriptionCoreCodexTurnError({
+          error: "refused",
+          code: "subscription_account_refused",
+          retryable: false,
+          refusal: "entitlement",
+          model: "codex/gpt-5.5",
+        }),
+      "user",
+    ],
+    [
+      "an unsupported consumer",
+      () => subscriptionCoreUnsupportedFailure("Image generation"),
+      "user",
+    ],
+  ] as const)(
+    "%s fails the turn, and its recovery hint decides whether a goal pauses",
+    async (_label, makeError, expected) => {
+      spy(parentWake, "deliverFailedChildTurnToParent").mockResolvedValue(undefined as never);
+      const { deps, settle } = failureDeps(makeError(), null);
+      expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "idle" });
+      expect(settle).toHaveBeenCalledTimes(1);
+      const payload = settle.mock.calls[0]![0].events[0]!.payload;
+      expect(payload).toMatchObject({ recovery: "user_message" });
+      expect(turnFailureRecoveryHint(payload, { sessionFailed: false })).toBe(expected);
+    },
+  );
 
   test.each([
     [false, true],
@@ -2200,6 +2291,11 @@ describe("core Codex failure settlement", () => {
       ],
       sessionStatus: "idle",
     });
+    expect(
+      turnFailureRecoveryHint(settle.mock.calls[0]![0].events[0]!.payload, {
+        sessionFailed: false,
+      }),
+    ).toBe("automatic");
     expect(parent).toHaveBeenCalledWith(expect.anything(), "workspace-1", "session-1", "turn-1");
   });
 
@@ -2219,6 +2315,10 @@ describe("core Codex failure settlement", () => {
     expect(recovery).not.toHaveBeenCalled();
     const settled = settle.mock.calls[0]![0] as { events: Array<{ payload: { code?: string } }> };
     expect(settled.events[0]!.payload.code).toBe("codex_usage_limit_reached");
+    // A usage limit resets over time: the goal keeps continuing.
+    expect(turnFailureRecoveryHint(settled.events[0]!.payload, { sessionFailed: false })).not.toBe(
+      "user",
+    );
   });
 
   test.each([
@@ -2343,6 +2443,12 @@ describe("core Codex failure settlement", () => {
         ],
         sessionStatus: "idle",
       });
+      // Recorded against the leased account; the next placement decides.
+      expect(
+        turnFailureRecoveryHint(settle.mock.calls[0]![0].events[0]!.payload, {
+          sessionFailed: false,
+        }),
+      ).toBe("automatic");
       expect(parent).toHaveBeenCalledWith(expect.anything(), "workspace-1", "session-1", "turn-1");
     },
   );
@@ -2426,6 +2532,9 @@ describe("core Codex failure settlement", () => {
       recovery: "user_message",
     });
     expect(String(settled.events[0]!.payload.error)).toContain("holding its Codex account");
+    expect(turnFailureRecoveryHint(settled.events[0]!.payload, { sessionFailed: false })).toBe(
+      "wait",
+    );
     expect(parent).toHaveBeenCalledTimes(1);
   });
 

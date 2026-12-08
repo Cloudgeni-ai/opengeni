@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import { canonicalPublicOrigin } from "@opengeni/config";
 import { WebSocket as UpstreamWebSocket } from "ws";
+import { type VerificationSecrets, verificationSecretList } from "@opengeni/contracts";
 import type {
   ApiWebSocketConnection,
   ApiWebSocketLike,
@@ -122,10 +123,15 @@ export function createInteractionFrameProxyAttachment(input: {
 }
 
 export class InteractionFrameProxyTransport {
+  private readonly rootSecrets: readonly string[];
+
+  /** Grants open under any of `rootSecrets`; the first signs new ones elsewhere. */
   constructor(
-    private readonly rootSecret: string | undefined,
+    rootSecrets: VerificationSecrets | undefined,
     private readonly clock: () => number = Date.now,
-  ) {}
+  ) {
+    this.rootSecrets = rootSecrets === undefined ? [] : verificationSecretList(rootSecrets);
+  }
 
   handles(request: Request): boolean {
     return new URL(request.url).pathname === INTERACTION_FRAME_PROXY_PATH;
@@ -136,21 +142,23 @@ export class InteractionFrameProxyTransport {
     if (request.method !== "GET") {
       return new Response("Method Not Allowed", { status: 405, headers: { allow: "GET" } });
     }
-    if (!this.rootSecret) return new Response("Service Unavailable", { status: 503 });
+    if (this.rootSecrets.length === 0) return new Response("Service Unavailable", { status: 503 });
     const offered = offeredProtocols(request.headers.get("sec-websocket-protocol"));
     const proxyProtocol = offered.find((protocol) =>
       protocol.startsWith(INTERACTION_FRAME_PROXY_PROTOCOL_PREFIX),
     );
     if (!proxyProtocol) return new Response("WebSocket proxy grant required", { status: 426 });
-    let grant: ProxyGrant;
-    try {
-      grant = decryptGrant(
-        proxyProtocol.slice(INTERACTION_FRAME_PROXY_PROTOCOL_PREFIX.length),
-        this.rootSecret,
-      );
-    } catch {
-      return new Response("Invalid WebSocket proxy grant", { status: 401 });
+    const token = proxyProtocol.slice(INTERACTION_FRAME_PROXY_PROTOCOL_PREFIX.length);
+    let grant: ProxyGrant | undefined;
+    for (const rootSecret of this.rootSecrets) {
+      try {
+        grant = decryptGrant(token, rootSecret);
+        break;
+      } catch {
+        // Not under this secret; try the next.
+      }
     }
+    if (!grant) return new Response("Invalid WebSocket proxy grant", { status: 401 });
     if (grant.expiresAt <= this.clock()) {
       return new Response("WebSocket proxy grant expired", { status: 401 });
     }

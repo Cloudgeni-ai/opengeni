@@ -3,6 +3,8 @@ import {
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
   readScheduledTaskBillingOrigin,
   canonicalSecretPermissions,
+  claimScheduledTaskFire,
+  enqueueScheduledTaskScheduleReconciliation,
   readScheduledTaskScheduleSpec,
   reserveScheduledTaskStartSlot,
   scheduledTaskStartDelayCapMs,
@@ -72,6 +74,7 @@ import {
   recordUserMessageAccepted,
   scheduledOccurrenceEvents,
   WORKSPACE_DEFAULT_PERSONAL_MACHINE_SCHEDULE_MESSAGE,
+  fitInheritedReasoningEffort,
   type ProductUsageMetricsSink,
 } from "@opengeni/core";
 import {
@@ -165,6 +168,8 @@ import {
   agentMemoryGuidance,
   agentRunAdmissionDenial,
   fundedBillingOrigin,
+  scheduledTaskLocalMinute,
+  scheduledTaskNextCalendarFire,
 } from "@opengeni/core";
 import {
   attachScheduledEventRepositories,
@@ -316,6 +321,85 @@ export function scheduledTaskRunProducerKey(
     namespace: info.namespace,
     workflowId: info.workflowExecution.workflowId,
   })}`;
+}
+
+/**
+ * A Temporal schedule starts each fire's workflow under the schedule's
+ * workflow id with the fire's nominal time appended, like
+ * `…-workflow-2027-03-28T01:00:00Z`; the producer key is that workflow id.
+ */
+const SCHEDULED_FIRE_NOMINAL_TIME = /-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$/;
+
+/** The nominal time of a clock schedule's fire, or null for other producers. */
+export function scheduledFireNominalTime(producerKey: string): Date | null {
+  const match = SCHEDULED_FIRE_NOMINAL_TIME.exec(producerKey);
+  if (!match) return null;
+  const firedAt = new Date(match[1]!);
+  return Number.isNaN(firedAt.getTime()) ? null : firedAt;
+}
+
+/**
+ * When a clock schedule fires next after one of its fires: one interval
+ * later, or a calendar schedule's local time on its next day in its own time
+ * zone (a day can be 22 to 26 hours long). A fire processed after that was
+ * already followed by the next one being due.
+ */
+export function scheduledClockNextFireAt(
+  schedule: Extract<ScheduledTask["schedule"], { type: "interval" | "calendar" }>,
+  firedAt: Date,
+): Date {
+  if (schedule.type === "interval") {
+    return new Date(firedAt.getTime() + schedule.everySeconds * 1_000);
+  }
+  // Every calendar schedule runs on at least one day of the week.
+  return (
+    scheduledTaskNextCalendarFire(schedule, firedAt) ??
+    new Date(firedAt.getTime() + 7 * 24 * 60 * 60 * 1000)
+  );
+}
+
+/**
+ * Whether this clock fire runs (docs/scheduled-task-access.md, "Missed and
+ * repeated fires"): fires missed while Opengeni or Temporal was down give one
+ * catch-up run instead of one run each, and a calendar time repeated by the
+ * clocks going back runs once. Fires without a nominal time run as before.
+ */
+async function claimClockFire(
+  db: Database,
+  task: ScheduledTask,
+  producerKey: string,
+): Promise<boolean> {
+  const firedAt = scheduledFireNominalTime(producerKey);
+  const schedule = task.schedule;
+  if (!firedAt || (schedule.type !== "interval" && schedule.type !== "calendar")) return true;
+  const claim = await claimScheduledTaskFire(db, {
+    workspaceId: task.workspaceId,
+    taskId: task.id,
+    firedAt,
+    nextFireAt: scheduledClockNextFireAt(schedule, firedAt),
+    localTime:
+      schedule.type === "calendar" ? scheduledTaskLocalMinute(firedAt, schedule.timeZone) : null,
+  });
+  if (schedule.type === "calendar" && claim.temporalSpecStale) {
+    // The spec lacks this schedule's coming spring-forward fires: the API
+    // writes it again. Best effort; the next fire asks again.
+    await enqueueScheduledTaskScheduleReconciliation(db, task.workspaceId, task.id).catch(
+      (error: unknown) =>
+        console.warn("scheduled task spec refresh request failed", {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+    );
+  }
+  if (!claim.runs) {
+    console.info("scheduled task fire merged", {
+      workspaceId: task.workspaceId,
+      taskId: task.id,
+      firedAt: firedAt.toISOString(),
+    });
+  }
+  return claim.runs;
 }
 
 export function scheduledTaskGeneratedSessionCreateIdempotencyKey(producerKey: string): string {
@@ -582,6 +666,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       if (!task) {
         return { action: "deleted" };
       }
+      if (
+        input.triggerType === "scheduled" &&
+        task.status === "active" &&
+        !(await claimClockFire(db, task, stableProducerKey))
+      ) {
+        return { action: "blocked", reason: "scheduled_fire_merged" };
+      }
       if (task.action.kind === "app_sync") {
         if (task.status !== "active") {
           return { action: "blocked", reason: "scheduled_task_paused" };
@@ -750,7 +841,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       const reasoningEffort =
         task.agentConfig.reasoningEffort ??
         resolvedDefault?.reasoningEffort ??
-        settings.openaiReasoningEffort;
+        fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
       let sandboxBackend = task.agentConfig.sandboxBackend ?? settings.sandboxBackend;
       let sandboxOs: "linux" | "macos" | "windows" = "linux";
       // A schedule that follows the workspace defaults gets them as they are
@@ -1413,6 +1504,15 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         },
       );
       if (admissionDenial) {
+        if (admissionDenial === "account_denied") {
+          // Skipped, never failed: the task keeps its status and runs again
+          // as soon as the decision is reversed.
+          return await refuseAdmission(
+            "account_denied",
+            true,
+            "the organization is denied after a review",
+          );
+        }
         if (admissionDenial === "subscription_api_unavailable") {
           return await refuseAdmission(
             "scheduled_model_unavailable",

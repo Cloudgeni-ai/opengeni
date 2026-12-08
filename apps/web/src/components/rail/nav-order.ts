@@ -1,6 +1,9 @@
 // The order of the rail's built-in entries (docs/sidebar-layout.md,
 // `navOrder` and `navSetup`): a person drags them, or moves them with
-// Alt+Arrow, and their own order is kept in their personal layout.
+// Alt+Arrow, and their own order is kept in their personal layout. The
+// sidebar's own top-level items (apps, links, groups) share that order as
+// `item:<id>` keys, so an app can sit above Inbox.
+import { sidebarNavItemId } from "@opengeni/contracts/sidebar-layout";
 
 /** The folded group ("More", or "Advanced" in the simplified interface) as an entry of the top. */
 export const NAV_GROUP_KEY = "setup";
@@ -10,6 +13,11 @@ export const NAV_GROUP_KEY = "setup";
  * group would hide New session, and the inbox's unread mark with it.
  */
 export const NAV_TOP_ONLY: ReadonlySet<string> = new Set(["new_session", "inbox"]);
+
+/** Whether `key` stays at the top: "New session", Inbox and the sidebar's own items. */
+function topOnly(key: string): boolean {
+  return NAV_TOP_ONLY.has(key) || sidebarNavItemId(key) !== null;
+}
 
 /** The entries at the top, in order (the group among them), and the entries inside the group. */
 export type NavArrangement = { top: string[]; group: string[] };
@@ -36,7 +44,7 @@ export function arrangeNav(
       placed.add(key);
     }
   for (const key of group ?? [])
-    if (known.has(key) && !placed.has(key) && key !== NAV_GROUP_KEY && !NAV_TOP_ONLY.has(key)) {
+    if (known.has(key) && !placed.has(key) && key !== NAV_GROUP_KEY && !topOnly(key)) {
       inside.push(key);
       placed.add(key);
     }
@@ -75,11 +83,11 @@ export function moveNavEntry(
   const group = arrangement.group.filter((entry) => entry !== key);
   if (top.length + group.length === arrangement.top.length + arrangement.group.length) return null;
   if (at === "into") {
-    if (target !== NAV_GROUP_KEY || key === NAV_GROUP_KEY || NAV_TOP_ONLY.has(key)) return null;
+    if (target !== NAV_GROUP_KEY || key === NAV_GROUP_KEY || topOnly(key)) return null;
     group.push(key);
   } else {
     // The group can't go inside itself: next to one of its entries is next to it.
-    const inGroup = group.includes(target) && key !== NAV_GROUP_KEY && !NAV_TOP_ONLY.has(key);
+    const inGroup = group.includes(target) && key !== NAV_GROUP_KEY && !topOnly(key);
     const list = inGroup ? group : top;
     const anchor = list.indexOf(inGroup || top.includes(target) ? target : NAV_GROUP_KEY);
     if (anchor < 0) return null;
@@ -131,7 +139,7 @@ export function stepNavEntry(
   if (index < 0) return null;
   const neighbour = nextShown(top, index);
   if (neighbour === undefined) return null;
-  if (neighbour === NAV_GROUP_KEY && key !== NAV_GROUP_KEY && groupOpen && !NAV_TOP_ONLY.has(key)) {
+  if (neighbour === NAV_GROUP_KEY && key !== NAV_GROUP_KEY && groupOpen && !topOnly(key)) {
     top.splice(index, 1);
     if (direction < 0) group.push(key);
     else group.unshift(key);
@@ -179,4 +187,107 @@ export function keepSavedElsewhere(
     return out;
   };
   return { top: restore(next.top, savedTop), group: restore(next.group, savedGroup) };
+}
+
+/**
+ * The top with the sidebar's own items (`item:<id>` keys, in the layout's
+ * order) placed among the entries. An item `order` names goes just after
+ * the entry before its key (or first); items it doesn't name follow the
+ * entries in the layout's order, where the sidebar always had them, so a
+ * layout saved before items could move shows as it did. Keys of items that
+ * are gone are skipped. (A layout move made elsewhere re-anchors the moved
+ * item's key on the server, so it shows here too.)
+ */
+export function placeSidebarItems(
+  top: readonly string[],
+  order: readonly string[] | null | undefined,
+  items: readonly string[],
+): string[] {
+  const present = new Set(items);
+  const entries = new Set(top);
+  const places = new Map<string | null, string[]>();
+  const named = new Set<string>();
+  let after: string | null = null;
+  for (const key of order ?? []) {
+    if (entries.has(key)) after = key;
+    else if (present.has(key) && !named.has(key)) {
+      named.add(key);
+      places.set(after, [...(places.get(after) ?? []), key]);
+    }
+  }
+  const placed = [...(places.get(null) ?? [])];
+  for (const key of top) placed.push(key, ...(places.get(key) ?? []));
+  return [...placed, ...items.filter((key) => !named.has(key))];
+}
+
+/**
+ * What `navOrder` keeps of a top: everything up to the last entry. Items
+ * after it are where unnamed items go anyway, so a person who never moved
+ * an item above an entry keeps an order of entries only.
+ */
+export function storedNavOrder(top: readonly string[]): string[] {
+  let end = top.length;
+  while (end > 0 && sidebarNavItemId(top[end - 1]!) !== null) end--;
+  return top.slice(0, end);
+}
+
+/**
+ * `current` with `key` put back just after what came before it in `before`
+ * (the order when it left), or null when `before` lacks it or `current`
+ * already has it: Undo returns an item to its place among the entries.
+ */
+export function restoreNavKey(
+  current: readonly string[],
+  before: readonly string[],
+  key: string,
+): string[] | null {
+  const index = before.indexOf(key);
+  if (index < 0 || current.includes(key)) return null;
+  const out = [...current];
+  let at = 0;
+  for (let back = index - 1; back >= 0; back--) {
+    const found = out.indexOf(before[back]!);
+    if (found >= 0) {
+      at = found + 1;
+      break;
+    }
+  }
+  out.splice(at, 0, key);
+  return out;
+}
+
+/** The item ids in `top`, in order. */
+export function itemIdsIn(top: readonly string[]): string[] {
+  return top.flatMap((key) => sidebarNavItemId(key) ?? []);
+}
+
+/**
+ * `items` in the order `top` holds them, the ones it lacks after, so a move
+ * still saving shows at once.
+ */
+export function itemsInOrderOf(items: readonly string[], top: readonly string[]): string[] {
+  const ordered = top.filter((key) => items.includes(key));
+  return [...ordered, ...items.filter((key) => !ordered.includes(key))];
+}
+
+/**
+ * Where item `id` goes in the layout's own order once `top` is saved: before
+ * the next item, else after the previous one. Null when its neighbours are
+ * as they were (`before`, the items' order now), so nothing else changes.
+ */
+export function layoutPlacement(
+  top: readonly string[],
+  before: readonly string[],
+  id: string,
+): { beforeId: string } | { afterId: string } | {} | null {
+  const after = itemIdsIn(top);
+  const index = after.indexOf(id);
+  if (index < 0) return null;
+  const previous = after[index - 1];
+  const next = after[index + 1];
+  const was = before.indexOf(id);
+  if (was >= 0 && before[was - 1] === previous && before[was + 1] === next) return null;
+  if (next !== undefined) return { beforeId: next };
+  if (previous !== undefined) return { afterId: previous };
+  return {};
 }

@@ -47,7 +47,7 @@ import { Input } from "../ui/input";
 import { Notice } from "../ui/notice";
 import { cn } from "../app/lib/utils";
 
-import { formatClock, microphoneSilenceWatch, ownerLiveLaneName, uploadWait } from "../recordings";
+import { formatClock, ownerLiveLaneName, uploadWait } from "../recordings";
 import type { MeetingRecorder, MeetingStartRequest } from "./recorder-context";
 import { canStartRecording } from "./recorder-state";
 import { LiveTranscript, liveStatus, type LiveTranscriptLine } from "./live-transcript";
@@ -217,41 +217,17 @@ export function lostTrack(
 }
 
 /**
- * True once the microphone has delivered nothing but digital silence since
- * the recording started or resumed ({@link microphoneSilenceWatch}): it is
- * muted, switched off by the system, or not the one the person speaks into.
- * Once it has delivered any sound it is working, and a long pause in the
- * conversation never counts. Tab or computer audio is often silent, so only
- * the microphone is watched.
+ * True when the microphone has delivered nothing but digital silence since it
+ * opened, even after the recorder opened it again by itself (the snapshot
+ * track's `silent`, by the rule of `microphoneSilenceWatch`): it is muted,
+ * switched off by the system, or its connection never came up. Once it has
+ * delivered any sound it is working, and a long pause in the conversation
+ * never counts. Tab or computer audio is often silent, so only the
+ * microphone is watched.
  */
-export function useSilentMicrophone(
-  recorder: Pick<MeetingRecorder, "state" | "tracks" | "levels">,
-): boolean {
+export function useSilentMicrophone(recorder: Pick<MeetingRecorder, "state" | "tracks">): boolean {
   const microphone = recorder.tracks.find((track) => track.source === "microphone");
-  const trackNumber =
-    recorder.state === "recording" && microphone && !microphone.lost
-      ? microphone.trackNumber
-      : null;
-  const levels = recorder.levels;
-  const [silent, setSilent] = useState(false);
-  useEffect(() => {
-    if (trackNumber === null) {
-      setSilent(false);
-      return;
-    }
-    const watch = microphoneSilenceWatch(Date.now());
-    const timer = setInterval(() => {
-      // No level at all means the browser can't meter this track (no audio
-      // graph), which says nothing about the microphone.
-      const level = levels()[trackNumber];
-      if (level === undefined) return;
-      const silence = watch(level, Date.now());
-      setSilent(silence === "silent");
-      if (silence === "heard") clearInterval(timer);
-    }, 250);
-    return () => clearInterval(timer);
-  }, [trackNumber, levels]);
-  return silent;
+  return recorder.state === "recording" && Boolean(microphone?.silent) && !microphone?.lost;
 }
 
 /** Whether every track's source went away, so nothing is being recorded. */

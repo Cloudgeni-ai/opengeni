@@ -34,6 +34,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { scheduledTaskAccess, type ScheduledTaskViewer } from "../scheduled-task-audience";
 import {
+  bodyDigestDedupe,
   readDelivery,
   retainedSourceHeaders,
   sha256Hex,
@@ -725,10 +726,9 @@ export async function receiveEventWebhook(input: {
     ...base,
     ...keptBody,
     ...outcome,
-    dedupeKey:
-      verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
-        ? verification.deliveryKey
-        : `sha256:${keptBody.bodySha256 ?? bodySha256}`,
+    ...(verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
+      ? { dedupeKey: verification.deliveryKey }
+      : bodyDigestDedupe(keptBody.bodySha256 ?? bodySha256)),
     body,
     headers: retainedSourceHeaders(source, headers),
     // The secret and its holder come from the same row: a delivery verified

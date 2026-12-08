@@ -4,9 +4,11 @@ import { createLocalJWKSet, exportJWK, SignJWT } from "jose";
 import {
   MICROSOFT_CONSUMER_TENANT_ID,
   managedMicrosoftProviderOptions,
+  microsoftAdminConsentUrl,
   microsoftClientAssertion,
   microsoftCredentials,
   microsoftEmail,
+  microsoftTenantAllowed,
   requestMicrosoftToken,
   verifyMicrosoftIdToken,
 } from "./microsoft-sign-in";
@@ -212,4 +214,50 @@ test("the provider keys people by tenant and object ID and verifies email only w
   ).toBe(false);
   expect(await options.getUserInfo!({ idToken: "not-a-jwt" } as never)).toBeNull();
   expect(await options.getUserInfo!({} as never)).toBeNull();
+});
+
+test("a personal account never vouches for an address admitted only by its domain", async () => {
+  const jwks = await keys();
+  const options = managedMicrosoftProviderOptions(
+    settings,
+    {},
+    { keys: jwks, domainAdmissionOnly: (email) => email.endsWith("@example.com") },
+  )!;
+  const info = async (claims: Record<string, unknown>) =>
+    options.getUserInfo!({ idToken: await idToken(claims) } as never);
+  const personal = { tid: MICROSOFT_CONSUMER_TENANT_ID };
+  expect((await info({ ...personal, email: "ada@example.com" }))?.user.emailVerified).toBe(false);
+  expect((await info({ ...personal, email: "ada@other.example" }))?.user.emailVerified).toBe(true);
+  // A work account whose tenant verified the domain still vouches for it.
+  expect((await info({ email: "ada@example.com", xms_edov: true }))?.user.emailVerified).toBe(true);
+});
+
+test("a single-tenant app signs in, consents and verifies only in its own tenant", async () => {
+  const jwks = await keys();
+  const singleTenant = { ...settings, managedAuthMicrosoftTenantId: tenant.toUpperCase() };
+  expect(microsoftCredentials(singleTenant)?.tenantId).toBe(tenant);
+  const options = managedMicrosoftProviderOptions(singleTenant, {}, { keys: jwks })!;
+  expect(options.tenantId).toBe(tenant);
+  const info = async (claims: Record<string, unknown>) =>
+    options.getUserInfo!({ idToken: await idToken(claims) } as never);
+  expect(((await info({ email: "ada@example.com" }))?.user as { id?: unknown })?.id).toBe(
+    `${tenant}:6f1b2c3d-0000-4000-8000-000000000001`,
+  );
+  // Another tenant's token, even if Microsoft issued it for this app, is refused.
+  expect(await info({ email: "ada@example.com", tid: MICROSOFT_CONSUMER_TENANT_ID })).toBeNull();
+
+  const signInApp = microsoftCredentials(singleTenant)!;
+  expect(microsoftAdminConsentUrl(signInApp).toString()).toBe(
+    `https://login.microsoftonline.com/${tenant}/v2.0/adminconsent`,
+  );
+  expect(microsoftTenantAllowed(signInApp, tenant.toUpperCase())).toBe(true);
+  expect(microsoftTenantAllowed(signInApp, MICROSOFT_CONSUMER_TENANT_ID)).toBe(false);
+
+  // Without a tenant: `common` sign-in, consent in any work tenant.
+  const multiTenant = microsoftCredentials(settings)!;
+  expect(multiTenant.tenantId).toBeUndefined();
+  expect(microsoftAdminConsentUrl(multiTenant).toString()).toBe(
+    "https://login.microsoftonline.com/organizations/v2.0/adminconsent",
+  );
+  expect(microsoftTenantAllowed(multiTenant, MICROSOFT_CONSUMER_TENANT_ID)).toBe(true);
 });

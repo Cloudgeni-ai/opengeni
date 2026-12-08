@@ -25,12 +25,12 @@ output "host_service_account" {
 
 output "host_authority_pem" {
   description = "The hosts' authority's certificate: ca.crt of computeControl.hostsTls.secretName."
-  value       = tls_self_signed_cert.authority.cert_pem
+  value       = local.host_authority_pem
 }
 
 output "host_authority_key_pem" {
-  description = "The hosts' authority's key, PKCS#8: ca.key of computeControl.hostsTls.secretName. Every host trusts what it signs: keep it as the service's other keys."
-  value       = tls_private_key.authority.private_key_pem_pkcs8
+  description = "The hosts' authority's key, PKCS#8: ca.key of computeControl.hostsTls.secretName. Every host trusts what it signs: keep it as the service's other keys. Null with host_authority_pem, whose key Terraform never sees."
+  value       = local.authority_in_state ? tls_private_key.authority[0].private_key_pem_pkcs8 : null
   sensitive   = true
 }
 
@@ -39,5 +39,14 @@ output "identity_tokens" {
   value = {
     project = var.project_id
     account = google_service_account.host.email
+    zones   = local.zones
   }
+}
+
+output "control_federation" {
+  description = "Keyless access for a control service outside Google Cloud (control_federated_identity): computeControl.gcpFederation in the Helm chart. Null without federation."
+  value = local.federated ? {
+    audience        = "//iam.googleapis.com/${google_iam_workload_identity_pool_provider.control[0].name}"
+    service_account = try(local.federation.impersonate, true) ? google_service_account.control.email : ""
+  } : null
 }

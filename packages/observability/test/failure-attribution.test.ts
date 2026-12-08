@@ -27,6 +27,7 @@ describe("failure ownership", () => {
       "byok_capacity_restricted",
       "customer_verification_required",
       "key_limit_exceeded",
+      "credits_exhausted",
     ]) {
       expect(
         failureOrigin({ customerManaged: true, outcome: "failed", providerAccountRefusal }),

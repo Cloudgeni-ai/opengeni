@@ -1,5 +1,6 @@
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
 import { claimOAuthAcquisition, finishOAuthAcquisition } from "./oauth-client";
+import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-reference";
 import { safeReturnPath } from "./oauth-return-path";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
@@ -36,9 +37,12 @@ import {
   getConnectionMetadata,
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
+  legacyOperatorClientSecretCopy,
+  OPERATOR_OAUTH_CLIENT_KEYS,
   recordAuditEvent,
   setConnectionStatus,
   updateConnection,
+  type ConnectionOAuthClient,
   type Database,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
@@ -1055,8 +1059,9 @@ function safeFailureCode(error: unknown): string {
 // Fiken's authorization-code flow: no PKCE and no scopes, `state` required, a
 // Basic-authenticated token endpoint, ~24h access tokens, and a refresh token
 // that may rotate on every refresh. The stored bundle carries the token
-// endpoint plus client credentials in `client_secret_basic` shape so the
-// generic connection broker owns all later refreshes.
+// endpoint and client ID, and the connection is bound to the configured Fiken
+// client (connection-oauth-client.ts), so the generic connection broker owns
+// all later refreshes with the current secret.
 
 const FIKEN_AUTHORIZE_URL = "https://fiken.no/oauth/authorize";
 const FIKEN_TOKEN_URL = "https://fiken.no/oauth/token";
@@ -1129,7 +1134,7 @@ export async function startFikenOAuth(
     throw new HTTPException(422, { message: "connectionId is not a Fiken connection" });
   }
   const baseUrl = integrationBaseUrl(deps.settings.publicBaseUrl, input.requestUrl);
-  const state = createSignedState(requireIntegrationsStateSecret(deps.settings), {
+  const fullState = createSignedState(requireIntegrationsStateSecret(deps.settings), {
     kind: FIKEN_OAUTH_STATE_KIND,
     // Signed record that a live principal was checked; the callback has no
     // principal of its own and enforces exactly this decision.
@@ -1147,6 +1152,15 @@ export async function startFikenOAuth(
         }
       : {}),
     ...(existing ? { connectionId: existing.id, connectionVersion: existing.version } : {}),
+  });
+  // Only a short signed reference goes to the provider (oauth-state-reference.ts).
+  const state = await referenceOAuthState(deps.db, deps.settings, {
+    flow: "fiken",
+    state: fullState,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    subjectId: input.subjectId,
+    connectAttemptId: input.connectAttemptId,
   });
   const authorizationUrl = new URL(FIKEN_AUTHORIZE_URL);
   authorizationUrl.searchParams.set("response_type", "code");
@@ -1173,8 +1187,11 @@ export async function completeFikenOAuthCallback(
   let state: FikenOAuthState | null = null;
   let exactReturnUrl: string | undefined;
   let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
+  // What `state` stands for; Fiken itself only ever sees `input.state`.
+  let fullState = input.state;
   try {
-    state = readFikenOAuthState(input.state, deps.settings);
+    fullState = await resolveOAuthStateReference(deps.db, deps.settings, input.state);
+    state = readFikenOAuthState(fullState, deps.settings);
     if (state.connectAttemptId) {
       const stored = await getConnectAttempt(deps.db, state, state.connectAttemptId);
       if (stored.attempt.providerId !== "fiken-oauth" || stored.attempt.ownership !== "workspace")
@@ -1286,10 +1303,17 @@ export async function completeFikenOAuthCallback(
         ...(token.expiresAt ? { expires_at: token.expiresAt.toISOString() } : {}),
         token_endpoint: FIKEN_TOKEN_URL,
         client_id: fiken.clientId,
-        client_secret: fiken.clientSecret,
-        token_endpoint_auth_method: "client_secret_basic",
+        // Refresh reads the current secret through the connection's
+        // oauth_client binding; this copy only serves earlier releases.
+        ...legacyOperatorClientSecretCopy(fiken.clientSecret, "client_secret_basic"),
       }),
     );
+    const oauthClient: ConnectionOAuthClient = {
+      source: "operator",
+      key: OPERATOR_OAUTH_CLIENT_KEYS.fiken,
+      clientId: fiken.clientId,
+      tokenEndpoint: FIKEN_TOKEN_URL,
+    };
     const metadata = {
       credentialRole: FIKEN_CREDENTIAL_ROLE,
       credentialLabel: FIKEN_CREDENTIAL_LABEL,
@@ -1307,6 +1331,7 @@ export async function completeFikenOAuthCallback(
             kind: "oauth2",
             status: "active",
             credentialEncrypted,
+            oauthClient,
             expiresAt: token.expiresAt,
             metadata,
             updatedBySubjectId: state!.subjectId,
@@ -1321,6 +1346,7 @@ export async function completeFikenOAuthCallback(
             providerDomain: FIKEN_PROVIDER_DOMAIN,
             kind: "oauth2",
             credentialEncrypted,
+            oauthClient,
             grantedScopes: [],
             expiresAt: token.expiresAt,
             metadata,
@@ -1379,7 +1405,7 @@ export async function completeFikenOAuthCallback(
     // was unusable: say whether it expired instead of suggesting a token.
     const failure = state
       ? null
-      : oauthStateFailureReturn(deps.settings, input.state, {
+      : oauthStateFailureReturn(deps.settings, fullState, {
           providerError: input.error,
         });
     return {

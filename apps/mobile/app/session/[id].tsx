@@ -11,6 +11,7 @@ import {
 import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
+  fontStyle,
   Icon,
   ModelMark,
   ModelPickerSheet,
@@ -278,7 +279,7 @@ function LiveSession(props: {
   const webBaseUrl = account?.baseUrl ?? null;
   // Agent images and previews resolve through this workspace; artifacts and Sites open in the app.
   const renderMarkdown = useMemo(() => {
-    const openResolvedLink = (target: OpenGeniLinkTarget) => {
+    const openResolvedLink = (target: OpenGeniLinkTarget, title?: string) => {
       // Another chat opens here in the app, in the workspace the link names (or this one).
       if (target.kind === "session") {
         router.push(
@@ -295,15 +296,16 @@ function LiveSession(props: {
         else if (webBaseUrl && path) openOnWeb(webBaseUrl, path);
         return;
       }
-      // Artifacts, Sites and files open in the app's viewer.
+      // Artifacts, Sites and files open in the app's viewer, titled by the
+      // card's name (a retained file's record has none).
       const viewer = viewerParamsForLink(target, props.workspaceId);
-      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId }));
+      if (viewer) router.push(viewerPath({ ...viewer, from: props.sessionId, title }));
     };
-    const openLink = (target: OpenGeniLinkTarget) => {
+    const openLink = (target: OpenGeniLinkTarget, title?: string) => {
       void resolveOpenGeniLinkTarget(props.client, target, props.workspaceId, {
         sessionId: props.sessionId,
       })
-        .then(openResolvedLink)
+        .then((resolved) => openResolvedLink(resolved, title))
         .catch((error: unknown) =>
           Alert.alert(
             t("markdown.openArtifact"),
@@ -318,7 +320,7 @@ function LiveSession(props: {
         return false;
       },
       onCopy: (text) => void copyText(text),
-      onOpenGeniLink: openLink,
+      onOpenGeniLink: (target) => openLink(target),
       // An artifact linked on its own line is a card that opens it.
       renderOpenGeniLink: ({ target, children }) =>
         viewerParamsForLink(target, props.workspaceId) ? (
@@ -326,7 +328,7 @@ function LiveSession(props: {
             client={props.client}
             workspaceId={props.workspaceId}
             target={target}
-            onOpen={() => openLink(target)}
+            onOpen={(title) => openLink(target, title)}
           >
             {children}
           </ArtifactLinkCard>
@@ -334,7 +336,7 @@ function LiveSession(props: {
       ...createNativePreviewRenderers(t, {
         client: props.client,
         workspaceId: props.workspaceId,
-        onOpenLink: openLink,
+        onOpenLink: (target) => openLink(target),
       }),
     });
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
@@ -379,6 +381,9 @@ function LiveSession(props: {
   // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
+  // A sub-agent chat says which chat it belongs to and leads back there, as
+  // the web header does; it may have been opened straight from search.
+  const parent = controller.lineage.lineage?.ancestors.at(-1) ?? null;
   // The agent's (or the chat's own) avatar beside the title, as on the web header.
   const identity = useNativeSessionIdentity(session, props.client);
   const agentCall = useAgentCall();
@@ -666,6 +671,14 @@ function LiveSession(props: {
         answerStore={answerStore}
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
+        topBar={
+          parent ? (
+            <ParentChatLink
+              title={sessionDisplayTitle(parent)}
+              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+            />
+          ) : undefined
+        }
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         computeLabel={computeLabel}
@@ -727,5 +740,47 @@ function LiveSession(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** The chat a sub-agent chat belongs to, above its timeline: a tap opens it. */
+function ParentChatLink(props: { title: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`Back to ${props.title}`}
+      onPress={props.onPress}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 4,
+        maxWidth: "100%",
+        marginHorizontal: 12,
+        marginTop: 4,
+        marginBottom: 2,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: theme.radius.sm,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Icon scaleWithText name="chevron-left" size={12} color={c["fg-muted"]} />
+      <Text
+        numberOfLines={1}
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+        }}
+      >
+        {props.title}
+      </Text>
+    </Pressable>
   );
 }

@@ -383,19 +383,57 @@ describe("Teams replies for organizations that haven't connected Opengeni", () =
     expect(calls).toEqual(["19:elsewhere"]);
   });
 
-  test("a reinstall within a day gets a short welcome once its card is used up", async () => {
+  test("installing gets the full welcome card with a Connect button, a reinstall too", async () => {
     const { app, calls } = transport();
-    const deps = onboardingDeps({ teamsBotSelfServeSetupEnabled: true });
+    const deps = onboardingDeps({
+      teamsBotSelfServeSetupEnabled: true,
+      teamsAppName: "Opengeni Assistant",
+    });
     const budgets = budgetsOf();
     expect(await replyToUnconnectedTeamsTenant(deps, app, message, "install", budgets)).toBe(
       "connect_link_sent",
     );
+    // The install budget is used up, so the reminders' budget sends the same card.
     expect(await replyToUnconnectedTeamsTenant(deps, app, message, "install", budgets)).toBe(
       "connect_reminder_sent",
     );
-    expect((calls[1]!.activity as { text: string }).text).toBe(
-      `Welcome to Opengeni. ${TEAMS_CONNECT_REMINDER_TEXT}`,
-    );
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call.conversationId).toBe(message.conversationId);
+      const activity = call.activity as {
+        type: string;
+        summary: string;
+        text?: string;
+        attachments: Array<{
+          contentType: string;
+          content: { body: Array<{ text?: string }>; actions: Array<{ title: string }> };
+        }>;
+      };
+      expect(activity.type).toBe("message");
+      expect(activity.text).toBeUndefined();
+      expect(activity.summary).toStartWith("Welcome to Opengeni Assistant. Your organization");
+      const card = activity.attachments[0]!;
+      expect(card.contentType).toBe("application/vnd.microsoft.card.adaptive");
+      expect(card.content.body[0]!.text).toBe("Welcome to Opengeni Assistant");
+      expect(card.content.actions.map((action) => action.title)).toEqual([
+        "Connect your organization",
+        "Get started",
+        "Help",
+      ]);
+      // A fresh proof for this tenant, person and chat, only in the button.
+      const url = cardUrl(activity);
+      expect(`${url.origin}${url.pathname}`).toBe("https://app.example.test/teams/connect");
+      expect(
+        verifyTeamsProof(
+          "fixture-signing-secret",
+          new URLSearchParams(url.hash.slice(1)).get("teams_setup")!,
+        ),
+      ).toMatchObject({ purpose: "setup", tenantId, actorId });
+      expect(JSON.stringify(card.content.body)).not.toContain("teams_setup");
+      expect(JSON.stringify(card.content.body)).toContain(
+        "[Sign up](https://app.example.test/?mode=signup)",
+      );
+    }
   });
 
   test("a personal Microsoft account gets a bounded work or school account notice", async () => {
@@ -420,10 +458,20 @@ describe("Teams replies for organizations that haven't connected Opengeni", () =
     expect(await replyToUnconnectedTeamsTenant(deps, app, m, "message", budgetsOf())).toBe(
       "work_account_notice_sent",
     );
-    expect(calls.map((call) => call.activity)).toEqual([
-      { type: "message", text: TEAMS_WORK_ACCOUNT_TEXT, textFormat: "markdown" },
-      { type: "message", text: TEAMS_WORK_ACCOUNT_TEXT, textFormat: "markdown" },
-    ]);
+    // Installing gets the welcome card with the notice and only Help (no setup);
+    // a message gets the notice alone.
+    const welcome = calls[0]!.activity as {
+      attachments: Array<{ content: { body: Array<{ text?: string }>; actions: unknown[] } }>;
+    };
+    expect(welcome.attachments[0]!.content.body.map((block) => block.text)).toContain(
+      TEAMS_WORK_ACCOUNT_TEXT,
+    );
+    expect(welcome.attachments[0]!.content.actions).toHaveLength(1);
+    expect(calls[1]!.activity).toEqual({
+      type: "message",
+      text: TEAMS_WORK_ACCOUNT_TEXT,
+      textFormat: "markdown",
+    });
     expect(await replyToUnconnectedTeamsTenant(deps, app, m, "message", budgets)).toBe(
       "onboarding_reply_limited",
     );
@@ -614,6 +662,7 @@ describe("Teams personal install events", () => {
     expect(teamsPersonalInstall(install)).toEqual({
       tenantId,
       actorId,
+      activityId: null,
       conversationId: "a:personal",
       serviceUrl: "https://smba.trafficmanager.net/emea/",
       botId: "28:bot",

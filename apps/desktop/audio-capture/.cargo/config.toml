@@ -1,0 +1,10 @@
+# Windows: link the C runtime into the helper (/MT). Otherwise the helper
+# imports VCRUNTIME140.dll from the Visual C++ Redistributable, which a clean
+# Windows installation doesn't have: the helper then fails to start, and
+# meeting detection and the computer's audio stop working. The release checks
+# the built helper with scripts/windows-runtime-imports.ts.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -7,9 +7,54 @@ import {
   personalGitHubAccessCovers,
   personalGitHubAllRepositoriesEffectiveAccess,
   personalGitHubConnectionNeedsReconnect,
+  personalGitHubHasWorkflowScope,
+  personalGitHubTokenScopesAccepted,
+  PersonalGitHubConnectionMetadata,
   ReplacePersonalGitHubRepositorySelectionsRequest,
 } from "../src/personal-github";
 import { McpPersonalConnectionDelegation } from "../src";
+
+describe("Your GitHub scopes", () => {
+  test("a token may carry repo and the opt-in workflow scope, nothing broader", () => {
+    expect(personalGitHubTokenScopesAccepted(["repo"])).toBe(true);
+    expect(personalGitHubTokenScopesAccepted(["workflow", "repo"])).toBe(true);
+    expect(personalGitHubTokenScopesAccepted(["repo,workflow"])).toBe(true);
+    expect(personalGitHubTokenScopesAccepted(["workflow"])).toBe(false);
+    expect(personalGitHubTokenScopesAccepted([])).toBe(false);
+    expect(personalGitHubTokenScopesAccepted(["repo", "admin:org"])).toBe(false);
+    expect(personalGitHubTokenScopesAccepted(["public_repo"])).toBe(false);
+  });
+
+  test("workflow access is read from the recorded scopes; older connections have none", () => {
+    expect(personalGitHubHasWorkflowScope({ oauthScopes: ["repo", "workflow"] })).toBe(true);
+    expect(personalGitHubHasWorkflowScope({ oauthScopes: ["repo"] })).toBe(false);
+    expect(personalGitHubHasWorkflowScope({})).toBe(false);
+    expect(personalGitHubHasWorkflowScope({ oauthScopes: "workflow" })).toBe(false);
+  });
+
+  test("a malformed recorded scope list never makes the connection unrecognizable", () => {
+    const metadata = {
+      credentialRole: "opengeni_github_personal",
+      providerFamily: "github",
+      providerPrincipalId: "1",
+      githubUserId: "1",
+      githubLogin: "octocat",
+      oauthEnvironment: "test",
+      oauthClientMarker: "a".repeat(32),
+      credentialBindingId: "6acc52e1-2952-4da4-9e0e-f45872f661b2",
+      connectedAt: "2026-11-02T09:19:18.000Z",
+      lastVerifiedAt: "2026-11-02T09:19:18.000Z",
+    };
+    expect(PersonalGitHubConnectionMetadata.safeParse(metadata).success).toBe(true);
+    expect(
+      PersonalGitHubConnectionMetadata.safeParse({ ...metadata, oauthScopes: [42] }).success,
+    ).toBe(true);
+    expect(
+      PersonalGitHubConnectionMetadata.parse({ ...metadata, oauthScopes: ["repo", "workflow"] })
+        .oauthScopes,
+    ).toEqual(["repo", "workflow"]);
+  });
+});
 
 const repository = {
   repositoryId: "1234567890123456",

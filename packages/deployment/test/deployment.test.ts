@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   contractForProfile,
   deploymentProfiles,
@@ -624,13 +627,20 @@ describe("deployment contract", () => {
       plan.deployCommands.some((command) => command.includes("deployment:runtime-artifacts")),
     ).toBe(true);
     expect(plan.deployCommands.some((command) => command.includes("opengeni-runtime"))).toBe(true);
-    expect(
-      plan.deployCommands.filter(
-        (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
-      ),
-    ).toHaveLength(1);
-    expect(plan.deployCommands.join("\n")).not.toContain("--set migrations.enabled=false");
-    expect(plan.deployCommands.join("\n")).not.toContain("wait --for=delete pod");
+    // Managed dependencies still need the first install without the
+    // application: the schema Job is post-install, so a first full install
+    // with --wait would wait for API/workers that need the schema first.
+    const applicationUpgrades = plan.deployCommands.filter(
+      (command) => command.includes("helm upgrade") && command.includes("deploy/helm/opengeni"),
+    );
+    expect(applicationUpgrades).toHaveLength(2);
+    expect(applicationUpgrades[0]).toStartWith(
+      `existing_release="$(helm list --namespace opengeni --all --short --filter '^opengeni$')"`,
+    );
+    expect(applicationUpgrades[0]).toContain("--set migrations.enabled=false");
+    expect(applicationUpgrades[0]).toContain("--set api.enabled=false");
+    expect(applicationUpgrades[1]).toStartWith("helm upgrade --install opengeni");
+    expect(applicationUpgrades[1]).not.toContain("--set migrations.enabled=false");
     expect(
       plan.deployCommands.some((command) =>
         command.includes(".agent/generated/gcp-managed/helm-values.generated.yaml"),
@@ -664,6 +674,55 @@ describe("deployment contract", () => {
       plan.destroyCommands.some((command) => command.includes("helm uninstall opengeni-nats")),
     ).toBe(true);
     expect(plan.destroyCommands.at(-1)).toContain("terraform -chdir=deploy/terraform/gcp destroy");
+  });
+
+  test("bootstraps without the application only when Helm proves the release is absent", async () => {
+    const plan = stackPlanFor(deploymentProfiles["aws-managed"]);
+    const bootstrap = plan.deployCommands.find((command) =>
+      command.includes("--set migrations.enabled=false"),
+    );
+    expect(bootstrap).toBeDefined();
+    const scratch = await mkdtemp(join(tmpdir(), "opengeni-bootstrap-"));
+    try {
+      const calls = join(scratch, "calls.log");
+      // helm list prints $HELM_LIST and exits $HELM_LIST_EXIT; every other
+      // helm and kubectl call is recorded and succeeds.
+      for (const tool of ["helm", "kubectl"]) {
+        await writeFile(
+          join(scratch, tool),
+          [
+            "#!/bin/sh",
+            `echo "${tool} $*" >> "${calls}"`,
+            `if [ "${tool}" = helm ] && [ "$1" = list ]; then printf '%s' "$HELM_LIST"; exit "$HELM_LIST_EXIT"; fi`,
+            "exit 0",
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+      }
+      const run = async (list: string, listExit: number) => {
+        await rm(calls, { force: true });
+        const child = Bun.spawn(["sh", "-c", bootstrap!], {
+          env: {
+            PATH: `${scratch}:${process.env.PATH ?? ""}`,
+            HELM_LIST: list,
+            HELM_LIST_EXIT: String(listExit),
+          },
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        const exitCode = await child.exited;
+        const log = await readFile(calls, "utf8").catch(() => "");
+        return { exitCode, upgraded: log.includes("helm upgrade") };
+      };
+      // A failed lookup (timeout, throttling, expired credentials) must never
+      // drain a live release; it stops the plan instead.
+      expect(await run("", 1)).toEqual({ exitCode: 1, upgraded: false });
+      expect(await run("opengeni\n", 0)).toEqual({ exitCode: 0, upgraded: false });
+      expect(await run("", 0)).toEqual({ exitCode: 0, upgraded: true });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   test("renders AWS Temporal TLS commands with concrete generated paths", () => {
@@ -897,9 +956,9 @@ describe("deployment contract", () => {
         ...testImageDigests,
         OPENGENI_MODEL_CATALOG_SOURCE: "database",
         OPENGENI_MODEL_COST_POLICY_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
         OPENGENI_MODEL_NOTES_JSON:
-          '{"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+          '{"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
         OPENGENI_OPENAI_API_KEY: "openai",
         OPENGENI_OPENROUTER_API_KEY: "openrouter",
         OPENGENI_OPPER_API_KEY: "opper",
@@ -926,10 +985,10 @@ describe("deployment contract", () => {
     expect(artifacts.runtimeEnv).toContain("OPENGENI_DEPLOYMENT_REVISION=test-sha");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_MODEL_CATALOG_SOURCE=database");
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"free"}',
+      'OPENGENI_MODEL_COST_POLICY_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"free"}',
     );
     expect(artifacts.runtimeEnv).toContain(
-      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-super-120b-a12b:free":"Starter model."}',
+      'OPENGENI_MODEL_NOTES_JSON={"openrouter/nvidia/nemotron-3-ultra-550b-a55b:free":"Starter model."}',
     );
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPENROUTER_API_KEY=openrouter");
     expect(artifacts.runtimeEnv).toContain("OPENGENI_OPPER_API_KEY=opper");
@@ -1012,6 +1071,10 @@ describe("deployment contract", () => {
     expect(emailSmtpVars).toContain("OPENGENI_SMTP_HOST");
     expect(emailSmtpVars).toContain("OPENGENI_EMAIL_FROM");
     expect(emailSmtpVars).not.toContain("OPENGENI_RESEND_API_KEY");
+    const sesVars = requiredRuntimeEnvVars(contract, { OPENGENI_MANAGED_EMAIL_DELIVERY: "ses" });
+    expect(sesVars).toContain("OPENGENI_SES_REGION");
+    expect(sesVars).toContain("OPENGENI_EMAIL_FROM");
+    expect(sesVars).not.toContain("OPENGENI_RESEND_API_KEY");
     expect(vars).toContain("OPENGENI_STRIPE_WEBHOOK_SECRET");
     expect(vars).toContain("OPENGENI_STRIPE_CREDITS_PRODUCT_ID");
     expect(vars).toContain("OPENGENI_MODEL_PRICING_JSON");

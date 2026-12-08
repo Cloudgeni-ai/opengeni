@@ -316,13 +316,12 @@ shows its preview, extracted text and a link to related Knowledge. Old
 `view=files` links open the Library filtered to files, and `view=skills` links
 open Capabilities → Skills. Old Memory and Documents links redirect to Knowledge;
 a Documents `?authority=` link, and `?scope=` on `/state`, open the Library
-filtered to that scope (Organization identity > Organization documents uses it).
+filtered to that scope.
 
 **Agent learning** (Settings → Workspace → Agent learning; Knowledge ⋯ → Agent
 learning opens the same page) holds the workspace defaults
 for shared chats and your private-chat defaults, each row Off / Review first /
-Automatic. Organization owners and admins also see an **Organization identity** row there,
-in the same words, for the separate company-profile agent policy. One chat's own
+Automatic. One chat's own
 override lives in the session dock's **Agent** tab, next to its identity and
 capabilities; the composer's **+ → Chat settings** opens it. A new chat still
 sets its draft choice in **+ → Chat settings**, and a schedule on its form.
@@ -409,7 +408,7 @@ snapshots are unchanged; no existing policy is migrated.
 Each destination supports **Automatic**, **Review first** and **Off**. These
 control agent authoring and publication. Off does not remove existing Knowledge,
 disable installed Skills, prevent a human edit, or forbid a human plugin install.
-Organization identity keeps its separate organization owner/admin policy. External
+External
 message sending, tool approvals, secrets and other action permissions remain
 separate from learning policy.
 

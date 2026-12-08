@@ -14,7 +14,7 @@ use compute_protocol::host::{ErrorCode, Reply, Request};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use crate::support::{Act, Fleet, OPERATOR_KEY, given_up, until};
+use crate::support::{Act, Fleet, OPERATOR_KEY, given_up, until, value};
 
 /// A metrics store that keeps what it is sent and answers `status`,
 /// with `retry_after` when set.
@@ -103,13 +103,6 @@ fn sandboxes(value: i64) -> Value {
 
 fn export(host: &str) -> Value {
     export_of(host, &[sandboxes(3)])
-}
-
-/// The value of the one sample `series` names.
-fn value(text: &str, series: &str) -> Option<f64> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
-        .map(|value| value.parse().unwrap())
 }
 
 /// The resource attributes and metric names of `export`'s one resource.

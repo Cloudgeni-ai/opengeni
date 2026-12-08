@@ -1073,6 +1073,39 @@ describe("FikenClient", () => {
       },
     );
     expect(patched.status).toBe(422);
+    // An installed Fiken row changes only through the Fiken connect flows, even
+    // when the update itself names no Fiken metadata.
+    const before = await getConnectionMetadata(
+      client.db,
+      workspace.workspaceId,
+      installed.body.connection!.id,
+      null,
+    );
+    for (const body of [
+      { credential: { headers: { authorization: "Bearer replaced" } } },
+      { kind: "oauth2", credential: { access_token: "replaced", client_id: "replaced" } },
+      { providerDomain: "other.example.com" },
+      { metadata: { note: "replaced" } },
+    ]) {
+      const replaced = await app(fakeFiken().fetch).request(
+        `/v1/workspaces/${workspace.workspaceId}/connections/${installed.body.connection!.id}`,
+        {
+          method: "PATCH",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      expect(replaced.status).toBe(422);
+      expect(await replaced.text()).toContain("Fiken connect flow");
+    }
+    expect(
+      await getConnectionMetadata(
+        client.db,
+        workspace.workspaceId,
+        installed.body.connection!.id,
+        null,
+      ),
+    ).toEqual(before);
   });
 
   test("denies a stale client before provider I/O when the connection version moved", async () => {
@@ -1467,8 +1500,17 @@ describe("fiken OAuth", () => {
       refresh_token: "fixture-oauth-refresh-token",
       token_endpoint: "https://fiken.no/oauth/token",
       client_id: "fiken-client-id",
+      // Only for earlier releases' refresh; this release reads the binding.
       client_secret: "fiken-client-secret",
       token_endpoint_auth_method: "client_secret_basic",
+    });
+    const [binding] = await shared!.admin<Array<{ oauth_client: unknown }>>`
+      select oauth_client from connections where id = ${connectionId}`;
+    expect(binding!.oauth_client).toEqual({
+      source: "operator",
+      key: "fiken",
+      clientId: "fiken-client-id",
+      tokenEndpoint: "https://fiken.no/oauth/token",
     });
 
     // The first-party tools resolve the oauth2 row and send its bearer.

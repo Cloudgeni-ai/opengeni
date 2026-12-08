@@ -115,11 +115,12 @@ export function CreditRefusalNotice({
                 : "API usage uses credits, not your plan credit"
         }
         {...(onDismiss ? { onDismiss } : {})}
-      >
-        <div data-testid="credit-refusal-notice">
-          {askOwner ? <span>{askOwner}</span> : null}
-          {canBuyCredits ? (
-            <div className="mt-2 flex flex-wrap gap-2">
+        data-testid="credit-refusal-notice"
+        // The one fix sits centred on the title line, and under it on narrow screens.
+        actionLayout="responsive"
+        action={
+          canBuyCredits ? (
+            <span className="flex @md/notice:-my-1.5">
               {upgrade ? (
                 <UpgradeButton workspaceId={workspaceId} />
               ) : (
@@ -129,9 +130,11 @@ export function CreditRefusalNotice({
                   {...(onAddCredits ? { onAddCredits } : {})}
                 />
               )}
-            </div>
-          ) : null}
-        </div>
+            </span>
+          ) : undefined
+        }
+      >
+        {askOwner ? <span>{askOwner}</span> : null}
       </Notice>
     );
   }

@@ -171,6 +171,10 @@ export function modelResidencyProblems(residency: {
   return problems;
 }
 
+/** A lowercased Bedrock system inference-profile or foundation-model ARN, capturing the id it names. */
+const BEDROCK_SYSTEM_ARN =
+  /^arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\d{0,12}:(?:inference-profile|foundation-model)\/(.+)$/u;
+
 /** Bedrock inference profile prefixes that route outside the EU. */
 export const NON_EU_BEDROCK_PROFILE_PREFIXES: readonly string[] = Object.freeze([
   "us.",
@@ -297,6 +301,10 @@ function looselyDecoded(raw: string): string {
  * or a deployment-path endpoint that calls a different deployment than the
  * model. Every resolver applies it. Names only ever reject a claim, never
  * grant one.
+ *
+ * A system inference-profile or foundation-model ARN is judged by the profile
+ * or model id it names. An application profile's ARN names no profile, so it
+ * cannot confirm a geographic claim.
  */
 export function modelResidencyRouteProblems(
   residency: { geography: ModelProcessingGeography; deploymentType: ModelDeploymentType },
@@ -307,18 +315,16 @@ export function modelResidencyRouteProblems(
   // Profile prefixes compare case-insensitively (US.anthropic... is us.).
   const upstreamModelId = (route.upstreamModelId ?? "").toLowerCase();
   if (residency.deploymentType.startsWith("bedrock_")) {
+    const bedrockId = BEDROCK_SYSTEM_ARN.exec(upstreamModelId)?.[1] ?? upstreamModelId;
     const prefix = NON_EU_BEDROCK_PROFILE_PREFIXES.find((candidate) =>
-      upstreamModelId.startsWith(candidate),
+      bedrockId.startsWith(candidate),
     );
     if (prefix) {
       problems.push({
         path: ["upstreamModelId"],
         message: `${upstreamModelId} is a ${prefix} inference profile, which routes outside the EU`,
       });
-    } else if (
-      residency.deploymentType === "bedrock_geo_profile" &&
-      !upstreamModelId.startsWith("eu.")
-    ) {
+    } else if (residency.deploymentType === "bedrock_geo_profile" && !bedrockId.startsWith("eu.")) {
       problems.push({
         path: ["upstreamModelId"],
         message: `an eu bedrock_geo_profile needs an eu. inference profile, not ${upstreamModelId}`,
