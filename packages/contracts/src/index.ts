@@ -16246,6 +16246,18 @@ export const AvailableOpenGeniSlackBots = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AvailableOpenGeniSlackBots = z.infer<typeof AvailableOpenGeniSlackBots>;
+/** "Create Slack app" for a self-hosted install's admins. `open` only while
+ * the deployment opted in and has no Slack app: `createUrl` opens Slack's
+ * create-from-manifest page with this deployment's manifest. */
+export const OpenGeniSlackAppSetup = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    open: primitives.boolean,
+    createUrl: z.string().url().nullable(),
+    manifest: z.string().nullable(),
+    missingSettings: z.array(z.string()),
+  }),
+);
+export type OpenGeniSlackAppSetup = z.infer<typeof OpenGeniSlackAppSetup>;
 export const UpdateOpenGeniSlackBotOrganizationAccess = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -23125,6 +23137,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       signInChallengeRequired: primitives.boolean.optional(),
       /** Email sign-up for the first account needs the install's setup code; omitted means no. */
       setupCodeRequired: primitives.boolean.optional(),
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly: primitives.boolean.optional(),
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo: z
         .object({ publishableKey: z.string(), scriptUrl: z.string() })
@@ -23153,6 +23167,13 @@ export const MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE = "NEW_SIGNUPS_PAUSED" as cons
  * OAuth sign-up refusals redirect with `error=signup_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
+ * creates new accounts only with Microsoft sign-in refuses another sign-up
+ * method. OAuth sign-up refusals redirect with `error=signup_microsoft_only`.
+ */
+export const MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE = "SIGNUP_MICROSOFT_ONLY" as const;
 
 /**
  * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
@@ -23571,6 +23592,10 @@ export const EnrollmentCredentialsResponse = /* @__PURE__ */ defineSchema(() =>
     natsAccountCreds: primitives.string,
     // The minisign public key the agent pins for self-update verification.
     updatePublicKey: primitives.string,
+    // Ed25519 keys (base64url, raw 32 bytes) control requests are signed with.
+    // When present, the agent refuses control requests without a valid
+    // signature from one of them. Absent while the deployment does not sign.
+    controlVerificationKeys: z.array(primitives.string).optional(),
     consentedWholeMachine: primitives.boolean,
     consentedScreenControl: primitives.boolean,
   }),

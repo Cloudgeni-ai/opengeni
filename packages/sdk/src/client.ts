@@ -670,6 +670,7 @@ import type {
   CreateCheckoutResponse,
   OpenGeniSlackBotInstallRequest,
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
   OpenGeniSlackBotInstallStart,
@@ -12579,6 +12580,11 @@ export class OpenGeniClient {
   /** List verified local and explicitly organization-shared bots, excluding personal accounts. */
   async listAvailableOpenGeniSlackBots(workspaceId: string): Promise<AvailableOpenGeniSlackBots> {
     return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/available`);
+  }
+
+  /** For an admin of a self-hosted install without a Slack app: how to create one. */
+  async getOpenGeniSlackAppSetup(workspaceId: string): Promise<OpenGeniSlackAppSetup> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/app-setup`);
   }
 
   /** Read configured sharing independently of installation credential health. */

@@ -1,6 +1,7 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
+import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
   meaningfulAttentionIndexPredicateSql,
@@ -2096,6 +2097,10 @@ export const connections = pgTable(
     // unknown. Never part of `version`, so the model's id is unaffected.
     priceBasisModelId: text("price_basis_model_id"),
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    // OAuth connections only: the client their refresh authenticates with
+    // (connection-oauth-client.ts). Written only by the server's own connect
+    // flows and the backfill; null on rows saved before it existed.
+    oauthClient: jsonb("oauth_client").$type<ConnectionOAuthClient>(),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),
     // Explicit execution authority. Workspace rows have no member authority;

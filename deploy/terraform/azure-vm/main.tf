@@ -232,8 +232,8 @@ resource "azurerm_storage_account" "main" {
   tags                            = local.tags
 }
 
-# Hand-off secrets: each host's first certificate, the access key and the
-# model key, with access granted per secret.
+# Hand-off secrets: each host's first certificate, the setup code, the model
+# key and the Microsoft client secret, with access granted per secret.
 resource "azurerm_key_vault" "main" {
   name                       = local.unique
   location                   = var.region

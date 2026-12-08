@@ -157,6 +157,36 @@ test.each(["interval", "manual"] as const)(
   },
 );
 
+test("a written spec is recorded for the task's fires, and a refused one is not", async () => {
+  if (!available) return;
+  const saved = await task({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 30 });
+  const syncedAt = async () =>
+    (
+      await shared.admin<{ synced: Date | null }[]>`
+        select temporal_spec_synced_at as synced from scheduled_task_fire_state
+        where task_id = ${saved.id}`
+    )[0]?.synced ?? null;
+  const refused = createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => {
+      throw new Error("Temporal refused the spec");
+    },
+    remove: async () => undefined,
+  });
+  await expect(refused.sync(saved)).rejects.toThrow("Temporal refused the spec");
+  expect(await syncedAt()).toBeNull();
+
+  const before = Date.now();
+  await createTemporalScheduleSynchronizer({
+    db: client.db,
+    withDeadline,
+    upsert: async () => undefined,
+    remove: async () => undefined,
+  }).sync(saved);
+  expect((await syncedAt())!.getTime()).toBeGreaterThanOrEqual(before - 5_000);
+});
+
 test("overlapping writers serialize and the waiting replica rereads the newer edit", async () => {
   if (!available) return;
   const original = await task();
