@@ -385,9 +385,12 @@ installs three units:
   the huge-page pool (`COMPUTE_HUGE_PAGES`; when the kernel finds too few
   free 2 MiB runs, as on a fresh host whose memory is page cache from the
   base-image unpack, it drops the cache, compacts memory and asks again,
-  and fails only if still short), no transparent huge pages,
-  the software watchdog (3 s, `nowayout`) where the machine has no
-  hardware one, and no suspend;
+  and fails only if still short), no transparent huge pages, the kernel's
+  free-memory reserve and kswapd's band (Host memory headroom, under
+  Hosts), the software watchdog (3 s, `nowayout`) where the machine has no
+  hardware one, the journal on the serial console (Host logs, under
+  Hosts), and no suspend. It runs at boot only: a new bundle's settings
+  apply from the host's next boot, or on a new host;
 - `compute-guard.service`, never restarted on failure: it stops every VM
   that is not its sandbox's only copy when the host's lease runs out
   (ADR 18), and the watchdog resets the machine if
@@ -610,6 +613,126 @@ to hosts that offer them; other pools' teams reach none.
   `cpu_free_millis` (what a wake can still reserve). A `cpu_millis` below
   what the host was given means something outside the VMs' group takes
   more of its processors than it keeps back; the agent logs it.
+
+- **Rotating hosts.** With `--scale-rotate-after-s` set (chart:
+  `computeControl.scaling.rotateAfterSeconds`; 0, the default, never),
+  the leader replaces each host of the group once its instance is that
+  old, or, whatever its age, once it was made from another instance
+  template than the group's (a new bundle, boot image or host setting),
+  so that hosts run the kernel and packages of the group's current
+  template and image rather than patching themselves in place:
+  unattended-upgrades installs kernels on a running host but nothing
+  reboots it into them. With the group's update policy `OPPORTUNISTIC`, a
+  new template otherwise reaches only new hosts, and an
+  `update-instances` refresh of a running host only changes its metadata;
+  rotation is what replaces it. Hosts of the older template are taken
+  oldest first, before hosts that are merely old. It works with the shrinker's machinery, one host
+  at a time and only with shrinking's conditions (every host reports
+  `keeps_memory`): it takes the oldest host past its age that is live,
+  idle in the group and not draining; it waits while the group would grow
+  anyway, while a member is booting or stalled, and while any host
+  drains. If the group keeps the spare its policy asks for and stays
+  above `--scale-min` without that host (counting all of the host's
+  memory and processor time as gone), the leader drains it keeping
+  programs and removes it, as a shrink does. Otherwise it first grows the
+  group by one (at most one past `--scale-max`) and drains the old host
+  once the new one has registered, so capacity never dips for a rotation.
+  It grows the group once per rotation: if the group still cannot spare
+  the old host once the new one has registered (admissions took the new
+  room, say), the old host goes all the same, and ordinary growth covers
+  any more; a group already a host past its maximum is not grown again,
+  that host standing in as the replacement. The replacement counts once
+  the group has one more live host than when it asked; one that does not
+  come into service within `--scale-drain-within-s` (it shows as a
+  stalled host) is given up on, and the old host keeps serving and is
+  left be as long.
+  A rotation is not taken back when the group would grow, as a shrink's
+  drain is: the replacement is already there. A drain that does not
+  finish within `--scale-drain-within-s` is taken back, as for a shrink,
+  and the leader leaves that host be for as long; the next oldest goes
+  meanwhile. The store keeps the leader's drain, and a new leader takes a
+  drain of a host past its age as a rotation; until it has read the
+  host's age it does not take the drain back when the group would grow,
+  in case it is one, nor removes the host, in case it is a shrink the
+  group needs again; if the age is still unread past
+  `--scale-drain-within-s`, it takes the drain back as a slow one. The
+  leader reads each
+  instance's creation time and template from the cloud at most hourly,
+  beside its loop (four reads at once, a failed one again after a
+  minute), so a slow cloud API never holds up watching leases or giving
+  up lost hosts; what it read holds for that instance only, so one the
+  group recreates under the same name is read afresh, never rotated on
+  the age of the one before. A host counts as one the group can spare
+  only if the others cover what it holds without the group growing,
+  whatever the group's maximum. The leader logs
+  `a host has run longer than the group's hosts may; draining it to
+  replace it` and `grew the host group by one to replace a host past its
+  age`, and reports `compute_fleet_rotation_aged_hosts` (hosts past their
+  age or of an older template), `compute_fleet_rotation_outgoing` (1 while one drains for its
+  age), `compute_fleet_rotation_replacements_total` and
+  `compute_fleet_rotation_removals_total`; alert on
+  `compute_fleet_rotation_aged_hosts` above 0 for longer than a few
+  drains take (a day): something keeps rotation from going on (hosts
+  never idle, the group always growing, a drain always too slow). Choose
+  an age past the longest a sandbox stays busy on one host, such as 14
+  days (`1209600`); hosts that are already older go one after another as
+  soon as it is on. To patch hosts sooner, roll the group's template
+  (Upgrades) or remove hosts by hand.
+
+- **Host memory headroom.** On a dedicated machine `host-setup` sets
+  `vm.min_free_kbytes` to 1/256 of memory (at most 1 GiB, never below the
+  kernel's own; 128 MiB on a 32 GiB host) and `vm.watermark_scale_factor`
+  to 150, so kswapd starts reclaiming about 1.5 % of memory (~480 MiB on
+  32 GiB) above the reserve, and stops 1.5 % above that.
+  `COMPUTE_MIN_FREE_KBYTES` and `COMPUTE_WATERMARK_SCALE_FACTOR` in
+  `host.env` override both; a shared machine keeps its own unless they are
+  set. The kernel's defaults left a 32 GiB host a ~22 MiB reserve
+  (turning transparent huge pages off drops it from the ~66 MiB the
+  kernel keeps while they are on) and kswapd a ~30 MiB band. Bursts of
+  sandboxes faulting memory in, with the page cache of the guests' disk
+  images, use that up faster than kswapd refills it: vCPU, Firecracker
+  and agent threads reclaim and compact memory themselves, which guests
+  see as soft lockups and slow MMDS answers, and at the floor the page
+  that reclaim itself needs to swap a page out to zswap cannot be had
+  (`page allocation failure: order:0` in `folio_alloc_swap`, logged by
+  `fc_vcpu`, `kswapd0` and the agent). The cost is memory the kernel
+  keeps free: `MemAvailable` reads about the high mark (~1.1 GiB on
+  32 GiB) lower. Watch `allocstall` and `compact_stall` in
+  `/proc/vmstat` and the journal's `page allocation failure` lines.
+
+- **Host logs.** On a dedicated machine with a serial port, `host-setup`
+  starts `compute-console-log.service`, which follows the journal at
+  `COMPUTE_CONSOLE_LOG` and above (info by default; `off` turns it off;
+  a shared machine has it off unless set) and writes it to `/dev/ttyS0`.
+  On GCE that is the serial console Cloud Logging keeps
+  (`serialconsole.googleapis.com/serial_port_1_output`, by instance id),
+  so a host's logs outlive it. It writes at the port's pace (about
+  11 KB/s) and falls behind when logs come faster, rather than holding up
+  the programs that log. It copies the journal in batches of up to 200
+  lines and moves its place in the journal
+  (`/var/lib/private/compute-console-log/cursor`) past a batch only once
+  the batch is written, so a restart, a boot, or the port hanging up
+  under it (serial-getty does that as a login on `ttyS0` ends; systemd
+  then starts it again on the port opened afresh) repeats at most one
+  batch and skips nothing. It leaves out kernel messages of priority err and
+  above, which the kernel prints to the console itself. It runs as a user
+  of its own in the `systemd-journal` group, and copies every facility,
+  `auth` included, so whoever can read the project's serial-port logs can
+  read the host's journal. The GCE guest environment's own rule, rsyslog
+  copying `daemon` and `kern` to `/dev/console`, is set aside (only while
+  the forwarder runs; if it cannot start, the rule stays) by renaming
+  `/etc/rsyslog.d/90-google.conf` to `90-google.conf.compute-off`, out of
+  rsyslog's `*.conf`, so lines are not repeated and every other rsyslog
+  rule, such as a forward of the machine's own, still gets every message;
+  a `90-google.conf` with any other rule in it is left be. That rule
+  stopped for good on any rsyslog restart (such as an unattended-upgrades
+  upgrade of rsyslog), as rsyslog then runs as `syslog` and the console
+  had become `root:tty`. A host moved back to an older bundle in place
+  keeps the rule set aside, while the forwarder is gone after its next
+  boot: put it back by hand (`mv /etc/rsyslog.d/90-google.conf.compute-off
+  /etc/rsyslog.d/90-google.conf && systemctl restart rsyslog`), or set
+  `COMPUTE_CONSOLE_LOG=off` before rolling back, which puts it back. A
+  host made afresh from an older template has neither.
 
 - **Draining a host.** `POST /v1/hosts/<name>/drain` stops new sandboxes
   going there and hands off every sandbox on it that nothing holds awake;
