@@ -1,0 +1,297 @@
+import { timingSafeEqual } from "node:crypto";
+import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/config";
+
+/**
+ * The OAuth client a connection refreshes with (docs/remote-mcp-credentials.md,
+ * "Which client a refresh uses"). Stored in `connections.oauth_client`, which
+ * only the server's own connect flows write.
+ *
+ * - `operator`: a client this deployment registered and configures in its
+ *   settings. The connection names it by key and keeps no copy of its secret:
+ *   every refresh reads the current secret, so rotating it needs no reconnect.
+ *   The token endpoint is the one the connect flow used, and a refresh posts
+ *   the secret only there.
+ * - `connection`: the connection's own client (dynamic registration, client ID
+ *   metadata document, a client the person entered, or a credential saved
+ *   directly). Its client ID, secret and token endpoint are the ones stored
+ *   with it; it never receives a deployment client's secret.
+ *
+ * A row without a value predates this column: `inferOperatorOAuthClient`
+ * decides it, and the backfill stores the result.
+ */
+export type ConnectionOAuthClient = OperatorConnectionOAuthClient | { source: "connection" };
+
+export type OperatorConnectionOAuthClient = {
+  source: "operator";
+  key: string;
+  clientId: string;
+  tokenEndpoint: string;
+};
+
+export type OAuthTokenEndpointAuthMethod = "none" | "client_secret_post" | "client_secret_basic";
+
+/** A client the deployment configures, as a refresh may use it now. */
+export type OperatorOAuthClient = {
+  key: string;
+  clientId: string;
+  clientSecret?: string;
+  tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod;
+  /**
+   * Origins its token endpoint belongs to, when the provider fixes them. Absent
+   * for clients configured per authorization server, whose endpoint only the
+   * connect flow's discovery knows.
+   */
+  tokenEndpointOrigins?: readonly string[];
+};
+
+export const OPERATOR_OAUTH_CLIENT_KEYS = {
+  slack: "slack",
+  microsoftDynamics: "microsoft-dynamics",
+  fiken: "fiken",
+  githubPersonal: "github-personal",
+} as const;
+
+const INTEGRATIONS_CLIENT_KEY_PREFIX = "integrations:";
+
+/** Key of a client from OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON, by its configured key. */
+export function integrationsOperatorOAuthClientKey(configKey: string): string {
+  return `${INTEGRATIONS_CLIENT_KEY_PREFIX}${configKey}`;
+}
+
+// Token endpoint origins of well-known authorization servers that operators
+// configure in OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON, keyed by issuer origin.
+const KNOWN_ISSUER_TOKEN_ENDPOINT_ORIGINS: Readonly<Record<string, readonly string[]>> = {
+  "https://accounts.google.com": ["https://oauth2.googleapis.com"],
+  "https://login.microsoftonline.com": ["https://login.microsoftonline.com"],
+};
+
+function trimmed(value: string | undefined): string | undefined {
+  const text = value?.trim();
+  return text ? text : undefined;
+}
+
+function originOf(value: string): string | null {
+  try {
+    return new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+function configuredIntegrationsClients(settings: Settings) {
+  try {
+    return parseIntegrationsOauthClientsJson(settings.integrationsOauthClientsJson);
+  } catch {
+    return {};
+  }
+}
+
+/** Every client the deployment configures, deployment-managed ones first. */
+export function operatorOAuthClients(settings: Settings): OperatorOAuthClient[] {
+  const clients: OperatorOAuthClient[] = [];
+  const add = (
+    key: string,
+    clientId: string | undefined,
+    clientSecret: string | undefined,
+    tokenEndpointAuthMethod: OAuthTokenEndpointAuthMethod,
+    tokenEndpointOrigins: readonly string[],
+  ) => {
+    const id = trimmed(clientId);
+    const secret = trimmed(clientSecret);
+    if (!id || !secret) return;
+    clients.push({
+      key,
+      clientId: id,
+      clientSecret: secret,
+      tokenEndpointAuthMethod,
+      tokenEndpointOrigins,
+    });
+  };
+  add(
+    OPERATOR_OAUTH_CLIENT_KEYS.slack,
+    settings.slackClientId,
+    settings.slackClientSecret,
+    "client_secret_post",
+    ["https://slack.com"],
+  );
+  add(
+    OPERATOR_OAUTH_CLIENT_KEYS.microsoftDynamics,
+    settings.microsoftDynamicsClientId,
+    settings.microsoftDynamicsClientSecret,
+    "client_secret_post",
+    ["https://login.microsoftonline.com"],
+  );
+  add(
+    OPERATOR_OAUTH_CLIENT_KEYS.fiken,
+    settings.fikenClientId,
+    settings.fikenClientSecret,
+    "client_secret_basic",
+    ["https://fiken.no"],
+  );
+  add(
+    OPERATOR_OAUTH_CLIENT_KEYS.githubPersonal,
+    settings.githubPersonalOauthClientId,
+    settings.githubPersonalOauthClientSecret,
+    "client_secret_post",
+    ["https://github.com"],
+  );
+  for (const [configKey, entry] of Object.entries(configuredIntegrationsClients(settings))) {
+    const clientId = trimmed(entry.clientId);
+    if (!clientId) continue;
+    const clientSecret = trimmed(entry.clientSecret);
+    const issuerOrigin = originOf(configKey.replace(/\/+$/, ""));
+    const tokenEndpointOrigins = issuerOrigin
+      ? KNOWN_ISSUER_TOKEN_ENDPOINT_ORIGINS[issuerOrigin]
+      : undefined;
+    clients.push({
+      key: integrationsOperatorOAuthClientKey(configKey),
+      clientId,
+      ...(clientSecret ? { clientSecret } : {}),
+      tokenEndpointAuthMethod:
+        entry.tokenEndpointAuthMethod === "none" && clientSecret
+          ? "client_secret_post"
+          : entry.tokenEndpointAuthMethod,
+      ...(tokenEndpointOrigins ? { tokenEndpointOrigins } : {}),
+    });
+  }
+  return clients;
+}
+
+/** The configured client a connection names, as it is configured now. */
+export function operatorOAuthClient(settings: Settings, key: string): OperatorOAuthClient | null {
+  const clients = operatorOAuthClients(settings);
+  const exact = clients.find((client) => client.key === key);
+  if (exact) return exact;
+  // A configured issuer key may gain or lose a trailing slash.
+  if (!key.startsWith(INTEGRATIONS_CLIENT_KEY_PREFIX)) return null;
+  const normalized = key.replace(/\/+$/, "");
+  return (
+    clients.find(
+      (client) =>
+        client.key.startsWith(INTEGRATIONS_CLIENT_KEY_PREFIX) &&
+        client.key.replace(/\/+$/, "") === normalized,
+    ) ?? null
+  );
+}
+
+function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function sameSecret(left: string, right: string): boolean {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export function parseConnectionOAuthClient(value: unknown): ConnectionOAuthClient | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (record.source === "connection") return { source: "connection" };
+  if (record.source !== "operator") return null;
+  const key = stringValue(record.key);
+  const clientId = stringValue(record.clientId);
+  const tokenEndpoint = stringValue(record.tokenEndpoint);
+  return key && clientId && tokenEndpoint
+    ? { source: "operator", key, clientId, tokenEndpoint }
+    : null;
+}
+
+/** The client values a stored credential bundle (or its metadata) names. */
+export type StoredOAuthClientValues = {
+  clientId?: string;
+  clientSecret?: string;
+  tokenEndpointAuthMethod?: string;
+  tokenEndpoint?: string;
+};
+
+export function storedOAuthClientValues(
+  credential: Record<string, unknown>,
+  metadata: Record<string, unknown> = {},
+): StoredOAuthClientValues {
+  const clientId =
+    stringValue(credential.client_id) ??
+    stringValue(metadata.clientId) ??
+    stringValue(metadata.client_id);
+  const clientSecret = stringValue(credential.client_secret);
+  const tokenEndpointAuthMethod = stringValue(credential.token_endpoint_auth_method);
+  const tokenEndpoint =
+    stringValue(credential.token_endpoint) ??
+    stringValue(metadata.tokenEndpoint) ??
+    stringValue(metadata.token_endpoint);
+  return {
+    ...(clientId ? { clientId } : {}),
+    ...(clientSecret ? { clientSecret } : {}),
+    ...(tokenEndpointAuthMethod ? { tokenEndpointAuthMethod } : {}),
+    ...(tokenEndpoint ? { tokenEndpoint } : {}),
+  };
+}
+
+/**
+ * The configured client a connection saved before `oauth_client` existed was
+ * authorized with, or null when nothing proves one. Equal client IDs prove
+ * nothing: an authorization server can hand out any client ID. A client whose
+ * provider fixes its token endpoint is proven by the stored endpoint lying
+ * there, so its secret can only reach that provider. Any other client is
+ * proven by the stored copy of its current secret, which only its own connect
+ * flow wrote.
+ */
+export function inferOperatorOAuthClient(
+  settings: Settings,
+  stored: StoredOAuthClientValues,
+): OperatorConnectionOAuthClient | null {
+  const { clientId, clientSecret, tokenEndpoint } = stored;
+  if (!clientId || !tokenEndpoint) return null;
+  const endpointOrigin = originOf(tokenEndpoint);
+  if (!endpointOrigin || !tokenEndpoint.startsWith("https://")) return null;
+  for (const client of operatorOAuthClients(settings)) {
+    if (client.clientId !== clientId) continue;
+    const proven = client.tokenEndpointOrigins
+      ? client.tokenEndpointOrigins.includes(endpointOrigin)
+      : Boolean(
+          client.clientSecret && clientSecret && sameSecret(client.clientSecret, clientSecret),
+        );
+    if (proven) return { source: "operator", key: client.key, clientId, tokenEndpoint };
+  }
+  return null;
+}
+
+/**
+ * Whether a value stored with a connection is a configured client's ID or
+ * secret. A connection that is not bound to that client must never send it.
+ */
+export function isOperatorOAuthClientMaterial(
+  settings: Settings,
+  stored: Pick<StoredOAuthClientValues, "clientId" | "clientSecret">,
+): boolean {
+  return operatorOAuthClients(settings).some(
+    (client) =>
+      (stored.clientId !== undefined && client.clientId === stored.clientId) ||
+      (stored.clientSecret !== undefined &&
+        client.clientSecret !== undefined &&
+        sameSecret(client.clientSecret, stored.clientSecret)),
+  );
+}
+
+/**
+ * The client a refresh authenticates with: the stored binding, or for a row
+ * saved before bindings existed, the one `inferOperatorOAuthClient` proves.
+ */
+export function effectiveConnectionOAuthClient(
+  settings: Settings,
+  input: {
+    oauthClient?: ConnectionOAuthClient | null | undefined;
+    credential: Record<string, unknown>;
+    metadata?: Record<string, unknown>;
+  },
+): ConnectionOAuthClient {
+  if (input.oauthClient) return input.oauthClient;
+  return (
+    inferOperatorOAuthClient(
+      settings,
+      storedOAuthClientValues(input.credential, input.metadata),
+    ) ?? {
+      source: "connection",
+    }
+  );
+}
