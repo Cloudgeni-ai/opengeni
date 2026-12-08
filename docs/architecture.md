@@ -3298,6 +3298,7 @@ Turn-end review capture yields to queued turns and fences late commits. Its canc
 | --- | --- | --- |
 | Postgres | Sessions, turns, attempts, events, authority, configuration, ledgers, goals, usage, and workflow obligations | Durable system of record |
 | Temporal | Long-lived orchestration and activity dispatch | Reconstructs behavior from workflow history plus Postgres activities |
+| Postgres orchestrator (`OPENGENI_ORCHESTRATOR=postgres`, default off) | Replaces Temporal for the same orchestration: session leases, turn dispatch, timers, pg-boss jobs and user schedules, in Postgres tables; Temporal can then be absent | Coordination state only; recovers from leases, dispatch rows and Postgres obligations. See [`postgres-orchestrator.md`](postgres-orchestrator.md) |
 | NATS Core | Live fanout, invalidation, request/reply, and Connected Machine transport | Reconnect and rebuild from durable truth |
 | Object storage | Files, generated media, recordings, exports, retained evidence, and portable sandbox archives | Provider durability plus Postgres ownership receipts |
 | Sandbox/provider storage | Live workspace and optional native checkpoints | Must be fenced and represented by durable lease/checkpoint evidence |
@@ -3484,6 +3485,7 @@ Topics: [`README.md`](README.md).
 | Change area | Canonical source | Read first |
 | --- | --- | --- |
 | Session workflow, wake delivery, or `continueAsNew` | `apps/worker/src/workflows/session.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
+| Postgres orchestrator (session coordinator, turn dispatch, jobs, schedules, cutover between engines) | `apps/worker/src/orchestrator/`, `apps/api/src/orchestrator/`, `packages/core/src/orchestrator/`, `packages/db/src/orchestrator*.ts` | [`postgres-orchestrator.md`](postgres-orchestrator.md), [`deployment.md`](deployment.md) |
 | Turn claim, execution, settlement, or recovery | `apps/worker/src/activities/agent-turn/`, `packages/runtime/src/provider-quota.ts` | [`run-lifecycle.md`](run-lifecycle.md) |
 | Session Debug model-visible context | `packages/runtime/src/model-request-capture.ts`, `packages/runtime/src/model-provider-client.ts`, `packages/runtime/src/model-context-inspector.ts`, `packages/react/src/app/components/session/model-context-inspector.tsx`, `packages/react/src/app/components/session/context-text-reader.tsx` | [`run-lifecycle.md`](run-lifecycle.md#debug-context-capture) |
 | Goals and continuations | `apps/worker/src/activities/goals.ts`, `packages/db/src/` | [`goals.md`](goals.md) |
