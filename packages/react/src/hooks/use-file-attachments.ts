@@ -42,6 +42,11 @@ export type FileAttachment = {
    */
   appShot?: AppShotCapture | undefined;
   /**
+   * Long text the person pasted, kept as a file so the message stays readable.
+   * The chip reads "Pasted text" with its line count.
+   */
+  pastedText?: { lines: number } | undefined;
+  /**
    * Brought back with a saved draft (`restoreReadyFiles`) rather than added
    * by the person just now.
    */
@@ -64,7 +69,7 @@ export type UseFileAttachmentsResult = {
    */
   hasUnresolved: boolean;
   /** Explicit picker / drop path — uploads every file, no filter. */
-  addFiles: (files: Iterable<File>) => void;
+  addFiles: (files: Iterable<File>, options?: { pastedText?: { lines: number } }) => void;
   /**
    * Attach a window screenshot as an app-shot: the image plus the window it
    * shows and the text it exposed, stored with the file. Optional so custom
@@ -317,7 +322,7 @@ export function useFileAttachments(
   );
 
   const addFiles = useCallback(
-    (files: Iterable<File>) => {
+    (files: Iterable<File>, options?: { pastedText?: { lines: number } }) => {
       for (const file of files) {
         const id = createAttachmentId();
         sources.current.set(id, file);
@@ -332,6 +337,7 @@ export function useFileAttachments(
             sizeBytes: file.size,
             status: "uploading",
             ...(previewUrl ? { previewUrl } : {}),
+            ...(options?.pastedText ? { pastedText: options.pastedText } : {}),
           },
         ]);
         startUpload(id, file);

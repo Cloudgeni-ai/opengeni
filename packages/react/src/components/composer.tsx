@@ -138,6 +138,22 @@ export type ComposerSubmitMode = "queue" | "steer";
  */
 const HELD_SEND_LIMIT_MS = 30_000;
 
+/** Pasted text this long becomes a "Pasted text" chip instead of filling the box. */
+const PASTED_TEXT_CHIP_MIN_LINES = 20;
+const PASTED_TEXT_CHIP_MIN_CHARS = 2_000;
+
+/**
+ * The line count when a plain-text paste is long enough to become a chip, or
+ * `null` when it should be pasted into the box as usual. Exported for tests.
+ */
+export function pastedTextAttachmentLines(text: string): number | null {
+  if (!text.trim()) return null;
+  const lines = text.replace(/\n+$/, "").split("\n").length;
+  return lines >= PASTED_TEXT_CHIP_MIN_LINES || text.length >= PASTED_TEXT_CHIP_MIN_CHARS
+    ? lines
+    : null;
+}
+
 export type ComposerSubmitBlocker =
   | "disabled"
   | "attachment"
@@ -799,6 +815,22 @@ export function useChatComposerController({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
       onPaste?.(event);
+      if (event.defaultPrevented) return;
+      // A wall of pasted text (logs, an email, a document) becomes one chip, so
+      // the person's own words stay readable and the box keeps its size.
+      const clipboard = event.clipboardData;
+      const lines =
+        attachments && (clipboard?.files?.length ?? 0) === 0
+          ? pastedTextAttachmentLines(clipboard?.getData("text/plain") ?? "")
+          : null;
+      if (attachments && lines !== null) {
+        event.preventDefault();
+        const text = clipboard!.getData("text/plain");
+        attachments.addFiles([new File([text], "Pasted text.txt", { type: "text/plain" })], {
+          pastedText: { lines },
+        });
+        return;
+      }
       attachments?.addFromPaste(event);
     },
     [attachments, disabled, onPaste],
