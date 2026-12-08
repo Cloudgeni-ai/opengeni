@@ -198,6 +198,26 @@ describe("Connected Machine commands carry the person's Git identity", () => {
     }
   });
 
+  test("routes a local deployment's minter builds on its loopback address reach the machine on the public origin", async () => {
+    // A Connected-Machine-only or local deployment mints managed-sandbox routes
+    // on http://127.0.0.1; they are moved to the public https origin before
+    // validation, which refuses plain http.
+    const local = `http://127.0.0.1:3000/v1/git/personal/${"c".repeat(43)}`;
+    const { prepared, context } = await prepare(SESSIONS.bendik, broker("pass-local", local));
+    try {
+      const environment = await prepared.transientExecEnvironment!();
+      expect(environment.OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-local");
+      expect(gitConfig(environment)).toContainEqual([
+        `url.https://api.example.test/v1/git/personal/${"c".repeat(43)}.insteadOf`,
+        "https://github.com/octocat/private",
+      ]);
+      expect(JSON.stringify(environment)).not.toContain("127.0.0.1");
+    } finally {
+      await context.renewals.codemodeTokenRenewal?.stop();
+      prepared.runMcpCredentials.close();
+    }
+  });
+
   test("when Your GitHub is unavailable Git gets the reason and the connect link", async () => {
     const { prepared, context } = await prepare(SESSIONS.bendik, async () => {
       throw new Error("personal GitHub Git connection is unavailable");
@@ -222,6 +242,11 @@ describe("Connected Machine commands carry the person's Git identity", () => {
   });
 
   test("the machine reaches the broker at the public origin, never a local sandbox address", () => {
+    expect(
+      connectedMachinePersonalGitBrokerOrigin(
+        testSettings({ sandboxBackend: "none", publicBaseUrl: "http://127.0.0.1:3000" }),
+      ),
+    ).toBeNull();
     expect(connectedMachinePersonalGitBrokerOrigin(settings)).toBe("https://api.example.test");
     expect(
       connectedMachinePersonalGitBrokerOrigin(

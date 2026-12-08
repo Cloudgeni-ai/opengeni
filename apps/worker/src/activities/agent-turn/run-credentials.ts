@@ -467,6 +467,7 @@ async function prepareRunCredentialsObserved(
   // or shared Git config (connected-machine-personal-git.ts). Minted on the
   // first command that runs there, so managed sandboxes never mint it.
   const initialPersonalRepositoryUris = personalRepositoryUrisForMachine(platformGitResources);
+  const machineGitBrokerOrigin = connectedMachinePersonalGitBrokerOrigin(runSettings);
   const transientPersonalGitEnvironment =
     initialPersonalRepositoryUris.length > 0
       ? createPersonalGitExecEnvironment({
@@ -480,10 +481,13 @@ async function prepareRunCredentialsObserved(
                 gitCredentials: connectionCredentials?.gitCredentials,
                 personalGitHubCredentials: personalGitHubCredentials ?? undefined,
                 authorizeGitHubTokenMint,
+                ...(machineGitBrokerOrigin
+                  ? { personalGitBrokerOrigin: machineGitBrokerOrigin }
+                  : {}),
               },
             ),
           repositoryUris: initialPersonalRepositoryUris,
-          brokerOrigin: connectedMachinePersonalGitBrokerOrigin(runSettings),
+          brokerOrigin: machineGitBrokerOrigin,
           setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
           onError: (error) => {
             observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
@@ -1022,9 +1026,12 @@ function personalRepositoryUrisForMachine(
 
 /**
  * The personal Git broker as a Connected Machine reaches it: the deployment's
- * public (or explicitly configured MCP) origin, never the Docker or loopback
- * address a local managed sandbox uses. Null when there is none; Git for the
- * personal repositories then fails rather than using the machine's identity.
+ * public (or explicitly configured MCP) https origin, never the Docker or
+ * loopback address a local managed sandbox uses. The minted routes are moved
+ * to it before they are validated, so a Connected-Machine-only or local
+ * deployment with a public https origin works too. Null when there is none;
+ * Git for the personal repositories then fails rather than using the
+ * machine's identity.
  */
 export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): string | null {
   const value = settings.opengeniMcpUrl ?? settings.publicBaseUrl;
@@ -1035,17 +1042,8 @@ export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): str
   } catch {
     return null;
   }
-  const developmentLoopback =
-    url.protocol === "http:" &&
-    ["local", "test"].includes(settings.environment) &&
-    (url.hostname === "127.0.0.1" || url.hostname === "localhost");
-  if (
-    (url.protocol !== "https:" && !developmentLoopback) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
+  // Broker routes are https only (validatedGitCredentialTransport).
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
     return null;
   }
   return url.origin;
