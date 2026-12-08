@@ -998,13 +998,20 @@ describe("mergeRunCredentialMaterial", () => {
         ARM_OIDC_TOKEN: "old",
         ARM_CLIENT_CERTIFICATE: "old",
         GOOGLE_CLOUD_KEYFILE_JSON: "old",
+        // azurerm rejects a client-ID file that disagrees with the identity's client ID.
+        ARM_CLIENT_ID_FILE_PATH: "/old/client-id",
         AWS_ACCESS_KEY_ID: "old",
         GITHUB_TOKEN: "kept",
       },
       files: [
         { path: "gcp/credentials.json", content: "old", mode: "0600" as const },
         { path: "kubernetes/config", content: "kept", mode: "0600" as const },
+        { path: "azure/client-secret", content: "old", mode: "0600" as const },
       ],
+      fileEnvironment: {
+        ARM_CLIENT_SECRET_FILE_PATH: "azure/client-secret",
+        KUBECONFIG: "kubernetes/config",
+      },
     };
     const overlays = [
       { ...empty, environment: { AWS_ACCESS_KEY_ID: "role", AWS_SESSION_TOKEN: "role" } },
@@ -1031,8 +1038,14 @@ describe("mergeRunCredentialMaterial", () => {
       AWS_SESSION_TOKEN: "role",
       AZURE_CLIENT_ID: "app",
     });
+    expect(Object.keys(merged.fileEnvironment).sort()).toEqual([
+      "AZURE_FEDERATED_TOKEN_FILE",
+      "GOOGLE_APPLICATION_CREDENTIALS",
+      "KUBECONFIG",
+    ]);
     expect(merged.files.map((file) => `${file.path}=${file.content}`)).toEqual([
       "kubernetes/config=kept",
+      "azure/client-secret=old",
       "azure/federated-token.jwt=jwt",
       "gcp/credentials.json=new",
     ]);

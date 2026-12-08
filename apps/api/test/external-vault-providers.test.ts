@@ -461,6 +461,10 @@ describe("generic external vault connection lifecycle", () => {
         { provider: "protonpass", available: false, reason: "not_enabled" },
         { provider: "keeper", available: true, reason: null },
         { provider: "bitwarden", available: false, reason: "not_enabled" },
+        // This fixture installs its own adapters, without the cloud secret stores.
+        { provider: "awssecretsmanager", available: false, reason: "not_enabled" },
+        { provider: "azurekeyvault", available: false, reason: "not_enabled" },
+        { provider: "gcpsecretmanager", available: false, reason: "not_enabled" },
       ],
     });
     expect(f.calls).toHaveLength(0);

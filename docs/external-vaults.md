@@ -298,8 +298,9 @@ read:
   Certificate-backed and disabled secrets are not listed.
 - GCP: Secret Manager Secret Accessor (`roles/secretmanager.secretAccessor`)
   and Secret Manager Viewer (`roles/secretmanager.viewer`) on the project or
-  the secrets. The latest version is read. Without Viewer, references still
-  resolve but the secret names are not listed.
+  the secrets. Viewer is required: Opengeni lists the secret names to check
+  the connection and to resolve references. The latest version is read; a
+  payload that is not UTF-8 text resolves to its base64 text.
 
 A store the identity cannot list or read reports `provider_permission_denied`
 with the cloud's message; a workspace without the cloud's identity reports

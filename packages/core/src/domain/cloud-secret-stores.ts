@@ -16,6 +16,7 @@ import {
   awsWorkspaceCredentials,
   azureIdentitySettings,
   azureWorkspaceAccessToken,
+  cloudIdentityFailureIsTransient,
   cloudIdentityFailureMessage,
   enabledWorkspaceAwsRole,
   enabledWorkspaceCloudIdentity,
@@ -62,8 +63,14 @@ async function cached<T>(key: string, issue: () => Promise<T & { expiresAt: Date
   }
 }
 
-function notUsable(message: string): VaultProviderError {
-  return new VaultProviderError("provider_auth_invalid", message);
+/** A refused identity needs an admin; an unreachable cloud is tried again. */
+function notUsable(message: string, error?: unknown): VaultProviderError {
+  return new VaultProviderError(
+    error !== undefined && cloudIdentityFailureIsTransient(error)
+      ? "provider_unavailable"
+      : "provider_auth_invalid",
+    message,
+  );
 }
 
 /** Sends one cloud secret store request as the workspace's cloud identity. */
@@ -113,6 +120,7 @@ export function workspaceCloudSecretStoreSender(
                     ...(trust.issuer ? { issuer: trust.issuer } : {}),
                     subject: trust.subject,
                   }),
+              error,
             );
           }
         },
@@ -162,6 +170,7 @@ export function workspaceCloudSecretStoreSender(
                 ? { azure: azureIdentitySettings(row) }
                 : { gcp: gcpIdentitySettings(row) }),
             }),
+            error,
           );
         }
       },

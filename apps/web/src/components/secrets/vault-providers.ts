@@ -165,22 +165,39 @@ export function isSelfHosted(provider: VaultProviderId | null): boolean {
 export type ProviderAvailability = Partial<Record<VaultProviderId, string>>;
 
 const NOT_ENABLED = "Not enabled on this server";
+const WORKSPACE_ONLY = "Needs workspace access";
+
+/** Cloud secret stores read with the workspace's cloud identity, never one person's. */
+export const CLOUD_STORE_PROVIDERS = [
+  "awssecretsmanager",
+  "azurekeyvault",
+  "gcpsecretmanager",
+] as const satisfies readonly VaultProviderId[];
+
+export function isCloudStore(provider: VaultProviderId | null): boolean {
+  return (CLOUD_STORE_PROVIDERS as readonly (VaultProviderId | null)[]).includes(provider);
+}
 
 /**
  * Which providers this server can't connect. The server's catalog says so
  * even before anyone connects; an older server without one only hints
- * through its existing connections.
+ * through its existing connections. Someone who can connect only for
+ * themselves can't connect a cloud secret store.
  */
 export function unavailableProviders(
   catalog: readonly VaultProviderAvailability[] | undefined,
   connections: readonly Pick<VaultConnection, "provider" | "available">[] | null,
+  owners?: readonly ("user" | "workspace" | "organization")[],
 ): ProviderAvailability {
   const result: ProviderAvailability = {};
   if (catalog) {
     for (const each of catalog) if (!each.available) result[each.provider] = NOT_ENABLED;
-    return result;
+  } else {
+    for (const each of connections ?? []) if (!each.available) result[each.provider] = NOT_ENABLED;
   }
-  for (const each of connections ?? []) if (!each.available) result[each.provider] = NOT_ENABLED;
+  if (owners && !owners.some((owner) => owner !== "user")) {
+    for (const provider of CLOUD_STORE_PROVIDERS) result[provider] ??= WORKSPACE_ONLY;
+  }
   return result;
 }
 
@@ -315,7 +332,7 @@ export type VaultHealth =
   | { kind: "stale"; checkedAt: string | null }
   | { kind: "syncing" }
   | { kind: "rate_limited"; until: string | null }
-  | { kind: "auth_expired" }
+  | { kind: "auth_expired"; message?: string }
   | { kind: "locked" }
   | { kind: "unavailable" }
   | { kind: "incomplete" }
@@ -343,7 +360,9 @@ export function vaultHealth(vault: HealthInput): VaultHealth {
   const freshness = vault.freshness;
   const code = freshness?.errorCode ?? vault.syncErrorCode;
   if (vault.syncStatus === "auth_expired" || (code && AUTH_CODES.has(code)))
-    return { kind: "auth_expired" };
+    return vault.syncErrorMessage
+      ? { kind: "auth_expired", message: vault.syncErrorMessage }
+      : { kind: "auth_expired" };
   if (code === "provider_locked") return { kind: "locked" };
   if (vault.syncStatus === "rate_limited" || code === "provider_rate_limited")
     return { kind: "rate_limited", until: freshness?.retryAt ?? vault.rateLimitedUntil };
@@ -382,7 +401,9 @@ export function healthLabel(health: VaultHealth, provider: VaultProviderId | nul
     case "auth_expired":
       return provider === "onepassword" || provider === "protonpass"
         ? "Token expired"
-        : "Needs reconnect";
+        : isCloudStore(provider)
+          ? "Identity refused"
+          : "Needs reconnect";
     case "locked":
       return "Locked";
     case "unavailable":

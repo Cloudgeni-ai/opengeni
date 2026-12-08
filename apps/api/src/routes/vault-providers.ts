@@ -998,7 +998,16 @@ export function registerVaultProviderRoutes(
         ];
       });
     const providers = (
-      ["onepassword", "external", "protonpass", "keeper", "bitwarden"] as const
+      [
+        "onepassword",
+        "external",
+        "protonpass",
+        "keeper",
+        "bitwarden",
+        "awssecretsmanager",
+        "azurekeyvault",
+        "gcpsecretmanager",
+      ] as const
     ).map((provider) => {
       const available =
         provider === "onepassword"
@@ -1393,7 +1402,12 @@ export function registerVaultProviderRoutes(
           ? checked.accountId === details.accountId
           : linked.length === 0 ||
             linked.every((row) =>
-              checked.vaults.some((vault) => vault.externalVaultId === row.providerVaultRef),
+              checked.vaults.some((vault) =>
+                // Key vault names are DNS labels: capitalization never makes another vault.
+                input.credentials.provider === "azurekeyvault"
+                  ? vault.externalVaultId.toLowerCase() === row.providerVaultRef.toLowerCase()
+                  : vault.externalVaultId === row.providerVaultRef,
+              ),
             );
       if (!sameAccount) {
         rejectedAccount = new VaultProviderError(

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { RunCredentialsRequest } from "@opengeni/contracts";
+import { workspaceCloudSecretStoreSender } from "@opengeni/core";
 import {
   bootstrapWorkspace,
   createDb,
@@ -12,6 +13,7 @@ import {
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
+import { VaultProviderError } from "@opengeni/vaults";
 import { workspaceAwsRoleResolver } from "../src/activities/aws-role-run-credentials";
 import { workspaceCloudIdentityResolvers } from "../src/activities/cloud-identity-run-credentials";
 
@@ -385,6 +387,48 @@ describe("workspace AWS role with web identity federation", () => {
       else process.env.AWS_ENDPOINT_URL_STS = saved;
       sts.stop(true);
       await deleteWorkspaceAwsRole(client.db, workspaceA);
+    }
+  });
+});
+
+describe("cloud secret stores through the workspace identity", () => {
+  const send = (fetch: typeof globalThis.fetch) =>
+    workspaceCloudSecretStoreSender(client.db, settings, workspaceB, "azurekeyvault", { fetch })({
+      method: "GET",
+      url: new URL("https://contoso-kv.vault.azure.net/secrets?api-version=7.4"),
+      headers: {},
+    });
+  const code = async (fetch: typeof globalThis.fetch) => {
+    try {
+      await send(fetch);
+    } catch (error) {
+      if (error instanceof VaultProviderError) return error.code;
+      throw error;
+    }
+    throw new Error("expected a refusal");
+  };
+
+  test("an unreachable Entra ID is temporary; refused trust needs an admin", async () => {
+    await upsertWorkspaceCloudIdentity(client.db, {
+      ...workspaceB,
+      cloud: "azure",
+      settings: { tenantId: TENANT, clientId: "app-outage" },
+      enabled: true,
+      createdBySubjectId: "user:owner",
+    });
+    try {
+      const unreachable = (async () => {
+        throw new TypeError("fetch failed");
+      }) as unknown as typeof globalThis.fetch;
+      expect(await code(unreachable)).toBe("provider_unavailable");
+      const overloaded = (async () =>
+        new Response("busy", { status: 503 })) as unknown as typeof globalThis.fetch;
+      expect(await code(overloaded)).toBe("provider_unavailable");
+      // The trust names workspace A, so Entra refuses workspace B's token.
+      const { fetch } = clouds({ subject: `workspace:${workspaceA.workspaceId}` });
+      expect(await code(fetch)).toBe("provider_auth_invalid");
+    } finally {
+      await deleteWorkspaceCloudIdentity(client.db, workspaceB, "azure");
     }
   });
 });

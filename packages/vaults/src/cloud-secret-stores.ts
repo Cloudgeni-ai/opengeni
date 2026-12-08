@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { VAULT_LIMITS } from "@opengeni/contracts";
 import {
   VaultProviderError,
@@ -60,6 +61,28 @@ export type CloudSecretStoreOptions = {
 const VALUE_FIELD = "value";
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 15_000;
+/** Mirrored item IDs are at most 300 characters; AWS secret names reach 512. */
+const MAX_ITEM_ID_CHARS = 300;
+const LONG_NAME_PREFIX_CHARS = 200;
+
+/**
+ * The item ID of a secret name. A longer AWS name becomes its first 200
+ * characters, `#` (never part of an AWS name) and a digest of the whole name;
+ * a read finds the full name again by listing that prefix.
+ */
+function itemIdOf(name: string): string {
+  if (name.length <= MAX_ITEM_ID_CHARS) return name;
+  return `${name.slice(0, LONG_NAME_PREFIX_CHARS)}#${digest(name)}`;
+}
+
+function digest(name: string): string {
+  return createHash("sha256").update(name).digest("hex").slice(0, 32);
+}
+
+/** Key vault names are DNS labels: one vault, whatever the capitalization. */
+function canonicalVault(kind: CloudSecretStoreKind, vault: string): string {
+  return kind === "azurekeyvault" ? vault.toLowerCase() : vault;
+}
 
 /** A region, key vault name or project ID: never anything that changes a hostname or path. */
 export function isCloudSecretStoreVault(kind: CloudSecretStoreKind, vault: string): boolean {
@@ -160,7 +183,7 @@ function refusal(
 export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions): VaultProvider {
   const { kind } = options;
   const label = CLOUD_SECRET_STORE_LABELS[kind];
-  const vaults = [...new Set(options.vaults)];
+  const vaults = [...new Set(options.vaults.map((vault) => canonicalVault(kind, vault)))];
   const now = options.now ?? Date.now;
   for (const vault of vaults) {
     if (!isCloudSecretStoreVault(kind, vault)) {
@@ -170,13 +193,15 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       );
     }
   }
-  const knownVault = (vault: string) => {
-    if (!vaults.includes(vault)) {
+  const knownVault = (vault: string): string => {
+    const canonical = canonicalVault(kind, vault);
+    if (!vaults.includes(canonical)) {
       throw new VaultProviderError(
         "provider_not_found",
         `${label}: ${vault.slice(0, 64)} is not part of this connection`,
       );
     }
+    return canonical;
   };
   const call = async (
     ctx: VaultProviderContext,
@@ -215,7 +240,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     });
   };
   const item = (name: string, updatedAt: string | null): ProviderItemMeta => ({
-    externalItemId: name,
+    externalItemId: itemIdOf(name),
     name: name.slice(0, VAULT_LIMITS.nameMaxChars),
     type: "api_key",
     websites: [],
@@ -238,6 +263,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     ctx: VaultProviderContext,
     vault: string,
     cursor: string | undefined,
+    namePrefix?: string,
   ): Promise<{ items: ProviderItemMeta[]; next: string | undefined }> => {
     if (kind === "awssecretsmanager") {
       const json = await call(ctx, "list", "list secrets", {
@@ -249,7 +275,11 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
           "content-type": "application/x-amz-json-1.1",
           "x-amz-target": "secretsmanager.ListSecrets",
         },
-        body: JSON.stringify({ MaxResults: 100, ...(cursor ? { NextToken: cursor } : {}) }),
+        body: JSON.stringify({
+          MaxResults: 100,
+          ...(cursor ? { NextToken: cursor } : {}),
+          ...(namePrefix ? { Filters: [{ Key: "name", Values: [namePrefix] }] } : {}),
+        }),
         aws: { region: vault, service: "secretsmanager" },
       });
       const list = Array.isArray(json.SecretList)
@@ -258,7 +288,10 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       return {
         items: list.flatMap((secret) => {
           const name = str(secret.Name);
-          return name ? [item(name, iso(secret.LastChangedDate) ?? iso(secret.CreatedDate))] : [];
+          if (!name) return [];
+          const meta = item(name, iso(secret.LastChangedDate) ?? iso(secret.CreatedDate));
+          // A lookup by prefix needs the full name, to read a shortened item ID.
+          return [namePrefix ? { ...meta, name } : meta];
         }),
         next: str(json.NextToken),
       };
@@ -302,11 +335,36 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
     };
   };
 
+  /** The full AWS name behind a shortened item ID. */
+  const awsFullName = async (
+    ctx: VaultProviderContext,
+    vault: string,
+    itemId: string,
+  ): Promise<string> => {
+    const [prefix, hash] = itemId.split("#");
+    if (!prefix || !hash) return itemId;
+    let cursor: string | undefined;
+    do {
+      const page = await listPage(ctx, vault, cursor, prefix);
+      const match = page.items.find((each) => digest(each.name) === hash);
+      if (match) return match.name;
+      cursor = page.next;
+    } while (cursor);
+    throw new VaultProviderError(
+      "provider_not_found",
+      `${label}: secret ${prefix.slice(0, 120)}… was not found.`,
+    );
+  };
+
   const readValue = async (
     ctx: VaultProviderContext,
     vault: string,
-    name: string,
+    itemId: string,
   ): Promise<string> => {
+    const name =
+      kind === "awssecretsmanager" && itemId.includes("#")
+        ? await awsFullName(ctx, vault, itemId)
+        : itemId;
     const what = `read secret ${name.slice(0, 120)}`;
     if (kind === "awssecretsmanager") {
       const json = await call(ctx, "read", what, {
@@ -362,7 +420,12 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         `${label}: secret ${name.slice(0, 120)} has no value`,
       );
     }
-    return Buffer.from(data, "base64").toString("utf8");
+    // Text when the bytes are UTF-8; a binary secret stays base64, as with AWS.
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(data, "base64"));
+    } catch {
+      return data;
+    }
   };
 
   const readOnly = (): never => {
@@ -425,11 +488,11 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       }));
     },
     async listItems(ctx, vault) {
-      knownVault(vault);
+      const store = knownVault(vault);
       const items: ProviderItemMeta[] = [];
       let cursor: string | undefined;
       do {
-        const page = await listPage(ctx, vault, cursor);
+        const page = await listPage(ctx, store, cursor);
         items.push(...page.items);
         cursor = page.next;
         if (items.length > VAULT_LIMITS.itemsPerVault) {
@@ -443,7 +506,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
       return items;
     },
     async readFields(ctx, vault, itemId, fieldIds) {
-      knownVault(vault);
+      const store = knownVault(vault);
       for (const fieldId of fieldIds) {
         if (fieldId !== VALUE_FIELD) {
           throw new VaultProviderError(
@@ -453,7 +516,7 @@ export function createCloudSecretStoreProvider(options: CloudSecretStoreOptions)
         }
       }
       if (fieldIds.length === 0) return [];
-      const value = await readValue(ctx, vault, itemId);
+      const value = await readValue(ctx, store, itemId);
       return [{ externalFieldId: VALUE_FIELD, material: { type: "text", value } }];
     },
     async writeItem() {

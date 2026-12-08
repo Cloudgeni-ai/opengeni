@@ -300,6 +300,21 @@ describe("which providers this server can connect", () => {
     });
   });
 
+  test("someone who connects only for themselves can't connect a cloud secret store", () => {
+    const catalog = [
+      { provider: "awssecretsmanager" as const, available: true, reason: null },
+      { provider: "azurekeyvault" as const, available: false, reason: "not_enabled" as const },
+    ];
+    expect(unavailableProviders(catalog, [], ["user"])).toEqual({
+      awssecretsmanager: "Needs workspace access",
+      azurekeyvault: "Not enabled on this server",
+      gcpsecretmanager: "Needs workspace access",
+    });
+    expect(unavailableProviders(catalog, [], ["user", "workspace"])).toEqual({
+      azurekeyvault: "Not enabled on this server",
+    });
+  });
+
   test("an older server without a catalog hints through its connections", () => {
     expect(unavailableProviders(undefined, null)).toEqual({});
     expect(

@@ -114,6 +114,39 @@ describe("AWS Secrets Manager", () => {
     const error = await refused(provider.readFields(ctx(), "us-east-1", "x", ["value"]));
     expect(error.code).toBe("provider_unavailable");
   });
+
+  test("a name longer than an item ID still mirrors and reads, without blocking the region", async () => {
+    const long = `team/${"a".repeat(310)}/token`;
+    const twin = `team/${"a".repeat(310)}/other`;
+    const { requests, send } = cloud((request) => {
+      const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+      if (request.body?.includes("GetSecretValue") || body.SecretId) {
+        return {
+          status: 200,
+          body: { SecretString: `value of ${String(body.SecretId).slice(-5)}` },
+        };
+      }
+      return {
+        status: 200,
+        body: { SecretList: [{ Name: "short" }, { Name: twin }, { Name: long }] },
+      };
+    });
+    const provider = createCloudSecretStoreProvider({
+      kind: "awssecretsmanager",
+      vaults: ["eu-north-1"],
+      send,
+    });
+    const items = await provider.listItems(ctx(), "eu-north-1");
+    expect(items).toHaveLength(3);
+    const longId = items[2]!.externalItemId;
+    expect(longId.length).toBeLessThanOrEqual(300);
+    expect(longId).not.toBe(items[1]!.externalItemId);
+    const fields = await provider.readFields(ctx(), "eu-north-1", longId, ["value"]);
+    expect(fields[0]!.material).toEqual({ type: "text", value: "value of token" });
+    const lookup = JSON.parse(requests.at(-2)!.body!) as Record<string, unknown>;
+    expect(lookup.Filters).toEqual([{ Key: "name", Values: [long.slice(0, 200)] }]);
+    expect(JSON.parse(requests.at(-1)!.body!)).toEqual({ SecretId: long });
+  });
 });
 
 describe("Azure Key Vault", () => {
@@ -197,6 +230,20 @@ describe("Azure Key Vault", () => {
     expect(requests[0]!.url.hostname).toBe("kv-one.vault.azure.net");
   });
 
+  test("a key vault is one vault whatever its capitalization", async () => {
+    const { requests, send } = cloud(() => ({ status: 200, body: { value: "secret" } }));
+    const provider = createCloudSecretStoreProvider({
+      kind: "azurekeyvault",
+      vaults: ["Contoso-Prod", "contoso-prod"],
+      send,
+    });
+    expect((await provider.listVaults(ctx())).map((vault) => vault.externalVaultId)).toEqual([
+      "contoso-prod",
+    ]);
+    await provider.readFields(ctx(), "CONTOSO-prod", "db", ["value"]);
+    expect(requests[0]!.url.hostname).toBe("contoso-prod.vault.azure.net");
+  });
+
   test("a forbidden answer names the HTTP status and the cloud's words", async () => {
     const { send } = cloud(() => ({
       status: 403,
@@ -233,6 +280,17 @@ describe("Google Secret Manager", () => {
     expect(requests[1]!.url.pathname).toBe(
       "/v1/projects/my-project/secrets/api-key/versions/latest:access",
     );
+  });
+
+  test("a binary payload stays base64 rather than being altered", async () => {
+    const binary = Buffer.from([0x30, 0x82, 0xff, 0xfe, 0x00, 0x01]).toString("base64");
+    const provider = createCloudSecretStoreProvider({
+      kind: "gcpsecretmanager",
+      vaults: ["my-project"],
+      send: cloud(() => ({ status: 200, body: { payload: { data: binary } } })).send,
+    });
+    const fields = await provider.readFields(ctx(), "my-project", "der-key", ["value"]);
+    expect(fields[0]!.material).toEqual({ type: "text", value: binary });
   });
 
   test("a version without a payload is not found", async () => {

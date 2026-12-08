@@ -339,6 +339,24 @@ function sentence(text: string): string {
 }
 
 /**
+ * Whether an identity exchange failed for a reason that passes on its own:
+ * the cloud was unreachable, slow or overloaded. Refused trust is not.
+ */
+export function cloudIdentityFailureIsTransient(error: unknown): boolean {
+  if (error instanceof Error && error.name === "TimeoutError") return true;
+  if (error instanceof AwsStsError || error instanceof CloudIdentityExchangeError) {
+    if (error.kind === "network") return true;
+    const status = error.details.status;
+    return (
+      error.kind === "refused" &&
+      ((status !== undefined && (status === 429 || status >= 500)) ||
+        error.details.code === "Throttling")
+    );
+  }
+  return false;
+}
+
+/**
  * Plain, actionable words for why Opengeni could not use a workspace's Azure
  * or GCP identity. Never includes token material.
  */

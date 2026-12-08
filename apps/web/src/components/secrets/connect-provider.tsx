@@ -729,6 +729,28 @@ export function ConnectProviderPage({
   const [linked, setLinked] = useState<VaultSummary[] | null>(null);
   const form = useCredentialForm(provider);
 
+  if (allowedOwners.length === 0) {
+    return (
+      <FlushFormPage
+        backLabel="Secrets"
+        onClose={onClose}
+        title={`Connect ${info.name}`}
+        description={DESCRIPTION[provider]}
+        submitLabel="Done"
+        cancelLabel={null}
+        onSubmit={(event) => {
+          event.preventDefault();
+          onClose();
+          return true;
+        }}
+      >
+        <p className="m-0 text-sm text-fg-muted">
+          It connects for the workspace, so it needs someone who manages the workspace's secrets.
+        </p>
+      </FlushFormPage>
+    );
+  }
+
   if (!connection) {
     return (
       <FlushFormPage
@@ -832,11 +854,11 @@ const RENEW_DESCRIPTION: Record<ExternalVaultProviderKind, (name: string) => str
   bitwarden: (name) =>
     `Enter ${name}'s API key and master password again, for example after rotating the account's encryption key. Linked vaults and collections keep working.`,
   awssecretsmanager: (name) =>
-    `Change which regions ${name} reads. Linked vaults of regions you keep stay linked.`,
+    `Change which regions ${name} reads. Unlink a region's vault before removing the region.`,
   azurekeyvault: (name) =>
-    `Change which key vaults ${name} reads. Linked key vaults you keep stay linked.`,
+    `Change which key vaults ${name} reads. Unlink a key vault before removing it.`,
   gcpsecretmanager: (name) =>
-    `Change which projects ${name} reads. Linked projects you keep stay linked.`,
+    `Change which projects ${name} reads. Unlink a project before removing it.`,
   external: (name) =>
     `Change where ${name} runs or the secret it signs with. Linked vaults keep working.`,
 };
