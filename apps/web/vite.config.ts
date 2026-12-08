@@ -993,6 +993,11 @@ const config = defineConfig({
     // an agent and the Members and Usage pages opened directly loaded 1.28,
     // 2.93 and 2.63 MB unused (the chat, through small shared modules); they
     // now load about 234, 164 and 158 KB.
+    // On 7 Dec 2026 the Billing page stopped rendering UsageMeter (plan credit
+    // moved into the balance rows). The meter still ships in the
+    // management-ui-primitives chunk those pages already load, so its ~17.5 KB
+    // turned from used into unused without any new download; that allowance
+    // grew by 16 KB to match.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1037,7 +1042,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 160 * 1024,
+          allowanceBytes: 176 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
