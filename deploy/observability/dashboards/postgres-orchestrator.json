@@ -767,6 +767,69 @@
           "range": true
         }
       ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Engine coverage",
+      "description": "Processes whose Postgres engine is not running while the cutover marker exists or workspaces are listed (moves to Postgres wait for them), and Postgres sessions due for over a minute while no control process runs the engine.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 49
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": ["last", "max"]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (pod) (opengeni_orchestrator_engine_not_running{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "engine not running {{pod}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "expr": "max by (task_queue) (opengeni_orchestrator_unattended_due_sessions{namespace=\"$namespace\",environment=\"$environment\",release=\"$release\"})",
+          "legendFormat": "unattended due {{task_queue}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "range": true
+        }
+      ]
     }
   ]
 }

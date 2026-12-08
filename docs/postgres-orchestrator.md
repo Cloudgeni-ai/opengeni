@@ -41,7 +41,9 @@ target.
 - **Default (`temporal`, `auto`).** A process runs one statement at startup
   and every 30 s: does `orchestrator_cutover_marker` (a singleton row)
   exist, and is any workspace listed in `orchestrator_workspace_engines`
-  (§3.1)? Until one of them is true nothing else is new: no ownership
+  (§3.1)? The same statement records the process in
+  `orchestrator_processes` (one row per process, removed on shutdown). Until
+  one of them is true nothing else is new: no ownership
   reads, pollers, LISTEN connection, pg-boss or extra Temporal connection. A
   missing table reads as "no". When the marker appears (for example an
   API with `OPENGENI_ORCHESTRATOR=postgres` wrote it), the process starts the
@@ -437,9 +439,11 @@ one in `orchestrator_processes` running the engine.
 **Image rollback below this release.** Older releases run nothing Postgres
 owns. First roll out `OPENGENI_ORCHESTRATOR=temporal` with `DRAIN=auto` and
 wait for the Postgres-owned drain check to read 0. The older
-`db:provision-roles` revokes the runtime grants on the five new tables;
+`db:provision-roles` revokes the runtime grants on the seven new tables;
 rolling forward, readiness answers 503 until this release's
-`db:provision-roles` re-grants them (it runs with the migrations).
+`db:provision-roles` re-grants them (it runs with the migrations), and until
+then every process warns every 30 s that it cannot read the process
+registry and the workspace list.
 
 Migrations 1895–1899 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
@@ -460,8 +464,8 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
 ```
 
-`status` prints the row, while a move to Postgres waits the processes it
-waits for, and what is left on the engine the workspace moves away from:
+`status` prints the row, the processes a waiting move to Postgres is still
+waiting for, and what is left on the engine the workspace moves away from:
 Temporal sessions handing over and Temporal schedules (target `postgres`), or
 Postgres sessions, unprocessed turns, schedules and unfinished jobs (target
 `temporal`), with why a `moving` row has not settled. `move` refuses an id
@@ -469,6 +473,10 @@ not found in the workspaces table and any move under a global Postgres
 primary; moving an unlisted workspace to Temporal changes nothing. Ids are
 case-insensitive. Usage errors exit 2, refusals and failures exit 1 with one
 line on stderr; the script uses `OPENGENI_DB_SCHEMA` like the services.
+`status` always ends with the live processes by role (how many run the
+engine, how many run with `DRAIN=false`), their releases, and one line per
+process whose engine is not running. `move … postgres` refuses while no
+process is registered.
 
 **Process registry.** Every API and worker process of this release
 registers in `orchestrator_processes` (migration 1899): role, release,

@@ -52,10 +52,10 @@ test("orchestrator health alerts fire on their gap only, and overdue work defers
   });
   const overdue = (kind: string, values: string) =>
     series("opengeni_orchestrator_postgres_overdue_work", `pod="api-1",kind="${kind}"`, values);
-  const checked = (values: string) =>
+  const checked = (values: string, checkerScope = "schedules+jobs") =>
     series(
       "opengeni_orchestrator_stuck_check_last_success_timestamp_seconds",
-      `pod="control-1",scope="jobs"`,
+      `pod="control-1",scope="${checkerScope}"`,
       values,
     );
   const unattended = (values: string) =>
@@ -113,6 +113,11 @@ test("orchestrator health alerts fire on their gap only, and overdue work defers
     "overdue jobs while the stuck-work checker runs are left to its alerts",
     [overdue("jobs", "0x5 3x20"), checked("0+60x25")],
     [{ at: "15m", alert: OVERDUE, fires: [] }],
+  );
+  scenario(
+    "a stuck-work checker of sessions only does not silence overdue jobs",
+    [overdue("jobs", "0x5 3x20"), checked("0+60x25", "sessions:opengeni")],
+    [{ at: "11m", alert: OVERDUE, fires: [expected(OVERDUE, { kind: "jobs" }, 3)] }],
   );
   scenario(
     "due sessions with no coordinator page after five minutes",

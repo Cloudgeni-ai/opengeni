@@ -461,13 +461,13 @@ spec:
         # process that does run (the API's liveness watch, every activated
         # process). Series exist only where the Postgres engine is active.
         - alert: OpenGeniOrchestratorOverdueWork
-          # Only while no stuck-work checker reports: with one running, its
-          # persistent alert pages for the same items.
+          # Only while no stuck-work checker of schedules and jobs reports:
+          # with one running, its persistent alert pages for the same items.
           expr: |
             max by (kind) (
               opengeni_orchestrator_postgres_overdue_work{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
             ) > 0
-            unless on () (time() - max(opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) < 300)
+            unless on () (time() - max(opengeni_orchestrator_stuck_check_last_success_timestamp_seconds{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},scope="schedules+jobs"}) < 300)
           for: 5m
           labels:
             severity: critical
