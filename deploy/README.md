@@ -134,6 +134,10 @@ temporary disk) and archives them to the cloud's bucket.
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
 
+On EKS, [terraform/aws/README.md](terraform/aws/README.md#opengeni-with-sandbox-hosts-on-eks)
+has the tested apply order, the two IRSA roles and the ingress, Postgres
+and `dial_cidrs` notes.
+
 On a machine that also runs Docker, `sandbox-host.sh` lets the sandboxes
 through Docker's forward chain at every boot. Without a Terraform root,
 install a host by hand as [bootstrap/README.md](bootstrap/README.md) says.
