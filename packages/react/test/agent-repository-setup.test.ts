@@ -2,12 +2,15 @@ import { expect, test } from "bun:test";
 import type { EventCondition } from "@opengeni/contracts";
 
 import {
+  AGENT_REPOSITORIES_LEFT_OUT_MAX,
   agentRepositoriesSharedNote,
   agentRepositorySetups,
+  agentTriggerCanLeaveOut,
   agentTriggerCovers,
-  agentTriggerEventsLeavingOut,
+  agentTriggerEventsWith,
   agentTriggerIsShared,
   agentTriggerLeftOut,
+  agentTriggerLeftOutAnywhere,
 } from "../src/app/components/agents/agent-repository-setup";
 
 const FIELD = "data.repository.full_name";
@@ -105,11 +108,13 @@ test("a repository is different when a shared trigger leaves it out or a trigger
   expect(agentRepositoriesSharedNote([paused])).toBe("Nothing on");
 });
 
-test("leaving a repository out rewrites only the repository exclusions of GitHub events", () => {
+test("leaving a repository out changes only that repository, event by event", () => {
   const mixed = trigger("mixed", "pull requests", [
     [DRAFT, { field: FIELD, op: "not_equals", value: "acme/web" }],
   ]);
-  const events = agentTriggerEventsLeavingOut(mixed.task, ["acme/web", "acme/infra", "acme/web"]);
+  const events = agentTriggerEventsWith(mixed.task, { leaveOut: "acme/infra" });
+  // Only the triggers are sent: the run policy stays as saved on the server,
+  // and a run-once trigger that already ran is not armed again.
   expect(events).toEqual({
     triggers: [
       {
@@ -119,20 +124,61 @@ test("leaving a repository out rewrites only the repository exclusions of GitHub
         includeOwnEvents: false,
       },
     ],
-    maxRunsPerHour: 20,
-    once: false,
-    runPerSubject: true,
-    quietSeconds: 120,
   });
-  // None left out: the trigger covers every repository again.
-  expect(agentTriggerEventsLeavingOut(mixed.task, []).triggers[0]!.conditions).toEqual([DRAFT]);
+  // Already left out: nothing changes, and the conditions are sent as saved.
+  expect(
+    agentTriggerEventsWith(mixed.task, { leaveOut: "acme/web" }).triggers[0]!.conditions,
+  ).toEqual([DRAFT, { field: FIELD, op: "not_equals", value: "acme/web" }]);
+  // Put back: the trigger covers every repository again.
+  expect(
+    agentTriggerEventsWith(mixed.task, { putBack: "acme/web" }).triggers[0]!.conditions,
+  ).toEqual([DRAFT]);
   // Another source's events are saved as they are.
   const slack = trigger("slack", "", [[{ field: FIELD, op: "not_in", value: ["acme/api"] }]], {
     sourceKind: "slack",
   });
-  expect(agentTriggerEventsLeavingOut(slack.task, ["acme/web"]).triggers[0]!.conditions).toEqual([
+  expect(
+    agentTriggerEventsWith(slack.task, { leaveOut: "acme/web" }).triggers[0]!.conditions,
+  ).toEqual([{ field: FIELD, op: "not_in", value: ["acme/api"] }]);
+  expect(agentTriggerEventsWith(slack.task, "put_back_all").triggers[0]!.conditions).toEqual([
     { field: FIELD, op: "not_in", value: ["acme/api"] },
   ]);
+});
+
+test("each event keeps its own exclusions when one repository changes", () => {
+  // Opens leave out acme/infra; mentions leave out nothing.
+  const both = trigger("both", "pull requests", [
+    [{ field: FIELD, op: "not_in", value: ["acme/infra"] }],
+    [],
+  ]);
+  const conditions = (change: Parameters<typeof agentTriggerEventsWith>[1]) =>
+    agentTriggerEventsWith(both.task, change).triggers.map((listen) => listen.conditions);
+  // Turning acme/api off adds it to both and keeps acme/infra out of opens only.
+  expect(conditions({ leaveOut: "acme/api" })).toEqual([
+    [{ field: FIELD, op: "not_in", value: ["acme/infra", "acme/api"] }],
+    [{ field: FIELD, op: "not_in", value: ["acme/api"] }],
+  ]);
+  // acme/infra is left out of one event only: not "left out", yet different and resettable.
+  expect(agentTriggerLeftOut(both.task)).toEqual([]);
+  expect(agentTriggerLeftOutAnywhere(both.task)).toEqual(["acme/infra"]);
+  const infra = agentRepositorySetups(REPOSITORIES, [both])[2]!;
+  expect(infra.shared[0]!.leftOut).toBe(false);
+  expect(infra.resettable).toBe(true);
+  expect(agentRepositorySetups(REPOSITORIES, [both])[0]!.resettable).toBe(false);
+  // Reset puts it back into the event that excluded it and leaves the other as saved.
+  expect(conditions({ putBack: "acme/infra" })).toEqual([[], []]);
+  expect(conditions("put_back_all")).toEqual([[], []]);
+});
+
+test("an event that already leaves out as many repositories as a condition holds takes no more", () => {
+  const names = Array.from(
+    { length: AGENT_REPOSITORIES_LEFT_OUT_MAX },
+    (_, index) => `acme/r${index}`,
+  );
+  const full = trigger("full", "pull requests", [[{ field: FIELD, op: "not_in", value: names }]]);
+  expect(agentTriggerCanLeaveOut(full.task, "acme/api")).toBe(false);
+  // One it already leaves out changes nothing, so it fits.
+  expect(agentTriggerCanLeaveOut(full.task, "acme/r0")).toBe(true);
 });
 
 test("a trigger narrowed by any repository condition is a repository's own, where the server would fire it", () => {

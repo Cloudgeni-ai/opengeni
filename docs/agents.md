@@ -768,9 +768,14 @@ repository out of it, saved on the trigger as a
 event of the trigger excludes it); then the triggers narrowed to chosen
 repositories that include this one, each with **Open**; **Reset to default**,
 which puts the repository back into every shared trigger the viewer may
-change; and **Add trigger**, which opens the Add trigger dialog with this
-repository already chosen. Nothing is stored beyond the triggers: whoever may
-remove a trigger may change where it works. A repository that is left out
+change, including one that excludes it from only some of its events; and
+**Add trigger**, which opens the Add trigger dialog with this repository
+already chosen. A change touches one repository only: each GitHub event keeps
+the other repositories it excludes (`agentTriggerEventsWith`). The save sends
+the triggers alone, never the run policy, because the server keeps an absent
+field and sending `once` again would re-arm a run-once trigger that already
+ran. Nothing is stored beyond the triggers: whoever may remove a trigger may
+change where it works. A repository that is left out
 somewhere or has a trigger of its own shows a dot and what starts it there
 ("Mentions only", "Off"); one that follows All repositories shows nothing.
 The trigger's own sentence says "except in acme/infra". Ready-made agents

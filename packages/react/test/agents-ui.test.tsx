@@ -1487,8 +1487,6 @@ test("the agent page's Repositories: a cog sets one repository up differently, a
               includeOwnEvents: false,
             },
           ],
-          maxRunsPerHour: 20,
-          once: false,
         },
       },
     ],
@@ -1521,6 +1519,93 @@ test("the agent page's Repositories: a cog sets one repository up differently, a
   // Sharing another repository happens on Connected tools.
   await act(async () => button(section, "Change repositories").click());
   expect(decodeURIComponent(path)).toContain("/plugins?open=integration:github");
+});
+
+test("the agent page's Repositories: one repository's change keeps other exclusions and never re-arms a run-once trigger", async () => {
+  const agent = makeAgent({ name: "Reviewer" });
+  const listen = (eventTypes: string[], conditions: object[]) => ({
+    sourceId: GITHUB_SOURCE.id,
+    sourceKind: "github",
+    eventTypes,
+    conditions,
+    includeOwnEvents: false,
+    arguments: null,
+  });
+  const infraOut = { field: "data.repository.full_name", op: "not_in", value: ["acme/infra"] };
+  // Opens leave acme/infra out; mentions don't. It ran once already.
+  const both = {
+    id: "eeeeeeee-eeee-4eee-8eee-000000000021",
+    name: "Reviewer: Review pull requests",
+    status: "active",
+    ownerSubjectId: "user-me",
+    schedule: { type: "manual" },
+    events: {
+      triggers: [
+        listen(["pull_request.opened"], [infraOut]),
+        listen(
+          ["issue_comment.created"],
+          [{ field: "data.comment.mentions_app", op: "equals", value: true }],
+        ),
+      ],
+      maxRunsPerHour: 20,
+      once: true,
+      completedAt: "2026-12-01T10:00:00.000Z",
+    },
+    agentConfig: { agentId: agent.id },
+  };
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks: [both] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        clientConfig: { eventTriggers: { enabled: true } },
+        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+        githubCatalogReady: true,
+        githubRepos: [
+          { id: 1, fullName: "acme/api" },
+          { id: 2, fullName: "acme/infra" },
+        ],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  const row = (name: string) =>
+    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
+  const saved = () =>
+    client.calls
+      .filter((call) => call[0] === "updateScheduledTask")
+      .map((call) => (call[3] as { events: { triggers: { conditions: object[] }[] } }).events);
+
+  // Off in acme/api: added to both events; acme/infra stays out of opens only.
+  await act(async () => button(section, "Set up acme/api").click());
+  await act(async () => row("acme/api").querySelector<HTMLElement>("[role='switch']")!.click());
+  await flush();
+  expect(saved()[0]!.triggers.map((each) => each.conditions)).toEqual([
+    [{ field: "data.repository.full_name", op: "not_in", value: ["acme/infra", "acme/api"] }],
+    [
+      { field: "data.comment.mentions_app", op: "equals", value: true },
+      { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] },
+    ],
+  ]);
+  // Only the triggers are sent, so the finished run-once trigger is not armed again.
+  expect(Object.keys(saved()[0]!)).toEqual(["triggers"]);
+
+  // acme/infra is left out of one event only: Reset is still there and puts it back.
+  await act(async () => button(section, "Set up acme/infra").click());
+  const reset = button(row("acme/infra"), "Reset to default");
+  expect(reset.disabled).toBe(false);
+  await act(async () => reset.click());
+  await flush();
+  expect(saved()[1]!.triggers.map((each) => each.conditions)).toEqual([
+    [{ field: "data.repository.full_name", op: "not_in", value: ["acme/api"] }],
+    [
+      { field: "data.comment.mentions_app", op: "equals", value: true },
+      { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] },
+    ],
+  ]);
+  expect(Object.keys(saved()[1]!)).toEqual(["triggers"]);
 });
 
 test("an agent with no GitHub trigger shows no Repositories section", async () => {

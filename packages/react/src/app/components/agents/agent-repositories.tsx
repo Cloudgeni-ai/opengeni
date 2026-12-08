@@ -24,10 +24,12 @@ import {
   AGENT_REPOSITORIES_LEFT_OUT_MAX,
   agentRepositoriesSharedNote,
   agentRepositorySetups,
-  agentTriggerEventsLeavingOut,
+  agentTriggerCanLeaveOut,
+  agentTriggerEventsWith,
   agentTriggerIsShared,
-  agentTriggerLeftOut,
+  agentTriggerLeftOutAnywhere,
   agentTriggerOnGitHub,
+  type AgentRepositoryChange,
   type AgentRepositorySetup,
 } from "./agent-repository-setup";
 
@@ -85,12 +87,13 @@ export function AgentRepositories({
   const setups = agentRepositorySetups(context.githubRepos ?? [], onGitHub);
   const loading = context.githubCatalogReady === false && setups.length === 0;
   const shown = showAll ? setups : setups.slice(0, AGENT_REPOSITORIES_FOLD_AT);
-  const anyLeftOut = shared.some(({ task }) => agentTriggerLeftOut(task).length > 0);
+  // An exclusion on any one event counts: it is something Reset puts back.
+  const anyLeftOut = shared.some(({ task }) => agentTriggerLeftOutAnywhere(task).length > 0);
 
-  /** Saves one trigger with exactly these repositories left out. */
-  const leaveOut = async (task: ScheduledTask, leftOut: readonly string[]) => {
+  /** Saves one trigger with one repository left out or put back; only its triggers are sent. */
+  const change = async (task: ScheduledTask, how: AgentRepositoryChange) => {
     const saved = await client.updateScheduledTask(workspaceId, task.id, {
-      events: agentTriggerEventsLeavingOut(task, leftOut),
+      events: agentTriggerEventsWith(task, how),
     });
     onChanged(saved);
   };
@@ -105,27 +108,25 @@ export function AgentRepositories({
     }
   };
   const setHere = (trigger: AgentRepositoriesTrigger, fullName: string, on: boolean) => {
-    const leftOut = agentTriggerLeftOut(trigger.task);
-    if (!on && leftOut.length >= AGENT_REPOSITORIES_LEFT_OUT_MAX) {
+    if (!on && !agentTriggerCanLeaveOut(trigger.task, fullName)) {
       toast.error("Couldn't change where it works", {
         description: `A trigger can leave out at most ${AGENT_REPOSITORIES_LEFT_OUT_MAX} repositories. Narrow it to chosen repositories instead.`,
       });
       return;
     }
     void run(`${trigger.task.id} ${fullName}`, () =>
-      leaveOut(
-        trigger.task,
-        on ? leftOut.filter((name) => name !== fullName) : [...leftOut, fullName],
-      ),
+      change(trigger.task, on ? { putBack: fullName } : { leaveOut: fullName }),
     );
   };
   /** Puts one repository, or every repository, back into each shared trigger the viewer may change. */
   const reset = (fullName: string | null) =>
     void run(`reset ${fullName ?? ALL}`, async () => {
       for (const { task, access } of shared) {
-        const leftOut = agentTriggerLeftOut(task);
-        const next = fullName === null ? [] : leftOut.filter((name) => name !== fullName);
-        if (access.canChange && next.length !== leftOut.length) await leaveOut(task, next);
+        const leftOut = agentTriggerLeftOutAnywhere(task);
+        const touched = fullName === null ? leftOut.length > 0 : leftOut.includes(fullName);
+        if (access.canChange && touched) {
+          await change(task, fullName === null ? "put_back_all" : { putBack: fullName });
+        }
       }
     });
 
@@ -193,7 +194,6 @@ export function AgentRepositories({
         />
       );
     });
-    const leftOutHere = setup.shared.some((entry) => entry.leftOut);
     return (
       <>
         {rows}
@@ -204,7 +204,7 @@ export function AgentRepositories({
             <span className="flex flex-wrap gap-2">
               <RowButton
                 data-agent-repository-reset=""
-                disabled={!leftOutHere || saving !== null}
+                disabled={!setup.resettable || saving !== null}
                 onClick={() => reset(setup.fullName)}
               >
                 Reset to default
