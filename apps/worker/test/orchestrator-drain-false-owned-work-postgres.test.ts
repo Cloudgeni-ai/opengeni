@@ -138,12 +138,12 @@ describe("DRAIN=false with Temporal primary", () => {
       // Nothing will tick this schedule or run the queued job: said loudly.
       expect(errors).toHaveLength(1);
       expect(errors[0]).toContain("OPENGENI_ORCHESTRATOR_DRAIN=false");
-      expect(errors[0]).toContain("1 schedules");
-      expect(errors[0]).toContain("1 unfinished jobs");
+      expect(errors[0]).toContain("1 schedule,");
+      expect(errors[0]).toContain("1 unfinished job");
       expect(gauges.get("opengeni_orchestrator_postgres_owned_work{schedules}")).toBe(1);
       expect(gauges.get("opengeni_orchestrator_postgres_owned_work{jobs}")).toBe(1);
       expect(gauges.get("opengeni_orchestrator_postgres_owned_work{sessions}")).toBe(0);
-      await expect(runtime!.check()).rejects.toThrow("1 schedules, 1 unfinished jobs");
+      await expect(runtime!.check()).rejects.toThrow("1 schedule, 1 unfinished job");
     } finally {
       await runtime!.close();
     }

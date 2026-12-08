@@ -451,10 +451,15 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
 ```
 
-`status` prints the row and what the workspace still has on each engine
-(Postgres-owned sessions, unprocessed turns, schedules and unfinished jobs;
-Temporal sessions and schedules still to hand over), and while a move to
-Postgres waits, the processes it waits for.
+`status` prints the row, while a move to Postgres waits the processes it
+waits for, and what is left on the engine the workspace moves away from:
+Temporal sessions handing over and Temporal schedules (target `postgres`), or
+Postgres sessions, unprocessed turns, schedules and unfinished jobs (target
+`temporal`), with why a `moving` row has not settled. `move` refuses an id
+not found in the workspaces table and any move under a global Postgres
+primary; moving an unlisted workspace to Temporal changes nothing. Ids are
+case-insensitive. Usage errors exit 2, refusals and failures exit 1 with one
+line on stderr; the script uses `OPENGENI_DB_SCHEMA` like the services.
 
 **Process registry.** Every API and worker process of this release
 registers in `orchestrator_processes` (migration 1899): role, release,
@@ -660,7 +665,7 @@ pg-boss and activities use the shared pool.
 | `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
-| A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle |
+| A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle. A move to Postgres also waits for one migration sweep pass that starts 10 s after `effective_at`. If it never settles, check that processes run with `DRAIN=auto` and that the primary is Temporal |
 | A stuck-work alert | the checker's log lines (below) | See "Stuck work" |
 
 **Benchmark.** `scripts/operator/bench-postgres-orchestrator.ts` runs a

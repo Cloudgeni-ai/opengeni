@@ -7,6 +7,7 @@
  */
 export {
   clearOrchestratorCutoverMarker,
+  orchestratorPostgresPrimarySeen,
   type OrchestratorCutoverMarkerClear,
 } from "./sql/sessions";
 export { requestOrchestratorWorkspaceEngine } from "./sql/workspaces";

@@ -254,13 +254,15 @@ export function repeatOrchestratorCheck(check: () => Promise<void>, everyMs: num
   return () => clearInterval(timer);
 }
 
-/** "2 sessions, 1 unprocessed turns, 3 schedules, 4 unfinished jobs" (nonzero kinds only). */
+/** "2 sessions, 1 unprocessed turn, 3 schedules, 4 unfinished jobs" (nonzero kinds only). */
 export function orchestratorOwnedWorkText(owned: OrchestratorPostgresOwnedWork): string {
+  const count = (n: number, one: string, many: string) =>
+    n === 0 ? "" : `${n} ${n === 1 ? one : many}`;
   return [
-    owned.sessions > 0 ? `${owned.sessions} sessions` : "",
-    owned.dispatches > 0 ? `${owned.dispatches} unprocessed turns` : "",
-    owned.schedules > 0 ? `${owned.schedules} schedules` : "",
-    owned.jobs > 0 ? `${owned.jobs} unfinished jobs` : "",
+    count(owned.sessions, "session", "sessions"),
+    count(owned.dispatches, "unprocessed turn", "unprocessed turns"),
+    count(owned.schedules, "schedule", "schedules"),
+    count(owned.jobs, "unfinished job", "unfinished jobs"),
   ]
     .filter(Boolean)
     .join(", ");
