@@ -100,6 +100,13 @@ export function testToolVariables(id: TestToolId): string[] {
   return id === DEFAULT_PROMTOOL ? [own, "OPENGENI_PROMTOOL"] : [own];
 }
 
+/** Every variable any pinned tool sets; test runners pass these through. */
+export const TEST_TOOL_VARIABLES: readonly string[] = [
+  ...new Set(
+    (Object.keys(PINNED_TEST_TOOLS) as TestToolId[]).flatMap((id) => testToolVariables(id)),
+  ),
+];
+
 async function sha256File(path: string): Promise<string> {
   const hasher = new Bun.CryptoHasher("sha256");
   for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
