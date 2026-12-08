@@ -693,7 +693,7 @@ describe("People page", () => {
     expect(list.container.textContent).not.toContain("Maria Chen");
     await list.unmount();
 
-    // A person's own "← People" link returns to the same search.
+    // A person's own "← Members" link returns to the same search.
     const page = mount(null);
     await page.render(
       <Provider client={client}>
@@ -701,7 +701,7 @@ describe("People page", () => {
       </Provider>,
     );
     await flush();
-    await act(async () => button(page.container, "People").click());
+    await act(async () => button(page.container, "Members").click());
     await page.unmount();
     const back = mount(null);
     await back.render(

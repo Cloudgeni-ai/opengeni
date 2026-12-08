@@ -25,7 +25,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
-  UsersIcon,
+  UserRoundCheckIcon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
@@ -91,8 +91,10 @@ export const WORKSPACE_SETTINGS_COPY: Record<
   general: {
     title: "General",
   },
+  // Who can use this workspace. The organization's own list of everyone in it
+  // is Organization > Members; the two never share a name.
   access: {
-    title: "People",
+    title: "Who has access",
     description: ({ workspace, organization }) =>
       `People from ${organization} who can use ${workspace}.`,
   },
@@ -135,7 +137,7 @@ export const WORKSPACE_SETTINGS_COPY: Record<
 
 const SECTION_ICONS = {
   general: SlidersHorizontalIcon,
-  access: UsersIcon,
+  access: UserRoundCheckIcon,
   available: LayersIcon,
   models: SparklesIcon,
   usage: GaugeIcon,

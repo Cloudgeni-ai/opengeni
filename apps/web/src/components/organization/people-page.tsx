@@ -104,7 +104,7 @@ import {
 } from "./organization-people-model";
 
 /* ----------------------------------------------------------------------------
-   Organization settings > People: one list for everyone in the organization,
+   Organization settings > Members: one list for everyone in the organization,
    invitations included. A person's page changes their organization role and
    their access to each shared workspace; Invite people is its own page.
    -------------------------------------------------------------------------- */
@@ -1123,7 +1123,7 @@ function PersonPage({
 }) {
   const directory = useOrganizationDirectory();
   const roleHeadingId = useId();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const member = directory.members.value.find((candidate) => candidate.id === id) ?? null;
 
   if (!member) {
@@ -1314,7 +1314,7 @@ function InvitationPage({
   actions: PeopleActions;
 }) {
   const directory = useOrganizationDirectory();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const invitation =
     directory.invitations.value.invitations.find((candidate) => candidate.id === id) ?? null;
   useInvitationWorkspaceNames(directory, invitation ? [invitation] : []);
@@ -1526,7 +1526,7 @@ function InvitePage({
     <ModelsFormPage
       title="Invite people"
       description={`They'll get an email with a link to join ${organizationName}.`}
-      backLabel="People"
+      backLabel="Members"
       onClose={() => nav.openSection("people")}
       submitLabel={count > 1 ? `Send ${count} invitations` : "Send invitation"}
       submitAnalyticsAction="invite_member"
