@@ -44,7 +44,7 @@ log "level $name: ${mult}x → $sessions sessions, $procs loadgen process(es), w
 kubectl -n "$APP_NAMESPACE" scale deployment/opengeni-worker-turns --replicas="$TURN_REPLICAS" >/dev/null
 kubectl -n "$APP_NAMESPACE" rollout status deployment/opengeni-worker-turns --timeout=600s >/dev/null
 
-kubectl apply -f "$HERE/k8s/loadgen.yaml" >/dev/null
+kapply "$HERE/k8s/loadgen.yaml" >/dev/null
 kubectl -n "$LOADTEST_NAMESPACE" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
 kubectl -n "$LOADTEST_NAMESPACE" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$HERE/loadgen/loadgen.ts"
 

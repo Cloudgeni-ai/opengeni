@@ -35,7 +35,7 @@ ns_app=$APP_NAMESPACE
 ns_lt=$LOADTEST_NAMESPACE
 now_ms() { date +%s%3N; }
 
-kubectl apply -f "$ROOT/k8s/loadgen.yaml" >/dev/null
+kapply "$ROOT/k8s/loadgen.yaml" >/dev/null
 kubectl -n "$ns_lt" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
 kubectl -n "$ns_lt" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$ROOT/loadgen/loadgen.ts"
 "$ROOT/metrics/collect.sh" snapshot "$out" before

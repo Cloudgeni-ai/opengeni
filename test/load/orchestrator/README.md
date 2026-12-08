@@ -5,8 +5,10 @@ orchestrator (`OPENGENI_ORCHESTRATOR=temporal|postgres`) on one disposable
 environment. Nothing here changes product code; the environment is built from
 the repo's own Terraform (`deploy/terraform/azure`) and Helm chart.
 
-Everything runs inside the resource group `rg-opengeni-pgorch-test` (North
-Europe). The API is not exposed outside the cluster (no ingress); reach it with
+Everything runs inside one resource group: `rg-opengeni-pgorch-test` for the
+load/chaos comparison (phases 1–4, deleted), `rg-opengeni-pgorch-soak` for the
+pre-merge soak (`profiles/soak.env`; continuous exerciser in
+[`soak/README.md`](soak/README.md)), both North Europe. The API is not exposed outside the cluster (no ingress); reach it with
 `kubectl port-forward`.
 
 ## Layout

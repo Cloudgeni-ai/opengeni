@@ -30,7 +30,7 @@ perms=$(psql_tools -d opengeni -At -c "select permissions::text from workspace_m
 if [ -z "$perms" ]; then
   # A fresh database: the first authenticated API call creates the configured
   # key's organization and membership. Make it from the in-cluster loadgen pod.
-  kubectl apply -f "$HERE/../k8s/loadgen.yaml" >/dev/null
+  kapply "$HERE/../k8s/loadgen.yaml" >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c \
     'bun -e "const r = await fetch(process.env.OPENGENI_API_URL + \"/v1/access/me\", { headers: { authorization: \"Bearer \" + process.env.OPENGENI_ACCESS_KEY } }); console.log(\"access/me\", r.status)"' >&2 || true

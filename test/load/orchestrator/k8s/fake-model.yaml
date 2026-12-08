@@ -18,12 +18,20 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: /metrics
     spec:
+      # Let in-flight streams finish (up to a minute) when a pod is replaced,
+      # so redeploying the fake model does not look like provider failures.
+      terminationGracePeriodSeconds: 90
       containers:
         - name: server
-          image: pgorchtestacr.azurecr.io/loadtest/bun:1.3.5-slim
+          image: __ACR__/loadtest/bun:1.3.5-slim
           command: ["bun", "/app/server.ts"]
+          lifecycle:
+            preStop:
+              exec: { command: ["sleep", "60"] }
           env:
             - { name: PORT, value: "8080" }
+            # Durable model ledger in the soak database (soak/deploy.sh); unset elsewhere.
+            - { name: SOAK_DATABASE_URL, valueFrom: { secretKeyRef: { name: soak-credentials, key: SOAK_DATABASE_URL, optional: true } } }
           ports: [{ containerPort: 8080, name: http }]
           readinessProbe:
             httpGet: { path: /healthz, port: 8080 }

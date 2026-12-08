@@ -14,7 +14,7 @@ spec:
     fsGroup: 1000
   containers:
     - name: loadgen
-      image: pgorchtestacr.azurecr.io/loadtest/bun:1.3.5-slim
+      image: __ACR__/loadtest/bun:1.3.5-slim
       command: ["sleep", "infinity"]
       env:
         # Bun caps concurrent fetches per process at 256 by default; every

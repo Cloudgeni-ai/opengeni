@@ -23,3 +23,9 @@ if [ -f "$HARNESS_STATE_DIR/env" ]; then set -a; . "$HARNESS_STATE_DIR/env"; set
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%S)" "$*" >&2; }
 utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+# kubectl apply for the harness manifests: their tooling images live in the
+# environment's own ACR (azure/mirror-tool-images.sh), written as __ACR__.
+kapply() {
+  local f
+  for f in "$@"; do sed "s#__ACR__#$ACR_LOGIN_SERVER#g" "$f"; echo '---'; done | kubectl apply -f -
+}

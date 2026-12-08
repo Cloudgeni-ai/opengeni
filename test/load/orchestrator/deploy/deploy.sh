@@ -15,6 +15,9 @@
 #   EXTRA_VALUES          extra Helm values files for the opengeni release (space separated)
 #   TURN_REPLICAS         worker-turns replicas (default 4)
 #   SKIP_PLATFORM=1       skip NATS/Temporal/tooling (app-only upgrade)
+#   SANDBOX_BACKEND       none (default) | opensandbox: install OpenSandbox
+#                         (deploy/opensandbox.sh) and run real sandboxes on the
+#                         AKS sandbox pool with the opengeni-sandbox:<tag> image
 # Secrets come from $HARNESS_STATE_DIR/env (ARM_*, PG_ADMIN_PASSWORD,
 # PG_APP_PASSWORD, PG_TEMPORAL_PASSWORD, OPENGENI_ACCESS_KEY). Nothing is printed.
 set -euo pipefail
@@ -26,6 +29,7 @@ source "$HERE/../lib/sql.sh"
 ORCH="${OPENGENI_ORCHESTRATOR:-temporal}"
 if [ "$ORCH" = postgres ]; then TEMPORAL_ENABLED="${TEMPORAL_ENABLED:-0}"; else TEMPORAL_ENABLED="${TEMPORAL_ENABLED:-1}"; fi
 TURN_REPLICAS="${TURN_REPLICAS:-4}"
+SANDBOX_BACKEND="${SANDBOX_BACKEND:-none}"
 GEN="$HARNESS_STATE_DIR/gen-$IMAGE_TAG"
 mkdir -p "$GEN"
 PGH="$PG_SERVER_NAME.postgres.database.azure.com"
@@ -69,6 +73,13 @@ export OPENGENI_WORKER_IMAGE_DIGEST="$(acr_digest opengeni-worker)"
 export OPENGENI_WEB_IMAGE_DIGEST="$(acr_digest opengeni-web)"
 export OPENGENI_MIGRATIONS_IMAGE_DIGEST="$OPENGENI_API_IMAGE_DIGEST"
 log "images api=$OPENGENI_API_IMAGE_DIGEST worker=$OPENGENI_WORKER_IMAGE_DIGEST"
+if [ "$SANDBOX_BACKEND" = opensandbox ]; then
+  log "OpenSandbox (repo stack plan)"
+  "$HERE/opensandbox.sh"
+  set -a; . "$HARNESS_STATE_DIR/env"; set +a
+  OPENGENI_OPENSANDBOX_IMAGE="$ACR_LOGIN_SERVER/opengeni-sandbox@$(acr_digest opengeni-sandbox)"
+  log "sandbox image $OPENGENI_OPENSANDBOX_IMAGE"
+fi
 
 log "runtime artifacts (repo generator)"
 OPENGENI_DATABASE_URL="postgres://opengeni_app:$PG_APP_PASSWORD@$PGH:5432/opengeni?sslmode=require" \
@@ -80,7 +91,9 @@ chmod 600 "$GEN/runtime.env"
 # orchestrator.drain → shared ConfigMap, whose checksum rolls every workload),
 # so the Secret must not carry it (Secret wins over ConfigMap in this chart).
 {
-  cat "$GEN/runtime.env"
+  # The generator writes the profile's sandbox backend (none) into the Secret,
+  # which wins over the ConfigMap: replace it when running real sandboxes.
+  if [ "$SANDBOX_BACKEND" = opensandbox ]; then grep -v '^OPENGENI_SANDBOX_BACKEND=' "$GEN/runtime.env"; else cat "$GEN/runtime.env"; fi
   echo "OPENGENI_OPENAI_BASE_URL=http://fake-model.$LOADTEST_NAMESPACE.svc.cluster.local:8080/v1"
   # The azure-managed generator leaves the at-rest key unset (optional in
   # configured mode); stored connections (realmodel/check.sh) need it. One
@@ -88,11 +101,19 @@ chmod 600 "$GEN/runtime.env"
   if [ -s "$HARNESS_STATE_DIR/environments-encryption.key" ] && ! grep -q '^OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY=' "$GEN/runtime.env"; then
     echo "OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY=$(cat "$HARNESS_STATE_DIR/environments-encryption.key")"
   fi
+  if [ "$SANDBOX_BACKEND" = opensandbox ]; then
+    echo "OPENGENI_OPENSANDBOX_API_KEY=$OPENGENI_OPENSANDBOX_API_KEY"
+    echo "OPENGENI_OPENSANDBOX_IMAGE=$OPENGENI_OPENSANDBOX_IMAGE"
+    echo "OPENGENI_SANDBOX_BACKEND=opensandbox"
+    echo "OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
+  fi
   true
 } | grep -v '^OPENGENI_ORCHESTRATOR' | if [ "$TEMPORAL_ENABLED" = 1 ]; then cat; else grep -v '^OPENGENI_TEMPORAL_'; fi > "$GEN/runtime.final.env"
 chmod 600 "$GEN/runtime.final.env"
+runtime_before=$(kubectl -n "$APP_NAMESPACE" get secret opengeni-runtime -o jsonpath='{.data}' 2>/dev/null | sha256sum)
 kubectl -n "$APP_NAMESPACE" create secret generic opengeni-runtime --from-env-file="$GEN/runtime.final.env" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+runtime_after=$(kubectl -n "$APP_NAMESPACE" get secret opengeni-runtime -o jsonpath='{.data}' | sha256sum)
 kubectl -n "$APP_NAMESPACE" create secret generic opengeni-migrations \
   --from-literal=OPENGENI_MIGRATIONS_DATABASE_URL="postgres://opengeniadmin:$PG_ADMIN_PASSWORD@$PGH:5432/opengeni?sslmode=require" \
   --from-literal=OPENGENI_APP_DATABASE_USER=opengeni_app \
@@ -115,7 +136,7 @@ if [ "${SKIP_PLATFORM:-0}" != 1 ]; then
   log "tooling: fake model + prometheus"
   kubectl -n "$LOADTEST_NAMESPACE" create configmap fake-model-code --from-file=server.ts="$HARNESS_DIR/fake-model/server.ts" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  kubectl apply -f "$HARNESS_DIR/k8s/fake-model.yaml" -f "$HARNESS_DIR/k8s/prometheus.yaml" >/dev/null
+  kapply "$HARNESS_DIR/k8s/fake-model.yaml" "$HARNESS_DIR/k8s/prometheus.yaml" >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" rollout restart deployment/fake-model >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/fake-model --timeout=300s >/dev/null
 
@@ -154,7 +175,12 @@ if [ "$ORCH" = postgres ] && [ "$TEMPORAL_ENABLED" != 1 ]; then
   # Postgres-only release: the repo's own profile (no Temporal settings).
   values+=(--values deploy/helm/opengeni/values.postgres-orchestrator.multi-node.example.yaml)
 fi
-for extra in ${EXTRA_VALUES:-}; do values+=(--values "$extra"); done
+# Relative EXTRA_VALUES paths are relative to the harness directory.
+for extra in ${EXTRA_VALUES:-}; do case "$extra" in /*) ;; *) extra="$HARNESS_DIR/$extra";; esac; values+=(--values "$extra"); done
+if [ "$SANDBOX_BACKEND" = opensandbox ]; then
+  values+=(--set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox
+    --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local)
+fi
 values+=(--set "worker.turns.replicaCount=$TURN_REPLICAS" --set "orchestrator.backend=$ORCH"
   --set "orchestrator.drain=${OPENGENI_ORCHESTRATOR_DRAIN:-auto}")
 existing="$(helm list --namespace "$APP_NAMESPACE" --all --short --filter '^opengeni$')"
@@ -168,6 +194,17 @@ fi
 log "opengeni upgrade (migrations hook, then workloads)"
 helm upgrade --install opengeni deploy/helm/opengeni --namespace "$APP_NAMESPACE" "${values[@]}" --wait --timeout 20m >/dev/null
 kubectl -n "$APP_NAMESPACE" get deploy -o wide
+# The chart does not checksum the externally managed runtime Secret: roll the
+# workloads when it changed and Helm did not already roll them.
+if [ "$runtime_before" != "$runtime_after" ] && [ -n "$existing" ]; then
+  log "runtime Secret changed: rolling restart"
+  for d in $(kubectl -n "$APP_NAMESPACE" get deploy -o name | grep -E 'opengeni-(api|worker|web)'); do
+    kubectl -n "$APP_NAMESPACE" rollout restart "$d" >/dev/null
+  done
+  for d in $(kubectl -n "$APP_NAMESPACE" get deploy -o name | grep -E 'opengeni-(api|worker|web)'); do
+    kubectl -n "$APP_NAMESPACE" rollout status "$d" --timeout=600s >/dev/null
+  done
+fi
 if [ "${UNINSTALL_TEMPORAL:-0}" = 1 ]; then
   log "uninstalling the official Temporal chart (its databases stay for a rollback)"
   helm uninstall opengeni-temporal --namespace "$PLATFORM_NAMESPACE" --ignore-not-found >/dev/null 2>&1 || true

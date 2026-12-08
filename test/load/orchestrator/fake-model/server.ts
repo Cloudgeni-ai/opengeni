@@ -20,12 +20,26 @@
  * - id: a caller id recorded with the arrival time of the turn's first model
  *   request (GET /arrivals), so load generators can measure "first model
  *   request sent" without product instrumentation.
+ * - steps: [{tool, toolArgs} | {text}, ...] a multi-step plan. The step is the
+ *   number of tool outputs after the directive's user message, so the plan
+ *   continues across model calls and across turns of the same message (resumed
+ *   human input, timer wakes). Past the last step: final text. A step's tool
+ *   may be "name|tool_invoke" (with invokeName) for deferred tools.
+ * - wakeSteps: steps for later turns of the same message that add user-role
+ *   items (goal continuations, child-result wakes); the step counts tool
+ *   outputs since the latest user item, ledger step = 100 × wakes + step.
+ *
+ * Model ledger: with SOAK_DATABASE_URL set, every model request is also
+ * written (batched) to the soak database table model_requests
+ * (directive id, step, kind, at), so the soak invariant checker can prove that
+ * each turn's model work ran once (no double execution) across restarts.
  *
  * Without a directive (titles, compaction, continuations) the server answers a
  * short text immediately. Everything is deterministic: same input, same output.
  */
 
 type Json = Record<string, unknown>;
+type Step = { tool?: string; toolArgs?: Json; invokeName?: string; text?: string; ttfbMs?: number; streamMs?: number; chunks?: number };
 type Directive = {
   id?: string;
   ttfbMs?: number;
@@ -34,6 +48,9 @@ type Directive = {
   tool?: string;
   toolArgs?: Json;
   text?: string;
+  steps?: Step[];
+  /** steps for later turns of the same message (goal continuations, child-result wakes): user-role items after the directive's message */
+  wakeSteps?: Step[];
   /** overrides applied when the same id's first model request is seen again (e.g. a turn re-run after pause/resume) */
   onRepeat?: Omit<Directive, "id" | "onRepeat">;
 };
@@ -51,8 +68,34 @@ const arrivals: Array<{ id: string; at: number; kind: string; call: number }> = 
 const seenIds = new Map<string, number>();
 let lastToolNames: string[] = [];
 
+// ── durable model ledger (soak) ─────────────────────────────────────────────
+type LedgerRow = { directive_id: string | null; step: number; kind: string; aux: boolean; tool: string | null; at: Date };
+const ledgerQueue: LedgerRow[] = [];
+const ledgerUrl = process.env.SOAK_DATABASE_URL;
+// Bun's built-in Postgres client (no dependencies).
+const ledgerDb = ledgerUrl ? new (Bun as unknown as { SQL: new (url: string, opts?: Json) => any }).SQL(ledgerUrl, { max: 2 }) : null;
+function ledger(row: LedgerRow) {
+  if (!ledgerDb) return;
+  ledgerQueue.push(row);
+  if (ledgerQueue.length > 50_000) ledgerQueue.splice(0, ledgerQueue.length - 50_000), bump("ledger_dropped");
+}
+async function flushLedger() {
+  if (!ledgerDb || ledgerQueue.length === 0) return;
+  const batch = ledgerQueue.splice(0, 1000);
+  try {
+    await ledgerDb`insert into model_requests ${ledgerDb(batch, "directive_id", "step", "kind", "aux", "tool", "at")}`;
+  } catch (error) {
+    bump("ledger_errors");
+    ledgerQueue.unshift(...batch);
+    console.error(`ledger write failed: ${String(error).slice(0, 200)}`);
+    await sleep(2000);
+  }
+}
+if (ledgerDb) setInterval(() => void flushLedger(), 1000);
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
-const DIRECTIVE = /\[\[fake (\{.*?\})\]\]/s;
+// Greedy: a directive may carry another (a child session's initial message) in its arguments.
+const DIRECTIVE = /\[\[fake (\{.*\})\]\]/s;
 
 function textOf(content: unknown): string {
   if (typeof content === "string") return content;
@@ -64,32 +107,50 @@ function textOf(content: unknown): string {
   return "";
 }
 
-/** Inspect conversation items; return the directive and whether a tool output follows it. */
-function analyse(items: Json[]): { directive: Directive | null; afterTool: boolean; lastUserIndex: number } {
+/** Inspect conversation items; return the directive, whether a tool output follows it, and how many. */
+function analyse(items: Json[]): { directive: Directive | null; afterTool: boolean; lastUserIndex: number; toolOutputs: number; ledgerStep: number } {
   let lastUserIndex = -1;
+  let directive: Directive | null = null;
+  // The directive is in the latest user message that carries one (goal
+  // continuations and system wakes add user-role items without a directive).
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!;
     const role = item.role;
     if (role === "user" && (item.type === undefined || item.type === "message")) {
-      lastUserIndex = i;
-      break;
+      if (lastUserIndex < 0) lastUserIndex = i;
+      const match = DIRECTIVE.exec(textOf(item.content));
+      if (match) {
+        try {
+          directive = JSON.parse(match[1]!) as Directive;
+          lastUserIndex = i;
+        } catch {
+          bump("directive_parse_errors");
+        }
+        break;
+      }
     }
   }
-  if (lastUserIndex < 0) return { directive: null, afterTool: false, lastUserIndex };
-  const text = textOf(items[lastUserIndex]!.content);
-  const match = DIRECTIVE.exec(text);
-  let directive: Directive | null = null;
-  if (match) {
-    try {
-      directive = JSON.parse(match[1]!) as Directive;
-    } catch {
-      bump("directive_parse_errors");
+  if (lastUserIndex < 0) return { directive: null, afterTool: false, lastUserIndex, toolOutputs: 0, ledgerStep: 0 };
+  const isOutput = (item: Json) => item.type === "function_call_output" || item.role === "tool";
+  if (directive?.wakeSteps) {
+    // Later turns of the same message: plan from wakeSteps, step = tool outputs since the latest user item.
+    let wakes = 0;
+    let latest = lastUserIndex;
+    for (let i = lastUserIndex + 1; i < items.length; i++) {
+      const item = items[i]!;
+      if (item.role === "user" && (item.type === undefined || item.type === "message")) {
+        wakes++;
+        latest = i;
+      }
+    }
+    if (wakes > 0) {
+      const toolOutputs = items.slice(latest + 1).filter(isOutput).length;
+      bump("wake_turn_requests");
+      return { directive: { ...directive, steps: directive.wakeSteps }, afterTool: true, lastUserIndex: latest, toolOutputs, ledgerStep: 100 * wakes + toolOutputs };
     }
   }
-  const afterTool = items
-    .slice(lastUserIndex + 1)
-    .some((item) => item.type === "function_call_output" || item.role === "tool");
-  return { directive, afterTool, lastUserIndex };
+  const toolOutputs = items.slice(lastUserIndex + 1).filter(isOutput).length;
+  return { directive, afterTool: toolOutputs > 0, lastUserIndex, toolOutputs, ledgerStep: toolOutputs };
 }
 
 /**
@@ -97,7 +158,7 @@ function analyse(items: Json[]): { directive: Directive | null; afterTool: boole
  * but offer no tools; agent turns always offer tools. Auxiliary calls ignore
  * directives so they neither delay nor count as a turn's first model request.
  */
-const noDirective = { directive: null, afterTool: false, lastUserIndex: -1 } as const;
+const noDirective = { directive: null, afterTool: false, lastUserIndex: -1, toolOutputs: 0, ledgerStep: 0 } as const;
 function isAuxiliary(body: Json): boolean {
   const aux = !Array.isArray(body.tools) || body.tools.length === 0;
   if (aux) bump("auxiliary_requests");
@@ -115,6 +176,16 @@ function pickTool(tools: Json[], wanted: string): string | null {
   const names = tools.map(toolNameOf).filter((n): n is string => !!n);
   lastToolNames = names.slice(0, 200);
   return names.find((n) => n === wanted) ?? names.find((n) => n.endsWith(wanted)) ?? null;
+}
+
+// Tool definitions offered by the product (name → definition), for
+// discovering tool argument schemas: GET /tools[?name=<suffix>].
+const toolDefs = new Map<string, Json>();
+function rememberTools(tools: Json[]) {
+  for (const tool of tools) {
+    const name = toolNameOf(tool);
+    if (name && !toolDefs.has(name) && toolDefs.size < 2000) toolDefs.set(name, tool);
+  }
 }
 
 function recordArrival(directive: Directive | null, kind: string, afterTool: boolean): Directive | null {
@@ -136,7 +207,31 @@ type Plan = {
   toolCall: { name: string; args: string } | null;
 };
 
-function plan(directive: Directive | null, afterTool: boolean, tools: Json[]): Plan {
+function plan(directive: Directive | null, afterTool: boolean, tools: Json[], toolOutputs = 0): Plan {
+  if (directive?.steps) {
+    const step = directive.steps[toolOutputs];
+    const ttfbMs = step?.ttfbMs ?? directive.ttfbMs ?? DEFAULT_TTFB;
+    const streamMs = step?.streamMs ?? directive.streamMs ?? DEFAULT_STREAM;
+    const chunks = Math.max(1, Math.min(2000, step?.chunks ?? directive.chunks ?? 5));
+    if (step?.tool) {
+      // A deferred tool (offered only after tool_search) can be named as
+      // "<tool>|tool_invoke": call it directly when offered, else through
+      // tool_invoke with {name: invokeName, arguments: toolArgs}.
+      let name: string | null = null;
+      let args: Json = step.toolArgs ?? {};
+      for (const wanted of step.tool.split("|")) {
+        name = pickTool(tools, wanted);
+        if (name && wanted === "tool_invoke" && step.invokeName) args = { name: step.invokeName, arguments: step.toolArgs ?? {} };
+        if (name) break;
+      }
+      if (name) {
+        bump(`tool_calls{tool="${step.tool}"}`);
+        return { ttfbMs, streamMs: 0, chunks: 1, text: "", toolCall: { name, args: JSON.stringify(args) } };
+      }
+      bump("tool_not_offered");
+    }
+    return { ttfbMs, streamMs, chunks, text: step?.text ?? directive.text ?? "Soak step done.", toolCall: null };
+  }
   const ttfbMs = directive?.ttfbMs ?? DEFAULT_TTFB;
   const streamMs = directive?.streamMs ?? DEFAULT_STREAM;
   const chunks = Math.max(1, Math.min(2000, directive?.chunks ?? 5));
@@ -289,11 +384,16 @@ Bun.serve({
     if (req.method === "GET" && (path === "/healthz" || path === "/")) return new Response("ok");
     if (req.method === "GET" && path === "/metrics") return new Response(metricsText());
     if (req.method === "GET" && path === "/stats") {
-      return Response.json({ inflight, counters: Object.fromEntries(counters), arrivals: arrivals.length, lastToolNames });
+      return Response.json({ inflight, counters: Object.fromEntries(counters), arrivals: arrivals.length, lastToolNames, ledgerQueue: ledgerQueue.length });
     }
     if (req.method === "GET" && path === "/arrivals") {
       const since = Number(url.searchParams.get("since") ?? 0);
       return Response.json(arrivals.filter((a) => a.at >= since));
+    }
+    if (req.method === "GET" && path === "/tools") {
+      const name = url.searchParams.get("name");
+      if (!name) return Response.json([...toolDefs.keys()].sort());
+      return Response.json([...toolDefs.entries()].filter(([n]) => n.endsWith(name)).map(([, d]) => d));
     }
     if (req.method === "GET" && path === "/v1/models") {
       return Response.json({ object: "list", data: [{ id: "fake", object: "model", owned_by: "loadtest" }] });
@@ -306,19 +406,25 @@ Bun.serve({
       return Response.json({ error: { message: "bad json" } }, { status: 400 });
     }
     const model = String(body.model ?? "fake");
+    if (Array.isArray(body.tools)) rememberTools(body.tools as Json[]);
     if (path === "/v1/embeddings") {
       bump(`requests{kind="embeddings"}`);
       const inputs = Array.isArray(body.input) ? body.input : [body.input];
       const dims = Number(body.dimensions ?? 1536);
-      return Response.json({ object: "list", model, data: inputs.map((_, index) => ({ object: "embedding", index, embedding: new Array(dims).fill(0).map((_, i) => ((i * 7 + index) % 13) / 13) })), usage: { prompt_tokens: 1, total_tokens: 1 } });
+      // encoding_format "base64" (the OpenAI SDK default) is little-endian float32.
+      const vector = (index: number) => new Array(dims).fill(0).map((_, i) => ((i * 7 + index + 1) % 13) / 13);
+      const encode = (v: number[]) => (body.encoding_format === "base64" ? Buffer.from(new Float32Array(v).buffer).toString("base64") : v);
+      return Response.json({ object: "list", model, data: inputs.map((_, index) => ({ object: "embedding", index, embedding: encode(vector(index)) })), usage: { prompt_tokens: 1, total_tokens: 1 } });
     }
     if (path === "/v1/responses") {
       const input = typeof body.input === "string" ? [{ role: "user", content: body.input }] : ((body.input as Json[]) ?? []);
-      const analysed = isAuxiliary(body) ? noDirective : analyse(input);
+      const aux = isAuxiliary(body);
+      const analysed = aux ? noDirective : analyse(input);
       const afterTool = analysed.afterTool;
       const directive = recordArrival(analysed.directive, "responses", afterTool);
       bump(`requests{kind="responses",directive="${directive ? "yes" : "no"}"}`);
-      const p = plan(directive, afterTool, (body.tools as Json[]) ?? []);
+      const p = plan(directive, afterTool, (body.tools as Json[]) ?? [], analysed.toolOutputs);
+      ledger({ directive_id: directive?.id ?? null, step: analysed.ledgerStep, kind: "responses", aux, tool: p.toolCall?.name ?? null, at: new Date() });
       if (body.stream === false || body.stream === undefined) {
         const events = await collect(responsesEvents(model, p));
         return Response.json((events.at(-1) as Json).response);
@@ -327,11 +433,13 @@ Bun.serve({
     }
     if (path === "/v1/chat/completions") {
       const messages = (body.messages as Json[]) ?? [];
-      const analysed = isAuxiliary(body) ? noDirective : analyse(messages);
+      const aux = isAuxiliary(body);
+      const analysed = aux ? noDirective : analyse(messages);
       const afterTool = analysed.afterTool;
       const directive = recordArrival(analysed.directive, "chat", afterTool);
       bump(`requests{kind="chat",directive="${directive ? "yes" : "no"}"}`);
-      const p = plan(directive, afterTool, (body.tools as Json[]) ?? []);
+      const p = plan(directive, afterTool, (body.tools as Json[]) ?? [], analysed.toolOutputs);
+      ledger({ directive_id: directive?.id ?? null, step: analysed.ledgerStep, kind: "chat", aux, tool: p.toolCall?.name ?? null, at: new Date() });
       if (!body.stream) {
         await sleep(p.ttfbMs + p.streamMs);
         const message = p.toolCall

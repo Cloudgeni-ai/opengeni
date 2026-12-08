@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Terraform wrapper for the disposable orchestrator test environment.
 # Uses the repo's own deploy/terraform/azure root unchanged, with state in the
-# pgorchtesttfstate storage account inside the test resource group.
+# $TF_STATE_ACCOUNT storage account inside the test resource group
+# (azure/bootstrap-state.sh creates it).
 #
 #   tf.sh plan            # writes .generated/tfplan and runs plan-guard
 #   tf.sh apply           # applies the guarded plan only
@@ -13,18 +14,24 @@
 #
 # Env: ARM_TENANT_ID ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_SUBSCRIPTION_ID and
 # PG_ADMIN_PASSWORD (see env.example). Nothing secret is printed.
+# TF_ROOT (default: this checkout's deploy/terraform/azure; point it at the
+# deployed commit's worktree), TFVARS_FILE (default azure/test-env.tfvars.json),
+# TF_STATE_KEY (default pgorch-test.tfstate), DEVVM_IP (Postgres firewall).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 source "$HERE/../lib/common.sh"
-ROOT="$REPO_ROOT/deploy/terraform/azure"
+ROOT="${TF_ROOT:-$REPO_ROOT/deploy/terraform/azure}"
+TFVARS="${TFVARS_FILE:-azure/test-env.tfvars.json}"
+case "$TFVARS" in /*) ;; *) TFVARS="$HARNESS_DIR/$TFVARS";; esac
 GEN="$HARNESS_STATE_DIR/terraform"
 mkdir -p "$GEN"
 chmod 700 "$GEN"
 
 : "${PG_ADMIN_PASSWORD:?PG_ADMIN_PASSWORD is required}"
 # Extra Postgres firewall rules beyond the AKS egress IP; the default admits the
-# pgorch-dev VM (image builds, ad-hoc psql). Set PG_FIREWALL_JSON='{}' to drop it.
-PG_FIREWALL_JSON="${PG_FIREWALL_JSON:-{\"devvm\":{\"start_ip_address\":\"98.71.98.72\",\"end_ip_address\":\"98.71.98.72\"}}}"
+# dev VM (image builds, ad-hoc psql). Set PG_FIREWALL_JSON='{}' to drop it.
+DEVVM_IP="${DEVVM_IP:-98.71.98.72}"
+PG_FIREWALL_JSON="${PG_FIREWALL_JSON:-{\"devvm\":{\"start_ip_address\":\"$DEVVM_IP\",\"end_ip_address\":\"$DEVVM_IP\"}}}"
 export PG_FIREWALL_JSON
 
 umask 077
@@ -48,10 +55,10 @@ init() {
     -backend-config="resource_group_name=$RESOURCE_GROUP" \
     -backend-config="storage_account_name=$TF_STATE_ACCOUNT" \
     -backend-config="container_name=tfstate" \
-    -backend-config="key=pgorch-test.tfstate" \
+    -backend-config="key=${TF_STATE_KEY:-pgorch-test.tfstate}" \
     -backend-config="use_azuread_auth=true" >/dev/null
 }
-vars=(-var-file="$HERE/test-env.tfvars.json" -var-file="$GEN/postgres.auto.tfvars.json")
+vars=(-var-file="$TFVARS" -var-file="$GEN/postgres.auto.tfvars.json")
 
 case "${1:-}" in
   plan)

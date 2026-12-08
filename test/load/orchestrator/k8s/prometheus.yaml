@@ -108,7 +108,7 @@ spec:
       serviceAccountName: loadtest-prometheus
       containers:
         - name: prometheus
-          image: pgorchtestacr.azurecr.io/loadtest/prometheus:v3.5.0
+          image: __ACR__/loadtest/prometheus:v3.5.0
           args: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
           ports: [{ containerPort: 9090 }]
           resources:

@@ -65,8 +65,8 @@ azure() {
   # grain, so autovacuum comes from the SQL snapshots instead.
   local m1="cpu_percent,memory_percent,iops,read_iops,write_iops,disk_iops_consumed_percentage,disk_queue_depth,active_connections,storage_percent,storage_used,network_bytes_egress,network_bytes_ingress,maximum_used_transactionIDs"
   local m2="tps,xact_commit,numbackends,deadlocks,tup_inserted,tup_updated,tup_deleted"
-  arm GET "$PG_PATH/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames=$m1&timespan=$from/$to&interval=PT1M&aggregation=Average,Maximum" > "$outdir/azure-pg-metrics-1.json"
-  arm GET "$PG_PATH/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames=$m2&timespan=$from/$to&interval=PT1M&aggregation=Average,Maximum,Total" > "$outdir/azure-pg-metrics-2.json"
+  arm GET "$PG_PATH/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames=$m1&timespan=$from/$to&interval=${AZ_INTERVAL:-PT1M}&aggregation=Average,Maximum" > "$outdir/azure-pg-metrics-1.json"
+  arm GET "$PG_PATH/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames=$m2&timespan=$from/$to&interval=${AZ_INTERVAL:-PT1M}&aggregation=Average,Maximum,Total" > "$outdir/azure-pg-metrics-2.json"
   python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); a["value"]+=b.get("value",[]); json.dump(a,open(sys.argv[3],"w"))' \
     "$outdir/azure-pg-metrics-1.json" "$outdir/azure-pg-metrics-2.json" "$outdir/azure-pg-metrics.json"
   rm -f "$outdir/azure-pg-metrics-1.json" "$outdir/azure-pg-metrics-2.json"

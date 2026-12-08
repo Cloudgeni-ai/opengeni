@@ -8,7 +8,7 @@ metadata:
 spec:
   containers:
     - name: tools
-      image: pgorchtestacr.azurecr.io/loadtest/postgres:17
+      image: __ACR__/loadtest/postgres:17
       command: ["sleep", "infinity"]
       envFrom: [{ secretRef: { name: loadtest-credentials } }]
       resources:

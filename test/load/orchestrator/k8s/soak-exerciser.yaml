@@ -1,0 +1,58 @@
+# Continuous soak exerciser (soak/exerciser.ts), one pod, forever. Code comes
+# from the soak-exerciser-code ConfigMap (soak/deploy.sh). State lives in the
+# "soak" database, so the pod can be restarted or redeployed at any time
+# without losing track of long timers. Recreate strategy: never two at once.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: soak-exerciser
+  namespace: opengeni-loadtest
+  labels: { app: soak-exerciser, owner: temporal-rewrite, requester: bendik }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: soak-exerciser }
+  template:
+    metadata:
+      labels: { app: soak-exerciser }
+      annotations:
+        soak/code-checksum: "__CODE_SUM__"
+    spec:
+      containers:
+        - name: exerciser
+          image: __ACR__/loadtest/bun:1.3.5-slim
+          command: ["bun", "/app/exerciser.ts", "run"]
+          env:
+            - { name: BUN_CONFIG_MAX_HTTP_REQUESTS, value: "1024" }
+            - { name: OPENGENI_API_URL, value: http://opengeni-api.opengeni.svc.cluster.local:8000 }
+            - { name: FAKE_MODEL_URL, value: http://fake-model.opengeni-loadtest.svc.cluster.local:8080 }
+            - { name: SOAK_TENANTS, value: /tenants/tenants.json }
+            - { name: SOAK_RUN, value: "__SOAK_RUN__" }
+            - { name: SOAK_RATE, value: "__SOAK_RATE__" }
+            - { name: SOAK_SANDBOX, value: "__SOAK_SANDBOX__" }
+            - { name: SOAK_SCHEDULES, value: "__SOAK_SCHEDULES__" }
+            - { name: SOAK_SKIP, value: "__SOAK_SKIP__" }
+            - { name: SOAK_PG_WORKSPACES, value: "__SOAK_PG_WORKSPACES__" }
+            - { name: OPENGENI_ORCHESTRATOR, value: "__ORCH__" }
+            - { name: OPENGENI_ACCESS_KEY, valueFrom: { secretKeyRef: { name: loadtest-credentials, key: OPENGENI_ACCESS_KEY } } }
+          envFrom:
+            # SOAK_DATABASE_URL, APP_DATABASE_URL, TEMPORAL_VISIBILITY_URL, optional ENGINE_SQL
+            - secretRef: { name: soak-credentials }
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "2", memory: 2Gi }
+          volumeMounts:
+            - { name: code, mountPath: /app }
+            - { name: tenants, mountPath: /tenants, readOnly: true }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: code
+          configMap: { name: soak-exerciser-code }
+        - name: tenants
+          secret: { secretName: loadtest-tenants, defaultMode: 0440 }
+      securityContext:
+        fsGroup: 1000

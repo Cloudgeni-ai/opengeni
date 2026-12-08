@@ -95,7 +95,7 @@ if [ -n "$RESUME_FROM" ]; then
   log "resuming $name (run $run_id) from phase $RESUME_FROM"
 else
   : > "$out/phases.tsv"; : > "$out/rollouts.tsv"; printf 'at\ttemporal_turns\ttemporal_schedules\tschedule_handovers\tsession_handovers\tgauges\n' > "$out/drain.tsv"
-  kubectl apply -f "$ROOT/k8s/loadgen.yaml" >/dev/null
+  kapply "$ROOT/k8s/loadgen.yaml" >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" wait --for=condition=Ready pod/loadgen --timeout=300s >/dev/null
   kubectl -n "$LOADTEST_NAMESPACE" exec -i loadgen -- sh -c 'cat > /data/loadgen.ts' < "$ROOT/loadgen/loadgen.ts"
   from_iso=$(utc_now); from_epoch=$(date +%s)

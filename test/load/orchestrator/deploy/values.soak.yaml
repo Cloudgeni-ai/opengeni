@@ -1,0 +1,16 @@
+# Soak overlay (after values.loadtest.yaml): realistic 1x sizing on 3 system
+# nodes, document/knowledge embeddings served by the fake model (no real
+# provider), real sandboxes via SANDBOX_BACKEND=opensandbox (deploy.sh sets
+# the backend values).
+config:
+  OPENGENI_ENVIRONMENT: pgorch-soak
+  OPENGENI_DOCUMENT_EMBEDDING_PROVIDER: openai
+  OPENGENI_DOCUMENT_EMBEDDING_BASE_URL: "http://fake-model.opengeni-loadtest.svc.cluster.local:8080/v1"
+  # Not a credential: the fake model accepts anything.
+  OPENGENI_DOCUMENT_EMBEDDING_API_KEY: fake-model-no-key
+  OPENGENI_DOCUMENT_EMBEDDING_MODEL: text-embedding-3-small
+  OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS: "1536"
+
+worker:
+  turns:
+    replicaCount: 3
