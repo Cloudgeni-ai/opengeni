@@ -185,6 +185,7 @@ const POLICY: ScalePolicy = ScalePolicy {
 fn member(name: &str) -> Member {
     Member {
         name: name.to_owned(),
+        id: None,
         stopped: false,
         idle: true,
         leaving: false,
@@ -199,6 +200,7 @@ fn live(free_gib: u64) -> GroupHost {
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
         leader_drained_ms: None,
+        taken_back_ms: None,
         keeps_memory: true,
         cpu_millis: 30_000,
         free_cpu_millis: 30_000,
@@ -441,4 +443,373 @@ async fn hosts_guaranteeing_no_processor_time_now_grow_the_group() {
         ..POLICY
     };
     assert_eq!(full.decide(&seen), ScaleDecision::Hold);
+}
+
+/// When each of hosts-a to hosts-e was made, by the days before `now_ms`
+/// in [`AGES`], all from template `t-2`.
+const AGES: [(&str, u64); 5] = [
+    ("hosts-a", 20),
+    ("hosts-b", 3),
+    ("hosts-c", 16),
+    ("hosts-d", 30),
+    ("hosts-e", 40),
+];
+const DAY_MS: u64 = 24 * 3600 * 1000;
+const NOW_MS: u64 = 1_800_000_000_000;
+
+fn ages() -> Ages {
+    let mut ages = Ages::default();
+    for (name, days) in AGES {
+        let made = Made {
+            at_ms: NOW_MS - days * DAY_MS,
+            id: None,
+            template: Some("t-2".to_owned()),
+        };
+        ages.known.insert(name.to_owned(), (made, Instant::now()));
+    }
+    ages
+}
+
+/// The hosts past the group's age, oldest first: only members with a
+/// registered host (a draining one too, so a leader's drain goes on as a
+/// rotation), never one the group is removing or one whose instance's age
+/// is not known; each with whether the group keeps its spare without it,
+/// counting all of its memory as gone from the others' spare.
+#[tokio::test]
+async fn hosts_past_their_age_are_listed_oldest_first_with_whether_the_group_can_spare_them() {
+    let (now_ms, ages) = (NOW_MS, ages());
+    let mut leaving = member("hosts-e");
+    leaving.leaving = true;
+    let members = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-d"),
+        leaving,
+        member("hosts-f"),
+    ];
+    let after = Duration::from_secs(14 * 24 * 3600);
+    let roomy = hosts(&[
+        ("hosts-a", live(40)),
+        ("hosts-b", live(40)),
+        ("hosts-c", live(40)),
+        ("hosts-e", live(40)),
+        ("hosts-f", live(40)),
+    ]);
+    let listed = aged(&ages, now_ms, after, Some("t-2"), &members, &roomy, &POLICY);
+    let names: Vec<&str> = listed.iter().map(|aged| aged.name.as_str()).collect();
+    assert_eq!(names, ["hosts-a", "hosts-c"], "{listed:?}");
+    assert_eq!(listed[0].age, Duration::from_millis(20 * DAY_MS));
+    assert!(listed.iter().all(|aged| aged.spare_without), "{listed:?}");
+}
+
+/// Whether the group can spare each host past its age: not when the others
+/// could not take what it holds, nor at the group's minimum; one draining
+/// is spared already.
+#[tokio::test]
+async fn a_host_past_its_age_is_spared_only_if_the_others_have_room_for_it() {
+    let (now_ms, ages) = (NOW_MS, ages());
+    let after = Duration::from_secs(14 * 24 * 3600);
+    let members = [member("hosts-a"), member("hosts-b")];
+    // Hosts nearly full, none booting: the others could not take what one
+    // holds.
+    let settled = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-f"),
+    ];
+    let full = hosts(&[
+        ("hosts-a", live(16)),
+        ("hosts-b", live(16)),
+        ("hosts-c", live(16)),
+        ("hosts-f", live(16)),
+    ]);
+    let seen = Boots::default().count(4, &settled, &full, BOOTING, &POLICY);
+    assert_eq!(POLICY.decide(&seen), ScaleDecision::Hold, "{seen:?}");
+    let listed = aged(&ages, now_ms, after, Some("t-2"), &settled, &full, &POLICY);
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().all(|aged| !aged.spare_without), "{listed:?}");
+
+    // One host alone, at the group's minimum, cannot be spared however
+    // roomy; one draining is listed, as spared already.
+    let lone = hosts(&[("hosts-a", live(64))]);
+    let listed = aged(
+        &ages,
+        now_ms,
+        after,
+        Some("t-2"),
+        &members[..1],
+        &lone,
+        &POLICY,
+    );
+    assert!(!listed[0].spare_without, "{listed:?}");
+    let mut draining = live(64);
+    draining.draining = true;
+    let out = hosts(&[("hosts-a", draining), ("hosts-b", live(64))]);
+    let listed = aged(
+        &ages,
+        now_ms,
+        after,
+        Some("t-2"),
+        &members[..2],
+        &out,
+        &POLICY,
+    );
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].spare_without);
+}
+
+/// A host made from another template than the group's goes whatever its
+/// age, as after a new bundle or boot image; the template is compared by
+/// name, as the group (a URL) and the instance (a path by project number)
+/// write it differently. A group or instance that names none rotates by
+/// age alone.
+#[tokio::test]
+async fn hosts_of_an_older_template_are_listed_whatever_their_age() {
+    let now_ms = 1_800_000_000_000;
+    let mut ages = Ages::default();
+    for (name, template) in [
+        (
+            "hosts-a",
+            Some("projects/1038/global/instanceTemplates/t-1"),
+        ),
+        (
+            "hosts-b",
+            Some("projects/1038/global/instanceTemplates/t-2"),
+        ),
+        ("hosts-c", None),
+    ] {
+        let made = Made {
+            at_ms: now_ms - 3_600_000,
+            id: None,
+            template: template.map(|path| template_name(path).to_owned()),
+        };
+        ages.known.insert(name.to_owned(), (made, Instant::now()));
+    }
+    let members = [member("hosts-a"), member("hosts-b"), member("hosts-c")];
+    let roomy = hosts(&[
+        ("hosts-a", live(40)),
+        ("hosts-b", live(40)),
+        ("hosts-c", live(40)),
+    ]);
+    let after = Duration::from_secs(14 * 24 * 3600);
+    let group = "https://www.googleapis.com/compute/v1/projects/p/global/instanceTemplates/t-2";
+    let listed = aged(&ages, now_ms, after, Some(group), &members, &roomy, &POLICY);
+    let names: Vec<(&str, bool)> = listed
+        .iter()
+        .map(|aged| (aged.name.as_str(), aged.stale))
+        .collect();
+    assert_eq!(names, [("hosts-a", true)], "{listed:?}");
+    // Before older hosts of the group's template.
+    let young = Duration::from_secs(60);
+    let listed = aged(&ages, now_ms, young, Some(group), &members, &roomy, &POLICY);
+    let names: Vec<(&str, bool)> = listed
+        .iter()
+        .map(|aged| (aged.name.as_str(), aged.stale))
+        .collect();
+    assert_eq!(
+        names,
+        [("hosts-a", true), ("hosts-b", false), ("hosts-c", false)],
+        "{listed:?}"
+    );
+    assert_eq!(
+        aged(&ages, now_ms, after, None, &members, &roomy, &POLICY).len(),
+        0
+    );
+}
+
+/// What the group has without a host: its place drains, and all of its
+/// memory and processor time leave the others' spare.
+#[tokio::test]
+async fn without_a_host_its_place_drains_and_its_memory_leaves_the_spare() {
+    let members = [member("hosts-a"), member("hosts-b")];
+    let registered = hosts(&[("hosts-a", live(60)), ("hosts-b", live(30))]);
+    let seen = Boots::default().count(2, &members, &registered, BOOTING, &POLICY);
+    let less = without(&seen, &live(60), &POLICY);
+    assert_eq!((less.hosts, less.draining), (1, 1));
+    assert_eq!(less.memory_mib, 64 * GIB);
+    assert_eq!(less.free_memory_mib, (60 + 30 - 64) * GIB);
+    assert_eq!(less.cpu_millis, 30_000);
+    assert_eq!(less.free_cpu_millis, 30_000);
+}
+
+/// A registration the group's listing does not name may be a host the
+/// group has let go: it fills a place asked for and not yet listed (so
+/// nothing counts as booting), but never makes an old host look spare.
+/// Before, the departed host's room counted, and the leader drained the
+/// old host though the replacement had not joined.
+#[tokio::test]
+async fn a_host_the_group_let_go_never_makes_an_old_host_look_spare() {
+    let (now_ms, ages) = (NOW_MS, ages());
+    let after = Duration::from_secs(14 * 24 * 3600);
+    // Four listed hosts with little room; the fifth place, asked for a
+    // rotation, not listed yet; a roomy host the group let go is still
+    // registered.
+    let members = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-f"),
+    ];
+    let registered = hosts(&[
+        ("hosts-a", live(16)),
+        ("hosts-b", live(16)),
+        ("hosts-c", live(16)),
+        ("hosts-f", live(16)),
+        ("hosts-gone", live(64)),
+    ]);
+    let seen = Boots::default().count(5, &members, &registered, BOOTING, &POLICY);
+    assert_eq!(
+        (seen.hosts, seen.booting),
+        (5, 0),
+        "the departed host fills the unlisted place"
+    );
+    let listed = aged(
+        &ages,
+        now_ms,
+        after,
+        Some("t-2"),
+        &members,
+        &registered,
+        &POLICY,
+    );
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(listed.iter().all(|aged| !aged.spare_without), "{listed:?}");
+}
+
+/// A group at its maximum, one host past it while a replacement boots,
+/// cannot spare an old host when the others would be short without it:
+/// the maximum caps how far the group grows, not how short it may run.
+#[tokio::test]
+async fn a_group_at_its_maximum_does_not_spare_a_host_the_others_cannot_cover() {
+    let (now_ms, ages) = (NOW_MS, ages());
+    let after = Duration::from_secs(14 * 24 * 3600);
+    // Four hosts with no spare at all, one past the most the group may
+    // have, as while a rotation's replacement is there.
+    let members = [
+        member("hosts-a"),
+        member("hosts-b"),
+        member("hosts-c"),
+        member("hosts-d"),
+    ];
+    let full = hosts(&[
+        ("hosts-a", live(0)),
+        ("hosts-b", live(0)),
+        ("hosts-c", live(0)),
+        ("hosts-d", live(0)),
+    ]);
+    let capped = ScalePolicy {
+        max_hosts: 3,
+        ..POLICY
+    };
+    let seen = Boots::default().count(4, &members, &full, BOOTING, &capped);
+    assert_eq!(capped.decide(&seen), ScaleDecision::Hold, "{seen:?}");
+    let listed = aged(&ages, now_ms, after, Some("t-2"), &members, &full, &capped);
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert!(listed.iter().all(|aged| !aged.spare_without), "{listed:?}");
+}
+
+/// What was read of an instance holds for that instance only: once the
+/// group recreates it (same name, another id) or while it does anything
+/// to it, the old age and template are forgotten, the instance is not
+/// listed, and it is read again once the group is done with it.
+#[tokio::test]
+async fn a_recreated_instance_is_not_rotated_on_its_predecessors_age() {
+    let (now_ms, after) = (NOW_MS, Duration::from_secs(14 * 24 * 3600));
+    let mut ages = Ages::default();
+    ages.known.insert(
+        "hosts-a".to_owned(),
+        (
+            Made {
+                at_ms: now_ms - 30 * DAY_MS,
+                id: Some("1".to_owned()),
+                template: Some("t-1".to_owned()),
+            },
+            Instant::now(),
+        ),
+    );
+    let roomy = hosts(&[("hosts-a", live(40)), ("hosts-b", live(40))]);
+    let first = Member {
+        id: Some("1".to_owned()),
+        ..member("hosts-a")
+    };
+    let members = [first.clone(), member("hosts-b")];
+    let listed = |ages: &Ages, members: &[Member]| {
+        aged(ages, now_ms, after, Some("t-2"), members, &roomy, &POLICY).len()
+    };
+    assert_eq!(listed(&ages, &members), 1, "the first instance is old");
+
+    // Made again under the same name: another id.
+    let again = Member {
+        id: Some("2".to_owned()),
+        ..member("hosts-a")
+    };
+    let members = [again.clone(), member("hosts-b")];
+    assert_eq!(listed(&ages, &members), 0, "not on the old one's age");
+    ages.forget(&members);
+    assert!(!ages.known.contains_key("hosts-a"));
+    assert!(
+        ages.due(&members, Instant::now())
+            .contains(&"hosts-a".to_owned())
+    );
+
+    // While the group recreates it, nothing read before holds, and it is
+    // not read until the group is done.
+    ages.known.insert(
+        "hosts-a".to_owned(),
+        (
+            Made {
+                at_ms: now_ms - 30 * DAY_MS,
+                id: None,
+                template: Some("t-1".to_owned()),
+            },
+            Instant::now(),
+        ),
+    );
+    let recreating = Member {
+        idle: false,
+        ..member("hosts-a")
+    };
+    let members = [recreating, member("hosts-b")];
+    ages.forget(&members);
+    assert!(!ages.known.contains_key("hosts-a"));
+    assert!(
+        !ages
+            .due(&members, Instant::now())
+            .contains(&"hosts-a".to_owned())
+    );
+}
+
+/// A read that fails is not tried again at every look, but after a while;
+/// one that succeeds is read again only after [`AGE_AGAIN`].
+#[tokio::test]
+async fn a_failed_read_of_an_instances_age_waits_before_it_is_tried_again() {
+    let members = [member("hosts-a"), member("hosts-b")];
+    let start = Instant::now();
+    let mut ages = Ages::default();
+    assert_eq!(ages.due(&members, start), ["hosts-a", "hosts-b"]);
+    ages.take_in(
+        vec![
+            ("hosts-a".to_owned(), Err(anyhow::anyhow!("timed out"))),
+            (
+                "hosts-b".to_owned(),
+                Ok(Some(Made {
+                    at_ms: NOW_MS,
+                    id: None,
+                    template: None,
+                })),
+            ),
+        ],
+        start,
+    );
+    assert_eq!(
+        ages.due(&members, start + Duration::from_secs(1)),
+        Vec::<String>::new()
+    );
+    assert_eq!(ages.due(&members, start + AGE_RETRY), ["hosts-a"]);
+    assert_eq!(
+        ages.due(&members, start + AGE_AGAIN),
+        ["hosts-a", "hosts-b"]
+    );
 }

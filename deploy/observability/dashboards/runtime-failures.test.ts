@@ -85,10 +85,17 @@ describe("runtime failures dashboard", () => {
     );
     expect(ratio?.targets).toHaveLength(3);
     expect(ratio?.targets?.[0]?.expr).toContain(
-      'failure_origin!~"customer_provider|customer_plan"',
+      'failure_origin!~"customer_provider|customer_plan|customer_tool_server"',
     );
     expect(ratio?.targets?.[2]?.expr).toContain(
-      'failure_origin=~"customer_provider|customer_plan"',
+      'failure_origin=~"customer_provider|customer_plan|customer_tool_server"',
+    );
+    // MCP panels split servers Opengeni runs from servers customers attached.
+    expect(panels.get("MCP lifecycle operations")?.targets?.[0]?.expr).toContain(
+      "sum by (origin, phase, policy, outcome)",
+    );
+    expect(panels.get("MCP tool calls by outcome")?.targets?.[0]?.expr).toContain(
+      "sum by (origin, outcome)",
     );
     for (const target of ratio?.targets ?? []) {
       expect(target.expr).toContain("or vector(0)");

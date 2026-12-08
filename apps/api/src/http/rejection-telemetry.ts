@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { ErrorCode, Permission, signedDelegatedAccessTokenClaims } from "@opengeni/contracts";
+import {
+  ErrorCode,
+  Permission,
+  signedDelegatedAccessTokenClaims,
+  signedDelegatedAccessTokenClaimsWithKey,
+  type DelegatedAccessTokenPayload,
+  type VerificationSecrets,
+} from "@opengeni/contracts";
 import {
   messageFingerprint,
   normalizeFingerprintMessage,
@@ -190,22 +197,77 @@ export type RejectedCallerAttributes = {
   callerAgent?: string;
 };
 
+export type DelegatedRequestAttributes = {
+  /** The token's signed principal kind. */
+  delegatedPrincipalKind?: DelegatedAccessTokenPayload["principalKind"];
+  /** Who minted the token, from its subject's prefix (a closed set; never the id). */
+  delegatedMintedBy?: DelegatedTokenMinter;
+  /** `service_initiator` (`ogd2_`), `developer_setup` (`ogd3_`) or `standard` (`ogd_`). */
+  delegatedEnvelope?: "standard" | "service_initiator" | "developer_setup";
+  /** Which delegation secret verified the signature; `none` when none did. */
+  delegatedKey: "current" | "previous" | "none";
+};
+
+const DELEGATED_TOKEN_MINTERS = ["worker", "sandbox", "site", "service", "user"] as const;
+export type DelegatedTokenMinter = (typeof DELEGATED_TOKEN_MINTERS)[number] | "other";
+
+/**
+ * Log facts for a request carrying a delegated bearer (`ogd_`, `ogd2_`,
+ * `ogd3_`), accepted or not: its principal kind, who minted it and which
+ * delegation secret verified it. During a rotation, `delegatedKey: previous`
+ * shows who still sends tokens signed with the retired secret, and when the
+ * retired secret can be dropped. Content-free: no subject, workspace or token
+ * value. Undefined for any other request.
+ */
+export async function delegatedRequestLogAttributes(
+  headers: Headers,
+  delegationSecrets: VerificationSecrets | undefined,
+): Promise<DelegatedRequestAttributes | undefined> {
+  const bearer = BEARER.exec(headers.get("authorization")?.trim() ?? "")?.[1];
+  if (!bearer?.startsWith("ogd")) return undefined;
+  const verified =
+    delegationSecrets && delegationSecrets.length > 0
+      ? await signedDelegatedAccessTokenClaimsWithKey(delegationSecrets, bearer).catch(() => null)
+      : null;
+  if (!verified) return { delegatedKey: "none" };
+  const { payload } = verified;
+  return {
+    delegatedPrincipalKind: payload.principalKind,
+    delegatedMintedBy: delegatedTokenMinter(payload.subjectId),
+    delegatedEnvelope: bearer.startsWith("ogd3_")
+      ? "developer_setup"
+      : bearer.startsWith("ogd2_")
+        ? "service_initiator"
+        : "standard",
+    delegatedKey: verified.key,
+  };
+}
+
+/** Opengeni's own minters name their subject `<minter>:...`; anything else is `other`. */
+export function delegatedTokenMinter(subjectId: string): DelegatedTokenMinter {
+  const prefix = subjectId.split(":", 1)[0];
+  return (DELEGATED_TOKEN_MINTERS as readonly string[]).includes(prefix ?? "")
+    ? (prefix as DelegatedTokenMinter)
+    : "other";
+}
+
 const BEARER = /^Bearer ([^\s]{1,16384})$/;
 const USER_AGENT_PRODUCT =
   /^([A-Za-z][A-Za-z0-9._-]{0,47})(?:\/([0-9A-Za-z][0-9A-Za-z.+_-]{0,31}))?(?=[\s;(]|$)/;
 
 export async function rejectedCallerLogAttributes(
   headers: Headers,
-  delegationSecret: string | undefined,
+  delegationSecrets: VerificationSecrets | undefined,
 ): Promise<RejectedCallerAttributes> {
   const attributes: RejectedCallerAttributes = {};
   const product = USER_AGENT_PRODUCT.exec(headers.get("user-agent")?.trim() ?? "");
   if (product) attributes.callerAgent = product[2] ? `${product[1]}/${product[2]}` : product[1]!;
   const bearer = BEARER.exec(headers.get("authorization")?.trim() ?? "")?.[1];
   if (!bearer) return attributes;
-  const claims = delegationSecret
-    ? await signedDelegatedAccessTokenClaims(delegationSecret, bearer).catch(() => null)
-    : null;
+  const claims =
+    delegationSecrets && delegationSecrets.length > 0
+      ? await signedDelegatedAccessTokenClaims(delegationSecrets, bearer).catch(() => null)
+      : null;
   if (claims?.principalKind === "agent_attempt" && claims.sessionId && claims.attemptId) {
     attributes.callerCorrelationId = turnExecutionTelemetryKey(
       claims.workspaceId,

@@ -16,6 +16,7 @@ import { setActiveSandbox } from "./active-sandbox";
 import { nestedErrorRecords, nestedPostgresSqlState } from "./persistence-errors";
 import { registerSessionWorkflowWakeInTransaction } from "./session-control";
 import { endSessionRealtimeForPrivateTransitionInTransaction } from "./session-realtime";
+import { copySessionSecretRedactions } from "./session-secret-output-redactions";
 import {
   interruptSessionAttemptsForVisibilityChangeInTransaction,
   lockSessionForVisibilityWork,
@@ -936,6 +937,12 @@ export async function forkSessionContent(
           const result = rows[0];
           if (!result) throw new Error("Session fork returned no result");
           await carrySourceMachineToFork(scopedDb, accountId, input, result);
+          await copySessionSecretRedactions(scopedDb, {
+            accountId,
+            workspaceId: input.sourceWorkspaceId,
+            fromSessionId: input.sourceSessionId,
+            toSessionId: result.sessionId,
+          });
           await input.beforeCommit?.(scopedDb);
           return result;
         }
@@ -970,6 +977,14 @@ export async function forkSessionContent(
         const result = rows[0];
         if (!result) throw new Error("Session fork returned no result");
         await carrySourceMachineToFork(scopedDb, accountId, input, result);
+        // The fork's copied history and sandbox can show values the source
+        // resolved: hide them there too.
+        await copySessionSecretRedactions(scopedDb, {
+          accountId,
+          workspaceId: input.sourceWorkspaceId,
+          fromSessionId: input.sourceSessionId,
+          toSessionId: result.sessionId,
+        });
         await input.beforeCommit?.(scopedDb);
         return result;
       },

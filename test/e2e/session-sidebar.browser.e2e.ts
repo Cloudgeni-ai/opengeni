@@ -81,6 +81,10 @@ const group = (name: string) => page.getByRole("group", { name, exact: true });
 const rows = (folder: Locator) => folder.locator("a[data-session-row]");
 const showMore = (name: string, count = 4) =>
   group(name).getByRole("button", { name: `Show ${count} more sessions in ${name}`, exact: true });
+// Show less is not a visible control: it is in the context menu of a group's
+// Show more control and header (right-click, control-click or long-press).
+const showLessItem = () => page.getByRole("menuitem", { name: "Show less", exact: true });
+const groupHeader = (name: string) => group(name).locator("[aria-expanded]").first();
 
 async function waitForRows(name: string, count: number) {
   await page.waitForFunction(
@@ -241,6 +245,127 @@ test("disclosure follows four-row cursors through the final partial step", async
       }),
     ]),
   );
+}, 30_000);
+
+test("Show more reveals four new rows when the next chats are folded automation runs", async () => {
+  await page.goto(`${url}?scenario=automation-runs`);
+  // 140 runs of two automations fold into two rows; the person's chats are older.
+  await waitForRows("Default", 2);
+  const before = (await listCalls()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 6);
+  expect(await rows(group("Default")).nth(2).textContent()).toContain("Research conversation 1");
+  // Folded pages are read in larger steps, not one four-run request at a time.
+  const reads = (await listCalls()).slice(before);
+  expect(reads.length).toBeLessThanOrEqual(4);
+  expect(reads.slice(1).every((call) => call.options.limit === 50)).toBe(true);
+  await showMore("Default").click();
+  await waitForRows("Default", 10);
+  await capture("automation-runs-expanded");
+
+  expect(
+    await group("Default")
+      .getByRole("button", { name: /Show less/ })
+      .count(),
+  ).toBe(0);
+  await showMore("Default").click({ button: "right" });
+  await capture("automation-runs-show-less-menu");
+  await showLessItem().click();
+  await waitForRows("Default", 4);
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+  // The keyboard opens the same menu from the focused control.
+  await showMore("Default").focus();
+  await page.keyboard.press("Shift+F10");
+  await showLessItem().press("Enter");
+  await waitForRows("Default", 4);
+  // Focus returns to Show more once the menu's exit animation ends.
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Show 4 more sessions in Default",
+  );
+}, 30_000);
+
+test("Show less collapses a project the person expanded, also once every row is shown", async () => {
+  await openActive();
+  // Nothing to collapse yet: the header keeps the browser's own menu.
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect(await showMore("Website redesign").count()).toBe(0);
+  // With no Show more left, the header's context menu still collapses it.
+  await groupHeader("Website redesign").click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  // The loaded rows come back at once, without another read.
+  const before = (await listCalls()).length;
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect((await listCalls()).length).toBe(before);
+
+  // The project's actions menu offers it too.
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // On touch, a long-press opens the same menu.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  const box = (await groupHeader("Website redesign").boundingBox())!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true };
+  const point = { clientX: box.x + 20, clientY: box.y + box.height / 2 };
+  await groupHeader("Website redesign").dispatchEvent("pointerdown", { ...touch, ...point });
+  await showLessItem().waitFor();
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // A collapsed project shows none of its rows, so it offers no Show less.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  await groupHeader("Website redesign").click();
+  await group("Website redesign").locator('[aria-expanded="false"]').first().waitFor();
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await page.getByRole("menuitem", { name: /pin project/i }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await groupHeader("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+
+  // A described project's header keeps its description tooltip under the menu.
+  await groupHeader("Bugfixes").hover();
+  await page.getByRole("tooltip").filter({ hasText: "Fixes for reported bugs." }).first().waitFor();
+}, 30_000);
+
+test("ungrouped, Show less is in the Session view menu", async () => {
+  await openActive();
+  await selectView("Group by", "None");
+  const list = group("Sessions");
+  await rows(list).first().waitFor();
+  const shown = await rows(list).count();
+  const view = page.getByRole("button", { name: /^Session view/ });
+  await view.click();
+  await page.getByRole("menuitem", { name: "Archived", exact: true }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await list.getByRole("button", { name: /^Show \d+ more/ }).click();
+  await page.waitForFunction(
+    (count) =>
+      [...document.querySelectorAll('[role="group"][aria-label="Sessions"] a[data-session-row]')]
+        .length > count,
+    shown,
+  );
+  await view.click();
+  await showLessItem().click();
+  await waitForRows("Sessions", shown);
 }, 30_000);
 
 test("keyboard navigation follows only rendered rows and exhaustion restores folder focus", async () => {

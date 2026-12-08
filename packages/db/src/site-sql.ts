@@ -199,21 +199,6 @@ export async function setSiteSqlEnabled(
   });
 }
 
-/** The ids of a workspace's Sites that ever turned Site SQL on. */
-export async function listSiteSqlSiteIds(
-  db: Database,
-  scope: { accountId: string; workspaceId: string },
-): Promise<string[]> {
-  return withRlsContext(db, scope, async (tx) => {
-    const rows = await rawRows<{ site_id: string }>(
-      tx,
-      sql`select site_id from site_sql_databases where workspace_id = ${scope.workspaceId}
-        order by site_id`,
-    );
-    return rows.map((row) => row.site_id);
-  });
-}
-
 /**
  * Run `fn` holding the Site's database row lock, so migrations, rebuilds and
  * resets of one Site never interleave. The row must exist (Site SQL turned on

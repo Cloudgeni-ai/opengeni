@@ -988,7 +988,7 @@ describe("durable advisory work claims", () => {
     expect(routines).toHaveLength(5);
     for (const routine of routines) {
       expect(routine.securityDefiner).toBe(true);
-      expect(routine.settings).toContain("search_path=public, pg_catalog");
+      expect(routine.settings).toContain("search_path=public, pg_catalog, pg_temp");
     }
   });
 });

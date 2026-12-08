@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use compute_control::shrink::Shrinking;
 
 use super::support::{
-    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until,
+    Act, FakeHost, Fleet, OPERATOR_KEY, host_status, roomy, sandbox_status, until, value,
 };
 
 const GROUP: &str = "projects/p/zones/z/instanceGroupManagers/hosts";
@@ -57,6 +57,16 @@ struct Compute {
     /// The boot each instance's host last wrote to its guest attribute,
     /// by name; none written for one not named.
     boots: Mutex<HashMap<String, String>>,
+    /// When each instance was made (`creationTimestamp`), by name; not
+    /// said for one not named.
+    made: Mutex<HashMap<String, String>>,
+    /// The template the group makes instances from, if it names one.
+    template: Mutex<Option<String>>,
+    /// The template each instance was made from (`instance-template`
+    /// metadata), by name; none noted for one not named.
+    made_from: Mutex<HashMap<String, String>>,
+    /// Each instance's unique id, by name; none said for one not named.
+    ids: Mutex<HashMap<String, String>>,
 }
 
 impl Compute {
@@ -84,10 +94,14 @@ async fn token() -> Json<Value> {
 }
 
 async fn describe(State(compute): State<Arc<Compute>>) -> Json<Value> {
-    Json(json!({
+    let mut group = json!({
         "targetSize": compute.target_size.load(Ordering::SeqCst),
         "baseInstanceName": "hosts",
-    }))
+    });
+    if let Some(template) = compute.template.lock().unwrap().clone() {
+        group["instanceTemplate"] = template.into();
+    }
+    Json(group)
 }
 
 async fn group_action(
@@ -105,14 +119,19 @@ async fn group_action(
         "listManagedInstances" => {
             let instances = compute.instances.lock().unwrap().clone();
             let actions = compute.actions.lock().unwrap().clone();
+            let ids = compute.ids.lock().unwrap().clone();
             let managed: Vec<Value> = instances
                 .iter()
                 .map(|(name, status)| {
-                    json!({
+                    let mut managed = json!({
                         "instance": format!("https://compute.example/compute/v1/projects/p/zones/z/instances/{name}"),
                         "instanceStatus": status,
                         "currentAction": actions.get(name).map_or("NONE", String::as_str),
-                    })
+                    });
+                    if let Some(id) = ids.get(name) {
+                        managed["id"] = id.clone().into();
+                    }
+                    managed
                 })
                 .collect();
             Json(json!({ "managedInstances": managed })).into_response()
@@ -152,8 +171,22 @@ async fn instance(State(compute): State<Arc<Compute>>, Path(name): Path<String>)
     if let Some(slow) = slow {
         tokio::time::sleep(slow).await;
     }
+    let made = compute.made.lock().unwrap().get(&name).cloned();
     match status {
-        Some(status) => Json(json!({ "name": name, "status": status })).into_response(),
+        Some(status) => {
+            let mut instance = json!({ "name": name, "status": status });
+            if let Some(made) = made {
+                instance["creationTimestamp"] = made.into();
+            }
+            if let Some(id) = compute.ids.lock().unwrap().get(&name) {
+                instance["id"] = id.clone().into();
+            }
+            if let Some(from) = compute.made_from.lock().unwrap().get(&name) {
+                instance["metadata"] =
+                    json!({ "items": [{ "key": "instance-template", "value": from }] });
+            }
+            Json(instance).into_response()
+        }
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1324,7 +1357,318 @@ const SHRINKING: Shrinking = Shrinking {
     drain_within: Duration::from_secs(60),
     adopt_after: None,
     quiet: Duration::from_secs(1),
+    rotate_after: None,
 };
+
+/// Rotating hosts made before 2026, and shrinking for spare only after
+/// longer than a test runs.
+const ROTATING: Shrinking = Shrinking {
+    after: Duration::from_secs(3600),
+    rotate_after: Some(Duration::from_secs(24 * 3600)),
+    ..SHRINKING
+};
+/// Long past [`ROTATING`]'s age, and not yet made.
+const OLD: &str = "2025-11-01T00:56:04.154-07:00";
+const NEW: &str = "2100-01-01T00:00:00.000-08:00";
+
+/// A host past the group's age is replaced, keeping its sandbox's
+/// programs: a group that can spare it drains it at once (no shrink period
+/// and no growth) and removes it; the younger hosts stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_past_its_age_that_the_group_can_spare_is_drained_and_removed() {
+    let (fleet, compute) = fleet_full(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        |compute| {
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), OLD.to_owned()),
+                ("hosts-e5f6".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let others = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-e5f6").await,
+    ];
+    let old = fleet.host("hosts-c3d4").await;
+    until(
+        Duration::from_secs(20),
+        "the old host is removed",
+        async || compute.asked().contains(&"remove hosts-c3d4".to_owned()),
+    )
+    .await;
+    let asked = compute.asked();
+    assert!(
+        !asked.iter().any(|asked| asked.starts_with("resize")),
+        "{asked:?}"
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("remove"))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    drop((others, old));
+    // The leader counts it once the group has taken the removal.
+    until(
+        Duration::from_secs(10),
+        "the rotation is counted",
+        async || {
+            value(
+                &fleet.scrape().await,
+                "compute_fleet_rotation_removals_total",
+            ) == Some(1.0)
+        },
+    )
+    .await;
+}
+
+/// A host past the group's age that the group cannot spare (here it is the
+/// group's only host, at its minimum) is replaced first: the group grows
+/// by one, and the old host is drained and removed only once the new one
+/// has registered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_the_group_cannot_spare_is_replaced_before_it_goes() {
+    let (fleet, compute) = fleet_full(
+        &[("hosts-a1b2", "RUNNING")],
+        |compute| {
+            compute
+                .made
+                .lock()
+                .unwrap()
+                .insert("hosts-a1b2".to_owned(), OLD.to_owned());
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let _old = fleet.host("hosts-a1b2").await;
+    until(
+        Duration::from_secs(20),
+        "the group grows by one",
+        async || compute.asked().contains(&"resize 2".to_owned()),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asked = compute.asked();
+    assert!(
+        !asked.iter().any(|asked| asked.starts_with("remove")),
+        "nothing goes before its replacement registers: {asked:?}"
+    );
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("resize"))
+            .count(),
+        1,
+        "grown once, while the new host boots: {asked:?}"
+    );
+    // The group makes the new instance, and its host registers.
+    compute
+        .made
+        .lock()
+        .unwrap()
+        .insert("hosts-n3w0".to_owned(), NEW.to_owned());
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-n3w0".to_owned(), "RUNNING".to_owned());
+    let _new = fleet.host("hosts-n3w0").await;
+    until(
+        Duration::from_secs(20),
+        "the old host is removed",
+        async || compute.asked().contains(&"remove hosts-a1b2".to_owned()),
+    )
+    .await;
+    let asked = compute.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("resize"))
+            .count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(
+        !asked.contains(&"remove hosts-n3w0".to_owned()),
+        "{asked:?}"
+    );
+}
+
+/// A host made from an older template than the group's (as after a new
+/// bundle) is replaced however young, once rotation is on; a host of the
+/// group's template stays, and so does one the group is refreshing, which
+/// a refresh that needs a restart leaves listed for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_of_an_older_template_is_replaced_however_young() {
+    let (fleet, compute) = fleet_full(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        |compute| {
+            *compute.template.lock().unwrap() = Some(
+                "https://compute.example/compute/v1/projects/p/global/instanceTemplates/hosts-2"
+                    .to_owned(),
+            );
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+                ("hosts-e5f6".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            *compute.made_from.lock().unwrap() = [
+                (
+                    "hosts-a1b2".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-2".to_owned(),
+                ),
+                (
+                    "hosts-c3d4".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-1".to_owned(),
+                ),
+                (
+                    "hosts-e5f6".to_owned(),
+                    "projects/1038/global/instanceTemplates/hosts-2".to_owned(),
+                ),
+            ]
+            .into();
+            compute
+                .actions
+                .lock()
+                .unwrap()
+                .insert("hosts-c3d4".to_owned(), "REFRESHING".to_owned());
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let _hosts = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-c3d4").await,
+        fleet.host("hosts-e5f6").await,
+    ];
+    until(
+        Duration::from_secs(20),
+        "the host of the older template is removed",
+        async || compute.asked().contains(&"remove hosts-c3d4".to_owned()),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let asked = compute.asked();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|asked| asked.starts_with("remove"))
+            .count(),
+        1,
+        "the hosts of the group's template stay: {asked:?}"
+    );
+}
+
+/// Reading when the group's instances were made, for rotation, holds up
+/// nothing the leader watches: a host that lapses while one of those reads
+/// hangs, holding no sandbox, is reset and given up on as soon as its
+/// lease allows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_read_of_an_instances_age_holds_up_no_recovery() {
+    let (fleet, compute) = fleet_full(
+        &[("hosts-a1b2", "RUNNING"), ("hosts-c3d4", "RUNNING")],
+        |compute| {
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            // The leader's first read of hosts-a1b2's age hangs.
+            compute
+                .slow_reads
+                .lock()
+                .unwrap()
+                .insert("hosts-a1b2".into(), Duration::from_secs(25));
+        },
+        Duration::from_secs(60),
+        Some(ROTATING),
+    )
+    .await;
+    let _hanging = fleet.host("hosts-a1b2").await;
+    let empty = fleet.host("hosts-c3d4").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    empty.renewing(false);
+    until(
+        past_lapse(&fleet) + Duration::from_secs(2),
+        "the empty host is reset and given up on",
+        async || reset(&compute, "hosts-c3d4") && !counted(&fleet, &empty).await,
+    )
+    .await;
+}
+
+/// What the leader read of an instance holds for that instance only: once
+/// the group lists one under the same name with another id (it made it
+/// again), the leader reads its age at once rather than going by the one
+/// before's for up to an hour; here the cloud says the new one is old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instance_listed_under_another_id_is_read_again_at_once() {
+    let (fleet, compute) = fleet_full(
+        &[("hosts-a1b2", "RUNNING"), ("hosts-c3d4", "RUNNING")],
+        |compute| {
+            *compute.made.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), NEW.to_owned()),
+                ("hosts-c3d4".to_owned(), NEW.to_owned()),
+            ]
+            .into();
+            *compute.ids.lock().unwrap() = [
+                ("hosts-a1b2".to_owned(), "1".to_owned()),
+                ("hosts-c3d4".to_owned(), "2".to_owned()),
+            ]
+            .into();
+        },
+        Duration::ZERO,
+        Some(ROTATING),
+    )
+    .await;
+    let _hosts = [
+        fleet.host("hosts-a1b2").await,
+        fleet.host("hosts-c3d4").await,
+    ];
+    // Read as young; then listed under another id, and old.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        !compute
+            .asked()
+            .iter()
+            .any(|asked| asked.starts_with("remove")),
+        "{:?}",
+        compute.asked()
+    );
+    compute
+        .made
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), OLD.to_owned());
+    compute
+        .ids
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), "3".to_owned());
+    until(
+        Duration::from_secs(20),
+        "the instance made again, and old, is removed",
+        async || compute.asked().contains(&"remove hosts-a1b2".to_owned()),
+    )
+    .await;
+}
 
 /// A group with more spare than it needs, for long enough, loses its
 /// roomiest host: the leader drains it, putting its idle sandbox to sleep
@@ -1471,4 +1815,161 @@ async fn a_host_whose_sandbox_stays_in_use_is_not_removed() {
         !asked.iter().any(|asked| asked.starts_with("remove")),
         "{asked:?}"
     );
+}
+
+/// A sandbox given to a host by an adopt that never landed (the host
+/// failed it, or an older controller left it owned after a refusal) does
+/// not hold up that host's drain: the host holds nothing of it, so the
+/// drain clears its owner and the host is removed. Before, the drain
+/// counted it as left for as long as it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_owning_a_sandbox_it_never_took_is_still_drained_and_removed() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        // Long enough before a drain for the move below to go first.
+        Shrinking {
+            after: Duration::from_secs(3),
+            ..SHRINKING
+        },
+    )
+    .await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let first = FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await;
+    fleet.sees(&first).await;
+    let sandbox = fleet.create(json!({})).await;
+    let id = super::support::id(&sandbox);
+    assert!(first.holds(id).is_some());
+    let outgoing = fleet.host("hosts-a1b2").await;
+    // It fails the adopt, and the move's hand-off to undo it too, as an
+    // older controller's move left such a row.
+    outgoing.behave(|envelope| match envelope.request {
+        compute_protocol::host::Request::Adopt { .. }
+        | compute_protocol::host::Request::HandOff { .. } => {
+            Act::Reply(compute_protocol::host::Reply::Error {
+                code: compute_protocol::host::ErrorCode::Broken,
+                message: "failed".into(),
+            })
+        }
+        _ => Act::Ordinary,
+    });
+    let (status, failed) = fleet
+        .post(
+            &format!("/v1/sandboxes/{sandbox}/move"),
+            json!({ "to": "hosts-a1b2" }),
+        )
+        .await;
+    assert_ne!(status, 200, "{failed}");
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert_eq!(row["host"], "hosts-a1b2", "owned, never landed: {row}");
+    assert_eq!(outgoing.holds(id), None);
+    outgoing.behave(|_| Act::Ordinary);
+    let _other = FakeHost::start(&fleet, "hosts-e5f6", fuller).await;
+
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
+    assert!(row["host"].is_null(), "{row}");
+    let (status, woken) = fleet
+        .post(&format!("/v1/sandboxes/{sandbox}/wake"), json!({}))
+        .await;
+    assert_eq!(status, 200, "{woken}");
+    assert_ne!(woken["host"], "hosts-a1b2", "{woken}");
+}
+
+/// A host the leader removes stops renewing as its machine shuts down on
+/// its way to being deleted. That is planned, so while the leader fences
+/// it (the fence waits for the instance to stop or go) its renewal age is
+/// not reported, and an alert on that age does not page for a removal.
+/// Before, the drained, empty host read as unreachable for as long as
+/// its fence waited (staging, 5 Dec 2026). A host the group keeps is
+/// reported as before, and the removed one is given up as removed once
+/// its instance is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_the_leader_removed_does_not_read_as_unreachable_while_it_goes() {
+    let (fleet, compute) = fleet_shrinking(
+        &[
+            ("hosts-a1b2", "RUNNING"),
+            ("hosts-c3d4", "RUNNING"),
+            ("hosts-e5f6", "RUNNING"),
+        ],
+        SHRINKING,
+    )
+    .await;
+    let outgoing = fleet.host("hosts-a1b2").await;
+    let fuller = Capacity {
+        memory_free_mib: 60 * 1024,
+        ..roomy()
+    };
+    let others = [
+        FakeHost::start(&fleet, "hosts-c3d4", fuller.clone()).await,
+        FakeHost::start(&fleet, "hosts-e5f6", fuller).await,
+    ];
+    until(Duration::from_secs(20), "the host is removed", async || {
+        compute.asked().contains(&"remove hosts-a1b2".to_owned())
+    })
+    .await;
+    // Its machine shuts down: its agent stops renewing, and its instance
+    // stops on its way to being deleted, which the fence waits out.
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-a1b2".to_owned(), "STOPPING".to_owned());
+    outgoing.renewing(false);
+    // One of the group it keeps falls silent too, and is reported.
+    others[0].renewing(false);
+    let age = |text: &str, name: &str| {
+        value(
+            text,
+            &format!("compute_fleet_host_renewal_age_seconds{{host_name=\"{name}\"}}"),
+        )
+    };
+    tokio::time::sleep(fleet.terms.term / 2).await;
+    let text = fleet.scrape().await;
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+    assert!(
+        age(&text, "hosts-c3d4").is_some_and(|age| age > 0.5),
+        "{text}"
+    );
+    assert!(age(&text, "hosts-e5f6").is_some(), "{text}");
+
+    // Past its lapse it is still not given up on, as its fence waits for
+    // the instance, and still not reported.
+    tokio::time::sleep(past_lapse(&fleet)).await;
+    let text = fleet.scrape().await;
+    assert!(counted(&fleet, &outgoing).await, "its fence waits");
+    assert!(
+        text.contains("compute_fleet_host_info{host_name=\"hosts-a1b2\",state=\"draining\""),
+        "{text}"
+    );
+    assert_eq!(age(&text, "hosts-a1b2"), None, "{text}");
+
+    // Once its instance is gone, the leader gives it up as removed.
+    compute.instances.lock().unwrap().remove("hosts-a1b2");
+    until(
+        Duration::from_secs(10),
+        "the host is given up",
+        async || !counted(&fleet, &outgoing).await,
+    )
+    .await;
+    until(
+        Duration::from_secs(10),
+        "the host counts as removed",
+        async || {
+            value(
+                &fleet.scrape().await,
+                "compute_control_hosts_given_up_total{cause=\"removed\"}",
+            ) == Some(1.0)
+        },
+    )
+    .await;
 }

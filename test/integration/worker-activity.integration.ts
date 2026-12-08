@@ -512,6 +512,7 @@ describe("worker activities integration", () => {
       cacheToolsList: false,
       requireApproval: false,
       headers: { Authorization: "Bearer run-secret" },
+      origin: "customer",
     });
   });
 
@@ -636,6 +637,7 @@ describe("worker activities integration", () => {
       requireApproval: false,
       connectionRef,
       headers: {},
+      origin: "customer",
     });
   });
 
@@ -1806,6 +1808,10 @@ describe("worker activities integration", () => {
       quotaScope: "daily",
       detail: `429 ${providerMessage}`,
       usage: ZERO_TURN_USAGE,
+      // The deployment pays for this model, and the failure stopped the chat,
+      // so it needs a person (docs/goals.md, "Failed automatic continuations").
+      failureOrigin: "platform",
+      recoveryHint: "user",
     });
     expect((await getSession(dbClient.db, grant.workspaceId, session.id))?.status).toBe("failed");
     const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id, 10);
@@ -2720,7 +2726,7 @@ describe("worker activities integration", () => {
       expect(environment.GH_TOKEN).toBeUndefined();
       expect(environment.GITHUB_TOKEN).toBeUndefined();
       expect(environment.GIT_ASKPASS).toBe("/workspace/.opengeni/askpass");
-      expect(environment.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+      expect(environment.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
       // Commit identity is per repository (written into its local git config),
       // never sandbox-wide env, so App and personal repositories can share a box.
       expect(environment.GIT_AUTHOR_NAME).toBeUndefined();
@@ -2812,7 +2818,7 @@ describe("worker activities integration", () => {
     ).toBe(false);
     expect(
       String(sandboxExecCalls[tokenSeed]?.cmd).includes(
-        "OPENGENI_CODEMODE_TOKEN_FILE='/workspace/.opengeni/codemode-tokens/",
+        "OPENGENI_CODEMODE_TOKEN_FILE='/tmp/opengeni-credentials/codemode-tokens/",
       ),
     ).toBe(true);
     const launchers = sandboxExecCalls.flatMap(({ cmd }, index) =>

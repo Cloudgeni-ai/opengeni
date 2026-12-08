@@ -39,9 +39,21 @@ export const NO_WAKE_HEADER = "Opengeni-No-Wake";
 /** The header of the empty reply a compute host gives a no-wake request it
  * did not hand to the agent: "asleep" (the sandbox is not running), "away"
  * (the agent does not hold the subscription) or "busy" (too many requests
- * outstanding). Only the host says it; it strips it from anything the agent
- * publishes. */
+ * outstanding). It also answers "full" to an ANSWER_IF_FULL_HEADER request
+ * whose sandbox it has no room to wake. Only the host says it; it strips it
+ * from anything the agent publishes. */
 export const AGENT_UNANSWERED_HEADER = "Opengeni-Agent-Unanswered";
+
+/** Asks a compute host to answer at once, "full", a request whose sandbox it
+ * has no room to wake, rather than hold it until the sandbox runs. Such a
+ * request never reached the agent, so it is resent like a "no responders",
+ * after the wake hook asks the control service to wake the sandbox, which
+ * places it on a host with room (ADR 38). Sent only by a request that has
+ * that hook; older hosts ignore it and hold the request as before. */
+export const ANSWER_IF_FULL_HEADER = "Opengeni-Answer-If-Full";
+
+/** Longest pause between resends a host keeps answering "full". */
+const HOST_FULL_MAX_DELAY_MS = 2_000;
 
 /** The link that carried a request to its agent ended before the answer
  * came back. The request may have been delivered, so it is never "never
@@ -56,6 +68,20 @@ export class AgentLinkLostError extends Error {
 
 function linkLost(reply: { data: Uint8Array; headers?: { get(name: string): string } }): boolean {
   return reply.data.byteLength === 0 && reply.headers?.get(AGENT_LINK_LOST_HEADER) === "1";
+}
+
+function hostFull(reply: { data: Uint8Array; headers?: { get(name: string): string } }): boolean {
+  return reply.data.byteLength === 0 && reply.headers?.get(AGENT_UNANSWERED_HEADER) === "full";
+}
+
+/** The host had no room to wake the request's sandbox and never handed this
+ * copy on. It reads as "no responders" (code 503): never sent, so the wake
+ * hook runs and the same delivery is sent again. */
+function hostFullError(): Error {
+  return Object.assign(new Error("the sandbox's host has no room to wake it"), {
+    code: "503",
+    hostFull: true,
+  });
 }
 
 type Token = { id: string; receivedAt: number; usableUntil: number };
@@ -118,7 +144,10 @@ export class ControlReplyRecovery {
     private readonly retryDelayMs = 250,
     /** Called on each "no responders" with the request's own subject, before
      * the same delivery is retried. It may act to bring the responder back (a
-     * sleeping sandbox is woken); false or a throw stops retrying at once. */
+     * sleeping sandbox is woken); false or a throw stops retrying at once.
+     * Its requests also ask a compute host to answer at once when it has no
+     * room to wake the sandbox (ANSWER_IF_FULL_HEADER); that answer is
+     * handled the same way. */
     private readonly onNoResponders?: (subject: string) => Promise<boolean>,
   ) {}
 
@@ -354,11 +383,15 @@ export class ControlReplyRecovery {
     connectionCurrent?: () => Promise<boolean>,
   ): ReturnType<NatsRequestConnection["request"]> {
     let uncertain: unknown;
+    // Only a request that can wake its sandbox elsewhere asks to be told.
+    const headers = this.onNoResponders ? { [ANSWER_IF_FULL_HEADER]: "1" } : undefined;
+    let fullDelayMs = this.retryDelayMs;
     for (;;) {
       const remainingMs = deadline - performance.now();
       if (remainingMs <= 0) {
         throw uncertain ?? Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
       }
+      let delayMs = this.retryDelayMs;
       try {
         return await attempt(
           conn,
@@ -367,6 +400,7 @@ export class ControlReplyRecovery {
           Math.max(1, Math.min(timeoutMs, remainingMs)),
           connectionCurrent,
           readySubject,
+          headers,
         );
       } catch (error) {
         // Replaced while this attempt waited: it may have reached the old agent.
@@ -382,22 +416,31 @@ export class ControlReplyRecovery {
         // ambiguity across retries so the caller cannot classify this as a
         // never-sent mutation and mint another delivery after the journal expires.
         if ((error as { code?: string }).code !== "503") uncertain ??= error;
+        // A host that keeps answering "full" is asked less often while its
+        // sandbox is moved, rather than four times a second, but never so
+        // late that the window's last try is skipped.
+        if ((error as { hostFull?: unknown }).hostFull === true) {
+          const leftMs = deadline - performance.now() - this.retryDelayMs;
+          delayMs = Math.max(this.retryDelayMs, Math.min(fullDelayMs, leftMs));
+          fullDelayMs = Math.min(HOST_FULL_MAX_DELAY_MS, fullDelayMs * 2);
+        } else {
+          fullDelayMs = this.retryDelayMs;
+        }
         // Another process holds the connection: stop retrying this subject.
         if (connectionCurrent && !(await connectionCurrent().catch(() => true))) {
           throw new ControlConnectionReplacedError(uncertain === undefined);
         }
         // The window is spent, so callers do not wait it again.
-        if (performance.now() + this.retryDelayMs >= deadline)
-          throw uncertain ?? windowExhausted(error);
+        if (performance.now() + delayMs >= deadline) throw uncertain ?? windowExhausted(error);
         if ((error as { code?: string }).code === "503" && this.onNoResponders) {
           const keepTrying = await this.onNoResponders(target).catch(() => false);
           // A refusal that came only once the hook had spent the window
           // still spent it.
-          const spent = performance.now() + this.retryDelayMs >= deadline;
+          const spent = performance.now() + delayMs >= deadline;
           if (!keepTrying) throw uncertain ?? (spent ? windowExhausted(error) : error);
           if (spent) throw uncertain ?? windowExhausted(error);
         }
-        await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs));
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
       }
     }
   }
@@ -407,7 +450,9 @@ export class ControlReplyRecovery {
  * agent connection its subject names is replaced, however long a host holds
  * the request: the caller stops waiting on the old process. It also ends when
  * the link that carried it ends (AgentLinkLostError). The attempt was
- * published, so it may have reached that agent: never "never sent". */
+ * published, so it may have reached that agent: never "never sent". A host's
+ * "full" answer is never sent, unless the transport also sent an earlier
+ * copy that answer does not speak for. */
 async function attempt(
   conn: NatsRequestConnection,
   subject: string,
@@ -416,9 +461,22 @@ async function attempt(
   connectionCurrent: (() => Promise<boolean>) | undefined,
   /** The agent's reconnect notification: the same delivery is resent on it. */
   resendOn?: string,
+  headers?: Record<string, string>,
 ): ReturnType<NatsRequestConnection["request"]> {
-  const reply = await awaitReply(conn, subject, payload, timeout, connectionCurrent, resendOn);
+  const reply = await awaitReply(
+    conn,
+    subject,
+    payload,
+    timeout,
+    connectionCurrent,
+    resendOn,
+    headers,
+  );
   if (linkLost(reply)) throw new AgentLinkLostError();
+  if (headers && hostFull(reply)) {
+    if (!reply.resent) throw hostFullError();
+    throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT", cause: hostFullError() });
+  }
   return reply;
 }
 
@@ -429,8 +487,13 @@ async function awaitReply(
   timeout: number,
   connectionCurrent: (() => Promise<boolean>) | undefined,
   resendOn: string | undefined,
+  headers: Record<string, string> | undefined,
 ): ReturnType<NatsRequestConnection["request"]> {
-  const reply = conn.request(subject, payload, { timeout, ...(resendOn ? { resendOn } : {}) });
+  const reply = conn.request(subject, payload, {
+    timeout,
+    ...(resendOn ? { resendOn } : {}),
+    ...(headers ? { headers } : {}),
+  });
   if (!connectionCurrent) return await reply;
   let done = false;
   let timer: ReturnType<typeof setTimeout> | undefined;

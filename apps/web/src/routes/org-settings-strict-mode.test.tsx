@@ -21,8 +21,6 @@ import { previewPlan, previewPlans } from "@/dev/subscription-plans-preview";
 
 const accountId = "account-strict";
 const workspaceId = "workspace-strict";
-const otherAccountId = "account-other";
-const otherWorkspaceId = "workspace-other";
 const timestamp = "2026-08-20T10:00:00.000Z";
 const toastError = mock((_message: string) => undefined);
 const toastSuccess = mock((_message: string, _options?: unknown) => undefined);
@@ -116,29 +114,13 @@ const listCompanyProfile = mock(async (_workspaceId: string, _options: { limit: 
   activationEvents: [],
   nextAfterRevision: null,
 }));
-const defaultGetCompanyProfileAgentPolicy = async (
-  _workspaceId: string,
-): Promise<CompanyProfileAgentPolicy> => ({
-  organizationId: accountId,
-  mode: "suggest" as const,
-  version: 0,
-  updatedAt: timestamp,
-});
-const getCompanyProfileAgentPolicy = mock(defaultGetCompanyProfileAgentPolicy);
-const updateCompanyProfileAgentPolicy = mock(
-  async (
-    _workspaceId: string,
-    _request: {
-      mode: "off" | "suggest" | "automatic";
-      expectedVersion: number;
-      operationId: string;
-    },
-  ) => ({
+// The retired organization identity: nothing in organization settings reads it.
+const getCompanyProfileAgentPolicy = mock(
+  async (_workspaceId: string): Promise<CompanyProfileAgentPolicy> => ({
     organizationId: accountId,
-    mode: "automatic" as const,
-    version: 1,
+    mode: "suggest" as const,
+    version: 0,
     updatedAt: timestamp,
-    changed: true,
   }),
 );
 const getWorkspaceModelCatalog = mock(async (_workspaceId: string) => ({ models: [] }));
@@ -191,7 +173,6 @@ const context = {
     deleteOrganizationApiKey,
     listCompanyProfile,
     getCompanyProfileAgentPolicy,
-    updateCompanyProfileAgentPolicy,
     getWorkspaceModelCatalog,
     getOrganizationAdministrationOverview,
     listOrganizationMcpConnections,
@@ -280,8 +261,8 @@ mock.module("@tanstack/react-router", () => ({
   },
 }));
 mock.module("@/lib/analytics", () => ({ ...AnalyticsModule, captureAnalyticsEvent }));
-// The identity editor renders its form in place while open, independent of
-// Radix portal mounting.
+// A dialog renders its form in place while open, independent of Radix portal
+// mounting.
 mock.module("@opengeni/react/ui/form-dialog", () => ({
   ...FormDialogModule,
   FormDialog: ({
@@ -536,9 +517,9 @@ describe("organization billing StrictMode ownership", () => {
     expect(container.querySelector('input[name="credit-amount"]')?.getAttribute("aria-label")).toBe(
       "Amount to add (USD)",
     );
-    // Usage moved to Organization > Insights; Billing links there and reads no usage.
+    // Billing links to where credits went and reads no usage itself.
     expect(getOrganizationUsageSummary).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("Open Insights");
+    expect(container.textContent).toContain("Where credits went");
     expect(useBillingUsage).not.toHaveBeenCalled();
     expect(container.textContent).toContain("Payment details");
     expect(listBillingReceipts).toHaveBeenCalledWith({ accountId, limit: 10 });
@@ -603,182 +584,28 @@ describe("organization billing StrictMode ownership", () => {
     container.remove();
   });
 
-  test("General holds the identity and sets its agent policy in place; old identity links land there", async () => {
+  test("an old identity link opens General, with no company profile left to read", async () => {
+    listCompanyProfile.mockClear();
     getCompanyProfileAgentPolicy.mockClear();
-    updateCompanyProfileAgentPolicy.mockClear();
-    navigate.mockClear();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    await act(async () => {
-      root.render(
-        <StrictMode>
-          <OrgSettingsRoute workspaceId={workspaceId} section="identity" />
-        </StrictMode>,
-      );
-    });
-    await flush();
-
-    expect(getCompanyProfileAgentPolicy.mock.calls.length).toBeGreaterThanOrEqual(1);
-    expect(container.querySelector("h1")?.textContent).toBe("General");
-    expect(
-      Array.from(container.querySelectorAll("h2")).map((heading) => heading.textContent?.trim()),
-    ).toEqual(expect.arrayContaining(["Identity and mission", "Agent changes", "Documents"]));
-    expect(container.textContent).toContain("Organization documents");
-    expect(container.textContent).not.toContain("Company");
-    // One vocabulary: `suggest` reads as Review first, never "Require approval".
-    expect(container.textContent).toContain("Review first");
-    expect(container.textContent).not.toContain("Require approval");
-    // The mode changes right here, with no detour through Agent learning.
-    const off = [...container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
-      (element) => element.textContent?.trim() === "Off",
-    );
-    if (!off) throw new Error("Missing Off mode");
-    await act(async () => {
-      off.click();
-      await Promise.resolve();
-    });
-    await flush();
-    expect(updateCompanyProfileAgentPolicy).toHaveBeenCalledWith(
-      workspaceId,
-      expect.objectContaining({ mode: "off", expectedVersion: 0 }),
-    );
-    expect(navigate).not.toHaveBeenCalledWith(
-      expect.objectContaining({ search: { section: "learning" } }),
-    );
-
-    await act(async () => root.unmount());
-    container.remove();
-  });
-
-  test("Organization documents opens Knowledge filtered to the organization", async () => {
-    navigate.mockClear();
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
     try {
       await act(async () => {
-        root.render(<OrgSettingsRoute workspaceId={workspaceId} section="identity" />);
+        root.render(
+          <StrictMode>
+            <OrgSettingsRoute workspaceId={workspaceId} section="identity" />
+          </StrictMode>,
+        );
       });
       await flush();
-      const row = [
-        ...container.querySelectorAll<HTMLElement>("[data-slot=setting-nav-row] > *"),
-      ].find((element) => element.textContent?.includes("Organization documents"));
-      if (!row) throw new Error("Missing Organization documents row");
-      await act(async () => {
-        row.click();
-        await Promise.resolve();
-      });
-      expect(navigate).toHaveBeenCalledWith({
-        to: "/workspaces/$workspaceId/state",
-        params: { workspaceId },
-        search: { scope: "organization" },
-      });
+      expect(container.querySelector("h1")?.textContent).toBe("General");
+      expect(container.textContent).not.toContain("Identity and mission");
+      expect(listCompanyProfile).not.toHaveBeenCalled();
+      expect(getCompanyProfileAgentPolicy).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       container.remove();
-    }
-  });
-
-  test("discards an old organization policy load after the route identity changes", async () => {
-    getCompanyProfileAgentPolicy.mockClear();
-    updateCompanyProfileAgentPolicy.mockClear();
-    let resolveOldPolicy!: (value: CompanyProfileAgentPolicy) => void;
-    const oldPolicy = new Promise<CompanyProfileAgentPolicy>((resolve) => {
-      resolveOldPolicy = resolve;
-    });
-    getCompanyProfileAgentPolicy.mockImplementation(async (seenWorkspaceId) => {
-      if (seenWorkspaceId === workspaceId) return await oldPolicy;
-      return {
-        organizationId: otherAccountId,
-        mode: "automatic",
-        version: 7,
-        updatedAt: timestamp,
-      };
-    });
-
-    const workspace = context.workspaces[0]!;
-    const grant = context.accessContext.accountGrants[0]!;
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    try {
-      await act(async () => {
-        root.render(<OrgSettingsRoute workspaceId={workspaceId} section="identity" />);
-      });
-      await flush();
-      expect(getCompanyProfileAgentPolicy).toHaveBeenCalledWith(workspaceId);
-
-      workspace.id = otherWorkspaceId;
-      workspace.accountId = otherAccountId;
-      grant.accountId = otherAccountId;
-      context.accessContext.defaultAccountId = otherAccountId;
-      context.accessContext.defaultWorkspaceId = otherWorkspaceId;
-      await act(async () => {
-        root.render(<OrgSettingsRoute workspaceId={otherWorkspaceId} section="identity" />);
-      });
-      await flush();
-
-      const shownMode = () =>
-        container
-          .querySelector<HTMLElement>('[role="radio"][aria-checked="true"]')
-          ?.textContent?.trim();
-      expect(shownMode()).toBe("Automatic");
-
-      await act(async () =>
-        resolveOldPolicy({
-          organizationId: accountId,
-          mode: "suggest",
-          version: 0,
-          updatedAt: timestamp,
-        }),
-      );
-      await flush();
-      expect(shownMode()).toBe("Automatic");
-    } finally {
-      getCompanyProfileAgentPolicy.mockImplementation(defaultGetCompanyProfileAgentPolicy);
-      workspace.id = workspaceId;
-      workspace.accountId = accountId;
-      grant.accountId = accountId;
-      context.accessContext.defaultAccountId = accountId;
-      context.accessContext.defaultWorkspaceId = workspaceId;
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("an organization admin loads the agent identity policy; a member does not", async () => {
-    for (const role of ["admin", "member"] as const) {
-      getCompanyProfileAgentPolicy.mockClear();
-      accountRole = role;
-      const container = document.createElement("div");
-      document.body.appendChild(container);
-      const root = createRoot(container);
-      try {
-        await act(async () => {
-          root.render(
-            <StrictMode>
-              <OrgSettingsRoute workspaceId={workspaceId} section="identity" />
-            </StrictMode>,
-          );
-        });
-        await flush();
-
-        if (role === "admin") {
-          expect(getCompanyProfileAgentPolicy).toHaveBeenCalled();
-          expect(container.textContent).toContain("Agent changes");
-        } else {
-          expect(getCompanyProfileAgentPolicy).not.toHaveBeenCalled();
-          expect(container.textContent).not.toContain("Agent changes");
-          expect(container.textContent).toContain("Organization identity is read-only for you.");
-        }
-      } finally {
-        accountRole = "owner";
-        await act(async () => root.unmount());
-        container.remove();
-      }
     }
   });
 
@@ -833,68 +660,6 @@ describe("organization billing StrictMode ownership", () => {
     } finally {
       context.clientConfig.auth.mode = priorMode;
       accountPermissionsOverride = null;
-      await act(async () => root.unmount());
-      container.remove();
-    }
-  });
-
-  test("an owner opens the identity editor from Identity, filled with the current text", async () => {
-    listCompanyProfile.mockImplementation(
-      async () =>
-        ({
-          current: {
-            accountId,
-            revisionId: "00000000-0000-4000-8000-000000000007",
-            revision: 3,
-            contentHash: "a".repeat(64),
-            activationVersion: 4,
-            activatedAt: timestamp,
-          },
-          activeRevision: {
-            profile: {
-              identity: "A small bakery tools team.",
-              mission: "Local bakeries should thrive.",
-              products: [],
-              customers: [],
-              goals: [],
-              constraints: [],
-            },
-          },
-          revisions: [],
-          activationEvents: [],
-          nextAfterRevision: null,
-        }) as never,
-    );
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    try {
-      await act(async () => {
-        root.render(<OrgSettingsRoute workspaceId={workspaceId} section="identity" />);
-      });
-      await flush();
-      expect(container.textContent).toContain("A small bakery tools team.");
-      await act(async () => button(container, "Edit").click());
-      await flush();
-      const dialog = container.querySelector<HTMLElement>('[role="dialog"]');
-      if (!dialog) throw new Error("Missing edit dialog");
-      expect(dialog.textContent).toContain("Edit identity and mission");
-      expect(
-        dialog.querySelector<HTMLTextAreaElement>('textarea[name="organization-identity"]')!.value,
-      ).toBe("A small bakery tools team.");
-      expect(
-        dialog.querySelector<HTMLTextAreaElement>('textarea[name="organization-mission"]')!.value,
-      ).toBe("Local bakeries should thrive.");
-      // Nothing changed yet, so there is nothing to save.
-      expect(button(dialog, "Save").disabled).toBe(true);
-    } finally {
-      listCompanyProfile.mockImplementation(async () => ({
-        current: null,
-        activeRevision: null,
-        revisions: [],
-        activationEvents: [],
-        nextAfterRevision: null,
-      }));
       await act(async () => root.unmount());
       container.remove();
     }

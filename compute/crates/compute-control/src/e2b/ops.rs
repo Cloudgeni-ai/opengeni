@@ -108,6 +108,11 @@ pub async fn create<S: Store>(
         .as_ref()
         .and_then(|network| network.allow_public_traffic)
         .unwrap_or(true);
+    // A new fleet's image of this name may still be being built: wait for
+    // it before the sandbox is recorded, so the wait never counts against
+    // the create's deadline (`CREATE_WITHIN_MS`), which the host's create
+    // and the init fill on their own.
+    front.service.image_ready(&template.image).await?;
     let id = new_id()?;
     let now = now_ms();
     let record = Record {

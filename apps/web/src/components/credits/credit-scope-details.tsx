@@ -16,9 +16,12 @@ export function CreditScopeDetails({
   eligibleModelIds,
   coversVoice = false,
   description,
+  amountDetail,
 }: {
   label: string;
   amount: string;
+  /** A short muted line under the amount ("of $10.00"). */
+  amountDetail?: string | undefined;
   eligibleModelIds: readonly string[];
   /** Also pays for dictation and live voice. */
   coversVoice?: boolean | undefined;
@@ -32,7 +35,7 @@ export function CreditScopeDetails({
         <Button
           variant="ghost"
           className="h-auto min-h-16 w-full justify-between rounded-[10px] px-2 py-3 text-left"
-          aria-label={`${label}, ${amount}. View covered models`}
+          aria-label={`${label}, ${amount}${amountDetail ? ` ${amountDetail}` : ""}. View covered models`}
         >
           <span className="min-w-0 flex-1">
             <span className="block truncate text-sm font-medium text-fg">{label}</span>
@@ -40,7 +43,12 @@ export function CreditScopeDetails({
               {description ?? coverage}
             </span>
           </span>
-          <span className="shrink-0 text-sm font-medium text-fg tabular-nums">{amount}</span>
+          <span className="shrink-0 text-right tabular-nums">
+            <span className="block text-sm font-medium text-fg">{amount}</span>
+            {amountDetail ? (
+              <span className="mt-0.5 block text-xs font-normal text-fg-muted">{amountDetail}</span>
+            ) : null}
+          </span>
           <ChevronDownIcon
             aria-hidden="true"
             className="size-4 text-fg-muted transition-transform group-data-[state=open]/credit:rotate-180 motion-reduce:transition-none"

@@ -15,7 +15,7 @@ import {
 // `error` field (checked against github.com on 3 November 2026). These fakes
 // reproduce that contract instead of always answering JSON.
 type GitHubTokenOutcome =
-  | { kind: "token" }
+  | { kind: "token"; scope?: string }
   | { kind: "error"; error: string; description?: string };
 
 function fakeGitHubTokenEndpoint(outcome: GitHubTokenOutcome, options?: { alwaysForm?: boolean }) {
@@ -31,7 +31,7 @@ function fakeGitHubTokenEndpoint(outcome: GitHubTokenOutcome, options?: { always
             expires_in: 28_800,
             refresh_token: "ghr_rotated",
             refresh_token_expires_in: 15_811_200,
-            scope: "repo",
+            scope: outcome.scope ?? "repo",
             token_type: "bearer",
           }
         : {
@@ -137,6 +137,36 @@ describe("personal GitHub token refresh against GitHub's response contract", () 
       refresh_token: "ghr_rotated",
     });
     expect(refreshed.expiresAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  test("a token with the workflow scope refreshes and keeps the repo authority", async () => {
+    // GitHub keeps the granted scopes; a person who allowed workflow changes
+    // gets `repo,workflow` back on every refresh.
+    const github = fakeGitHubTokenEndpoint({ kind: "token", scope: "repo,workflow" });
+    const refreshed = await refreshOAuthConnectionCredential(
+      personalGitHubCredential({ grantedScopes: ["repo"] }),
+      personalRef,
+      settings,
+      github.transport,
+    );
+    expect(refreshed.credential).toMatchObject({
+      access_token: "ghu_refreshed",
+      scope: "repo,workflow",
+    });
+    expect(refreshed.grantedScopes).toEqual(["repo"]);
+    // The recorded scopes follow the refreshed token.
+    expect(refreshed.metadata).toMatchObject({ oauthScopes: ["repo", "workflow"] });
+  });
+
+  test("a refreshed token broader than repo and workflow is refused", async () => {
+    const github = fakeGitHubTokenEndpoint({ kind: "token", scope: "repo,workflow,admin:org" });
+    const refused = await refreshOAuthConnectionCredential(
+      personalGitHubCredential(),
+      personalRef,
+      settings,
+      github.transport,
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(ConnectionRefreshHttpError);
   });
 
   test("a grant GitHub rejects with HTTP 200 is a permanent refresh error", async () => {

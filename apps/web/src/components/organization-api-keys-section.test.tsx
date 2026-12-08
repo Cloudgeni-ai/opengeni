@@ -4,7 +4,8 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import * as SonnerPackage from "sonner";
 
-import { presetPermissions } from "@/lib/organization-access";
+import { ORGANIZATION_ADMIN_ONLY_PERMISSIONS } from "@opengeni/contracts";
+import { presetPermissions, serviceAccountFullAccessPermissions } from "@/lib/organization-access";
 import type { ApiKey } from "@opengeni/react/app/types";
 
 const toastSuccess = mock((_message: string) => undefined);
@@ -83,6 +84,24 @@ function button(root: ParentNode, label: string): HTMLButtonElement {
   return match;
 }
 
+const pickers = (container: ParentNode) =>
+  Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="combobox"]'));
+const option = (label: string) =>
+  Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((each) =>
+    each.textContent?.startsWith(label),
+  );
+
+/** Everything a member service account's keys may hold: all but people, key and billing administration. */
+const MEMBER_FULL = serviceAccountFullAccessPermissions("member");
+const MEMBER_FULL_HINT =
+  "Everything except managing people, keys, billing and budgets. Includes secret values.";
+
+/** Each permission's own checkbox field, found by its scope id (shown on hover). */
+const permissionField = (container: ParentNode, permission: string) =>
+  Array.from(container.querySelectorAll<HTMLLabelElement>("label")).find((label) =>
+    label.querySelector(`[title="${permission}"]`),
+  )?.parentElement?.parentElement ?? undefined;
+
 beforeEach(() => {
   toastSuccess.mockClear();
   toastError.mockClear();
@@ -130,12 +149,10 @@ describe("organization API keys section", () => {
       const trigger = container.querySelector<HTMLButtonElement>('button[role="combobox"]');
       if (!trigger) throw new Error("Missing access picker");
       await act(async () => trigger.click());
-      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-        (candidate) => candidate.textContent?.startsWith(label),
-      );
-      if (!option) throw new Error(`Missing access choice: ${label}`);
+      const picked = option(label);
+      if (!picked) throw new Error(`Missing access choice: ${label}`);
       expect(document.body.textContent).not.toContain("All permissions");
-      await act(async () => option.click());
+      await act(async () => picked.click());
       expect(container.textContent).toContain(hint);
       if (label === "Developer setup") {
         expect(container.textContent).toContain("broad workspace administration");
@@ -148,7 +165,7 @@ describe("organization API keys section", () => {
     },
   );
 
-  test("a key opened from a member service account is held by it and starts at Read only", async () => {
+  test("Full access for a member service account is everything its role allows, in one click", async () => {
     const createApiKey = mock(async () => ({ apiKey: key(), token: "og_held_once" }));
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -173,34 +190,109 @@ describe("organization API keys section", () => {
     await flush();
     expect(container.textContent).toContain("Service account");
     expect(container.textContent).toContain("CI bot");
-    // A member's keys can't manage people, keys or billing: it starts at Read only,
-    // and choosing Full access is refused before anything is sent.
-    expect(container.textContent).toContain("Can't change anything or read secret values");
-    const accessTrigger = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button[role="combobox"]'),
-    ).find((candidate) => candidate.textContent?.includes("Read only"));
-    if (!accessTrigger) throw new Error("Missing access picker");
-    await act(async () => accessTrigger.click());
-    const full = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (candidate) => candidate.textContent?.startsWith("Full access"),
+    // It stays at Full access, named and described for what a member's keys can hold.
+    const accessTrigger = pickers(container).find((each) =>
+      each.textContent?.includes("Full member access"),
     );
-    await act(async () => full!.click());
+    if (!accessTrigger) throw new Error("Missing access picker at Full member access");
+    expect(container.textContent).toContain(MEMBER_FULL_HINT);
+    expect(container.textContent).not.toContain("including people, keys, billing");
+    // Developer setup sets budgets, so it stays visible, off, saying why.
+    await act(async () => accessTrigger.click());
+    const developerSetup = option("Developer setup");
+    expect(developerSetup?.getAttribute("aria-disabled")).toBe("true");
+    expect(developerSetup?.textContent).toContain(
+      "Sets budgets, which needs an admin service account.",
+    );
+    expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
+    await act(async () => accessTrigger.click());
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(container.textContent).not.toContain("needs an admin service account");
+    expect(createApiKey).toHaveBeenCalledWith({
+      name: "Organization automation",
+      serviceAccountId: "44444444-4444-4444-8444-444444444444",
+      policy: {
+        preset: "custom",
+        permissions: MEMBER_FULL,
+        workspaceScope: { kind: "all" },
+      },
+    });
+    // Workspace management is in; people, key and billing administration are out.
+    expect(MEMBER_FULL).toContain("workspace:admin");
+    expect(MEMBER_FULL).toContain("workspace:create");
+    expect(MEMBER_FULL).toContain("secrets:read");
+    for (const permission of ORGANIZATION_ADMIN_ONLY_PERMISSIONS)
+      expect(MEMBER_FULL).not.toContain(permission);
+    expect(MEMBER_FULL.length).toBe(
+      presetPermissions("full").length - ORGANIZATION_ADMIN_ONLY_PERMISSIONS.length,
+    );
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  test("choosing a member service account keeps the access choice and caps it to the role", async () => {
+    const createApiKey = mock(async () => ({ apiKey: key(), token: "og_member_custom" }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <OrganizationApiKeysSection
+          organizationId="22222222-2222-4222-8222-222222222222"
+          canManage
+          view="new-key"
+          onViewChange={() => undefined}
+          listApiKeys={async () => []}
+          createApiKey={createApiKey}
+          deleteApiKey={async () => key()}
+          listServiceAccounts={async () => [
+            { id: "44444444-4444-4444-8444-444444444444", name: "CI bot", role: "member" },
+            { id: "55555555-5555-4555-8555-555555555555", name: "Release bot", role: "admin" },
+          ]}
+        />,
+      );
+    });
+    await flush();
+    const accessPicker = () => pickers(container)[1]!;
+    const holderPicker = () => pickers(container)[0]!;
+    // The owner picks Developer setup, then a member service account: the
+    // choice stays, and why it can't be used shows at once, not on submit.
+    await act(async () => accessPicker().click());
+    await act(async () => option("Developer setup")!.click());
+    await act(async () => holderPicker().click());
+    await act(async () => option("CI bot")!.click());
+    expect(accessPicker().textContent).toContain("Developer setup");
+    expect(container.textContent).toContain("Sets budgets, which needs an admin service account.");
     await act(async () => container.querySelector("form")!.requestSubmit());
     await flush();
     expect(createApiKey).not.toHaveBeenCalled();
-    expect(container.textContent).toContain("CI bot is a member");
-    await act(async () => accessTrigger.click());
-    const readOnly = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (candidate) => candidate.textContent?.startsWith("Read only"),
-    );
-    await act(async () => readOnly!.click());
+    // An admin service account can hold it again.
+    await act(async () => holderPicker().click());
+    await act(async () => option("Release bot")!.click());
+    expect(container.textContent).not.toContain("Sets budgets, which needs");
+    // Custom: an owner-level permission ticked under the admin service account
+    // is off under the member one, and never sent.
+    await act(async () => accessPicker().click());
+    await act(async () => option("Custom")!.click());
+    const field = (permission: string) => permissionField(container, permission);
+    const apiKeysBox =
+      field("api_keys:manage")?.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    if (!apiKeysBox) throw new Error("Missing api_keys:manage checkbox");
+    await act(async () => apiKeysBox.click());
+    expect(apiKeysBox.checked).toBe(true);
+    await act(async () => holderPicker().click());
+    await act(async () => option("CI bot")!.click());
+    expect(field("api_keys:manage")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("api_keys:manage")?.textContent).toContain("Needs an admin service account");
+    expect(field("workspace:admin")?.hasAttribute("data-disabled")).toBe(false);
     await act(async () => container.querySelector("form")!.requestSubmit());
     await flush();
     expect(createApiKey).toHaveBeenCalledWith({
       name: "Organization automation",
       serviceAccountId: "44444444-4444-4444-8444-444444444444",
       policy: {
-        preset: "read_only",
+        preset: "custom",
         permissions: presetPermissions("read_only"),
         workspaceScope: { kind: "all" },
       },
@@ -233,14 +325,12 @@ describe("organization API keys section", () => {
       );
     });
     await flush();
-    const pickers = () =>
-      Array.from(container.querySelectorAll<HTMLButtonElement>('button[role="combobox"]'));
     const options = () =>
       Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map(
         (each) => each.textContent ?? "",
       );
     // Only member service accounts can hold the key.
-    const holderPicker = pickers().find((each) =>
+    const holderPicker = pickers(container).find((each) =>
       each.textContent?.includes("New service account"),
     );
     await act(async () => holderPicker!.click());
@@ -249,22 +339,20 @@ describe("organization API keys section", () => {
     expect(options().some((each) => each.startsWith("Release bot"))).toBe(false);
     await act(async () => holderPicker!.click());
     await flush();
-    // Full access and Developer setup are the owner's; it starts at Read only.
-    const accessPicker = pickers().find((each) => each.textContent?.includes("Read only"));
+    // It starts at Read only, as before.
+    const accessPicker = pickers(container).find((each) => each.textContent?.includes("Read only"));
     if (!accessPicker) throw new Error("Missing access picker at Read only");
     await act(async () => accessPicker.click());
     await flush();
     expect(options().some((each) => each.startsWith("Custom"))).toBe(true);
-    // They stay visible, off, naming who can create them.
-    for (const label of ["Full access", "Developer setup"]) {
-      const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
-        (each) => each.textContent?.startsWith(label),
-      );
-      expect(option?.getAttribute("aria-disabled")).toBe("true");
-      expect(option?.textContent).toContain(
-        "Only the organization owner can create a key that manages people, keys or billing.",
-      );
-    }
+    // Developer setup sets budgets, the owner's to give: visible, off, saying so.
+    expect(option("Developer setup")?.getAttribute("aria-disabled")).toBe("true");
+    expect(option("Developer setup")?.textContent).toContain(
+      "Sets budgets, which only the organization owner can give.",
+    );
+    // Full access is everything a member service account can do, and can be chosen.
+    expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(option("Full member access")?.textContent).toContain(MEMBER_FULL_HINT);
     const readOnly = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find(
       (each) => each.textContent?.startsWith("Read only"),
     );
@@ -274,17 +362,223 @@ describe("organization API keys section", () => {
     );
     await act(async () => custom!.click());
     // People, key and billing administration can't be ticked.
-    // Each permission's own checkbox field, found by the permission it names.
-    const field = (permission: string) =>
+    // Each permission's own checkbox field, found by its plain label.
+    const field = (text: string) =>
       Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
         .map((label) => label.parentElement?.parentElement ?? null)
-        .find((each) => each?.textContent?.includes(permission));
-    expect(field("api_keys:manage")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("billing:manage")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("sessions:read")?.hasAttribute("data-disabled")).toBe(false);
+        .find((each) => each?.textContent?.includes(text));
+    expect(field("Manage API keys")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Manage billing")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Read sessions")?.hasAttribute("data-disabled")).toBe(false);
+    // Raw scope ids stay out of the text; they show only on hover.
+    expect(container.textContent).not.toContain("sessions:read");
+    expect(container.querySelector('[title="sessions:read"]')?.textContent).toBe("Read sessions");
     // An organization admin holds people administration; it's the owner's to give, not beyond them.
-    expect(field("members:manage")?.textContent).toContain("only the organization owner");
-    expect(container.textContent).not.toContain("beyond your own access");
+    expect(field("Manage who has access")?.textContent).toContain("Only the organization owner");
+    expect(container.textContent).not.toContain("Beyond your own access");
+    // Full access sends everything a member service account's keys may hold.
+    await act(async () => accessPicker.click());
+    await act(async () => option("Full member access")!.click());
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(createApiKey).toHaveBeenCalledWith({
+      name: "Organization automation",
+      policy: { preset: "custom", permissions: MEMBER_FULL, workspaceScope: { kind: "all" } },
+    });
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  test("a key never gets secret values its creator can't read where it reaches", async () => {
+    const createApiKey = mock(async () => ({ apiKey: key(), token: "og_within_creator" }));
+    const organizationId = "22222222-2222-4222-8222-222222222222";
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <OrganizationApiKeysSection
+          organizationId={organizationId}
+          canManage
+          memberLevelOnly
+          creatorGrants={{
+            organizationId,
+            accountGrants: [
+              {
+                accountId: organizationId,
+                permissions: ["account:read", "members:manage", "workspace:create", "billing:read"],
+              },
+            ],
+            // Reads secret values in Team only, not in Ops.
+            workspaceGrants: [
+              {
+                accountId: organizationId,
+                workspaceId: "team",
+                permissions: ["workspace:read", "secrets:read"],
+              },
+            ],
+          }}
+          workspaces={[
+            { id: "team", name: "Team" },
+            { id: "ops", name: "Ops" },
+          ]}
+          view="new-key"
+          onViewChange={() => undefined}
+          listApiKeys={async () => []}
+          createApiKey={createApiKey}
+          deleteApiKey={async () => key()}
+        />,
+      );
+    });
+    await flush();
+    const accessPicker = pickers(container).find((each) => each.textContent?.includes("Read only"));
+    await act(async () => accessPicker!.click());
+    await flush();
+    // Every workspace reaches ones created later: Full member access leaves out
+    // secret values, says they're only for chosen workspaces, and stays one click.
+    expect(option("Full member access")?.getAttribute("aria-disabled")).not.toBe("true");
+    expect(option("Full member access")?.textContent).toContain(
+      "Read secret values only for chosen workspaces.",
+    );
+    expect(option("Full member access")?.textContent).not.toContain("beyond your own access");
+    await act(async () => option("Custom")!.click());
+    const field = (text: string) =>
+      Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
+        .map((label) => label.parentElement?.parentElement ?? null)
+        .find((each) => each?.textContent?.includes(text));
+    expect(field("Read secret values")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Read secret values")?.textContent).toContain("Only for chosen workspaces");
+    expect(field("Manage billing")?.textContent).toContain("Only the organization owner");
+    await act(async () => accessPicker!.click());
+    await act(async () => option("Full member access")!.click());
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(createApiKey).toHaveBeenCalledWith({
+      name: "Organization automation",
+      policy: {
+        preset: "custom",
+        permissions: MEMBER_FULL.filter((permission) => permission !== "secrets:read"),
+        workspaceScope: { kind: "all" },
+      },
+    });
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  test.each([
+    ["an admin service account's page", "admin", "full", presetPermissions("full")],
+    ["a member service account's page", "member", "custom", MEMBER_FULL],
+  ] as const)(
+    "Full access from %s holds everything that account's role allows",
+    async (_page, role, preset, permissions) => {
+      const createApiKey = mock(async () => ({ apiKey: key(), token: "og_from_page" }));
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(
+          <OrganizationApiKeysSection
+            organizationId="22222222-2222-4222-8222-222222222222"
+            canManage
+            view="new-key"
+            onViewChange={() => undefined}
+            listApiKeys={async () => []}
+            createApiKey={createApiKey}
+            deleteApiKey={async () => key()}
+            listServiceAccounts={async () => [
+              { id: "44444444-4444-4444-8444-444444444444", name: "Bot", role },
+            ]}
+            initialServiceAccountId="44444444-4444-4444-8444-444444444444"
+          />,
+        );
+      });
+      await flush();
+      await act(async () => container.querySelector("form")!.requestSubmit());
+      await flush();
+      expect(createApiKey).toHaveBeenCalledWith({
+        name: "Organization automation",
+        serviceAccountId: "44444444-4444-4444-8444-444444444444",
+        policy: { preset, permissions, workspaceScope: { kind: "all" } },
+      });
+      await act(async () => root.unmount());
+      container.remove();
+    },
+  );
+
+  test("while the service account's role loads, access can't be chosen or sent", async () => {
+    const createApiKey = mock(async () => ({ apiKey: key(), token: "og_never" }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <OrganizationApiKeysSection
+          organizationId="22222222-2222-4222-8222-222222222222"
+          canManage
+          view="new-key"
+          onViewChange={() => undefined}
+          listApiKeys={async () => []}
+          createApiKey={createApiKey}
+          deleteApiKey={async () => key()}
+          listServiceAccounts={() => new Promise(() => undefined)}
+          initialServiceAccountId="44444444-4444-4444-8444-444444444444"
+        />,
+      );
+    });
+    await flush();
+    // Neither the admin nor the member description shows before the role is known.
+    expect(container.textContent).not.toContain("including people, keys, billing");
+    expect(container.textContent).not.toContain(MEMBER_FULL_HINT);
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(createApiKey).not.toHaveBeenCalled();
+    expect(container.textContent).toContain("Service accounts are still loading.");
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  test("if service accounts fail to load, Full access stays within what any service account can hold", async () => {
+    const createApiKey = mock(async () => ({ apiKey: key(), token: "og_unknown_role" }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => {
+      root.render(
+        <OrganizationApiKeysSection
+          organizationId="22222222-2222-4222-8222-222222222222"
+          canManage
+          view="new-key"
+          onViewChange={() => undefined}
+          listApiKeys={async () => []}
+          createApiKey={createApiKey}
+          deleteApiKey={async () => key()}
+          listServiceAccounts={async () => {
+            throw new Error("offline");
+          }}
+          initialServiceAccountId="44444444-4444-4444-8444-444444444444"
+        />,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain("Full member access");
+    expect(container.textContent).not.toContain("including people, keys, billing");
+    // Developer setup can't be judged without the role: off, saying so.
+    const accessPicker = pickers(container).find((each) =>
+      each.textContent?.includes("Full member access"),
+    );
+    await act(async () => accessPicker!.click());
+    expect(option("Developer setup")?.getAttribute("aria-disabled")).toBe("true");
+    expect(option("Developer setup")?.textContent).toContain(
+      "Couldn't load this service account's role. Reload the page to use Developer setup.",
+    );
+    await act(async () => accessPicker!.click());
+    await act(async () => container.querySelector("form")!.requestSubmit());
+    await flush();
+    expect(createApiKey).toHaveBeenCalledWith({
+      name: "Organization automation",
+      serviceAccountId: "44444444-4444-4444-8444-444444444444",
+      policy: { preset: "custom", permissions: MEMBER_FULL, workspaceScope: { kind: "all" } },
+    });
     await act(async () => root.unmount());
     container.remove();
   });

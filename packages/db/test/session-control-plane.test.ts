@@ -5984,13 +5984,24 @@ describe("clean session control plane", () => {
         sessionId: session.id,
       }),
     ).toEqual({ decision: "none" });
+    // The goal-owned turn failed with `recovery: "user_message"` (hint
+    // `user`), so its settlement paused the goal once instead of leaving it
+    // active to retry (docs/goals.md, "Failed automatic continuations").
     expect(await getSessionGoal(client.db, grant.workspaceId!, session.id)).toMatchObject({
-      status: "active",
+      status: "paused",
+      pausedReason: "continuation_failed",
+      rationale:
+        "Checkpoint provider failed. The goal is paused until you send a message or resume it.",
       autoContinuations: 1,
       noProgressStreak: 0,
     });
 
+    // The person's message resumes the goal in the same commit and runs.
     const human = await send(grant, session.id, "Retry from the preserved history");
+    expect(await getSessionGoal(client.db, grant.workspaceId!, session.id)).toMatchObject({
+      status: "active",
+      pausedReason: null,
+    });
     expect(
       await evaluateGoalContinuation(client.db, {
         workspaceId: grant.workspaceId!,

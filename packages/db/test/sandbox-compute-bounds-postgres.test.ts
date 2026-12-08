@@ -1,7 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
-import { DEFAULT_SANDBOX_PLAN_LIMITS, parseSandboxPlanLimitsJson } from "@opengeni/config";
+import {
+  DEFAULT_SANDBOX_PLAN_LIMITS,
+  parseSandboxPlanLimitsJson,
+  type SandboxPlanLimits,
+} from "@opengeni/config";
 import {
   acquireLease as acquireLeaseUnscoped,
   commitWarmingToWarm,
@@ -120,6 +124,8 @@ function acquire(
     backend?: string;
     /** false: a deployment without subscription plans. */
     subscriptionPlansEnabled?: boolean;
+    /** Plan limits other than the defaults. */
+    planLimits?: SandboxPlanLimits;
   } = {},
 ) {
   const withoutPlans = options.subscriptionPlansEnabled === false;
@@ -131,10 +137,11 @@ function acquire(
     holderId: options.holderId ?? `${kind}-${crypto.randomUUID()}`,
     backend: options.backend ?? "modal",
     leaseTtlMs: 90_000,
-    sandboxPlanLimits: withoutPlans ? limitsWithoutPlans : limits,
-    ...(options.subscriptionPlansEnabled !== undefined
-      ? { subscriptionPlansEnabled: options.subscriptionPlansEnabled }
-      : {}),
+    computePolicy: {
+      planLimits: options.planLimits ?? (withoutPlans ? limitsWithoutPlans : limits),
+      subscriptionPlansEnabled: options.subscriptionPlansEnabled ?? true,
+      fleetLimits: {},
+    },
     ...(options.subjectId
       ? {
           actingSubjectId: options.subjectId,
@@ -181,6 +188,25 @@ async function endTurn(org: Org, group: string, holderId: string): Promise<void>
 }
 
 describe("free compute bounds (real PostgreSQL)", () => {
+  test("only the admitted spawner gets the permission to create its box", async () => {
+    const org = await organization({ plan: "free" });
+    const group = crypto.randomUUID();
+    const spawner = await acquire(org, "turn", { group, holderId: "t1" });
+    if (spawner.role !== "spawner") throw new Error(`expected spawner, got ${spawner.role}`);
+    expect(spawner.createAdmission).toMatchObject({
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      sandboxGroupId: group,
+      leaseId: spawner.lease.id,
+      leaseEpoch: spawner.lease.leaseEpoch,
+      bounded: true,
+    });
+    // Joining the box being created licenses no second create.
+    const joined = await acquire(org, "viewer", { group, holderId: "v1" });
+    expect(joined.role).toBe("attached");
+    expect("createAdmission" in joined).toBe(false);
+  }, 60_000);
+
   test("a held or denied organization that has not paid gets no sandbox of any kind", async () => {
     for (const decision of ["held", "denied"] as const) {
       for (const planKey of ["free", undefined]) {
@@ -257,6 +283,55 @@ describe("free compute bounds (real PostgreSQL)", () => {
     // Past the Free daily budget, it still starts boxes.
     expect((await acquire(org, "interaction")).role).toBe("spawner");
   }, 60_000);
+
+  test("an unpaid-tier organization that paid gets a paid plan's running and viewer limits", async () => {
+    const toppedUp = await organization({ plan: "free" });
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${toppedUp.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+    const subscribed = await organization({ plan: "free" });
+    await admin`update organization_plans set stripe_subscription_id = ${`sub_${crypto.randomUUID()}`}
+      where account_id = ${subscribed.accountId}`;
+    const planLess = await organization();
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${planLess.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+    forgetCaches();
+    for (const org of [toppedUp, subscribed, planLess]) {
+      // Three chats at once, and more viewer-only boxes than Free allows.
+      const person = `user:${crypto.randomUUID()}`;
+      for (let index = 0; index < 3; index += 1) {
+        expect((await acquire(org, "turn", { subjectId: person })).role).toBe("spawner");
+      }
+      for (let index = 0; index < 3; index += 1) {
+        expect((await acquire(org, "viewer", { subjectId: person })).role).toBe("spawner");
+      }
+    }
+    // It gets the paid plan's limits, not unbounded ones.
+    const proLimits: SandboxPlanLimits = {
+      ...limits,
+      pro: { ...limits.pro, runningBoxesPerOrganization: 3 },
+    };
+    const capped = await organization({ plan: "free" });
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${capped.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+    forgetCaches();
+    for (let index = 0; index < 3; index += 1) {
+      expect((await acquire(capped, "direct", { planLimits: proLimits })).role).toBe("spawner");
+    }
+    const refused = await refusal(acquire(capped, "direct", { planLimits: proLimits }));
+    expect([refused.reason, refused.limit]).toEqual(["running", 3]);
+
+    // A granted credit is not a purchase: still two running boxes.
+    const granted = await organization({ plan: "free" });
+    await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+      values (${granted.accountId}::uuid, 'plan_credit_grant', 5000000, ${crypto.randomUUID()})`;
+    forgetCaches();
+    expect((await acquire(granted, "turn")).role).toBe("spawner");
+    expect((await acquire(granted, "turn")).role).toBe("spawner");
+    expect(await acquire(granted, "turn")).toMatchObject({
+      role: "fenced",
+      reason: "organization_sandbox_capacity",
+    });
+  }, 120_000);
 
   test("paid, Enterprise and host-provisioned organizations are not limited by the new bounds", async () => {
     const orgs = [
@@ -411,6 +486,25 @@ describe("free compute bounds (real PostgreSQL)", () => {
       }
     }, 120_000);
 
+    test("keeps an operator's caps without subscription plans, after a top-up too", async () => {
+      const plansOff = { subscriptionPlansEnabled: false };
+      const noneCaps: SandboxPlanLimits = {
+        ...limitsWithoutPlans,
+        none: { runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 },
+      };
+      const org = await selfServe();
+      await admin`insert into credit_ledger_entries (account_id, type, amount_micros, idempotency_key)
+        values (${org.accountId}::uuid, 'credit_topup', 5000000, ${crypto.randomUUID()})`;
+      forgetCaches();
+      expect(await acquire(org, "direct", { ...plansOff, planLimits: noneCaps })).toMatchObject({
+        role: "spawner",
+        sandboxPlanTier: "none",
+        sandboxPaidHistory: true,
+      });
+      const refused = await refusal(acquire(org, "direct", { ...plansOff, planLimits: noneCaps }));
+      expect([refused.reason, refused.limit]).toEqual(["running", 1]);
+    }, 60_000);
+
     test("is still restricted by a held or denied decision without subscription plans", async () => {
       const plansOff = { subscriptionPlansEnabled: false };
       for (const decision of ["held", "denied"] as const) {
@@ -544,7 +638,7 @@ describe("free compute bounds (real PostgreSQL)", () => {
       holderId: `rig-verification:${crypto.randomUUID()}`,
       backend: "modal",
       leaseTtlMs: 90_000,
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
     });
     expect(unbounded.role).toBe("spawner");
   }, 60_000);

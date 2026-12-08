@@ -1,7 +1,51 @@
-import type { SessionTreeNode } from "./sessions-group";
+import type { RailSession as Session } from "./session-list-entry";
+import { scheduledRunRowKey, type SessionTreeNode } from "./sessions-group";
 
 /** Display disclosure is independent of API page size and retained page caches. */
 export const SESSION_GROUP_VISIBLE_STEP = 4;
+
+/**
+ * Page size once a disclosure read is still short of rows. Repeat runs of one
+ * automation fold into a single row, so a busy automation can fill many pages
+ * before the next row appears.
+ */
+export const SESSION_GROUP_FOLDED_PAGE_SIZE = 50;
+
+/** Sessions one disclosure reads at most before showing what it found. */
+export const SESSION_GROUP_DISCLOSURE_SCAN_LIMIT = 1000;
+
+/**
+ * Counts the rail rows that received root sessions add to those already
+ * loaded. Runs of one automation fold into one row (`groupScheduledRuns`), and
+ * pinned sessions show in Pinned, so neither adds a row to a group.
+ */
+export function sessionGroupRowCounter(
+  loaded: Iterable<Session>,
+): (received: Iterable<Session>) => number {
+  const loadedIds = new Set<string>();
+  const loadedRows = new Set<string>();
+  for (const session of loaded) {
+    loadedIds.add(session.id);
+    if (!session.parentSessionId && !session.pinned) loadedRows.add(scheduledRunRowKey(session));
+  }
+  return (received) => {
+    const added = new Set<string>();
+    for (const session of received) {
+      if (loadedIds.has(session.id) || session.pinned) continue;
+      const row = scheduledRunRowKey(session);
+      if (!loadedRows.has(row)) added.add(row);
+    }
+    return added.size;
+  };
+}
+
+/** Rail rows the received root sessions add to those already loaded. */
+export function newSessionGroupRows(
+  received: Iterable<Session>,
+  loaded: Iterable<Session>,
+): number {
+  return sessionGroupRowCounter(loaded)(received);
+}
 
 /** One rendered, expanded session group that can use spare rail height. */
 export type SessionGroupFillCandidate = {
@@ -12,6 +56,8 @@ export type SessionGroupFillCandidate = {
   base: number;
   /** The server can return more rows for this group. */
   hasMore: boolean;
+  /** Most fill rows this group takes, for example after Show less; the rest moves on. */
+  maxFill?: number | undefined;
 };
 
 /**
@@ -35,7 +81,10 @@ export function planSessionGroupFill(
   const shown = new Map<string, number>();
   let pending = 0;
   for (const candidate of candidates) {
-    const fill = Math.max(0, current.get(candidate.key) ?? 0);
+    const fill = Math.max(
+      0,
+      Math.min(current.get(candidate.key) ?? 0, candidate.maxFill ?? Number.POSITIVE_INFINITY),
+    );
     const rendered = Math.max(0, Math.min(fill, candidate.loaded - candidate.base));
     shown.set(candidate.key, rendered);
     // An exhausted group can never render rows it does not have.
@@ -47,14 +96,23 @@ export function planSessionGroupFill(
     let available = freeRows - pending;
     for (const candidate of candidates) {
       const fill = next.get(candidate.key)!;
+      const room =
+        candidate.maxFill === undefined
+          ? Number.POSITIVE_INFINITY
+          : Math.max(0, candidate.maxFill - fill);
       if (candidate.hasMore) {
-        next.set(candidate.key, fill + available);
-        available = 0;
+        const given = Math.min(available, room);
+        next.set(candidate.key, fill + given);
+        available -= given;
         continue;
       }
       const hidden = Math.max(0, candidate.loaded - candidate.base - fill);
       if (hidden === 0) continue;
-      if (hidden <= available + 1) {
+      if (room < hidden) {
+        const given = Math.min(available, room);
+        next.set(candidate.key, fill + given);
+        available -= given;
+      } else if (hidden <= available + 1) {
         // Showing a group's last hidden rows also removes its "Show more"
         // control, which takes about one row of height.
         next.set(candidate.key, fill + hidden);

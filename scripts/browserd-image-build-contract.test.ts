@@ -34,7 +34,7 @@ function buildsBrowserControllerOnTargetPlatform(dockerfile: string): boolean {
   const targetArchitecture = dockerfile.indexOf("\nARG TARGETARCH\n", targetCodemode);
   const nativeCompile = dockerfile.indexOf("bun build --compile \\", targetArchitecture);
   const targetController = dockerfile.indexOf(
-    'install -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/lightpanda',
+    "printf '%s  %s\\n' \"$(sha256sum /out/opengeni-browserd | awk '{print $1}')\" /usr/local/bin/opengeni-browserd;",
     nativeCompile,
   );
   const nextStage = dockerfile.indexOf("\nFROM ", targetController);
@@ -159,8 +159,8 @@ describe("browser controller image build contract", () => {
     );
 
     for (const dockerfile of dockerfiles) {
-      expect(dockerfile).toContain("ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.114-1~deb13u1");
-      expect(dockerfile).toContain("ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261127T221451Z");
+      expect(dockerfile).toContain("ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1");
+      expect(dockerfile).toContain("ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z");
       expect(dockerfile).toContain(
         "https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main",
       );

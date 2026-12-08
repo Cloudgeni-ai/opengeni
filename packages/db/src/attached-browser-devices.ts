@@ -101,6 +101,10 @@ type EnrollmentVisibility = {
   /** Each visible enrollment's audience, broadest authority last: the
    *  viewer's own personal machine, an organization machine, a workspace one. */
   audienceRank: Map<string, number>;
+  /** Active enrollments whose machine is not connected now (it said goodbye,
+   *  or its connection lease ran out without one), with when it was last
+   *  connected when known. Its Chrome profiles can't be reached through it. */
+  offline: Map<string, Date | null>;
 };
 
 /** The machines this viewer may see here, through the same owner-aware
@@ -121,18 +125,26 @@ async function visibleEnrollments(
       os: string;
       scope: string;
       pubkey: string | null;
+      live: boolean | null;
+      offlineSince: string | null;
     }>(
       scopedDb,
       sql`select value->>'id' as id, value->>'workspaceId' as "workspaceId",
           value->>'status' as status, value->>'revokedAt' as "revokedAt",
           value->>'sandboxId' as "sandboxId", value->>'sandboxName' as "sandboxName",
-          value->>'os' as os, value->>'scope' as scope, value->>'pubkey' as pubkey
+          value->>'os' as os, value->>'scope' as scope, value->>'pubkey' as pubkey,
+          nullif(value->>'connectionInstanceId', '') is not null
+            and nullif(value->>'wentOfflineAt', '') is null
+            and coalesce(nullif(value->>'connectionLeaseExpiresAt', '')::timestamptz
+              > clock_timestamp(), false) as live,
+          coalesce(nullif(value->>'wentOfflineAt', ''),
+            nullif(value->>'connectionLeaseExpiresAt', '')) as "offlineSince"
         from list_scoped_enrollments(
           ${viewer.accountId}::uuid, ${viewer.workspaceId}::uuid, null, 'active') value
         union all
         select value->>'id', value->>'workspaceId', value->>'status', value->>'revokedAt',
           value->>'sandboxId', value->>'sandboxName', value->>'os', value->>'scope',
-          value->>'pubkey'
+          value->>'pubkey', null, null
         from list_scoped_enrollments(
           ${viewer.accountId}::uuid, ${viewer.workspaceId}::uuid, null, 'revoked') value`,
     );
@@ -144,10 +156,14 @@ async function visibleEnrollments(
       machineKeys: new Map(),
       own: new Set(),
       audienceRank: new Map(),
+      offline: new Map(),
     };
     for (const row of rows) {
-      if (row.status === "active") visibility.active.add(row.id);
-      else visibility.revoked.set(row.id, row.revokedAt ? new Date(row.revokedAt) : null);
+      if (row.status === "active") {
+        visibility.active.add(row.id);
+        if (row.live !== true)
+          visibility.offline.set(row.id, row.offlineSince ? new Date(row.offlineSince) : null);
+      } else visibility.revoked.set(row.id, row.revokedAt ? new Date(row.revokedAt) : null);
       visibility.workspaces.set(row.id, row.workspaceId);
       // The same name the Machines list gives this machine.
       visibility.machines.set(row.id, {
@@ -266,11 +282,19 @@ function profileCopies(
 }
 
 /** A device as this viewer may see it: null when its machine is hidden from
- *  them; disconnected whenever its machine is no longer enrolled. */
+ *  them; disconnected whenever its machine is no longer enrolled or is not
+ *  connected now. A profile reaches agents only through its machine's
+ *  connection, and a machine that stops without saying goodbye (powered off,
+ *  reinstalled, its connection lost) never marks its profiles disconnected
+ *  itself, so its lease decides. */
 function visibleDevice(
   row: DeviceRow,
   visibility: EnrollmentVisibility,
   observedAt: Date | null = null,
+  /** False to read only what was recorded: a machine whose lease ran out may
+   *  still come back with its controllers, so ending one must not treat it
+   *  as gone (see interactionControllerGone). */
+  leaseDecides = true,
 ): AttachedBrowserDeviceValue | null {
   // A full accepted snapshot observes every still-connected profile. Keep that
   // liveness once per enrollment, not as a repeated write to every device row.
@@ -278,7 +302,15 @@ function visibleDevice(
   if (row.disconnectedAt === null && observedAt && observedAt > row.lastSeenAt) {
     row = { ...row, lastSeenAt: observedAt };
   }
-  if (visibility.active.has(row.enrollmentId)) return deviceFromRow(row);
+  if (visibility.active.has(row.enrollmentId)) {
+    if (row.disconnectedAt !== null || !leaseDecides || !visibility.offline.has(row.enrollmentId))
+      return deviceFromRow(row);
+    const offlineSince = visibility.offline.get(row.enrollmentId) ?? null;
+    // Never before the profile was last seen: a lease can only end after it.
+    const disconnectedAt =
+      offlineSince && offlineSince > row.lastSeenAt ? offlineSince : row.lastSeenAt;
+    return deviceFromRow({ ...row, disconnectedAt });
+  }
   if (!visibility.revoked.has(row.enrollmentId)) return null;
   const revokedAt = visibility.revoked.get(row.enrollmentId) ?? row.updatedAt;
   return deviceFromRow({ ...row, disconnectedAt: row.disconnectedAt ?? revokedAt });
@@ -352,6 +384,8 @@ export async function reconcileAttachedBrowserInventory(
             accountId: schema.enrollments.accountId,
             workspaceId: schema.enrollments.workspaceId,
             status: schema.enrollments.status,
+            authorityScope: schema.enrollments.authorityScope,
+            ownerMembershipId: schema.enrollments.ownerOrganizationMembershipId,
           })
           .from(schema.enrollments)
           .where(
@@ -438,10 +472,23 @@ export async function reconcileAttachedBrowserInventory(
         let changed = false;
         for (const device of snapshot.devices) {
           const existing = byId.get(device.id);
-          let reclaimingRevokedEnrollment = false;
+          let reclaiming = false;
           if (existing && existing.enrollmentId !== input.enrollmentId) {
+            // Lock the former machine's enrollment without waiting: its
+            // heartbeat renews the lease under that row lock, so a renewal in
+            // flight leaves this profile where it is (the next snapshot tries
+            // again), and a renewal after this one waits until the move has
+            // committed. Never waiting means no lock-order deadlock with that
+            // machine's own inventory, which takes its enrollment then devices.
             const [previousEnrollment] = await tx
-              .select({ status: schema.enrollments.status })
+              .select({
+                status: schema.enrollments.status,
+                authorityScope: schema.enrollments.authorityScope,
+                ownerMembershipId: schema.enrollments.ownerOrganizationMembershipId,
+                offline: sql<boolean>`(${schema.enrollments.connectionInstanceId} is null
+                  or ${schema.enrollments.wentOfflineAt} is not null
+                  or coalesce(${schema.enrollments.connectionLeaseExpiresAt} <= clock_timestamp(), true))`,
+              })
               .from(schema.enrollments)
               .where(
                 and(
@@ -450,13 +497,28 @@ export async function reconcileAttachedBrowserInventory(
                   eq(schema.enrollments.workspaceId, input.workspaceId),
                 ),
               )
+              .for("share", { skipLocked: true })
               .limit(1);
-            if (previousEnrollment?.status !== "revoked") {
+            // A profile id lives in that Chrome profile's own local storage,
+            // so the same id from another enrollment of the same person's
+            // own machine is that profile on a computer set up again (a
+            // reinstall enrolls a new key). Their old enrollment stays until
+            // they remove it, offline; the profile moves to the one it now
+            // reaches agents through. A live owner, or anyone else's machine,
+            // keeps it.
+            const sameOwnersReinstalledMachine =
+              previousEnrollment?.status === "active" &&
+              previousEnrollment.offline === true &&
+              previousEnrollment.authorityScope === "user" &&
+              enrollment.authorityScope === "user" &&
+              previousEnrollment.ownerMembershipId !== null &&
+              previousEnrollment.ownerMembershipId === enrollment.ownerMembershipId;
+            if (previousEnrollment?.status !== "revoked" && !sameOwnersReinstalledMachine) {
               throw new AttachedBrowserInventoryConflictError(
                 "attached browser device id is already owned by another active enrollment",
               );
             }
-            reclaimingRevokedEnrollment = true;
+            reclaiming = true;
           }
           if (!existing) {
             await tx.insert(schema.attachedBrowserDevices).values({
@@ -487,8 +549,7 @@ export async function reconcileAttachedBrowserInventory(
           if (existing.connectionGeneration !== device.connectionGeneration) {
             generationChangedDeviceIds.add(device.id);
           }
-          const materialChanged =
-            reclaimingRevokedEnrollment || !sameAnnouncement(existing, device);
+          const materialChanged = reclaiming || !sameAnnouncement(existing, device);
           if (materialChanged)
             await tx
               .update(schema.attachedBrowserDevices)
@@ -966,7 +1027,10 @@ export async function disconnectAttachedBrowserDevices(
 }
 
 /** Every Chrome profile on a machine this viewer can use, wherever that
- *  machine is enrolled: the same machines the viewer's Machines list shows. */
+ *  machine is enrolled: the same machines the viewer's Machines list shows.
+ *  Each machine's profile is listed as the copy an open by its id uses, so a
+ *  connected copy from a lower-priority enrollment never stands in for a
+ *  disconnected one that opening would pick. */
 export async function listAttachedBrowserDevices(
   db: Database,
   input: AttachedBrowserViewer & { includeDisconnected?: boolean },
@@ -989,9 +1053,6 @@ export async function listAttachedBrowserDevices(
                 and(
                   eq(schema.attachedBrowserDevices.workspaceId, workspaceId),
                   inArray(schema.attachedBrowserDevices.enrollmentId, enrollmentIds),
-                  input.includeDisconnected
-                    ? undefined
-                    : isNull(schema.attachedBrowserDevices.disconnectedAt),
                 ),
               ),
         )
@@ -1037,12 +1098,11 @@ export async function listAttachedBrowserDevices(
       );
       const visibleDevices = rows
         .map((row) => visibleDevice(row, visibility, observations.get(row.enrollmentId) ?? null))
-        .filter(
-          (device): device is AttachedBrowserDeviceValue =>
-            device !== null && (input.includeDisconnected === true || device.state === "connected"),
-        );
+        .filter((device): device is AttachedBrowserDeviceValue => device !== null);
       // A profile id stored in two workspaces by the same computer is listed
-      // once; copies announced by different machines are each listed.
+      // once, as the copy getAttachedBrowserDevice addresses, and only then
+      // filtered on whether it is connected; copies announced by different
+      // machines are each listed.
       const copiesById = new Map<string, AttachedBrowserDeviceValue[]>();
       for (const device of visibleDevices) {
         copiesById.set(device.id, [...(copiesById.get(device.id) ?? []), device]);
@@ -1052,7 +1112,11 @@ export async function listAttachedBrowserDevices(
           (copies) => profileCopies(copies, visibility, input.workspaceId).listed,
         ),
       );
-      const devices = visibleDevices.filter((device) => listed.has(device));
+      const devices = visibleDevices.filter(
+        (device) =>
+          listed.has(device) &&
+          (input.includeDisconnected === true || device.state === "connected"),
+      );
       const connectedProfilesByEnrollment = new Map<string, number>();
       for (const device of devices) {
         if (device.state !== "connected") continue;
@@ -1098,7 +1162,13 @@ export async function listAttachedBrowserDevices(
  *  different machines and none of them is the viewer's own. */
 export async function getAttachedBrowserDevice(
   db: Database,
-  input: AttachedBrowserViewer & { deviceId: string; deviceWorkspaceId?: string | null },
+  input: AttachedBrowserViewer & {
+    deviceId: string;
+    deviceWorkspaceId?: string | null;
+    /** "recorded" reads the profile's state as stored, without its machine's
+     *  connection lease deciding; see visibleDevice. */
+    liveness?: "lease" | "recorded";
+  },
 ): Promise<AttachedBrowserDeviceValue> {
   const visibility = await visibleEnrollments(db, input);
   return await withRlsContext(
@@ -1141,7 +1211,9 @@ export async function getAttachedBrowserDevice(
       );
       const device = profileCopies(
         rows
-          .map((row) => visibleDevice(row.device, visibility, row.observedAt))
+          .map((row) =>
+            visibleDevice(row.device, visibility, row.observedAt, input.liveness !== "recorded"),
+          )
           .filter((value): value is AttachedBrowserDeviceValue => value !== null),
         visibility,
         input.workspaceId,
@@ -1177,7 +1249,9 @@ export type InteractionControllerPlacement =
  *    with the person as ordinary tabs, and completing under the bound
  *    generation fences that controller off.
  * A Connected Machine that is only offline, or hidden from this viewer, still
- * holds its sessions' processes and private profiles, so it is not gone. */
+ * holds its sessions' processes and private profiles, so it is not gone; nor
+ * is a person's Chrome whose machine's connection lease merely ran out, since
+ * that machine may come back still holding the session's native helper. */
 export async function interactionControllerGone(
   db: Database,
   viewer: AttachedBrowserViewer,
@@ -1211,6 +1285,7 @@ export async function interactionControllerGone(
           "deviceWorkspaceId" in placement && typeof placement.deviceWorkspaceId === "string"
             ? placement.deviceWorkspaceId
             : null,
+        liveness: "recorded",
       });
       return (
         device.state !== "connected" ||

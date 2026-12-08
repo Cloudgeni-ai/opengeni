@@ -18,9 +18,9 @@ import {
    The page an agent's sign-in opens: "Connect Claude Code to Opengeni". The
    agent acts as the person signing in, never with more than they can do; the
    person picks the organization, what it can do and where. It starts in the
-   organization they last worked in, with the everyday-work set (Custom, every
-   box visible: never managing people, keys, billing or connections, never
-   reading secret values) in every workspace. Allow returns to the agent.
+   organization they last worked in, with Everyday work (never managing people,
+   keys, billing or connections, never reading secret values) in every
+   workspace. Allow returns to the agent.
    -------------------------------------------------------------------------- */
 
 export function McpConsentPage({
@@ -131,6 +131,8 @@ export function McpConsentPage({
             </Field>
           ) : null}
           <OrganizationAccessFields
+            // Another organization starts its permission picks over.
+            key={organization.id}
             organizationName={organization.name}
             policy={policy}
             onPolicyChange={(next) => {

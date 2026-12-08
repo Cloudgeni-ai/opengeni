@@ -111,6 +111,9 @@ export async function admitTestSubscriptionCoreProvider(
   if (!/^[a-z][a-z0-9_]{1,31}$/.test(provider)) throw new Error("Test provider id is malformed");
   const listed = `'${LAST_LISTED_PROVIDER}'`;
   const widenedList = `'${LAST_LISTED_PROVIDER}', '${provider}'`;
+  // A provider list may continue after the last subscription provider with
+  // ids that are not subscription providers (the capacity waiter's api_key).
+  const listedInArray = new RegExp(`${listed}::text(?=(?:, '[a-z_]+'::text)*\\])`, "g");
   const constraints: string[] = [];
   const routines: string[] = [];
   await admin.begin(async (tx) => {
@@ -118,16 +121,17 @@ export async function admitTestSubscriptionCoreProvider(
       select conrelid::regclass::text as relation, conname as name,
         pg_get_constraintdef(oid) as definition
       from pg_constraint
-      where contype = 'c' and pg_get_constraintdef(oid) like ${`%${listed}::text]%`}
+      where contype = 'c' and pg_get_constraintdef(oid) like ${`%${listed}::text%`}
       order by 1, 2`;
     // Only provider lists (`= ANY (ARRAY[..., 'xai'::text])`) gain the id;
     // a constraint about one named provider is left alone.
     for (const check of checks) {
+      if (!new RegExp(listedInArray.source).test(check.definition)) continue;
       // A provider every migration already lists (SuperGrok, Claude) keeps its lists.
       if (check.definition.includes(`'${provider}'::text`)) continue;
-      const definition = check.definition.replaceAll(
-        `${listed}::text]`,
-        `${listed}::text, '${provider}'::text]`,
+      const definition = check.definition.replace(
+        listedInArray,
+        `${listed}::text, '${provider}'::text`,
       );
       await tx.unsafe(
         `alter table ${check.relation} drop constraint ${check.name}, ` +

@@ -250,7 +250,7 @@ UNIT
 
 log "packages"
 sudo apt-get update -qq
-sudo apt-get install -y -qq jq squashfs-tools e2fsprogs xfsprogs socat mdadm acl curl git unzip zstd fio sysstat >/dev/null
+sudo apt-get install -y -qq jq squashfs-tools e2fsprogs xfsprogs socat mdadm acl curl git unzip zstd fio sysstat dmsetup >/dev/null
 
 log "scratch disk"
 if [ ! -e "$LAB_DIR/.scratch-ready" ]; then

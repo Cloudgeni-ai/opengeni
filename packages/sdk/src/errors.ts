@@ -2,6 +2,7 @@ import {
   parseSessionUsageLimitReachedRefusal,
   type ParsedSessionUsageLimitReachedRefusal,
 } from "@opengeni/contracts/session-usage-limit-refusal";
+import { isDomException } from "./dom-compat";
 
 /**
  * Stable `OpenGeniApiError.code` for a deployment parked for maintenance or an
@@ -628,7 +629,7 @@ export function formatErrorMessage(
 
 export function isAbortError(error: unknown): boolean {
   return (
-    (error instanceof DOMException && error.name === "AbortError") ||
+    (isDomException(error) && error.name === "AbortError") ||
     (error instanceof Error && error.name === "AbortError")
   );
 }

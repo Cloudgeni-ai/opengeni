@@ -533,6 +533,7 @@ pub(crate) mod tests {
                 relay_url: "https://relay.example".into(),
                 relay_token: "old-relay".into(),
                 update_pubkey: "update-key".into(),
+                control_verification_keys: Vec::new(),
                 consented_whole_machine: true,
                 consented_screen_control: false,
             },

@@ -16,7 +16,11 @@ export const WORKSPACE_FACTS_NOTIFICATION_CHANNEL = "opengeni_workspace_facts";
  * Work became due in a delivery queue the API drains (migration 1709): a
  * native push, Slack interaction or App Home refresh, memory Slack
  * publication or Temporal schedule cleanup, or a Slack thread opened for its
- * chat's answers (migration 1711). Pumps wait for it when idle.
+ * chat's answers (migration 1711). Migration 1714 adds the webhook, usage
+ * maintenance, automation event, event subscription, app sync, account
+ * deletion and scheduled-task lifecycle queues, whose hints may say how long
+ * until the work is due. Migration 1908 adds the cleanup of a deleted
+ * workspace's objects outside Postgres. Pumps wait for it when idle.
  */
 export const QUEUE_WAKE_NOTIFICATION_CHANNEL = "opengeni_queue_wakes";
 export const QUEUE_WAKE_QUEUES = [
@@ -26,8 +30,129 @@ export const QUEUE_WAKE_QUEUES = [
   "slack_delivery",
   "memory_slack",
   "temporal_schedule_cleanup",
+  "workspace_webhook",
+  "usage_maintenance",
+  "event_trigger",
+  "event_subscription",
+  "app_sync",
+  "account_deletion",
+  "scheduled_task_lifecycle",
+  "workspace_deletion_cleanup",
 ] as const;
 export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
+
+/**
+ * The triggers migration 1714 adds, by the queue they hint. A pump whose
+ * triggers are missing (a binary running before its migration) keeps its
+ * fixed interval; see `queueWakeTriggersInstalled`.
+ */
+export const QUEUE_DUE_WAKE_TRIGGERS = {
+  workspace_webhook: [
+    "workspace_webhook_deliveries_due_insert_v1",
+    "workspace_webhook_deliveries_due_update_v1",
+    "organization_webhook_deliveries_due_insert_v1",
+    "organization_webhook_deliveries_due_update_v1",
+    "workspace_webhooks_enabled_wake_v1",
+    "organization_webhooks_enabled_wake_v1",
+  ],
+  usage_maintenance: [
+    "usage_maintenance_due_wake_insert_v1",
+    "usage_maintenance_due_wake_update_v1",
+    "usage_allowance_membership_changes_wake_v1",
+  ],
+  event_trigger: [
+    "scheduled_task_event_settings_due_insert_v1",
+    "scheduled_task_event_settings_due_update_v1",
+  ],
+  event_subscription: [
+    "mcp_event_subscriptions_due_insert_v1",
+    "mcp_event_subscriptions_due_update_v1",
+    "event_source_feeds_due_insert_v1",
+    "event_source_feeds_due_update_v1",
+  ],
+  app_sync: ["app_sync_queue_due_insert_v1", "app_sync_queue_due_update_v1"],
+  account_deletion: [
+    "account_deletion_requests_due_insert_v1",
+    "account_deletion_requests_due_update_v1",
+  ],
+  scheduled_task_lifecycle: [
+    "scheduled_task_schedule_outbox_due_insert_v1",
+    "scheduled_task_schedule_outbox_due_update_v1",
+    "scheduled_task_blocker_reviews_notice_wake_insert_v1",
+    "scheduled_task_blocker_reviews_notice_wake_update_v1",
+    "scheduled_tasks_lifecycle_wake_v1",
+    "scheduled_task_runs_lifecycle_wake_insert_v1",
+    "scheduled_task_runs_lifecycle_wake_update_v1",
+    "scheduled_task_event_settings_completed_wake_v1",
+  ],
+} as const satisfies Partial<Record<QueueWakeQueue, readonly string[]>>;
+
+/**
+ * Whether every named hint trigger is installed and enabled on this
+ * database's data schema or `opengeni_private`. Read from the catalog, which
+ * every role may read, so it needs no grant. Null when the probe failed.
+ */
+export async function queueWakeTriggersInstalled(
+  db: Database,
+  triggers: readonly string[],
+): Promise<boolean | null> {
+  if (triggers.length === 0) return true;
+  try {
+    const rows = await db.execute<{ installed: number }>(
+      sql`select count(distinct t.tgname)::int as installed
+        from pg_catalog.pg_trigger t
+        join pg_catalog.pg_class c on c.oid = t.tgrelid
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        where t.tgname = any(${`{${triggers.join(",")}}`}::text[])
+          and t.tgenabled <> 'D'
+          and n.nspname in (pg_catalog.current_schema(), 'opengeni_private')`,
+    );
+    return Number(rows[0]?.installed ?? 0) === new Set(triggers).size;
+  } catch {
+    return null;
+  }
+}
+
+/** The queues whose earliest later due time `queueEarliestDueInMs` reads. */
+export const QUEUE_EARLIEST_DUE_QUEUES = [
+  "workspace_webhook",
+  "event_trigger",
+  "event_subscription",
+  "account_deletion",
+  "scheduled_task_lifecycle",
+] as const satisfies readonly QueueWakeQueue[];
+
+/**
+ * How long until work in a hinted queue next comes due (the webhook queue
+ * includes usage maintenance), in milliseconds by the database's clock, from
+ * the same indexes its claims use (migration 1714's `queue_earliest_due_v1`).
+ * Relative, like a hint's `in`, so replica clock skew doesn't matter. A pump
+ * reads it when its listener (re)connects, as the hints that announced those
+ * times may have been sent while it wasn't listening. Null when nothing is
+ * due later, when the runtime can't execute the reader (a database before
+ * migration 1715 grants it; checked first, so no call errors on the server)
+ * or the query fails: the pump's idle cap then covers it.
+ */
+export async function queueEarliestDueInMs(
+  db: Database,
+  queue: (typeof QUEUE_EARLIEST_DUE_QUEUES)[number],
+): Promise<number | null> {
+  try {
+    // A function's EXECUTE is checked when a statement starts, even in an
+    // untaken CASE branch, so ask first rather than log an error per connect.
+    const granted = await db.execute<{ granted: boolean | null }>(
+      sql`select has_function_privilege(to_regprocedure('opengeni_private.queue_earliest_due_v1(text)'), 'EXECUTE') as granted`,
+    );
+    if (granted[0]?.granted !== true) return null;
+    const rows = await db.execute<{ in_ms: number | string | null }>(
+      sql`select ceil(extract(epoch from opengeni_private.queue_earliest_due_v1(${queue}::text) - clock_timestamp()) * 1000)::float8 as in_ms`,
+    );
+    const inMs = Number(rows[0]?.in_ms ?? Number.NaN);
+    return Number.isFinite(inMs) && inMs > 0 ? inMs : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Database-private hint. Never forward this payload directly to a client. */
 export type SessionListDatabaseChange = {
@@ -42,6 +167,13 @@ export type SessionListDatabaseChange = {
    * streams act on it; it is never a session-list change.
    */
   draft?: true;
+  /**
+   * The app (Site) whose sidebar badge may have changed: its badge records
+   * were written, or (with `subjectId`) that person opened it or muted it.
+   * Streams recheck that the viewer sees the app before hinting a re-read.
+   * Older readers treat it as a change of nothing.
+   */
+  appBadges?: string;
 };
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
@@ -51,7 +183,12 @@ export type WorkspaceFactsNotification =
   | { type: "facts"; workspaceId: string };
 export type QueueWakeNotification =
   | { type: "connected" | "disconnected" }
-  | { type: "wake"; queue: QueueWakeQueue };
+  | {
+      type: "wake";
+      queue: QueueWakeQueue;
+      /** Milliseconds until the work is due, measured by the database at the write; absent when due now. */
+      inMs?: number;
+    };
 export type SessionListChangeSource = {
   subscribe(listener: (event: SessionListNotification) => void): () => void;
   /** Hints that a workspace's facts were committed, on the same connection. */
@@ -77,21 +214,31 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
     (row.subjectId !== null && typeof row.subjectId !== "string") ||
     typeof row.all !== "boolean" ||
     (row.draft !== undefined && row.draft !== true) ||
-    (row.draft === true && typeof row.subjectId !== "string")
+    (row.draft === true && typeof row.subjectId !== "string") ||
+    (row.appBadges !== undefined && typeof row.appBadges !== "string")
   )
     return null;
   return row as SessionListDatabaseChange;
 }
 
 /** A queue in `opengeni_private` (native pushes) names no data schema. */
-function parseQueueWake(payload: string): { schema: string | null; queue: QueueWakeQueue } | null {
+function parseQueueWake(
+  payload: string,
+): { schema: string | null; queue: QueueWakeQueue; inMs?: number } | null {
   try {
-    const value = JSON.parse(payload) as { schema?: unknown; queue?: unknown } | null;
-    return value &&
-      (value.schema === undefined || typeof value.schema === "string") &&
-      (QUEUE_WAKE_QUEUES as readonly unknown[]).includes(value.queue)
-      ? { schema: value.schema ?? null, queue: value.queue as QueueWakeQueue }
-      : null;
+    const value = JSON.parse(payload) as { schema?: unknown; queue?: unknown; in?: unknown } | null;
+    if (
+      !value ||
+      !(value.schema === undefined || typeof value.schema === "string") ||
+      !(QUEUE_WAKE_QUEUES as readonly unknown[]).includes(value.queue)
+    )
+      return null;
+    const queue = value.queue as QueueWakeQueue;
+    const schema = (value.schema as string | undefined) ?? null;
+    // A malformed delay still wakes the pump at once.
+    return typeof value.in === "number" && Number.isFinite(value.in) && value.in > 0
+      ? { schema, queue, inMs: value.in }
+      : { schema, queue };
   } catch {
     return null;
   }
@@ -122,6 +269,24 @@ export async function notifyActorDraftChanged(
       'schema', current_schema(), 'workspaceId', ${input.workspaceId}::text,
       'sessionId', ${input.sessionId}::text, 'subjectId', ${input.subjectId}::text,
       'all', false, 'draft', true)::text)`,
+  );
+}
+
+/**
+ * Hint, when this transaction commits, that an app's sidebar badge may have
+ * changed: for everyone who sees the app, or with `subjectId` only for that
+ * person (they opened it or muted it). The hint names only the app; streams
+ * check the viewer sees it, and clients read their own badges again.
+ */
+export async function notifyAppBadgesChanged(
+  db: Database,
+  input: { workspaceId: string; siteId: string; subjectId?: string | null },
+): Promise<void> {
+  await db.execute(
+    sql`select pg_notify(${SESSION_LIST_NOTIFICATION_CHANNEL}, json_build_object(
+      'schema', current_schema(), 'workspaceId', ${input.workspaceId}::text,
+      'sessionId', null, 'subjectId', ${input.subjectId ?? null}::text,
+      'all', false, 'appBadges', ${input.siteId}::text)::text)`,
   );
 }
 
@@ -204,7 +369,12 @@ export function createSessionListChangeSource(
         if (channel === QUEUE_WAKE_NOTIFICATION_CHANNEL) {
           const due = queueListeners.size ? parseQueueWake(payload) : null;
           if (due && (due.schema === null || due.schema === schema))
-            emitTo(queueListeners, { type: "wake", queue: due.queue });
+            emitTo(
+              queueListeners,
+              due.inMs === undefined
+                ? { type: "wake", queue: due.queue }
+                : { type: "wake", queue: due.queue, inMs: due.inMs },
+            );
           return;
         }
         if (channel === WORKSPACE_FACTS_NOTIFICATION_CHANNEL) {

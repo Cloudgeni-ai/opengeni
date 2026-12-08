@@ -906,7 +906,11 @@ describe("recording routes", () => {
       tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     });
     const path = `/recordings/${recordingId}/notes`;
-    expect(await scope.owner.call("GET", path)).toEqual({ status: 200, body: { notes: [] } });
+    // With where the automatic notes are: no notes chat has started.
+    expect(await scope.owner.call("GET", path)).toEqual({
+      status: 200,
+      body: { notes: [], summary: { automatic: true, chat: null } },
+    });
     const saved = await scope.owner.call("PUT", `${path}/notes`, {
       body: "## Decisions\n\n- Ship it",
       expectedRevision: 0,

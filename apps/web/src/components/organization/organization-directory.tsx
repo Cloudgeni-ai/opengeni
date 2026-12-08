@@ -40,6 +40,8 @@ import type {
   OrganizationMember,
   OrganizationMemberNames,
   OrganizationMembershipRole,
+  OrganizationProductUser,
+  OrganizationProductUsers,
   OrganizationWorkspaceAccess,
   OrganizationWorkspaceAccessMember,
 } from "@opengeni/react/app/types";
@@ -175,6 +177,20 @@ export interface OrganizationDirectory {
     role: OrganizationMembershipRole,
   ) => Promise<void>;
   transitionMember: (member: OrganizationMember, action: MemberAction) => Promise<void>;
+  /**
+   * One page of the organization's product users (an embedding product's end
+   * users, which `members` leaves out), read straight from the server.
+   */
+  readProductUsers: (page: {
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  }) => Promise<OrganizationProductUsers>;
+  /** Suspends, restores or removes a product user (the same member transition); returns them after. */
+  transitionProductUser: (
+    user: OrganizationProductUser,
+    action: MemberAction,
+  ) => Promise<OrganizationProductUser>;
   invite: (input: {
     emails: string[];
     role: OrganizationMembershipRole;
@@ -1038,6 +1054,41 @@ export function OrganizationDirectoryProvider({
     ],
   );
 
+  const readProductUsers = useCallback(
+    async (page: { q?: string; cursor?: string; limit?: number }) => {
+      return await client.listOrganizationProductUsers(identity.organizationId, page);
+    },
+    [client, identity.organizationId],
+  );
+
+  const transitionProductUser = useCallback(
+    async (user: OrganizationProductUser, action: MemberAction) => {
+      let updated: { status: string; authorizationRevision: number };
+      try {
+        updated = await client.updateOrganizationMember(identity.organizationId, user.id, {
+          kind: action,
+          expectedAuthorizationRevision: user.authorizationRevision,
+          operationId: crypto.randomUUID(),
+          reason: `${action} product user from the organization administration console`,
+        });
+      } catch (error) {
+        throw failure(error, "Someone else changed this product user. Refresh and try again.");
+      }
+      // Suspending and removing also end workspace access.
+      if (ownsIdentity()) await workspacesChanged();
+      const ended = action !== "reactivate";
+      const status: OrganizationProductUser["status"] =
+        updated.status === "suspended" ? "suspended" : "active";
+      return {
+        ...user,
+        status,
+        authorizationRevision: updated.authorizationRevision,
+        ...(ended ? { sharedWorkspaceAccess: [], sharedWorkspaceCount: 0 } : {}),
+      };
+    },
+    [client, identity.organizationId, ownsIdentity, workspacesChanged],
+  );
+
   const invite = useCallback(
     async ({
       emails,
@@ -1293,6 +1344,8 @@ export function OrganizationDirectoryProvider({
       removeWorkspaceAccess,
       changeOrganizationRole,
       transitionMember,
+      readProductUsers,
+      transitionProductUser,
       invite,
       retryInvitation,
       revokeInvitation,
@@ -1334,6 +1387,8 @@ export function OrganizationDirectoryProvider({
     singleUser,
     slackAgentNames,
     transitionMember,
+    readProductUsers,
+    transitionProductUser,
     youLabel,
   ]);
 

@@ -28,7 +28,14 @@ export function htmlFrameHostSrc(frameHost: string | null | undefined): string |
  * answer the loader's `ready` with the HTML, and report when the HTML's own
  * document has loaded. Messages count only when they come from this frame's
  * window with the opaque origin a sandboxed frame has, and the HTML is sent
- * once per load of the frame host.
+ * once per browsing context the frame gets.
+ *
+ * The browser gives the iframe a new browsing context (a new window) and
+ * loads the frame host again whenever the element is moved in the DOM, for
+ * example when a list reorders around it. That new loader gets the HTML too,
+ * so the frame shows its page again instead of the empty frame host. A page
+ * the HTML navigates its frame to keeps the same window, so it never gets
+ * the HTML, even if it claims to be the loader.
  *
  * `onFrameLoad` must be the iframe's `load` handler. It returns true for a
  * load after the HTML has loaded (the frame navigated elsewhere), which the
@@ -42,10 +49,15 @@ export function useHtmlFrameHost(options: {
   onLoaded?: () => void;
 }): { phaseRef: RefObject<HtmlFrameHostPhase>; onFrameLoad: () => boolean } {
   const phaseRef = useRef<HtmlFrameHostPhase>("loader");
+  // The frame window the HTML went to.
+  const deliveredRef = useRef<Window | null>(null);
   const htmlRef = useRef(options.html);
   const onLoadedRef = useRef(options.onLoaded);
   // New HTML remounts the frame (the caller keys it on the HTML): start over.
-  if (htmlRef.current !== options.html) phaseRef.current = "loader";
+  if (htmlRef.current !== options.html) {
+    phaseRef.current = "loader";
+    deliveredRef.current = null;
+  }
   htmlRef.current = options.html;
   onLoadedRef.current = options.onLoaded;
   const { frameRef, enabled, mode } = options;
@@ -56,8 +68,12 @@ export function useHtmlFrameHost(options: {
       if (!frameWindow || event.source !== frameWindow || event.origin !== "null") return;
       const data = event.data as { type?: unknown; version?: unknown } | null;
       if (!data || data.version !== HTML_FRAME_HOST_VERSION) return;
-      if (data.type === HTML_FRAME_HOST_MESSAGE.ready && phaseRef.current === "loader") {
+      if (
+        data.type === HTML_FRAME_HOST_MESSAGE.ready &&
+        (phaseRef.current === "loader" || deliveredRef.current !== frameWindow)
+      ) {
         phaseRef.current = "sent";
+        deliveredRef.current = frameWindow;
         // A sandboxed frame's origin is opaque and cannot be named; the
         // loader checks this window and origin before it accepts the HTML.
         frameWindow.postMessage(
@@ -79,6 +95,15 @@ export function useHtmlFrameHost(options: {
   }, [enabled, frameRef, mode]);
   return {
     phaseRef,
-    onFrameLoad: () => phaseRef.current === "loaded",
+    onFrameLoad: () => {
+      const frameWindow = frameRef.current?.contentWindow ?? null;
+      // A new window is the frame host loading again (see above), not the
+      // HTML navigating: wait for its ready.
+      if (deliveredRef.current && frameWindow !== deliveredRef.current) {
+        phaseRef.current = "loader";
+        return false;
+      }
+      return phaseRef.current === "loaded";
+    },
   };
 }

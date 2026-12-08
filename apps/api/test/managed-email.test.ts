@@ -6,8 +6,10 @@ import {
   createManagedEmailTransport,
   InMemoryManagedEmailTransport,
   managedEmailSenderDomain,
+  SesManagedEmailTransport,
   type ManagedEmailObservability,
 } from "../src/auth/managed-email";
+import type { SesSendResult } from "@opengeni/runtime/aws-ses";
 import {
   assertManagedEmailTransportMetadata,
   organizationUserSetupPayloadDigest,
@@ -292,6 +294,166 @@ describe("managed email sender configuration", () => {
 });
 
 describe("managed email transport", () => {
+  test("Amazon SES delivery is selected by OPENGENI_MANAGED_EMAIL_DELIVERY=ses", () => {
+    const transport = createManagedEmailTransport(
+      {
+        ...testSettings(),
+        environment: "production",
+        managedEmailDelivery: "ses",
+        sesRegion: "eu-west-1",
+        emailFrom: "Opengeni <opengeni@example.test>",
+      },
+      recordingObservability(),
+    );
+    expect(transport).toBeInstanceOf(SesManagedEmailTransport);
+    expect(transport.sender).toBe("Opengeni <opengeni@example.test>");
+    expect(transport.idempotency).toEqual({ scope: "ses-v2:eu-west-1", retentionSeconds: 1 });
+    expect(() => assertManagedEmailTransportMetadata(transport)).not.toThrow();
+  });
+
+  const sesWith = (...answers: SesSendResult[]) => {
+    const observability = recordingObservability();
+    const sent: unknown[] = [];
+    const transport = new SesManagedEmailTransport(
+      {
+        send: async (email) => {
+          sent.push(email);
+          return answers[Math.min(sent.length, answers.length) - 1]!;
+        },
+      },
+      "Opengeni <opengeni@example.test>",
+      "eu-west-1",
+      "opengeni-set",
+      observability,
+      { retryDelaysMs: [0, 0] },
+    );
+    return { transport, observability, sent };
+  };
+
+  test("Amazon SES maps its answers to delivery results", async () => {
+    const from = "Opengeni <opengeni@example.test>";
+    const cases: [SesSendResult, unknown][] = [
+      [
+        { kind: "sent", messageId: "m-1" },
+        { status: "sent", providerMessageId: "m-1" },
+      ],
+      [
+        { kind: "answered", statusCode: 400, errorName: "MessageRejected" },
+        { status: "failed", errorClass: "messagerejected" },
+      ],
+      [
+        { kind: "answered", statusCode: 429, errorName: "TooManyRequestsException" },
+        { status: "failed", errorClass: "toomanyrequestsexception" },
+      ],
+      [
+        { kind: "answered", statusCode: 500, errorName: null },
+        { status: "outcome_unknown", errorClass: "provider_ambiguous" },
+      ],
+      [
+        { kind: "no_answer", errorName: "TimeoutError" },
+        { status: "outcome_unknown", errorClass: "timeouterror" },
+      ],
+      [
+        { kind: "no_credentials", errorName: "CredentialsProviderError" },
+        { status: "failed", errorClass: "aws_credentials_unavailable" },
+      ],
+    ];
+    for (const [answer, expected] of cases) {
+      const { transport, sent } = sesWith(answer);
+      expect(await transport.send(resetMessage(from))).toEqual(expected as never);
+      // Throttled or without credentials, nothing was accepted: retried twice.
+      const notAccepted =
+        answer.kind === "no_credentials" ||
+        (answer.kind === "answered" && answer.statusCode === 429);
+      expect(sent).toHaveLength(notAccepted ? 3 : 1);
+      expect(sent[0]).toEqual({
+        from,
+        to: "person@recipient.test",
+        subject: "Reset your password",
+        text: `Reset: ${BEARER_LINK}`,
+        html: `<a href="${BEARER_LINK}">Reset</a>`,
+        configurationSet: "opengeni-set",
+      });
+    }
+  });
+
+  test("Amazon SES retries a throttled send, and never sends one key twice", async () => {
+    const throttled = sesWith(
+      { kind: "answered", statusCode: 429, errorName: "TooManyRequestsException" },
+      { kind: "sent", messageId: "m-2" },
+    );
+    const keyed = { ...resetMessage(throttled.transport.sender), idempotencyKey: "k-1" };
+    expect(await throttled.transport.send(keyed)).toEqual({
+      status: "sent",
+      providerMessageId: "m-2",
+    });
+    expect(throttled.sent).toHaveLength(2);
+    // Already sent: answered without calling SES again.
+    expect(await throttled.transport.send(keyed)).toEqual({
+      status: "sent",
+      providerMessageId: "m-2",
+    });
+    expect(throttled.sent).toHaveLength(2);
+
+    // SES may have accepted a send whose answer was lost, so it is not sent again.
+    const lost = sesWith(
+      { kind: "no_answer", errorName: "TimeoutError" },
+      { kind: "sent", messageId: "m-3" },
+    );
+    const again = { ...resetMessage(lost.transport.sender), idempotencyKey: "k-2" };
+    expect((await lost.transport.send(again)).status).toBe("outcome_unknown");
+    expect(await lost.transport.send(again)).toEqual({
+      status: "outcome_unknown",
+      errorClass: "ses_not_resent",
+    });
+    expect(lost.sent).toHaveLength(1);
+
+    // A refused send was not accepted, so the same key may be sent again.
+    const refused = sesWith(
+      { kind: "answered", statusCode: 400, errorName: "MessageRejected" },
+      { kind: "sent", messageId: "m-4" },
+    );
+    const retry = { ...resetMessage(refused.transport.sender), idempotencyKey: "k-3" };
+    expect((await refused.transport.send(retry)).status).toBe("failed");
+    expect((await refused.transport.send(retry)).status).toBe("sent");
+    expect(refused.sent).toHaveLength(2);
+  });
+
+  test("an Amazon SES refusal logs what to fix and nothing private", async () => {
+    const { transport, observability } = sesWith({
+      kind: "answered",
+      statusCode: 400,
+      errorName: "MessageRejected",
+    });
+    await transport.send(resetMessage(transport.sender));
+    expect(observability.lines).toHaveLength(1);
+    const [line] = observability.lines;
+    expect(line!.attributes).toMatchObject({
+      errorClass: "ManagedEmailDeliveryError",
+      emailProvider: "ses",
+      deliveryErrorClass: "messagerejected",
+      status: 400,
+      providerErrorName: "MessageRejected",
+      senderDomain: "example.test",
+    });
+    expect(line!.message).toContain("Amazon SES answered 400 MessageRejected");
+    expect(line!.message).toContain("verify the OPENGENI_EMAIL_FROM address or domain");
+    expectNoSecrets(JSON.stringify(line));
+
+    const denied = sesWith({ kind: "no_credentials", errorName: "CredentialsProviderError" });
+    await denied.transport.send(resetMessage(denied.transport.sender));
+    expect(denied.observability.lines[0]!.message).toContain("could not get AWS credentials");
+  });
+
+  test("Amazon SES refuses a changed sender without sending", async () => {
+    const { transport, sent } = sesWith({ kind: "sent", messageId: "m" });
+    expect(await transport.send(resetMessage("Other <other@example.test>"))).toEqual({
+      status: "failed",
+      errorClass: "sender_changed",
+    });
+    expect(sent).toEqual([]);
+  });
+
   test("disabled delivery never sends, even where a provider would be selected", async () => {
     const transport = createManagedEmailTransport(
       {
@@ -411,6 +573,7 @@ describe("managed email transport", () => {
     const identity = {
       invitationId: "00000000-0000-4000-8000-000000000001",
       deliveryId: "00000000-0000-4000-8000-000000000002",
+      setupTokenKey: "a".repeat(64),
       senderEmail: "Opengeni <invites@example.test>",
       recipientEmail: "invited@example.test",
       recipientName: "Invited User",
@@ -458,5 +621,24 @@ describe("managed email transport", () => {
         frozenPayloadDigest: "f".repeat(64),
       }),
     ).rejects.toThrow("does not match its frozen payload");
+
+    // The link binds the delivery's server-only key: the ids and the secret
+    // alone give a different link.
+    const keyless = await resolveOrganizationUserSetupDeliveryEmail(fragmentSettings, {
+      ...identity,
+      setupTokenKey: null,
+      frozenTransport: null,
+      frozenPayloadDigest: null,
+    });
+    expect(keyless.token).not.toBe(first.token);
+    expect(keyless.tokenDigest).not.toBe(first.tokenDigest);
+    // An email a release without the key froze is still rebuilt exactly once
+    // the delivery has a key.
+    const frozenBeforeKey = await resolveOrganizationUserSetupDeliveryEmail(querySettings, {
+      ...identity,
+      frozenTransport: "fragment",
+      frozenPayloadDigest: keyless.payloadDigest,
+    });
+    expect(frozenBeforeKey).toEqual(keyless);
   });
 });

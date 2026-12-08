@@ -58,6 +58,7 @@ const candidateReceipt = buildReleaseCandidateReceipt({
     sandbox: digest,
     "artifact-materializer": digest,
     "artifact-outbox-dispatcher": digest,
+    "app-runtime": digest,
   } satisfies Record<ReleaseImageRole, string>,
   chart,
   producer: candidateProducer,

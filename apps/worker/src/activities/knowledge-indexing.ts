@@ -27,6 +27,7 @@ import {
   waitKnowledgeIndexForFunding,
 } from "@opengeni/db";
 import type { DocumentServices } from "@opengeni/documents";
+import { withActivityLivenessHeartbeat } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
 /** The configured monthly indexed-chunk limit, not a provider failure. */
@@ -118,6 +119,13 @@ function postgresErrorState(error: unknown): { sqlState?: string } | undefined {
   return undefined;
 }
 
+export type KnowledgeIndexResult = {
+  completed: number;
+  advanced: number;
+  deferred: number;
+  unavailable: number;
+};
+
 export function createKnowledgeIndexingActivities(
   services: () => Promise<ControlActivityServices>,
   resolveDocumentServices?: () => Promise<DocumentServices>,
@@ -125,9 +133,8 @@ export function createKnowledgeIndexingActivities(
   // Unpaid modes retain a conservative first-poll cutoff; paid mode uses the
   // operator's explicit timestamp so process restarts cannot change eligibility.
   let activationTime: Promise<Date> | undefined;
-  return {
-    indexKnowledge: async () => {
-      const result = { completed: 0, advanced: 0, deferred: 0, unavailable: 0 };
+  const pass = {
+    indexKnowledge: async (result: KnowledgeIndexResult) => {
       if (!resolveDocumentServices) return result;
       const { db, settings, observability } = await services();
       let policyActivatedAt: Date;
@@ -435,6 +442,22 @@ export function createKnowledgeIndexingActivities(
         }
       }
       return result;
+    },
+  };
+  return {
+    // Heartbeats while the pass runs, with its counts as details, so a lost
+    // worker ends the fixed-id execution within the heartbeat timeout.
+    indexKnowledge: async (): Promise<KnowledgeIndexResult> => {
+      const result: KnowledgeIndexResult = {
+        completed: 0,
+        advanced: 0,
+        deferred: 0,
+        unavailable: 0,
+      };
+      return await withActivityLivenessHeartbeat(
+        () => ({ ...result }),
+        async () => await pass.indexKnowledge(result),
+      );
     },
   };
 }

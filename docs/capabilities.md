@@ -1116,8 +1116,11 @@ including when the account's sign-in expired or was revoked. The card
 `SessionConversation` / `OpenGeniChat` embeds, including session-proxy embeds)
 always connects the viewer's own personal account, never a workspace account.
 It starts a personal Connect attempt for a new account, or reconnects the
-viewer's expired or revoked account (the most recently used one when there are
-several), opens the provider sign-in in a popup from the same click, and lets
+viewer's account if its sign-in expired (the most recently used one when there
+are several). A revoked connection is left alone: the viewer chooses an account
+in a fresh sign-in, without moving the old instance or its tools to another
+account. An explicit reconnect in settings still requires the original account.
+The card opens the provider sign-in in a popup from the same click and lets
 the shared setup view install the definition's reviewed tools for that
 account. It then selects them for the chat and asks the chat to
 continue (`continueAfterCapabilitySetup`), so the agent resumes the request

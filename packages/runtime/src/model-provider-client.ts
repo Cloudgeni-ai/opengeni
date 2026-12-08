@@ -50,6 +50,7 @@ import type {
   McpLifecycleOutcome,
   McpLifecyclePhase,
   McpLifecyclePolicy,
+  McpServerOrigin,
   McpToolCallOutcome,
   RuntimeMetricsHooks,
 } from "./metrics";
@@ -102,10 +103,11 @@ export function recordRuntimeMcpToolCallMetric(
   outcome: McpToolCallOutcome,
   tool: string,
   startedAt: number,
+  origin: McpServerOrigin = "platform",
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - startedAt) / 1_000);
   try {
-    runtimeMetricsHooks?.onMcpToolCall?.({ outcome, tool, durationSeconds });
+    runtimeMetricsHooks?.onMcpToolCall?.({ outcome, tool, durationSeconds, origin });
   } catch {
     // Metrics emission must never affect an MCP call or rewrite its result.
   }
@@ -116,10 +118,11 @@ export function recordRuntimeMcpLifecycleMetric(
   policy: McpLifecyclePolicy,
   outcome: McpLifecycleOutcome,
   startedAt: number,
+  origin: McpServerOrigin = "platform",
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - startedAt) / 1_000);
   try {
-    runtimeMetricsHooks?.onMcpLifecycle?.({ phase, policy, outcome, durationSeconds });
+    runtimeMetricsHooks?.onMcpLifecycle?.({ phase, policy, outcome, durationSeconds, origin });
   } catch {
     // Metrics emission must never affect MCP connection lifecycle behavior.
   }
@@ -1074,11 +1077,18 @@ export function instrumentedModelFetch(
           });
         }
       }
-      if (response.status === 404) {
-        // Only the provider's body tells an account restriction (for example
-        // an OpenRouter account limited to its own keys) from any other 404.
-        // Read a bounded clone off-path; the call never waits for it.
-        recordModelCallMetricAfterAccountRefusalCheck(provider, response, started);
+      if (response.status === 400 || response.status === 404) {
+        // Only the provider's body tells an account refusal (an OpenRouter
+        // account limited to its own keys, a Claude account out of credits)
+        // from our own bad request or path. Read a bounded clone off-path;
+        // the call never waits for it. A 400 that is an account refusal is
+        // not an invalid request either.
+        recordModelCallMetricAfterAccountRefusalCheck(
+          provider,
+          response,
+          started,
+          response.status === 400 ? invalidRequestMetricRecorder(provider, response) : undefined,
+        );
       } else {
         recordModelCallMetric(
           provider,
@@ -1087,7 +1097,6 @@ export function instrumentedModelFetch(
           response.status,
         );
       }
-      if (response.status === 400) recordModelInvalidRequestMetric(provider, response);
       return response;
     } catch (error) {
       capture.cancel();
@@ -1269,14 +1278,16 @@ function recordModelCallMetricWithDuration(
 }
 
 /**
- * Record a failed 404 call once its bounded body clone has been classified.
+ * Record a failed 400 or 404 call once its bounded body clone has been classified.
  * The duration is the response time, not the classification time, and a
- * failed classification still records the call (as an unclassified 404).
+ * failed classification still records the call (unclassified). `unrefused`
+ * runs only when the response was not an account refusal.
  */
 function recordModelCallMetricAfterAccountRefusalCheck(
   provider: string,
   response: Response,
   started: number,
+  unrefused?: () => void,
 ): void {
   const durationSeconds = Math.max(0, (performance.now() - started) / 1000);
   let classification: Promise<ProviderAccountRefusal | null>;
@@ -1287,33 +1298,37 @@ function recordModelCallMetricAfterAccountRefusalCheck(
   }
   void classification
     .catch(() => null)
-    .then((refusal) =>
+    .then((refusal) => {
       recordModelCallMetricWithDuration(
         provider,
         "failed",
         durationSeconds,
         response.status,
         refusal ?? undefined,
-      ),
-    );
+      );
+      if (!refusal) unrefused?.();
+    });
 }
 
 /**
  * Count a provider's 400 by the request path it names. The body is read from
- * a clone taken before the response is returned, and the call never waits
- * for it.
+ * a clone taken now, before the response is returned, and the call never
+ * waits for it. The returned recorder emits the count; it is not called for
+ * a 400 that was the customer's provider account refusing (out of credits).
  */
-function recordModelInvalidRequestMetric(provider: string, response: Response): void {
+function invalidRequestMetricRecorder(provider: string, response: Response): () => void {
   const hook = runtimeMetricsHooks?.onModelInvalidRequest;
-  if (!hook) return;
-  void invalidRequestSignatureOfResponse(response).then((signature) => {
-    if (!signature) return;
-    try {
-      hook({ provider, ...signature });
-    } catch {
-      // Metrics emission must never affect a model call.
-    }
-  });
+  if (!hook) return () => undefined;
+  const signature = invalidRequestSignatureOfResponse(response).catch(() => null);
+  return () =>
+    void signature.then((value) => {
+      if (!value) return;
+      try {
+        hook({ provider, ...value });
+      } catch {
+        // Metrics emission must never affect a model call.
+      }
+    });
 }
 
 function azureDeploymentBaseUrl(settings: Settings): string {

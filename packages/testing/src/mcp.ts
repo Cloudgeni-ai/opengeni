@@ -73,6 +73,11 @@ export function startTestMcpServer(
     }>;
     /** Fixed loopback port (dev fixtures); tests use a random free port. */
     port?: number;
+    /**
+     * Also serve the first-party workspace route (`/v1/workspaces/<id>/mcp`),
+     * so a test can configure this server as Opengeni's own.
+     */
+    servesWorkspaceRoute?: boolean;
   } = {},
 ): TestMcpServer {
   const calls: TestMcpToolCall[] = [];
@@ -83,7 +88,10 @@ export function startTestMcpServer(
     ...(options.toolDescriptionBytes || options.toolResultBytes ? { idleTimeout: 60 } : {}),
     async fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname !== "/mcp") {
+      if (
+        url.pathname !== "/mcp" &&
+        !(options.servesWorkspaceRoute && /^\/v1\/workspaces\/[^/]+\/mcp$/.test(url.pathname))
+      ) {
         return new Response("not found", { status: 404 });
       }
       requests.push({

@@ -427,8 +427,64 @@ export function secretFieldLabel(t: OpenGeniText, spec: HumanInputSecretSpec): s
     case "client secret":
       return t("humanInputModel.clientSecret");
     default:
-      return field;
+      return humanizeSecretField(field);
   }
+}
+
+const FIELD_ACRONYMS: Record<string, string> = {
+  api: "API",
+  aws: "AWS",
+  db: "DB",
+  gcp: "GCP",
+  id: "ID",
+  ip: "IP",
+  jwt: "JWT",
+  mfa: "MFA",
+  oauth: "OAuth",
+  otp: "OTP",
+  sas: "SAS",
+  smtp: "SMTP",
+  ssh: "SSH",
+  sso: "SSO",
+  url: "URL",
+  uri: "URI",
+};
+
+/**
+ * A field id the agent named like code ("access_key_id", "clientSecret")
+ * reads as words ("Access key ID"). Anything already written as words
+ * (with a space) stays as the agent wrote it.
+ */
+export function humanizeSecretField(field: string): string {
+  const trimmed = field.trim();
+  if (!trimmed || /\s/u.test(trimmed) || !/[_\-.]|[a-z][A-Z]/u.test(trimmed)) return trimmed;
+  const words = trimmed
+    .replace(/([a-z\d])([A-Z])/gu, "$1 $2")
+    .split(/[_\-.\s]+/u)
+    .filter(Boolean)
+    .map((word) => acronym(word) ?? word.toLowerCase());
+  const [first = "", ...rest] = words;
+  const head = acronym(first) ? first : first.charAt(0).toUpperCase() + first.slice(1);
+  return [head, ...rest].join(" ");
+}
+
+/** Own keys only: a field named like "constructor_id" must not hit Object's prototype. */
+function acronym(word: string): string | undefined {
+  const lower = word.toLowerCase();
+  return Object.hasOwn(FIELD_ACRONYMS, lower) ? FIELD_ACRONYMS[lower] : undefined;
+}
+
+function comparableWords(text: string): string {
+  return ` ${text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()} `;
+}
+
+/** The field label only repeats the card's heading ("Access key ID" under "AWS access key ID"). */
+export function secretLabelRepeatsTitle(label: string, title: string): boolean {
+  const words = comparableWords(label);
+  return words.trim().length > 0 && comparableWords(title).includes(words);
 }
 
 /** Translate the standard paired username label, not a prompt written by the agent. */

@@ -199,6 +199,19 @@ describe("model residency", () => {
     expect(eu("bedrock_regional", "global.anthropic.claude-sonnet-4-5")).toBe(false);
     expect(eu("bedrock_regional", "apac.anthropic.claude-sonnet")).toBe(false);
     expect(eu("bedrock_regional", "anthropic.claude-sonnet")).toBe(true);
+    // A system profile or model ARN is judged by the id it names.
+    const arn = (resource: string) => `arn:aws:bedrock:eu-north-1:123456789012:${resource}`;
+    expect(eu("bedrock_geo_profile", arn("inference-profile/eu.anthropic.claude-sonnet"))).toBe(
+      true,
+    );
+    expect(eu("bedrock_geo_profile", arn("inference-profile/us.anthropic.claude-sonnet"))).toBe(
+      false,
+    );
+    expect(eu("bedrock_regional", arn("inference-profile/global.anthropic.claude-sonnet"))).toBe(
+      false,
+    );
+    expect(eu("bedrock_regional", arn("foundation-model/anthropic.claude-sonnet"))).toBe(true);
+    expect(eu("bedrock_geo_profile", arn("application-inference-profile/a1b2c3"))).toBe(false);
     // A known global host cannot carry an EU claim; a distinct EU host can.
     const providerDefault = {
       ...euDataZone,

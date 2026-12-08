@@ -38,10 +38,9 @@ variable "network" {
     create_vpc = optional(bool, true)
     vpc_id     = optional(string)
     cidr_block = optional(string, "10.42.0.0/16")
-    availability_zones = optional(list(string), [
-      "us-east-1a",
-      "us-east-1b",
-    ])
+    # Null: us-east-1a and us-east-1b in us-east-1, otherwise the region's
+    # first zones, one per public subnet.
+    availability_zones = optional(list(string))
     public_subnet_cidrs = optional(list(string), [
       "10.42.0.0/20",
       "10.42.16.0/20",
@@ -51,7 +50,7 @@ variable "network" {
   default = {}
 
   validation {
-    condition     = !var.network.create_vpc || length(var.network.availability_zones) >= length(var.network.public_subnet_cidrs)
+    condition     = !var.network.create_vpc || var.network.availability_zones == null || length(coalesce(var.network.availability_zones, [])) >= length(var.network.public_subnet_cidrs)
     error_message = "network.availability_zones must include at least one entry per public subnet CIDR when create_vpc=true."
   }
 }
@@ -59,8 +58,13 @@ variable "network" {
 variable "eks" {
   description = "EKS cluster and node group settings."
   type = object({
-    kubernetes_version     = optional(string, "1.31")
+    # A version in EKS standard support: older ones cost extra (extended
+    # support) and are eventually removed.
+    kubernetes_version     = optional(string, "1.36")
     endpoint_public_access = optional(bool, true)
+    # Who may reach the public Kubernetes API endpoint (it still needs
+    # IAM credentials). Narrow it to the operators' addresses.
+    public_access_cidrs = optional(list(string), ["0.0.0.0/0"])
     node_instance_types = optional(list(string), [
       "m6i.large",
     ])
@@ -69,6 +73,11 @@ variable "eks" {
     node_max_size     = optional(number, 4)
   })
   default = {}
+
+  validation {
+    condition     = alltrue([for c in var.eks.public_access_cidrs : can(cidrhost(c, 0))]) && (!var.eks.endpoint_public_access || length(var.eks.public_access_cidrs) > 0)
+    error_message = "eks.public_access_cidrs must be CIDR ranges, and not empty while endpoint_public_access is true."
+  }
 }
 
 variable "ecr_force_delete" {
@@ -78,7 +87,7 @@ variable "ecr_force_delete" {
 }
 
 variable "kubernetes_workload_identity" {
-  description = "Kubernetes service account allowed to assume the AWS runtime IAM role through IRSA."
+  description = "Kubernetes service account allowed to assume the AWS runtime IAM role through IRSA: the chart's serviceAccount, which the api and workers use (<release>-opengeni, or opengeni when the release is named opengeni)."
   type = object({
     namespace       = optional(string, "opengeni")
     service_account = optional(string, "opengeni")
@@ -86,12 +95,47 @@ variable "kubernetes_workload_identity" {
   default = {}
 }
 
+variable "bedrock" {
+  description = "Optional Claude on Amazon Bedrock through the runtime role (IRSA, no keys). Null: off. resources overrides which models the role may invoke (default: Anthropic Claude models and this account's inference profiles). Turn the provider on in the chart with config.OPENGENI_BEDROCK_REGION and the model settings (docs/amazon-bedrock.md)."
+  type = object({
+    resources = optional(list(string))
+  })
+  default = null
+}
+
+variable "compute_control" {
+  description = "Optional IRSA role for the chart's compute-control, which has a service account of its own (computeControl.serviceAccount: <release>-opengeni-compute-control). policies are inline IAM policy documents (JSON, by name), such as deploy/terraform/aws-vm's control_archive_policy when the sandbox hosts come from aws-vm with existing_control. Null: no role."
+  type = object({
+    service_account = optional(string, "opengeni-compute-control")
+    policies        = optional(map(string), {})
+  })
+  default = null
+
+  validation {
+    condition     = var.compute_control == null || alltrue([for name, doc in try(var.compute_control.policies, {}) : can(regex("^[A-Za-z0-9+=,.@_-]{1,100}$", name)) && can(jsondecode(doc))])
+    error_message = "compute_control.policies names may only contain letters, digits and +=,.@_- (up to 100), and each value must be a JSON policy document."
+  }
+}
+
+variable "agent_role_arns" {
+  description = "IAM roles agents may work in through Opengeni's workspace AWS IAM role setting (docs/credentials.md#aws-iam-roles): the runtime role may assume exactly these (sts:AssumeRole). Each role's trust policy must allow runtime_role_arn with the workspace's external ID. Turn the setting on in the chart with config.OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for arn in var.agent_role_arns : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", arn))])
+    error_message = "agent_role_arns must be IAM role ARNs (arn:aws:iam::<account>:role/<name>)."
+  }
+}
+
 variable "postgres" {
   description = "Postgres mode. Use managed for RDS PostgreSQL or external to connect an existing compatible server. Managed RDS admits the created VPC CIDR (network.create_vpc = true) or the EKS cluster security group (network.create_vpc = false); allowed_client_cidrs and allowed_security_group_ids add further explicit clients."
   type = object({
-    mode                       = string
-    existing_host              = optional(string)
-    engine_version             = optional(string, "16.3")
+    mode          = string
+    existing_host = optional(string)
+    # A major version: RDS picks its current minor one (patch releases
+    # are retired over time, so a pinned minor stops being creatable).
+    engine_version             = optional(string, "16")
     instance_class             = optional(string, "db.t4g.medium")
     allocated_storage          = optional(number, 32)
     administrator_login        = optional(string, "opengeni")

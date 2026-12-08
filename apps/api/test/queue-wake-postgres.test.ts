@@ -4,6 +4,7 @@ import { createDb, sessionListChangesFor, type DbClient } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
+import postgres from "postgres";
 import { startSlackInteractionPump } from "../src/integrations/slack-interactions";
 import { startTemporalScheduleCleanupPump } from "../src/temporal-schedule-cleanup";
 
@@ -46,6 +47,7 @@ test("every API delivery queue hints when work is inserted", async () => {
     ["slack_interaction_inbox", "slack_interaction"],
     ["slack_interactions", "slack_delivery"],
     ["temporal_schedule_cleanup_outbox", "temporal_schedule_cleanup"],
+    ["workspace_deletion_cleanup_outbox", "workspace_deletion_cleanup"],
   ]);
 });
 
@@ -135,9 +137,18 @@ test("an idle Slack pump claims a chat's new answer within one interval", async 
   }
 }, 60_000);
 
-test("once the open-thread check is granted, the answer pump waits while no thread is open", async () => {
+test("the answer pump waits while no thread is open", async () => {
   if (!shared || !client) return;
-  await shared.admin`grant execute on function opengeni_private.slack_interaction_delivery_open_v1() to opengeni_app`;
+  // The runtime holds the open-thread check as migration 1715 and role
+  // provisioning grant it (no longer withheld); nothing here grants it.
+  const runtime = postgres(shared.appUrl, { max: 1 });
+  try {
+    const [row] = await runtime`select current_user as role,
+      has_function_privilege(to_regprocedure('opengeni_private.slack_interaction_delivery_open_v1()'), 'EXECUTE') as granted`;
+    expect(row).toEqual({ role: "opengeni_app", granted: true });
+  } finally {
+    await runtime.end();
+  }
   const release = await listening();
   const thread = await slackThread("completed");
   let checks = 0;
@@ -167,7 +178,6 @@ test("once the open-thread check is granted, the answer pump waits while no thre
     release();
     db.execute = execute;
     await thread.remove();
-    await shared.admin`revoke execute on function opengeni_private.slack_interaction_delivery_open_v1() from opengeni_app`;
   }
 }, 60_000);
 

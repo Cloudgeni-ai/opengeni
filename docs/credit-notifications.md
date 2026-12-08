@@ -101,6 +101,36 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   `{ notifications: BillingCreditNotification[] }`, newest 100 for the current
   authorized human recipient. `POST /v1/billing/notifications/:notificationId/read`
   (same account query) marks that person's notice read.
+- `GET /v1/billing/credit-spend?accountId=<uuid>&from=<YYYY-MM-DD>&to=<YYYY-MM-DD>[&hourEndingAt=<ISO>]`
+  requires `billing:read` and returns `BillingCreditDailySpend`: credits spent per
+  UTC day (at most 31 days, inclusive) and, with `hourEndingAt`, in the hour that
+  ends then. It counts exactly what the spending notices count (every debit but
+  accounting movements, media included) and splits out `nonModelMicros`. One
+  account's bounded window, read through `(account_id, created_at)`.
+  Each day and the hour add `sources: [{ source, spendMicros, workerMicros }]`
+  (order interactive, schedule, app, other; only sources with spend; amounts add
+  up to `spendMicros`). The source is the debit's `spend_source`, the root
+  origin of the work: interactive (a person in web, Slack or voice), schedule
+  (scheduled tasks, automations, event triggers), app (API keys, SDK/embedding
+  hosts, MCP clients, Sites and Site platform usage), other (Opengeni's own
+  work, spend without a chat, unknown origin, and debits not yet backfilled).
+  A worker (child session) counts under its root's source: from its turn's
+  causal chain, else the chain its session was created with, the latest
+  scheduled or automation turn (each run starts a new request, even when it
+  keeps its creator's chain), else the first turn; else its root session's
+  first turn; `workerMicros` is that part. The source is how work
+  entered, not the funding origin (`usage_origin`), so `app` is not Billing's
+  API usage, nor Insights' per-turn `source` (where workers are `agent`). A
+  model call an agent makes through the API counts like the turn that made it
+  (`agentTurnId` and `agentSessionId` on the debit); such calls settled before
+  this release backfill as other. A chat deleted with its whole tree keeps only
+  the funding origin and person recorded at deletion (app, interactive or
+  other). Stamped by the database on insert (migration 1881, immutable); older
+  debits are classified by the post-release backfill 1883.
+- Usage notices (`unusual_spend`, `low_balance`, `exhausted`) open the
+  organization usage view `?section=insights&view=credits` ("See usage"); a
+  spike adds `&at=<UTC instant>` so the view lists the hour before it. Manage
+  billing stays a quiet second action, and emails list both links.
 - Existing `GET /v1/inbox` adds optional `billingNotifications`; these are not
   fabricated chat items. Workspace-filtered reads omit organization notices.
   Existing chat unread/needs-you counts keep their historical meaning.
@@ -112,9 +142,12 @@ reconcile expired failures against provider evidence, never clear/rekey blindly.
   The workspace-only view omits billing, and identity/credential/grant changes
   retire the old inbox cache and its pending responses.
 - SDK: `getBillingAlertSettings`, `updateBillingAlertSettings`,
-  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`.
+  `listBillingCreditNotifications`, `markBillingCreditNotificationRead`,
+  `getBillingCreditDailySpend`.
 - Contracts are root-exported and available at
-  `@opengeni/contracts/billing-credit-notifications`; the SDK exports the types.
+  `@opengeni/contracts/billing-credit-notifications`; the credit spend read's
+  schemas are at `@opengeni/contracts/billing-credit-spend`, so pages that only
+  show notices don't load them. The SDK exports the types.
 
 `enqueueBillingCreditNotification(dbOrTx, { accountId, operationKey, kind, details })`
 is exported from `@opengeni/db` and `@opengeni/core` and returns the durable UUID.

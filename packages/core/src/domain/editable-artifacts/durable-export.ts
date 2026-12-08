@@ -42,9 +42,44 @@ export const EDITABLE_ARTIFACT_EXPORT_FORMATS: Readonly<
   Record<EditableArtifactModality, readonly EditableArtifactMaterializationFormat[]>
 > = Object.freeze({
   spreadsheet: Object.freeze(["xlsx"] as const),
-  document: Object.freeze([] as const),
-  presentation: Object.freeze([] as const),
+  // PDF is the DOCX/PPTX export converted on the control worker; served only
+  // where that conversion is deployed.
+  document: Object.freeze(["docx", "pdf"] as const),
+  presentation: Object.freeze(["pptx", "pdf"] as const),
 });
+
+/**
+ * The PDF conversion of a DOCX/PPTX export. Bump codecVersion when the
+ * conversion's output changes so cached PDFs are not reused.
+ */
+export const EDITABLE_ARTIFACT_PDF_CONVERSION_CODEC = Object.freeze({
+  codecId: "opengeni.office-pdf",
+  codecVersion: "1",
+});
+
+/** The options_hash the database derives from a job's normalized options. */
+export function editableArtifactMaterializationOptionsHash(normalizedOptions: string): string {
+  return `sha256:${createHash("sha256").update(normalizedOptions, "utf8").digest("hex")}`;
+}
+
+/**
+ * Canonical options of a PDF job: the exact DOCX/PPTX export it converts.
+ * They are part of the PDF job's cache key, so a PDF is reused only for the
+ * same source codec, version and options. The converter checks the claimed
+ * source job against them.
+ */
+export function editableArtifactPdfConversionOptions(
+  source: Readonly<{ format: string; codecId: string; codecVersion: string; optionsHash: string }>,
+): string {
+  return JSON.stringify({
+    source: {
+      codecId: source.codecId,
+      codecVersion: source.codecVersion,
+      format: source.format,
+      optionsHash: source.optionsHash,
+    },
+  });
+}
 
 /** Human/agent-readable summary of {@link EDITABLE_ARTIFACT_EXPORT_FORMATS}. */
 export function describeEditableArtifactExportFormats(): string {
@@ -68,7 +103,7 @@ export function describeConfiguredExportFormats(
       ? `Supported exports: ${supported.join("; ")}.`
       : "No exports are available.",
     none.length > 0
-      ? `${none.join(" and ")} artifacts cannot be exported yet (no PDF, DOCX, PPTX, or image export); share the live artifact with its artifactReference link instead.`
+      ? `${none.join(" and ")} artifacts cannot be exported on this deployment; share the live artifact with its artifactReference link instead.`
       : "",
   ]
     .filter(Boolean)
@@ -151,7 +186,18 @@ export type EditableArtifactMaterializationProfile = Readonly<{
   policyHash: string;
   /** Canonical JSON object understood by the pinned native materializer. */
   normalizedOptions: string;
+  /**
+   * Set on a PDF profile: the DOCX/PPTX export it converts. That job is
+   * enqueued (or reused) with the PDF job, and the control worker converts its
+   * verified output once it finishes.
+   */
+  source?: EditableArtifactMaterializationSourceProfile;
 }>;
+
+export type EditableArtifactMaterializationSourceProfile = Omit<
+  EditableArtifactMaterializationProfile,
+  "source"
+>;
 
 /** Server-owned profile lookup. Clients never supply executable identity facts. */
 export interface EditableArtifactMaterializationProfilePort {
@@ -216,6 +262,8 @@ export type EnqueueEditableArtifactMaterializationStoreRequest = DurableExportCo
     requestHash: string;
     versionId: string;
     profile: EditableArtifactMaterializationProfile;
+    /** Id for the source job when profile.source is set; unused on a cache hit. */
+    sourceJobId?: string;
   }>;
 
 export type EnqueueEditableArtifactMaterializationStoreResult =
@@ -311,6 +359,16 @@ const PROFILE_TEXT = /^[\x21-\x7e]+$/u;
 
 export class EditableArtifactDurableExportService {
   constructor(private readonly dependencies: EditableArtifactDurableExportServiceDependencies) {}
+
+  /**
+   * Formats this deployment serves for one artifact type, or undefined when a
+   * custom profile resolves support only per request.
+   */
+  supportedFormats(
+    modality: EditableArtifactModality,
+  ): readonly EditableArtifactMaterializationFormat[] | undefined {
+    return this.dependencies.profiles.supportedFormats?.[modality];
+  }
 
   describeFormats(): string {
     const formats = this.dependencies.profiles.supportedFormats;
@@ -418,6 +476,9 @@ export class EditableArtifactDurableExportService {
     const authorityKey = editableArtifactActorKey(context.actor);
     const receiptId = stableId(this.dependencies.ids.next("receipt"), "receipt id");
     const jobId = stableId(this.dependencies.ids.next("materialization_job"), "job id");
+    const sourceJobId = profile.source
+      ? stableId(this.dependencies.ids.next("materialization_job"), "job id")
+      : undefined;
 
     for (let attempt = 0; attempt < MAX_AUTHORIZATION_RETRIES; attempt += 1) {
       const revision = await this.requireExportPermission(context);
@@ -431,6 +492,7 @@ export class EditableArtifactDurableExportService {
         requestHash,
         versionId,
         profile,
+        ...(sourceJobId ? { sourceJobId } : {}),
       });
       if (result.kind === "result") {
         return Object.freeze({ job: result.job, replayed: result.replayed });
@@ -639,6 +701,36 @@ function canonicalJson(value: Readonly<Record<string, unknown>>): string {
 
 function validateProfile(
   profile: EditableArtifactMaterializationProfile,
+  modality: EditableArtifactModality,
+  format: EditableArtifactMaterializationFormat,
+): void {
+  validateSingleProfile(profile, modality, format);
+  if (profile.source === undefined) return;
+  // A conversion: a PDF of this artifact type's DOCX/PPTX export, rendered from
+  // the same kernel, fonts and policy, with options naming that exact export.
+  const source = profile.source;
+  const officeFormat =
+    modality === "document" ? "docx" : modality === "presentation" ? "pptx" : null;
+  if (format !== "pdf" || officeFormat === null || !plainRecord(source)) {
+    throw new EditableArtifactDurableExportError("unavailable");
+  }
+  validateSingleProfile(source, modality, officeFormat);
+  if (
+    source.kernelVersion !== profile.kernelVersion ||
+    source.fontRegistryHash !== profile.fontRegistryHash ||
+    source.policyHash !== profile.policyHash ||
+    profile.normalizedOptions !==
+      editableArtifactPdfConversionOptions({
+        ...source,
+        optionsHash: editableArtifactMaterializationOptionsHash(source.normalizedOptions),
+      })
+  ) {
+    throw new EditableArtifactDurableExportError("unavailable");
+  }
+}
+
+function validateSingleProfile(
+  profile: EditableArtifactMaterializationSourceProfile,
   modality: EditableArtifactModality,
   format: EditableArtifactMaterializationFormat,
 ): void {

@@ -1,4 +1,4 @@
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import {
   ExternalActorSelection,
   ExternalActorAttribution,
@@ -12,6 +12,8 @@ import {
   DEVELOPER_SETUP_API_KEY_PRESET,
   normalizePermission,
   organizationAccessPresetPermissions,
+  ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
   type AccountGrant,
   type AccessContext,
   type AccessGrant,
@@ -250,6 +252,38 @@ export function requireExplicitPermissionDelegation(
       message: "cannot delegate a legacy workspace-admin wildcard from a custom policy",
     });
   }
+}
+
+/**
+ * Organization powers a chat's agent gains. The agent's token reads its
+ * permissions as an organization grant too, so whoever gives one must hold it
+ * in their own organization grant (or `account:admin`), the rule for
+ * workspace keys: a Workspace admin role never covers them. Callers pass only
+ * what the chat gains: what it, or a child's parent, already holds literally
+ * was checked when it was given. Without a matching authorization nothing is
+ * held, so such a caller gives none.
+ */
+export function requireAgentOrganizationPermissionsHeld(
+  authorization: AccessGrantAuthorization | undefined,
+  grant: AccessGrant,
+  permissions: readonly Permission[],
+): void {
+  const accountGrant =
+    authorization?.grant.workspaceId === grant.workspaceId &&
+    authorization.grant.subjectId === grant.subjectId &&
+    authorization.accountGrant?.accountId === grant.accountId
+      ? authorization.accountGrant
+      : null;
+  const missing = permissions.filter(
+    (permission) =>
+      WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission) &&
+      !hasLiteralPermission(accountGrant?.permissions ?? [], permission) &&
+      !hasLiteralPermission(accountGrant?.permissions ?? [], "account:admin"),
+  );
+  if (missing.length > 0)
+    throw new HTTPException(403, {
+      message: `cannot give an agent organization permissions you don't hold in the organization yourself: ${missing.join(", ")}`,
+    });
 }
 const canonicalLocalHumanContexts = new WeakSet<AccessContext>();
 
@@ -686,6 +720,17 @@ function delegatedHumanWorkspaceAllowed(
     proof.workspaceScope.kind === "all" || proof.workspaceScope.workspaceIds.includes(workspaceId)
   );
 }
+
+/**
+ * The access setting of an agent acting as a person (a connected agent or a
+ * personal API key): its literal permissions and workspaces, the ceiling of
+ * everything it does. Null when the person acts themselves.
+ */
+export function delegatedHumanAccessSetting(
+  context: AccessContext,
+): DelegatedHumanAuthorization | null {
+  return delegatedHumanContexts.get(context) ?? null;
+}
 const externalActorContexts = new WeakMap<
   AccessContext,
   {
@@ -838,15 +883,10 @@ export function isVerifiedOrganizationServiceAuthorization(
   );
 }
 
-const accountScopedApiKeyAccountPermissions = new Set<Permission>([
-  "account:read",
-  "account:admin",
-  "workspace:create",
-  "billing:read",
-  "billing:manage",
-  "api_keys:manage",
-  "usage_allowances:manage",
-]);
+/** Organization powers an organization key holds in its organization grant. */
+const accountScopedApiKeyAccountPermissions = new Set<Permission>(
+  ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
+);
 const accountScopedApiKeyWorkspaceExcludedPermissions = new Set<Permission>([
   "account:read",
   "account:admin",
@@ -1247,6 +1287,34 @@ export function holdsOrganizationAdministration(
     delegated.organizationId === organizationId &&
     delegated.subjectId === context.subjectId &&
     hasLiteralPermission(delegated.permissions, "account:admin")
+  );
+}
+
+/**
+ * Whether the organization's owner acts here: signed in as themselves, or
+ * through their own personal key or connected agent. It says nothing about
+ * that agent's access setting (`delegatedHumanAccessSetting`), which still
+ * limits it. Only the resolvers' own contexts count, so a role claimed
+ * elsewhere (an agent's token, a key) never does.
+ */
+export function holdsOrganizationOwnership(
+  context: AccessContext,
+  organizationId: string,
+): boolean {
+  const matching = context.accountGrants.filter(
+    (candidate) => candidate.accountId === organizationId,
+  );
+  if (matching.length !== 1) return false;
+  const accountGrant = matching[0]!;
+  if (accountGrant.subjectId !== context.subjectId || accountGrant.role !== "owner") return false;
+  if (context.mode !== "managed" || !context.subjectId.startsWith("user:")) return false;
+  if (canonicalManagedCookieContexts.has(context)) return true;
+  const delegated = delegatedHumanContexts.get(context);
+  return (
+    delegated !== undefined &&
+    !workspaceExternalPersonProofs.has(delegated) &&
+    delegated.organizationId === organizationId &&
+    delegated.subjectId === context.subjectId
   );
 }
 
@@ -3004,11 +3072,11 @@ async function delegatedAccessContext(
   mode: "local" | "configured" | "managed",
   token = bearerToken(c),
 ): Promise<AccessContext | null> {
-  const delegationSecret = resolveFirstPartyDelegationSecret(deps.settings);
-  if (!token || !delegationSecret) {
+  const delegationSecrets = resolveFirstPartyDelegationVerificationSecrets(deps.settings);
+  if (!token || delegationSecrets.length === 0) {
     return null;
   }
-  const payload = await verifyDelegatedAccessToken(delegationSecret, token);
+  const payload = await verifyDelegatedAccessToken(delegationSecrets, token);
   if (!payload) {
     return null;
   }

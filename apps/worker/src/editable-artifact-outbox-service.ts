@@ -1,7 +1,7 @@
 import {
   dbSearchPath,
   getArtifactOutboxSettings,
-  resolveNatsControlPlaneAuth,
+  resolveArtifactOutboxNatsAuth,
   type ArtifactOutboxSettings,
 } from "@opengeni/config";
 import type { EditableArtifactOutboxDispatchSummary } from "@opengeni/core";
@@ -391,7 +391,7 @@ export async function createOutboxSidecarFromEnvironment(
   const sidecar = readEditableArtifactOutboxSidecarEnvironment(environment);
   if (!sidecar) return null;
   const settings = getArtifactOutboxSettings(environment);
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  const controlPlaneAuth = resolveArtifactOutboxNatsAuth(settings);
   const natsAuth: EditableArtifactHintNatsAuth = controlPlaneAuth
     ? {
         kind: "user-password",

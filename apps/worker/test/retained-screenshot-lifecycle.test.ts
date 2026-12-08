@@ -1315,7 +1315,7 @@ describe("retained screenshot lifecycle fences", () => {
       join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'opengeni_private'
         and p.proname = 'claim_retained_screenshot_maintenance'`;
-    expect(functionConfig!.config).toBe("search_path=pg_catalog");
+    expect(functionConfig!.config).toBe("search_path=pg_catalog, pg_temp");
 
     const claims = await claimRetainedScreenshotMaintenance(db, {
       pendingGraceMs: 0,

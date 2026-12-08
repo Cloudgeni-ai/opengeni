@@ -445,7 +445,17 @@ test.each([
       });
       expect(expectedKey).toMatch(/^[0-9a-f]{64}$/u);
       expect(await accountKey()).toBe(expectedKey);
-      const brokerSettings = testSettings({ environmentsEncryptionKey: encryptionKey });
+      // Refresh reads the configured client's current secret from settings.
+      const brokerSettings = testSettings({
+        environmentsEncryptionKey: encryptionKey,
+        integrationsOauthClientsJson: JSON.stringify({
+          "https://accounts.google.com": {
+            clientId: "fixture-client",
+            clientSecret: "fixture-secret",
+            tokenEndpointAuthMethod: "client_secret_post",
+          },
+        }),
+      });
       const credential = await loadConnectionCredentialForBroker(client.db, brokerSettings, {
         workspaceId: identity.personalWorkspaceId,
         subjectId: identity.subjectId,
@@ -454,6 +464,12 @@ test.each([
         allowSubjectOwned: true,
       });
       expect(credential?.subjectId).toBe(identity.subjectId);
+      expect(credential?.oauthClient).toEqual({
+        source: "operator",
+        key: "integrations:https://accounts.google.com",
+        clientId: "fixture-client",
+        tokenEndpoint: "https://oauth2.googleapis.com/token",
+      });
       for (const status of [200, 400, 503]) {
         const refreshing = refreshOAuthConnectionCredential(
           credential!,
