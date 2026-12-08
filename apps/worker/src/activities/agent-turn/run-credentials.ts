@@ -36,7 +36,6 @@ import {
   type MintedRunGitCredentials,
   type MintedSandboxCodemodeToken,
 } from "../environment";
-import { personalGitBrokerOrigin } from "../../personal-github-git-credentials";
 import {
   composeTransientExecEnvironments,
   createPersonalGitExecEnvironment,
@@ -467,36 +466,38 @@ async function prepareRunCredentialsObserved(
   // pass and routes in its process environment, never on the machine's disk
   // or shared Git config (connected-machine-personal-git.ts). Minted on the
   // first command that runs there, so managed sandboxes never mint it.
-  const transientPersonalGitEnvironment = hasPersonalGitHubRepositories(platformGitResources)
-    ? createPersonalGitExecEnvironment({
-        mint: async () =>
-          await mintPersonalGitHubRunGitCredentials(
-            runSettings,
-            await attachedRepositoryResources(liveSession, platformGitResources),
-            {
-              scope: connectionScope,
-              ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
-              gitCredentials: connectionCredentials?.gitCredentials,
-              personalGitHubCredentials: personalGitHubCredentials ?? undefined,
-              authorizeGitHubTokenMint,
-            },
-          ),
-        repositoryUris: async () =>
-          personalGitHubRepositoryUris(
-            await attachedRepositoryResources(liveSession, platformGitResources),
-          ),
-        fallbackRepositoryUris: personalGitHubRepositoryUris(platformGitResources),
-        brokerOrigin: safePersonalGitBrokerOrigin(settings),
-        setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
-        onError: (error) => {
-          observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
-            sessionId: input.sessionId,
-            turnId: attempt.turnId,
-            errorClass: error instanceof Error ? error.name : typeof error,
-          });
-        },
-      })
-    : undefined;
+  const initialPersonalRepositoryUris = personalRepositoryUrisForMachine(platformGitResources);
+  const transientPersonalGitEnvironment =
+    initialPersonalRepositoryUris.length > 0
+      ? createPersonalGitExecEnvironment({
+          mint: async () =>
+            await mintPersonalGitHubRunGitCredentials(
+              runSettings,
+              await attachedRepositoryResources(liveSession, platformGitResources),
+              {
+                scope: connectionScope,
+                ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+                gitCredentials: connectionCredentials?.gitCredentials,
+                personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+                authorizeGitHubTokenMint,
+              },
+            ),
+          repositoryUris: async () =>
+            personalGitHubRepositoryUris(
+              await attachedRepositoryResources(liveSession, platformGitResources),
+            ),
+          fallbackRepositoryUris: initialPersonalRepositoryUris,
+          brokerOrigin: connectedMachinePersonalGitBrokerOrigin(runSettings),
+          setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+          onError: (error) => {
+            observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+              errorClass: error instanceof Error ? error.name : typeof error,
+            });
+          },
+        })
+      : undefined;
   const transientExecEnvironment = transientPersonalGitEnvironment
     ? composeTransientExecEnvironments(
         transientCodemodeEnvironment,
@@ -1004,23 +1005,54 @@ async function prepareRunCredentialsObserved(
 
 export type PrepareRunCredentialsOk = Awaited<ReturnType<typeof prepareRunCredentials>>;
 
-/** Whether the run has Your GitHub repositories; a malformed set has none here and fails where it is minted. */
-function hasPersonalGitHubRepositories(
+/**
+ * The run's Your GitHub repositories. A set the Git selection rejects still
+ * lists them, so Git for them fails with the reason where it is minted rather
+ * than using the machine's own credentials.
+ */
+function personalRepositoryUrisForMachine(
   resources: Parameters<typeof personalGitHubRepositoryUris>[0],
-): boolean {
+): string[] {
   try {
-    return personalGitHubRepositoryUris(resources).length > 0;
+    return personalGitHubRepositoryUris(resources);
   } catch {
-    return false;
+    return resources.flatMap((resource) =>
+      resource.kind === "repository" && resource.connectionType === "github_personal"
+        ? [resource.uri]
+        : [],
+    );
   }
 }
 
-function safePersonalGitBrokerOrigin(settings: Settings): string | null {
+/**
+ * The personal Git broker as a Connected Machine reaches it: the deployment's
+ * public (or explicitly configured MCP) origin, never the Docker or loopback
+ * address a local managed sandbox uses. Null when there is none; Git for the
+ * personal repositories then fails rather than using the machine's identity.
+ */
+export function connectedMachinePersonalGitBrokerOrigin(settings: Settings): string | null {
+  const value = settings.opengeniMcpUrl ?? settings.publicBaseUrl;
+  if (!value) return null;
+  let url: URL;
   try {
-    return personalGitBrokerOrigin(settings);
+    url = new URL(value);
   } catch {
     return null;
   }
+  const developmentLoopback =
+    url.protocol === "http:" &&
+    ["local", "test"].includes(settings.environment) &&
+    (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+  if (
+    (url.protocol !== "https:" && !developmentLoopback) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    return null;
+  }
+  return url.origin;
 }
 
 /** Console link where the person connects or reconnects Your GitHub; null without a console origin. */

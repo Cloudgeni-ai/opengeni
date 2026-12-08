@@ -629,23 +629,35 @@ process environment only:
 
 - `OPENGENI_PERSONAL_GIT_PASS_<n>`: the attempt's broker bearer (five minutes,
   exact attempt; the worker mints it on the first command and again before it
-  expires, and keeps it in memory only);
+  expires, in the background while the current one still has more than a
+  minute left, and keeps it in memory only), with
+  `OPENGENI_PERSONAL_GIT_PASS_EXPIRES_<n>`, its expiry;
 - `OPENGENI_PERSONAL_GIT_NAME` and `OPENGENI_PERSONAL_GIT_EMAIL`: the person's
   commit identity (their login and `<id>+<login>@users.noreply.github.com`).
   The agent sets them as `user.name` and `user.email` in its own clone before
   committing; they are not Git config for the command, which would also apply
   to the machine's other repositories;
-- `GIT_CONFIG_COUNT` entries (Git 2.31 or later) that rewrite the chat's
-  personal repositories to their broker routes for fetch and push (`insteadOf`
-  and `pushInsteadOf`, so the longer, per-repository rule wins over a
-  machine-wide push rewrite such as `pushInsteadOf https://github.com/` to
-  SSH), plus identity rules that keep sibling repositories (`<repo>-ops`,
-  `<repo>.github.io`) on the machine's own remotes, and a credential helper for
+- Git config in `GIT_CONFIG_PARAMETERS` (Git's `-c` channel, in the form every
+  Git version reads) that rewrites the chat's personal repositories to their
+  broker routes for fetch and push (`insteadOf` and `pushInsteadOf`, so the
+  longer, per-repository rule wins over a machine-wide push rewrite such as
+  `pushInsteadOf https://github.com/` to SSH), and a credential helper for
   each broker route that reads the bearer from the environment. An empty
   helper first clears the machine's own helpers for the broker origin, so the
-  bearer is never stored. With more than eight personal repositories the
-  sibling rules are left out to keep each command small; a sibling repository
-  then fails rather than using the person's or the machine's credentials.
+  bearer is never stored. Once the bearer has expired (a command that ran for
+  minutes before its `git push`), the helper says so and stops Git; the agent
+  runs the Git command again on its own;
+- `GIT_CONFIG_COUNT` entries (Git 2.31 or later) with identity rules that keep
+  sibling repositories (`<repo>-ops`, `<repo>.github.io`) off the broker
+  route. Git config has no exact-match rewrite, so on a machine with its own
+  `insteadOf` for all of `https://github.com/` (to SSH, say) a sibling is
+  fetched over plain https instead. With more than eight personal repositories,
+  or with Git before 2.31, the sibling rules are left out; a sibling
+  repository then fails rather than using anyone's credentials.
+
+The routes use the deployment's public origin (`OPENGENI_MCP_URL`, else
+`OPENGENI_PUBLIC_BASE_URL`), which a Connected Machine can reach; the Docker or
+loopback address a local managed sandbox uses is never sent to a machine.
 
 Nothing is written to the machine's disk or Git config, and nothing remains
 after the chat's turn: a later command gets the next attempt's values. Other
@@ -656,10 +668,12 @@ case (use the exact remote the prompt lists). A process started by a command
 keeps that command's bearer until it expires.
 
 When the person's identity can't be used (the connection needs reconnecting,
-the repository is no longer theirs to use, or the deployment has no personal
-broker), the same repositories are sent to a broker route that never exists,
-whose helper prints why and the link where the person connects Your GitHub;
-Git then stops. It never falls back to the machine's own identity for them.
+the repository is no longer theirs to use, or the chat wasn't given their
+access), the same repositories are sent to a broker route that never exists,
+whose helper prints why and, where connecting helps, the link where the person
+connects Your GitHub; Git then stops. A deployment with no public origin sends
+them to a host that never resolves. It never falls back to the machine's own
+identity for them.
 
 `gh` on a Connected Machine still uses the machine's own login: the agent uses
 the `github_personal__*` tools for pull requests, reviews and other GitHub API

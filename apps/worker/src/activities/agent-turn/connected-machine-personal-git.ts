@@ -15,13 +15,16 @@ import type { GitCredentialBindingSeed } from "../environment";
  *   `OPENGENI_PERSONAL_GIT_EMAIL`), which the agent sets in its own clones;
  *   it is not Git config, which would also apply to the machine's other
  *   repositories,
- * - Git config (`GIT_CONFIG_COUNT` entries) that sends the chat's personal
- *   repositories (`https://github.com/<owner>/<repo>` and its `.git` spelling)
- *   to their broker routes for fetch and push (`insteadOf` and
- *   `pushInsteadOf`, so a machine-wide push rewrite to SSH does not win), and
- *   a credential helper for those routes that reads the pass from the
- *   environment. An empty helper first clears the machine's own helpers for
- *   the broker origin, so the pass is never stored.
+ * - Git config that sends the chat's personal repositories
+ *   (`https://github.com/<owner>/<repo>` and its `.git` spelling) to their
+ *   broker routes for fetch and push (`insteadOf` and `pushInsteadOf`, so a
+ *   machine-wide push rewrite to SSH does not win), and a credential helper
+ *   for those routes that reads the pass from the environment. An empty helper
+ *   first clears the machine's own helpers for the broker origin, so the pass
+ *   is never stored. These rules ride `GIT_CONFIG_PARAMETERS` (Git's own `-c`
+ *   channel, in the form every Git version reads); the many sibling rules
+ *   ride `GIT_CONFIG_COUNT` entries (Git 2.31+), each its own variable, so no
+ *   single variable grows past the kernel's limit.
  *
  * Other repositories keep the machine's own Git credentials. When the person's
  * identity can't be used, the same repositories are sent to an unavailable
@@ -31,6 +34,8 @@ import type { GitCredentialBindingSeed } from "../environment";
  */
 
 export const PERSONAL_GIT_PASS_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_";
+/** Unix seconds after which the pass of the same index is expired. */
+export const PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_EXPIRES_";
 export const PERSONAL_GIT_NAME_ENV = "OPENGENI_PERSONAL_GIT_NAME";
 export const PERSONAL_GIT_EMAIL_ENV = "OPENGENI_PERSONAL_GIT_EMAIL";
 
@@ -66,9 +71,16 @@ const REPOSITORY_NAME_CONTINUATIONS = [
 const MAX_GUARDED_REMOTE_SPELLINGS = 16;
 /** Re-mint when less than this remains on the pass (its lifetime is 5 minutes). */
 const PASS_REFRESH_LEAD_MS = 3 * 60_000;
+/**
+ * Until this much is left, a command keeps the current pass while the next one
+ * is minted in the background; after it, the command waits for the new pass.
+ */
+const PASS_MIN_REMAINING_MS = 60_000;
 const EMPTY_RECHECK_MS = 60_000;
 const FAILURE_RECHECK_MS = 30_000;
 const DEFAULT_PREPARE_TIMEOUT_MS = 15_000;
+const PASS_EXPIRED_MESSAGE =
+  "Opengeni: the person’s Your GitHub credentials in this command have expired (they last a few minutes from the start of a command). Run the git command again on its own.";
 
 type GitConfigEntry = readonly [key: string, value: string];
 
@@ -76,16 +88,28 @@ function hasControlCharacter(value: string): boolean {
   return /[\u0000-\u001f\u007f]/u.test(value);
 }
 
+/** One `'key=value'` word of `GIT_CONFIG_PARAMETERS`, in the form every Git version reads. */
+function gitConfigParameter([key, value]: GitConfigEntry): string {
+  return `'${`${key}=${value}`.replace(/'/gu, "'\\''")}'`;
+}
+
+/**
+ * `essential` rules in `GIT_CONFIG_PARAMETERS`, in order; `guards` as
+ * `GIT_CONFIG_COUNT` entries, which Git before 2.31 ignores.
+ */
 function gitConfigEnvironment(
-  entries: readonly GitConfigEntry[],
+  essential: readonly GitConfigEntry[],
+  guards: readonly GitConfigEntry[],
   extra: Record<string, string> = {},
 ): Record<string, string> {
-  if (entries.length === 0) return {};
+  if (essential.length === 0) return {};
   const environment: Record<string, string> = {
     ...extra,
-    GIT_CONFIG_COUNT: String(entries.length),
+    GIT_CONFIG_PARAMETERS: essential.map(gitConfigParameter).join(" "),
   };
-  entries.forEach(([key, value], index) => {
+  if (guards.length === 0) return environment;
+  environment.GIT_CONFIG_COUNT = String(guards.length);
+  guards.forEach(([key, value], index) => {
     environment[`GIT_CONFIG_KEY_${index}`] = key;
     environment[`GIT_CONFIG_VALUE_${index}`] = value;
   });
@@ -97,10 +121,16 @@ function gitConfigEnvironment(
  * of each repository, plus sibling identity rules for both. Git prefers the
  * longest match, so these win over a machine-wide rule such as
  * `url.git@github.com:.pushInsteadOf https://github.com/`.
+ *
+ * The sibling rules also win over a machine-wide `insteadOf` for
+ * `https://github.com/`, so on such a machine a sibling repository is fetched
+ * over plain https instead of the machine's own rewrite. Git config has no
+ * exact-match rewrite; this keeps siblings working on ordinary machines.
  */
-function rewriteEntries(
-  routes: ReadonlyArray<{ repositoryUri: string; target: string }>,
-): GitConfigEntry[] {
+function rewriteEntries(routes: ReadonlyArray<{ repositoryUri: string; target: string }>): {
+  rewrites: GitConfigEntry[];
+  guards: GitConfigEntry[];
+} {
   const rewrites = new Map<string, string>();
   for (const route of routes) {
     for (const alias of gitRemoteUriAliases(route.repositoryUri, "github")) {
@@ -111,32 +141,47 @@ function rewriteEntries(
     [`url.${target}.insteadOf`, alias] as const,
     [`url.${target}.pushInsteadOf`, alias] as const,
   ]);
+  const guards: GitConfigEntry[] = [];
   if (rewrites.size <= MAX_GUARDED_REMOTE_SPELLINGS) {
     for (const alias of rewrites.keys()) {
       for (const next of REPOSITORY_NAME_CONTINUATIONS) {
         const sibling = `${alias}${next}`;
         if (rewrites.has(sibling)) continue;
-        entries.push(
+        guards.push(
           [`url.${sibling}.insteadOf`, sibling],
           [`url.${sibling}.pushInsteadOf`, sibling],
         );
       }
     }
   }
-  return entries;
+  return { rewrites: entries, guards };
 }
 
+/** A single-quoted shell word for a fixed message: no quote or control character survives. */
+function shellMessage(message: string): string {
+  return `'${message.replace(/'/gu, "’").replace(/[\u0000-\u001f\u007f]/gu, " ")}'`;
+}
+
+/**
+ * Answers `get` with the pass from the environment. Once the pass has expired
+ * (a long command), it says so and stops Git instead of sending a dead pass.
+ */
 function passHelper(index: number): string {
-  const variable = `${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`;
-  return `!f() { [ "$1" = get ] || return 0; [ -n "\${${variable}:-}" ] || return 0; printf 'username=%s\\npassword=%s\\n' ${BROKER_USERNAME} "\$${variable}"; }; f`;
+  const pass = `${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`;
+  const expires = `${PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX}${index}`;
+  return `!f() { [ "$1" = get ] || return 0; if [ -n "\${${expires}:-}" ] && [ "$(date +%s)" -ge "\$${expires}" ]; then printf '%s\\n' ${shellMessage(PASS_EXPIRED_MESSAGE)} >&2; printf 'quit=1\\n'; return 0; fi; [ -n "\${${pass}:-}" ] || return 0; printf 'username=%s\\npassword=%s\\n' ${BROKER_USERNAME} "\$${pass}"; }; f`;
 }
 
 /**
  * Per-command environment for the person's broker bindings. Bindings without
- * a broker transport (none today) are left out.
+ * a broker transport (none today) are left out. `brokerOrigin`, when given,
+ * replaces the routes' origin: the worker mints them as a managed sandbox
+ * reaches the broker, which in a local Docker setup is not an address the
+ * machine can reach.
  */
 export function personalGitBrokerExecEnvironment(
   bindings: readonly GitCredentialBindingSeed[],
+  brokerOrigin: string | null = null,
 ): Record<string, string> {
   const passes: Record<string, string> = {};
   const helperEntries: GitConfigEntry[] = [];
@@ -147,11 +192,22 @@ export function personalGitBrokerExecEnvironment(
   for (const binding of bindings) {
     if (binding.transport?.kind !== "http_broker" || !binding.token) continue;
     if (hasControlCharacter(binding.token)) continue;
-    const bindingRoutes = binding.transport.repositories.filter(
-      (route) => !hasControlCharacter(route.brokerUri) && !hasControlCharacter(route.repositoryUri),
-    );
+    const bindingRoutes = binding.transport.repositories
+      .map((route) => ({ ...route, brokerUri: withOrigin(route.brokerUri, brokerOrigin) }))
+      .filter(
+        (route) =>
+          route.brokerUri !== null &&
+          !hasControlCharacter(route.brokerUri) &&
+          !hasControlCharacter(route.repositoryUri),
+      ) as Array<{ repositoryUri: string; brokerUri: string }>;
     if (bindingRoutes.length === 0) continue;
     passes[`${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`] = binding.token;
+    const expiresAt = binding.expiresAt ? Date.parse(binding.expiresAt) : Number.NaN;
+    if (Number.isFinite(expiresAt)) {
+      passes[`${PERSONAL_GIT_PASS_EXPIRES_ENV_PREFIX}${index}`] = String(
+        Math.floor(expiresAt / 1_000),
+      );
+    }
     if (
       !identity &&
       binding.identity?.name.trim() &&
@@ -169,12 +225,14 @@ export function personalGitBrokerExecEnvironment(
     index += 1;
   }
   if (routes.length === 0) return {};
+  const { rewrites, guards } = rewriteEntries(routes);
   return gitConfigEnvironment(
     [
       ...[...origins].map((origin) => [`credential.${origin}.helper`, ""] as const),
       ...helperEntries,
-      ...rewriteEntries(routes),
+      ...rewrites,
     ],
+    guards,
     {
       ...passes,
       ...(identity
@@ -182,6 +240,19 @@ export function personalGitBrokerExecEnvironment(
         : {}),
     },
   );
+}
+
+function withOrigin(uri: string, origin: string | null): string | null {
+  try {
+    const url = new URL(uri);
+    if (!origin) return url.toString();
+    const replacement = new URL(origin);
+    url.protocol = replacement.protocol;
+    url.host = replacement.host;
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -199,16 +270,20 @@ export function personalGitUnavailableExecEnvironment(input: {
   if (repositoryUris.length === 0) return {};
   const origin = new URL(input.brokerOrigin ?? UNAVAILABLE_FALLBACK_ORIGIN).origin;
   const target = `${origin}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
-  // A single-quoted shell word: no quote or control character survives.
-  const message = input.message.replace(/'/gu, "’").replace(/[\u0000-\u001f\u007f]/gu, " ");
-  return gitConfigEnvironment([
-    [`credential.${origin}.helper`, ""],
+  const { rewrites, guards } = rewriteEntries(
+    repositoryUris.map((repositoryUri) => ({ repositoryUri, target })),
+  );
+  return gitConfigEnvironment(
     [
-      `credential.${target}.helper`,
-      `!f() { [ "$1" = get ] || return 0; printf '%s\\n' '${message}' >&2; printf 'quit=1\\n'; }; f`,
+      [`credential.${origin}.helper`, ""],
+      [
+        `credential.${target}.helper`,
+        `!f() { [ "$1" = get ] || return 0; printf '%s\\n' ${shellMessage(input.message)} >&2; printf 'quit=1\\n'; }; f`,
+      ],
+      ...rewrites,
     ],
-    ...rewriteEntries(repositoryUris.map((repositoryUri) => ({ repositoryUri, target }))),
-  ]);
+    guards,
+  );
 }
 
 /**
@@ -273,15 +348,23 @@ export type PersonalGitExecEnvironmentDeps = {
 /**
  * The per-command provider. It mints lazily on the first command that needs
  * it, shares one mint between concurrent commands, keeps the pass in worker
- * memory only, and re-mints before it expires. It never throws: a failure
- * yields the unavailable environment (or none).
+ * memory only, and re-mints before it expires: in the background while the
+ * current pass still has more than a minute left, so commands don't wait on
+ * it. It never throws: a failure yields the unavailable environment, which is
+ * kept (and rechecked in the background) until a mint succeeds.
  */
 export function createPersonalGitExecEnvironment(
   deps: PersonalGitExecEnvironmentDeps,
 ): () => Promise<Readonly<Record<string, string>>> {
   const now = deps.now ?? Date.now;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_PREPARE_TIMEOUT_MS;
-  let cached: { environment: Readonly<Record<string, string>>; freshUntil: number } | null = null;
+  let cached: {
+    environment: Readonly<Record<string, string>>;
+    /** Until then, served as is. */
+    freshUntil: number;
+    /** Until then, served while a background mint runs; after it, commands wait. */
+    usableUntil: number;
+  } | null = null;
   let inflight: Promise<Readonly<Record<string, string>>> | null = null;
 
   const unavailable = async (error: unknown): Promise<Readonly<Record<string, string>>> => {
@@ -315,7 +398,7 @@ export function createPersonalGitExecEnvironment(
           );
         }),
       ]);
-      const environment = personalGitBrokerExecEnvironment(bindings);
+      const environment = personalGitBrokerExecEnvironment(bindings, deps.brokerOrigin);
       const expiries = bindings
         .map((binding) => (binding.expiresAt ? Date.parse(binding.expiresAt) : Number.NaN))
         .filter(Number.isFinite);
@@ -325,23 +408,39 @@ export function createPersonalGitExecEnvironment(
           : expiries.length > 0
             ? Math.min(...expiries) - PASS_REFRESH_LEAD_MS
             : now() + EMPTY_RECHECK_MS;
-      cached = { environment, freshUntil };
+      const usableUntil =
+        Object.keys(environment).length > 0 && expiries.length > 0
+          ? Math.min(...expiries) - PASS_MIN_REMAINING_MS
+          : Number.POSITIVE_INFINITY;
+      cached = { environment, freshUntil, usableUntil };
       return environment;
     } catch (error) {
       const environment = await unavailable(error);
-      cached = { environment, freshUntil: now() + FAILURE_RECHECK_MS };
+      cached = {
+        environment,
+        freshUntil: now() + FAILURE_RECHECK_MS,
+        usableUntil: Number.POSITIVE_INFINITY,
+      };
       return environment;
     } finally {
       if (timer) clearTimeout(timer);
     }
   };
 
-  return async () => {
-    if (cached && cached.freshUntil > now()) return cached.environment;
-    inflight ??= prepare().finally(() => {
+  const refresh = (): Promise<Readonly<Record<string, string>>> =>
+    (inflight ??= prepare().finally(() => {
       inflight = null;
-    });
-    return await inflight;
+    }));
+
+  return async () => {
+    const current = cached;
+    const at = now();
+    if (current && current.freshUntil > at) return current.environment;
+    if (current && current.usableUntil > at) {
+      void refresh();
+      return current.environment;
+    }
+    return await refresh();
   };
 }
 

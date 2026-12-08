@@ -9,8 +9,22 @@
  * as in a spread, and the overlay's Git config entries are renumbered to follow
  * the base's, so both apply and the overlay's come later (Git applies the last
  * value of single-valued keys and resets on an empty `credential.helper`).
+ * `GIT_CONFIG_PARAMETERS` (Git's `-c` channel, a space-separated list of
+ * quoted words) is joined the same way, base first.
  */
 export function mergeGitConfigEnvironment(
+  base: Readonly<Record<string, string>>,
+  overlay: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged = mergeGitConfigEntries(base, overlay);
+  const parameters = [base.GIT_CONFIG_PARAMETERS, overlay.GIT_CONFIG_PARAMETERS]
+    .map((value) => value?.trim())
+    .filter(Boolean);
+  if (parameters.length > 0) merged.GIT_CONFIG_PARAMETERS = parameters.join(" ");
+  return merged;
+}
+
+function mergeGitConfigEntries(
   base: Readonly<Record<string, string>>,
   overlay: Readonly<Record<string, string>>,
 ): Record<string, string> {

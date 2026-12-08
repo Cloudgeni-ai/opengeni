@@ -5,6 +5,7 @@ import type { GitCredentialsRequest, ResourceRef } from "@opengeni/contracts";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  connectedMachinePersonalGitBrokerOrigin,
   prepareRunCredentials,
   type PrepareRunCredentialsDeps,
 } from "../src/activities/agent-turn/run-credentials";
@@ -138,11 +139,24 @@ function broker(pass: string, route: string, seen: GitCredentialsRequest[] = [])
   };
 }
 
+/** Every Git config entry the environment carries: `GIT_CONFIG_PARAMETERS` words, then counted entries. */
 function gitConfig(environment: Readonly<Record<string, string>>): Array<[string, string]> {
-  return Array.from({ length: Number(environment.GIT_CONFIG_COUNT ?? 0) }, (_, index) => [
-    environment[`GIT_CONFIG_KEY_${index}`]!,
-    environment[`GIT_CONFIG_VALUE_${index}`]!,
-  ]);
+  const parameters = [
+    ...(environment.GIT_CONFIG_PARAMETERS ?? "").matchAll(/'((?:[^']|'\\'')*)'/gu),
+  ]
+    .map((match) => match[1]!.replace(/'\\''/gu, "'"))
+    .map((entry): [string, string] => {
+      const split = entry.indexOf("=");
+      return [entry.slice(0, split), entry.slice(split + 1)];
+    });
+  const counted = Array.from(
+    { length: Number(environment.GIT_CONFIG_COUNT ?? 0) },
+    (_, index): [string, string] => [
+      environment[`GIT_CONFIG_KEY_${index}`]!,
+      environment[`GIT_CONFIG_VALUE_${index}`]!,
+    ],
+  );
+  return [...parameters, ...counted];
 }
 
 describe("Connected Machine commands carry the person's Git identity", () => {
@@ -205,5 +219,23 @@ describe("Connected Machine commands carry the person's Git identity", () => {
       await context.renewals.codemodeTokenRenewal?.stop();
       prepared.runMcpCredentials.close();
     }
+  });
+
+  test("the machine reaches the broker at the public origin, never a local sandbox address", () => {
+    expect(connectedMachinePersonalGitBrokerOrigin(settings)).toBe("https://api.example.test");
+    expect(
+      connectedMachinePersonalGitBrokerOrigin(
+        testSettings({
+          sandboxBackend: "docker",
+          publicBaseUrl: "https://public.example.test/base",
+          opengeniMcpUrl: "https://mcp.example.test/mcp",
+        }),
+      ),
+    ).toBe("https://mcp.example.test");
+    expect(
+      connectedMachinePersonalGitBrokerOrigin(
+        testSettings({ sandboxBackend: "docker", publicBaseUrl: "http://10.0.0.5:8080" }),
+      ),
+    ).toBeNull();
   });
 });

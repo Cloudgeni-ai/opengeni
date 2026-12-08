@@ -1403,12 +1403,16 @@ export class SelfhostedSession {
         const shell = secret?.shell ?? requestedShell;
         // Attempt-local values (the Codemode bearer, the person's Git broker
         // credentials) may be prepared on demand. They only enrich the
-        // command: a provider failure runs it without them.
+        // command: a provider failure runs it without them. Waiting for them
+        // counts against the command's deadline and ends if it is stopped.
         const transientEnv = this.transientExecEnvironment
           ? await beforeExecDeadline(
-              Promise.resolve()
-                .then(() => this.transientExecEnvironment!())
-                .catch((): Readonly<Record<string, string>> => ({})),
+              untilStopped(
+                Promise.resolve()
+                  .then(() => this.transientExecEnvironment!())
+                  .catch((): Readonly<Record<string, string>> => ({})),
+                stopped,
+              ),
               deadlineAt,
               expired,
             )

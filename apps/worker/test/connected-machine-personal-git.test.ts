@@ -119,11 +119,63 @@ describe("Your GitHub for Git on a Connected Machine", () => {
   test("the person's commit identity rides the command's environment, not Git config", () => {
     expect(environment.OPENGENI_PERSONAL_GIT_NAME).toBe("octocat");
     expect(environment.OPENGENI_PERSONAL_GIT_EMAIL).toBe("1+octocat@users.noreply.github.com");
-    expect(
+    expect(git(["config", "--get", "user.email"], environment).stdout).toBe("");
+  });
+
+  test("Git before 2.31 (no GIT_CONFIG_COUNT) still routes and authenticates through the broker", () => {
+    const legacy = Object.fromEntries(
       Object.entries(environment).filter(
-        ([name, value]) => name.startsWith("GIT_CONFIG_") && /^user\./u.test(value),
+        ([name]) => !/^GIT_CONFIG_(?:COUNT|KEY_|VALUE_)/u.test(name),
       ),
-    ).toEqual([]);
+    );
+    expect(legacy.GIT_CONFIG_PARAMETERS).toBeTruthy();
+    expect(
+      git(
+        ["ls-remote", "--get-url", "https://github.com/octocat/private.git"],
+        legacy,
+      ).stdout.trim(),
+    ).toBe(ROUTE_A);
+    expect(pushUrl("https://github.com/octocat/private", legacy)).toBe(ROUTE_A);
+    const filled = git(["credential", "fill"], legacy, `url=${ROUTE_A}\n\n`);
+    expect(filled.stdout).toContain("password=pass-A\n");
+    expect(filled.stdout).not.toContain("machine-broker-secret");
+    // GIT_CONFIG_PARAMETERS is one variable: it holds no sibling rules, so it stays small.
+    expect(legacy.GIT_CONFIG_PARAMETERS!.length).toBeLessThan(4_096);
+  });
+
+  test("a pass that expired during a long command stops Git with what to do", () => {
+    const expired = personalGitBrokerExecEnvironment([
+      binding(
+        "pass-old",
+        [{ repositoryUri: "https://github.com/octocat/private", brokerUri: ROUTE_A }],
+        new Date(Date.now() - 1_000).toISOString(),
+      ),
+    ]);
+    const filled = git(["credential", "fill"], expired, `url=${ROUTE_A}\n\n`);
+    expect(filled.exitCode).not.toBe(0);
+    expect(filled.stdout).not.toContain("password=");
+    expect(filled.stderr).toContain("have expired");
+    expect(filled.stderr).toContain("Run the git command again on its own");
+  });
+
+  test("routes use the origin the machine reaches, not the one the worker minted for sandboxes", () => {
+    const local = personalGitBrokerExecEnvironment(
+      [
+        binding("pass-A", [
+          {
+            repositoryUri: "https://github.com/octocat/private",
+            brokerUri: `http://host.docker.internal:8080/v1/git/personal/${"a".repeat(43)}`,
+          },
+        ]),
+      ],
+      ORIGIN,
+    );
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/octocat/private"], local).stdout.trim(),
+    ).toBe(ROUTE_A);
+    expect(git(["credential", "fill"], local, `url=${ROUTE_A}\n\n`).stdout).toContain(
+      "password=pass-A\n",
+    );
   });
 
   test("Git gets the pass only from the command's environment, never the machine's helpers", () => {
@@ -239,8 +291,11 @@ describe("Your GitHub for Git on a Connected Machine", () => {
       brokerOrigin: ORIGIN,
       message: "x'; touch /tmp/pwned; echo '\nnext",
     });
-    const helper = Object.values(unavailable).find((value) => value.startsWith("!f()"))!;
+    const target = `${ORIGIN}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
+    const helper = git(["config", "--get-all", `credential.${target}.helper`], unavailable).stdout;
     expect(helper).toContain("'x’; touch /tmp/pwned; echo ’ next'");
+    const filled = git(["credential", "fill"], unavailable, `url=${target}\n\n`);
+    expect(filled.stderr).toContain("x’; touch /tmp/pwned; echo ’ next");
   });
 });
 
@@ -250,10 +305,12 @@ describe("the per-command provider", () => {
   test("mints once for concurrent commands, reuses the pass, and re-mints before it expires", async () => {
     let clock = 1_000_000;
     let mints = 0;
+    let release: (() => void) | undefined;
     const provider = createPersonalGitExecEnvironment({
       mint: async () => {
         mints += 1;
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (mints > 1) await new Promise<void>((resolve) => (release = resolve));
+        else await new Promise((resolve) => setTimeout(resolve, 5));
         return [binding(`pass-${mints}`, routes, new Date(clock + 5 * 60_000).toISOString())];
       },
       repositoryUris: async () => ["https://github.com/octocat/private"],
@@ -267,9 +324,21 @@ describe("the per-command provider", () => {
     expect(second).toBe(first);
     clock += 60_000;
     expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
-    clock += 70_000; // under three minutes left
+    clock += 70_000; // under three minutes left: refresh in the background, don't wait
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-1");
+    expect(mints).toBe(2);
+    release!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect((await provider()).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-2");
     expect(mints).toBe(2);
+    // Under a minute left with no fresher pass: the command waits for one.
+    clock += 4 * 60_000 + 10_000;
+    const waiting = provider();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mints).toBe(3);
+    release!();
+    expect((await waiting).OPENGENI_PERSONAL_GIT_PASS_0).toBe("pass-3");
   });
 
   test("a failed mint yields the unavailable environment, never an error", async () => {

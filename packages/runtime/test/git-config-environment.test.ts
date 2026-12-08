@@ -43,4 +43,19 @@ describe("mergeGitConfigEnvironment", () => {
       ),
     ).toEqual({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "k", GIT_CONFIG_VALUE_0: "v" });
   });
+
+  test("GIT_CONFIG_PARAMETERS from both layers are joined, base first", () => {
+    expect(
+      mergeGitConfigEnvironment(
+        { GIT_CONFIG_PARAMETERS: "'a.b=1'" },
+        { GIT_CONFIG_PARAMETERS: "'c.d=2'", E: "e" },
+      ),
+    ).toEqual({ GIT_CONFIG_PARAMETERS: "'a.b=1' 'c.d=2'", E: "e" });
+    expect(mergeGitConfigEnvironment({}, { GIT_CONFIG_PARAMETERS: "'c.d=2'" })).toEqual({
+      GIT_CONFIG_PARAMETERS: "'c.d=2'",
+    });
+    expect(mergeGitConfigEnvironment({ GIT_CONFIG_PARAMETERS: "'a.b=1'" }, {})).toEqual({
+      GIT_CONFIG_PARAMETERS: "'a.b=1'",
+    });
+  });
 });
