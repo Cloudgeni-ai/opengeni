@@ -45,7 +45,6 @@ const {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   readSubscriptionCoreTurnIdentity,
   subscriptionCoreOperationConnections,
@@ -53,6 +52,7 @@ const {
   subscriptionCoreTurns,
   withSessionRlsActorContext,
 } = await import("../src");
+const { enqueueSessionTurnForTest } = await import("../src/session-turn-fixtures");
 type DbClient = Awaited<ReturnType<typeof createDb>>;
 
 let shared: SharedTestDatabase | null = null;
@@ -255,7 +255,7 @@ async function placedTurn(org: Org) {
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: org.workspaceId,
       sessionId: owned.id,

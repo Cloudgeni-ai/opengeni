@@ -1,0 +1,9 @@
+-- deployment-mode: rolling
+-- Validates 1931's check in its own transaction, so the scan holds only
+-- SHARE UPDATE EXCLUSIVE and never blocks creating or settling turns. Every
+-- turn with a NULL subscription authority is settled (checked read-only
+-- against production before 1931).
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE session_turns
+  VALIDATE CONSTRAINT session_turns_live_subscription_authority_check;

@@ -4,13 +4,13 @@ import {
   bootstrapWorkspace,
   createDb,
   createSession,
-  enqueueSessionTurn,
   getSession,
   upsertWorkspaceCredentialProvider,
   encryptEnvironmentValue,
   type DbClient,
   type SessionTurnForExecution,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -109,7 +109,7 @@ test.each(["undelegated_personal", "unpinned_workspace"] as const)(
         sandboxBackend: "docker",
       });
       const session = (await getSession(db.db, scope.workspaceId, created.id)) as Session;
-      const queued = await enqueueSessionTurn(db.db, {
+      const queued = await enqueueSessionTurnForTest(db.db, {
         ...scope,
         sessionId: session.id,
         triggerEventId: crypto.randomUUID(),
