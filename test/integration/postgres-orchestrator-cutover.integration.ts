@@ -748,11 +748,11 @@ describe("Postgres orchestrator cutover", () => {
           );
         }
 
-        // Move the first workspace to Postgres (effective at once here).
+        // Move the first workspace to Postgres (no process is registered here,
+        // so the routing's next read makes it effective).
         await requestOrchestratorWorkspaceEngine(database.operator, {
           workspaceId: moved.workspaceId,
           engine: "postgres",
-          activationMs: 0,
         });
         await routing.refresh();
         expect(routing.primaryFor(moved.workspaceId)).toBe("postgres");

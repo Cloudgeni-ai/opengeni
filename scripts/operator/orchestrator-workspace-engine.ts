@@ -8,12 +8,18 @@
  *   OPENGENI_MAINTENANCE_DATABASE_URL=... bun scripts/operator/orchestrator-workspace-engine.ts status [workspaceId]
  *
  * Preconditions: every API and worker runs this release with
- * OPENGENI_ORCHESTRATOR_DRAIN=auto (the default). With DRAIN=false no
- * process starts the Postgres engine for listed workspaces.
+ * OPENGENI_ORCHESTRATOR_DRAIN=auto (the default). Processes of this release
+ * register in orchestrator_processes; a move to Postgres waits until every
+ * live one runs its Postgres engine and read the move, and the script refuses
+ * it while one runs with DRAIN=false. Older releases do not register and are
+ * not waited for: roll out this release everywhere before the first move
+ * (docs/postgres-orchestrator.md §3.1).
  */
 import { createDb, type Database } from "@opengeni/db";
 import {
+  listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
+  orchestratorProcessAcknowledged,
   orchestratorWorkspaceWork,
   type OrchestratorWorkspaceEngineRow,
 } from "@opengeni/orchestrator";
@@ -32,13 +38,26 @@ export async function runWorkspaceEngineCommand(
   if (workspaceId !== undefined && !UUID.test(workspaceId)) throw new Error(USAGE);
   if (command === "move") {
     if (!workspaceId || (engine !== "postgres" && engine !== "temporal")) throw new Error(USAGE);
-    const row = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine });
+    if (engine === "postgres") {
+      const neverStarts = (await listLiveOrchestratorProcesses(db)).filter(
+        (process) => process.drain === "false" && !process.engineRunning,
+      );
+      if (neverStarts.length > 0) {
+        throw new Error(
+          `Refusing to move workspace ${workspaceId} to Postgres: ${neverStarts.length} live processes run with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine, so the move could not take effect (${neverStarts.map((process) => `${process.role} ${process.processId}`).join(", ")}). Set OPENGENI_ORCHESTRATOR_DRAIN=auto on them first.`,
+        );
+      }
+    }
+    await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine });
+    const [row] = (await listOrchestratorWorkspaceEngines(db)).rows.filter(
+      (listed) => listed.workspaceId === workspaceId,
+    );
     print(
       engine === "postgres"
-        ? `Workspace ${workspaceId} moves to Postgres; new work routes there from ${new Date(row.effectiveAtMs).toISOString()} (every process starts its Postgres engine first). Running Temporal sessions and schedules hand over as they go idle.`
+        ? `Workspace ${workspaceId} moves to Postgres. New work routes there once every live API and worker process runs its Postgres engine and has read the move ("status" lists the ones still missing). Running Temporal sessions and schedules hand over as they go idle.`
         : `Workspace ${workspaceId} moves back to Temporal now. Postgres-owned sessions and schedules hand over as they go idle.`,
     );
-    await printStatus(db, [row], print);
+    await printStatus(db, [row!], print);
     return;
   }
   if (command === "status") {
@@ -63,13 +82,30 @@ async function printStatus(
   rows: readonly OrchestratorWorkspaceEngineRow[],
   print: (line: string) => void,
 ): Promise<void> {
+  const processes = await listLiveOrchestratorProcesses(db);
   for (const row of rows) {
     const work = await orchestratorWorkspaceWork(db, row.workspaceId);
     const settled =
       row.settledAtMs === null ? "" : ` settled ${new Date(row.settledAtMs).toISOString()}`;
+    const effective = Number.isFinite(row.effectiveAtMs)
+      ? new Date(row.effectiveAtMs).toISOString()
+      : "waiting";
     print(
-      `${row.workspaceId} engine=${row.engine} state=${row.state} effective=${new Date(row.effectiveAtMs).toISOString()}${settled}`,
+      `${row.workspaceId} engine=${row.engine} state=${row.state} effective=${effective}${settled}`,
     );
+    if (!Number.isFinite(row.effectiveAtMs)) {
+      const laggards = processes.filter(
+        (process) => !orchestratorProcessAcknowledged(process, row.requestedAtMs),
+      );
+      print(
+        `  waiting for ${laggards.length} of ${processes.length} live processes to run the Postgres engine and read the move:`,
+      );
+      for (const process of laggards) {
+        print(
+          `    ${process.role} ${process.processId} release=${process.release} drain=${process.drain} engine=${process.engineRunning ? "running" : "not running"} seen ${Math.round(process.seenAgeMs / 1000)} s ago`,
+        );
+      }
+    }
     print(
       `  on Postgres: ${work.postgresSessions} sessions, ${work.dispatches} unprocessed turns, ${work.postgresSchedules} schedules, ${work.jobs} unfinished jobs; still to hand over from Temporal: ${work.temporalHandovers} sessions, ${work.temporalSchedules} schedules`,
     );

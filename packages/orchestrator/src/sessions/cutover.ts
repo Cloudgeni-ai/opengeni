@@ -76,11 +76,13 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
  * whose session is owned by Postgres, or was asked to hand over, peeks
  * `{ kind: "deleted" }` and ends through its existing close path. Each
  * allowed peek records that a Temporal run is live, which makes a concurrent
- * flip to Postgres fail.
+ * flip to Postgres fail. With `fences`, only sessions of workspaces it
+ * names go through the fence; the rest peek without a database read (a
+ * workspace that is not listed cannot move, §3.1).
  */
 export function fenceTemporalSessionActivities<T extends object>(
   activities: T,
-  input: { db: Database; taskQueue: string },
+  input: { db: Database; taskQueue: string; fences?: (workspaceId: string) => boolean },
 ): T {
   const record = activities as Record<string, unknown>;
   const peek = record.peekSessionWork;
@@ -95,7 +97,11 @@ export function fenceTemporalSessionActivities<T extends object>(
     ...rest: unknown[]
   ) => {
     const execution = Context.current().info.workflowExecution;
-    if (execution && !isPostgresOrchestratorRunId(execution.runId)) {
+    if (
+      execution &&
+      !isPostgresOrchestratorRunId(execution.runId) &&
+      (input.fences?.(peekInput.workspaceId) ?? true)
+    ) {
       const allowed = await orchestratorTemporalPeekFence(input.db, {
         sessionId: peekInput.sessionId,
         workspaceId: peekInput.workspaceId,

@@ -16,11 +16,13 @@ import {
   createOrchestratorSessionRouter,
   createOrchestratorWorkspaceRouting,
   createTemporalSessionSignalPort,
+  deregisterOrchestratorProcess,
   describeOrchestratorError,
   notifyOrchestratorWakeOutbox,
   orchestratorCoordinatorStatus,
   orchestratorDatabaseNowMs,
   orchestratorEngineActivation,
+  orchestratorProcess,
   readOrchestratorSessionByWorkflowId,
   recordOrchestratorCutoverMarker,
   repeatOrchestratorCheck,
@@ -29,6 +31,7 @@ import {
   startOrchestratorActivation,
   temporalDrainConnectError,
   type OrchestratorObservability,
+  type OrchestratorProcess,
   type OrchestratorSessionIdentity,
   type OrchestratorWorkspaceRouting,
   type TemporalSessionSignalPort,
@@ -109,14 +112,16 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
   recheckMs: number,
-  activateNow: boolean,
+  process: OrchestratorProcess,
+  listed: readonly string[],
 ): Promise<B> {
   const temporalBundle = await input.temporal();
   const activation = await startOrchestratorActivation<B>({
     db: input.db,
     mode,
     recheckMs,
-    activateNow,
+    process,
+    listed,
     where: "this API",
     ...(input.logger ? { observability: input.logger as OrchestratorObservability } : {}),
     // The Temporal bundle is lent and stays this API's: it keeps serving
@@ -127,6 +132,7 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
         { ...engines, postgres: true },
         recheckMs,
         temporalBundle,
+        process,
       ),
   });
   const current = () => activation.active ?? temporalBundle;
@@ -155,6 +161,7 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
       // The orchestrated client never owns the lent Temporal bundle.
       await activation.active?.close();
       await temporalBundle.close();
+      await deregisterOrchestratorProcess(input.db, process).catch(() => undefined);
     },
   } as B;
 }
@@ -239,15 +246,21 @@ export async function createOrchestratorApiWorkflowClient<
   recheckMs?: number;
 }): Promise<B> {
   const { settings, db } = input;
-  let engines = input.engines ?? resolveOrchestratorEngines(settings);
-  let activateNow = false;
-  if (!input.engines && !engines.postgres && engines.postgresDrainNeedsMarker) {
-    // One statement, as the marker read was: the marker, or a listed workspace.
-    const activation = await orchestratorEngineActivation(db);
-    if (activation.marker) engines = { ...engines, postgres: true };
-    else activateNow = activation.workspaces;
-  }
   const recheckMs = input.recheckMs ?? API_ORCHESTRATOR_RECHECK_MS;
+  // Registered while it runs, so moves to Postgres wait for it (§3.1).
+  const process = orchestratorProcess(settings, "api");
+  let engines = input.engines ?? resolveOrchestratorEngines(settings);
+  let listed: string[] = [];
+  if (!input.engines && !engines.postgres && engines.postgresDrainNeedsMarker) {
+    // One statement, as the marker read was: registers, and reads the marker
+    // and the listed workspaces.
+    const activation = await orchestratorEngineActivation(db, {
+      ...(recheckMs > 0 ? { process } : {}),
+      warn: (message) => input.logger?.warn?.(message, { surface: "postgres_orchestrator" }),
+    });
+    if (activation.marker) engines = { ...engines, postgres: true };
+    else listed = activation.workspaceIds;
+  }
   if (!engines.postgres) {
     const mode = engines.postgresDrainNeedsMarker
       ? "marker"
@@ -255,9 +268,17 @@ export async function createOrchestratorApiWorkflowClient<
         ? "drain_disabled"
         : undefined;
     if (recheckMs <= 0 || !mode) return await input.temporal();
-    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, activateNow);
+    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, process, listed);
   }
-  return await openOrchestratedApiWorkflowClient(input, engines, recheckMs);
+  const client = await openOrchestratedApiWorkflowClient(input, engines, recheckMs, undefined, process);
+  const close = client.close.bind(client);
+  return {
+    ...client,
+    close: async () => {
+      await close();
+      await deregisterOrchestratorProcess(db, process).catch(() => undefined);
+    },
+  };
 }
 
 /**
@@ -271,6 +292,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
   engines: OrchestratorEngines,
   recheckMs: number,
   borrowedTemporal?: B,
+  process?: OrchestratorProcess,
 ): Promise<B> {
   const { settings, db } = input;
   // Before anything is routed to Postgres: Temporal-primary processes that
@@ -322,6 +344,7 @@ async function openOrchestratedApiWorkflowClient<B extends ApiWorkflowClientBund
     routing = await createOrchestratorWorkspaceRouting({
       db,
       primary: engines.primary,
+      ...(process ? { process } : {}),
       ...(input.logger ? { observability: routingLogger(input.logger) } : {}),
     });
     const openedRouting = routing;

@@ -8,6 +8,7 @@ import {
   advanceScheduledTaskFires,
   createOrchestratedScheduleSynchronizer,
   databaseClockMs,
+  listOrchestratorWorkspaceEngines,
   lockScheduledTaskOrchestration,
   orchestratorEngineActivation,
   orchestratorJobsSchema,
@@ -286,8 +287,10 @@ suite("per-workspace engine selection", () => {
         await requestOrchestratorWorkspaceEngine(operator!.db, {
           workspaceId: listed,
           engine: "postgres",
-          activationMs: 0,
         });
+        // Routing waits until every live process (here: this one) runs its
+        // engine and read the move.
+        expect(runtime!.primaryFor(listed)).toBe("temporal");
         await waitFor(() => runtime!.engines.postgres, { timeoutMs: 15_000 });
         await waitFor(() => starts === round, { timeoutMs: 15_000 });
         await waitFor(
@@ -301,7 +304,7 @@ suite("per-workspace engine selection", () => {
           },
           { timeoutMs: 15_000 },
         );
-        expect(runtime!.primaryFor(listed)).toBe("postgres");
+        await waitFor(() => runtime!.primaryFor(listed) === "postgres", { timeoutMs: 15_000 });
         expect(runtime!.primaryFor(crypto.randomUUID())).toBe("temporal");
         expect(runtime!.primaryFor(null)).toBe("temporal");
         // Started for the list only: no marker, so other processes start
@@ -315,7 +318,7 @@ suite("per-workspace engine selection", () => {
         await runtime!.check();
         expect(await orchestratorEngineActivation(db)).toEqual({
           marker: false,
-          workspaces: false,
+          workspaceIds: [],
         });
       }
       expect(lines.filter((line) => line.includes("stopping it in this process"))).toHaveLength(2);
@@ -393,12 +396,21 @@ suite("per-workspace engine selection", () => {
       await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId: listed,
         engine: "postgres",
-        activationMs: 0,
       });
       await waitFor(() => warnings.some((line) => line.startsWith("Workspaces are listed")), {
         timeoutMs: 15_000,
         describe: () => warnings.join("\n"),
       });
+      // Effective once this API (the only live process) acknowledged it; its
+      // routing makes it effective and re-reads in the same refresh.
+      await waitFor(
+        async () =>
+          Number.isFinite(
+            (await listOrchestratorWorkspaceEngines(db)).rows[0]?.effectiveAtMs ?? Infinity,
+          ),
+        { timeoutMs: 15_000 },
+      );
+      await Bun.sleep(200);
       await deletion(listed, "b");
       await deletion(other, "c");
       const operationId = crypto.randomUUID();

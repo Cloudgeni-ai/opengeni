@@ -2384,6 +2384,7 @@ export const FORCE_RLS_TABLES = [
   "network_routes",
   "new_session_drafts",
   "orchestrator_cutover_marker",
+  "orchestrator_processes",
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
   "orchestrator_workspace_engines",
@@ -2916,6 +2917,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
+  // 1899: processes that acknowledge Postgres orchestrator workspace moves.
+  "orchestrator_processes",
   // 1895: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",

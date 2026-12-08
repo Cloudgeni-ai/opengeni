@@ -413,7 +413,7 @@ wait for the Postgres-owned drain check to read 0. The older
 rolling forward, readiness answers 503 until this release's
 `db:provision-roles` re-grants them (it runs with the migrations).
 
-Migrations 1895–1898 only add tables and the pg-boss schema, with no
+Migrations 1895–1899 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
 
@@ -434,13 +434,27 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 
 `status` prints the row and what the workspace still has on each engine
 (Postgres-owned sessions, unprocessed turns, schedules and unfinished jobs;
-Temporal sessions and schedules still to hand over).
+Temporal sessions and schedules still to hand over), and while a move to
+Postgres waits, the processes it waits for.
 
-**Preconditions.** Every API and worker runs this release with
-`OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default). `DRAIN=false` disables
-the feature: those processes never start the Postgres engine. With a global
-Postgres primary the list is ignored (every workspace already runs on
-Postgres), so there is no per-workspace rollback under it.
+**Process registry.** Every API and worker process of this release
+registers in `orchestrator_processes` (migration 1899): role, release,
+`OPENGENI_ORCHESTRATOR_DRAIN`, whether its Postgres engine runs, and when it
+last read the list. A dormant process registers with its 30 s check (the
+same statement), a process running the engine with its routing refresh
+(every 30 s, every 5 s while a move waits). A process is live while seen in
+the last 90 s and deletes its row when it shuts down.
+
+**Preconditions (deploy gate).** Every API and worker runs this release with
+`OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default) before the first move.
+Processes of older releases do not register, so a move cannot wait for
+them, and they neither fence nor route listed workspaces; the database
+cannot tell them apart reliably (every release connects with the same
+`application_name`), so this is a rollout rule, not a check. The script
+refuses a move to Postgres while a live process runs with `DRAIN=false` (it
+would never start the engine). With a global Postgres primary the list is
+ignored (every workspace already runs on Postgres), so there is no
+per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
 view if a read fails. New work of a workspace whose row has engine
@@ -452,10 +466,17 @@ deletion and workspace-less starts such as the agent publish move. Work
 already running stays with its recorded owner (§3), so the move reuses the
 cutover's fences and handovers, scoped to the workspace.
 
-**Moving in.** `move … postgres` sets `effective_at` 75 s ahead: two of the
-dormant processes' 30 s checks plus margin, so every process runs its
-Postgres engine (peek fence and ownership routing) before the workspace's
-first session moves. The migration sweep then hands over the workspace's
+**Moving in.** `move … postgres` lists the workspace with `effective_at`
+`infinity`. Each dormant process sees it within 30 s, starts its Postgres
+engine and from then registers its list reads. As soon as every live
+process runs its engine and read the list at least a second after the
+request, the next routing refresh of any of them sets `effective_at` (a
+compare-and-set), so no process routes the workspace to Postgres before
+every process fences its sessions. A process whose engine fails to start
+still fences the listed workspaces' Temporal sessions (the database-only
+peek fence), holds the move, and reports
+`opengeni_orchestrator_engine_not_running` = 1 (alert
+`OpenGeniOrchestratorEngineNotRunning`). The migration sweep then hands over the workspace's
 idle Temporal sessions and the schedule handover sweep its Temporal
 schedules. The move settles after a full Temporal listing pass that started
 after `effective_at` found none of the workspace's loops, and no session
@@ -479,8 +500,8 @@ per-workspace work count scans the session and dispatch tables by
 workspace and runs only while a move is unsettled.
 
 **Cost in the default mode.** The check stays one statement per process
-every 30 s; it reads both tables in one round trip instead of only the
-marker. On PostgreSQL 17 its mean execution time was 3.7 µs with both
+every 30 s: it registers the process (a HOT update of its own row) and reads
+the marker and the list in one round trip. On PostgreSQL 17 its mean execution time was 3.7 µs with both
 tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
 50 listed workspaces (one buffer hit), over 2,000 calls each.
 
@@ -544,7 +565,7 @@ jobs.
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
 | Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list) |
+| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list), `1899_*` (process registry) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 

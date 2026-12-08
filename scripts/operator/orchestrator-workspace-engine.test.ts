@@ -4,7 +4,11 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb, type DbClient } from "@opengeni/db";
-import { signalOrchestratorSession } from "@opengeni/orchestrator";
+import {
+  deregisterOrchestratorProcess,
+  orchestratorEngineActivation,
+  signalOrchestratorSession,
+} from "@opengeni/orchestrator";
 import { runWorkspaceEngineCommand } from "./orchestrator-workspace-engine";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
@@ -53,10 +57,30 @@ describe("orchestrator-workspace-engine", () => {
       "No workspace is listed: every workspace runs on the deployment's primary engine.",
     ]);
     lines.length = 0;
+    // A live process with DRAIN=false would never acknowledge a move to Postgres.
+    const process = (drain: string) => ({
+      processId: crypto.randomUUID(),
+      role: "control" as const,
+      release: "test",
+      drain,
+    });
+    const neverStarts = process("false");
+    await orchestratorEngineActivation(db, { process: neverStarts });
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print),
+    ).rejects.toThrow("OPENGENI_ORCHESTRATOR_DRAIN=false");
+    await deregisterOrchestratorProcess(db, neverStarts);
+    // A dormant process (engine not running yet) is listed as the one the move waits for.
+    const dormant = process("auto");
+    await orchestratorEngineActivation(db, { process: dormant });
     await runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print);
     expect(lines[0]).toStartWith(`Workspace ${workspaceId} moves to Postgres`);
-    expect(lines[1]).toContain(`${workspaceId} engine=postgres state=moving`);
-    expect(lines[2]).toContain("on Postgres: 1 sessions");
+    expect(lines[1]).toContain(`${workspaceId} engine=postgres state=moving effective=waiting`);
+    expect(lines[2]).toContain("waiting for 1 of 1 live processes");
+    expect(lines[3]).toContain(`control ${dormant.processId}`);
+    expect(lines[3]).toContain("engine=not running");
+    expect(lines[4]).toContain("on Postgres: 1 sessions");
+    await deregisterOrchestratorProcess(db, dormant);
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print);
     expect(lines[0]).toStartWith(`Workspace ${workspaceId} moves back to Temporal`);
