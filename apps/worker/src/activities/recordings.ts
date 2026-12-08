@@ -1491,6 +1491,7 @@ export function createRecordingActivities(
                       ...(requested.speakers !== undefined && prepared.length === 1
                         ? { speakers: requested.speakers }
                         : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
+                      callAudio: track.source === "system" || track.source === "browser_tab",
                       signal,
                     }),
                   ).catch((error: unknown) => {

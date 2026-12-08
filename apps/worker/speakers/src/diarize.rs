@@ -671,6 +671,15 @@ pub fn diarize_scanned(
     })
 }
 
+/// Fewest clean embeddings a cluster needs to be a speaker of its own:
+/// `options.min_cluster_size`, but at most a tenth of them, since a short
+/// recording has few windows and a fixed minimum would merge everyone.
+fn min_cluster_members(options: &Options, embeddings: usize) -> usize {
+    options
+        .min_cluster_size
+        .min(((embeddings as f32 * 0.1).round() as usize).max(1))
+}
+
 /// Speaker centres by agglomerative clustering of unit `vectors` cut at
 /// `options.threshold`, small clusters dropped and near centres joined.
 fn ahc_centroids(vectors: &[Vec<f32>], options: &Options) -> Vec<Vec<f32>> {
@@ -687,10 +696,7 @@ fn ahc_centroids(vectors: &[Vec<f32>], options: &Options) -> Vec<Vec<f32>> {
     for &label in &labels {
         sizes[label] += 1;
     }
-    // A short recording has few windows; a fixed minimum would merge everyone.
-    let min_size = options
-        .min_cluster_size
-        .min(((vectors.len() as f32 * 0.1).round() as usize).max(1));
+    let min_size = min_cluster_members(options, vectors.len());
     let mut keep: Vec<usize> = (0..clusters).filter(|&c| sizes[c] >= min_size).collect();
     if keep.len() < options.min_speakers.min(clusters) || keep.is_empty() {
         // Too few large clusters: keep the largest ones instead.
@@ -776,7 +782,11 @@ fn vbx_centroids(
         .collect();
     let (gamma, weights) = vbx::cluster(&features, &plda.phi, &initial, &options.vbx);
     let dim = vectors[0].len();
-    let mut sums: Vec<Vec<f32>> = Vec::new();
+    // The same floor as the cut: a cluster that only a few embeddings
+    // prefer is a stretch of laughter, a cough or a few words in an odd
+    // voice, not a person, and its windows go to the closest real speaker.
+    let min_owned = min_cluster_members(options, vectors.len());
+    let mut found: Vec<(Vec<f32>, usize)> = Vec::new();
     for speaker in (0..weights.len()).filter(|&s| weights[s] > 1e-7) {
         let mut sum = vec![0f32; dim];
         let mut owned = 0;
@@ -790,9 +800,15 @@ fn vbx_centroids(
         }
         // A cluster that no embedding prefers explains nothing on its own.
         if owned > 0 {
-            sums.push(sum);
+            found.push((sum, owned));
         }
     }
+    let largest = found.iter().map(|(_, owned)| *owned).max().unwrap_or(0);
+    let mut sums: Vec<Vec<f32>> = found
+        .into_iter()
+        .filter(|(_, owned)| *owned >= min_owned.min(largest))
+        .map(|(sum, _)| sum)
+        .collect();
     if sums.len() < options.min_speakers.max(1) {
         return Ok(ahc_centroids(vectors, options));
     }
@@ -1060,6 +1076,47 @@ impl WindowCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vbx_drops_a_voice_too_few_embeddings_prefer() {
+        // Two voices of 200 embeddings each and a third sound only 6 have:
+        // a laugh or a cough is not a speaker of its own.
+        let dim = 60;
+        let mut seed = 7u64;
+        let mut noise = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 11) as f32 / (1u64 << 53) as f32 - 0.5) * 0.4
+        };
+        let mut raw: Vec<Vec<f32>> = Vec::new();
+        for (voice, count) in [(0, 200), (1, 200), (2, 6)] {
+            for _ in 0..count {
+                let mut embedding: Vec<f32> = (0..dim).map(|_| noise()).collect();
+                for value in &mut embedding[voice * 20..voice * 20 + 20] {
+                    *value += 1.0;
+                }
+                raw.push(embedding);
+            }
+        }
+        let vectors: Vec<Vec<f32>> = raw.iter().cloned().map(normalized).collect();
+        let views: Vec<&[f32]> = raw.iter().map(Vec::as_slice).collect();
+        let plda = Plda::identity(dim, 5.0);
+        let speakers = |min_cluster_size| {
+            // Evidence weighed fully, so VBx itself keeps the small voice.
+            let options = Options {
+                min_cluster_size,
+                vbx: VbxOptions {
+                    fa: 1.0,
+                    ..VbxOptions::default()
+                },
+                ..Options::default()
+            };
+            vbx_centroids(&views, &vectors, &plda, &options)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(speakers(1), 3);
+        assert_eq!(speakers(Options::default().min_cluster_size), 2);
+    }
 
     #[test]
     fn a_long_solo_turn_gives_at_most_two_minutes_of_voice() {

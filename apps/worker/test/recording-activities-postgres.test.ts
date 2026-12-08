@@ -1511,10 +1511,12 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     }));
     // Our diarizer hears the speakers' sound as a voice of its own on the
     // microphone; what the echo left of it outlasts the person recording.
+    const heard: Array<[string, boolean | undefined]> = [];
     const ours: RecordingDiarizer = {
       id: "test",
-      diarize: async (audio) =>
-        audio.fileName === "track-0.wav"
+      diarize: async (audio, options) => {
+        heard.push([audio.fileName, options.callAudio]);
+        return audio.fileName === "track-0.wav"
           ? {
               turns: [
                 { startMilliseconds: 0, endMilliseconds: 500, speaker: "A" },
@@ -1530,13 +1532,19 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
               turns: [{ startMilliseconds: 900, endMilliseconds: 3_100, speaker: "S" }],
               voices: [{ speaker: "S", speechMilliseconds: 6_000, embedding: [0, 0.9, 0.1] }],
               voiceModel: "test-voices",
-            },
+            };
+      },
     };
     expect(
       await activities(storage, provider, "key", ours).activities.transcribeRecordingVersion(
         recording.input,
       ),
     ).toEqual({ outcome: "complete" });
+    // The computer's sound is clustered as call audio, the microphone as a room.
+    expect(heard.toSorted(([a], [b]) => a.localeCompare(b))).toEqual([
+      ["track-0.wav", false],
+      ["track-1.wav", true],
+    ]);
     const page = await getRecordingTranscriptPage(client.db, {
       ...recording.actor,
       recordingId: recording.input.recordingId,

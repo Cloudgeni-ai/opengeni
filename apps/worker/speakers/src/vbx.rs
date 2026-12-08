@@ -60,6 +60,17 @@ impl Default for VbxOptions {
     }
 }
 
+/// Fa for audio that came through a call (the computer's sound, a browser
+/// tab). The call app's codec, gain control and noise suppression change how
+/// one person sounds over a call, so each embedding is weaker evidence of a
+/// new voice there than on a microphone, where people in one room share the
+/// same microphone and need the full weight to stay apart. At 0.1 a remote
+/// person on an 85-minute call came out as two speakers that took turns
+/// mid-sentence; 0.07 keeps them whole and leaves the labelled remote tracks
+/// of our meeting evaluation exactly as they were, while 0.05 already joins
+/// two of three people on one of them.
+pub const CALL_FA: f64 = 0.07;
+
 type Array = (Vec<usize>, Vec<f64>);
 
 /// The arrays of an `.npz` (a zip of `.npy` files, stored uncompressed as
@@ -311,6 +322,26 @@ fn l2_normalized(mut vector: Vec<f64>) -> Vec<f64> {
 }
 
 impl Plda {
+    /// A PLDA that leaves `dim`-dimensional embeddings as they are, apart
+    /// from the unit-length scaling, with `phi` between-speaker variance.
+    #[cfg(test)]
+    pub fn identity(dim: usize, phi: f64) -> Self {
+        let mut eye = vec![0.0; dim * dim];
+        for i in 0..dim {
+            eye[i * dim + i] = 1.0;
+        }
+        Self {
+            mean1: vec![0.0; dim],
+            mean2: vec![0.0; dim],
+            lda: eye.clone(),
+            input_dim: dim,
+            lda_dim: dim,
+            mu: vec![0.0; dim],
+            tr: eye,
+            phi: vec![phi; dim],
+        }
+    }
+
     pub fn load(dir: &Path) -> Result<Self> {
         let mut arrays = read_npz(&dir.join("xvec_transform.npz"))?;
         arrays.extend(read_npz(&dir.join("plda.npz"))?);

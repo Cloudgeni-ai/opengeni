@@ -9,7 +9,7 @@
 //! opengeni-speakers diarize --models DIR [--threads N] [--min-speakers N]
 //!     [--max-speakers N] [--threshold D] [--merge-threshold D] [--step S]
 //!     [--clustering vbx|ahc] [--plda DIR] [--vbx-init D] [--fa F] [--fb F]
-//!     < audio.f32
+//!     [--audio room|call] < audio.f32
 //! opengeni-speakers embed --models DIR --segments FILE < audio.f32
 //! opengeni-speakers align --models DIR --words FILE [--threads N] < audio.f32
 //! opengeni-speakers align-serve --models DIR [--threads N] [--sessions N]
@@ -23,6 +23,8 @@
 //! (`xvec_transform.npz` and `plda.npz`), `diarize` clusters with VBx;
 //! otherwise, or with `--clustering ahc`, it cuts the dendrogram at
 //! `--threshold`.
+//! `--audio call` says the audio came through a call (the computer's sound),
+//! which VBx weighs differently from a microphone in the room (the default).
 //! `align` reads `alignment.onnx` (Omnilingual ASR CTC) and
 //! `alignment-tokens.txt` from the same directory, and a JSON array of the
 //! transcript's words from `--words`.
@@ -214,6 +216,11 @@ fn run_diarize(args: &Args) -> Result<String> {
     let mut embedders = embedders(&env, args, scan_model(args), threads)?;
     let audio = read_audio(args)?;
     let defaults = Options::default();
+    let call_audio = match args.values.get("audio").map(String::as_str) {
+        Some("call") => true,
+        Some("room") | None => false,
+        Some(other) => return Err(format!("--audio: no kind {other:?}")),
+    };
     let options = Options {
         step_seconds: args.get("step")?.unwrap_or(defaults.step_seconds),
         threshold: args.get("threshold")?.unwrap_or(defaults.threshold),
@@ -230,7 +237,11 @@ fn run_diarize(args: &Args) -> Result<String> {
         min_gap_seconds: args.get("min-gap")?.unwrap_or(defaults.min_gap_seconds),
         vbx_init_threshold: args.get("vbx-init")?.unwrap_or(defaults.vbx_init_threshold),
         vbx: vbx::VbxOptions {
-            fa: args.get("fa")?.unwrap_or(defaults.vbx.fa),
+            fa: args.get("fa")?.unwrap_or(if call_audio {
+                vbx::CALL_FA
+            } else {
+                defaults.vbx.fa
+            }),
             fb: args.get("fb")?.unwrap_or(defaults.vbx.fb),
             max_iters: defaults.vbx.max_iters,
         },
