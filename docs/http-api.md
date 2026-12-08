@@ -108,6 +108,27 @@ last queued turn, else the executing turn, else the most recently finished one.
 Hosts that keep their own record of a chat read its title and state this way
 instead of copying events.
 
+`GET /v1/workspaces/:workspaceId/sessions?view=page&scheduledRuns=group`
+(SDK: `{ scheduledRuns: "group" }`) folds runs of one automation (chats the
+scheduler started for the same `scheduledTaskId`) into one row: the matching run
+that comes first in the list's sort (the newest, by activity or creation),
+placed by its own sort key, with `scheduledRuns: { count, truncated? }`.
+`count` covers only runs that pass the same filters and the caller's access,
+itself included, up to 100 (`truncated: true` beyond). The cursor pages by these rows, so a page of
+`limit` rows always holds `limit` new rows while more exist, however many runs
+sit in between. The response carries `scheduledRuns: "group"`; older servers
+ignore the parameter and omit it. Pinned runs stay in `pinned`. Read the runs
+behind a row with `scheduledTaskId=<id>` (an automation id; requires
+`view=page`), an ordinary filter whose response echoes `scheduledTaskId`: when
+the echo is missing, the server ignored the filter and the list is unfiltered.
+Cursors carry over between folded and unfolded reads of the same list, so a
+run that leaves the list between pages (archived, pinned) can let its
+automation appear again on a later page, and an automation with a new run
+moves above the cursor: dedupe rows by `scheduledTaskId` and reread the first
+page on change, as for any activity-ordered list. On a folded page, a row's
+`scheduledTaskId` is set only for the scheduler's runs; unfolded pages keep
+the `metadata.scheduledTaskId` value, which any chat can carry.
+
 ### Changing a session's model settings
 
 `PUT /v1/workspaces/:workspaceId/sessions/:sessionId/model-settings` requires

@@ -1321,6 +1321,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
+          ...(query.scheduledRuns ? { scheduledRuns: query.scheduledRuns } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           ...(query.createdBy ? { createdBy: query.createdBy } : {}),
           ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
           ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
@@ -1399,6 +1403,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorateEntry),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorateEntry),
@@ -1422,6 +1429,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorate),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorate),
@@ -7101,6 +7111,8 @@ export function sessionListQuery(
   originSiteId: string | undefined;
   siteAccessId: string | undefined;
   siteConversations: "include" | "group" | undefined;
+  scheduledRuns: "group" | undefined;
+  scheduledTaskId: string | undefined;
   limit: string | undefined;
   parentSessionId: string | null | undefined;
   cursor: ReturnType<typeof decodeSessionListCursor> | undefined;
@@ -7210,6 +7222,18 @@ export function sessionListQuery(
     throw new HTTPException(400, { message: 'needsYouOnly requires view="page"' });
   if (mineOnly && !allowCursor)
     throw new HTTPException(400, { message: 'mineOnly requires view="page"' });
+  // Folding is a page shape: only a page can say it folded (its receipt).
+  if (query.scheduledRuns !== undefined && query.scheduledRuns !== "group")
+    throw new HTTPException(400, { message: 'scheduledRuns must be "group"' });
+  const scheduledRuns = query.scheduledRuns === "group" ? ("group" as const) : undefined;
+  if (scheduledRuns && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledRuns requires view="page"' });
+  const scheduledTaskId = query.scheduledTaskId;
+  // Only a page echoes the filter, which tells a caller it was applied.
+  if (scheduledTaskId !== undefined && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledTaskId requires view="page"' });
+  if (scheduledTaskId !== undefined && !z.string().uuid().safeParse(scheduledTaskId).success)
+    throw new HTTPException(400, { message: "scheduledTaskId must be an automation id" });
   if (pinsOnly && !includePinned) {
     throw new HTTPException(400, { message: "pinsOnly requires includePinned" });
   }
@@ -7340,7 +7364,8 @@ export function sessionListQuery(
     updatedBefore !== undefined ||
     createdFrom !== undefined ||
     createdBefore !== undefined ||
-    scopeSubjectId !== undefined;
+    scopeSubjectId !== undefined ||
+    scheduledTaskId !== undefined;
   if (pinsOnly && !allowCursor) {
     throw new HTTPException(400, { message: 'pinsOnly requires view="page"' });
   }
@@ -7357,6 +7382,8 @@ export function sessionListQuery(
     originSiteId,
     siteAccessId,
     siteConversations,
+    scheduledRuns,
+    scheduledTaskId,
     parentSessionId:
       parentSessionId === undefined
         ? undefined
