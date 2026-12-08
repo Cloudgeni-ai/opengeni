@@ -182,7 +182,7 @@ resource "aws_s3_object" "vm_host_env" {
   count   = local.vm_host == null ? 0 : 1
   bucket  = aws_s3_bucket.main.id
   key     = "hosts/${local.vm_host}.env"
-  content = templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))
+  content = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", merge(local.host_env[local.vm_host], { secret = aws_secretsmanager_secret.vm_host[0].arn }))}${local.host_extra}"
 }
 
 resource "aws_iam_role" "stack" {

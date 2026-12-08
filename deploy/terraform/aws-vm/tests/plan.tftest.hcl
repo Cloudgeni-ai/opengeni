@@ -153,6 +153,29 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     condition     = contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-1.env") && !contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-2.env")
     error_message = "a host reads only its own settings"
   }
+  assert {
+    condition     = !strcontains(aws_s3_object.host_env[0].content, "HOST_ARGS")
+    error_message = "without host_args the hosts get no HOST_ARGS"
+  }
+}
+
+run "host_args_reach_every_host" {
+  command = apply
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443"
+  }
+  assert {
+    condition     = alltrue([for o in aws_s3_object.host_env : endswith(o.content, "export HOST_ARGS='--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443'\n")])
+    error_message = "every host's settings carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+  expect_failures = [var.host_args]
 }
 
 run "a_new_model_key_reaches_the_stack" {

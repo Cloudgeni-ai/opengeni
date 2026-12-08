@@ -143,6 +143,17 @@ variable "huge_pages_percent" {
   default     = 85
 }
 
+variable "host_args" {
+  description = "Further compute-host serve flags for every host, space separated, such as --reach sts.eu-north-1.amazonaws.com:443 for each private destination sandboxes may open, like a VPC interface endpoint (compute/docs/operations.md, Network). A host resolves a --reach name with its VPC's resolver when its agent starts."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9 ._:,=/@+-]*$", var.host_args))
+    error_message = "host_args may only contain letters, digits, spaces and ._:,=/@+- (no quotes or shell characters)."
+  }
+}
+
 variable "host_bundle" {
   description = "The compute host bundle (compute-host-<version>-x86_64-linux.tar.gz from the compute release workflow): a local file uploaded to the bucket, and its SHA-256."
   type = object({

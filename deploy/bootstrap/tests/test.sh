@@ -25,11 +25,14 @@ values='{"config":{"A":"1","B":"2"},"web":{}}'
 [ "$(APP_CONFIG='' with_app_config <<<"$values" | jq -c .)" = "$(jq -c . <<<"$values")" ] || fail "an empty APP_CONFIG changes nothing"
 if APP_CONFIG='["A"]' with_app_config <<<"$values" >/dev/null 2>&1; then fail "an APP_CONFIG that is not an object fails the run"; fi
 
-# sandbox-host.sh's block_args: the host's public address and each BLOCK range.
-eval "$(sed -n '/^block_args() {/,/^}/p' "$here/sandbox-host.sh")"
-[ "$(PUBLIC_IP=203.0.113.7 BLOCK='168.63.129.16/32 192.0.2.0/24' block_args)" = " --block 203.0.113.7/32 --block 168.63.129.16/32 --block 192.0.2.0/24" ] ||
-  fail "block_args blocks the public address and every BLOCK range"
-[ -z "$(PUBLIC_IP='' BLOCK='' block_args)" ] || fail "block_args adds nothing without a public address or BLOCK"
+# sandbox-host.sh's host_args: the host's public address, each BLOCK range,
+# then HOST_ARGS.
+eval "$(sed -n '/^host_args() {/,/^}/p' "$here/sandbox-host.sh")"
+[ "$(PUBLIC_IP=203.0.113.7 BLOCK='168.63.129.16/32 192.0.2.0/24' HOST_ARGS='' host_args)" = " --block 203.0.113.7/32 --block 168.63.129.16/32 --block 192.0.2.0/24" ] ||
+  fail "host_args blocks the public address and every BLOCK range"
+[ "$(PUBLIC_IP='' BLOCK='' HOST_ARGS='--reach sts.eu-north-1.amazonaws.com:443' host_args)" = " --reach sts.eu-north-1.amazonaws.com:443" ] ||
+  fail "host_args passes HOST_ARGS on"
+[ -z "$(PUBLIC_IP='' BLOCK='' HOST_ARGS='' host_args)" ] || fail "host_args adds nothing without a public address, BLOCK or HOST_ARGS"
 
 # Azure's state_disk before the data disk is attached (no LUN links here):
 # nothing, and success, so sandbox-host.sh (set -e) keeps waiting.
