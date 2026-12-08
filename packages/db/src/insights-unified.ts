@@ -12,6 +12,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 import {
   currentSessionRlsActorContext,
+  isTransactionHandle,
   withDatabaseStatementTimeout,
   withRlsContext,
   type Database,
@@ -345,24 +346,30 @@ export async function readInsightsUsage(
   ) => sql`opengeni_private.insights_scoped_usage_rows(
     ${input.accountId}::uuid,${input.workspaceId}::uuid,${since.toISOString()}::timestamptz,
     ${until.toISOString()}::timestamptz,${bucket}::text,${details},${input.detailsSharedWorkspaces === true}::boolean)`;
-  const payload: Record<string, unknown> = await withRlsContext(
-    db,
-    { accountId: input.accountId, workspaceId: input.workspaceId },
-    async (scoped) => {
-      await scoped.execute(
-        sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true)`,
-      );
-      // Bound each independent window separately on the same scoped transaction.
-      // Combining both raw scans in one statement exhausted its timeout before
-      // the current-period dashboard could finish at staging's data volume.
-      const [prior] = rows<{ prior: unknown }>(
-        await scoped.execute(sql`
+  // Each window is its own statement with its own timeout: combining both raw
+  // scans in one statement exhausted its timeout before the current-period
+  // dashboard could finish at staging's data volume.
+  const scopedWindow = <T>(read: (scoped: Database) => Promise<T>) =>
+    withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: input.workspaceId },
+      async (scoped) => {
+        await scoped.execute(
+          sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true)`,
+        );
+        return await read(scoped);
+      },
+    );
+  const readPrior = async (scoped: Database) =>
+    rows<{ prior: unknown }>(
+      await scoped.execute(sql`
         select case when ${sum("calls")}>0 or ${sum("chargedMicros")}>0 or ${sum("listMicros")}>0
           then ${measures()} end as prior
         from(select ${usageMeasureColumns()},payload->>'payer' as payer
           from ${source(window.priorSince, window.priorUntil, "day")} where ${filter}) prior_filtered`),
-      );
-      const result = await scoped.execute(sql`
+    )[0]!.prior;
+  const readCurrent = async (scoped: Database) => {
+    const result = await scoped.execute(sql`
       with current_rows as materialized(select payload from ${source(window.since, window.until, window.bucket)}),
       filtered as not materialized(select payload from current_rows where ${filter}),
       categorized as materialized(select ${usageMeasureColumns()},payload->>'payer' as payer,
@@ -427,15 +434,24 @@ export async function readInsightsUsage(
           'agents',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
             from(select distinct payload->>'agentId' as id,payload->>'agentName' as name from visible where payload->>'agentId' is not null and payload->>'agentName' is not null) v),'[]'::jsonb))
       ) as payload`);
-      return {
-        ...rows<{ payload: Record<string, unknown> }>(result)[0]!.payload,
-        prior: prior!.prior,
-        ...(input.workspaceId === null
+    return {
+      usage: rows<{ payload: Record<string, unknown> }>(result)[0]!.payload,
+      automation:
+        input.workspaceId === null
           ? await readOrganizationAutomationInventory(scoped, input, window, personal)
-          : {}),
-      };
-    },
-  );
+          : {},
+    };
+  };
+  // The windows are independent, so from the pool each reads on its own
+  // transaction at once and the response waits for the slower one, not both.
+  // Neither holds a connection while waiting for the other's. Inside a
+  // caller's transaction they share its connection, one after the other.
+  const [prior, current] = isTransactionHandle(db)
+    ? await scopedWindow(
+        async (scoped) => [await readPrior(scoped), await readCurrent(scoped)] as const,
+      )
+    : await Promise.all([scopedWindow(readPrior), scopedWindow(readCurrent)]);
+  const payload: Record<string, unknown> = { ...current.usage, prior, ...current.automation };
   numericTree(payload);
   const series = payload.series as Array<{ start: string }>;
   for (const point of series) point.start = new Date(point.start).toISOString();
