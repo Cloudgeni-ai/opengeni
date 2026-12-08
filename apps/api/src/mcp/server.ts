@@ -3727,7 +3727,8 @@ function registerSlackBotTools(
         ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
         authorizeProviderRequest: authorizeBotPost,
       });
-      // A direct message's conversation id stays server-side (see prepare).
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
       return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );

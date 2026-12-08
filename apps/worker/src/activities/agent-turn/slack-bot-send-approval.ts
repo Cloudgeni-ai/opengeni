@@ -188,11 +188,9 @@ export function withSlackBotSendApproval(
         ...(message
           ? {
               targetFacts: [
-                // A message to a person is saved with the bot's direct-message
-                // conversation. Its id names nobody and would let whoever sees
-                // the card read that conversation, so it is not shown.
-                message.channelId.startsWith("D")
-                  ? { label: "Send to", value: "Direct message to one person" }
+                // A message to a person is saved with their Slack user id.
+                /^[UW]/.test(message.channelId)
+                  ? { label: "Direct message to", value: factValue(message.channelId) }
                   : { label: "Channel", value: factValue(message.channelId) },
                 ...(message.threadTimestamp
                   ? [{ label: "Reply in thread", value: factValue(message.threadTimestamp) }]

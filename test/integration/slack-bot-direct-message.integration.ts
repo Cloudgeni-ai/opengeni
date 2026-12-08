@@ -29,6 +29,7 @@ import { createActivityTestHarness as createWorkerActivities } from "../../apps/
 import { createApp, type SessionWorkflowClient } from "../../apps/api/src/app";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { drainSlackInteractionsOnce } from "../../apps/api/src/integrations/slack-interactions";
+import { slackBotDirectMessageOperationId } from "../../apps/api/src/integrations/slack-bot";
 
 const noopWorkflowClient: SessionWorkflowClient = {
   signalUserMessage: async () => undefined,
@@ -103,6 +104,9 @@ function startFakeSlack() {
           return Response.json({ ok: true, channel: { id: DIRECT } });
         case "conversations.info": {
           const channel = params.get("channel") ?? "";
+          // Slack names conversations, not people, here.
+          if (/^[UW]/.test(channel))
+            return Response.json({ ok: false, error: "channel_not_found" });
           return Response.json({
             ok: true,
             channel: {
@@ -393,17 +397,18 @@ describe("Slack bot direct messages end to end", () => {
     expect(result.status).toBe("idle");
     expect(model.calls).toBe(6);
 
-    // The outsider is refused before any conversation is opened.
+    // The outsider is refused. Preparing never opens a conversation: only the
+    // first send and its retry open the member's DM; the replay reads the ledger.
     expect(toolOutput(model, "prepare-outsider")).toContain(
       "is not a member of this Slack workspace",
     );
-    expect(slack.calls.filter((method) => method === "conversations.open")).toHaveLength(1);
+    expect(slack.calls.filter((method) => method === "conversations.open")).toHaveLength(2);
     // The member's DM: one post, linked to the sending chat.
     expect(messageId).toMatch(/^[0-9a-f-]{36}$/);
     expect(slack.posts).toEqual([
       {
         channel: DIRECT,
-        clientMessageId: messageId,
+        clientMessageId: slackBotDirectMessageOperationId(messageId),
         text: `The nightly import failed.\n\n<https://app.example.test/workspaces/${workspaceId}/sessions/${sessionId}|Open in Opengeni>`,
         ts: expect.any(String),
       },

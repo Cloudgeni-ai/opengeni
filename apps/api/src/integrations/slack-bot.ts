@@ -752,11 +752,11 @@ export async function prepareScheduledSlackBotPost(input: {
 /** Every chat uses the same bot capability. Old schedules may retain their
  * saved destination as a default when no explicit destination is supplied.
  *
- * A message to one person (`userId`) is checked and its direct message opened
- * here, and the conversation id is saved as the destination, so sending it is
- * the same ledger-backed post as a channel message. A new direct message ends
- * with a link to the chat that sent it; the link is part of the saved text,
- * so every retry sends the same bytes. */
+ * A message to one person (`userId`) is checked here and saved with the
+ * person's id as its destination; sending opens the bot's direct message with
+ * them and posts through the same ledger as a channel message. A new direct
+ * message ends with a link to the chat that sent it; the link is part of the
+ * saved text, so every retry sends the same bytes. */
 export async function prepareSlackBotPost(input: {
   db: Database;
   grant: AccessGrant;
@@ -825,7 +825,8 @@ export async function prepareSlackBotPost(input: {
       },
       target,
     );
-    channelId = (await client.openMemberDirectMessage(input.userId)).channelId;
+    await client.requireMessageableMember(input.userId);
+    channelId = input.userId;
   }
   const message = await prepareBotMessage(input.db, {
     accountId: input.grant.accountId,
@@ -843,14 +844,32 @@ export async function prepareSlackBotPost(input: {
   return {
     messageId: message.id,
     identity: "organization_bot" as const,
-    // The direct message's own conversation id stays server-side: the read
-    // tools accept direct messages, and that conversation also holds the
-    // person's private requests to their agent.
-    channelId: input.userId ?? message.channelId,
+    channelId: message.channelId,
     threadTimestamp: message.threadTimestamp,
     text: message.text,
     sent: false,
   };
+}
+
+/** A prepared message saved for one person: its destination is their user id. */
+function isPersonTarget(channelId: string) {
+  return /^[UW][A-Z0-9]{2,63}$/.test(channelId);
+}
+
+/**
+ * The post-ledger operation id of a prepared direct message. It differs from
+ * the prepared message id so that a server on the previous release, which
+ * looks the ledger up by message id, never finds the completed post and
+ * returns its conversation id; that server refuses the person's id instead.
+ */
+export function slackBotDirectMessageOperationId(messageId: string) {
+  const hash = createHash("sha256")
+    .update(`opengeni:slack-bot-direct-message:${messageId}`)
+    .digest();
+  hash[6] = (hash[6]! & 0x0f) | 0x50;
+  hash[8] = (hash[8]! & 0x3f) | 0x80;
+  const hex = hash.subarray(0, 16).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 /** Slack's limit for a message's text, which the prepared-message ledger also enforces. */
@@ -931,13 +950,21 @@ async function sendPreparedSlackBotPost(input: {
   if (!message) throw new Error("This prepared bot message does not exist in this chat");
   if (message.scheduledTaskId) return sendScheduledSlackBotPost(input);
   await authorizeOrdinaryBotPosting(input);
+  // A direct message's conversation id stays server-side: the read tools
+  // accept direct messages, and that conversation also holds the person's
+  // private requests to their agent. Results name the person instead.
+  const person = isPersonTarget(message.channelId) ? message.channelId : null;
+  const operationId = person ? slackBotDirectMessageOperationId(message.id) : message.id;
   const earlier = await getSlackBotPostOperation(
     input.db,
     message.homeWorkspaceId,
     message.connectionId,
-    message.id,
+    operationId,
   );
-  if (earlier?.status === "completed") return completedPreparedBotPost(message, earlier);
+  if (earlier?.status === "completed") {
+    const completed = completedPreparedBotPost(message, earlier, operationId);
+    return person ? { ...completed, channelId: person } : completed;
+  }
   if (!input.grant.permissions.includes("connections:read"))
     throw new Error("connections:read is required to post as the bot");
   const target = await resolveSlackBotConnectionForTool({
@@ -957,6 +984,16 @@ async function sendPreparedSlackBotPost(input: {
   }
   const client = createOpenGeniSlackBotClient(input, target);
   const identity = await client.sessionIdentity(input.grant.workspaceId, input.sessionId);
+  if (person) {
+    const posted = await client.postMessage({
+      operationId,
+      userId: person,
+      ...(message.threadTimestamp ? { threadTimestamp: message.threadTimestamp } : {}),
+      text: message.text,
+      ...(identity ? { identity } : {}),
+    });
+    return { ...posted, channelId: person };
+  }
   return client.postMessage({
     operationId: message.id,
     channelId: message.channelId,
@@ -994,6 +1031,7 @@ async function authorizeOrdinaryBotPosting(input: {
 function completedPreparedBotPost(
   message: Awaited<ReturnType<typeof readPreparedBotMessage>> & {},
   operation: { slackChannelId: string | null; slackMessageTimestamp: string | null },
+  operationId = message.id,
 ) {
   return {
     channelId: operation.slackChannelId,
@@ -1005,8 +1043,8 @@ function completedPreparedBotPost(
       credentialLabel: OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
       connectionId: message.connectionId,
       operation: "message.post",
-      operationId: message.id,
-      clientMessageId: message.id,
+      operationId,
+      clientMessageId: operationId,
     },
   };
 }
@@ -1400,14 +1438,13 @@ export class OpenGeniSlackBotClient {
   }
 
   /**
-   * The bot's direct message with one person an agent writes to. Only people
-   * in this Slack workspace: apps, bots, deactivated people and people from
-   * other organizations (Slack Connect) are refused before the conversation
-   * is opened.
+   * Check a person an agent writes to. Only people in this Slack workspace:
+   * apps, bots, deactivated people and people from other organizations
+   * (Slack Connect) are refused, before any conversation is opened.
    */
-  async openMemberDirectMessage(userId: string) {
+  async requireMessageableMember(userId: string) {
     const user = requiredSlackString(userId, "user_id");
-    return await this.withAudit("dm.open", async (headers) => {
+    await this.withAudit("users.list", async (headers) => {
       const payload = await this.call(headers, "users.info", { user });
       const record = slackRecord(payload.user);
       const member = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
@@ -1433,7 +1470,7 @@ export class OpenGeniSlackBotClient {
           `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
         );
       }
-      return await this.openConversationWith(headers, user);
+      return { userId: user };
     });
   }
 

@@ -56,6 +56,7 @@ import {
   prepareScheduledSlackBotPost,
   prepareSlackBotPost,
   sendSlackBotPost,
+  slackBotDirectMessageOperationId,
   resolveSlackFilesListPage,
   resolveSlackBotConnectionForTool,
   sendScheduledSlackBotPost,
@@ -223,7 +224,7 @@ describe("organization bot posting from ordinary chats", () => {
     ...facts,
   });
 
-  test("a message to a person opens the bot's DM, links the chat and posts once", async () => {
+  test("a message to a person is checked, links the chat, opens the DM at send and posts once", async () => {
     if (!available) throw new Error("PostgreSQL required");
     const slack = fakeSlack({
       dmChannelId: DIRECT,
@@ -258,11 +259,12 @@ describe("organization bot posting from ordinary chats", () => {
       sent: false,
     });
     expect(JSON.stringify(prepared)).not.toContain(DIRECT);
-    // The person is checked and the DM opened while preparing; nothing is posted.
-    expect(slack.calls.map((call) => call.method)).toEqual(
-      expect.arrayContaining(["users.info", "conversations.open"]),
-    );
-    expect(slack.calls.some((call) => call.method === "chat.postMessage")).toBe(false);
+    // Preparing only checks the person; the DM is opened when sending.
+    expect(
+      slack.calls.filter((call) =>
+        ["conversations.open", "chat.postMessage"].includes(call.method),
+      ),
+    ).toEqual([]);
     const send = () =>
       sendSlackBotPost({
         db: client.db,
@@ -276,13 +278,19 @@ describe("organization bot posting from ordinary chats", () => {
     // with the same messageId finds it instead of posting again.
     await expect(send()).rejects.toThrow();
     const posted = await send();
-    expect(posted).toMatchObject({ channelId: DIRECT });
-    expect(await send()).toMatchObject({ alreadySent: true, timestamp: posted.timestamp });
+    expect(posted).toMatchObject({ channelId: "U0MEMBER1" });
+    const replayed = await send();
+    expect(replayed).toMatchObject({
+      channelId: "U0MEMBER1",
+      alreadySent: true,
+      timestamp: posted.timestamp,
+    });
+    expect(JSON.stringify([posted, replayed])).not.toContain(DIRECT);
     expect(slack.calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
     expect(slack.committedPosts).toEqual([
       expect.objectContaining({
         channel: DIRECT,
-        clientMessageId: prepared.messageId,
+        clientMessageId: slackBotDirectMessageOperationId(prepared.messageId),
         text: prepared.text,
         threadTimestamp: null,
       }),
@@ -295,6 +303,69 @@ describe("organization bot posting from ordinary chats", () => {
       text: "The nightly import failed.",
     });
     expect(slack.committedPosts).toHaveLength(1);
+  });
+
+  test("a server on the previous release never sends a person's message or reveals its DM", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepared = await prepareSlackBotPost({
+      db: client.db,
+      settings,
+      slackFetch: slack.fetch,
+      grant: f.grant,
+      sessionId: f.session.id,
+      userId: "U0MEMBER1",
+      text: "Mixed releases",
+    });
+    expect(prepared.channelId).toBe("U0MEMBER1");
+    const target = await resolveSlackBotConnectionForTool({
+      db: client.db,
+      grant: f.grant,
+      sessionId: f.session.id,
+      requestedConnectionId: f.connectionId,
+    });
+    const bot = createOpenGeniSlackBotClient(
+      { db: client.db, settings, slackFetch: slack.fetch },
+      target,
+    );
+    // The previous release's send: the saved destination as a channel, under
+    // the prepared message id, with its channel check.
+    const oldServerSend = () =>
+      bot.postMessage({
+        operationId: prepared.messageId,
+        channelId: prepared.channelId,
+        text: prepared.text,
+        requireActiveNonSharedChannel: true,
+      });
+    const oldServerReplay = () =>
+      getSlackBotPostOperation(
+        client.db,
+        target.connection.workspaceId,
+        f.connectionId,
+        prepared.messageId,
+      );
+    await expect(oldServerSend()).rejects.toThrow("channel_not_found");
+    expect(slack.committedPosts).toHaveLength(0);
+    const posted = await sendSlackBotPost({
+      db: client.db,
+      settings,
+      grant: f.grant,
+      sessionId: f.session.id,
+      messageId: prepared.messageId,
+      slackFetch: slack.fetch,
+    });
+    expect(posted).toMatchObject({ channelId: "U0MEMBER1" });
+    // After the new release posted it, the old one still finds no completed
+    // post to replay and cannot post it again.
+    expect((await oldServerReplay())?.status).not.toBe("completed");
+    await expect(oldServerSend()).rejects.toThrow("channel_not_found");
+    expect(slack.committedPosts).toEqual([expect.objectContaining({ channel: DIRECT })]);
   });
 
   test("bots, deactivated people and people outside the Slack workspace are refused", async () => {
@@ -1027,6 +1098,8 @@ function fakeSlack(
         return Response.json({ ok: false, error: "not_in_channel" });
       }
       const channel = params.get("channel") ?? "";
+      // Slack names conversations, not people, here.
+      if (/^[UW]/.test(channel)) return Response.json({ ok: false, error: "channel_not_found" });
       return Response.json({
         ok: true,
         channel: {

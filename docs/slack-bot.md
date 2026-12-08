@@ -774,22 +774,25 @@ for example from `slack_bot_list_users`) as `channelId`. Preparation looks the
 person up with `users.info` and refuses bots, app users, Slackbot, deactivated
 people and anyone outside the bot's own Slack workspace, including Slack Connect
 users; guests and Enterprise Grid members whose home is a sibling workspace are
-allowed. Only then does it open the bot's direct message with
-`conversations.open` and store the returned `D…` conversation ID as the prepared
-message's channel, so sending, retries, reconciliation and the approval card work
-exactly as for a channel post: one `messageId` posts at most once. The `D…` ID is
-not returned to the agent once every server runs this release; it sees the
-person's user ID instead, so it cannot read the person's other conversation with
-the bot. `slack_bot_delete_message` also accepts the person's user ID to delete a
-direct message the bot sent. A new direct
+allowed. The prepared message stores the person's user ID as its destination.
+Sending opens the bot's direct message with `conversations.open` and posts through
+the same post ledger as a channel post, so retries and reconciliation work the
+same way: one `messageId` posts at most once. The direct message's `D…`
+conversation ID is never returned to the agent or shown on the approval card; the
+agent sees the person's user ID instead, so it cannot read the person's other
+conversation with the bot. `slack_bot_delete_message` also accepts the person's
+user ID to delete a direct message the bot sent. A new direct
 message ends with an "Open in Opengeni" link to the sending chat; replies in an
 existing thread do not. The link is part of the prepared text, so a retry sends the
 same bytes. Scheduled, event-triggered and API-started chats can send direct
 messages under the same bot authority as channel posts; no person needs to be
 behind the turn. The bot already requires `im:write` and `users:read`, so no
 reinstall is needed. Migrations `1886`/`1887` widen the stored channel shape to
-`D…` IDs. A server on the previous release refuses a person's ID in `channelId`,
-so a direct message is never redirected during a rolling deploy. A reply in the
+person IDs. During a rolling deploy a server on the previous release refuses a
+person's ID, both when preparing and when sending a message prepared by the new
+release, and the new release posts a direct message under an operation ID derived
+from its `messageId`, so the previous release never replays it either; a direct
+message is never redirected or exposed. A reply in the
 bot's direct-message thread is not routed back to the
 sending chat today; a top-level direct message to the bot still starts the
 person's own chat.
@@ -797,7 +800,7 @@ person's own chat.
 Where a person can answer, `slack_bot_send_prepared_message` follows the person's
 own Slack send permission: when their Slack connection's `slack_send_message` is
 set to Ask first, the bot send opens the ordinary tool approval request showing
-the channel ID (or "Direct message to one person", never the conversation ID), the
+the channel ID (or "Direct message to" and the person's user ID), the
 thread for a reply, and the message text; when it is blocked,
 the bot send is blocked too. If that permission cannot be read, the send asks.
 With no chosen permission, or no personal Slack account on the turn, the send
