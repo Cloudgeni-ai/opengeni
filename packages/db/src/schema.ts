@@ -5712,7 +5712,7 @@ export const sessions = pgTable(
     // NULL is a legacy chat (instructions already in `instructions`): never
     // add the agent layer to it.
     agentPromptRevision: integer("agent_prompt_revision"),
-    // Migration 1910: the automation this chat is a run of, derived by the
+    // Migration 1924: the automation this chat is a run of, derived by the
     // sessions_scheduled_task_id trigger from metadata.scheduledTaskId when
     // the scheduler started the chat (its creator provenance names the same
     // automation), on every insert and on every update of those columns.
@@ -5889,7 +5889,7 @@ export const sessions = pgTable(
     agent: index("sessions_agent_idx")
       .on(table.workspaceId, table.agentId, table.createdAt.desc())
       .where(sql`${table.agentId} is not null`),
-    // Migration 1914 (concurrent): runs of one automation, newest first, for
+    // Migration 1928 (concurrent): runs of one automation, newest first, for
     // folds in creation order and for reading one automation's runs. Folds in
     // activity order walk runs on the event cursor row instead
     // (session_event_cursors_scheduled_task_activity_idx).
@@ -10261,7 +10261,7 @@ export const sessionEventCursors = pgTable(
     activityXid: customType<{ data: string; driverData: string }>({
       dataType: () => "xid8",
     })("activity_xid"),
-    // Migration 1910: sessions.scheduled_task_id of this session (the
+    // Migration 1924: sessions.scheduled_task_id of this session (the
     // automation it is a run of), set when the cursor is created and copied
     // by a sessions trigger on every change. Never written directly.
     scheduledTaskId: text("scheduled_task_id"),
@@ -10292,7 +10292,7 @@ export const sessionEventCursors = pgTable(
       table.activityAt.desc(),
       table.sessionId.desc(),
     ),
-    // Migration 1915 (concurrent): runs of one automation, newest activity
+    // Migration 1929 (concurrent): runs of one automation, newest activity
     // first. A session list that folds runs in activity order walks each
     // automation's runs here to its first matching run. Runs only, so an
     // ordinary chat's activity write never touches it.

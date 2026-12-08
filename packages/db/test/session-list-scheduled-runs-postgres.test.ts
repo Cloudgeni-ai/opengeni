@@ -101,7 +101,7 @@ async function session(
           created_by_context = jsonb_build_object('scheduledTaskId', ${privateTaskId}::text),
           scheduled_task_id = ${privateTaskId}
         where id = ${created.id}`;
-      // Triggers are off: copy the automation to the event cursor as 1910's does.
+      // Triggers are off: copy the automation to the event cursor as 1924's does.
       await tx`
         update session_event_cursors set scheduled_task_id = ${privateTaskId}
         where session_id = ${created.id}`;

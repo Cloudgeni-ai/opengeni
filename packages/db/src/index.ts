@@ -37274,7 +37274,7 @@ export type SessionListFilterOptions = {
    * narrows the caller's ordinary authorized list and never widens it.
    */
   sessionIds?: readonly string[];
-  /** Only runs of this automation: chats the scheduler started for it (migration 1910). */
+  /** Only runs of this automation: chats the scheduler started for it (migration 1924). */
   scheduledTaskId?: string;
 };
 
@@ -39543,11 +39543,11 @@ function sessionFilters(
 
 /**
  * The automation a session is a run of: metadata.scheduledTaskId, kept in a
- * plain column by a trigger (migration 1910) so that comparing it is a
+ * plain column by a trigger (migration 1924) so that comparing it is a
  * leakproof index condition under row-level security
- * (`sessions_scheduled_task_created_idx`, migration 1914). The session's event
+ * (`sessions_scheduled_task_created_idx`, migration 1928). The session's event
  * cursor row carries a copy, next to its activity
- * (`session_event_cursors_scheduled_task_activity_idx`, migration 1915).
+ * (`session_event_cursors_scheduled_task_activity_idx`, migration 1929).
  */
 const sessionScheduledTaskIdSql = schema.sessions.scheduledTaskId;
 
@@ -39794,7 +39794,7 @@ async function scheduledRunCounts(
     taskIds: readonly string[];
     /**
      * The page's activity window as plain `session_event_cursors` conditions.
-     * With one, runs are counted from the cursor's runs index (1915), which
+     * With one, runs are counted from the cursor's runs index (1929), which
      * checks it in the index, instead of looking up each run's activity.
      */
     activityWindow?: SQL | undefined;

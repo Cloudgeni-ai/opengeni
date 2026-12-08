@@ -1,14 +1,14 @@
 -- deployment-mode: rolling
 -- opengeni:batched-backfill batch-size=500 lock-timeout=5s statement-timeout=120s
--- online-safety-exception: unbatched-data: each transaction fills at most 500 runs selected by LIMIT through 1911's partial index, committing before the next batch; it locks only those rows.
--- Fills sessions.scheduled_task_id (1910) for the runs the scheduler started
+-- online-safety-exception: unbatched-data: each transaction fills at most 500 runs selected by LIMIT through 1925's partial index, committing before the next batch; it locks only those rows.
+-- Fills sessions.scheduled_task_id (1924) for the runs the scheduler started
 -- before the trigger existed, 500 per transaction, while writers continue.
--- Candidates come from 1911's partial index; the statement selects exactly
--- the rows 1910's trigger derives a value for (the update names the column,
+-- Candidates come from 1925's partial index; the statement selects exactly
+-- the rows 1924's trigger derives a value for (the update names the column,
 -- so the trigger runs and sets the same value), and the loop ends when none
 -- remain. Each batch first takes the shared workspace tenancy fence of every
 -- workspace it touches, in workspace order and before any row lock, as every
--- session writer does. 1910's copy trigger fills each run's event cursor in
+-- session writer does. 1924's copy trigger fills each run's event cursor in
 -- the same transaction, after its session row lock, the event writers' order;
 -- that fenced owner write opens the cursor policy's capability. The fill
 -- changes no column the activity stamp or list notifications watch, so no
@@ -16,7 +16,7 @@
 --
 -- sessions is FORCE RLS: migrate.ts runs this file with
 -- opengeni.sessions_scheduled_task_id_backfill = 1 in each batch
--- transaction, the owner-only policy 1910 creates; the statement sets the
+-- transaction, the owner-only policy 1924 creates; the statement sets the
 -- same transaction-local value again where the RLS backfill guard reads it.
 WITH capability AS MATERIALIZED (
   SELECT pg_catalog.set_config('opengeni.sessions_scheduled_task_id_backfill', '1', true) AS active

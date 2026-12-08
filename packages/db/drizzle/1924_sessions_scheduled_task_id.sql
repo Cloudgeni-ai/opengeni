@@ -15,7 +15,7 @@
 --   disagree with them.
 -- * session_event_cursors.scheduled_task_id: the same value on the session's
 --   event cursor row, where its activity lives (1878). A folded list in
---   activity order walks one automation's runs by activity there (1915's
+--   activity order walks one automation's runs by activity there (1929's
 --   partial index holds runs only, so ordinary chats' activity writes pay
 --   nothing for it). A new cursor starts with its session's value, and a
 --   sessions trigger copies every later change, in the same transaction.
@@ -26,8 +26,8 @@
 -- lookup of one automation's runs scanned the whole workspace. Text equality
 -- on a column is leakproof.
 --
--- Existing runs are filled by 1912 in small batches while writers continue,
--- through 1911's helper index and the owner-only policy below, which 1913
+-- Existing runs are filled by 1926 in small batches while writers continue,
+-- through 1925's helper index and the owner-only policy below, which 1927
 -- drops; the copy trigger fills their cursors. This file only changes the
 -- catalog: ADD COLUMN without a default rewrites nothing, so the table locks
 -- last as long as the catalog update.
@@ -83,7 +83,7 @@ BEGIN
   -- the same transaction; copying that future projection here would make the
   -- first real event look like a duplicate.
   -- 1878: the cursor starts with the session's activity.
-  -- 1910: and with the automation it is a run of.
+  -- 1924: and with the automation it is a run of.
   SELECT id, account_id, workspace_id, 0, updated_at, activity_xid, scheduled_task_id
   FROM inserted_sessions
   ON CONFLICT (session_id) DO NOTHING;
@@ -93,7 +93,7 @@ $$;
 
 -- Copies a change of sessions.scheduled_task_id to the session's event
 -- cursor, with the same access rules as 1878's activity copy: it runs as the
--- writer, and a table-owner caller (a SECURITY DEFINER writer, or 1912's
+-- writer, and a table-owner caller (a SECURITY DEFINER writer, or 1926's
 -- fill) already holds the workspace tenancy fence and opens the
 -- transaction-local fenced-access capability the owner's cursor policy asks
 -- for. The value changes only with the columns it derives from, so this
@@ -160,10 +160,10 @@ BEGIN
 END
 $pin$;
 
--- 1912's batches read and write sessions as the migration owner, which FORCE
+-- 1926's batches read and write sessions as the migration owner, which FORCE
 -- RLS otherwise binds to the GUC-scoped workspace policy. Only the exact
 -- table owner with the transaction-local capability migrate.ts sets for that
--- file passes; the application role never does. Dropped by 1913.
+-- file passes; the application role never does. Dropped by 1927.
 CREATE POLICY sessions_scheduled_task_id_backfill ON sessions
   AS PERMISSIVE FOR ALL
   USING (

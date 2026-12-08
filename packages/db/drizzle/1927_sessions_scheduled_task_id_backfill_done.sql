@@ -1,5 +1,5 @@
 -- deployment-mode: rolling
--- 1912's fill is complete: remove its owner-only policy and helper index. Both
+-- 1926's fill is complete: remove its owner-only policy and helper index. Both
 -- drops only change the catalog.
 SET LOCAL lock_timeout = '5s';
 

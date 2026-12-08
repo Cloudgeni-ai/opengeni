@@ -11,7 +11,7 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // The first file of the change: the database stops before the column exists.
-const firstMigration = "1910_sessions_scheduled_task_id.sql";
+const firstMigration = "1924_sessions_scheduled_task_id.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -56,7 +56,7 @@ describe.skipIf(!realDatabase)("1910-1915 sessions.scheduled_task_id", () => {
     });
     const accountId = access.defaultAccountId!;
     const workspaceId = access.defaultWorkspaceId!;
-    // Raw SQL: the schema describes head, and this database stops before 1910.
+    // Raw SQL: the schema describes head, and this database stops before 1924.
     const scheduler = (taskId: unknown) => ({
       kind: "service",
       subjectId: "scheduler",
@@ -107,7 +107,7 @@ describe.skipIf(!realDatabase)("1910-1915 sessions.scheduled_task_id", () => {
       scheduler(crypto.randomUUID()),
     );
     const chat = await insertSession({ model: "test-model" });
-    // More runs than one batch of 1912, so the fill loops.
+    // More runs than one batch of 1926, so the fill loops.
     const bulkTask = crypto.randomUUID();
     await admin.begin(async (tx) => {
       await tx`

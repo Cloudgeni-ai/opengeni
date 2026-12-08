@@ -43,7 +43,7 @@ const ADDED_SESSION_COLUMNS = [
   "awaiting_connection_since",
   // Migration 1860: the session's shared Skill set; NULL for a chat without Skill folders.
   "skill_set_digest",
-  // Migration 1910: the automation a scheduler-started run belongs to; NULL for every other chat.
+  // Migration 1924: the automation a scheduler-started run belongs to; NULL for every other chat.
   "scheduled_task_id",
 ];
 /** Values that differ between any two runs (transaction ids, hashes of ids). */
