@@ -2384,6 +2384,7 @@ export const FORCE_RLS_TABLES = [
   "network_routes",
   "new_session_drafts",
   "orchestrator_cutover_marker",
+  "orchestrator_processes",
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
   "orchestrator_workspace_engines",
@@ -2916,11 +2917,11 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
   "new_session_drafts",
+  // 1899: processes that acknowledge Postgres orchestrator workspace moves.
+  "orchestrator_processes",
   // 1895: Postgres orchestrator session leases and turn dispatches.
   "orchestrator_sessions",
   "orchestrator_turn_dispatches",
-  // 1898: workspaces on the Postgres orchestrator while the default is Temporal.
-  "orchestrator_workspace_engines",
   "organization_agent_admin_access",
   "organization_api_key_workspaces",
   "organization_codex_rotation_settings",
@@ -3239,6 +3240,13 @@ export const RUNTIME_READ_ONLY_TABLES = [
 // exact FORCE-RLS/grant posture until a later contract release retires it.
 export const RUNTIME_READ_UPDATE_TABLES = ["workspace_session_activity_revisions"] as const;
 
+/** Rows the runtime reads, advances and removes, but only an operator creates. */
+export const RUNTIME_READ_UPDATE_DELETE_TABLES = [
+  // 1898: workspaces on the Postgres orchestrator while the default is Temporal;
+  // moves are started by the operator script on the maintenance connection.
+  "orchestrator_workspace_engines",
+] as const;
+
 /** Append-only evidence/revision tables are insertable and queryable, never mutable. */
 export const RUNTIME_READ_INSERT_TABLES = [
   // 1243_agents: immutable agent revisions.
@@ -3541,6 +3549,12 @@ export const RUNTIME_TABLE_PRIVILEGES: RuntimeTablePrivilegeContract = Object.fr
   ),
   ...Object.fromEntries(
     RUNTIME_READ_UPDATE_TABLES.map((table) => [table, ["SELECT", "UPDATE"] as const]),
+  ),
+  ...Object.fromEntries(
+    RUNTIME_READ_UPDATE_DELETE_TABLES.map((table) => [
+      table,
+      ["SELECT", "UPDATE", "DELETE"] as const,
+    ]),
   ),
   ...Object.fromEntries(
     RUNTIME_READ_INSERT_TABLES.map((table) => [table, ["SELECT", "INSERT"] as const]),

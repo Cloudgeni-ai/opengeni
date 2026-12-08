@@ -18,6 +18,7 @@ import {
   createOrchestratorActivityExecution,
   runInOrchestratorActivityContext,
   type OrchestratorActivityExecution,
+  type OrchestratorNamedActivity,
 } from "../activity-context";
 import { defaultOrchestratorOwner } from "./coordinator";
 import { encodeActivityFailure } from "../failure-codec";
@@ -61,8 +62,10 @@ export type PostgresTurnRunnerOptions = {
   db: Database;
   /** Turn queue (`<base>-turns`). */
   taskQueue: string;
-  /** Activities with `runAgentTurn` (the turn worker's activity object). */
+  /** The turn worker's activity object, which has the turn activity. */
   activities: object;
+  /** The turn activity (in `activities`) and the session workflow it runs for. */
+  turn: OrchestratorNamedActivity;
   admission: TurnAdmissionPort;
   notifications?: OrchestratorNotificationSource;
   observability?: OrchestratorObservability;
@@ -88,9 +91,13 @@ export type PostgresTurnRunnerOptions = {
   hintPickupJitterMs?: number;
 };
 
+// Local deadlines use the monotonic clock (performance.now()), so a wall
+// clock step neither extends a lease nor ends a healthy one.
 type RunningTurn = {
   row: OrchestratorTurnDispatchRow;
   execution: OrchestratorActivityExecution;
+  /** Until when the lease is known to hold (the last successful renewal's request plus the lease). */
+  leaseValidUntilMs: number;
   lastHeartbeatAtMs: number;
   heartbeatDetails: unknown;
   heartbeatSinceRenewal: boolean;
@@ -348,6 +355,7 @@ export class PostgresTurnRunner {
             this.admissionFull = permits.length === 0;
             if (permits.length === 0) break;
             let rows: OrchestratorTurnDispatchRow[] = [];
+            const requestedAtMs = performance.now();
             try {
               rows = await pickupOrchestratorTurnDispatches(this.config.db, {
                 taskQueue: this.config.taskQueue,
@@ -364,7 +372,9 @@ export class PostgresTurnRunner {
               this.hintPickupFound(rows.length > 0);
               fromHint = false;
             }
-            rows.forEach((row, index) => this.startTurn(row, permits[index]));
+            rows.forEach((row, index) =>
+              this.startTurn(row, permits[index], requestedAtMs + this.options.leaseMs),
+            );
             if (rows.length < permits.length) break;
             batch = Math.min(TURN_PICKUP_BATCH_MAX, batch * 2);
           }
@@ -377,7 +387,11 @@ export class PostgresTurnRunner {
     })();
   }
 
-  private startTurn(row: OrchestratorTurnDispatchRow, permit: unknown): void {
+  private startTurn(
+    row: OrchestratorTurnDispatchRow,
+    permit: unknown,
+    leaseValidUntilMs: number,
+  ): void {
     if (row.startedAtMs !== null) {
       observeOrchestratorStage(
         this.config.observability,
@@ -388,7 +402,8 @@ export class PostgresTurnRunner {
     const start = row.input as TurnDispatchStart;
     const turn: RunningTurn = {
       row,
-      lastHeartbeatAtMs: Date.now(),
+      leaseValidUntilMs,
+      lastHeartbeatAtMs: performance.now(),
       heartbeatDetails: undefined,
       heartbeatSinceRenewal: false,
       lost: false,
@@ -398,11 +413,11 @@ export class PostgresTurnRunner {
     turn.execution = createOrchestratorActivityExecution(
       {
         activityId: row.id,
-        activityType: "runAgentTurn",
+        activityType: this.config.turn.activityType,
         taskQueue: row.taskQueue,
         workflowId: row.workflowId,
         workflowRunId: row.workflowRunId,
-        workflowType: "sessionWorkflow",
+        workflowType: this.config.turn.workflowType,
         attempt: 1,
         heartbeatTimeoutMs: this.options.heartbeatTimeoutMs,
         startToCloseTimeoutMs: 30 * 24 * 60 * 60_000,
@@ -410,27 +425,26 @@ export class PostgresTurnRunner {
       },
       {
         heartbeat: (details) => {
-          turn.lastHeartbeatAtMs = Date.now();
+          turn.lastHeartbeatAtMs = performance.now();
           turn.heartbeatSinceRenewal = true;
           if (details !== undefined) turn.heartbeatDetails = details;
         },
       },
     );
     this.running.set(row.id, turn);
-    const slot = { permit, slotInfo: { activityType: "runAgentTurn" } };
+    const activityType = this.config.turn.activityType;
+    const slot = { permit, slotInfo: { activityType } };
     this.config.admission.markSlotUsed(slot);
-    const run = this.config.activities as {
-      runAgentTurn?: (input: unknown) => Promise<unknown>;
-    };
+    const runTurn = (this.config.activities as Record<string, unknown>)[activityType] as
+      | ((input: unknown) => Promise<unknown>)
+      | undefined;
     turn.done = (async () => {
       let state: "completed" | "failed" | "cancelled" = "completed";
       let result: unknown;
       let failure: unknown;
       try {
-        if (!run.runAgentTurn) throw new Error("runAgentTurn is not registered on this worker");
-        result = await runInOrchestratorActivityContext(turn.execution, () =>
-          run.runAgentTurn!(start.turn),
-        );
+        if (!runTurn) throw new Error(`${activityType} is not registered on this worker`);
+        result = await runInOrchestratorActivityContext(turn.execution, () => runTurn(start.turn));
       } catch (error) {
         const encoded = encodeActivityFailure(error, {
           cancelRequested: turn.execution.cancelReason() !== undefined,
@@ -489,10 +503,18 @@ export class PostgresTurnRunner {
   private async renewOnce(): Promise<void> {
     const turns = [...this.running.values()].filter((turn) => !turn.lost);
     if (turns.length === 0) return;
-    const now = Date.now();
-    // Temporal's heartbeat timeout: a turn that stopped heartbeating is
-    // reported lost (TimeoutFailure HEARTBEAT) and cancelled here.
+    const now = performance.now();
     for (const turn of turns) {
+      // Renewals failed until the lease ran out: the sweeper may report the
+      // turn lost and the session run it again, so stop it here first.
+      if (now >= turn.leaseValidUntilMs) {
+        turn.lost = true;
+        turn.execution.cancel("TIMED_OUT");
+        countOrchestratorEvent(this.config.observability, "turn_lease_expired");
+        continue;
+      }
+      // Temporal's heartbeat timeout: a turn that stopped heartbeating is
+      // reported lost (TimeoutFailure HEARTBEAT) and cancelled here.
       if (now - turn.lastHeartbeatAtMs > this.options.heartbeatTimeoutMs) {
         turn.lost = true;
         try {
@@ -511,6 +533,7 @@ export class PostgresTurnRunner {
     const live = turns.filter((turn) => !turn.lost);
     if (live.length === 0) return;
     const heartbeated = new Set(live.filter((turn) => turn.heartbeatSinceRenewal));
+    const requestedAtMs = performance.now();
     try {
       const held = await renewOrchestratorTurnDispatchLeases(this.config.db, {
         owner: this.owner,
@@ -534,8 +557,9 @@ export class PostgresTurnRunner {
           // Declared lost by the sweeper: Temporal's NOT_FOUND heartbeat.
           turn.lost = true;
           turn.execution.cancel("TIMED_OUT");
-        } else if (row.cancelRequested) {
-          turn.execution.cancel("CANCELLED");
+        } else {
+          turn.leaseValidUntilMs = requestedAtMs + this.options.leaseMs;
+          if (row.cancelRequested) turn.execution.cancel("CANCELLED");
         }
       }
     } catch (error) {

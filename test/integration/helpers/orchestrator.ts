@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS, ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { createDb, type Database } from "@opengeni/db";
@@ -47,6 +48,8 @@ export function orchestratorTestBackend(): OrchestratorTestBackend {
 
 export type OrchestratorTestDatabase = {
   db: Database;
+  /** The operator's connection (superuser): only it may start a workspace move. */
+  operator: Database;
   appUrl: string;
   /** A separate pool (a separate process's connections). */
   pool: () => { db: Database; close: () => Promise<void> };
@@ -66,9 +69,11 @@ export async function acquireOrchestratorTestDatabase(
   const shared = await acquireSharedTestDatabase(label);
   if (!shared) throw new Error("the Postgres orchestrator tests need a real PostgreSQL database");
   const client = createDb(shared.appUrl, { max: 20 });
+  const operator = createDb(shared.adminUrl, { max: 2 });
   const sources: OrchestratorNotificationSource[] = [];
   return {
     db: client.db,
+    operator: operator.db,
     appUrl: shared.appUrl,
     pool: () => createDb(shared.appUrl, { max: 10 }),
     analyze: async (...tables) => {
@@ -82,6 +87,7 @@ export async function acquireOrchestratorTestDatabase(
     close: async () => {
       await Promise.allSettled(sources.map((source) => source.close()));
       await client.close();
+      await operator.close();
       await shared.release();
     },
   };
@@ -101,6 +107,7 @@ export function orchestratorTestDatabaseAt(
   const sources: OrchestratorNotificationSource[] = [];
   return {
     db,
+    operator: db,
     appUrl: databaseUrl,
     pool: () => createDb(databaseUrl, { max: 10 }),
     analyze: async (...tables) => {
@@ -227,13 +234,13 @@ export function postgresTestWorker(
         ...(options.hintClaimJitterMs !== undefined
           ? { hintClaimJitterMs: options.hintClaimJitterMs }
           : {}),
-        wakeOutboxPump: false,
         onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),
       })
     : undefined;
   const runner =
     roles.includes("turn") && runAgentTurn
       ? new PostgresTurnRunner({
+          turn: ORCHESTRATOR_TURN_ACTIVITY,
           db: options.db ?? database.db,
           taskQueue: turnTaskQueue(taskQueue),
           activities: { runAgentTurn },
@@ -474,6 +481,7 @@ export async function postgresJobWorker(
   activities: Record<string, (...args: any[]) => Promise<unknown>>,
 ): Promise<PostgresTestWorker> {
   const runtime = await openPostgresJobsRuntime({
+    workflows: ORCHESTRATOR_WORKFLOWS,
     settings: { dbSchema: "" },
     db: database.db,
     role: "control",
@@ -536,7 +544,10 @@ export async function openPostgresJobClient(
 ): Promise<PostgresJobClient> {
   const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
   await boss.start();
-  const jobs = new OrchestratorJobs(boss, database.db, { dbSchema: "" });
+  const jobs = new OrchestratorJobs(boss, database.db, {
+    dbSchema: "",
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   const facade = createOrchestratorWorkflowFacade(jobs);
   const schema = orchestratorJobsSchema("");
   const workflowTypes = new Map<string, string>();

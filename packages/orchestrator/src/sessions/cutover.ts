@@ -26,11 +26,13 @@ import type { Database } from "@opengeni/db";
 import { isPostgresOrchestratorRunId } from "../activity-context";
 import type { OrchestratorObservability } from "../metrics";
 import {
+  asOrchestratorMigrationSweeper,
   forgetSettledOrchestratorWorkspaces,
+  listOrchestratorWorkspaceLoopCandidates,
   orchestratorWorkspaceWork,
   settleOrchestratorWorkspaceEngine,
 } from "../sql/workspaces";
-import type { OrchestratorWorkspaceRouting } from "./workspaces";
+import { ORCHESTRATOR_WORKSPACE_REFRESH_MS, type OrchestratorWorkspaceRouting } from "./workspaces";
 
 /**
  * Cutover between the Temporal engine and the Postgres engine
@@ -76,11 +78,13 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
  * whose session is owned by Postgres, or was asked to hand over, peeks
  * `{ kind: "deleted" }` and ends through its existing close path. Each
  * allowed peek records that a Temporal run is live, which makes a concurrent
- * flip to Postgres fail.
+ * flip to Postgres fail. With `fences`, only sessions of workspaces it
+ * names go through the fence; the rest peek without a database read (a
+ * workspace that is not listed cannot move, §3.1).
  */
 export function fenceTemporalSessionActivities<T extends object>(
   activities: T,
-  input: { db: Database; taskQueue: string },
+  input: { db: Database; taskQueue: string; fences?: (workspaceId: string) => boolean },
 ): T {
   const record = activities as Record<string, unknown>;
   const peek = record.peekSessionWork;
@@ -95,7 +99,11 @@ export function fenceTemporalSessionActivities<T extends object>(
     ...rest: unknown[]
   ) => {
     const execution = Context.current().info.workflowExecution;
-    if (execution && !isPostgresOrchestratorRunId(execution.runId)) {
+    if (
+      execution &&
+      !isPostgresOrchestratorRunId(execution.runId) &&
+      (input.fences?.(peekInput.workspaceId) ?? true)
+    ) {
       const allowed = await orchestratorTemporalPeekFence(input.db, {
         sessionId: peekInput.sessionId,
         workspaceId: peekInput.workspaceId,
@@ -180,21 +188,35 @@ export type OrchestratorMigrationSweepReport = {
   workspacesSettled?: number;
 };
 
-/** Paging and cycle state the sweep carries between passes. */
+/** Paging state the sweep carries between passes. */
 export type OrchestratorMigrationSweepCursor = {
   /** The last Postgres-owned session id (rollback paging). */
   afterSessionId?: string;
-  /** The Temporal visibility page token (cutover paging). */
+  /** The Temporal visibility page token (full cutover paging). */
   temporalPageToken?: Uint8Array;
-  /** Workspace of each listed Temporal run (its start input never changes). */
-  workspaceOf?: Map<string, string>;
-  /** The listing pass over every running Temporal session loop now under way. */
-  cycle?: { startedAtMs: number; onTemporal: Set<string> };
-  /** The last complete pass: when it started and the Postgres-bound workspaces it found on Temporal. */
-  lastCycle?: { startedAtMs: number; onTemporal: Set<string> };
+  /** Per workspace moving to Postgres: the scan of its sessions (§3.1). */
+  workspaceScans?: Map<string, WorkspaceScan>;
 };
 
-const WORKSPACE_OF_CACHE_LIMIT = 100_000;
+type WorkspaceScan = {
+  /** The move the scan belongs to (a new move starts over). */
+  requestedAtMs: number;
+  /** The pass under way: when it started, where it is, whether it found a loop on Temporal. */
+  pass?: {
+    startedAtMs: number;
+    before?: { createdAt: string; sessionId: string };
+    onTemporal: boolean;
+  };
+  /** The last complete pass. */
+  last?: { startedAtMs: number; onTemporal: boolean };
+};
+
+/**
+ * A pass that settles a move to Postgres starts this long after the move took
+ * effect: every process re-reads the list within a refresh, so no Temporal
+ * loop of the workspace starts after the pass began.
+ */
+const SETTLE_AFTER_EFFECTIVE_MS = 2 * ORCHESTRATOR_WORKSPACE_REFRESH_MS;
 
 /**
  * Moves idle-but-waiting loops from the non-primary engine to the primary
@@ -211,9 +233,11 @@ const WORKSPACE_OF_CACHE_LIMIT = 100_000;
  * turn remains it flips to Temporal and a Temporal run is started.
  *
  * Temporal primary with workspaces on Postgres (§3.1, `workspaces`): the
- * rollback leaves those workspaces alone, and their running Temporal loops
- * are handed over to Postgres as with a Postgres primary. A workspace's move
- * is recorded as settled once nothing of it is left on the old engine.
+ * rollback leaves those workspaces alone. For a workspace moving to Postgres
+ * its sessions are read from the database and any whose Temporal run is
+ * still open is asked to hand over, as with a Postgres primary. A
+ * workspace's move is recorded as settled once nothing of it is left on the
+ * old engine, and its sessions are no longer scanned.
  */
 export async function runOrchestratorMigrationSweep(input: {
   db: Database;
@@ -234,7 +258,7 @@ export async function runOrchestratorMigrationSweep(input: {
   const { db, port } = input;
   const cursor = input.cursor ?? {};
   if (input.primary === "postgres") {
-    await handOverTemporalLoops(input, cursor, report, () => true);
+    await handOverTemporalLoops(input, cursor, report);
     await flipClosedTemporalHandovers(input, report);
     return report;
   }
@@ -290,19 +314,90 @@ export async function runOrchestratorMigrationSweep(input: {
   }
   const workspaces = input.workspaces;
   if (!workspaces) return report;
-  if (onPostgres.length > 0 || cursor.cycle) {
-    const bound = new Set(onPostgres);
-    await handOverTemporalLoops(input, cursor, report, (workspaceId) => bound.has(workspaceId));
-    await flipClosedTemporalHandovers(input, report);
+  const scans = (cursor.workspaceScans ??= new Map());
+  const moving = new Set<string>();
+  for (const row of workspaces.rows()) {
+    if (row.engine !== "postgres" || row.state !== "moving") continue;
+    if (!onPostgres.includes(row.workspaceId)) continue;
+    moving.add(row.workspaceId);
+    let scan = scans.get(row.workspaceId);
+    if (scan?.requestedAtMs !== row.requestedAtMs) {
+      scans.set(row.workspaceId, (scan = { requestedAtMs: row.requestedAtMs }));
+    }
+    await handOverWorkspaceLoops(input, row.workspaceId, scan, report);
   }
-  report.workspacesSettled = await settleWorkspaceMoves(db, workspaces, cursor);
+  for (const workspaceId of scans.keys()) if (!moving.has(workspaceId)) scans.delete(workspaceId);
+  if (moving.size > 0) await flipClosedTemporalHandovers(input, report);
+  report.workspacesSettled = await settleWorkspaceMoves(db, workspaces, scans);
   return report;
 }
 
 /**
- * One page of running Temporal session loops: ask those of sessions bound
- * for Postgres to hand over. Tracks complete listing passes, so a move can
- * tell when none of its workspace's loops is left on Temporal.
+ * One page of a workspace's sessions (newest first, from the database): ask
+ * those whose Temporal run is still open to hand over. A complete pass that
+ * found none on Temporal lets the move settle.
+ */
+async function handOverWorkspaceLoops(
+  input: {
+    db: Database;
+    temporal: TemporalClient;
+    port: TemporalSessionSignalPort;
+    taskQueue: string;
+    limit: number;
+  },
+  workspaceId: string,
+  scan: WorkspaceScan,
+  report: OrchestratorMigrationSweepReport,
+): Promise<void> {
+  const { db, temporal, port } = input;
+  const pass = (scan.pass ??= {
+    startedAtMs: await orchestratorDatabaseNowMs(db),
+    onTemporal: false,
+  });
+  const page = await listOrchestratorWorkspaceLoopCandidates(db, {
+    workspaceId,
+    limit: input.limit,
+    ...(pass.before ? { before: pass.before } : {}),
+  });
+  for (const candidate of page) {
+    if (candidate.handoverRequested) {
+      pass.onTemporal = true;
+      continue;
+    }
+    let open = false;
+    try {
+      const description = await temporal.workflow.getHandle(candidate.workflowId).describe();
+      open = description.status.name === "RUNNING";
+    } catch (error) {
+      if (!(error instanceof WorkflowNotFoundError)) throw error;
+    }
+    // A closed run moves to Postgres at the session's next wake (the router).
+    if (!open) continue;
+    pass.onTemporal = true;
+    const target = {
+      sessionId: candidate.sessionId,
+      accountId: candidate.accountId,
+      workspaceId,
+      workflowId: candidate.workflowId,
+      taskQueue: input.taskQueue,
+    };
+    if (await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })) {
+      report.handoversRequested += 1;
+      await port.signal(target, { kind: "sessionControl" });
+    }
+  }
+  const last = page.at(-1);
+  if (page.length === input.limit && last) {
+    pass.before = { createdAt: last.createdAt, sessionId: last.sessionId };
+    return;
+  }
+  scan.last = { startedAtMs: pass.startedAtMs, onTemporal: pass.onTemporal };
+  delete scan.pass;
+}
+
+/**
+ * Full cutover to a Postgres primary: one page of every running Temporal
+ * session loop of the task queue, each asked to hand over.
  */
 async function handOverTemporalLoops(
   input: {
@@ -314,12 +409,8 @@ async function handOverTemporalLoops(
   },
   cursor: OrchestratorMigrationSweepCursor,
   report: OrchestratorMigrationSweepReport,
-  toPostgres: (workspaceId: string) => boolean,
 ): Promise<void> {
   const { db, temporal, port } = input;
-  if (!cursor.temporalPageToken) {
-    cursor.cycle = { startedAtMs: await orchestratorDatabaseNowMs(db), onTemporal: new Set() };
-  }
   const query = `WorkflowType = 'sessionWorkflow' AND ExecutionStatus = 'Running' AND TaskQueue = '${input.taskQueue.replaceAll("'", "")}'`;
   const page = await temporal.workflowService.listWorkflowExecutions({
     namespace: temporal.options.namespace,
@@ -327,29 +418,13 @@ async function handOverTemporalLoops(
     pageSize: input.limit,
     ...(cursor.temporalPageToken ? { nextPageToken: cursor.temporalPageToken } : {}),
   });
-  const workspaceOf = (cursor.workspaceOf ??= new Map());
   for (const raw of page.executions ?? []) {
     const workflowId = raw.execution?.workflowId;
     const runId = raw.execution?.runId;
     if (!workflowId || !runId) continue;
     const row = await readOrchestratorSessionByWorkflowId(db, workflowId);
-    if (row?.backend === "postgres") continue;
-    if (row?.handoverRequested) {
-      cursor.cycle?.onTemporal.add(row.workspaceId);
-      continue;
-    }
-    let workspaceId = row?.workspaceId ?? workspaceOf.get(workflowId);
-    let start: Awaited<ReturnType<typeof temporalSessionInput>> | undefined;
-    if (!workspaceId) {
-      start = await temporalSessionInput(temporal, { workflowId, runId });
-      if (!start) continue;
-      workspaceId = start.workspaceId;
-      if (workspaceOf.size >= WORKSPACE_OF_CACHE_LIMIT) workspaceOf.clear();
-      workspaceOf.set(workflowId, workspaceId);
-    }
-    if (!toPostgres(workspaceId)) continue;
-    cursor.cycle?.onTemporal.add(workspaceId);
-    start ??= await temporalSessionInput(temporal, { workflowId, runId });
+    if (row?.backend === "postgres" || row?.handoverRequested) continue;
+    const start = await temporalSessionInput(temporal, { workflowId, runId });
     if (!start) continue;
     const target = { ...start, workflowId, taskQueue: input.taskQueue };
     if (await requestOrchestratorSessionHandover(db, { ...target, backend: "temporal" })) {
@@ -362,8 +437,6 @@ async function handOverTemporalLoops(
     cursor.temporalPageToken = page.nextPageToken;
   } else {
     delete cursor.temporalPageToken;
-    if (cursor.cycle) cursor.lastCycle = cursor.cycle;
-    delete cursor.cycle;
   }
 }
 
@@ -400,23 +473,23 @@ async function flipClosedTemporalHandovers(
 /**
  * Record workspace moves (§3.1) whose old engine has nothing of the
  * workspace left, and forget settled moves back to Temporal after their
- * grace period. A move to Postgres also needs a complete listing pass, begun
- * after the move took effect, that found none of the workspace's loops on
- * Temporal; in-flight Temporal jobs of the workspace finish on Temporal.
+ * grace period. A move to Postgres also needs a complete pass over the
+ * workspace's sessions, begun after every process routes it to Postgres,
+ * that found none of its loops on Temporal; in-flight Temporal jobs of the
+ * workspace finish on Temporal.
  */
 async function settleWorkspaceMoves(
   db: Database,
   workspaces: OrchestratorWorkspaceRouting,
-  cursor: OrchestratorMigrationSweepCursor,
+  scans: ReadonlyMap<string, WorkspaceScan>,
 ): Promise<number> {
   let settled = 0;
-  const onPostgres = new Set(workspaces.postgresWorkspaces());
   for (const row of workspaces.rows()) {
     if (row.state !== "moving") continue;
     if (row.engine === "postgres") {
-      const pass = cursor.lastCycle;
-      if (!onPostgres.has(row.workspaceId) || !pass) continue;
-      if (pass.startedAtMs < row.effectiveAtMs || pass.onTemporal.has(row.workspaceId)) continue;
+      const pass = scans.get(row.workspaceId)?.last;
+      if (!pass || pass.onTemporal) continue;
+      if (pass.startedAtMs < row.effectiveAtMs + SETTLE_AFTER_EFFECTIVE_MS) continue;
       const work = await orchestratorWorkspaceWork(db, row.workspaceId);
       if (work.temporalHandovers > 0 || work.temporalSchedules > 0) continue;
     } else {
@@ -445,19 +518,29 @@ export function startOrchestratorMigrationSweep(input: {
 }): { close(): Promise<void>; runOnce(): Promise<OrchestratorMigrationSweepReport> } {
   const cursor: OrchestratorMigrationSweepCursor = {};
   let running: Promise<OrchestratorMigrationSweepReport> | null = null;
+  const idle: OrchestratorMigrationSweepReport = {
+    handoversRequested: 0,
+    flipped: 0,
+    temporalStarts: 0,
+  };
+  // One process sweeps at a time; the others skip the beat.
   const runOnce = () => {
-    running ??= runOrchestratorMigrationSweep({
-      db: input.db,
-      primary: input.primary,
-      temporal: input.temporal,
-      port: input.port,
-      taskQueue: input.taskQueue,
-      limit: input.limit ?? 50,
-      ...(input.workspaces ? { workspaces: input.workspaces } : {}),
-      cursor,
-    }).finally(() => {
-      running = null;
-    });
+    running ??= asOrchestratorMigrationSweeper(input.db, input.taskQueue, () =>
+      runOrchestratorMigrationSweep({
+        db: input.db,
+        primary: input.primary,
+        temporal: input.temporal,
+        port: input.port,
+        taskQueue: input.taskQueue,
+        limit: input.limit ?? 50,
+        ...(input.workspaces ? { workspaces: input.workspaces } : {}),
+        cursor,
+      }),
+    )
+      .then((report) => report ?? idle)
+      .finally(() => {
+        running = null;
+      });
     return running;
   };
   const timer = setInterval(() => {

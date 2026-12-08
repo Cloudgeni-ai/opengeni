@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import {
@@ -102,7 +103,7 @@ async function postgresOwnedSchedule(db: DbClient["db"]) {
       remove: async () => undefined,
     },
     db,
-    jobs: new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA }),
+    jobs: new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA, workflows: ORCHESTRATOR_WORKFLOWS }),
   }).sync(task);
   return { scope, task };
 }
@@ -113,7 +114,10 @@ describe("Postgres orchestrator rollout visibility", () => {
     const db = client.db;
     const admin = shared.admin;
     const { scope, task } = await postgresOwnedSchedule(db);
-    const jobs = new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA });
+    const jobs = new OrchestratorJobs(boss!, db, {
+      dbSchema: SCHEMA,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    });
     const workflowId = `${task.temporalScheduleId}-workflow-2026-12-07T18:00:00Z`;
     await jobs.startWorkflow({
       workflowType: "scheduledTaskFireWorkflow",

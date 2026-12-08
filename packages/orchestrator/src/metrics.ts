@@ -56,7 +56,8 @@ export function observeOrchestratorStage(
 
 /**
  * Postgres orchestrator events, by a bounded `event` name:
- * `lost_dispatch` (a turn worker's lease expired), `purged_dispatch`,
+ * `lost_dispatch` (a turn worker's lease expired), `turn_lease_expired`
+ * (a turn worker stopped a turn whose lease renewals kept failing), `purged_dispatch`,
  * `takeover` (an expired session lease was taken over),
  * `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
  * `read_error` (database failures of those paths), and `session_failed`
@@ -65,6 +66,7 @@ export function observeOrchestratorStage(
 const ORCHESTRATOR_EVENTS_METRIC = "opengeni_orchestrator_events_total";
 export type OrchestratorEvent =
   | "lost_dispatch"
+  | "turn_lease_expired"
   | "purged_dispatch"
   | "takeover"
   | "claim_error"

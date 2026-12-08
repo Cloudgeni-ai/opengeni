@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import {
@@ -36,7 +37,10 @@ export async function openApiPostgresJobs(input: {
   });
   logApiPgBossErrors(boss, input.logger);
   await boss.start();
-  const jobs = new OrchestratorJobs(boss, input.db, { dbSchema: input.settings.dbSchema });
+  const jobs = new OrchestratorJobs(boss, input.db, {
+    dbSchema: input.settings.dbSchema,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   const workflow = createOrchestratorWorkflowFacade(jobs);
   return {
     jobs,

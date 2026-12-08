@@ -8,7 +8,11 @@ import {
   orchestratorPostgresOwnedWork,
   type OrchestratorPostgresOwnedWork,
 } from "./sql/sessions";
-import { orchestratorEngineActivation } from "./sql/workspaces";
+import {
+  orchestratorEngineActivation,
+  registerOrchestratorProcess,
+  type OrchestratorProcess,
+} from "./sql/workspaces";
 
 /**
  * Process wiring the worker and the API share (docs/postgres-orchestrator.md
@@ -22,10 +26,19 @@ const SURFACE = "postgres_orchestrator";
 export const ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC =
   "opengeni_orchestrator_postgres_overdue_work";
 const OVERDUE_GRACE_MS = 5 * 60_000;
+/**
+ * 1 while the cutover marker exists or workspaces are listed but this
+ * process's Postgres engine is not running (it failed to start): moves to
+ * Postgres wait for it, and its Temporal peeks of listed workspaces use the
+ * database-only fence.
+ */
+export const ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC = "opengeni_orchestrator_engine_not_running";
 
 export type OrchestratorActivation<R> = {
   /** The engine started in place, while it runs. */
   readonly active: R | undefined;
+  /** Workspaces listed at the last check while the engine was not running. */
+  listed(): ReadonlySet<string>;
   /** Run `whileActive` now when the engine runs and no check is in flight. */
   kick(): void;
   /** Stop checking. The caller closes `active`. */
@@ -36,7 +49,9 @@ export type OrchestratorActivation<R> = {
  * A Temporal-primary process without the Postgres engine. Mode `marker`
  * (OPENGENI_ORCHESTRATOR_DRAIN=auto) reads the cutover marker and the
  * workspace list every `recheckMs` (one statement) and starts the engine in
- * place through `open` once the marker exists or a workspace is listed.
+ * place through `open` once the marker exists or a workspace is listed. Each
+ * check also registers the process (orchestrator_processes, engine not
+ * running), so moves to Postgres wait until its engine runs.
  * Started for listed workspaces only, it stops again once the list is empty
  * and Postgres owns nothing. Mode `drain_disabled`
  * (OPENGENI_ORCHESTRATOR_DRAIN=false) never starts it and logs an error
@@ -46,8 +61,10 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   db: Database;
   mode: "marker" | "drain_disabled";
   recheckMs: number;
-  /** Start at once for listed workspaces (the startup read found some). */
-  activateNow?: boolean;
+  /** This process in orchestrator_processes. */
+  process?: OrchestratorProcess;
+  /** Workspaces the startup read found listed: the engine starts at once for them. */
+  listed?: readonly string[];
   /** Where the engine runs, in log lines ("this process", "this API"). */
   where: string;
   observability?: OrchestratorObservability;
@@ -70,6 +87,15 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let activating: Promise<void> | null = null;
   let closed = false;
   let consecutiveFailures = 0;
+  let listed: ReadonlySet<string> = new Set(input.listed ?? []);
+  let markerSeen = false;
+  const warn = (message: string) => observability?.warn?.(message, attributes);
+  const reportNotRunning = () =>
+    observability?.setGauge?.({
+      name: ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
+      help: "1 while the cutover marker exists or workspaces are listed to run on the Postgres orchestrator but this process's Postgres engine is not running (moves to Postgres wait for it).",
+      value: !active && (markerSeen || listed.size > 0) ? 1 : 0,
+    });
   const guarded = (work: () => Promise<void>) => {
     activating = work().finally(() => {
       activating = null;
@@ -117,11 +143,13 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     guarded(async () => {
       if (activatedBy === "workspaces") {
         try {
-          const activation = await orchestratorEngineActivation(db);
+          const activation = await orchestratorEngineActivation(db, { warn });
           consecutiveFailures = 0;
+          listed = new Set(activation.workspaceIds);
+          markerSeen = activation.marker;
           if (activation.marker) activatedBy = "marker";
           else if (
-            !activation.workspaces &&
+            activation.workspaceIds.length === 0 &&
             orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db)) === 0
           ) {
             const runtime = active!;
@@ -145,11 +173,22 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   const recheck = async () => {
     if (closed || activating) return;
     if (active) return await recheckActive();
-    let activation = { marker: false, workspaces: false };
+    let activation = { marker: false, workspaceIds: [] as string[] };
     try {
       if (input.mode === "marker") {
-        activation = await orchestratorEngineActivation(db);
+        activation = await orchestratorEngineActivation(db, {
+          ...(input.process ? { process: input.process } : {}),
+          warn,
+        });
+        listed = new Set(activation.workspaceIds);
+        markerSeen = activation.marker;
       } else {
+        if (input.process) {
+          await registerOrchestratorProcess(db, input.process, {
+            engineRunning: false,
+            listReadAtMs: null,
+          });
+        }
         const owned = await orchestratorPostgresOwnedWork(db);
         input.ownedWork?.(owned);
         if (orchestratorPostgresOwnedTotal(owned) > 0) {
@@ -175,16 +214,21 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       return;
     }
     if (activation.marker) await activate("marker");
-    else if (activation.workspaces) await activate("workspaces");
+    else if (activation.workspaceIds.length > 0) await activate("workspaces");
+    reportNotRunning();
   };
   if (input.mode === "drain_disabled") await recheck();
-  else if (input.activateNow) await activate("workspaces");
+  else if (listed.size > 0) {
+    await activate("workspaces");
+    reportNotRunning();
+  }
   const timer = setInterval(() => void recheck(), recheckMs);
   timer.unref?.();
   return {
     get active() {
       return active;
     },
+    listed: () => listed,
     kick: () => {
       if (active && !activating && input.whileActive) void guarded(input.whileActive);
     },

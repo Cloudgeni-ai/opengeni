@@ -3,9 +3,15 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient } from "@opengeni/db";
 import {
   createOrchestratorWorkspaceRouting,
+  deregisterOrchestratorProcess,
+  listLiveOrchestratorProcesses,
+  orchestratorProcessAcknowledged,
+  orchestratorTemporalPeekFence,
+  type OrchestratorProcess,
   forgetSettledOrchestratorWorkspaces,
   listOrchestratorWorkspaceEngines,
   listPostgresOwnedOrchestratorSessions,
@@ -22,6 +28,8 @@ import {
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
+/** The operator's connection: only it may start a move (the runtime role cannot insert). */
+let operator: DbClient | null = null;
 
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase(
@@ -33,48 +41,92 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
+  operator = createDb(shared.adminUrl, { max: 2, searchPath: shared.schema });
 }, 300_000);
 
 afterAll(async () => {
   await client?.close();
+  await operator?.close();
   await shared?.release();
 }, 120_000);
 
 const clear = async () =>
-  await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_workspace_engines`);
+  await shared!.admin.unsafe(
+    `delete from ${shared!.schema}.orchestrator_workspace_engines;
+     delete from ${shared!.schema}.orchestrator_processes`,
+  );
+
+const proc = (role: OrchestratorProcess["role"], drain = "auto"): OrchestratorProcess => ({
+  processId: crypto.randomUUID(),
+  role,
+  release: "test",
+  drain,
+});
 
 describe("orchestrator workspace engines", () => {
-  test("a move to Postgres takes effect after the activation delay; a move back at once; repeats change nothing", async () => {
+  test("a move to Postgres takes effect once every live process acknowledged it; a move back at once; repeats change nothing", async () => {
     if (!client) return;
     await clear();
     const db = client.db;
     const workspaceId = crypto.randomUUID();
-    expect(await orchestratorEngineActivation(db)).toMatchObject({ workspaces: false });
-    const first = await requestOrchestratorWorkspaceEngine(db, {
+    const dormant = proc("turn");
+    expect(await orchestratorEngineActivation(db, { process: dormant })).toEqual({
+      marker: false,
+      workspaceIds: [],
+    });
+    const first = await requestOrchestratorWorkspaceEngine(operator!.db, {
       workspaceId,
       engine: "postgres",
-      activationMs: 60_000,
     });
     expect(first).toMatchObject({ engine: "postgres", state: "moving", settledAtMs: null });
-    expect(first.effectiveAtMs - first.requestedAtMs).toBeCloseTo(60_000, -1);
-    expect(await orchestratorEngineActivation(db)).toMatchObject({ workspaces: true });
-    // The same target again is a no-op (it does not restart the delay).
-    const again = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine: "postgres" });
+    expect(first.effectiveAtMs).toBe(Infinity);
+    // The same target again is a no-op.
+    const again = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "postgres",
+    });
     expect(again).toEqual(first);
+    // The dormant check registers the process (engine not running) and sees the list.
+    expect(await orchestratorEngineActivation(db, { process: dormant })).toEqual({
+      marker: false,
+      workspaceIds: [workspaceId],
+    });
 
+    // A read within a second of the request does not count as an acknowledgement.
+    await Bun.sleep(1_100);
+    const api = proc("api");
     const routing = await createOrchestratorWorkspaceRouting({
       db,
       primary: "temporal",
-      refreshMs: 50,
+      process: api,
+      refreshMs: 60_000,
     });
     try {
-      // Listed, but not effective yet: still Temporal.
+      // Listed and fenced, but the dormant process has not started its engine: still Temporal.
       expect(routing.primaryFor(workspaceId)).toBe("temporal");
+      expect(routing.fences(workspaceId)).toBe(true);
+      expect(routing.fences(crypto.randomUUID())).toBe(false);
       expect(routing.postgresWorkspaces()).toEqual([]);
-      expect(routing.rows()).toHaveLength(1);
-      await shared!.admin.unsafe(
-        `update ${shared!.schema}.orchestrator_workspace_engines set effective_at = now() - interval '1 second'`,
-      );
+      const live = await listLiveOrchestratorProcesses(db);
+      expect(
+        live
+          .filter((row) => !orchestratorProcessAcknowledged(row, first.requestedAtMs))
+          .map((row) => row.processId),
+      ).toEqual([dormant.processId]);
+      expect(live.find((row) => row.processId === api.processId)).toMatchObject({
+        engineRunning: true,
+        role: "api",
+      });
+
+      // Its engine starts (its own routing registers): every live process acknowledged.
+      const started = await createOrchestratorWorkspaceRouting({
+        db,
+        primary: "temporal",
+        process: dormant,
+        refreshMs: 60_000,
+      });
+      started.close();
+      expect(started.primaryFor(workspaceId)).toBe("postgres");
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(routing.primaryFor(crypto.randomUUID())).toBe("temporal");
@@ -93,7 +145,7 @@ describe("orchestrator workspace engines", () => {
       expect(await settleOrchestratorWorkspaceEngine(db, { ...first })).toBe(false);
 
       // Back to Temporal: effective at once, a new move.
-      const back = await requestOrchestratorWorkspaceEngine(db, {
+      const back = await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId,
         engine: "temporal",
       });
@@ -107,9 +159,49 @@ describe("orchestrator workspace engines", () => {
       expect(await forgetSettledOrchestratorWorkspaces(db, 60_000)).toBe(0);
       expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(1);
       expect((await listOrchestratorWorkspaceEngines(db)).rows).toEqual([]);
-      expect(await orchestratorEngineActivation(db)).toMatchObject({ workspaces: false });
+      expect((await orchestratorEngineActivation(db)).workspaceIds).toEqual([]);
+      // A process that shuts down no longer counts.
+      await deregisterOrchestratorProcess(db, dormant);
+      expect((await listLiveOrchestratorProcesses(db)).map((row) => row.processId)).toEqual([
+        api.processId,
+      ]);
     } finally {
       routing.close();
+    }
+  });
+
+  test("the activation check falls back while the runtime role lacks grants (42501), with a warning", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const table = `${shared!.schema}.orchestrator_processes`;
+    const warnings: string[] = [];
+    await shared!.admin.unsafe(`revoke all on ${table} from opengeni_app`);
+    try {
+      expect(
+        await orchestratorEngineActivation(db, {
+          process: proc("control"),
+          warn: (message) => void warnings.push(message),
+        }),
+      ).toEqual({ marker: false, workspaceIds: [] });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("permission denied");
+      await shared!.admin.unsafe(
+        `revoke all on ${shared!.schema}.orchestrator_workspace_engines, ${shared!.schema}.orchestrator_cutover_marker from opengeni_app`,
+      );
+      expect(
+        await orchestratorEngineActivation(db, {
+          process: proc("control"),
+          warn: (message) => void warnings.push(message),
+        }),
+      ).toEqual({ marker: false, workspaceIds: [] });
+      expect(warnings).toHaveLength(4);
+    } finally {
+      await shared!.admin.unsafe(
+        `grant select, insert, update, delete on ${table} to opengeni_app;
+         grant select, update, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
+         grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
+      );
     }
   });
 
@@ -117,11 +209,8 @@ describe("orchestrator workspace engines", () => {
     if (!client) return;
     await clear();
     const workspaceId = crypto.randomUUID();
-    await requestOrchestratorWorkspaceEngine(client.db, {
-      workspaceId,
-      engine: "postgres",
-      activationMs: 0,
-    });
+    // No live process: the first routing read makes the move effective.
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
     let failing = false;
     const flaky = new Proxy(client.db, {
       get(target, property, receiver) {
@@ -154,9 +243,50 @@ describe("orchestrator workspace engines", () => {
     const fixed = await createOrchestratorWorkspaceRouting({ db: flaky, primary: "postgres" });
     expect(fixed.primaryFor(crypto.randomUUID())).toBe("postgres");
     expect(fixed.rows()).toEqual([]);
+    expect(fixed.fences(crypto.randomUUID())).toBe(true);
     fixed.close();
     await clear();
   });
+
+  test("an allowed Temporal peek is a HOT update: 2,000 peeks of one session", async () => {
+    if (!client) return;
+    // One connection, so its statistics can be flushed on demand.
+    const single = createDb(shared!.appUrl, { max: 1, searchPath: shared!.schema });
+    try {
+      const db = single.db;
+      const sessionId = crypto.randomUUID();
+      const target = {
+        sessionId,
+        accountId: crypto.randomUUID(),
+        workspaceId: crypto.randomUUID(),
+        workflowId: `session-${sessionId}`,
+        taskQueue: `ws-engines-hot-${sessionId}`,
+      };
+      expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      const stats = async () => {
+        await single.db.execute(sql`select pg_stat_force_next_flush()`);
+        await single.db.execute(sql`select 1`);
+        const [row] = await shared!.admin.unsafe<{ upd: number; hot: number }[]>(
+          `select n_tup_upd::int as upd, n_tup_hot_upd::int as hot from pg_stat_user_tables
+            where schemaname = '${shared!.schema}' and relname = 'orchestrator_sessions'`,
+        );
+        return row!;
+      };
+      const before = await stats();
+      for (let peek = 0; peek < 2_000; peek += 1) {
+        expect(await orchestratorTemporalPeekFence(db, target)).toBe(true);
+      }
+      let after = await stats();
+      for (let attempt = 0; attempt < 50 && after.upd < before.upd + 2_000; attempt += 1) {
+        await Bun.sleep(100);
+        after = await stats();
+      }
+      expect(after.upd - before.upd).toBe(2_000);
+      expect(after.hot - before.hot).toBe(2_000);
+    } finally {
+      await single.close();
+    }
+  }, 120_000);
 
   test("the rollback listing leaves workspaces on Postgres, and work is counted per workspace", async () => {
     if (!client) return;

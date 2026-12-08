@@ -8,6 +8,7 @@ import {
   ORCHESTRATOR_JOB_QUEUES,
   OrchestratorJobs,
   orchestratorWorkflowEntry,
+  type OrchestratorWorkflowCatalogue,
   type OrchestratorJobData,
   type OrchestratorJobLane,
   type OrchestratorJobsRole,
@@ -66,6 +67,8 @@ export type PostgresJobsRuntimeOptions = {
   settings: Pick<Settings, "dbSchema">;
   db: Database;
   role: "control" | "turn";
+  /** Every workflow type's lane, first step and policy (the application's catalogue). */
+  workflows: OrchestratorWorkflowCatalogue;
   /** The job workflows: the step definition for a job (its workflow type and step). */
   definitions: (data: OrchestratorJobData) => JobStepDefinition | undefined;
   log: JobLogger;
@@ -171,6 +174,7 @@ export async function openPostgresJobsRuntime(
   };
   const jobs = new OrchestratorJobs(boss, options.db, {
     dbSchema: options.settings.dbSchema,
+    workflows: options.workflows,
     onStarted: wakeLane,
   });
   const nowMs = options.nowMs ?? Date.now;
@@ -274,7 +278,8 @@ export async function openPostgresJobsRuntime(
         );
         return;
       }
-      const effective = policy ?? orchestratorWorkflowEntry(data.workflowType).policy;
+      const effective =
+        policy ?? orchestratorWorkflowEntry(options.workflows, data.workflowType).policy;
       const attempt = job.retryCount + 1;
       const context: JobStepContext = {
         data,

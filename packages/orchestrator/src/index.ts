@@ -73,22 +73,30 @@ export {
 } from "./sql/sessions";
 
 // Per-workspace engine selection: workspaces listed to run on Postgres while
-// the deployment's primary is Temporal.
+// the deployment's primary is Temporal. Starting a move is operator-only
+// (@opengeni/orchestrator/operator).
 export {
   createOrchestratorWorkspaceRouting,
   fixedOrchestratorRouting,
   type OrchestratorWorkspaceRouting,
 } from "./sessions/workspaces";
 export {
+  acknowledgeOrchestratorWorkspaceMoves,
+  deregisterOrchestratorProcess,
+  listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
   orchestratorEngineActivation,
+  orchestratorProcess,
+  orchestratorProcessAcknowledged,
   orchestratorWorkspaceWork,
-  requestOrchestratorWorkspaceEngine,
+  type OrchestratorProcess,
+  type OrchestratorProcessRow,
   type OrchestratorWorkspaceEngineRow,
   type OrchestratorWorkspaceWork,
 } from "./sql/workspaces";
 // A Temporal-primary process's dormant engine, and reports both processes share.
 export {
+  ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
   orchestratorOwnedWorkText,
   repeatOrchestratorCheck,

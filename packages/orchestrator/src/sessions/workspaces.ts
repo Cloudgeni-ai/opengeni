@@ -2,7 +2,10 @@ import type { Database } from "@opengeni/db";
 import type { OrchestratorObservability } from "../metrics";
 import { describeOrchestratorError, type OrchestratorBackend } from "../sql/sessions";
 import {
+  acknowledgeOrchestratorWorkspaceMoves,
   listOrchestratorWorkspaceEngines,
+  registerOrchestratorProcess,
+  type OrchestratorProcess,
   type OrchestratorWorkspaceEngineRow,
 } from "../sql/workspaces";
 
@@ -19,6 +22,12 @@ export type OrchestratorWorkspaceRouting = {
   postgresWorkspaces(): string[];
   /** The listed rows as last read, moves in progress included. */
   rows(): readonly OrchestratorWorkspaceEngineRow[];
+  /**
+   * Whether Temporal peeks of the workspace's sessions need the ownership
+   * fence: the cutover marker exists, or the workspace is listed (any engine
+   * or state). Always true with a Postgres primary.
+   */
+  fences(workspaceId: string): boolean;
   /** Re-read the table now (it is re-read every few seconds anyway). */
   refresh(): Promise<void>;
   close(): void;
@@ -32,6 +41,7 @@ export function fixedOrchestratorRouting(
     primaryFor: () => primary,
     postgresWorkspaces: () => [],
     rows: () => [],
+    fences: () => true,
     refresh: async () => undefined,
     close: () => undefined,
   };
@@ -39,50 +49,89 @@ export function fixedOrchestratorRouting(
 
 /** How often a process running the Postgres engine re-reads the workspace list. */
 export const ORCHESTRATOR_WORKSPACE_REFRESH_MS = 5_000;
+/** How often it registers in orchestrator_processes (every refresh while a move waits). */
+export const ORCHESTRATOR_PROCESS_REGISTER_MS = 30_000;
 
 /**
  * The process's cached view of the workspace list, re-read every
  * `refreshMs`. A failed read keeps the last view. Processes can disagree for
  * a few seconds; routing stays safe because ownership only changes by
  * compare-and-set (§3), so a stale view at worst moves a session once more.
- * With a Postgres primary the list is not read: every workspace is on
- * Postgres.
+ *
+ * With `process`, it registers the process (engine running, when it last read
+ * the list) every 30 s, and on every refresh while a move to Postgres waits
+ * for acknowledgement; while one waits it also tries to make it effective
+ * (acknowledgeOrchestratorWorkspaceMoves). With a Postgres primary the list
+ * is not read (every workspace is on Postgres); the process only registers.
  */
 export async function createOrchestratorWorkspaceRouting(input: {
   db: Database;
   primary: OrchestratorBackend;
+  process?: OrchestratorProcess;
   refreshMs?: number;
   observability?: OrchestratorObservability;
 }): Promise<OrchestratorWorkspaceRouting> {
-  if (input.primary === "postgres") return fixedOrchestratorRouting("postgres");
+  const { db, process } = input;
+  let failing = false;
+  const report = (error: unknown) => {
+    if (failing) return;
+    failing = true;
+    input.observability?.warn?.(
+      `Postgres orchestrator could not read the workspace list or register this process; routing keeps its last view: ${describeOrchestratorError(error)}`,
+      { surface: "postgres_orchestrator" },
+    );
+  };
+  const recovered = () => {
+    if (!failing) return;
+    failing = false;
+    input.observability?.info?.("Postgres orchestrator workspace list read again", {
+      surface: "postgres_orchestrator",
+    });
+  };
+  let registeredAtMs = 0;
+  const register = async (listReadAtMs: number | "now") => {
+    if (!process) return;
+    await registerOrchestratorProcess(db, process, { engineRunning: true, listReadAtMs });
+    registeredAtMs = Date.now();
+  };
+  const registerDue = () => Date.now() - registeredAtMs >= ORCHESTRATOR_PROCESS_REGISTER_MS;
+
+  if (input.primary === "postgres") {
+    // Every workspace is on Postgres: this process acknowledges any move.
+    const beat = () =>
+      void register("now").then(recovered, report);
+    beat();
+    const timer = process ? setInterval(beat, ORCHESTRATOR_PROCESS_REGISTER_MS) : undefined;
+    timer?.unref?.();
+    return { ...fixedOrchestratorRouting("postgres"), close: () => clearInterval(timer) };
+  }
+
   let rows: OrchestratorWorkspaceEngineRow[] = [];
   let byWorkspace = new Map<string, OrchestratorWorkspaceEngineRow>();
+  let marker = false;
   // The database clock at the last read, and the local clock then.
   let dbNowMs = Date.now();
-  let readAtMs = Date.now();
-  let failing = false;
+  let readAtMs = performance.now();
   let closed = false;
+  const read = async () => {
+    const listed = await listOrchestratorWorkspaceEngines(db);
+    rows = listed.rows;
+    byWorkspace = new Map(rows.map((row) => [row.workspaceId, row]));
+    marker = listed.marker;
+    dbNowMs = listed.nowMs;
+    readAtMs = performance.now();
+  };
   const refresh = async () => {
     try {
-      const listed = await listOrchestratorWorkspaceEngines(input.db);
-      rows = listed.rows;
-      byWorkspace = new Map(rows.map((row) => [row.workspaceId, row]));
-      dbNowMs = listed.nowMs;
-      readAtMs = Date.now();
-      if (failing) {
-        failing = false;
-        input.observability?.info?.("Postgres orchestrator workspace list read again", {
-          surface: "postgres_orchestrator",
-        });
-      }
+      await read();
+      const waiting = rows.some(
+        (row) => row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs),
+      );
+      if (waiting || registerDue()) await register(dbNowMs);
+      if (waiting && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) await read();
+      recovered();
     } catch (error) {
-      if (!failing) {
-        failing = true;
-        input.observability?.warn?.(
-          `Postgres orchestrator could not read the workspace list; routing keeps its last view: ${describeOrchestratorError(error)}`,
-          { surface: "postgres_orchestrator" },
-        );
-      }
+      report(error);
     }
   };
   await refresh();
@@ -91,12 +140,13 @@ export async function createOrchestratorWorkspaceRouting(input: {
   }, input.refreshMs ?? ORCHESTRATOR_WORKSPACE_REFRESH_MS);
   timer.unref?.();
   const onPostgres = (row: OrchestratorWorkspaceEngineRow | undefined) =>
-    row?.engine === "postgres" && row.effectiveAtMs <= dbNowMs + (Date.now() - readAtMs);
+    row?.engine === "postgres" && row.effectiveAtMs <= dbNowMs + (performance.now() - readAtMs);
   return {
     primaryFor: (workspaceId) =>
       workspaceId && onPostgres(byWorkspace.get(workspaceId)) ? "postgres" : "temporal",
     postgresWorkspaces: () => rows.filter((row) => onPostgres(row)).map((row) => row.workspaceId),
     rows: () => rows,
+    fences: (workspaceId) => marker || byWorkspace.has(workspaceId),
     refresh,
     close: () => {
       closed = true;

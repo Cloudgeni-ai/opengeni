@@ -1,13 +1,15 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import {
   advanceScheduledTaskFires,
   createOrchestratedScheduleSynchronizer,
   databaseClockMs,
+  listOrchestratorWorkspaceEngines,
   lockScheduledTaskOrchestration,
   orchestratorEngineActivation,
   orchestratorJobsSchema,
@@ -61,6 +63,8 @@ const suite = postgresShard ? describe.skip : describe;
 let services: TestServices | null = null;
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
+/** The operator's connection: only it may start a move. */
+let operator: DbClient | null = null;
 let boss: PgBoss | null = null;
 let jobs: OrchestratorJobs | null = null;
 let connection: Connection | null = null;
@@ -78,9 +82,13 @@ beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-workspaces", SCHEMA);
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
+  operator = createDb(shared.adminUrl, { max: 2, searchPath: SCHEMA });
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, client.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   connection = await Connection.connect({ address: temporalAddress });
   temporal = new Client({ connection, namespace: "default" });
   port = createTemporalSchedulePort({
@@ -280,11 +288,13 @@ suite("per-workspace engine selection", () => {
       await runtime!.check();
 
       for (let round = 1; round <= 2; round += 1) {
-        await requestOrchestratorWorkspaceEngine(db, {
+        await requestOrchestratorWorkspaceEngine(operator!.db, {
           workspaceId: listed,
           engine: "postgres",
-          activationMs: 0,
         });
+        // Routing waits until every live process (here: this one) runs its
+        // engine and read the move.
+        expect(runtime!.primaryFor(listed)).toBe("temporal");
         await waitFor(() => runtime!.engines.postgres, { timeoutMs: 15_000 });
         await waitFor(() => starts === round, { timeoutMs: 15_000 });
         await waitFor(
@@ -298,7 +308,7 @@ suite("per-workspace engine selection", () => {
           },
           { timeoutMs: 15_000 },
         );
-        expect(runtime!.primaryFor(listed)).toBe("postgres");
+        await waitFor(() => runtime!.primaryFor(listed) === "postgres", { timeoutMs: 15_000 });
         expect(runtime!.primaryFor(crypto.randomUUID())).toBe("temporal");
         expect(runtime!.primaryFor(null)).toBe("temporal");
         // Started for the list only: no marker, so other processes start
@@ -312,7 +322,7 @@ suite("per-workspace engine selection", () => {
         await runtime!.check();
         expect(await orchestratorEngineActivation(db)).toEqual({
           marker: false,
-          workspaces: false,
+          workspaceIds: [],
         });
       }
       expect(lines.filter((line) => line.includes("stopping it in this process"))).toHaveLength(2);
@@ -387,15 +397,24 @@ suite("per-workspace engine selection", () => {
       // Nothing listed: exactly the Temporal client.
       await deletion(listed, "a");
       expect(calls).toEqual(["temporal:scheduleTransientObjectDeletion"]);
-      await requestOrchestratorWorkspaceEngine(db, {
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId: listed,
         engine: "postgres",
-        activationMs: 0,
       });
       await waitFor(() => warnings.some((line) => line.startsWith("Workspaces are listed")), {
         timeoutMs: 15_000,
         describe: () => warnings.join("\n"),
       });
+      // Effective once this API (the only live process) acknowledged it; its
+      // routing makes it effective and re-reads in the same refresh.
+      await waitFor(
+        async () =>
+          Number.isFinite(
+            (await listOrchestratorWorkspaceEngines(db)).rows[0]?.effectiveAtMs ?? Infinity,
+          ),
+        { timeoutMs: 15_000 },
+      );
+      await Bun.sleep(200);
       await deletion(listed, "b");
       await deletion(other, "c");
       const operationId = crypto.randomUUID();

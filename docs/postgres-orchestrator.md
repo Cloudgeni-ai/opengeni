@@ -70,8 +70,9 @@ suites listed in §5.
    epoch; every write a loop makes (dispatch insert, outcome processed,
    cancel, park, release, close) is a compare-and-set on owner and epoch.
    A loop stops before its local lease deadline, which moves only on a
-   renewal the database confirmed, so it is gone before anyone can take the
-   lease over.
+   renewal the database confirmed and runs on the monotonic clock
+   (`performance.now()`, so a wall clock step does not move it), so it is
+   gone before anyone can take the lease over.
 2. **One run per turn.** `orchestrator_turn_dispatches` has one row per
    turn (unique `attempt_id`). A turn worker holds a lease on the row; only
    the holder can complete it, and a row whose lease expired is declared
@@ -159,7 +160,11 @@ Temporal workflow file is unchanged in behaviour.
   the run as failed; the next signal starts a fresh run.
 - **Ownership fence.** With both engines running, `peekSessionWork` answers
   `{ kind: "deleted" }` to a Temporal run on a Postgres-owned session, and
-  the coordinator checks its own epoch before each peek.
+  the coordinator checks its own epoch before each peek. An allowed peek
+  changes only unindexed columns, so it is a HOT update (2,000 peeks: 2,000
+  HOT updates). A process that runs the Postgres engine only for listed
+  workspaces (§3.1) fences only their sessions, or every session once the
+  cutover marker exists; other Temporal peeks do not touch the database.
 - **Wake outbox.** The coordinator pumps `session_workflow_wake_outbox`
   itself (hint plus 5 s poll). Maintenance cadences that start Temporal
   workflows run only where Temporal is the primary.
@@ -178,7 +183,10 @@ Temporal workflow file is unchanged in behaviour.
 - **Lease.** The turn runs inside a Temporal-shaped activity Context
   (`activity-context.ts`), whose heartbeat renews the lease every 10 s
   (`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL). A failed renewal is retried
-  every second and at once on a LISTEN reconnect.
+  every second and at once on a LISTEN reconnect. Once renewals have failed
+  for a whole lease (monotonic clock), the worker cancels the turn itself
+  (`TIMED_OUT`, event `turn_lease_expired`) before the sweeper can declare
+  it lost and the session runs it again.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login
@@ -218,7 +226,7 @@ turn must never run twice and pg-boss has no fencing token (§6).
 - **Steps.** A workflow is a chain of step jobs sharing a `pg:` run id
   (`apps/worker/src/orchestrator/jobs/definitions.ts`). Each step calls the
   same activity function in the activity Context with that call's Temporal
-  options (`ORCHESTRATOR_STEP_POLICIES`), and completes its job and sends the
+  options (`ORCHESTRATOR_STEP_POLICIES` in `@opengeni/core`), and completes its job and sends the
   next in one transaction fenced on job id and attempt. The last job carries
   the outcome that `describe()` reads.
 - **Id reuse.** The singleton key is the workflow id. `ALLOW_DUPLICATE`
@@ -413,7 +421,7 @@ wait for the Postgres-owned drain check to read 0. The older
 rolling forward, readiness answers 503 until this release's
 `db:provision-roles` re-grants them (it runs with the migrations).
 
-Migrations 1895–1898 only add tables and the pg-boss schema, with no
+Migrations 1895–1899 only add tables and the pg-boss schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
 
@@ -434,13 +442,27 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 
 `status` prints the row and what the workspace still has on each engine
 (Postgres-owned sessions, unprocessed turns, schedules and unfinished jobs;
-Temporal sessions and schedules still to hand over).
+Temporal sessions and schedules still to hand over), and while a move to
+Postgres waits, the processes it waits for.
 
-**Preconditions.** Every API and worker runs this release with
-`OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default). `DRAIN=false` disables
-the feature: those processes never start the Postgres engine. With a global
-Postgres primary the list is ignored (every workspace already runs on
-Postgres), so there is no per-workspace rollback under it.
+**Process registry.** Every API and worker process of this release
+registers in `orchestrator_processes` (migration 1899): role, release,
+`OPENGENI_ORCHESTRATOR_DRAIN`, whether its Postgres engine runs, and when it
+last read the list. A dormant process registers with its 30 s check (the
+same statement), a process running the engine with its routing refresh
+(every 30 s, every 5 s while a move waits). A process is live while seen in
+the last 90 s and deletes its row when it shuts down.
+
+**Preconditions (deploy gate).** Every API and worker runs this release with
+`OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default) before the first move.
+Processes of older releases do not register, so a move cannot wait for
+them, and they neither fence nor route listed workspaces; the database
+cannot tell them apart reliably (every release connects with the same
+`application_name`), so this is a rollout rule, not a check. The script
+refuses a move to Postgres while a live process runs with `DRAIN=false` (it
+would never start the engine). With a global Postgres primary the list is
+ignored (every workspace already runs on Postgres), so there is no
+per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
 view if a read fails. New work of a workspace whose row has engine
@@ -452,14 +474,27 @@ deletion and workspace-less starts such as the agent publish move. Work
 already running stays with its recorded owner (§3), so the move reuses the
 cutover's fences and handovers, scoped to the workspace.
 
-**Moving in.** `move … postgres` sets `effective_at` 75 s ahead: two of the
-dormant processes' 30 s checks plus margin, so every process runs its
-Postgres engine (peek fence and ownership routing) before the workspace's
-first session moves. The migration sweep then hands over the workspace's
+**Moving in.** `move … postgres` lists the workspace with `effective_at`
+`infinity`. Each dormant process sees it within 30 s, starts its Postgres
+engine and from then registers its list reads. As soon as every live
+process runs its engine and read the list at least a second after the
+request, the next routing refresh of any of them sets `effective_at` (a
+compare-and-set), so no process routes the workspace to Postgres before
+every process fences its sessions. A process whose engine fails to start
+still fences the listed workspaces' Temporal sessions (the database-only
+peek fence), holds the move, and reports
+`opengeni_orchestrator_engine_not_running` = 1 (alert
+`OpenGeniOrchestratorEngineNotRunning`). The migration sweep then hands over the workspace's
 idle Temporal sessions and the schedule handover sweep its Temporal
-schedules. The move settles after a full Temporal listing pass that started
-after `effective_at` found none of the workspace's loops, and no session
-handover or schedule is left on Temporal.
+schedules. One control worker sweeps at a time (an advisory lock per task
+queue). It reads the workspace's sessions from the database, 50 per beat
+newest first: those known to the fence, waiting on something (not idle, or
+an open input wait) or updated in the last day. It asks each whose Temporal
+run is still open to hand over. A loop it skips keeps running on Temporal
+and moves at the session's next wake. The move settles after a full pass,
+started at least 10 s (two routing refreshes) after `effective_at`, found
+none of the workspace's loops on Temporal and no session handover or
+schedule is left there; the sweep then stops scanning the workspace.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
@@ -479,8 +514,8 @@ per-workspace work count scans the session and dispatch tables by
 workspace and runs only while a move is unsettled.
 
 **Cost in the default mode.** The check stays one statement per process
-every 30 s; it reads both tables in one round trip instead of only the
-marker. On PostgreSQL 17 its mean execution time was 3.7 µs with both
+every 30 s: it registers the process (a HOT update of its own row) and reads
+the marker and the list in one round trip. On PostgreSQL 17 its mean execution time was 3.7 µs with both
 tables empty (2.9 µs for the marker-only read it replaces) and 5.2 µs with
 50 listed workspaces (one buffer hit), over 2,000 calls each.
 
@@ -492,12 +527,14 @@ when the Postgres engine runs.
 
 **`@opengeni/orchestrator`: the session engine.**
 
-- `PostgresSessionCoordinator({ db, taskQueue, workflow, activities, notifications, observability, … })`:
+- `PostgresSessionCoordinator({ db, taskQueue, workflow, activities, wakeOutbox, notifications, observability, … })`:
   claims sessions and runs `workflow(host)` for each, with the control
-  `activities` the Temporal worker registers. `start()`, `stop()`,
+  `activities` the Temporal worker registers; `wakeOutbox` names the
+  activity that delivers the workflow-wake outbox. `start()`, `stop()`,
   `status()`; defaults in `ORCHESTRATOR_DEFAULTS`.
-- `PostgresTurnRunner({ db, taskQueue, runTurn, admission, … })`: picks up
-  and runs turns; `fixedTurnAdmission(n)` for a fixed slot count.
+- `PostgresTurnRunner({ db, taskQueue, activities, turn, admission, … })`:
+  picks up and runs turns with the `turn` activity; `fixedTurnAdmission(n)`
+  for a fixed slot count.
 - The workflow contract: `SessionLoopHost<T>` with `counters()`, `wait()`
   (which may park), `control()`, `peek()`, `turn.dispatch/outcome/cancel/processed`,
   `close()` and the re-attached turn; `SessionWorkflowTypes` carries the
@@ -526,10 +563,17 @@ when the Postgres engine runs.
   the statements in `sql.ts`).
 
 **`@opengeni/orchestrator/jobs`: background workflows.**
-`openPostgresJobsRuntime({ definitions, activities, … })` runs the lanes of a
-role; a workflow is `(data) => JobStepDefinition`, built from `next`, `done`,
-`failed`. `OrchestratorJobs` and `createOrchestratorWorkflowFacade` start
-jobs.
+`openPostgresJobsRuntime({ workflows, definitions, activities, … })` runs
+the lanes of a role; a workflow is `(data) => JobStepDefinition`, built from
+`next`, `done`, `failed`. `OrchestratorJobs` and
+`createOrchestratorWorkflowFacade` start jobs. `workflows` is the
+application's catalogue: each workflow type's lane, first step and policy.
+
+The application owns every workflow name and policy: `@opengeni/core`
+(`orchestrator-workflows.ts`) holds `ORCHESTRATOR_WORKFLOWS`,
+`ORCHESTRATOR_STEP_POLICIES`, the turn activity
+(`ORCHESTRATOR_TURN_ACTIVITY`) and the wake dispatcher
+(`ORCHESTRATOR_WAKE_DISPATCHER`), which the API and the worker pass in.
 
 **`@opengeni/orchestrator/schedules`: user schedules.**
 `createScheduledTaskSynchronizer`, `startScheduledTaskTick`,
@@ -542,9 +586,9 @@ jobs.
 | --- | --- |
 | Settings | `packages/config` (`resolveOrchestratorEngines`) |
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
-| Workflows on top | `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
+| Workflows on top | `packages/core/src/orchestrator-workflows.ts` (catalogue), `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list) |
+| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list), `1899_*` (process registry) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
@@ -575,8 +619,12 @@ process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
 last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
-(`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`) plus
-the existing pools; pg-boss shares the pool.
+(`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
+the engine's own pool of at most 3 connections for claims, lease renewals,
+releases, dispatch insert, pickup and completion, sweeps and hint flushes, so
+they never queue behind activities on the shared pool. Its connections open
+only when the coordinator or turn runner runs and close after 30 s idle.
+pg-boss and activities use the shared pool.
 
 **Runbook.**
 

@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
@@ -63,7 +64,10 @@ beforeAll(async () => {
   // The API's send-only options.
   boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
   await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  jobs = new OrchestratorJobs(boss, client.db, {
+    dbSchema: SCHEMA,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
   sync = createScheduledTaskSynchronizer({
     engines: { primary: "postgres", temporal: false, postgres: true },
     temporalSynchronizer: unusedTemporal,

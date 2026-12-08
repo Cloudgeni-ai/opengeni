@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import {
   nestedPostgresSqlState,
@@ -7,6 +8,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import {
+  describeOrchestratorError,
   orchestratorCutoverMarkerExists,
   orchestratorJobTableCount,
   type OrchestratorBackend,
@@ -23,18 +25,14 @@ export type OrchestratorWorkspaceEngineRow = {
   engine: OrchestratorBackend;
   state: "moving" | "settled";
   requestedAtMs: number;
-  /** When routing starts using `engine` (a move to Postgres waits for every process to start its engine). */
+  /**
+   * When routing starts using `engine`. A move to Postgres starts at
+   * Infinity and becomes effective once every live process acknowledged it
+   * (acknowledgeOrchestratorWorkspaceMoves).
+   */
   effectiveAtMs: number;
   settledAtMs: number | null;
 };
-
-/**
- * How long after a move to Postgres is requested routing starts using it:
- * two of the Temporal-only processes' 30 s activation checks plus margin, so
- * every process runs its Postgres engine (peek fence and ownership routing)
- * before the first session of the workspace moves.
- */
-export const ORCHESTRATOR_WORKSPACE_ACTIVATION_MS = 75_000;
 
 /**
  * How long a settled move back to Temporal stays listed before its row is
@@ -70,20 +68,22 @@ function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
 
 /**
  * Move a workspace to `engine`. Requesting the engine it already targets
- * changes nothing; a new target starts a new move (state 'moving').
+ * changes nothing; a new target starts a new move (state 'moving'). A move to
+ * Postgres routes nothing there until every live process acknowledged it
+ * (effective_at stays 'infinity' until then); a move back to Temporal is
+ * effective at once. Operator-only (@opengeni/orchestrator/operator): the
+ * runtime role cannot insert.
  */
 export async function requestOrchestratorWorkspaceEngine(
   db: Database,
-  input: { workspaceId: string; engine: OrchestratorBackend; activationMs?: number },
+  input: { workspaceId: string; engine: OrchestratorBackend },
 ): Promise<OrchestratorWorkspaceEngineRow> {
-  const delayMs =
-    input.engine === "postgres" ? (input.activationMs ?? ORCHESTRATOR_WORKSPACE_ACTIVATION_MS) : 0;
+  const effective = input.engine === "postgres" ? sql`'infinity'::timestamptz` : sql`now()`;
   const [row] = await rawRows<WorkspaceSqlRow>(
     db,
     sql`insert into orchestrator_workspace_engines as o
         (workspace_id, engine, state, requested_at, effective_at)
-      values (${input.workspaceId}::uuid, ${input.engine}, 'moving', now(),
-        now() + make_interval(secs => ${delayMs}::float8 / 1000))
+      values (${input.workspaceId}::uuid, ${input.engine}, 'moving', now(), ${effective})
       on conflict (workspace_id) do update set
         engine = excluded.engine,
         state = case when o.engine = excluded.engine then o.state else 'moving' end,
@@ -97,44 +97,245 @@ export async function requestOrchestratorWorkspaceEngine(
   return workspaceRow(row!);
 }
 
-/** Every listed workspace and the database clock. */
+/** Every listed workspace, whether the cutover marker exists, and the database clock. */
 export async function listOrchestratorWorkspaceEngines(
   db: Database,
-): Promise<{ rows: OrchestratorWorkspaceEngineRow[]; nowMs: number }> {
-  const rows = await rawRows<WorkspaceSqlRow & { now_ms: number }>(
+): Promise<{ rows: OrchestratorWorkspaceEngineRow[]; marker: boolean; nowMs: number }> {
+  const rows = await rawRows<
+    Omit<WorkspaceSqlRow, "workspace_id"> & {
+      workspace_id: string | null;
+      marker: boolean;
+      now_ms: number;
+    }
+  >(
     db,
-    sql`select ${COLUMNS}, (extract(epoch from now()) * 1000)::float8 as now_ms
-      from orchestrator_workspace_engines order by workspace_id`,
+    sql`select ${COLUMNS}, (extract(epoch from now()) * 1000)::float8 as now_ms,
+        exists (select 1 from orchestrator_cutover_marker) as marker
+      from (select 1) clock left join orchestrator_workspace_engines on true
+      order by workspace_id`,
   );
-  if (rows.length === 0) {
-    const [clock] = await rawRows<{ now_ms: number }>(
-      db,
-      sql`select (extract(epoch from now()) * 1000)::float8 as now_ms`,
+  return {
+    rows: rows.flatMap((row) => (row.workspace_id ? [workspaceRow(row as WorkspaceSqlRow)] : [])),
+    marker: rows[0]?.marker === true,
+    nowMs: Number(rows[0]!.now_ms),
+  };
+}
+
+/** A process that can run the Postgres engine, as it registers in orchestrator_processes. */
+export type OrchestratorProcess = {
+  processId: string;
+  role: "api" | "control" | "turn";
+  /** OPENGENI_SERVER_VERSION, else the deployment revision. */
+  release: string;
+  /** OPENGENI_ORCHESTRATOR_DRAIN. */
+  drain: string;
+};
+
+/** A new registration identity for this process (one per runtime). */
+export function orchestratorProcess(
+  settings: {
+    serverVersion?: string | undefined;
+    deploymentRevision: string;
+    orchestratorDrain: string;
+  },
+  role: OrchestratorProcess["role"],
+): OrchestratorProcess {
+  return {
+    processId: randomUUID(),
+    role,
+    release: settings.serverVersion ?? settings.deploymentRevision,
+    drain: settings.orchestratorDrain,
+  };
+}
+
+/** How long a process counts as live after its last registration. */
+export const ORCHESTRATOR_PROCESS_LIVE_MS = 90_000;
+
+/** `listReadAtMs` "now": a Postgres-primary process, which routes every workspace to Postgres. */
+type ProcessState = { engineRunning: boolean; listReadAtMs: number | null | "now" };
+
+function registration(process: OrchestratorProcess, state: ProcessState) {
+  const listReadAt =
+    state.listReadAtMs === null
+      ? sql`null::timestamptz`
+      : state.listReadAtMs === "now"
+        ? sql`now()`
+        : sql`to_timestamp(${state.listReadAtMs}::float8 / 1000)`;
+  return sql`insert into orchestrator_processes as p
+      (process_id, role, release, drain, engine_running, list_read_at, seen_at)
+    values (${process.processId}, ${process.role}, ${process.release}, ${process.drain},
+      ${state.engineRunning}, ${listReadAt}, now())
+    on conflict (process_id) do update set role = excluded.role, release = excluded.release,
+      drain = excluded.drain, engine_running = excluded.engine_running,
+      list_read_at = excluded.list_read_at, seen_at = now()`;
+}
+
+/** Rows unseen for a day (a process that died without deregistering). */
+const forgetStale = (process: OrchestratorProcess) =>
+  sql`delete from orchestrator_processes where seen_at < now() - interval '1 day'
+    and process_id <> ${process.processId}`;
+
+/**
+ * Register this process (its routing calls this while its Postgres engine
+ * runs). Before migration 1899 is applied there is nothing to register.
+ */
+export async function registerOrchestratorProcess(
+  db: Database,
+  process: OrchestratorProcess,
+  state: ProcessState,
+): Promise<void> {
+  try {
+    await db.execute(
+      sql`with registered as (${registration(process, state)}) ${forgetStale(process)}`,
     );
-    return { rows: [], nowMs: Number(clock!.now_ms) };
+  } catch (error) {
+    if (nestedPostgresSqlState(error) !== "42P01") throw error;
   }
-  return { rows: rows.map(workspaceRow), nowMs: Number(rows[0]!.now_ms) };
+}
+
+/** Remove a process's registration when it shuts down. */
+export async function deregisterOrchestratorProcess(
+  db: Database,
+  process: OrchestratorProcess,
+): Promise<void> {
+  try {
+    await db.execute(
+      sql`delete from orchestrator_processes where process_id = ${process.processId}`,
+    );
+  } catch (error) {
+    if (nestedPostgresSqlState(error) !== "42P01") throw error;
+  }
+}
+
+export type OrchestratorProcessRow = OrchestratorProcess & {
+  engineRunning: boolean;
+  listReadAtMs: number | null;
+  seenAgeMs: number;
+};
+
+/** Processes seen in the last 90 s (the operator's status). */
+export async function listLiveOrchestratorProcesses(
+  db: Database,
+): Promise<OrchestratorProcessRow[]> {
+  const rows = await rawRows<{
+    process_id: string;
+    role: OrchestratorProcess["role"];
+    release: string;
+    drain: string;
+    engine_running: boolean;
+    list_read_ms: number | null;
+    seen_age_ms: number;
+  }>(
+    db,
+    sql`select process_id, role, release, drain, engine_running,
+        (extract(epoch from list_read_at) * 1000)::float8 as list_read_ms,
+        (extract(epoch from now() - seen_at) * 1000)::float8 as seen_age_ms
+      from orchestrator_processes
+      where seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
+      order by role, process_id`,
+  );
+  return rows.map((row) => ({
+    processId: row.process_id,
+    role: row.role,
+    release: row.release,
+    drain: row.drain,
+    engineRunning: row.engine_running,
+    listReadAtMs: row.list_read_ms === null ? null : Number(row.list_read_ms),
+    seenAgeMs: Number(row.seen_age_ms),
+  }));
 }
 
 /**
- * What a Temporal-only process checks every 30 s, in one statement: the
- * cutover marker exists, or a workspace is listed. Before migration 1898 is
- * applied only the marker counts.
+ * Whether a live process acknowledged a move to Postgres requested at
+ * `requestedAtMs`: its engine runs (peek fence and routing) and it read the
+ * workspace list at least a second after the request (a read that started
+ * while the request committed could miss it). The same rule as
+ * acknowledgeOrchestratorWorkspaceMoves.
+ */
+export function orchestratorProcessAcknowledged(
+  row: Pick<OrchestratorProcessRow, "engineRunning" | "listReadAtMs">,
+  requestedAtMs: number,
+): boolean {
+  return (
+    row.engineRunning && row.listReadAtMs !== null && row.listReadAtMs >= requestedAtMs + 1_000
+  );
+}
+
+/**
+ * Make pending moves to Postgres effective once every live process
+ * acknowledged them (compare-and-set; the routing of any process with the
+ * engine runs it while a move waits). Returns the workspaces that became
+ * effective.
+ */
+export async function acknowledgeOrchestratorWorkspaceMoves(db: Database): Promise<string[]> {
+  const rows = await rawRows<{ workspace_id: string }>(
+    db,
+    sql`update orchestrator_workspace_engines o set effective_at = now(), updated_at = now()
+      where o.engine = 'postgres' and o.effective_at = 'infinity'
+        and not exists (select 1 from orchestrator_processes p
+          where p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
+            and (not p.engine_running or p.list_read_at is null
+              or p.list_read_at < o.requested_at + interval '1 second'))
+      returning workspace_id::text as workspace_id`,
+  );
+  return rows.map((row) => row.workspace_id);
+}
+
+export type OrchestratorEngineActivationState = {
+  marker: boolean;
+  /** Workspaces listed in orchestrator_workspace_engines (any engine or state). */
+  workspaceIds: string[];
+};
+
+/**
+ * What a Temporal-only process checks every 30 s, in one statement: it
+ * registers (engine not running) and reads whether the cutover marker exists
+ * and which workspaces are listed. Before migrations 1898 and 1899 are
+ * applied, or while the runtime role lacks their grants (42501, between a
+ * migration and role provisioning), it falls back to what it can read and
+ * says why through `warn`.
  */
 export async function orchestratorEngineActivation(
   db: Database,
-): Promise<{ marker: boolean; workspaces: boolean }> {
-  try {
-    const [row] = await rawRows<{ marker: boolean; workspaces: boolean }>(
-      db,
-      sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
-        exists (select 1 from orchestrator_workspace_engines) as workspaces`,
-    );
-    return { marker: row?.marker === true, workspaces: row?.workspaces === true };
-  } catch (error) {
-    if (nestedPostgresSqlState(error) !== "42P01") throw error;
-    return { marker: await orchestratorCutoverMarkerExists(db), workspaces: false };
+  input: { process?: OrchestratorProcess; warn?: (message: string) => void } = {},
+): Promise<OrchestratorEngineActivationState> {
+  type Row = { marker: boolean; workspace_ids: string | null };
+  const read = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
+      (select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)
+        as workspace_ids`;
+  const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
+    marker: row?.marker === true,
+    workspaceIds: row?.workspace_ids ? row.workspace_ids.split(",") : [],
+  });
+  const fallBack = (error: unknown, what: string) => {
+    const code = nestedPostgresSqlState(error);
+    if (code !== "42P01" && code !== "42501") throw error;
+    if (code === "42501") {
+      input.warn?.(
+        `Postgres orchestrator cannot read ${what} (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
+      );
+    }
+  };
+  if (input.process) {
+    try {
+      const [row] = await rawRows<Row>(
+        db,
+        sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
+          forgotten as (${forgetStale(input.process)})
+          ${read}`,
+      );
+      return state(row);
+    } catch (error) {
+      fallBack(error, "the process registry (migration 1899)");
+    }
   }
+  try {
+    const [row] = await rawRows<Row>(db, read);
+    return state(row);
+  } catch (error) {
+    fallBack(error, "the workspace list (migration 1898)");
+  }
+  return { marker: await orchestratorCutoverMarkerExists(db, input.warn), workspaceIds: [] };
 }
 
 /** What a workspace still has on each engine (a move settles when the old engine's side is 0). */
@@ -224,6 +425,92 @@ export async function settleOrchestratorWorkspaceEngine(
       returning workspace_id::text as workspace_id`,
   );
   return rows.length > 0;
+}
+
+/** A session of a workspace moving to Postgres whose loop may still run on Temporal. */
+export type OrchestratorWorkspaceLoopCandidate = {
+  sessionId: string;
+  accountId: string;
+  workflowId: string;
+  /** Keyset position (exact timestamp text) for the next page. */
+  createdAt: string;
+  /** Already asked to hand over (its Temporal run has not closed yet). */
+  handoverRequested: boolean;
+};
+
+/**
+ * One page, newest first, of the workspace's sessions whose loop may still
+ * run on Temporal: not owned by Postgres, and either known to the fence
+ * (a row), waiting on something (not idle, or an open input wait), or
+ * updated in the last day (a post-turn hold). A loop this misses keeps
+ * running on Temporal and moves at its next wake (the router).
+ */
+export async function listOrchestratorWorkspaceLoopCandidates(
+  db: Database,
+  input: {
+    workspaceId: string;
+    before?: { createdAt: string; sessionId: string };
+    limit: number;
+  },
+): Promise<OrchestratorWorkspaceLoopCandidate[]> {
+  const before = input.before
+    ? sql`and (s.created_at, s.id) < (${input.before.createdAt}::timestamptz, ${input.before.sessionId}::uuid)`
+    : sql``;
+  const rows = await withWorkspaceRls(db, input.workspaceId, (scoped) =>
+    rawRows<{
+      session_id: string;
+      account_id: string;
+      workflow_id: string;
+      created_at: string;
+      handover_requested: boolean;
+    }>(
+      scoped,
+      sql`select s.id::text as session_id, s.account_id::text as account_id,
+        coalesce(s.temporal_workflow_id, 'session-' || s.id::text) as workflow_id,
+        s.created_at::text as created_at,
+        o.handover_requested_at is not null as handover_requested
+      from sessions s
+      left join orchestrator_sessions o on o.session_id = s.id
+      where s.workspace_id = ${input.workspaceId}::uuid ${before}
+        and (o.backend is null or o.backend = 'temporal')
+        and (o.session_id is not null or s.status not in ('idle', 'failed', 'cancelled')
+          or s.input_wait_until is not null or s.updated_at > now() - interval '1 day')
+      order by s.created_at desc, s.id desc
+      limit ${input.limit}`,
+    ),
+  ).catch((error: unknown) => {
+    if (error instanceof WorkspaceNotFoundError) return [];
+    throw error;
+  });
+  return rows.map((row) => ({
+    sessionId: row.session_id,
+    accountId: row.account_id,
+    workflowId: row.workflow_id,
+    createdAt: row.created_at,
+    handoverRequested: row.handover_requested === true,
+  }));
+}
+
+/**
+ * Run `work` only if no other process sweeps the task queue now (a
+ * transaction-scoped advisory lock held while it runs on the pool); null
+ * when another process holds it.
+ */
+export async function asOrchestratorMigrationSweeper<T>(
+  db: Database,
+  taskQueue: string,
+  work: () => Promise<T>,
+): Promise<T | null> {
+  let result: T | null = null;
+  await db.transaction(async (tx) => {
+    const [row] = await rawRows<{ elected: boolean }>(
+      tx,
+      sql`select pg_try_advisory_xact_lock(hashtext('opengeni_orchestrator_migration_sweep'),
+        hashtext(${taskQueue})) as elected`,
+    );
+    if (row?.elected === true) result = await work();
+  });
+  return result;
 }
 
 /** Delete moves back to Temporal settled more than `graceMs` ago; returns how many. */

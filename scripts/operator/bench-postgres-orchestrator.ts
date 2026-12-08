@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
 import { availableParallelism } from "node:os";
 import postgres from "postgres";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -10,6 +11,7 @@ import {
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
 import { ORCHESTRATOR_CHANNELS } from "@opengeni/orchestrator/testing";
+import { ORCHESTRATOR_CONTROL_POOL_MAX } from "../../apps/worker/src/orchestrator/runtime";
 import { runSessionLoop } from "../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
 
@@ -51,7 +53,9 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
   const taskQueue = process.env.BENCH_TASK_QUEUE!;
   const turnMs = Number(process.env.BENCH_TURN_MS ?? 50);
   let connectionsOpened = 0;
+  // The engine's own pool, as the worker opens it (activities keep the shared pool).
   const client = createDb(appUrl, {
+    max: ORCHESTRATOR_CONTROL_POOL_MAX,
     poolObserver: (observation) => {
       if (observation.kind === "connection_opened") connectionsOpened += 1;
     },
@@ -95,6 +99,7 @@ async function runChild(childRole: "control" | "turn"): Promise<void> {
     stop = () => coordinator.shutdown();
   } else {
     const runner = new PostgresTurnRunner({
+      turn: ORCHESTRATOR_TURN_ACTIVITY,
       db: client.db,
       taskQueue: turnTaskQueue(taskQueue),
       notifications,

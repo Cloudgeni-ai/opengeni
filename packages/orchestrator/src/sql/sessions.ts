@@ -1566,12 +1566,17 @@ export async function orchestratorTemporalScheduleDrainCount(db: Database): Prom
 }
 
 /**
- * Whether the Postgres engine ran on this database. Only a missing table
- * (SQLSTATE 42P01: migration 1895 not applied yet) means "no marker"; any
- * other error is thrown, so a process never settles on Temporal only (unfenced
- * and not draining) because of a transient failure.
+ * Whether the Postgres engine ran on this database. A missing table (SQLSTATE
+ * 42P01: migration 1895 not applied yet) means "no marker", and so does a
+ * missing grant (42501: the migration ran before role provisioning), which is
+ * reported through `warn`; any other error is thrown, so a process never
+ * settles on Temporal only (unfenced and not draining) because of a
+ * transient failure.
  */
-export async function orchestratorCutoverMarkerExists(db: Database): Promise<boolean> {
+export async function orchestratorCutoverMarkerExists(
+  db: Database,
+  warn?: (message: string) => void,
+): Promise<boolean> {
   try {
     const rows = await rawRows<{ singleton: boolean }>(
       db,
@@ -1579,7 +1584,14 @@ export async function orchestratorCutoverMarkerExists(db: Database): Promise<boo
     );
     return rows.length > 0;
   } catch (error) {
-    if (nestedPostgresSqlState(error) === "42P01") return false;
+    const code = nestedPostgresSqlState(error);
+    if (code === "42501") {
+      warn?.(
+        `Postgres orchestrator cannot read the cutover marker (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
+      );
+      return false;
+    }
+    if (code === "42P01") return false;
     throw error;
   }
 }
@@ -1588,6 +1600,9 @@ export async function orchestratorCutoverMarkerExists(db: Database): Promise<boo
  * A Temporal session workflow's peek fence (both engines running). Records
  * that a Temporal run is live for the session and whether it may continue:
  * false once the session is owned by Postgres or asked to hand over.
+ *
+ * An allowed peek changes only unindexed columns (temporal_seen_at, a
+ * learned account_id), so it is a HOT update.
  *
  * A denied run ends without running another turn, so in the same statement a
  * session asked to hand over moves to Postgres, and a Postgres-owned session
@@ -1633,7 +1648,8 @@ export async function orchestratorTemporalPeekFence(
           when ${held} then coalesce(o.next_wake_at, o.hold_until) else o.next_wake_at end,
         hold_until = case when ${handover} or ${wakes} then null else o.hold_until end,
         last_signal_at = case when ${handover} or ${wakes} then now() else o.last_signal_at end,
-        updated_at = now()
+        -- updated_at is indexed: an allowed peek leaves it, so the update stays HOT.
+        updated_at = case when ${handover} or ${wakes} then now() else o.updated_at end
       returning session_id, task_queue, backend, handover_requested_at)
     select coalesce((select backend = 'temporal' and handover_requested_at is null from up), false)
         as allowed,

@@ -46,6 +46,7 @@ import {
   isEncodedFailure,
   lostTurnActivityFailure,
 } from "../failure-codec";
+import type { OrchestratorNamedActivity } from "../activity-context";
 import type {
   AttachedTurn,
   SessionLoopHost,
@@ -114,8 +115,11 @@ export type PostgresSessionCoordinatorOptions = {
   sweepEveryMs?: number;
   /** Processed turn dispatches are removed this long after their outcome was processed. */
   dispatchRetentionMs?: number;
-  /** Deliver the workflow-wake outbox from this process. */
-  wakeOutboxPump?: boolean;
+  /**
+   * Deliver the workflow-wake outbox from this process: the activity (in
+   * `activities`) and the workflow identity it runs under.
+   */
+  wakeOutbox?: OrchestratorNamedActivity & { workflowId: string };
   /**
    * Upper bound of the random delay before a wake hint triggers a claim
    * (plus up to the same again in proportion to this process's loop load).
@@ -208,8 +212,8 @@ type LoopState = {
   /** When this loop last saw a wake (for the loop-to-dispatch stage). */
   lastWakeObservedAtMs: number | null;
   /**
-   * Local clock bound of the lease: when the last successful claim or renewal
-   * was requested, plus the lease. Past it another process may own the
+   * Local bound of the lease on the monotonic clock (performance.now()):
+   * when the last successful claim or renewal was requested, plus the lease. Past it another process may own the
    * session, so the loop stops before acting again.
    */
   leaseValidUntilMs: number;
@@ -375,7 +379,7 @@ export class PostgresSessionCoordinator {
     every(this.options.dispatchPollMs, () => void this.pollDispatches([...this.watched.keys()]));
     every(this.options.sweepEveryMs, () => void this.sweep());
     every(this.options.statusEveryMs, () => void this.reportStatus());
-    if (this.config.wakeOutboxPump !== false && this.activities.dispatchSessionWorkflowWakes) {
+    if (this.wakeOutboxActivity()) {
       every(this.options.wakeOutboxPollMs, () => void this.maybePumpWakeOutbox());
     }
     this.kickClaim();
@@ -566,7 +570,8 @@ export class PostgresSessionCoordinator {
             this.expiredScanDue = false;
             this.lastExpiredScanAtMs = Date.now();
           }
-          const requestedAtMs = Date.now();
+          // Local lease deadlines use the monotonic clock.
+          const requestedAtMs = performance.now();
           const rows = await claimDueOrchestratorSessions(this.db, {
             taskQueue: this.taskQueue,
             owner: this.owner,
@@ -602,11 +607,7 @@ export class PostgresSessionCoordinator {
     lastSucceededAtMs: number | null;
   } {
     return {
-      enabled:
-        this.started &&
-        !this.stopping &&
-        this.config.wakeOutboxPump !== false &&
-        this.activities.dispatchSessionWorkflowWakes !== undefined,
+      enabled: this.started && !this.stopping && this.wakeOutboxActivity() !== undefined,
       inFlightSinceMs: this.outboxRunning ? this.outboxPassStartedAtMs : null,
       lastSucceededAtMs: this.outboxSucceededAtMs,
     };
@@ -861,7 +862,7 @@ export class PostgresSessionCoordinator {
 
   /** Stop a loop whose lease may have expired: another process may own the session now. */
   private leaseExpired(state: LoopState): boolean {
-    if (Date.now() < state.leaseValidUntilMs) return false;
+    if (performance.now() < state.leaseValidUntilMs) return false;
     this.stopLoop(state, "lease expired");
     return true;
   }
@@ -881,7 +882,7 @@ export class PostgresSessionCoordinator {
       (loop) => !loop.stop.signal.aborted && !this.leaseExpired(loop),
     );
     if (loops.length === 0) return;
-    const requestedAtMs = Date.now();
+    const requestedAtMs = performance.now();
     try {
       // Rows another transaction holds are skipped (busy), not waited on:
       // they keep their old database lease and local deadline and are
@@ -1083,10 +1084,15 @@ export class PostgresSessionCoordinator {
     }
   }
 
+  private wakeOutboxActivity(): ActivityRecord[string] | undefined {
+    const identity = this.config.wakeOutbox;
+    return identity ? this.activities[identity.activityType] : undefined;
+  }
+
   private pumpWakeOutbox(): Promise<void> {
-    const dispatch = this.activities.dispatchSessionWorkflowWakes;
-    if (!dispatch || this.stopping || this.config.wakeOutboxPump === false)
-      return Promise.resolve();
+    const dispatch = this.wakeOutboxActivity();
+    const identity = this.config.wakeOutbox;
+    if (!dispatch || !identity || this.stopping) return Promise.resolve();
     if (this.outboxRunning) {
       this.outboxAgain = true;
       return this.outboxRunning;
@@ -1105,11 +1111,11 @@ export class PostgresSessionCoordinator {
             { ...CONTROL_ACTIVITY_OPTIONS, startToCloseTimeoutMs: 5 * 60_000, maximumAttempts: 1 },
             {
               activityId: randomUUID(),
-              activityType: "dispatchSessionWorkflowWakes",
+              activityType: identity.activityType,
               taskQueue: this.taskQueue,
-              workflowId: "session-workflow-wake-dispatcher",
+              workflowId: identity.workflowId,
               workflowRunId: `pg:${randomUUID()}`,
-              workflowType: "sessionWorkflowWakeDispatcherWorkflow",
+              workflowType: identity.workflowType,
             },
             this.lifetime.signal,
           );

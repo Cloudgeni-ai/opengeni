@@ -452,6 +452,8 @@ type DbBinding = {
   cancellableTransactions?: boolean;
   /** Connection options for a dedicated LISTEN connection, built on demand. */
   listenConnection?: (databaseUrl: string) => DatabaseListenConnection;
+  /** A separate small pool with the handle's settings, opened on demand. */
+  dedicatedPool?: (max: number) => DbClient;
 };
 
 const dbBindings = new WeakMap<object, DbBinding>();
@@ -475,6 +477,16 @@ export function databaseListenConnectionFor(
   const binding = dbBindings.get(db as object);
   if (!binding?.listenConnection) return undefined;
   return binding.listenConnection(databaseUrl ?? "");
+}
+
+/**
+ * A separate pool of at most `max` connections with the handle's URL, schema,
+ * rotating password and RLS binding, so a latency-sensitive caller never
+ * queues behind the shared pool. Its connections open on first use; the caller
+ * closes it. Absent for handles built outside `createDb`.
+ */
+export function dedicatedDatabasePoolFor(db: Database, max: number): DbClient | undefined {
+  return dbBindings.get(db as object)?.dedicatedPool?.(max);
 }
 
 /** Absent for externally constructed handles or transaction-only connections. */
@@ -1135,6 +1147,16 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     ...(options.userLookup ? { userLookup: options.userLookup } : {}),
     ...(options.userProfileLookup ? { userProfileLookup: options.userProfileLookup } : {}),
     ...(sessionListChanges ? { sessionListChanges } : {}),
+    dedicatedPool: (max: number) => {
+      // Without the LISTEN source, warm-up and the shared pool's observer.
+      const {
+        notificationDatabaseUrl: _listen,
+        warmConnections: _warm,
+        poolObserver: _observer,
+        ...rest
+      } = options;
+      return createDb(databaseUrl, { ...rest, max });
+    },
     // A closure only: the orchestrator opens its LISTEN connection itself, and
     // only when it runs.
     listenConnection: (listenUrl: string) => {

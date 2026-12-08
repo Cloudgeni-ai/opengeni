@@ -6,6 +6,7 @@ export default defineConfig({
   entry: {
     index: "src/index.ts",
     "jobs/index": "src/jobs/index.ts",
+    operator: "src/operator.ts",
     "schedules/index": "src/schedules/index.ts",
     testing: "src/testing.ts",
   },

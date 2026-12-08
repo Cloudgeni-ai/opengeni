@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_TURN_ACTIVITY, ORCHESTRATOR_WAKE_DISPATCHER } from "@opengeni/core";
 import { Client as TemporalClient, Connection } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
@@ -13,6 +14,7 @@ import {
   createOrchestratorSessionSignals,
   createOrchestratorWorkspaceRouting,
   createTemporalSessionSignalPort,
+  deregisterOrchestratorProcess,
   describeOrchestratorError,
   fenceTemporalSessionActivities,
   fixedTurnAdmission,
@@ -22,6 +24,7 @@ import {
   orchestratorOwnedWorkText,
   orchestratorPostgresOwnedTotal,
   orchestratorPostgresOwnedWork,
+  orchestratorProcess,
   orchestratorTemporalDrainCounts,
   orchestratorTemporalHistory,
   orchestratorTemporalScheduleDrainCount,
@@ -39,9 +42,10 @@ import {
   type OrchestratorNotificationSource,
   type OrchestratorObservability,
   type OrchestratorPostgresOwnedWork,
+  type OrchestratorProcess,
   type TurnAdmissionPort,
 } from "@opengeni/orchestrator";
-import { databaseListenConnectionFor, type Database } from "@opengeni/db";
+import { databaseListenConnectionFor, dedicatedDatabasePoolFor, type Database } from "@opengeni/db";
 import type {
   InspectSessionAttemptActivity,
   SignalCodexCapacityWorkflow,
@@ -73,6 +77,12 @@ const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
  * Postgres still owns (OPENGENI_ORCHESTRATOR_DRAIN=false).
  */
 const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
+/**
+ * Connections of the engine's own pool (claims, lease renewals, releases,
+ * dispatch insert, pickup and completion, sweeps, hint flushes), so they never
+ * queue behind activities on the shared pool. pg-boss keeps the shared pool.
+ */
+export const ORCHESTRATOR_CONTROL_POOL_MAX = 3;
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
@@ -200,6 +210,8 @@ type OrchestratorWorkerRuntimeInput = {
   markerRecheckMs?: number;
   /** Owned-work and overdue gauge cadence of a control worker (tests); defaults to 30 s. */
   ownedWorkEveryMs?: number;
+  /** This process in orchestrator_processes (set by createOrchestratorWorkerRuntime). */
+  process?: OrchestratorProcess;
 };
 
 /**
@@ -220,13 +232,31 @@ type OrchestratorWorkerRuntimeInput = {
 export async function createOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
 ): Promise<OrchestratorWorkerRuntime | undefined> {
+  // Registered while it runs, so moves to Postgres wait for it (§3.1).
+  const process = orchestratorProcess(input.settings, input.role);
+  const runtime = await openOrchestratorWorkerRuntime({ ...input, process });
+  const close = runtime.close.bind(runtime);
+  runtime.close = async () => {
+    await close();
+    await deregisterOrchestratorProcess(input.db, process).catch(() => undefined);
+  };
+  return runtime;
+}
+
+async function openOrchestratorWorkerRuntime(
+  input: OrchestratorWorkerRuntimeInput & { process: OrchestratorProcess },
+): Promise<OrchestratorWorkerRuntime> {
   const engines = resolveOrchestratorEngines(input.settings);
   if (engines.postgres) return await createActiveOrchestratorWorkerRuntime(input, engines);
   if (!engines.postgresDrainNeedsMarker) {
     return await createDormantOrchestratorWorkerRuntime(input, engines, "drain_disabled");
   }
-  // One statement, as the marker read was: the marker, or a listed workspace.
-  const activation = await orchestratorEngineActivation(input.db);
+  // One statement, as the marker read was: registers, and reads the marker
+  // and the listed workspaces.
+  const activation = await orchestratorEngineActivation(input.db, {
+    process: input.process,
+    warn: (message) => input.observability?.warn?.(message, { surface: "postgres_orchestrator" }),
+  });
   if (activation.marker) {
     return await createActiveOrchestratorWorkerRuntime(input, { ...engines, postgres: true });
   }
@@ -234,7 +264,7 @@ export async function createOrchestratorWorkerRuntime(
     input,
     engines,
     "marker",
-    activation.workspaces,
+    activation.workspaceIds,
   );
 }
 
@@ -290,6 +320,9 @@ async function createActiveOrchestratorWorkerRuntime(
   };
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
+  // Opens its connections only when the coordinator or turn runner runs.
+  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX);
+  const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN
   // does not work: then only the polls run (NOTIFY only shortens waits).
@@ -324,7 +357,7 @@ async function createActiveOrchestratorWorkerRuntime(
     } catch (error) {
       for (const stop of background) stop();
       unbindHintCounters();
-      await notifications?.close();
+      await Promise.allSettled([notifications?.close(), controlPool?.close()]);
       throw temporalDrainConnectError(settings, error);
     }
     temporalClientConnected = true;
@@ -336,6 +369,7 @@ async function createActiveOrchestratorWorkerRuntime(
   const routing = await createOrchestratorWorkspaceRouting({
     db,
     primary: engines.primary,
+    ...(input.process ? { process: input.process } : {}),
     ...(observability ? { observability } : {}),
   });
 
@@ -420,9 +454,16 @@ async function createActiveOrchestratorWorkerRuntime(
       temporalWorkerConnected = true;
       startRecordingTemporalEngine();
     },
+    // Started for listed workspaces only: only their sessions (or all, once
+    // the cutover marker appears) go through the fence; the rest peek
+    // without a database read.
     fenceTemporalActivities: (activities) =>
       transitional
-        ? fenceTemporalSessionActivities(activities, { db, taskQueue: baseQueue })
+        ? fenceTemporalSessionActivities(activities, {
+            db,
+            taskQueue: baseQueue,
+            ...(workspacesOnly ? { fences: routing.fences } : {}),
+          })
         : activities,
     runTarget: ({ activities, admission }) => {
       let release: () => void = () => undefined;
@@ -431,7 +472,7 @@ async function createActiveOrchestratorWorkerRuntime(
       });
       if (role === "control") {
         const coordinator = new PostgresSessionCoordinator({
-          db,
+          db: controlDb,
           workflow: runSessionLoop,
           taskQueue: baseQueue,
           turnTaskQueue: turnQueue,
@@ -442,7 +483,7 @@ async function createActiveOrchestratorWorkerRuntime(
           maxConcurrentLoops: settings.orchestratorMaxSessionLoops,
           // The Temporal dispatcher workflow delivers the outbox while
           // Temporal is primary.
-          wakeOutboxPump: engines.primary === "postgres",
+          ...(engines.primary === "postgres" ? { wakeOutbox: ORCHESTRATOR_WAKE_DISPATCHER } : {}),
         });
         health = () => coordinator.health();
         return {
@@ -482,7 +523,8 @@ async function createActiveOrchestratorWorkerRuntime(
       }
       const timing = input.shutdownTiming;
       const runner = new PostgresTurnRunner({
-        db,
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
+        db: controlDb,
         taskQueue: turnQueue,
         activities,
         admission: admission ?? fixedTurnAdmission(settings.turnWorkerMaxConcurrentTurns),
@@ -592,7 +634,11 @@ async function createActiveOrchestratorWorkerRuntime(
       if (seenTimer) clearInterval(seenTimer);
       routing.close();
       unbindHintCounters();
-      await Promise.allSettled([notifications?.close(), temporalConnection?.close()]);
+      await Promise.allSettled([
+        notifications?.close(),
+        temporalConnection?.close(),
+        controlPool?.close(),
+      ]);
     },
   };
 }
@@ -671,7 +717,7 @@ async function createDormantOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
-  activateNow = false,
+  listed: readonly string[] = [],
 ): Promise<OrchestratorWorkerRuntime> {
   const { settings, observability } = input;
   const logAttributes = { surface: "postgres_orchestrator", role: input.role };
@@ -710,7 +756,8 @@ async function createDormantOrchestratorWorkerRuntime(
     db: input.db,
     mode,
     recheckMs: input.markerRecheckMs ?? ORCHESTRATOR_MARKER_RECHECK_MS,
-    activateNow,
+    ...(input.process ? { process: input.process } : {}),
+    listed,
     where: "this process",
     ...(observability ? { observability } : {}),
     logAttributes: { role: input.role },
@@ -761,10 +808,17 @@ async function createDormantOrchestratorWorkerRuntime(
     fenceTemporalActivities: (activities) => {
       if (mode !== "marker") return activities;
       // Fenced by the engine running now (it can stop and start again).
+      // While it is not running but workspaces are listed (it failed to
+      // start), their sessions still go through the database-only fence.
       const fenced = new WeakMap<OrchestratorWorkerRuntime, typeof activities>();
+      const listedOnly = fenceTemporalSessionActivities(activities, {
+        db: input.db,
+        taskQueue: settings.temporalTaskQueue,
+        fences: (workspaceId) => activation.listed().has(workspaceId),
+      });
       return lazilyFencedTemporalSessionActivities(activities, () => {
         const runtime = active();
-        if (!runtime) return undefined;
+        if (!runtime) return activation.listed().size > 0 ? listedOnly : undefined;
         let current = fenced.get(runtime);
         if (!current) {
           current = runtime.worker.fenceTemporalActivities(activities);

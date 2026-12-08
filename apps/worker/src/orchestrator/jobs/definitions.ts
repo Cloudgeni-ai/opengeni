@@ -1,9 +1,9 @@
 import { SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
+import { ORCHESTRATOR_STEP_POLICIES, type OrchestratorStepPolicyName } from "@opengeni/core";
 import {
   done,
   failed,
-  next,
-  ORCHESTRATOR_STEP_POLICIES,
+  next as nextStep,
   type JobStepContext,
   type JobStepDefinition,
   type JobStepOutcome,
@@ -34,6 +34,13 @@ import {
  * the end of the workflow. Children are fire-and-forget starts, as every
  * ported workflow starts its children with ParentClosePolicy.ABANDON.
  */
+
+/** The next step, with the Temporal options of the activity it calls. */
+const next = (
+  step: string,
+  policy: OrchestratorStepPolicyName,
+  options?: Parameters<typeof nextStep>[2],
+): JobStepOutcome => nextStep(step, ORCHESTRATOR_STEP_POLICIES[policy], options);
 
 /** A step that calls one activity and ends the workflow with its result. */
 function single(
