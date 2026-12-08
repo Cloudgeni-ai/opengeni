@@ -750,28 +750,46 @@ export async function prepareScheduledSlackBotPost(input: {
 }
 
 /** Every chat uses the same bot capability. Old schedules may retain their
- * saved destination as a default when no explicit destination is supplied. */
+ * saved destination as a default when no explicit destination is supplied.
+ *
+ * A message to one person (`userId`) is checked and its direct message opened
+ * here, and the conversation id is saved as the destination, so sending it is
+ * the same ledger-backed post as a channel message. A new direct message ends
+ * with a link to the chat that sent it; the link is part of the saved text,
+ * so every retry sends the same bytes. */
 export async function prepareSlackBotPost(input: {
   db: Database;
   grant: AccessGrant;
   sessionId: string | null;
   text: string;
   channelId?: string;
+  userId?: string;
   connectionId?: string;
   threadTimestamp?: string;
+  /** Needed only for `userId`, which reads Slack while preparing. */
+  settings?: Settings;
+  slackFetch?: typeof fetch;
+  authorizeProviderRequest?: SlackProviderAuthorization;
 }) {
   if (!input.sessionId) throw new Error("Bot posting requires a chat");
   const session = await getSession(input.db, input.grant.workspaceId, input.sessionId);
   if (!session) throw new Error("Bot posting chat is unavailable");
-  if (isTrustedScheduledSlackBotSession(session) && !input.channelId && !input.connectionId) {
+  if (
+    isTrustedScheduledSlackBotSession(session) &&
+    !input.channelId &&
+    !input.userId &&
+    !input.connectionId
+  ) {
     return prepareScheduledSlackBotPost(input);
   }
   await authorizeOrdinaryBotPosting(input);
   if (!input.grant.permissions.includes("connections:read"))
     throw new Error("connections:read is required to post as the bot");
-  if (!input.channelId)
+  if (input.channelId && input.userId)
+    throw new Error("Give either channelId or userId, not both.");
+  if (!input.channelId && !input.userId)
     throw new Error(
-      "Choose the Slack channel for this bot message. Use connectionId to choose between Slack workspaces.",
+      "Choose the Slack channel, or the person (userId), for this bot message. Use connectionId to choose between Slack workspaces.",
     );
   const target = await resolveSlackBotConnectionForTool({
     db: input.db,
@@ -779,6 +797,34 @@ export async function prepareSlackBotPost(input: {
     sessionId: input.sessionId,
     ...(input.connectionId ? { requestedConnectionId: input.connectionId } : {}),
   });
+  let channelId = input.channelId!;
+  let text = input.text;
+  if (input.userId) {
+    if (!input.settings) throw new Error("Slack settings are required to message a person");
+    const client = createOpenGeniSlackBotClient(
+      {
+        db: input.db,
+        settings: input.settings,
+        ...(input.slackFetch ? { slackFetch: input.slackFetch } : {}),
+        ...(input.authorizeProviderRequest
+          ? { authorizeProviderRequest: input.authorizeProviderRequest }
+          : {}),
+      },
+      target,
+    );
+    channelId = (await client.openMemberDirectMessage(input.userId)).channelId;
+    const link = input.threadTimestamp
+      ? null
+      : slackBotChatLink(input.settings, input.grant.workspaceId, input.sessionId);
+    if (link) {
+      text = `${text}\n\n${link}`;
+      if (text.length > SLACK_BOT_MESSAGE_TEXT_MAX) {
+        throw new Error(
+          `Shorten the message by ${text.length - SLACK_BOT_MESSAGE_TEXT_MAX} characters to leave room for its link to this chat.`,
+        );
+      }
+    }
+  }
   const message = await prepareBotMessage(input.db, {
     accountId: input.grant.accountId,
     workspaceId: input.grant.workspaceId,
@@ -788,18 +834,42 @@ export async function prepareSlackBotPost(input: {
     connectionVersion: target.connection.version,
     homeWorkspaceId: target.connection.workspaceId,
     sharingGeneration: target.sharingGeneration ?? 0,
-    channelId: input.channelId,
+    channelId,
     threadTimestamp: input.threadTimestamp ?? null,
-    text: input.text,
+    text,
   });
   return {
     messageId: message.id,
     identity: "organization_bot" as const,
     channelId: message.channelId,
+    ...(input.userId ? { userId: input.userId } : {}),
     threadTimestamp: message.threadTimestamp,
     text: message.text,
     sent: false,
   };
+}
+
+/** Slack's limit for a message's text, which the prepared-message ledger also enforces. */
+const SLACK_BOT_MESSAGE_TEXT_MAX = 40_000;
+
+/** The line a direct message ends with: a link to the chat that sent it. */
+function slackBotChatLink(
+  settings: Pick<Settings, "webBaseUrl" | "publicBaseUrl">,
+  workspaceId: string,
+  sessionId: string,
+): string | null {
+  const base = settings.webBaseUrl ?? settings.publicBaseUrl;
+  if (!base) return null;
+  try {
+    const url = new URL(
+      `/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}`,
+      base,
+    );
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return `<${url.toString()}|Open in Opengeni>`;
+  } catch {
+    return null;
+  }
 }
 
 /** The saved server-owned identity, destination, text and sharing generation
@@ -1307,6 +1377,38 @@ export class OpenGeniSlackBotClient {
   async openDirectMessage(userId: string) {
     const user = requiredSlackString(userId, "user_id");
     return await this.withAudit("dm.open", async (headers) => {
+      const opened = await this.call(headers, "conversations.open", { users: user });
+      return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
+    });
+  }
+
+  /**
+   * The bot's direct message with one person an agent writes to. Only people
+   * in this Slack workspace: apps, bots, deactivated people and people from
+   * other organizations (Slack Connect) are refused before the conversation
+   * is opened.
+   */
+  async openMemberDirectMessage(userId: string) {
+    const user = requiredSlackString(userId, "user_id");
+    return await this.withAudit("dm.open", async (headers) => {
+      const payload = await this.call(headers, "users.info", { user });
+      const record = slackRecord(payload.user);
+      const member = projectSlackTaskPolicyUser(payload.user, this.metadata.slackTeamId);
+      if (!record || !member || member.id !== user) {
+        throw new SlackBotProviderError("user_not_found");
+      }
+      if (record.is_bot === true || record.is_app_user === true || user === "USLACKBOT") {
+        throw new Error(`${user} is an app or bot in Slack; the bot only messages people.`);
+      }
+      if (record.deleted === true) {
+        throw new Error(`${user} is deactivated in Slack.`);
+      }
+      // Unknown counts as outside: Slack names the team of every person it returns.
+      if (member.isExternal !== false || record.is_stranger === true) {
+        throw new Error(
+          `${user} is not a member of this Slack workspace (for example a Slack Connect user); the bot only messages its own members.`,
+        );
+      }
       const opened = await this.call(headers, "conversations.open", { users: user });
       return { channelId: requiredSlackString(slackRecord(opened.channel)?.id, "channel.id") };
     });

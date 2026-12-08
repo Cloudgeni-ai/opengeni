@@ -1480,12 +1480,13 @@ describe("first-party MCP tool visibility policy", () => {
       const tools = (await client.listTools()).tools;
       const prepare = tools.find((tool) => tool.name === "slack_bot_prepare_message");
       const send = tools.find((tool) => tool.name === "slack_bot_send_prepared_message");
-      // Ordinary chats choose a channel; scheduled execution enforces its fixed destination.
+      // Ordinary chats choose a channel or a person; scheduled execution enforces its fixed destination.
       expect(Object.keys(prepare?.inputSchema.properties ?? {}).sort()).toEqual([
         "channelId",
         "connectionId",
         "text",
         "threadTimestamp",
+        "userId",
       ]);
       expect(Object.keys(send?.inputSchema.properties ?? {})).toEqual(["messageId"]);
     } finally {

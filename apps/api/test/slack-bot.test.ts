@@ -211,6 +211,139 @@ describe("organization bot posting from ordinary chats", () => {
     expect(await send()).toMatchObject({ alreadySent: true, timestamp: posted.timestamp });
   });
 
+  const DIRECT = "D0DIRECT1";
+  const slackPerson = (id: string, facts: Record<string, unknown> = {}) => ({
+    id,
+    team_id: "T_OPEN_GENI",
+    is_bot: false,
+    deleted: false,
+    is_restricted: false,
+    is_ultra_restricted: false,
+    profile: { display_name: id },
+    ...facts,
+  });
+
+  test("a message to a person opens the bot's DM, links the chat and posts once", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      dmUserId: "U0MEMBER1",
+      slackUsers: { U0MEMBER1: slackPerson("U0MEMBER1") },
+      loseFirstPostResponse: true,
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepare = (extra: { threadTimestamp?: string } = {}) =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId: "U0MEMBER1",
+        text: "The nightly import failed.",
+        ...extra,
+      });
+    const prepared = await prepare();
+    const chatUrl = new URL(
+      `/workspaces/${f.target.workspaceId}/sessions/${f.session.id}`,
+      settings.webBaseUrl ?? settings.publicBaseUrl!,
+    ).toString();
+    expect(prepared).toMatchObject({
+      identity: "organization_bot",
+      channelId: DIRECT,
+      userId: "U0MEMBER1",
+      threadTimestamp: null,
+      text: `The nightly import failed.\n\n<${chatUrl}|Open in Opengeni>`,
+      sent: false,
+    });
+    // The person is checked and the DM opened while preparing; nothing is posted.
+    expect(slack.calls.map((call) => call.method)).toEqual(
+      expect.arrayContaining(["users.info", "conversations.open"]),
+    );
+    expect(slack.calls.some((call) => call.method === "chat.postMessage")).toBe(false);
+    const send = () =>
+      sendSlackBotPost({
+        db: client.db,
+        settings,
+        grant: f.grant,
+        sessionId: f.session.id,
+        messageId: prepared.messageId,
+        slackFetch: slack.fetch,
+      });
+    // The first response is lost after Slack committed the post; the retry
+    // with the same messageId finds it instead of posting again.
+    await expect(send()).rejects.toThrow();
+    const posted = await send();
+    expect(posted).toMatchObject({ channelId: DIRECT });
+    expect(await send()).toMatchObject({ alreadySent: true, timestamp: posted.timestamp });
+    expect(slack.calls.filter((call) => call.method === "chat.postMessage")).toHaveLength(1);
+    expect(slack.committedPosts).toEqual([
+      expect.objectContaining({
+        channel: DIRECT,
+        clientMessageId: prepared.messageId,
+        text: prepared.text,
+        threadTimestamp: null,
+      }),
+    ]);
+    // A reply in the DM's thread carries no second link.
+    const reply = await prepare({ threadTimestamp: posted.timestamp! });
+    expect(reply).toMatchObject({
+      channelId: DIRECT,
+      threadTimestamp: posted.timestamp,
+      text: "The nightly import failed.",
+    });
+  });
+
+  test("bots, deactivated people and people outside the Slack workspace are refused", async () => {
+    if (!available) throw new Error("PostgreSQL required");
+    const slack = fakeSlack({
+      dmChannelId: DIRECT,
+      slackUsers: {
+        U0BOT0001: slackPerson("U0BOT0001", { is_bot: true }),
+        U0APP0001: slackPerson("U0APP0001", { is_app_user: true }),
+        U0GONE001: slackPerson("U0GONE001", { deleted: true }),
+        U0EXTERN1: slackPerson("U0EXTERN1", { team_id: "T0OTHERORG" }),
+        U0STRANGE: slackPerson("U0STRANGE", { is_stranger: true }),
+        W0NOTEAM1: slackPerson("W0NOTEAM1", { team_id: undefined }),
+        U0GUEST01: slackPerson("U0GUEST01", { is_restricted: true }),
+      },
+    });
+    const f = await fixture(slack);
+    await f.setAccess(true);
+    const prepare = (userId: string) =>
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        userId,
+        text: "Heads up",
+      });
+    await expect(prepare("U0BOT0001")).rejects.toThrow("is an app or bot in Slack");
+    await expect(prepare("U0APP0001")).rejects.toThrow("is an app or bot in Slack");
+    await expect(prepare("U0GONE001")).rejects.toThrow("is deactivated in Slack");
+    for (const outsider of ["U0EXTERN1", "U0STRANGE", "W0NOTEAM1"]) {
+      await expect(prepare(outsider)).rejects.toThrow("is not a member of this Slack workspace");
+    }
+    expect(slack.calls.some((call) => call.method === "conversations.open")).toBe(false);
+    // A guest is still a member of the workspace.
+    expect(await prepare("U0GUEST01")).toMatchObject({ channelId: DIRECT, userId: "U0GUEST01" });
+    await expect(
+      prepareSlackBotPost({
+        db: client.db,
+        settings,
+        slackFetch: slack.fetch,
+        grant: f.grant,
+        sessionId: f.session.id,
+        channelId: CHANNEL,
+        userId: "U0GUEST01",
+        text: "Both",
+      }),
+    ).rejects.toThrow("either channelId or userId");
+  });
+
   test("revocation and re-enabling do not authorize an old prepared message", async () => {
     if (!available) throw new Error("PostgreSQL required");
     const slack = fakeSlack({ extraMemberChannels: [CHANNEL] });
@@ -626,6 +759,10 @@ function fakeSlack(
     /** Extra channels, with realistic IDs, that the bot is a member of. */
     extraMemberChannels?: string[];
     dmUserId?: string;
+    /** People `users.info` returns by id; anyone else reads as the bot's own user. */
+    slackUsers?: Record<string, Record<string, unknown>>;
+    /** The direct-message id `conversations.open` returns. */
+    dmChannelId?: string;
   } = {},
 ) {
   const isMemberChannel = (channel: string) =>
@@ -777,6 +914,8 @@ function fakeSlack(
       );
     }
     if (method === "users.info") {
+      const person = options.slackUsers?.[params.get("user") ?? ""];
+      if (person) return Response.json({ ok: true, user: person });
       return Response.json({
         ok: true,
         user: {
@@ -1053,7 +1192,7 @@ function fakeSlack(
       });
     }
     if (method === "conversations.open") {
-      return Response.json({ ok: true, channel: { id: "D_MEMBER" } });
+      return Response.json({ ok: true, channel: { id: options.dmChannelId ?? "D_MEMBER" } });
     }
     if (method === "chat.postMessage") {
       const clientMessageId = params.get("client_msg_id");
