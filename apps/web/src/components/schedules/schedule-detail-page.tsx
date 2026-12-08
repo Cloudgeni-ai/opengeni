@@ -414,6 +414,7 @@ export function ScheduleDetailPage({
           canEdit={perms.canEdit}
           busy={busy}
           onUseCurrentAccounts={(connectorId) => void unpinConnector(connectorId)}
+          onReconnect={() => go.connections()}
         />
       </DetailSection>
     ) : null;

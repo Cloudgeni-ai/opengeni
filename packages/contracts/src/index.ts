@@ -14567,11 +14567,57 @@ export const ScheduledTaskAccountPlanAccount = /* @__PURE__ */ /* @__PURE__ */ d
 );
 export type ScheduledTaskAccountPlanAccount = z.infer<typeof ScheduledTaskAccountPlanAccount>;
 
+/**
+ * One of the owner's accounts for a connector whose sign-in stopped working
+ * (it expired or was revoked at the provider, or its refresh failed). A run
+ * can't use it until someone signs in again.
+ */
+export const ScheduledTaskAccountPlanSignedOutAccount = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      connectionId: primitives.uuid,
+      label: z.string().min(1).max(512),
+      /** `personal`: the schedule owner's own account. `shared`: a workspace account. */
+      scope: z.enum(["personal", "shared"]),
+      /** `needs_reauth`: its sign-in expired or was revoked. `error`: its refresh failed. */
+      status: z.enum(["needs_reauth", "error"]),
+    })
+    .strict(),
+);
+export type ScheduledTaskAccountPlanSignedOutAccount = z.infer<
+  typeof ScheduledTaskAccountPlanSignedOutAccount
+>;
+
+/**
+ * Whether a run starting now could use a connector, in one word:
+ * - `ready`: a run uses the accounts it should.
+ * - `signed_out`: an account a run would use has stopped working; signing in
+ *   again fixes it (see `signedOutAccounts`).
+ * - `pin_unavailable`: a pinned account is gone for another reason (for
+ *   example it was disconnected).
+ * - `not_connected`: there is no account to use.
+ * Readers must tolerate new values.
+ */
+export const ScheduledTaskAccountPlanConnectorState = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["ready", "signed_out", "pin_unavailable", "not_connected"]),
+);
+export type ScheduledTaskAccountPlanConnectorState = z.infer<
+  typeof ScheduledTaskAccountPlanConnectorState
+>;
+
 export const ScheduledTaskAccountPlanConnector = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       id: z.string().min(1).max(256),
       name: z.string().min(1).max(256),
+      /**
+       * The domain the connector reaches, such as `contoso.crm4.dynamics.com`,
+       * so two connectors with the same name can be told apart. A domain only,
+       * never a URL. Absent from older servers.
+       */
+      address: z.string().min(1).max(256).optional(),
+      /** See {@link ScheduledTaskAccountPlanConnectorState}. Absent from older servers. */
+      state: ScheduledTaskAccountPlanConnectorState.optional(),
       /**
        * `default`: each run uses the owner's current accounts for this
        * connector. `pinned`: a person chose the accounts; runs use only those.
@@ -14589,6 +14635,15 @@ export const ScheduledTaskAccountPlanConnector = /* @__PURE__ */ /* @__PURE__ */
       unavailablePins: z
         .array(z.object({ connectionId: primitives.uuid }).strict())
         .max(SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX),
+      /**
+       * Accounts a run would use but whose sign-in stopped working: in
+       * `default` mode every such account of the owner (and shared ones), in
+       * `pinned` mode only pinned ones. Absent from older servers.
+       */
+      signedOutAccounts: z
+        .array(ScheduledTaskAccountPlanSignedOutAccount)
+        .max(SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX)
+        .optional(),
     })
     .strict(),
 );
@@ -14632,6 +14687,53 @@ export const ScheduledTaskBlocker = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ScheduledTaskBlocker = z.infer<typeof ScheduledTaskBlocker>;
+
+/** How many of an automation's newest finished runs its run summary counts. */
+export const SCHEDULED_TASK_RUN_SUMMARY_WINDOW = 20;
+
+/** A run as an automation's run summary names it: what happened and when. */
+export const ScheduledTaskRunSummaryRun = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: primitives.uuid,
+      status: ScheduledTaskRunStatus,
+      triggerType: ScheduledTaskTriggerType,
+      firedAt: primitives.string,
+      completedAt: primitives.nullableString,
+      /** The run's stable reason code when it failed or was skipped, as on the run itself. */
+      error: z.string().max(1000).nullable(),
+    })
+    .strict(),
+);
+export type ScheduledTaskRunSummaryRun = z.infer<typeof ScheduledTaskRunSummaryRun>;
+
+/**
+ * An automation's recent run history, read from its run records: counts over
+ * its newest finished runs (at most {@link SCHEDULED_TASK_RUN_SUMMARY_WINDOW};
+ * the success rate is `succeeded / (succeeded + failed)`), its newest run of
+ * any status, and its newest failed run among its recent runs.
+ */
+export const ScheduledTaskRunSummary = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      recent: z
+        .object({
+          /** Finished runs counted: succeeded, failed and skipped. */
+          total: primitives.nonnegativeInteger,
+          succeeded: primitives.nonnegativeInteger,
+          failed: primitives.nonnegativeInteger,
+          /** Runs the scheduler did not start, for example because the chat was busy. */
+          skipped: primitives.nonnegativeInteger,
+        })
+        .strict(),
+      /** The newest run, whatever its status; null when it has never run. */
+      lastRun: ScheduledTaskRunSummaryRun.nullable(),
+      /** The newest failed run among its recent runs; null when none failed. */
+      lastFailure: ScheduledTaskRunSummaryRun.nullable(),
+    })
+    .strict(),
+);
+export type ScheduledTaskRunSummary = z.infer<typeof ScheduledTaskRunSummary>;
 
 export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -14693,6 +14795,12 @@ export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
      * active and until a run succeeds). Absent when nothing blocks it.
      */
     blocker: ScheduledTaskBlocker.optional(),
+    /**
+     * Read-only response projection on list and get reads: its recent run
+     * history (see {@link ScheduledTaskRunSummary}). Absent when it could not
+     * be read, and from older servers.
+     */
+    runSummary: ScheduledTaskRunSummary.optional(),
     /**
      * Read-only response projection: the automation's event triggers and
      * event run policy. Absent when it has no event triggers.
@@ -16203,6 +16311,15 @@ export const ConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
      */
     label: z.string().min(1).max(CONNECTION_LABEL_MAX_LENGTH).nullable().optional(),
     /**
+     * Who this connection is signed in as: the account's email or name (and
+     * its team or workspace, where the provider names one), as the provider
+     * reported it when the account was connected or last signed in again.
+     * Null when the provider gave none; such a connection gets one the next
+     * time someone signs in again. Display only, never used to select
+     * credentials. Absent from older servers.
+     */
+    accountLabel: z.string().min(1).max(512).nullable().optional(),
+    /**
      * Whether this OAuth MCP account can be told apart from another account of
      * the same service: `verified` (its account is known), `reconnect` (the
      * service identifies accounts but this one predates that or its check
@@ -16474,6 +16591,28 @@ export const ListConnectionsResponse = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type ListConnectionsResponse = z.infer<typeof ListConnectionsResponse>;
+
+/**
+ * How many things in a workspace need the reading person, for counts beside
+ * settings and management pages. Each count covers only what that person can
+ * see and fix:
+ * - `connections`: connections whose sign-in stopped working (they need
+ *   signing in again): the person's own, plus shared ones when they may
+ *   manage connections.
+ * - `automations`: automations they can act on that paused themselves, were
+ *   flagged because their runs keep failing, or whose newest finished run
+ *   failed.
+ * Readers must tolerate new keys.
+ */
+export const WorkspaceAttentionCounts = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      connections: primitives.nonnegativeInteger,
+      automations: primitives.nonnegativeInteger,
+    })
+    .passthrough(),
+);
+export type WorkspaceAttentionCounts = z.infer<typeof WorkspaceAttentionCounts>;
 
 export const OAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
   z

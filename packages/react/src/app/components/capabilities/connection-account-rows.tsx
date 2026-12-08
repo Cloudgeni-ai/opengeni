@@ -101,7 +101,12 @@ export function connectionAccountRows(
           : "Yours";
     return {
       account,
-      label: input.labelOf?.(account) ?? connectionAccountLabel(account, fallback),
+      // Who it is signed in as, as the server read it; older servers leave it
+      // out and the same rule runs here.
+      label:
+        input.labelOf?.(account) ??
+        account.accountLabel ??
+        connectionAccountLabel(account, fallback),
       scope,
       origin,
     };

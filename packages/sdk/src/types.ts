@@ -1223,6 +1223,13 @@ export type ConnectionMetadata = {
    */
   label?: string | null | undefined;
   /**
+   * Who this connection is signed in as: the account's email or name (and its
+   * team or workspace, where the provider names one), as the provider reported
+   * it at connect or the last sign-in. Null when the provider gave none.
+   * Display only. Absent from older servers.
+   */
+  accountLabel?: string | null | undefined;
+  /**
    * Whether this OAuth MCP account can be told apart from another account of
    * the same service: `verified` (its account is known), `reconnect` (sign in
    * again once before adding another), or `single` (the service doesn't say
@@ -1780,6 +1787,18 @@ export type ConnectionResponse = {
 
 export type ListConnectionsResponse = {
   connections: ConnectionMetadata[];
+};
+
+/**
+ * How many things in a workspace need the reading person, each counting only
+ * what they may fix: `connections` whose sign-in stopped working (their own,
+ * plus shared ones when they manage connections), and `automations` they can
+ * act on that paused themselves, were flagged for failing, or whose newest run
+ * failed. Tolerate new keys.
+ */
+export type WorkspaceAttentionCounts = {
+  connections: number;
+  automations: number;
 };
 
 export type ConnectionOwnership = "workspace" | "personal";
@@ -4366,8 +4385,32 @@ export type ScheduledTask = {
   accountPlan?: ScheduledTaskAccountPlan | undefined;
   /** Read-only: why it paused itself, or why its owner was told its runs keep failing. */
   blocker?: ScheduledTaskBlocker | undefined;
+  /** Read-only, on list and get reads: its recent run history. Absent from older servers. */
+  runSummary?: ScheduledTaskRunSummary | undefined;
   /** Read-only: its event triggers and event run policy; absent without event triggers. */
   events?: ScheduledTaskEvents | undefined;
+};
+
+/** A run as an automation's run summary names it. */
+export type ScheduledTaskRunSummaryRun = {
+  id: string;
+  status: ScheduledTaskRunStatus;
+  triggerType: ScheduledTaskTriggerType;
+  firedAt: string;
+  completedAt: string | null;
+  /** The run's stable reason code when it failed or was skipped. */
+  error: string | null;
+};
+
+/**
+ * An automation's recent run history: counts over its newest finished runs
+ * (at most 20; success rate is `succeeded / (succeeded + failed)`), its newest
+ * run of any status, and its newest failed run among its recent runs.
+ */
+export type ScheduledTaskRunSummary = {
+  recent: { total: number; succeeded: number; failed: number; skipped: number };
+  lastRun: ScheduledTaskRunSummaryRun | null;
+  lastFailure: ScheduledTaskRunSummaryRun | null;
 };
 
 /**
@@ -4448,12 +4491,32 @@ export type ScheduledTaskAccountPlanAccount = {
 export type ScheduledTaskAccountPlanConnector = {
   id: string;
   name: string;
+  /** The domain it reaches, such as `contoso.crm4.dynamics.com`; never a URL. Absent from older servers. */
+  address?: string | undefined;
+  /**
+   * Whether a run starting now could use it: `ready`, `signed_out` (an account
+   * a run would use stopped working; see `signedOutAccounts`),
+   * `pin_unavailable` (a pinned account is gone) or `not_connected`. Tolerate
+   * new values. Absent from older servers.
+   */
+  state?: "ready" | "signed_out" | "pin_unavailable" | "not_connected" | (string & {}) | undefined;
   /** `default`: the owner's current accounts at each run. `pinned`: only the accounts a person chose. */
   mode: "default" | "pinned";
   /** Accounts a run would use if it started now; empty when none can be used. */
   accounts: ScheduledTaskAccountPlanAccount[];
   /** Pinned accounts that can no longer be used; always empty in `default` mode. */
   unavailablePins: Array<{ connectionId: string }>;
+  /** Accounts a run would use but whose sign-in stopped working. Absent from older servers. */
+  signedOutAccounts?: ScheduledTaskAccountPlanSignedOutAccount[] | undefined;
+};
+
+/** An account a run would use whose sign-in stopped working; signing in again fixes it. */
+export type ScheduledTaskAccountPlanSignedOutAccount = {
+  connectionId: string;
+  label: string;
+  scope: "personal" | "shared";
+  /** `needs_reauth`: the sign-in expired or was revoked. `error`: its refresh failed. */
+  status: "needs_reauth" | "error";
 };
 
 /**

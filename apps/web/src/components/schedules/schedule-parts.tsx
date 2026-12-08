@@ -29,7 +29,7 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import { creatorInitials, creatorType } from "@opengeni/react/app/lib/creator-initials";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { scheduledTaskStateLabel } from "@/lib/scheduled-tasks";
-import { scheduledRunSkippedForPausedChat } from "@/lib/scheduled-run-error";
+import { scheduledRunErrorText, scheduledRunSkippedForPausedChat } from "@/lib/scheduled-run-error";
 import { PausedChatRunBadge } from "./schedule-blocker-notice";
 import { cn } from "@opengeni/react/app/lib/utils";
 import type { ScheduledTask, ScheduledTaskRun } from "@opengeni/react/app/types";
@@ -131,6 +131,13 @@ export function useScheduleNavigation(workspaceId: string) {
         to: "/workspaces/$workspaceId/automations",
         params: { workspaceId },
         search: {},
+      }),
+    /** Connections, where a signed-out account is signed in again. */
+    connections: () =>
+      void navigate({
+        to: "/workspaces/$workspaceId/plugins",
+        params: { workspaceId },
+        search: { section: "connections" },
       }),
     detail: (scheduleId: string, options: { replace?: boolean } = {}) =>
       void navigate({
@@ -255,7 +262,7 @@ const RUN_BADGE: Record<
   skipped: { status: "queued", label: "Skipped" },
 };
 
-export function RunStatusBadge({ run }: { run: ScheduledTaskRun }) {
+export function RunStatusBadge({ run }: { run: Pick<ScheduledTaskRun, "status" | "error"> }) {
   if (scheduledRunSkippedForPausedChat(run)) return <PausedChatRunBadge />;
   const badge = RUN_BADGE[run.status] ?? { status: "queued" as const, label: run.status };
   return (
@@ -273,8 +280,10 @@ export function LastRunValue({ state }: { state: LastRunState }) {
   if (state.kind === "unknown") return <span className="text-fg-subtle">Unknown</span>;
   if (state.kind === "never") return <span className="text-fg-subtle">Never run</span>;
   const { run } = state;
+  // A failure says why on hover; the run's page has the rest.
+  const reason = run.status === "failed" && run.error ? scheduledRunErrorText(run.error) : null;
   return (
-    <span className="inline-flex max-w-full min-w-0 items-center gap-1">
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1" title={reason ?? undefined}>
       <RunStatusBadge run={run} />
       <RelativeTime date={run.firedAt} inSentence className="min-w-0 truncate" />
     </span>

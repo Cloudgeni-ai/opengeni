@@ -189,13 +189,13 @@ export function sortSchedulesForList(tasks: readonly ScheduledTask[], now: Date)
   return keyed.map((entry) => entry.task);
 }
 
-export type LastRunState =
-  | { kind: "unknown" }
-  | { kind: "never" }
-  | { kind: "run"; run: ScheduledTaskRun };
+/** What the Last run cell needs of a run: from a task's run summary, or a run read for it. */
+export type LastRun = Pick<ScheduledTaskRun, "status" | "firedAt" | "error">;
+
+export type LastRunState = { kind: "unknown" } | { kind: "never" } | { kind: "run"; run: LastRun };
 
 export function lastRunState(
-  lastRuns: Readonly<Record<string, ScheduledTaskRun | null>>,
+  lastRuns: Readonly<Record<string, LastRun | null>>,
   taskId: string,
 ): LastRunState {
   if (!(taskId in lastRuns)) return { kind: "unknown" };

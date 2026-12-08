@@ -12,6 +12,7 @@ import {
   mcpAccountRouteId,
   personalDelegationsForAccountBindings,
   resolveMcpAccountBindings,
+  signedOutMcpAccounts,
 } from "../src/domain/mcp-account-bindings";
 
 const accountId = crypto.randomUUID();
@@ -524,4 +525,46 @@ test("route identity is stable, bounded and distinguishes connector surfaces", (
   expect(mcpAccountRouteId("slack", id)).toBe(mcpAccountRouteId("slack", id));
   expect(mcpAccountRouteId("slack", id)).not.toBe(mcpAccountRouteId("mail", id));
   expect(mcpAccountRouteId("x".repeat(256), id).length).toBeLessThan(256);
+});
+
+test("signed-out accounts are the ones a run would bind if their sign-in worked, never bound", () => {
+  const expired = {
+    ...connection(),
+    status: "needs_reauth" as const,
+    metadata: { providerEmail: "alice@example.test" },
+  };
+  const failedRefresh = { ...connection(null), status: "error" as const };
+  const disconnected = { ...connection(), status: "revoked" as const };
+  const otherService = {
+    ...connection(),
+    status: "needs_reauth" as const,
+    providerDomain: "other.example.test",
+  };
+  const someoneElse = { ...connection("bob"), status: "needs_reauth" as const };
+  const working = connection();
+  const connections = [expired, failedRefresh, disconnected, otherService, someoneElse, working];
+  const accounts = signedOutMcpAccounts({ ...input, connections });
+  expect(
+    accounts.map((account) => [account.connectionId, account.status, account.subjectScope]),
+  ).toEqual([
+    [expired.id, "needs_reauth", "subject"],
+    [failedRefresh.id, "error", "workspace"],
+  ]);
+  expect(accounts[0]?.accountLabel).toContain("alice@example.test");
+  // None of them is ever bound: only active accounts are.
+  expect(
+    mcpAccountBindingsFromVisibleConnections({ ...input, connections }).map(
+      (binding) => binding.connectionId,
+    ),
+  ).toEqual([working.id]);
+  // An exact connector reference names only its own account.
+  expect(
+    signedOutMcpAccounts({
+      ...input,
+      servers: [
+        { ...server, connectionRef: { ...server.connectionRef, connectionId: expired.id } },
+      ],
+      connections,
+    }).map((account) => account.connectionId),
+  ).toEqual([expired.id]);
 });

@@ -61,10 +61,11 @@ const listScheduledTasks = mock(async () => {
   if (listGate) await listGate.promise;
   return snapshot;
 });
+const listScheduledTaskRuns = mock(async (_workspace: string, _taskId: string) => [] as unknown[]);
 const client = {
   listScheduledTasks,
   listScheduledTaskAccessAttention: async () => [],
-  listScheduledTaskRuns: async () => [],
+  listScheduledTaskRuns,
   pauseScheduledTask,
   resumeScheduledTask,
   getSession: async () => {
@@ -110,6 +111,7 @@ beforeEach(() => {
   pauseScheduledTask.mockClear();
   resumeScheduledTask.mockClear();
   listScheduledTasks.mockClear();
+  listScheduledTaskRuns.mockClear();
   toastError.mockClear();
   toastSuccess.mockClear();
   saves.clear();
@@ -164,6 +166,49 @@ test("each row has one switch for its schedule and no separate Resume button", a
       /resume/i.test(`${button.textContent} ${button.getAttribute("aria-label") ?? ""}`),
     ),
   ).toBe(false);
+});
+
+test("Last run comes from each schedule's run summary, without a request per row", async () => {
+  const failed = {
+    id: "11111111-1111-4111-8111-111111111111",
+    status: "failed",
+    triggerType: "scheduled",
+    firedAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
+    completedAt: null,
+    error: "scheduled_turn_failed",
+  };
+  server = server.map((task) =>
+    task.id === "a"
+      ? {
+          ...task,
+          runSummary: {
+            recent: { total: 3, succeeded: 2, failed: 1, skipped: 0 },
+            lastRun: failed,
+            lastFailure: failed,
+          },
+        }
+      : task.id === "b"
+        ? {
+            ...task,
+            runSummary: {
+              recent: { total: 0, succeeded: 0, failed: 0, skipped: 0 },
+              lastRun: null,
+              lastFailure: null,
+            },
+          }
+        : task,
+  ) as ScheduledTask[];
+  const container = await renderList();
+  // Only the schedule without a summary (an older server's) is probed.
+  expect(listScheduledTaskRuns.mock.calls.map((call) => call[1])).toEqual(["c"]);
+  const text = container.textContent ?? "";
+  expect(text).toContain("Never run");
+  const failure = [...container.querySelectorAll("[title]")].find((node) =>
+    node.textContent?.includes("Failed"),
+  );
+  // The failure shows in the Last run cell, with its reason on hover.
+  expect(failure?.getAttribute("title")).toBeTruthy();
+  expect(failure?.getAttribute("title")).not.toContain("scheduled_turn_failed");
 });
 
 test("one click pauses: the switch and Next run change before the server answers", async () => {

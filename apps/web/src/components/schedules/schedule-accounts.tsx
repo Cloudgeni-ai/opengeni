@@ -22,12 +22,39 @@ function consequence(name: string, skipsRuns: boolean): string {
   return skipsRuns ? "Runs are skipped until you change it." : `Runs go without ${name}.`;
 }
 
-/** What one connector would act as, and why, in two short lines. */
+/** A connector's name, with the domain it reaches when the server names one, so two of the same service differ. */
+export function scheduleAccountConnectorLabel(connector: PlanConnector): string {
+  return connector.address ? `${connector.name} · ${connector.address}` : connector.name;
+}
+
+/**
+ * What one connector would act as, and why, in two short lines. `reconnect`:
+ * an account it would use is signed out, and signing in again is the fix.
+ */
 export function scheduleAccountRowText(
   connector: PlanConnector,
   options: { skipsRuns: boolean },
-): { accounts: string[]; note: string; stale: boolean } {
+): { accounts: string[]; note: string; stale: boolean; reconnect?: true } {
   const accounts = connector.accounts.map((account) => account.label);
+  if (connector.state === "signed_out") {
+    const signedOut = (connector.signedOutAccounts ?? []).map((account) => account.label);
+    const pinned = connector.mode === "pinned";
+    if (accounts.length === 0) {
+      return {
+        accounts: signedOut,
+        note: `Signed out. ${consequence(connector.name, pinned && options.skipsRuns)}`,
+        stale: true,
+        reconnect: true,
+      };
+    }
+    const count = Math.max(signedOut.length, 1);
+    return {
+      accounts,
+      note: `${pinned ? "Pinned. " : ""}${count === 1 ? `${signedOut[0] ?? "One account"} is` : `${count} accounts are`} signed out.`,
+      stale: true,
+      reconnect: true,
+    };
+  }
   if (connector.mode === "default") {
     return accounts.length > 0
       ? { accounts, note: "Your current accounts", stale: false }
@@ -65,17 +92,34 @@ export function ScheduleAccounts(props: {
   canEdit: boolean;
   busy: boolean;
   onUseCurrentAccounts: (connectorId: string) => void;
+  /** Opens where the owner signs in again. Without it a signed-out row has no action. */
+  onReconnect?: (connectorId: string) => void;
 }) {
   return (
     <DetailFacts>
       {props.plan.connectors.map((connector) => {
         const row = scheduleAccountRowText(connector, { skipsRuns: props.skipsRuns });
+        const label = scheduleAccountConnectorLabel(connector);
+        const onReconnect = props.onReconnect;
         return (
           <DetailFact
             key={connector.id}
-            label={connector.name}
+            label={label}
             action={
-              props.canEdit && row.stale ? (
+              row.reconnect ? (
+                onReconnect ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onReconnect(connector.id)}
+                    aria-label={`Reconnect ${label}`}
+                    className="pointer-coarse:h-11"
+                  >
+                    Reconnect
+                  </Button>
+                ) : null
+              ) : props.canEdit && row.stale ? (
                 <Button
                   type="button"
                   size="xs"
@@ -90,9 +134,9 @@ export function ScheduleAccounts(props: {
               ) : null
             }
           >
-            {row.accounts.map((label) => (
-              <span key={label} className="block break-words">
-                {label}
+            {row.accounts.map((account) => (
+              <span key={account} className="block break-words">
+                {account}
               </span>
             ))}
             <span

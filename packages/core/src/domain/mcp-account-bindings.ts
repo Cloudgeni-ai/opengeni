@@ -75,6 +75,16 @@ export type OmittedMcpAccountSelection = McpConnectionAccountSelection & {
   reason: "account_inactive";
 };
 
+/** One of a server's accounts whose sign-in stopped working (see `signedOutMcpAccounts`). */
+export type SignedOutMcpAccount = {
+  canonicalServerId: string;
+  connectionId: string;
+  /** Labelled like a bound account (`accountLabel` of a binding), among the signed-out ones. */
+  accountLabel: string;
+  subjectScope: "workspace" | "subject";
+  status: "needs_reauth" | "error";
+};
+
 type McpAccountBindingsInput = {
   accountId: string;
   workspaceId: string;
@@ -90,6 +100,41 @@ export function mcpAccountBindingsFromVisibleConnections(
   input: McpAccountBindingsInput,
 ): McpConnectionAccountBinding[] {
   return resolveMcpAccountBindings({ ...input, unusableSelections: "reject" }).bindings;
+}
+
+/**
+ * The accounts `resolveMcpAccountBindings` would bind for `servers` if their
+ * sign-in still worked: the same server, ownership and exact-pin rules, but
+ * status `needs_reauth` (expired or revoked at the provider) or `error` (a
+ * failed refresh). A revoked connection was disconnected and is not listed.
+ * Display only: these are never bound and never select credentials.
+ */
+export function signedOutMcpAccounts(
+  input: Omit<McpAccountBindingsInput, "selections">,
+): SignedOutMcpAccount[] {
+  const accounts: SignedOutMcpAccount[] = [];
+  for (const server of input.servers) {
+    const ref = server.connectionRef;
+    if (!ref || ref.authoritySource === "host") continue;
+    const stopped = input.connections.filter(
+      (connection) =>
+        (connection.status === "needs_reauth" || connection.status === "error") &&
+        belongsToServer(connection, ref, input) &&
+        (connection.subjectId === null || !!connection.authorityId) &&
+        (ref.connectionId === undefined || ref.connectionId === connection.id),
+    );
+    const labels = accountLabels(stopped);
+    for (const connection of stopped) {
+      accounts.push({
+        canonicalServerId: server.id,
+        connectionId: connection.id,
+        accountLabel: labels.get(connection.id)!,
+        subjectScope: connection.subjectId !== null ? "subject" : "workspace",
+        status: connection.status as SignedOutMcpAccount["status"],
+      });
+    }
+  }
+  return accounts;
 }
 
 /**

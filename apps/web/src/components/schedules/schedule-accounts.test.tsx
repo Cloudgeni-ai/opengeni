@@ -147,4 +147,95 @@ describe("schedule accounts", () => {
       "Each run uses your current accounts, so connecting or removing one counts from the next run.",
     );
   });
+
+  test("two connectors of one service differ by address, and a signed-out one says so once with Reconnect", async () => {
+    const jorgen = "44444444-4444-4444-8444-444444444444";
+    const dynamics: ScheduledTaskAccountPlan = {
+      connectors: [
+        {
+          id: "dynamics-sales",
+          name: "Microsoft Dynamics",
+          address: "contoso.crm4.dynamics.com",
+          state: "signed_out",
+          mode: "default",
+          accounts: [],
+          unavailablePins: [],
+          signedOutAccounts: [
+            {
+              connectionId: jorgen,
+              label: "jorgen@contoso.com",
+              scope: "personal",
+              status: "needs_reauth",
+            },
+          ],
+        },
+        {
+          id: "dynamics-service",
+          name: "Microsoft Dynamics",
+          address: "contoso-service.crm4.dynamics.com",
+          state: "ready",
+          mode: "default",
+          accounts: [{ connectionId: slack, label: "ana@contoso.com", scope: "personal" }],
+          unavailablePins: [],
+          signedOutAccounts: [],
+        },
+      ],
+    };
+    const onReconnect = mock((_connectorId: string) => undefined);
+    const view = await render(
+      <ScheduleAccounts
+        plan={dynamics}
+        skipsRuns={false}
+        canEdit
+        busy={false}
+        onUseCurrentAccounts={() => undefined}
+        onReconnect={onReconnect}
+      />,
+    );
+    try {
+      const text = view.container.textContent ?? "";
+      expect(text).toContain("Microsoft Dynamics · contoso.crm4.dynamics.com");
+      expect(text).toContain("Microsoft Dynamics · contoso-service.crm4.dynamics.com");
+      expect(text).toContain("jorgen@contoso.comSigned out. Runs go without Microsoft Dynamics.");
+      expect(text).not.toContain("No account connected");
+      expect(text.match(/Signed out/gu)).toHaveLength(1);
+      const buttons = [...view.container.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual(["Reconnect"]);
+      expect(buttons[0]!.getAttribute("aria-label")).toBe(
+        "Reconnect Microsoft Dynamics · contoso.crm4.dynamics.com",
+      );
+      await act(async () => buttons[0]!.click());
+      expect(onReconnect).toHaveBeenCalledWith("dynamics-sales");
+    } finally {
+      await view.cleanup();
+    }
+  });
+
+  test("a pinned account that is signed out names it, and an older server's plan reads as before", () => {
+    expect(
+      scheduleAccountRowText(
+        {
+          id: "gmail",
+          name: "Gmail",
+          state: "signed_out",
+          mode: "pinned",
+          accounts: [{ connectionId: billing, label: "billing@example.com", scope: "shared" }],
+          unavailablePins: [{ connectionId: revoked }],
+          signedOutAccounts: [
+            { connectionId: revoked, label: "ana@example.com", scope: "personal", status: "error" },
+          ],
+        },
+        { skipsRuns: false },
+      ),
+    ).toEqual({
+      accounts: ["billing@example.com"],
+      note: "Pinned. ana@example.com is signed out.",
+      stale: true,
+      reconnect: true,
+    });
+    // No `state`: the plan of a server that predates it.
+    expect(scheduleAccountRowText(plan.connectors[3]!, { skipsRuns: false }).note).toBe(
+      "No account connected. Runs go without Notion.",
+    );
+  });
 });

@@ -147,3 +147,13 @@ export function connectionAccountIdentityLabel(
     .find(Boolean);
   return [...new Set([name, workspace].filter(Boolean))].join(" · ");
 }
+
+/**
+ * Who a connection is signed in as, as the provider reported it (email or
+ * name, and its team or workspace), or null when the provider gave none.
+ * Unlike {@link connectionAccountLabel} it never falls back to a name the
+ * person gave the connection. Display only; never used to select credentials.
+ */
+export function connectionSignedInAccountLabel(metadata: Record<string, unknown>): string | null {
+  return connectionAccountIdentityLabel(metadata, "").slice(0, 512) || null;
+}

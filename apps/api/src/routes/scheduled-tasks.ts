@@ -12,6 +12,7 @@ import {
 } from "@opengeni/contracts";
 import {
   getScheduledTaskBlockers,
+  getScheduledTaskRunSummaries,
   getScheduledTaskIncludingDeleted,
   getScheduledTaskRevisionAuthoritySubject,
   listPrivateScheduledTaskSummaries,
@@ -202,10 +203,36 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
     }
   }
 
+  // Each automation's recent run history, read for the whole page at once.
+  // Like blockers, it decorates a read and never fails it.
+  async function withRunSummaries(tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
+    const workspaceId = tasks[0]?.workspaceId;
+    if (!workspaceId) return tasks;
+    try {
+      const summaries = await getScheduledTaskRunSummaries(
+        db,
+        workspaceId,
+        tasks.map((task) => task.id),
+      );
+      return tasks.map((task) => {
+        const summary = summaries.get(task.id);
+        return summary
+          ? { ...task, runSummary: summary as NonNullable<ScheduledTask["runSummary"]> }
+          : task;
+      });
+    } catch (error) {
+      deps.observability?.warn("Scheduled task run summaries could not be read", {
+        errorClass: error instanceof Error ? error.name : "ScheduledTaskRunSummaryReadError",
+        origin: "api",
+      });
+      return tasks;
+    }
+  }
+
   // Event triggers are part of the automation itself, so reading them is not
   // advisory: a read that cannot load them fails rather than hide them.
   async function withEventsAndBlockers(tasks: ScheduledTask[]): Promise<ScheduledTask[]> {
-    return await withBlockers(await withScheduledTaskEvents(db, tasks));
+    return await withRunSummaries(await withBlockers(await withScheduledTaskEvents(db, tasks)));
   }
 
   // Registered before `/:taskId` so the literal segment is never read as an id.

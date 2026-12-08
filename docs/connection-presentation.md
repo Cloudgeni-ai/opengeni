@@ -225,6 +225,13 @@ identifies accounts but this connection must be signed in again once) or
 Add account and show the matching sentence instead, and to offer Reconnect on
 an account that needs it.
 
+Each listed connection (and `GET .../connections/:id`) also carries
+`accountLabel`: who it is signed in as, as the provider reported it at connect
+or refresh time (email or name, plus its team or workspace), or `null` when
+the provider gave none. It is read from metadata the same readers already
+receive and never falls back to a name the person gave the connection. Older
+connections stay `null` until reconnected; nothing calls providers to fill it.
+
 Account rows and pickers mark each account "Yours" (the viewer's own) or
 "Shared" (the workspace's), with "From <workspace>" when it was added
 elsewhere. Agents see each account route as `<connector> — <account> · Yours`
