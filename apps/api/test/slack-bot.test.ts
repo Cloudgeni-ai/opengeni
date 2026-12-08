@@ -3945,8 +3945,9 @@ describe("Opengeni Slack bot connection", () => {
           call.method === "chat.postMessage" && call.clientMessageId === threadedOperationId,
       ),
     ).toHaveLength(1);
+    const channelDeleteId = crypto.randomUUID();
     const deleted = await bot.deleteMessage({
-      operationId: crypto.randomUUID(),
+      operationId: channelDeleteId,
       channelId: "C_MEMBER",
       timestamp: threadedPost.timestamp,
     });
@@ -3987,6 +3988,24 @@ describe("Opengeni Slack bot connection", () => {
     expect(slack.calls.filter((call) => call.method === "chat.delete").at(-1)).toMatchObject({
       channel: "D_MEMBER",
     });
+    // One operationId names one delete, whether it names a channel or a person.
+    await expect(
+      bot.deleteMessage({
+        operationId: channelDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "3.000",
+      }),
+    ).rejects.toThrow("different Slack delete request");
+    await expect(
+      bot.deleteMessage({ operationId: directDeleteId, channelId: "C_MEMBER", timestamp: "4.000" }),
+    ).rejects.toThrow("different Slack delete request");
+    expect(
+      await bot.deleteMessage({
+        operationId: directDeleteId,
+        channelId: "U0MEMBER1",
+        timestamp: "4.000",
+      }),
+    ).toMatchObject({ channelId: "U0MEMBER1", deleted: true });
 
     const audits = await shared!.admin<
       Array<{ action: string; metadata: Record<string, unknown> }>

@@ -36,6 +36,7 @@ import {
   getSession,
   getSessionBotIdentity,
   getSlackAgentForSession,
+  getSlackBotDeleteOperation,
   getSlackBotPostOperation,
   availableSlackBotConnectionMetadata,
   hasAvailableSlackBot,
@@ -2405,14 +2406,32 @@ export class OpenGeniSlackBotClient {
   }
 
   async deleteMessage(input: { operationId: string; channelId: string; timestamp: string }) {
+    const person = /^[UW][A-Z0-9]{2,63}$/.test(input.channelId);
+    // A person's delete is kept under a derived ledger id, so one operationId
+    // can't name a channel delete and a person's delete at once. The only row
+    // allowed under the caller's id for a person's delete is a previous-release
+    // server's refused attempt for the same person and message.
+    const other = await getSlackBotDeleteOperation(
+      this.db,
+      this.context.workspaceId,
+      this.connection.id,
+      person ? input.operationId : slackBotDirectMessageDeleteOperationId(input.operationId),
+    );
+    if (
+      other &&
+      !(person && other.channelId === input.channelId && other.messageTimestamp === input.timestamp)
+    ) {
+      throw new SlackBotOperationConflictError("delete");
+    }
     // Agents name a direct message by the person's user ID; its conversation
     // id stays server-side (see prepareSlackBotPost).
-    if (/^[UW][A-Z0-9]{2,63}$/.test(input.channelId)) {
+    if (person) {
       const { channelId } = await this.openDirectMessage(input.channelId);
       const deleted = await this.deleteConversationMessage({
         ...input,
         channelId,
         operationId: slackBotDirectMessageDeleteOperationId(input.operationId),
+        auditOperationId: input.operationId,
       });
       return {
         ...deleted,
@@ -2427,8 +2446,11 @@ export class OpenGeniSlackBotClient {
     operationId: string;
     channelId: string;
     timestamp: string;
+    /** The caller's operation id when the ledger uses a derived one. */
+    auditOperationId?: string;
   }) {
     const operation = "message.delete" as const;
+    const auditOperationId = input.auditOperationId ?? input.operationId;
     const claimHolderId = crypto.randomUUID();
     const principal = this.deletePrincipal();
     const requestDigest = this.deleteRequestDigest(input);
@@ -2480,7 +2502,7 @@ export class OpenGeniSlackBotClient {
             slackChannelId: input.channelId,
             slackMessageTimestamp: input.timestamp,
             subjectId: this.context.subjectId,
-            auditMetadata: this.auditMetadata(operation, "succeeded", undefined, input.operationId),
+            auditMetadata: this.auditMetadata(operation, "succeeded", undefined, auditOperationId),
           });
           if (completed.kind !== "completed") {
             throw new Error("Slack delete reconciliation lost its durable operation claim");
@@ -2518,7 +2540,7 @@ export class OpenGeniSlackBotClient {
         slackChannelId: requiredSlackString(deleted.channel, "channel"),
         slackMessageTimestamp: requiredSlackString(deleted.ts, "ts"),
         subjectId: this.context.subjectId,
-        auditMetadata: this.auditMetadata(operation, "succeeded", undefined, input.operationId),
+        auditMetadata: this.auditMetadata(operation, "succeeded", undefined, auditOperationId),
       });
       if (completed.kind !== "completed") {
         throw new Error("Slack delete completion lost its durable operation claim");
@@ -2543,7 +2565,7 @@ export class OpenGeniSlackBotClient {
         operation,
         ambiguous ? "ambiguous" : "failed",
         failureCode,
-        input.operationId,
+        auditOperationId,
       );
       throw error;
     }
