@@ -92,7 +92,7 @@ plain JSON. Close the client on page exit.
 - Keep CSS and JavaScript in the fragment only when base classes are insufficient. Use version-pinned libraries when useful. Network requests are allowed; handle loading and failures. Use the site-tools client for authenticated workspace tools instead of copying credentials or calling provider APIs directly.
 - Give the fragment root a unique ID and select it with `document.getElementById(...)`. Never derive the root from `document.currentScript`; scripts may sit outside the root.
 - Keep visualizations under 1 MB. Aggregate, bin, downsample, reduce precision, or drop unused fields from large inline datasets.
-- Do not open a browser or run a separate validation pass by default. Validate when the user explicitly asks or the Maps guidance below requires it. For validation, check out this skill and wrap a temporary copy with assets/base.css in a style tag and assets/helpers.html after the fragment. These are the same styles and helpers supplied by chat. Inspect it with the browser tools; the final visualization still belongs directly in the reply. For tool-using previews, follow the existing Codemode host setup in sites when available.
+- Do not open a browser or run a separate validation pass by default. Validate when the user explicitly asks or the Maps guidance below requires it. For validation, copy this skill's `assets/` files into the sandbox with `skill_checkout` and build a temporary copy with the shell (for example `cat`): assets/base.css in a style tag, the fragment, then assets/helpers.html; when the fragment uses Lucide icons, put assets/lucide.html between them. Never `skill_read` assets/helpers.html or assets/lucide.html: they hold minified libraries (lucide.html is about 400 KB) that do not belong in context. These are the same styles and helpers supplied by chat. Without `skill_checkout`, run that same validation with a temporary page that joins assets/base.css (small enough for `skill_read`) in a style tag and the fragment: layout, data, basemap, and import failures do not depend on the helpers. Tell the user that tooltips, icons, and helper-driven tab switching could not be verified there. Inspect it with the browser tools; the final visualization still belongs directly in the reply. For tool-using previews, follow the existing Codemode host setup in sites when available.
 
 ### Content and response
 
@@ -158,11 +158,14 @@ this workflow, include the Files tool identity in their requested tools.
 
 ### External resources
 
-- Prefer version-pinned resources from cdn.jsdelivr.net, esm.sh, unpkg.com, or cdnjs.cloudflare.com. These are recommendations, not an exclusive network allowlist. A third-party resource can fail; make loading failures visible.
+- Prefer version-pinned resources from cdn.jsdelivr.net, esm.sh, unpkg.com, or cdnjs.cloudflare.com. These are recommendations, not an exclusive network allowlist. A third-party resource can fail; make loading failures visible. Some deployments block external resources, so keep a visualization working without them where practical.
 
 ## Exporting an existing visualization
 
-- Keep the reply fragment as the editable inline source. When the user asks to save or export it, write a standalone HTML document in the sandbox, include assets/base.css and assets/helpers.html from this skill plus the fragment, and publish the exact file with sandbox_file_publish.
+- Keep the reply fragment as the editable inline source. When the user asks to save or export it, write a standalone HTML document in the sandbox: copy this skill's `assets/` files in with `skill_checkout`, join assets/base.css (in a style tag), the fragment, assets/lucide.html when it uses icons, and assets/helpers.html with the shell (for example `cat`), never by reading those files into context, and publish the exact file with sandbox_file_publish.
+- Without `skill_checkout`, export the fragment with assets/base.css only (it is small enough for `skill_read`) and tell the user that tooltips and icons need the inline view. Never paste a partial or truncated `skill_read` of helpers.html or lucide.html into an export.
+- Tabs need helpers.html. When each tab has its own panel, show every panel in that export: remove `hidden`, put a heading with the tab's label above each panel, and mark the tab list `hidden` rather than deleting its buttons, since the fragment's script may look them up. When tabs share one panel, leave them as they are: the fragment's own script switches that panel. Change only the exported copy; keep the chat fragment as it is.
+- Keep the license comments in helpers.html and lucide.html: they must ship with those libraries.
 - A downloaded HTML file has no workspace tool host. For an offline export, embed the displayed data and images; keep live tool access in an app. Do not claim live tools work in a standalone download.
 - When the user asks to publish or host an existing visualization, use sites. An app can be a small HTML component or a React application; follow that Skill for preview, tool access, and publication.
 - For a general website request, build a responsive app directly rather than applying the inline visualization workflow.
@@ -349,6 +352,6 @@ Choose the smallest composition that fits.
 - Never author inline icon SVG or icon paths. Use only supplied Lucide names; the sandbox replaces each placeholder with a host-sized `currentColor` SVG. Reserve authored inline SVG for charts and data marks.
 - Mark decorative icons `aria-hidden="true"`. Put action icons inside labeled controls; use a visible label or `aria-label` for icon-only actions.
 - Let the sandbox initialize static icons after the fragment without blocking first render. After adding icons dynamically, use `lucide.createIcons({ attrs: { width: 16, height: 16 } })`.
-- Do not load Lucide a second time; the host supplies a pinned script.
+- Do not load Lucide a second time; the host supplies a pinned copy.
 - Use visibly labeled buttons and inputs for small interactions. Keep all presentation-only interaction local to the fragment and make the first render useful before input changes.
 - Use semantic controls, realistic spacing, and restrained chrome for mockups. Never fake product screenshots when inspectable UI is needed.

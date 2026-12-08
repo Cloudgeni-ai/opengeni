@@ -457,6 +457,11 @@ describe("allowance authorization matrix", () => {
 
   test("agents with all permissions are denied on every read and write", async () => {
     const spies = storage();
+    // These agent tokens carry organization powers, so access resolution reads
+    // their turn's initiator; they name no live turn, so it holds nothing.
+    track(
+      spyOn(db, "getSessionAuthorizationFacts").mockResolvedValue({ target: null, caller: null }),
+    );
     const api = app();
     const auth = await bearer(
       ["account:admin", "workspace:admin", "api_keys:manage"],
