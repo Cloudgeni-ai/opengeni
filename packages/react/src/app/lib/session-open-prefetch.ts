@@ -68,6 +68,15 @@ function keepHoverReads(key: string): void {
   if (hoverReads?.key === key) hoverReads = null;
 }
 
+/**
+ * The chat page opened this chat: the reads a resting mouse started for it
+ * are its own now, so resting on another link must not cancel them. This
+ * covers opens that did not press the link (Enter on the row, another link).
+ */
+export function keepSessionOpenReads(workspaceId: string, sessionId: string): void {
+  keepHoverReads(`${workspaceId}\u0000${sessionId}`);
+}
+
 /** A plain primary press that will open the link in this page. */
 function opensHere(event: PointerEvent<HTMLElement>): boolean {
   return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;

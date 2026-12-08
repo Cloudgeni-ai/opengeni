@@ -8,6 +8,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { SessionChannelProjectionAuthority } from "../src/app/lib/session-pins";
 import {
+  keepSessionOpenReads,
   prefetchSessionOpen,
   SESSION_OPEN_HOVER_INTENT_MS,
   useSessionOpenPrefetch,
@@ -380,6 +381,39 @@ describe("rail link read ahead", () => {
       hook.result.current.second.onPointerDown?.({ pointerType: "mouse", button: 0 } as never);
       hook.result.current.first.onPointerEnter?.(mouse);
       await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      expect(signals.get(other)?.aborted).toBe(false);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a chat opened without pressing its link keeps the reads its rest started", async () => {
+    const signals = new Map<string, AbortSignal | undefined>();
+    const client = fakeClient({
+      getSession: async (_workspaceId: string, sessionId: string, read?: GetSessionOptions) => {
+        signals.set(sessionId, read?.signal);
+        return session(1);
+      },
+    });
+    const first = "55555555-5555-4555-8555-555555555555";
+    const other = "66666666-6666-4666-8666-666666666666";
+    const hook = await renderHook(
+      () => ({
+        first: useSessionOpenPrefetch(client, WORKSPACE_ID, first, true),
+        second: useSessionOpenPrefetch(client, WORKSPACE_ID, other, true),
+      }),
+      undefined,
+    );
+    try {
+      const mouse = { pointerType: "mouse" } as never;
+      hook.result.current.first.onPointerEnter?.(mouse);
+      await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      // Opened with Enter on the row, or from another link: the page claims them.
+      keepSessionOpenReads(WORKSPACE_ID, first);
+      hook.result.current.first.onPointerLeave?.();
+      hook.result.current.second.onPointerEnter?.(mouse);
+      await new Promise((resolve) => setTimeout(resolve, SESSION_OPEN_HOVER_INTENT_MS + 20));
+      expect(signals.get(first)?.aborted).toBe(false);
       expect(signals.get(other)?.aborted).toBe(false);
     } finally {
       await hook.unmount();

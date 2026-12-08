@@ -224,6 +224,7 @@ import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
 import { useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
+import { keepSessionOpenReads } from "../lib/session-open-prefetch";
 import { activeTurnAfterEvents } from "../lib/session-active-turn";
 import { FollowUpRepositoryMenuBody } from "../components/follow-up-repository-picker";
 import { MarkdownText } from "../components/markdown";
@@ -695,6 +696,9 @@ export function SessionRoute({
     creationHandoff?.session,
     fetchedSession?.id === sessionId,
   );
+  // This chat's reads ahead are the page's now; resting on another link
+  // must not cancel them.
+  useEffect(() => keepSessionOpenReads(workspaceId, sessionId), [workspaceId, sessionId]);
   const sessionSeed =
     fetchedSession ?? creationHandoff?.session ?? (loadError ? null : handoffSeed);
   const session = useMemo(
