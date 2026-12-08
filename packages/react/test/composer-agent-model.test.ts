@@ -155,6 +155,16 @@ test("work that names no model follows its agent's model, else the workspace def
     model: "luna",
     reasoningEffort: "high",
   });
+  // A level below everything the default model offers keeps the workspace's
+  // level, as the server does, never the model's own default.
+  expect(
+    followedModelSelection({
+      agent: { model: null, reasoningEffort: "low" },
+      rows,
+      // Sol's own default is medium; the workspace chose high for it.
+      defaultSelection: { model: "sol", reasoningEffort: "high" },
+    }),
+  ).toEqual({ model: "sol", reasoningEffort: "high" });
 });
 
 test("a level is fitted to the model: itself, else the highest below it, else the fallback", () => {

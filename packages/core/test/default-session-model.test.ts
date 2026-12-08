@@ -207,8 +207,37 @@ describe("an agent's own model", () => {
     const withLevel = (agent: { reasoningEffort: string | null } | null) =>
       withAgentReasoningEffort(resolved, { settings, selections: selections(settings), agent });
     expect(withLevel({ reasoningEffort: "low" })).toEqual({ ...resolved, reasoningEffort: "low" });
-    // A level the model doesn't offer keeps the default's own level.
-    expect(withLevel({ reasoningEffort: "minimal" })).toEqual(resolved);
+    // A level above what the model offers comes down to its highest.
+    const medium = selections(settings).map((selection) => ({
+      ...selection,
+      model: {
+        ...selection.model,
+        capabilities: {
+          ...selection.model.capabilities,
+          reasoning: {
+            ...selection.model.capabilities.reasoning,
+            efforts: ["low" as const, "medium" as const],
+          },
+        },
+      },
+    }));
+    expect(
+      withAgentReasoningEffort(resolved, {
+        settings,
+        selections: medium,
+        agent: { reasoningEffort: "xhigh" },
+      }).reasoningEffort,
+    ).toBe("medium");
+    // A level below everything the model offers keeps the level the work
+    // would have had: the workspace's, not the model's own default (high).
+    const workspaceLow = { ...resolved, reasoningEffort: "low" } as const;
+    expect(
+      withAgentReasoningEffort(workspaceLow, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "minimal" },
+      }),
+    ).toBe(workspaceLow);
     // No agent, no level, or a stored value that is no level: unchanged.
     expect(withLevel(null)).toBe(resolved);
     expect(withLevel({ reasoningEffort: null })).toBe(resolved);

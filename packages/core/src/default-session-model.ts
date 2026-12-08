@@ -751,8 +751,11 @@ export function selectAgentSessionModel(input: {
 
 /**
  * The workspace default with an agent's own reasoning level, brought down to
- * what that model offers. Unchanged when the agent has none, or the model is
- * not one this workspace lists.
+ * the highest level that model offers at or below it. Unchanged when the
+ * agent has none, the model is not one this workspace lists, or the model
+ * offers nothing at or below the agent's level: the agent's level never
+ * raises the work above what it would have had anyway, and never falls to
+ * the model's own default in place of the workspace's.
  */
 export function withAgentReasoningEffort(
   resolved: ResolvedSessionModel,
@@ -765,14 +768,11 @@ export function withAgentReasoningEffort(
   const saved = ReasoningEffort.safeParse(input.agent?.reasoningEffort);
   const selection = findSelection(input.selections, resolved.model);
   if (!saved.success || !selection) return resolved;
-  return {
-    ...resolved,
-    reasoningEffort: clampReasoningEffortForConfiguredModel(
-      selection.model,
-      saved.data,
-      resolved.reasoningEffort,
-    ),
-  };
+  const ceiling = REASONING_EFFORT_ORDER.indexOf(saved.data);
+  const fitted = supportedReasoningEfforts(selection.model)
+    .filter((effort) => REASONING_EFFORT_ORDER.indexOf(effort) <= ceiling)
+    .at(-1);
+  return fitted ? { ...resolved, reasoningEffort: fitted } : resolved;
 }
 
 /**
