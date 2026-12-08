@@ -4,6 +4,7 @@ import {
   CreateWorkspaceWebhookRequest,
   CreateWorkspaceWebhookResponse,
   GetWorkspaceCredentialProviderResponse,
+  GetWorkspaceAwsRoleResponse,
   ListWorkspaceWebhookDeliveriesResponse,
   OPENGENI_EVENT_ID_HEADER,
   OPENGENI_TEST_REQUEST_NIL_ID,
@@ -15,11 +16,14 @@ import {
   ListWorkspaceWebhooksResponse,
   PutWorkspaceCredentialProviderRequest,
   PutWorkspaceCredentialProviderResponse,
+  PutWorkspaceAwsRoleRequest,
+  PutWorkspaceAwsRoleResponse,
   RotateWorkspaceCredentialProviderSecretResponse,
   RotateWorkspaceWebhookSecretResponse,
   resolveWorkspaceDefaultSandboxImage,
   UpdateWorkspaceWebhookRequest,
   WorkspaceCredentialProvider,
+  WorkspaceAwsRole,
   WorkspaceWebhook,
   WorkspaceWebhookDelivery,
   type AccessGrant,
@@ -32,11 +36,13 @@ import {
 import {
   createWorkspaceWebhook,
   decryptEnvironmentValue,
+  deleteWorkspaceAwsRole,
   deleteWorkspaceCredentialProvider,
   deleteWorkspaceWebhook,
   encryptEnvironmentValue,
   getWorkspace,
   getOrganizationCredentialProvider,
+  getWorkspaceAwsRole,
   getWorkspaceCredentialProvider,
   getWorkspaceWebhook,
   listOrganizationWebhooks,
@@ -50,9 +56,11 @@ import {
   rotateWorkspaceCredentialProviderSecret,
   rotateWorkspaceWebhookSecret,
   updateWorkspaceWebhook,
+  upsertWorkspaceAwsRole,
   upsertWorkspaceCredentialProvider,
   withCredentialProviderConfigurationLock,
   WorkspaceWebhookLimitError,
+  type WorkspaceAwsRoleRow,
   type WorkspaceCredentialProviderRow,
   type WorkspaceWebhookDeliveryRow,
   type WorkspaceWebhookRow,
@@ -123,6 +131,24 @@ function providerProjection(row: WorkspaceCredentialProviderRow): WorkspaceCrede
     ...integrationProviderFields(row),
     workspaceId: row.workspaceId,
   });
+}
+
+function awsRoleProjection(row: WorkspaceAwsRoleRow): WorkspaceAwsRole {
+  return WorkspaceAwsRole.parse({
+    workspaceId: row.workspaceId,
+    roleArn: row.roleArn,
+    externalId: row.externalId,
+    region: row.region,
+    durationSeconds: row.durationSeconds,
+    enabled: row.enabled,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  });
+}
+
+/** Unique per workspace and chosen by Opengeni, never by a tenant (confused deputy). */
+export function newAwsExternalId(): string {
+  return `opengeni-${randomBytes(16).toString("hex")}`;
 }
 
 export async function integrationBody<T extends z.ZodTypeAny>(
@@ -268,6 +294,54 @@ export function registerWorkspaceIntegrationRoutes(
         secret,
       }),
     );
+  });
+
+  // The IAM role agent commands assume (docs/credentials.md#aws-iam-roles).
+  app.get("/v1/workspaces/:workspaceId/aws-role", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireIntegrationAdmin(c, workspaceId);
+    const row = await getWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
+    c.header("cache-control", "private, no-store");
+    return c.json(
+      GetWorkspaceAwsRoleResponse.parse({
+        awsRole: row ? awsRoleProjection(row) : null,
+        deploymentEnabled: deps.settings.awsRoleCredentialsEnabled === true,
+      }),
+    );
+  });
+
+  app.put("/v1/workspaces/:workspaceId/aws-role", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireIntegrationAdmin(c, workspaceId);
+    if (deps.settings.awsRoleCredentialsEnabled !== true) {
+      throw new HTTPException(409, {
+        message:
+          "AWS roles are turned off on this deployment. The operator turns them on with OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true.",
+      });
+    }
+    const request = await integrationBody(c, PutWorkspaceAwsRoleRequest);
+    const { row, created } = await upsertWorkspaceAwsRole(deps.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      roleArn: request.roleArn,
+      externalId: newAwsExternalId(),
+      region: request.region ?? null,
+      durationSeconds: request.durationSeconds ?? null,
+      enabled: request.enabled ?? true,
+      createdBySubjectId: grant.subjectId,
+    });
+    c.header("cache-control", "private, no-store");
+    return c.json(
+      PutWorkspaceAwsRoleResponse.parse({ awsRole: awsRoleProjection(row) }),
+      created ? 201 : 200,
+    );
+  });
+
+  app.delete("/v1/workspaces/:workspaceId/aws-role", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireIntegrationAdmin(c, workspaceId);
+    await deleteWorkspaceAwsRole(deps.db, { accountId: grant.accountId, workspaceId });
+    return c.body(null, 204);
   });
 
   app.get("/v1/workspaces/:workspaceId/webhooks", async (c) => {

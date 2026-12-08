@@ -85,6 +85,16 @@ variable "nested" {
   default     = true
 }
 
+variable "threads_per_core" {
+  description = "Hardware threads per physical core: 1 turns simultaneous multithreading off, so no two sandboxes' processors ever share a core (closing the cross-thread side channels, TAA and MMIO Stale Data among them, that SMT leaves open), at the cost of half the machine type's vCPUs for the same price. Null keeps the machine type's default (2). Changing it replaces the instance template."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.threads_per_core == null || contains([1, 2], var.threads_per_core)
+    error_message = "threads_per_core is 1, 2 or null."
+  }
+}
+
 variable "memory_profile" {
   description = "How hosts back guest memory (compute ADR 5): nested (2 MiB huge pages, which make memory faults under nesting far cheaper, but cannot be compressed or ballooned back, so every awake sandbox is booked at its full size) or bare-metal (4 KiB pages, ballooning and compression, so a sandbox is booked at its request and may use more up to its size). Empty: nested on nested hosts, bare-metal otherwise. bare-metal on a nested host gives sandboxes requests below their size and the Compressed level, at the cost of slower memory faults."
   type        = string
@@ -169,6 +179,16 @@ variable "previous_host_authority_pem" {
   default     = ""
 }
 
+variable "host_authority_pem" {
+  description = "The hosts' authority's certificate (PEM), made outside Terraform with compute-control new-host-authority, whose key goes only into the control service's Secret: the key then never enters Terraform state. Empty: Terraform makes the authority and keeps its key in state. See operations.md, Keys and certificates."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.host_authority_pem == "" || (startswith(trimspace(var.host_authority_pem), "-----BEGIN CERTIFICATE-----") && length(regexall("-----BEGIN ", var.host_authority_pem)) == length(regexall("-----BEGIN CERTIFICATE-----", var.host_authority_pem)))
+    error_message = "host_authority_pem holds PEM certificates only, never a key."
+  }
+}
+
 variable "control_source_ranges" {
   description = "Addresses the control service reaches hosts from (port 7443), such as the cluster's pod or node ranges, or with advertise_public_address the public addresses it connects from."
   type        = list(string)
@@ -231,6 +251,18 @@ variable "archive_prefix" {
   description = "Prefix of the fleet's objects in the bucket."
   type        = string
   default     = "archive"
+}
+
+variable "host_objects_by_prefix" {
+  description = "Let hosts change only objects under archive_prefix, and read only those under host_read_only_prefixes, instead of every object in the bucket. Hosts can still list every object name in the bucket (IAM conditions cannot limit listing by prefix). Needs everything hosts fetch from the bucket (such as the host bundle) under one of those prefixes."
+  type        = bool
+  default     = false
+}
+
+variable "host_read_only_prefixes" {
+  description = "With host_objects_by_prefix: object prefixes in the bucket hosts may read but never change, such as where host bundles are kept."
+  type        = list(string)
+  default     = ["bundles/"]
 }
 
 variable "control_workload_identity" {

@@ -4163,6 +4163,27 @@ billed at provider cost plus the configured credit margin (zero when
 `OPENGENI_CREDIT_MARGIN_BPS_OVERRIDE=0`). [Web search](web-search.md) owns the provider
 table, failover, URL rules, prices and the evaluation script.
 
+## Workspace AWS IAM roles (1877)
+
+`1877_workspace_aws_roles.sql` is rolling: it adds the
+`workspace_aws_roles` table. Older processes never read it. The feature is
+off until the deployment opts in:
+
+```bash
+OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true   # on both the API and the worker
+```
+
+The worker assumes each workspace's configured role with its own AWS identity,
+found through the AWS SDK default credential chain: an EC2 instance profile,
+EKS IRSA or Pod Identity, or `AWS_*` environment variables. Give that identity
+`sts:AssumeRole` on exactly the customer roles it may assume, and allow HTTPS
+egress from the worker to
+`sts.<region>.amazonaws.com`. When the worker runs in a container on EC2, set
+the instance metadata hop limit to 2 so the container can reach the instance
+profile. Sandboxes never use instance metadata; the worker delivers the role's
+short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
+owns the workspace setup, the customer trust policy and failure behavior.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP

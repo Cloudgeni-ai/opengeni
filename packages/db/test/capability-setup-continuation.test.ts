@@ -369,4 +369,52 @@ describe("capability setup continuation", () => {
     expect(queued.update.sourceId).toBe(card.id);
     expect(queued.shouldWake).toBe(true);
   });
+
+  test("a caller that checked an older card queues nothing once a newer card replaced it", async () => {
+    const grant = await workspace();
+    const { session, card } = await sessionWithCard(grant);
+    // The agent asks for Mail again after the caller read the first card.
+    const [newer] = await appendSessionEvents(client.db, grant.workspaceId, session.id, [
+      {
+        type: "tool.auth_needed",
+        payload: {
+          serverId: "opengeni",
+          toolName: "capability_authorization_request",
+          providerDomain: "mail.example.com",
+          reason: "missing_connection",
+          capability: {
+            id: CAPABILITY.id,
+            name: CAPABILITY.name,
+            kind: "mcp",
+            source: "registry",
+            action: "connect",
+            rationale: "Reading your inbox needs Mail.",
+            requiredVariables: [],
+          },
+        },
+      },
+    ]);
+    const input = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      capabilityId: CAPABILITY.id,
+      capabilityName: CAPABILITY.name,
+      toolsVerified: true,
+      requesterSubjectId: grant.subjectId,
+    };
+    expect(
+      await enqueueCapabilitySetupContinuation(client.db, { ...input, cardEventId: card.id }),
+    ).toEqual({ outcome: "not_needed", reason: "not_ready" });
+    expect(await peekSessionWork(client.db, grant.workspaceId, session.id)).not.toEqual({
+      kind: "runnable",
+    });
+    // Checked against the newer card, it continues once, for that card.
+    const queued = await enqueueCapabilitySetupContinuation(client.db, {
+      ...input,
+      cardEventId: newer!.id,
+    });
+    if (queued.outcome !== "queued") throw new Error(`not queued: ${JSON.stringify(queued)}`);
+    expect(queued.update.sourceId).toBe(newer!.id);
+  });
 });

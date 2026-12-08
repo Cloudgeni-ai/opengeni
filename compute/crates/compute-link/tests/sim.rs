@@ -41,7 +41,7 @@
 //! open session was last told the state the host last gave for it (the
 //! host gives it again after each attach, as its agent does).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bytes::Bytes;
 use compute_link::core::{ConnId, Core, Effect, Input, LinkId, Settings};
@@ -127,7 +127,7 @@ struct Agent {
     subs: BTreeMap<String, AgentSub>,
     /// The sids it ended on this connection: a message already on its way
     /// for one is dropped, as the client does.
-    retired: HashSet<String>,
+    retired: BTreeSet<String>,
     next_sid: u32,
     asleep: bool,
 }
@@ -147,13 +147,13 @@ struct Sandbox {
     /// The state the core was last told for it, while it was attached.
     told: Option<Running>,
     /// The requests the core took for it, by reply subject, with when.
-    taken: HashMap<String, u64>,
+    taken: BTreeMap<String, u64>,
     /// Those its agent got and has not sent an answer to, since its agent
     /// process last changed: the core certainly owes them still.
-    owes: HashSet<String>,
+    owes: BTreeSet<String>,
     /// The no-wake requests its agent got and will not answer, since its
     /// agent process last changed.
-    quiet_owes: HashSet<String>,
+    quiet_owes: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,7 +186,7 @@ struct Gateway {
     url: String,
     wanted: bool,
     live: Option<LinkId>,
-    last_s: HashMap<LinkId, u32>,
+    last_s: BTreeMap<LinkId, u32>,
 }
 
 #[derive(Debug)]
@@ -212,38 +212,38 @@ struct Sim {
     core: Core,
     gateways: Vec<Gateway>,
     sandboxes: Vec<Sandbox>,
-    sessions: HashMap<(LinkId, u32), GwSession>,
-    to_gateway: HashMap<LinkId, VecDeque<(HostFrame, Bytes)>>,
-    to_host: HashMap<LinkId, VecDeque<(GatewayFrame, Bytes)>>,
-    to_guest: HashMap<ConnId, VecDeque<ToGuest>>,
-    from_guest: HashMap<ConnId, VecDeque<FromGuest>>,
+    sessions: BTreeMap<(LinkId, u32), GwSession>,
+    to_gateway: BTreeMap<LinkId, VecDeque<(HostFrame, Bytes)>>,
+    to_host: BTreeMap<LinkId, VecDeque<(GatewayFrame, Bytes)>>,
+    to_guest: BTreeMap<ConnId, VecDeque<ToGuest>>,
+    from_guest: BTreeMap<ConnId, VecDeque<FromGuest>>,
     /// Which sandbox each connection is for.
-    conn_of: HashMap<ConnId, usize>,
+    conn_of: BTreeMap<ConnId, usize>,
     /// The connections the core holds.
-    core_conns: HashSet<ConnId>,
+    core_conns: BTreeSet<ConnId>,
     /// The instance the host last heard from each sandbox's agent.
-    host_instance: HashMap<String, String>,
+    host_instance: BTreeMap<String, String>,
     /// The sessions the host holds, from its frames and the ones it read.
-    host_sessions: HashSet<(LinkId, u32)>,
-    disk: HashMap<String, Saved>,
+    host_sessions: BTreeSet<(LinkId, u32)>,
+    disk: BTreeMap<String, Saved>,
     next_link: LinkId,
     next_conn: ConnId,
     next_msg: u64,
-    sent: HashMap<u64, Sent>,
-    delivered: HashSet<u64>,
+    sent: BTreeMap<u64, Sent>,
+    delivered: BTreeSet<u64>,
     /// The no-wake requests the host answered itself, by reply subject.
-    host_answered: HashSet<String>,
+    host_answered: BTreeSet<String>,
     /// The no-wake requests whose agent's answer the core took and sent on.
-    agent_answered: HashSet<String>,
+    agent_answered: BTreeSet<String>,
     /// The requests the host answered `full`, by reply subject.
-    full_answered: HashSet<String>,
+    full_answered: BTreeSet<String>,
     /// The no-wake requests the core delivered: sandbox, when, and whether
     /// the core was told since that the sandbox fell asleep, which ends
     /// what it keeps of them.
-    quiet_taken: HashMap<String, (usize, u64, bool)>,
+    quiet_taken: BTreeMap<String, (usize, u64, bool)>,
     /// The sessions the host opened, of those it holds.
-    host_open: HashSet<(LinkId, u32)>,
-    last_delivered: HashMap<(String, String, u32), u64>,
+    host_open: BTreeSet<(LinkId, u32)>,
+    last_delivered: BTreeMap<(String, String, u32), u64>,
     /// Whether the gateways may refuse or end sessions and links may drop.
     chaos: bool,
 }
@@ -264,7 +264,7 @@ impl Sim {
                     url: format!("wss://gateway-{n}.example/v1/agent-link"),
                     wanted: false,
                     live: None,
-                    last_s: HashMap::new(),
+                    last_s: BTreeMap::new(),
                 })
                 .collect(),
             sandboxes: (0..SANDBOXES)
@@ -283,39 +283,39 @@ impl Sim {
                         bulk_phase: Phase::Down,
                         wanted: BTreeMap::new(),
                         subs: BTreeMap::new(),
-                        retired: HashSet::new(),
+                        retired: BTreeSet::new(),
                         next_sid: 1,
                         asleep: false,
                     },
                     last_wake: None,
                     running: None,
                     told: None,
-                    taken: HashMap::new(),
-                    owes: HashSet::new(),
-                    quiet_owes: HashSet::new(),
+                    taken: BTreeMap::new(),
+                    owes: BTreeSet::new(),
+                    quiet_owes: BTreeSet::new(),
                 })
                 .collect(),
-            sessions: HashMap::new(),
-            to_gateway: HashMap::new(),
-            to_host: HashMap::new(),
-            to_guest: HashMap::new(),
-            from_guest: HashMap::new(),
-            conn_of: HashMap::new(),
-            core_conns: HashSet::new(),
-            host_instance: HashMap::new(),
-            host_sessions: HashSet::new(),
-            disk: HashMap::new(),
+            sessions: BTreeMap::new(),
+            to_gateway: BTreeMap::new(),
+            to_host: BTreeMap::new(),
+            to_guest: BTreeMap::new(),
+            from_guest: BTreeMap::new(),
+            conn_of: BTreeMap::new(),
+            core_conns: BTreeSet::new(),
+            host_instance: BTreeMap::new(),
+            host_sessions: BTreeSet::new(),
+            disk: BTreeMap::new(),
             next_link: 1,
             next_conn: 1,
             next_msg: 1,
-            sent: HashMap::new(),
-            delivered: HashSet::new(),
-            host_answered: HashSet::new(),
-            agent_answered: HashSet::new(),
-            quiet_taken: HashMap::new(),
-            full_answered: HashSet::new(),
-            host_open: HashSet::new(),
-            last_delivered: HashMap::new(),
+            sent: BTreeMap::new(),
+            delivered: BTreeSet::new(),
+            host_answered: BTreeSet::new(),
+            agent_answered: BTreeSet::new(),
+            quiet_taken: BTreeMap::new(),
+            full_answered: BTreeSet::new(),
+            host_open: BTreeSet::new(),
+            last_delivered: BTreeMap::new(),
             chaos: true,
         };
         for n in 0..SANDBOXES {
@@ -493,7 +493,7 @@ impl Sim {
     /// The no-wake requests the host must answer if sandbox `n` falls
     /// asleep now: those its agent got and left unanswered, still young,
     /// when it holds an open session.
-    fn quiet_due(&self, n: usize) -> HashSet<String> {
+    fn quiet_due(&self, n: usize) -> BTreeSet<String> {
         let open = self.host_open.iter().any(|session| {
             self.host_sessions.contains(session)
                 && self
@@ -502,7 +502,7 @@ impl Sim {
                     .is_some_and(|gw| gw.sandbox == self.sandboxes[n].id)
         });
         if !open {
-            return HashSet::new();
+            return BTreeSet::new();
         }
         self.sandboxes[n]
             .quiet_owes
@@ -567,10 +567,10 @@ impl Sim {
         effects: &[Effect],
         quiet_for: Option<&(usize, String, u64, bool, bool)>,
         fell_asleep: Option<(usize, bool, bool)>,
-        quiet_due: Option<HashSet<String>>,
+        quiet_due: Option<BTreeSet<String>>,
         full_for: Option<usize>,
     ) {
-        let mut answered = HashSet::new();
+        let mut answered = BTreeSet::new();
         for effect in effects {
             let Effect::Frame {
                 frame: HostFrame::Pub {
@@ -2026,6 +2026,35 @@ impl Sim {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_seed_replays_the_same_way() {
+    // A failing seed is only useful if running it again fails the same way,
+    // so neither the core nor the simulation may depend on hash order.
+    let run = |seed: u64| {
+        let mut sim = Sim::new(seed);
+        for _ in 0..3_000 {
+            sim.step();
+        }
+        let restarts: u32 = sim
+            .sandboxes
+            .iter()
+            .map(|sandbox| sandbox.agent.restarts)
+            .sum();
+        (
+            sim.sent.len(),
+            sim.delivered.clone(),
+            sim.quiet_taken.len(),
+            sim.host_answered.clone(),
+            sim.full_answered.clone(),
+            sim.next_conn,
+            restarts,
+        )
+    };
+    for seed in 1..=20 {
+        assert_eq!(run(seed), run(seed), "seed {seed} ran differently twice");
     }
 }
 

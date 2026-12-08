@@ -10082,17 +10082,24 @@ export type UpdateSessionToolPolicyRequest = z.infer<typeof UpdateSessionToolPol
  * or more access a tool needs) that the person just reconnected or allowed:
  * the server finds the latest card for that account and checks the account is
  * active with the access the card asked for.
+ *
+ * `alreadyDone` says the card found its setup already done when it loaded
+ * (finished in another window, on another device, or after the card was
+ * closed) while its chat still waited on it. The server then settles only
+ * this chat, and only for the person the card asked.
  */
 export const ContinueAfterCapabilitySetupRequest = /* @__PURE__ */ defineSchema(() =>
   z.union([
     z
       .object({
         capabilityId: z.string().trim().min(1).max(512),
+        alreadyDone: z.boolean().optional(),
       })
       .strict(),
     z
       .object({
         connectionId: z.string().trim().min(1).max(512),
+        alreadyDone: z.boolean().optional(),
       })
       .strict(),
   ]),
@@ -10104,7 +10111,8 @@ export type ContinueAfterCapabilitySetupRequest = z.infer<
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchema(() =>
   z.enum([
-    // No card for this capability was posted in this chat.
+    // No card for this capability was posted in this chat (for `alreadyDone`,
+    // none the chat still waits on).
     "no_card",
     // The person already wrote after the card; their message carries on.
     "later_message",
@@ -10117,6 +10125,9 @@ export const CapabilitySetupContinuationSkipReason = /* @__PURE__ */ defineSchem
     "not_requester",
     // The chat is closed or archived.
     "session_closed",
+    // For `alreadyDone`: the chat no longer waits on the person, or the card
+    // was too old to continue its agent and was only cleared.
+    "not_waiting",
   ]),
 );
 export type CapabilitySetupContinuationSkipReason = z.infer<

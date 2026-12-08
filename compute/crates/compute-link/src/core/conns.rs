@@ -1,6 +1,6 @@
 //! What the host does for each guest connection and each operation its agent sends.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use compute_protocol::link::{
@@ -44,7 +44,7 @@ impl Core {
                 verbose: false,
                 pending: Vec::new(),
                 pending_bytes: 0,
-                sids: HashMap::new(),
+                sids: BTreeMap::new(),
             },
         );
         if let Some(max_payload) = max_payload {

@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { CapabilityCatalogItem } from "@opengeni/contracts";
 import type { Permission } from "@opengeni/sdk";
 import {
+  addedSetupServer,
   inChatConnectDecision,
   isAgentCapabilityRequest,
+  isServerAddRequest,
   type InChatConnectSupport,
 } from "../src/components/conversation-capability-connect";
 import type { AuthNeededItem } from "../src/timeline";
@@ -298,5 +300,73 @@ describe("reviewed integrations (Outlook Mail, OneDrive, ...)", () => {
 
   test("hosts that own chat setup keep the default row", () => {
     expect(inChatConnectDecision(outlook, ready(CONNECT), false).kind).toBe("default");
+  });
+});
+
+describe("a request to add a server", () => {
+  const added = CapabilityCatalogItem.parse({
+    id: "mcp:internal-tools",
+    name: "Internal Tools",
+    kind: "mcp",
+    source: "manual",
+    authKind: "oauth2",
+    endpointUrl: "https://mcp.example.test/mcp",
+  });
+  const addServer = (endpointUrl: string) =>
+    request({
+      capability: null,
+      setupRequest: {
+        kind: "mcp",
+        name: "Internal Tools",
+        endpointUrl,
+        rationale: "Find the records.",
+      } as never,
+    });
+
+  test("is that server's own card once it is added, as on the web, whatever the case or a trailing slash", () => {
+    expect(isServerAddRequest(addServer("https://MCP.example.test/mcp/"))).toBe(true);
+    expect(
+      inChatConnectDecision(
+        addServer("https://MCP.example.test/mcp/"),
+        ready(CONNECT, [added]),
+        true,
+      ),
+    ).toEqual({ kind: "card", item: added, personalOnly: false });
+  });
+
+  test("keeps its own row until the server is added", () => {
+    expect(
+      inChatConnectDecision(addServer("https://mcp.example.test/mcp"), ready(CONNECT, [mail]), true)
+        .kind,
+    ).toBe("default");
+    expect(
+      inChatConnectDecision(addServer("https://mcp.example.test/mcp"), { status: "loading" }, true)
+        .kind,
+    ).toBe("default");
+    expect(
+      addedSetupServer([{ ...added, stale: true }], "https://mcp.example.test/mcp"),
+    ).toBeUndefined();
+  });
+
+  test("a host-managed or prepared setup is not one", () => {
+    expect(
+      isServerAddRequest({
+        ...addServer("https://mcp.example.test/mcp"),
+        authoritySource: "host",
+      }),
+    ).toBe(false);
+    expect(
+      isServerAddRequest(
+        request({
+          capability: null,
+          setupRequest: {
+            kind: "mcp",
+            name: "Internal Tools",
+            endpointUrl: "https://mcp.example.test/mcp",
+            mcpSetup: {},
+          } as never,
+        }),
+      ),
+    ).toBe(false);
   });
 });
