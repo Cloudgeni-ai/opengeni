@@ -1367,4 +1367,57 @@ describe("a profile id announced by more than one machine", () => {
       await getAttachedBrowserDevice(client.db, { ...asMember, deviceId: organizationDevice }),
     ).toMatchObject({ enrollmentId: everyone.enrollmentId, workspaceId: personalWorkspaceId });
   });
+
+  test("discovery and open agree on a computer whose personal connection ended while its shared one is live", async () => {
+    const org = await organization();
+    const personalWorkspaceId = await personalWorkspaceOf(org, org.owner);
+    const deviceId = crypto.randomUUID();
+    const personal = await enrolledAs(org, {
+      subjectId: org.owner,
+      scope: "user",
+      workspaceId: personalWorkspaceId,
+      deviceId,
+      connectionGeneration: "extension-1",
+    });
+    await enrolledAs(org, {
+      subjectId: org.owner,
+      scope: "workspace",
+      workspaceId: org.workspaceId,
+      pubkey: personal.pubkey,
+      deviceId,
+      connectionGeneration: "extension-1",
+    });
+    const asOwner = viewer(org, org.owner);
+    const agree = async () => {
+      const opened = await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId });
+      expect(opened).toMatchObject({ enrollmentId: personal.enrollmentId, state: "disconnected" });
+      expect(
+        (await listAttachedBrowserDevices(client.db, asOwner)).devices.filter(
+          (device) => device.id === deviceId,
+        ),
+      ).toEqual([]);
+      expect(
+        (
+          await listAttachedBrowserDevices(client.db, { ...asOwner, includeDisconnected: true })
+        ).devices.filter((device) => device.id === deviceId),
+      ).toEqual([
+        expect.objectContaining({ enrollmentId: personal.enrollmentId, state: "disconnected" }),
+      ]);
+    };
+
+    // Only the personal enrollment's lease ran out.
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '1 hour'
+      where id = ${personal.enrollmentId}`;
+    await agree();
+
+    // The same when the personal copy recorded its disconnect.
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() + interval '1 hour'
+      where id = ${personal.enrollmentId}`;
+    await shared.admin`
+      update attached_browser_devices set disconnected_at = now()
+      where id = ${deviceId} and enrollment_id = ${personal.enrollmentId}`;
+    await agree();
+  });
 });

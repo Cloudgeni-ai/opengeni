@@ -1027,7 +1027,10 @@ export async function disconnectAttachedBrowserDevices(
 }
 
 /** Every Chrome profile on a machine this viewer can use, wherever that
- *  machine is enrolled: the same machines the viewer's Machines list shows. */
+ *  machine is enrolled: the same machines the viewer's Machines list shows.
+ *  Each machine's profile is listed as the copy an open by its id uses, so a
+ *  connected copy from a lower-priority enrollment never stands in for a
+ *  disconnected one that opening would pick. */
 export async function listAttachedBrowserDevices(
   db: Database,
   input: AttachedBrowserViewer & { includeDisconnected?: boolean },
@@ -1050,9 +1053,6 @@ export async function listAttachedBrowserDevices(
                 and(
                   eq(schema.attachedBrowserDevices.workspaceId, workspaceId),
                   inArray(schema.attachedBrowserDevices.enrollmentId, enrollmentIds),
-                  input.includeDisconnected
-                    ? undefined
-                    : isNull(schema.attachedBrowserDevices.disconnectedAt),
                 ),
               ),
         )
@@ -1098,12 +1098,11 @@ export async function listAttachedBrowserDevices(
       );
       const visibleDevices = rows
         .map((row) => visibleDevice(row, visibility, observations.get(row.enrollmentId) ?? null))
-        .filter(
-          (device): device is AttachedBrowserDeviceValue =>
-            device !== null && (input.includeDisconnected === true || device.state === "connected"),
-        );
+        .filter((device): device is AttachedBrowserDeviceValue => device !== null);
       // A profile id stored in two workspaces by the same computer is listed
-      // once; copies announced by different machines are each listed.
+      // once, as the copy getAttachedBrowserDevice addresses, and only then
+      // filtered on whether it is connected; copies announced by different
+      // machines are each listed.
       const copiesById = new Map<string, AttachedBrowserDeviceValue[]>();
       for (const device of visibleDevices) {
         copiesById.set(device.id, [...(copiesById.get(device.id) ?? []), device]);
@@ -1113,7 +1112,11 @@ export async function listAttachedBrowserDevices(
           (copies) => profileCopies(copies, visibility, input.workspaceId).listed,
         ),
       );
-      const devices = visibleDevices.filter((device) => listed.has(device));
+      const devices = visibleDevices.filter(
+        (device) =>
+          listed.has(device) &&
+          (input.includeDisconnected === true || device.state === "connected"),
+      );
       const connectedProfilesByEnrollment = new Map<string, number>();
       for (const device of devices) {
         if (device.state !== "connected") continue;
