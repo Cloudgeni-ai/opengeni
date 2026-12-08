@@ -564,6 +564,12 @@ export function startOrchestratorMigrationSweep(input: {
   limit?: number;
   workspaces?: OrchestratorWorkspaceRouting;
   delayedStarts?: OrchestratorDelayedStartTarget;
+  /**
+   * Whether this process sweeps (the registry leader, orchestratorProcessLeads):
+   * one control worker makes the Temporal calls instead of each in turn. A
+   * failed check sweeps (the advisory lock still keeps it to one at a time).
+   */
+  leads?: () => Promise<boolean>;
   observability?: OrchestratorObservability;
 }): { close(): Promise<void>; runOnce(): Promise<OrchestratorMigrationSweepReport> } {
   const cursor: OrchestratorMigrationSweepCursor = {};
@@ -574,20 +580,26 @@ export function startOrchestratorMigrationSweep(input: {
     temporalStarts: 0,
   };
   // One process sweeps at a time; the others skip the beat.
+  const leads = async () => (input.leads ? await input.leads().catch(() => true) : true);
   const runOnce = () => {
-    running ??= asOrchestratorMigrationSweeper(input.db, input.taskQueue, () =>
-      runOrchestratorMigrationSweep({
-        db: input.db,
-        primary: input.primary,
-        temporal: input.temporal,
-        port: input.port,
-        taskQueue: input.taskQueue,
-        limit: input.limit ?? 50,
-        ...(input.workspaces ? { workspaces: input.workspaces } : {}),
-        ...(input.delayedStarts ? { delayedStarts: input.delayedStarts } : {}),
-        cursor,
-      }),
-    )
+    running ??= leads()
+      .then((leader) =>
+        leader
+          ? asOrchestratorMigrationSweeper(input.db, input.taskQueue, () =>
+              runOrchestratorMigrationSweep({
+                db: input.db,
+                primary: input.primary,
+                temporal: input.temporal,
+                port: input.port,
+                taskQueue: input.taskQueue,
+                limit: input.limit ?? 50,
+                ...(input.workspaces ? { workspaces: input.workspaces } : {}),
+                ...(input.delayedStarts ? { delayedStarts: input.delayedStarts } : {}),
+                cursor,
+              }),
+            )
+          : null,
+      )
       .then((report) => report ?? idle)
       .finally(() => {
         running = null;

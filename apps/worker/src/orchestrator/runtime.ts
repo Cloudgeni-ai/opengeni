@@ -539,6 +539,9 @@ async function createActiveOrchestratorWorkerRuntime(
                     port,
                     taskQueue: baseQueue,
                     workspaces: routing,
+                    ...(input.process
+                      ? { leads: () => orchestratorProcessLeads(db, input.process!) }
+                      : {}),
                     delayedStarts: {
                       workflows: ORCHESTRATOR_WORKFLOWS,
                       taskQueue: (lane) =>

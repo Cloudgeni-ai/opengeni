@@ -693,8 +693,14 @@ export async function listOrchestratorWorkspaceLoopCandidates(
 /**
  * Run `work` only if no other process sweeps the task queue now (a
  * transaction-scoped advisory lock held while it runs on the pool); null
- * when another process holds it.
+ * when another process holds it. The lock's transaction sits idle while
+ * `work` runs, so the server ends it after ORCHESTRATOR_SWEEPER_IDLE_MS: a
+ * process cut off mid-sweep cannot hold the lock beyond that (a sweep that
+ * outlives it may overlap the next one, which is safe: every move it makes
+ * is a compare-and-set).
  */
+export const ORCHESTRATOR_SWEEPER_IDLE_MS = 2 * 60_000;
+
 export async function asOrchestratorMigrationSweeper<T>(
   db: Database,
   taskQueue: string,
@@ -702,6 +708,9 @@ export async function asOrchestratorMigrationSweeper<T>(
 ): Promise<T | null> {
   let result: T | null = null;
   await db.transaction(async (tx) => {
+    await tx.execute(
+      sql.raw(`set local idle_in_transaction_session_timeout = ${ORCHESTRATOR_SWEEPER_IDLE_MS}`),
+    );
     const [row] = await rawRows<{ elected: boolean }>(
       tx,
       sql`select pg_try_advisory_xact_lock(hashtext('opengeni_orchestrator_migration_sweep'),
