@@ -6,6 +6,14 @@ import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
 export type WorkspaceAwsRoleRow = typeof workspaceAwsRoles.$inferSelect;
 
+/** The role's federation changed since the caller read it; nothing was written. */
+export class WorkspaceAwsRoleFederationChangedError extends Error {
+  constructor(readonly expected: "external_id" | "web_identity") {
+    super(`The workspace's AWS role no longer uses ${expected}.`);
+    this.name = "WorkspaceAwsRoleFederationChangedError";
+  }
+}
+
 /**
  * The workspace's AWS role. With `timeoutMs`, PostgreSQL ends each statement
  * at that bound, tenancy-lock wait included, so a read its caller gave up on
@@ -49,6 +57,11 @@ export async function upsertWorkspaceAwsRole(
     enabled: boolean;
     /** Omitted keeps the row's federation (`external_id` for a new row). */
     federation?: "external_id" | "web_identity";
+    /**
+     * Update an existing row only while it still has this federation, in the
+     * same statement; otherwise throw `WorkspaceAwsRoleFederationChangedError`.
+     */
+    onlyIfFederation?: "external_id" | "web_identity";
     createdBySubjectId: string | null;
   },
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
@@ -76,8 +89,12 @@ export async function upsertWorkspaceAwsRole(
           ...(input.federation ? { federation: input.federation } : {}),
           updatedAt: sql`now()`,
         },
+        ...(input.onlyIfFederation
+          ? { setWhere: eq(workspaceAwsRoles.federation, input.onlyIfFederation) }
+          : {}),
       })
       .returning();
+    if (!row) throw new WorkspaceAwsRoleFederationChangedError(input.onlyIfFederation!);
     return { row: row!, created: row!.externalId === input.externalId };
   });
 }

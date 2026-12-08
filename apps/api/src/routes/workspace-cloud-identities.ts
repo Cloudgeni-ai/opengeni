@@ -38,6 +38,7 @@ import {
   organizationIdentityJwksUrl,
   upsertWorkspaceAwsRole,
   upsertWorkspaceCloudIdentity,
+  WorkspaceAwsRoleFederationChangedError,
 } from "@opengeni/db";
 import { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
 import type { Context, Hono } from "hono";
@@ -272,7 +273,17 @@ export function registerWorkspaceCloudIdentityRoutes(
         durationSeconds: request.durationSeconds ?? null,
         enabled: request.enabled ?? true,
         federation,
+        // An omitted federation keeps the mode read above, only if it holds.
+        ...(request.federation ? {} : { onlyIfFederation: federation }),
         createdBySubjectId: grant.subjectId,
+      }).catch((error: unknown) => {
+        if (error instanceof WorkspaceAwsRoleFederationChangedError) {
+          throw new HTTPException(409, {
+            message:
+              'The workspace\'s AWS role changed meanwhile. Read it again, or say "federation" explicitly.',
+          });
+        }
+        throw error;
       });
     } else {
       const request =

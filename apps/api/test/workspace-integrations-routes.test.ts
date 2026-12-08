@@ -17,6 +17,7 @@ import {
   updateOrganizationWebhook,
   upsertOrganizationCredentialProvider,
   upsertWorkspaceAwsRole,
+  WorkspaceAwsRoleFederationChangedError,
   type DbClient,
 } from "@opengeni/db";
 import {
@@ -307,6 +308,25 @@ describe("workspace integration routes", () => {
     const legacy = await call("PUT", "/aws-role", { roleArn, region: "eu-west-1" }, target);
     expect(legacy.status).toBe(409);
     expect(await legacy.text()).toContain("/cloud-identities/aws");
+    // The check is part of the write: a mode that changed after a caller read
+    // it is never written over.
+    const role = {
+      accountId,
+      workspaceId,
+      roleArn,
+      externalId: recreated.awsRole.externalId,
+      region: null,
+      durationSeconds: null,
+      enabled: true,
+      createdBySubjectId: subjectId,
+    };
+    await expect(
+      upsertWorkspaceAwsRole(client.db, { ...role, onlyIfFederation: "external_id" }),
+    ).rejects.toBeInstanceOf(WorkspaceAwsRoleFederationChangedError);
+    expect(
+      (await upsertWorkspaceAwsRole(client.db, { ...role, onlyIfFederation: "web_identity" })).row
+        .federation,
+    ).toBe("web_identity");
     await call("DELETE", "/aws-role", undefined, target);
   });
 
