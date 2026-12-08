@@ -13,7 +13,9 @@ import { join, resolve } from "node:path";
 export const COMMAND_ENTRIES_MANIFEST = "command-entries.json";
 const LOADED_MARKER = "opengeni-commands-loaded";
 const IMPORT_EACH = "--import-each";
-const DEFAULT_TIMEOUT_MS = 120_000;
+// Only ends a hang: main builds the arm64 image under emulation, where loading
+// the API-graph bundles is many times slower than the few seconds on amd64.
+const DEFAULT_TIMEOUT_MS = 15 * 60_000;
 
 type CommandEntry = { command: string; path: string };
 
