@@ -29,6 +29,7 @@ function binding(
     token,
     expiresAt,
     transport: { kind: "http_broker", repositories: routes },
+    identity: { name: "octocat", email: "1+octocat@users.noreply.github.com" },
   };
 }
 
@@ -37,17 +38,22 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 /**
  * Real Git, as on a machine whose owner has their own credential helper: a
- * store holding a different password for both github.com and the broker host.
+ * store holding a different password for both github.com and the broker host,
+ * and (dotfiles-style) pushes to GitHub rewritten to SSH.
  */
-function git(args: string[], env: Record<string, string>, input?: string) {
+function git(args: string[], env: Record<string, string>, input?: string, cwd?: string) {
   const home = mkdtempSync(join(scratch, "home-"));
   const store = join(home, "machine-credentials");
   writeFileSync(
     store,
     "https://owner:machine-github-secret@github.com\nhttps://owner:machine-broker-secret@api.example.test\n",
   );
-  writeFileSync(join(home, ".gitconfig"), `[credential]\n\thelper = store --file=${store}\n`);
+  writeFileSync(
+    join(home, ".gitconfig"),
+    `[credential]\n\thelper = store --file=${store}\n[url "git@github.com:"]\n\tpushInsteadOf = https://github.com/\n`,
+  );
   const result = Bun.spawnSync(["git", ...args], {
+    ...(cwd ? { cwd } : {}),
     env: {
       PATH: process.env.PATH ?? "/usr/bin:/bin",
       HOME: home,
@@ -62,6 +68,14 @@ function git(args: string[], env: Record<string, string>, input?: string) {
     stdout: result.stdout.toString(),
     stderr: result.stderr.toString(),
   };
+}
+
+/** The push URL Git uses for a clone whose origin is `remote`. */
+function pushUrl(remote: string, env: Record<string, string>): string {
+  const repository = mkdtempSync(join(scratch, "clone-"));
+  expect(git(["init", "-q", repository], {}).exitCode).toBe(0);
+  expect(git(["remote", "add", "origin", remote], {}, undefined, repository).exitCode).toBe(0);
+  return git(["remote", "get-url", "--push", "origin"], env, undefined, repository).stdout.trim();
 }
 
 describe("Your GitHub for Git on a Connected Machine", () => {
@@ -89,6 +103,27 @@ describe("Your GitHub for Git on a Connected Machine", () => {
     ]) {
       expect(git(["ls-remote", "--get-url", remote], environment).stdout.trim()).toBe(remote);
     }
+  });
+
+  test("pushes go to the broker too, even when the machine rewrites GitHub pushes to SSH", () => {
+    expect(pushUrl("https://github.com/octocat/private", environment)).toBe(ROUTE_A);
+    expect(pushUrl("https://github.com/octocat/private.git", environment)).toBe(ROUTE_A);
+    // Without this chat's values the machine's own push rewrite applies.
+    expect(pushUrl("https://github.com/octocat/private", {})).toBe(
+      "git@github.com:octocat/private",
+    );
+    // A sibling is never sent to a broker route.
+    expect(pushUrl("https://github.com/octocat/private-ops", environment)).not.toContain(ORIGIN);
+  });
+
+  test("the person's commit identity rides the command's environment, not Git config", () => {
+    expect(environment.OPENGENI_PERSONAL_GIT_NAME).toBe("octocat");
+    expect(environment.OPENGENI_PERSONAL_GIT_EMAIL).toBe("1+octocat@users.noreply.github.com");
+    expect(
+      Object.entries(environment).filter(
+        ([name, value]) => name.startsWith("GIT_CONFIG_") && /^user\./u.test(value),
+      ),
+    ).toEqual([]);
   });
 
   test("Git gets the pass only from the command's environment, never the machine's helpers", () => {
@@ -163,6 +198,39 @@ describe("Your GitHub for Git on a Connected Machine", () => {
     expect(
       git(["ls-remote", "--get-url", "https://github.com/acme/web"], unavailable).stdout.trim(),
     ).toBe("https://github.com/acme/web");
+    // Pushes stop the same way rather than going over the machine's SSH.
+    expect(pushUrl("https://github.com/octocat/private", unavailable)).toBe(target);
+  });
+
+  test("the message says what fixes it, with the link only where connecting helps", () => {
+    const cases: Array<[string, string, boolean]> = [
+      [
+        "personal GitHub Git connection is unavailable",
+        "the person’s GitHub connection needs to be reconnected",
+        true,
+      ],
+      [
+        "personal GitHub Git request does not match the accepted repository set",
+        "this repository is no longer one this chat may use as the person",
+        true,
+      ],
+      [
+        "personal GitHub Git delegation is unavailable",
+        "this chat was not given the person’s Your GitHub access",
+        false,
+      ],
+      ["personal GitHub Git credential authority is no longer current", "retry the command", false],
+      [
+        "personal GitHub Git broker configuration is unavailable",
+        "Your GitHub is not available on this deployment",
+        false,
+      ],
+    ];
+    for (const [error, reason, link] of cases) {
+      const message = personalGitUnavailableMessage(new Error(error), SETUP_URL);
+      expect(message).toContain(reason);
+      expect(message.includes(SETUP_URL)).toBe(link);
+    }
   });
 
   test("a hostile message can't escape the helper's quoting", () => {
@@ -224,16 +292,22 @@ describe("the per-command provider", () => {
     expect(Object.values(environment).join("\n")).toContain(
       "this repository is no longer one this chat may use as the person",
     );
-    // Without a broker origin there is nothing to route to: no environment.
+    // Without a broker origin Git still stops (on a host that never resolves),
+    // and a failed repository lookup uses the repositories the turn started with.
     const bare = createPersonalGitExecEnvironment({
       mint: async () => {
         throw new Error("boom");
       },
-      repositoryUris: async () => ["https://github.com/octocat/private"],
+      repositoryUris: async () => {
+        throw new Error("database unavailable");
+      },
+      fallbackRepositoryUris: ["https://github.com/octocat/private"],
       brokerOrigin: null,
       setupUrl: null,
     });
-    expect(await bare()).toEqual({});
+    expect(
+      git(["ls-remote", "--get-url", "https://github.com/octocat/private"], await bare()).stdout,
+    ).toContain(".invalid/v1/git/personal/");
   });
 
   test("a stalled mint times out to the unavailable environment", async () => {

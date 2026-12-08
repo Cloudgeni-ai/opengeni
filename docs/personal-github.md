@@ -621,7 +621,7 @@ A chat with repositories attached as the person works on a Connected Machine
 as it does in a managed sandbox for Git: `git clone`, `fetch`, `pull` and
 `push` over `https://github.com/<owner>/<repo>` (or its `.git` spelling) act
 as the person through the same Git broker, with the same per-repository read
-or write access, push decisions and commit identity rules.
+or write access and push decisions.
 
 A Connected Machine is shared and owned by someone else, so Opengeni puts
 nothing on it. Each command the chat runs there carries, in that command's
@@ -630,18 +630,30 @@ process environment only:
 - `OPENGENI_PERSONAL_GIT_PASS_<n>`: the attempt's broker bearer (five minutes,
   exact attempt; the worker mints it on the first command and again before it
   expires, and keeps it in memory only);
+- `OPENGENI_PERSONAL_GIT_NAME` and `OPENGENI_PERSONAL_GIT_EMAIL`: the person's
+  commit identity (their login and `<id>+<login>@users.noreply.github.com`).
+  The agent sets them as `user.name` and `user.email` in its own clone before
+  committing; they are not Git config for the command, which would also apply
+  to the machine's other repositories;
 - `GIT_CONFIG_COUNT` entries (Git 2.31 or later) that rewrite the chat's
-  personal repositories to their broker routes, plus identity rules that keep
-  sibling repositories (`<repo>-ops`, `<repo>.github.io`) on the machine's own
-  remotes, and a credential helper for each broker route that reads the bearer
-  from the environment. An empty helper first clears the machine's own helpers
-  for the broker origin, so the bearer is never stored.
+  personal repositories to their broker routes for fetch and push (`insteadOf`
+  and `pushInsteadOf`, so the longer, per-repository rule wins over a
+  machine-wide push rewrite such as `pushInsteadOf https://github.com/` to
+  SSH), plus identity rules that keep sibling repositories (`<repo>-ops`,
+  `<repo>.github.io`) on the machine's own remotes, and a credential helper for
+  each broker route that reads the bearer from the environment. An empty
+  helper first clears the machine's own helpers for the broker origin, so the
+  bearer is never stored. With more than eight personal repositories the
+  sibling rules are left out to keep each command small; a sibling repository
+  then fails rather than using the person's or the machine's credentials.
 
 Nothing is written to the machine's disk or Git config, and nothing remains
 after the chat's turn: a later command gets the next attempt's values. Other
 chats on the same machine get only their own person's values. Other
-repositories, and SSH remotes, keep the machine's own credentials. A process
-started by a command keeps that command's bearer until it expires.
+repositories, and SSH remotes, keep the machine's own credentials, as do a
+clone's explicit `remote.<name>.pushurl` and remote spellings in other letter
+case (use the exact remote the prompt lists). A process started by a command
+keeps that command's bearer until it expires.
 
 When the person's identity can't be used (the connection needs reconnecting,
 the repository is no longer theirs to use, or the deployment has no personal

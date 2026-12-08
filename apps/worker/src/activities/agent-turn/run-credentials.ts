@@ -485,6 +485,7 @@ async function prepareRunCredentialsObserved(
           personalGitHubRepositoryUris(
             await attachedRepositoryResources(liveSession, platformGitResources),
           ),
+        fallbackRepositoryUris: personalGitHubRepositoryUris(platformGitResources),
         brokerOrigin: safePersonalGitBrokerOrigin(settings),
         setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
         onError: (error) => {

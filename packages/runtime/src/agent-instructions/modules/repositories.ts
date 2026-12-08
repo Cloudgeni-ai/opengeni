@@ -22,10 +22,11 @@ function repositoryIdentityBlock(context: AgentPromptContext): string | null {
       bullets(
         ...identities.map(
           (repository) =>
-            `\`${repository.path}\`: git over this https remote (or its .git spelling) acts as the person${repository.login ? ` (@${repository.login})` : ""}, through Your GitHub. Commits, branches and pull requests appear under their name.`,
+            `\`${repository.path}\`: git over this https remote (or its .git spelling) acts as the person${repository.login ? ` (@${repository.login})` : ""}, through Your GitHub.`,
         ),
       ),
       sentences(
+        "Before committing in a clone of these repositories, set its user.name and user.email to the values of the OPENGENI_PERSONAL_GIT_NAME and OPENGENI_PERSONAL_GIT_EMAIL environment variables, so commits appear under the person's name.",
         "Other remotes use the machine's own Git credentials.",
         "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools; gh and raw GitHub API calls on this machine use its own login, not the person's.",
       ),

@@ -11,19 +11,28 @@ import type { GitCredentialBindingSeed } from "../environment";
  * process environment only,
  *
  * - the short-lived, exact-attempt broker pass (`OPENGENI_PERSONAL_GIT_PASS_<n>`),
+ * - the person's commit identity (`OPENGENI_PERSONAL_GIT_NAME`,
+ *   `OPENGENI_PERSONAL_GIT_EMAIL`), which the agent sets in its own clones;
+ *   it is not Git config, which would also apply to the machine's other
+ *   repositories,
  * - Git config (`GIT_CONFIG_COUNT` entries) that sends the chat's personal
  *   repositories (`https://github.com/<owner>/<repo>` and its `.git` spelling)
- *   to their broker routes, and a credential helper for those routes that
- *   reads the pass from the environment. An empty helper first clears the
- *   machine's own helpers for the broker origin, so the pass is never stored.
+ *   to their broker routes for fetch and push (`insteadOf` and
+ *   `pushInsteadOf`, so a machine-wide push rewrite to SSH does not win), and
+ *   a credential helper for those routes that reads the pass from the
+ *   environment. An empty helper first clears the machine's own helpers for
+ *   the broker origin, so the pass is never stored.
  *
  * Other repositories keep the machine's own Git credentials. When the person's
  * identity can't be used, the same repositories are sent to an unavailable
  * broker route whose helper prints why and how to reconnect, so Git fails with
  * an actionable message instead of falling back to the machine's identity.
+ * An explicit `remote.<name>.pushurl` in a clone is not rewritten.
  */
 
 export const PERSONAL_GIT_PASS_ENV_PREFIX = "OPENGENI_PERSONAL_GIT_PASS_";
+export const PERSONAL_GIT_NAME_ENV = "OPENGENI_PERSONAL_GIT_NAME";
+export const PERSONAL_GIT_EMAIL_ENV = "OPENGENI_PERSONAL_GIT_EMAIL";
 
 /** The broker reads the pass from the Basic password; the name is cosmetic. */
 const BROKER_USERNAME = "x-access-token";
@@ -32,6 +41,12 @@ const BROKER_USERNAME = "x-access-token";
  * answers 401 without a pass, so Git asks the helper, which explains.
  */
 export const PERSONAL_GIT_UNAVAILABLE_ROUTE_ID = "opengeni-your-github-unavailable".padEnd(43, "0");
+/**
+ * Where the personal repositories go when the deployment has no broker origin:
+ * a host that never resolves, so Git fails rather than using the machine's
+ * own credentials.
+ */
+const UNAVAILABLE_FALLBACK_ORIGIN = "https://your-github-is-unavailable.opengeni.invalid";
 /**
  * Git's `insteadOf` matches prefixes, so `https://github.com/acme/web` would
  * also rewrite `https://github.com/acme/web-ops`. Longer identity rules for
@@ -42,7 +57,12 @@ export const PERSONAL_GIT_UNAVAILABLE_ROUTE_ID = "opengeni-your-github-unavailab
 const REPOSITORY_NAME_CONTINUATIONS = [
   ..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-",
 ];
-/** Above this many remote spellings the sibling rules are left out to keep each command small. */
+/**
+ * Above this many remote spellings (8 repositories) the sibling rules are left
+ * out to keep each command's environment small (about 27 KB per repository
+ * with them); a sibling repository then fails instead of using the machine's
+ * credentials.
+ */
 const MAX_GUARDED_REMOTE_SPELLINGS = 16;
 /** Re-mint when less than this remains on the pass (its lifetime is 5 minutes). */
 const PASS_REFRESH_LEAD_MS = 3 * 60_000;
@@ -72,7 +92,12 @@ function gitConfigEnvironment(
   return environment;
 }
 
-/** `url.<target>.insteadOf` for every spelling of each repository, plus sibling identity rules. */
+/**
+ * `url.<target>.insteadOf` and `url.<target>.pushInsteadOf` for every spelling
+ * of each repository, plus sibling identity rules for both. Git prefers the
+ * longest match, so these win over a machine-wide rule such as
+ * `url.git@github.com:.pushInsteadOf https://github.com/`.
+ */
 function rewriteEntries(
   routes: ReadonlyArray<{ repositoryUri: string; target: string }>,
 ): GitConfigEntry[] {
@@ -82,14 +107,19 @@ function rewriteEntries(
       if (!rewrites.has(alias)) rewrites.set(alias, route.target);
     }
   }
-  const entries: GitConfigEntry[] = [...rewrites].map(
-    ([alias, target]) => [`url.${target}.insteadOf`, alias] as const,
-  );
+  const entries: GitConfigEntry[] = [...rewrites].flatMap(([alias, target]) => [
+    [`url.${target}.insteadOf`, alias] as const,
+    [`url.${target}.pushInsteadOf`, alias] as const,
+  ]);
   if (rewrites.size <= MAX_GUARDED_REMOTE_SPELLINGS) {
     for (const alias of rewrites.keys()) {
       for (const next of REPOSITORY_NAME_CONTINUATIONS) {
         const sibling = `${alias}${next}`;
-        if (!rewrites.has(sibling)) entries.push([`url.${sibling}.insteadOf`, sibling]);
+        if (rewrites.has(sibling)) continue;
+        entries.push(
+          [`url.${sibling}.insteadOf`, sibling],
+          [`url.${sibling}.pushInsteadOf`, sibling],
+        );
       }
     }
   }
@@ -112,6 +142,7 @@ export function personalGitBrokerExecEnvironment(
   const helperEntries: GitConfigEntry[] = [];
   const origins = new Set<string>();
   const routes: Array<{ repositoryUri: string; target: string }> = [];
+  let identity: { name: string; email: string } | null = null;
   let index = 0;
   for (const binding of bindings) {
     if (binding.transport?.kind !== "http_broker" || !binding.token) continue;
@@ -121,6 +152,15 @@ export function personalGitBrokerExecEnvironment(
     );
     if (bindingRoutes.length === 0) continue;
     passes[`${PERSONAL_GIT_PASS_ENV_PREFIX}${index}`] = binding.token;
+    if (
+      !identity &&
+      binding.identity?.name.trim() &&
+      binding.identity.email.trim() &&
+      !hasControlCharacter(binding.identity.name) &&
+      !hasControlCharacter(binding.identity.email)
+    ) {
+      identity = { name: binding.identity.name.trim(), email: binding.identity.email.trim() };
+    }
     for (const route of bindingRoutes) {
       origins.add(new URL(route.brokerUri).origin);
       helperEntries.push([`credential.${route.brokerUri}.helper`, passHelper(index)]);
@@ -135,7 +175,12 @@ export function personalGitBrokerExecEnvironment(
       ...helperEntries,
       ...rewriteEntries(routes),
     ],
-    passes,
+    {
+      ...passes,
+      ...(identity
+        ? { [PERSONAL_GIT_NAME_ENV]: identity.name, [PERSONAL_GIT_EMAIL_ENV]: identity.email }
+        : {}),
+    },
   );
 }
 
@@ -146,12 +191,13 @@ export function personalGitBrokerExecEnvironment(
  */
 export function personalGitUnavailableExecEnvironment(input: {
   repositoryUris: readonly string[];
-  brokerOrigin: string;
+  /** Null when the deployment has no broker: Git then fails on an unresolvable host. */
+  brokerOrigin: string | null;
   message: string;
 }): Record<string, string> {
   const repositoryUris = input.repositoryUris.filter((uri) => !hasControlCharacter(uri));
   if (repositoryUris.length === 0) return {};
-  const origin = new URL(input.brokerOrigin).origin;
+  const origin = new URL(input.brokerOrigin ?? UNAVAILABLE_FALLBACK_ORIGIN).origin;
   const target = `${origin}/v1/git/personal/${PERSONAL_GIT_UNAVAILABLE_ROUTE_ID}`;
   // A single-quoted shell word: no quote or control character survives.
   const message = input.message.replace(/'/gu, "’").replace(/[\u0000-\u001f\u007f]/gu, " ");
@@ -165,31 +211,57 @@ export function personalGitUnavailableExecEnvironment(input: {
   ]);
 }
 
-/** Why the person's identity is unavailable, in words for the agent and the person. */
+/**
+ * Why the person's identity is unavailable, in words for the agent and the
+ * person. The connect link is shown only where connecting or choosing
+ * repositories in Your GitHub can fix it.
+ */
 export function personalGitUnavailableMessage(error: unknown, setupUrl: string | null): string {
   const text = error instanceof Error ? error.message : "";
-  const reason = /repository authority changed|requested repositor/iu.test(text)
-    ? "this repository is no longer one this chat may use as the person"
-    : /connection is unavailable|connection authority is no longer current/iu.test(text)
-      ? "the person’s GitHub connection needs to be reconnected"
-      : /broker is unavailable|broker configuration is unavailable/iu.test(text)
-        ? "Your GitHub is not available on this deployment"
-        : "the person’s GitHub credentials could not be prepared";
+  const [reason, link] = classifyUnavailable(text);
   return [
     `Opengeni: this repository is used as the person through Your GitHub, which is unavailable here: ${reason}.`,
-    setupUrl ? `The person can connect or reconnect Your GitHub at ${setupUrl}` : null,
+    link && setupUrl ? `The person can connect or reconnect Your GitHub at ${setupUrl}` : null,
     "Opengeni does not fall back to another GitHub identity for it.",
   ]
     .filter(Boolean)
     .join(" ");
 }
 
+function classifyUnavailable(text: string): [reason: string, link: boolean] {
+  if (
+    /repository authority changed|requested repositor|accepted repository|exceeds the accepted/iu.test(
+      text,
+    )
+  ) {
+    return ["this repository is no longer one this chat may use as the person", true];
+  }
+  if (/connection is unavailable|connection authority is no longer current/iu.test(text)) {
+    return ["the person’s GitHub connection needs to be reconnected", true];
+  }
+  if (/delegation is unavailable/iu.test(text)) {
+    return ["this chat was not given the person’s Your GitHub access", false];
+  }
+  if (/credential authority is no longer current|timed out/iu.test(text)) {
+    return [
+      "the person’s GitHub credentials could not be prepared just now; retry the command",
+      false,
+    ];
+  }
+  if (/broker is unavailable|broker configuration is unavailable/iu.test(text)) {
+    return ["Your GitHub is not available on this deployment", false];
+  }
+  return ["the person’s GitHub credentials could not be prepared", true];
+}
+
 export type PersonalGitExecEnvironmentDeps = {
   /** The person's broker bindings for this chat's repositories; throws when unavailable. */
   mint: () => Promise<GitCredentialBindingSeed[]>;
-  /** The chat's personal repositories, for the unavailable path. */
+  /** The chat's personal repositories, for the unavailable path; may throw. */
   repositoryUris: () => Promise<string[]>;
-  /** Origin of the personal Git broker; null leaves the unavailable path out. */
+  /** The personal repositories known when the turn started, used when `repositoryUris` throws. */
+  fallbackRepositoryUris?: readonly string[];
+  /** Origin of the personal Git broker; null when the deployment has none. */
   brokerOrigin: string | null;
   /** Console link where the person connects Your GitHub. */
   setupUrl: string | null;
@@ -214,10 +286,15 @@ export function createPersonalGitExecEnvironment(
 
   const unavailable = async (error: unknown): Promise<Readonly<Record<string, string>>> => {
     deps.onError?.(error);
-    if (!deps.brokerOrigin) return {};
+    let repositoryUris: readonly string[];
+    try {
+      repositoryUris = await deps.repositoryUris();
+    } catch {
+      repositoryUris = deps.fallbackRepositoryUris ?? [];
+    }
     try {
       return personalGitUnavailableExecEnvironment({
-        repositoryUris: await deps.repositoryUris(),
+        repositoryUris,
         brokerOrigin: deps.brokerOrigin,
         message: personalGitUnavailableMessage(error, deps.setupUrl),
       });
