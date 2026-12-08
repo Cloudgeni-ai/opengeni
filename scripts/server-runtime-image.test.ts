@@ -21,8 +21,9 @@ test("API and worker final images ship assembled runtime closures, never the sou
   expect(source).toContain("RUN bun artifact-runtime-doctor.js doctor --json");
   // Every bundled command is imported on the shipped base, so one that can't
   // load fails the image build.
-  expect(source).toContain("await Bun.file('/app/command-entries.json').json()");
-  expect(source).toContain("await import('/app/' + path)");
+  expect(source).toContain(
+    "RUN --mount=type=bind,source=scripts/check-image-commands.ts,target=/opt/opengeni-checks/check-image-commands.ts \\\n  bun /opt/opengeni-checks/check-image-commands.ts /app\n",
+  );
   expect(source).toContain("COPY --from=api-build --chown=root:root /app/artifact-runtime/");
 });
 

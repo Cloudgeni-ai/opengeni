@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { COMMAND_ENTRIES_MANIFEST } from "./check-image-commands";
 import { copyRuntimeDependencies } from "./copy-runtime-dependencies";
 
 // The standalone API always queues Documents parsing through Temporal. Keep
@@ -105,7 +106,9 @@ export function finalizeCommandEntry(input: {
   output: string;
   runner?: string;
 }): string {
-  if (!/\bif\s*\(\s*import\.meta\.main\s*\)/.test(input.source)) {
+  // Comments are ignored, so a commented-out guard doesn't count.
+  const code = input.source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  if (!/\bif\s*\(\s*import\.meta\.main\s*\)/.test(code)) {
     throw new Error(
       `Command ${input.command} must run only as the main module (import.meta.main): the image build imports every command`,
     );
@@ -199,11 +202,12 @@ export const API_RUNTIME_COMMAND_ENTRIES: readonly (readonly [command: string, p
 
 /**
  * Every bundled command in the API image, written to `/app/command-entries.json`.
- * The image build imports each one on the shipped base, so a command that
- * can't load (a missing native package, a bundling regression) fails the build
- * instead of the first operator who runs it.
+ * The image build imports each one on the shipped base
+ * (scripts/check-image-commands.ts), so a command that can't load (a missing
+ * native package, a bundling regression) fails the build instead of the first
+ * operator who runs it.
  */
-export const API_COMMAND_ENTRIES_MANIFEST = "command-entries.json";
+export const API_COMMAND_ENTRIES_MANIFEST = COMMAND_ENTRIES_MANIFEST;
 export const API_IMAGE_COMMAND_ENTRIES: readonly (readonly [command: string, path: string])[] = [
   ...API_RUNTIME_COMMAND_ENTRIES,
   ...API_PROCESS_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),

@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
+  API_COMMAND_ENTRIES_MANIFEST,
   API_RUNTIME_EXTERNALS,
   API_RUNTIME_COMMAND_ENTRIES,
   API_RUNTIME_PACKAGE_SCRIPTS,
@@ -82,7 +83,8 @@ test("the image checks every bundled command, and every command is import-safe",
     ]);
   }
   const dockerfile = await readFile(join(repositoryRoot, "docker/opengeni.Dockerfile"), "utf8");
-  expect(dockerfile).toContain("Bun.file('/app/command-entries.json')");
+  expect(dockerfile).toContain("bun /opt/opengeni-checks/check-image-commands.ts /app");
+  expect(API_COMMAND_ENTRIES_MANIFEST).toBe("command-entries.json");
 });
 
 describe("separateBakedAgents", () => {
@@ -308,6 +310,10 @@ describe("finalizeCommandEntry", () => {
     const mentionedOnly = "// runs only when import.meta.main\nawait main();\n";
     expect(() =>
       finalizeCommandEntry({ command: "x", source: mentionedOnly, output: mentionedOnly }),
+    ).toThrow(/must run only as the main module/);
+    const commentedOut = "// if (import.meta.main) await main();\nawait main();\n";
+    expect(() =>
+      finalizeCommandEntry({ command: "x", source: commentedOut, output: commentedOut }),
     ).toThrow(/must run only as the main module/);
   });
 });

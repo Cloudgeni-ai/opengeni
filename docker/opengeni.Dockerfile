@@ -466,11 +466,8 @@ RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/p
 # Operator and Job commands (migrations, rotation, retention, catalog imports)
 # often run only by hand, so prove here that every bundled command loads on the
 # shipped base. Each runs only as the main module, so importing never runs it.
-RUN bun -e "const entries = await Bun.file('/app/command-entries.json').json(); \
-  if (!entries.length) throw new Error('no command entries'); \
-  for (const { command, path } of entries) await import('/app/' + path).catch((error) => { \
-    throw new Error(command + ' does not load: ' + error); }); \
-  process.exit(0);"
+RUN --mount=type=bind,source=scripts/check-image-commands.ts,target=/opt/opengeni-checks/check-image-commands.ts \
+  bun /opt/opengeni-checks/check-image-commands.ts /app
 # "The agent ships inside the control-plane": the SIGNED opengeni-agent Linux
 # musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by the
 # CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image under
