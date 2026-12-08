@@ -38,11 +38,8 @@ function contextTextEstimate(value: unknown, serialized?: string): number | null
     if (!part || typeof part !== "object") return false;
     const record = part as Record<string, unknown>;
     if (typeof record.encrypted_content === "string") return true;
-    if (
-      ["input_image", "image_url", "input_audio", "input_file", "compaction"].includes(
-        String(record.type),
-      )
-    )
+    const type = String(record.type);
+    if (IMAGE_PART_TYPES.has(type) || DOCUMENT_PART_TYPES.has(type) || type === "compaction")
       return true;
     return Object.values(record).some(containsNonText);
   };
@@ -342,6 +339,26 @@ function historyItemPart(
 }
 
 /**
+ * Whether the model leaves reasoning from earlier turns (before the latest
+ * user message) out of its context. OpenAI renders it only with
+ * `reasoning.context: "all_turns"`, the default from GPT-5.6 on; earlier
+ * reasoning models default to the current turn. Unknown models count it.
+ */
+function dropsEarlierTurnReasoning(payload: Record<string, unknown>): boolean {
+  const context = (payload.reasoning as { context?: unknown } | null | undefined)?.context;
+  if (context === "all_turns") return false;
+  if (context === "current_turn") return true;
+  const model = typeof payload.model === "string" ? payload.model : "";
+  return /^(?:o\d+|gpt-5(?:\.[0-5])?)(?:-|$)/i.test(model.slice(model.lastIndexOf("/") + 1));
+}
+
+function isUserMessage(item: unknown): boolean {
+  if (!item || typeof item !== "object") return false;
+  const record = item as Record<string, unknown>;
+  return record.role === "user" && (record.type === undefined || record.type === "message");
+}
+
+/**
  * Break one provider request down by what its context is spent on, from the
  * estimates the snapshot already holds. Content-free; null when the request
  * continues server-side state this body does not carry. An item the text
@@ -372,8 +389,11 @@ export function providerRequestContextParts(input: {
   const skillLayerTokens = input.layers
     .filter((layer) => SKILL_LAYER_IDS.has(layer.id))
     .reduce((sum, layer) => sum + layer.estimatedTokens, 0);
+  let skillsSplit = false;
   const splitInstructions = (tokens: number) => {
-    const skills = Math.min(tokens, skillLayerTokens);
+    // The skill layers are in one instructions block per request.
+    const skills = skillsSplit ? 0 : Math.min(tokens, skillLayerTokens);
+    skillsSplit = true;
     add("instructions", tokens - skills, null);
     if (skills > 0) add("skills", skills, null);
   };
@@ -404,12 +424,18 @@ export function providerRequestContextParts(input: {
       add("tools", part.estimatedTokens, value);
     } else if ((part.key === "input" || part.key === "messages") && Array.isArray(value)) {
       const searchCallIds = toolSearchCallIds(value);
+      const currentTurnStart =
+        part.key === "input" && dropsEarlierTurnReasoning(payload)
+          ? value.findLastIndex(isUserMessage)
+          : -1;
       value.forEach((item, index) => {
-        add(
-          historyItemPart(item, index, searchCallIds),
-          part.itemEstimatedTokens?.[index] ?? null,
-          item,
-        );
+        if (index < currentTurnStart && (item as { type?: unknown } | null)?.type === "reasoning")
+          return;
+        const id = historyItemPart(item, index, searchCallIds);
+        const tokens = part.itemEstimatedTokens?.[index] ?? null;
+        // Chat Completions: the leading system message holds the skill catalog layers too.
+        if (id === "instructions") splitInstructions(tokens ?? nominalContextTokens(item));
+        else add(id, tokens, item);
       });
     } else if (part.key === "input" && typeof value === "string") {
       add("conversation", part.estimatedTokens, value);

@@ -87,6 +87,7 @@ import {
   managedSessionGroupBackend,
   readSessionDetails,
   SessionDetailsCache,
+  sessionDetailsContextUnpaired,
 } from "@opengeni/core";
 import {
   createRealtimeVoiceBilling,
@@ -1783,8 +1784,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         error: error instanceof Error ? error.message : String(error),
       });
     });
-    // A part that failed is retried soon, without every panel open rerunning all parts.
-    sessionDetailsCache.set(cacheKey, details, complete ? undefined : PARTIAL_DETAILS_TTL_MS);
+    // A part that failed, or a context whose summary has not landed yet, is
+    // retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(
+      cacheKey,
+      details,
+      complete && !sessionDetailsContextUnpaired(details) ? undefined : PARTIAL_DETAILS_TTL_MS,
+    );
     return c.json(details);
   });
 

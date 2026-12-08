@@ -73,11 +73,11 @@ export function scaleContextParts(
 }
 
 /**
- * The chat's context use. `usedTokens` is the chat's latest input tokens. The
- * window and threshold come from its latest model call that recorded a
- * summary. The breakdown is shown only when that call is the one
- * `usedTokens` counts (its recorded provider count matches); otherwise, for
- * example after a compaction reset the count, it is unknown.
+ * The chat's context use. `usedTokens` is the chat's latest input tokens.
+ * Window, threshold and breakdown come from the latest model call that
+ * recorded a summary, only when that call is the one `usedTokens` counts (its
+ * recorded provider count matches); otherwise they are unknown, since that
+ * summary may describe another request or model.
  */
 export function sessionDetailsContext(
   lastInputTokens: number | null,
@@ -93,11 +93,21 @@ export function sessionDetailsContext(
       : null;
   return {
     usedTokens: lastInputTokens,
-    windowTokens: summary?.windowTokens ?? null,
-    compactAtTokens: summary?.compactAtTokens ?? null,
+    windowTokens: paired ? summary.windowTokens : null,
+    compactAtTokens: paired ? summary.compactAtTokens : null,
     parts,
     capturedAt: parts && latest ? latest.occurredAt : null,
   };
+}
+
+/** A context whose summary has not landed yet (it is written just after the count). */
+export function sessionDetailsContextUnpaired(details: SessionDetailsResponse): boolean {
+  return (
+    details.context !== null &&
+    details.context.windowTokens === null &&
+    details.context.compactAtTokens === null &&
+    details.context.parts === null
+  );
 }
 
 /**
@@ -275,7 +285,7 @@ export async function readSessionDetails(
       ? input.session.tenancy.visibility === "private"
         ? ("user_private" as const)
         : ("workspace_shared" as const)
-      : settle("knowledge", () =>
+      : settle("visibility", () =>
           getSessionVisibility(deps.db, input.workspaceId, input.session.id),
         ),
     settle("connections", async () => sessionDetailsConnections(deps, input, await tools)),

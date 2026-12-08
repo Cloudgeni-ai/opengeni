@@ -6289,18 +6289,23 @@ the server cannot know honestly is null.
   (instructions, tools, skills, conversation, tool results, files, other),
   from the one parse the snapshot already makes. Items the text estimate
   cannot measure get a nominal size (images and documents a typical size,
-  encrypted reasoning by its length); tool definitions loaded by tool search
-  count as tools. Parts are stored as a number array in a fixed id order
+  on every provider's block types, encrypted reasoning by its length).
+  Reasoning from turns before the latest user message is left out when the
+  model does not render it (`reasoning.context: "current_turn"`, or OpenAI
+  reasoning models before GPT-5.6 without `all_turns`). Tool definitions
+  loaded by tool search count as tools, and a Chat Completions system
+  message's skill catalog counts as skills. Parts are stored as a number array in a fixed id order
   (`SESSION_CONTEXT_PART_IDS`); readers ignore trailing values they don't
   know. The summary is recorded on that response's
   `model_call_facts.context_summary` together with the provider-reported input
   tokens that become `lastInputTokens`, in the same usage write.
 - The read takes the latest fact row with a summary, one small row by the
-  (workspace, session, occurred) index. Window and threshold come from it.
-  Parts (and `capturedAt`) are shown only when its recorded input tokens equal
-  `usedTokens`, so a breakdown is never scaled to another request's count;
-  they are then scaled to `usedTokens` exactly, every part by the same ratio,
-  and listed largest first. A body that continues server-side state
+  (workspace, session, occurred) index. Window, threshold, parts and
+  `capturedAt` come from it only when its recorded input tokens equal
+  `usedTokens`, so they never describe another request or model; parts are
+  then scaled to `usedTokens` exactly, every part by the same ratio, and
+  listed largest first. An unpaired result (its summary lands just after the
+  count) is cached for 2 seconds only. A body that continues server-side state
   (`previous_response_id`, `conversation`), an unavailable body and calls
   recorded before migration 1931 have no parts.
 - `connections` counts the chat's effective connectors (built-in Opengeni

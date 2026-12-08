@@ -129,8 +129,8 @@ describe("session details", () => {
       sessionDetailsContext(5_000, { occurredAt: "2026-12-08T10:00:00.000Z", summary }),
     ).toEqual({
       usedTokens: 5_000,
-      windowTokens: 400_000,
-      compactAtTokens: 360_000,
+      windowTokens: null,
+      compactAtTokens: null,
       parts: null,
       capturedAt: null,
     });

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { skillCatalogContextItem, SKILL_CATALOG_CONTEXT_PREFIX } from "@opengeni/contracts";
 import { estimateTextTokens } from "../src/context-compaction";
-import { buildProviderRequestCapture } from "../src/model-context-inspector";
+import {
+  buildProviderRequestCapture,
+  providerRequestContextParts,
+} from "../src/model-context-inspector";
 
 const byId = (parts: { id: string; estimatedTokens: number }[] | null) =>
   Object.fromEntries((parts ?? []).map((part) => [part.id, part]));
@@ -201,5 +204,109 @@ describe("provider request context parts", () => {
     });
     expect(byId(contextParts).other!.estimatedTokens).toBeGreaterThan(0);
     expect(byId(contextParts).conversation!.estimatedTokens).toBeGreaterThan(0);
+  });
+
+  test("Claude images and documents get a nominal size, not their base64 as text", () => {
+    const { contextParts } = buildProviderRequestCapture({
+      provider: "anthropic",
+      body: JSON.stringify({
+        model: "claude",
+        max_tokens: 1000,
+        system: "rules",
+        messages: [
+          { role: "user", content: [{ type: "text", text: "hi" }] },
+          { role: "assistant", content: [{ type: "tool_use", id: "t", name: "shot", input: {} }] },
+          {
+            role: "user",
+            content: [
+              {
+                type: "tool_result",
+                tool_use_id: "t",
+                content: [
+                  {
+                    type: "image",
+                    source: { type: "base64", media_type: "image/png", data: "A".repeat(200_000) },
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            role: "user",
+            content: [
+              {
+                type: "document",
+                source: {
+                  type: "base64",
+                  media_type: "application/pdf",
+                  data: "B".repeat(200_000),
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      requestIndex: 1,
+    });
+    const parts = byId(contextParts);
+    expect(parts.tool_results!.estimatedTokens).toBeLessThan(1_100);
+    expect(parts.files!.estimatedTokens).toBeLessThan(2_100);
+  });
+
+  test("reasoning from earlier turns counts only when the model keeps it", () => {
+    const encrypted = "e".repeat(5_000); // 1,000 nominal tokens
+    const input = [
+      { type: "message", role: "user", content: [{ type: "input_text", text: "first" }] },
+      { type: "reasoning", encrypted_content: encrypted, summary: [] },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "second" }] },
+      { type: "reasoning", encrypted_content: encrypted, summary: [] },
+    ];
+    const conversation = (body: Record<string, unknown>) =>
+      byId(
+        buildProviderRequestCapture({
+          provider: "openai",
+          body: JSON.stringify({ ...body, input }),
+          requestIndex: 1,
+        }).contextParts,
+      ).conversation!.estimatedTokens;
+    const kept = conversation({ model: "gpt-6.2-astra" });
+    // GPT-5.6 and later render earlier turns' reasoning by default.
+    expect(conversation({ model: "gpt-5.6-sol" })).toBe(kept);
+    expect(kept).toBeGreaterThan(2_000);
+    // Earlier reasoning models and an explicit current_turn leave it out.
+    expect(conversation({ model: "gpt-5.5" })).toBe(kept - 1_000);
+    expect(conversation({ model: "openai/gpt-5-codex" })).toBe(kept - 1_000);
+    expect(conversation({ model: "gpt-6.2-astra", reasoning: { context: "current_turn" } })).toBe(
+      kept - 1_000,
+    );
+    expect(conversation({ model: "gpt-5.5", reasoning: { context: "all_turns" } })).toBe(kept);
+  });
+
+  test("Chat Completions: the skill catalog layers in the leading system message are skills", () => {
+    const payload = {
+      model: "m",
+      messages: [
+        { role: "system", content: "rules" },
+        { role: "user", content: "question" },
+      ],
+    };
+    const parts = byId(
+      providerRequestContextParts({
+        payload,
+        parts: [
+          { key: "model", estimatedTokens: 1 },
+          { key: "messages", estimatedTokens: 1_010, itemEstimatedTokens: [1_000, 10] },
+        ],
+        layers: [
+          { id: "persona_and_core", estimatedTokens: 700 },
+          { id: "skill_catalog", estimatedTokens: 300 },
+        ],
+        anthropicInstructionsTokens: null,
+      }),
+    );
+    expect(parts.instructions!.estimatedTokens).toBe(700);
+    expect(parts.skills!.estimatedTokens).toBe(300);
+    expect(parts.conversation!.estimatedTokens).toBe(10);
   });
 });
