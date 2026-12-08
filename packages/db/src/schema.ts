@@ -249,6 +249,11 @@ export const workspaces = pgTable(
   },
   (table) => ({
     account: index("workspaces_account_idx").on(table.accountId),
+    accountCreated: index("workspaces_account_created_idx").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
     accountSlug: uniqueIndex("workspaces_account_slug_idx")
       .on(table.accountId, table.slug)
       .where(sql`${table.slug} is not null`),

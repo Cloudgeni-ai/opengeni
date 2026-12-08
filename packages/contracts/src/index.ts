@@ -2524,6 +2524,19 @@ export const Workspace = /* @__PURE__ */ defineSchema(() =>
 );
 export type Workspace = z.infer<typeof Workspace>;
 
+/**
+ * One page of `GET /v1/workspaces?view=page`: the caller's workspaces, newest
+ * first. `nextCursor` is opaque; pass it back as `cursor` for the next page,
+ * and stop at null.
+ */
+export const WorkspaceListPage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaces: z.array(Workspace),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+);
+export type WorkspaceListPage = z.infer<typeof WorkspaceListPage>;
+
 export const WorkspaceTranscriptionTarget = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
