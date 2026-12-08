@@ -335,7 +335,7 @@ function decodeTaggedString(value: string, prefix: string): string | null {
   return bytes.toString("utf16le");
 }
 
-function isPostgresSafeString(value: string): boolean {
+export function isPostgresSafeString(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index);
     if (code === 0) return false;
@@ -348,6 +348,16 @@ function isPostgresSafeString(value: string): boolean {
     if (code >= 0xdc00 && code <= 0xdfff) return false;
   }
   return true;
+}
+
+/** True for JSON strings or object keys PostgreSQL cannot represent literally. */
+export function hasPostgresIncompatibleJsonStrings(value: unknown): boolean {
+  if (typeof value === "string") return !isPostgresSafeString(value);
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasPostgresIncompatibleJsonStrings);
+  return Object.entries(value).some(
+    ([key, item]) => !isPostgresSafeString(key) || hasPostgresIncompatibleJsonStrings(item),
+  );
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
