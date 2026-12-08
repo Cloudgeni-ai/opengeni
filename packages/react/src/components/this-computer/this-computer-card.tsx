@@ -218,6 +218,13 @@ export function ThisComputerCard({
           </button>
         );
     }
+  } else if (computer && status === null) {
+    // In the app, before its first reading of this computer (the hook keeps
+    // reading until one succeeds): the offer, with its control still coming.
+    // Getting the app would send the person for what they already have.
+    reasonIsCopy = Boolean(rationale);
+    copy = reasonIsCopy ? rationale! : card.subtitle;
+    action = <span className="og-tc-spinner" aria-hidden />;
   } else if (own.length > 0 && !readyElsewhere) {
     const first = own[0]!;
     copy = card.offline(first.name, productName);

@@ -678,3 +678,89 @@ test("turning on asks for each missing permission in turn, and stops when the pe
     await hook.unmount();
   }
 });
+
+test("a failed read is tried again until one succeeds, and the reading then shows", async () => {
+  const { host } = fakeHost([connected]);
+  const answers: Array<"refuse" | "answer"> = ["refuse", "refuse", "answer"];
+  let reads = 0;
+  host.status = async () => {
+    const answer = answers[Math.min(reads++, answers.length - 1)];
+    if (answer === "refuse") throw new Error("Not available here yet");
+    return { ...connected };
+  };
+  const hook = await renderHook(
+    () => useThisComputer(host, "workspace", { readRetryMs: 40 }),
+    undefined,
+  );
+  try {
+    await flush();
+    expect(reads).toBe(1);
+    expect(hook.result.current.status).toBeNull();
+    // The first new read waits 40 ms, the next 80 ms.
+    await flush(60);
+    expect(reads).toBe(2);
+    expect(hook.result.current.status).toBeNull();
+    await flush(100);
+    expect(reads).toBe(3);
+    expect(hook.result.current.status?.state).toBe("connected");
+    // A read that succeeds ends the retrying.
+    await flush(200);
+    expect(reads).toBe(3);
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("a failed read stops being tried once the hook is gone", async () => {
+  const { host } = fakeHost([connected]);
+  let reads = 0;
+  host.status = async () => {
+    reads += 1;
+    throw new Error("Not available here yet");
+  };
+  const hook = await renderHook(
+    () => useThisComputer(host, "workspace", { readRetryMs: 5 }),
+    undefined,
+  );
+  await flush();
+  await hook.unmount();
+  const after = reads;
+  await flush(40);
+  expect(reads).toBe(after);
+});
+
+test("in the app, the card waits for its first reading instead of offering the app", async () => {
+  const noop = async () => undefined;
+  const computer: UseThisComputerResult = {
+    status: null,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    allowPermissions: () => undefined,
+    refresh: () => undefined,
+    connect: async () => null,
+    turnOn: async () => null,
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  };
+  const view = await renderComponent(
+    <ThisComputerCard
+      productName="Acme"
+      rationale="Use the files on your computer."
+      computer={computer}
+    />,
+  );
+  try {
+    expect(view.container.textContent).toContain("Use the files on your computer.");
+    expect(view.container.textContent).not.toContain("Acme");
+    expect(view.container.querySelector(".og-tc-spinner")).not.toBeNull();
+    expect(view.container.querySelector("button")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
