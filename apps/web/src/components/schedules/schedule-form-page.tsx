@@ -826,11 +826,11 @@ function AgentScheduleForm({
   // Opened from Add trigger with repositories chosen: each GitHub trigger
   // starts narrowed to them, when it comes onto GitHub. The condition shows
   // on the trigger, and removing it there covers every repository. Changing
-  // the trigger's source away and back clears its conditions, so it is
-  // narrowed again.
+  // the trigger's source clears its conditions, so on another GitHub source,
+  // or back on GitHub after another kind, it is narrowed again.
   const startRepositories =
     mode.kind === "create" && agent ? mode.agentTriggerStart?.repositories : undefined;
-  const narrowedTriggers = useRef<ReadonlySet<string>>(new Set());
+  const narrowedTriggers = useRef<ReadonlyMap<string, string>>(new Map());
   useEffect(() => {
     if (!startRepositories?.length) return;
     const onGitHub = (trigger: ScheduleDraft["events"]["triggers"][number]) =>

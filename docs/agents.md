@@ -777,10 +777,15 @@ trigger to them when it comes onto GitHub
 (`agentTriggerStartRepositoryEvents`): the condition shows on the trigger, one
 removed there stays removed, and a trigger that already names repositories
 keeps its own. Changing a trigger's source clears its conditions, so one
-switched away from GitHub and back is narrowed again. A change touches one repository only: it is added to or
+switched away from GitHub and back, or moved to another GitHub source, is
+narrowed again. A change touches one repository only: it is added to or
 removed from the exclusion list that holds it, in place, so each GitHub event
 keeps the other repositories it excludes and no list outgrows 50 names
-(`agentTriggerEventsWith`; a full list gets a second one beside it). The
+(`agentTriggerEventsWith`; a full list gets a second one beside it). Saved
+values are matched exactly, as the server compares them, and the ones a change
+doesn't name are kept as they are (`repositoryConditionValues`): tidying a
+saved name with a stray space would start excluding a repository it never
+excluded. The
 change is applied to the trigger as freshly read from the server, not as the
 page loaded it, so a change made meanwhile in another tab to a different
 repository is kept. A trigger that was narrowed to chosen repositories

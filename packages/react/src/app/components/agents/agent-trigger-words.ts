@@ -262,14 +262,28 @@ export function repositoryConditionNames(condition: Condition): string[] {
 }
 
 /**
+ * The values a saved repository condition compares with, exactly as saved.
+ * The server compares them as they are (a trailing space matters), so this,
+ * not the tidied {@link repositoryConditionNames}, decides what a condition
+ * lets through and what a save keeps.
+ */
+export function repositoryConditionValues(condition: Condition): string[] {
+  const raw = condition.value;
+  return (Array.isArray(raw) ? raw : [raw]).filter(
+    (entry): entry is string => typeof entry === "string",
+  );
+}
+
+/**
  * Whether a condition lets an event from this repository (`owner/name`)
  * through, with the server's meaning of every operator (`eventConditionHolds`
  * in core's event-triggers/matching.ts): a GitHub event always names its
- * repository, and `contains` ignores case.
+ * repository, values are compared exactly as saved, and `contains` ignores
+ * case.
  */
 export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
   if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
-  const named = repositoryConditionNames(condition).includes(fullName);
+  const named = repositoryConditionValues(condition).includes(fullName);
   switch (condition.op) {
     case "exists":
       return true;

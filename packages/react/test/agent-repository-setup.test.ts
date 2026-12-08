@@ -239,3 +239,47 @@ test("a trigger narrowed by any repository condition is a repository's own, wher
   expect(setups.map((setup) => setup.own.length)).toEqual([1, 0]);
   expect(setups.map((setup) => setup.different)).toEqual([true, false]);
 });
+
+test("saved values are matched exactly and untouched ones are kept as they are", () => {
+  // The server compares values as saved: "acme/api " (a trailing space) leaves
+  // nothing out, so acme/api still starts the agent.
+  const spaced = trigger("spaced", "pull requests", [
+    [{ field: FIELD, op: "not_in", value: ["acme/api ", "acme/infra"] }],
+  ]);
+  expect(agentTriggerCovers(spaced.task, "acme/api")).toBe(true);
+  expect(agentTriggerLeftOut(spaced.task)).toEqual(["acme/api ", "acme/infra"]);
+  const [api] = agentRepositorySetups(REPOSITORIES, [spaced]);
+  expect(api!.different).toBe(false);
+  const conditions = (change: Parameters<typeof agentTriggerEventsWith>[1]) =>
+    agentTriggerEventsWith(spaced.task, change).triggers[0]!.conditions;
+
+  // Leaving another repository out keeps the saved value, so acme/api still fires.
+  expect(conditions({ leaveOut: "acme/web" })).toEqual([
+    { field: FIELD, op: "not_in", value: ["acme/api ", "acme/infra", "acme/web"] },
+  ]);
+  // Leaving acme/api itself out adds it: the spaced value never excluded it.
+  expect(conditions({ leaveOut: "acme/api" })).toEqual([
+    { field: FIELD, op: "not_in", value: ["acme/api ", "acme/infra", "acme/api"] },
+  ]);
+  // Putting a repository back removes only its exact value.
+  expect(conditions({ putBack: "acme/infra" })).toEqual([
+    { field: FIELD, op: "not_in", value: ["acme/api "] },
+  ]);
+  expect(conditions({ putBack: "acme/api" })).toEqual([
+    { field: FIELD, op: "not_in", value: ["acme/api ", "acme/infra"] },
+  ]);
+
+  // A single excluded repository (`not_equals`) is dropped when it is put back.
+  const single = trigger("single", "pull requests", [
+    [{ field: FIELD, op: "not_equals", value: "acme/api" }],
+  ]);
+  expect(
+    agentTriggerEventsWith(single.task, { putBack: "acme/api" }).triggers[0]!.conditions,
+  ).toEqual([]);
+  expect(
+    agentTriggerEventsWith(single.task, { leaveOut: "acme/web" }).triggers[0]!.conditions,
+  ).toEqual([
+    { field: FIELD, op: "not_equals", value: "acme/api" },
+    { field: FIELD, op: "not_in", value: ["acme/web"] },
+  ]);
+});

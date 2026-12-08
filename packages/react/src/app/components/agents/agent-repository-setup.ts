@@ -10,7 +10,7 @@ import { EVENT_TRIGGER_CONDITIONS_MAX } from "@opengeni/contracts";
 import type { ScheduledTask, UpdateScheduledTaskRequest } from "@opengeni/sdk";
 
 import { AGENT_TRIGGER_REPOSITORY_FIELD } from "./agent-trigger-model";
-import { repositoryConditionHolds, repositoryConditionNames } from "./agent-trigger-words";
+import { repositoryConditionHolds, repositoryConditionValues } from "./agent-trigger-words";
 
 type Task = Pick<ScheduledTask, "id" | "status" | "events">;
 type Condition = { field: string; op: string; value?: unknown };
@@ -53,7 +53,7 @@ export function agentTriggerIsShared(task: Pick<Task, "events">): boolean {
 /** The repositories each GitHub event of the trigger excludes, in the events' order. */
 function leftOutOfEach(task: Pick<Task, "events">): string[][] {
   return gitHubListens(task).map((listen) => [
-    ...new Set(listen.conditions.filter(leavesOut).flatMap(repositoryConditionNames)),
+    ...new Set(listen.conditions.filter(leavesOut).flatMap(repositoryConditionValues)),
   ]);
 }
 
@@ -76,9 +76,12 @@ export function agentTriggerLeftOutAnywhere(task: Pick<Task, "events">): string[
 
 /**
  * One GitHub event's conditions with a repository left out: unchanged when
- * a condition already excludes it, else added to the first `not_in` with
- * room, else as a condition of its own. Null when neither fits (every list
- * is full and the event has as many conditions as it may).
+ * a condition already excludes it, else added to the first `not_in` list
+ * with room, else as a condition of its own. Null when neither fits (every
+ * list is full and the event has as many conditions as it may). Saved values
+ * are matched exactly and kept as they are: the server compares them as saved,
+ * so tidying one (a trailing space, say) would change which repositories the
+ * event leaves out.
  */
 function conditionsLeavingOut(
   conditions: readonly Condition[],
@@ -86,19 +89,20 @@ function conditionsLeavingOut(
 ): Condition[] | null {
   const saved = conditions.map((condition) => ({ ...condition }));
   const excluded = conditions.filter(leavesOut);
-  if (excluded.some((condition) => repositoryConditionNames(condition).includes(fullName))) {
+  if (excluded.some((condition) => repositoryConditionValues(condition).includes(fullName))) {
     return saved;
   }
   const roomy = conditions.findIndex(
     (condition) =>
       leavesOut(condition) &&
       condition.op === "not_in" &&
-      repositoryConditionNames(condition).length < AGENT_REPOSITORIES_LEFT_OUT_MAX,
+      Array.isArray(condition.value) &&
+      condition.value.length < AGENT_REPOSITORIES_LEFT_OUT_MAX,
   );
   if (roomy >= 0) {
     return saved.map((condition, index) =>
       index === roomy
-        ? { ...condition, value: [...repositoryConditionNames(condition), fullName] }
+        ? { ...condition, value: [...(condition.value as unknown[]), fullName] }
         : condition,
     );
   }
@@ -108,15 +112,18 @@ function conditionsLeavingOut(
 
 /**
  * One GitHub event's conditions with a repository put back: it is removed
- * from each exclusion that names it, in place, and an exclusion left empty is
- * dropped. Every other condition, and every other repository, stays as saved.
+ * from each exclusion that names it exactly, in place, and an exclusion left
+ * empty is dropped. Every other condition, and every other saved value, stays
+ * as it is.
  */
 function conditionsPuttingBack(conditions: readonly Condition[], fullName: string): Condition[] {
   return conditions.flatMap((condition) => {
-    const names = leavesOut(condition) ? repositoryConditionNames(condition) : [];
-    if (!names.includes(fullName)) return [{ ...condition }];
-    const rest = names.filter((name) => name !== fullName);
-    return rest.length > 0 ? [{ ...condition, op: "not_in", value: rest }] : [];
+    if (!leavesOut(condition) || !repositoryConditionValues(condition).includes(fullName)) {
+      return [{ ...condition }];
+    }
+    if (!Array.isArray(condition.value)) return [];
+    const rest = condition.value.filter((value) => value !== fullName);
+    return rest.length > 0 ? [{ ...condition, value: rest }] : [];
   });
 }
 
