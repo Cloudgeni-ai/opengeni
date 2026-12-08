@@ -137,11 +137,11 @@ async function row(artifactId: string) {
   return found!;
 }
 
-async function makeDue(artifactId: string) {
+async function makeDue(artifactId: string, always = false) {
   await shared.admin.begin(async (tx) => {
     await tx`SELECT set_config('opengeni.sandbox_recovery_protocol_v2','1',true)`;
     await tx`UPDATE sandbox_checkpoint_artifacts SET delete_after = ${past}
-      WHERE id = ${artifactId} AND delete_after IS NOT NULL`;
+      WHERE id = ${artifactId} AND (${always} OR delete_after IS NOT NULL)`;
   });
 }
 
@@ -375,9 +375,10 @@ test("only the owner resolves fenced checkpoints, by exact binding and named ids
       [other.id, "delete_fenced"],
     ]),
   );
-  // GC never claims or counts as due a reserved checkpoint; the inventory
-  // counts it under its own state.
-  await makeDue(main[0]!.id);
+  // GC never claims or counts as due a reserved checkpoint, even one due by
+  // time; the inventory counts it under its own state.
+  await makeDue(main[0]!.id, true);
+  expect((await row(main[0]!.id)).delete_after).not.toBeNull();
   const [due] = await runtime<{ due: boolean }[]>`
     SELECT opengeni_private.sandbox_checkpoint_artifact_gc_due_v1(60000) AS due`;
   expect(due!.due).toBe(false);
