@@ -447,7 +447,7 @@ from the internet (the VM stacks limited to `allowed_cidrs` can't use it).
    ```
 
 2. Create the app. The quick way, as a workspace admin who also
-   administers the organization: open **Capabilities → Slack** and choose
+   administers the organization: open **Capabilities → Connections → Slack** and choose
    **Create Slack app**. Slack opens with this deployment's manifest filled
    in (or choose **Copy manifest** and paste it under **Create New App → From
    a manifest** on <https://api.slack.com/apps>). By hand, run
@@ -467,8 +467,8 @@ from the internet (the VM stacks limited to `allowed_cidrs` can't use it).
    ```
 
 4. In Slack, open **Event Subscriptions** and choose **Retry** next to the
-   Request URL. Then choose **Set up** on Opengeni's Slack page to install
-   the bot in your Slack workspace. **Create Slack app** goes away once the
+   Request URL. Then choose **Add Slack workspace** on Opengeni's Slack page to
+   install the bot in your Slack workspace. **Create Slack app** goes away once the
    app is set (`OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED`, on in the
    self-host profile).
 
