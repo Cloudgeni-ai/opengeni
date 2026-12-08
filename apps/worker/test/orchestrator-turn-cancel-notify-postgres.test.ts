@@ -232,7 +232,7 @@ describe("turn runner cancel channel", () => {
     }
   }, 60_000);
 
-  test("a turn whose lease renewals keep failing stops locally once its lease ran out", async () => {
+  test("a turn whose lease renewals keep failing stops locally a lease after its lease ran out", async () => {
     if (!shared || !client) return;
     // The runner's own pool, closed under it: every renewal fails from then on.
     const runnerPool = createDb(shared.appUrl, { max: 2, searchPath: shared.schema });
@@ -246,10 +246,12 @@ describe("turn runner cancel channel", () => {
     try {
       const cutAt = Date.now();
       await runnerPool.close();
-      await until(() => cancelled.reason !== undefined, leaseMs + 5_000);
+      await until(() => cancelled.reason !== undefined, 2 * leaseMs + 5_000);
       expect(cancelled.reason).toBe("TIMED_OUT");
-      // Not before the lease the last renewal gave it, and soon after it ran out.
-      expect(cancelled.atMs! - cutAt).toBeLessThan(leaseMs + 2_000);
+      // A failover shorter than about two leases keeps the turn: it stops a
+      // lease after the one its last renewal gave it, not before.
+      expect(cancelled.atMs! - cutAt).toBeGreaterThan(leaseMs);
+      expect(cancelled.atMs! - cutAt).toBeLessThan(2 * leaseMs + 2_000);
       await until(() => runner.runningTurns === 0);
       // The dispatch row still shows the turn running: the sweeper reports it
       // lost once the database lease expires, and the session recovers it.

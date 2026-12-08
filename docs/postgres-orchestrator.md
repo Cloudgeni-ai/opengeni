@@ -186,9 +186,13 @@ Temporal workflow file is unchanged in behaviour.
   (`activity-context.ts`), whose heartbeat renews the lease every 10 s
   (`OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` TTL). A failed renewal is retried
   every second and at once on a LISTEN reconnect. Once renewals have failed
-  for a whole lease (monotonic clock), the worker cancels the turn itself
-  (`TIMED_OUT`, event `turn_lease_expired`) before the sweeper can declare
-  it lost and the session runs it again.
+  for a lease past the last confirmed one (monotonic clock), the worker
+  cancels the turn itself (`TIMED_OUT`, event `turn_lease_expired`). A worker
+  cut off alone is declared lost about one lease after its last renewal and
+  the session runs the turn again, so the two runs overlap for at most a
+  lease; a database failover shorter than about two leases keeps the turn,
+  because the sweeper declares nothing lost until its own process reached
+  the database for a whole lease.
 - **Cancel (TRY_CANCEL).** The loop sets `cancel_requested_at` (fenced on
   its epoch) and sends a hint on `opengeni_orchestrator_cancel`. The owning
   worker re-reads the row and aborts only if the row asks for it (any login

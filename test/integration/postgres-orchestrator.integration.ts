@@ -1215,10 +1215,11 @@ describe("Postgres orchestrator", () => {
           args: [s],
         });
         await waitFor(() => runs === 1);
-        // Out for twice the lease: every turn lease in the database expires.
+        // Out for 1.5 leases: every turn lease in the database expires, but
+        // the worker stops a turn only after two leases without a renewal.
         turnDb.outage = true;
         controlDb.outage = true;
-        await new Promise((resolve) => setTimeout(resolve, 4_000));
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
         const [expired] = await rawRows<{ expired: boolean }>(
           database.db,
           sql`select worker_lease_expires_at < now() as expired from orchestrator_turn_dispatches
