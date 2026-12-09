@@ -4,15 +4,15 @@ Run label `soak-b`, from 2026-12-08 13:16:44 UTC. Same environment as Phase A
 (`RESULTS-soak-temporal-baseline.md`): `rg-opengeni-pgorch-soak`, AKS 3 ×
 D4s_v4 + sandbox pool, flexible server GP D4ds_v5, fake model only.
 
-Status: **in progress** (numbers to 23:30 UTC on 2026-12-08, over three
-heads: 24e6813, 81bbc2b and 4afdcca; the multi-day timers are still
-running). This file is updated as the soak goes on.
+Status: **in progress** (numbers to 08:20 UTC on 2026-12-09, over four
+heads: 24e6813, 81bbc2b, 4afdcca and 603c37a; the multi-day timers are still
+running, the first due 14:30 UTC). This file is updated as the soak goes on.
 
 ## Deployment
 
 | | |
 |---|---|
-| Head | from 13:11: `24e68134a5184fc6f936e809324e7af039ba2e3d`, tag `24e6813`; from 16:19: `81bbc2b85ace2f59cf122ccaffbeeabdac7bb48f`, tag `81bbc2b` (pgorch/postgres-orchestrator; job-start wake fix, schedule DST/catch-up alignment with main #8640, slimming, main d28199fb); from 21:36: **`4afdccaf91272f8eb87344607e43d8fbf846ca23`**, tag `4afdcca` (81bbc2b plus the round-4 review fixes: process registry and move acknowledgement, listed-only peek fence, engine connection pool, new alerts, `1899_orchestrator_processes`) — images `api`, `worker`, `web`, `sandbox` |
+| Head | from 13:11: `24e68134a5184fc6f936e809324e7af039ba2e3d`, tag `24e6813`; from 16:19: `81bbc2b85ace2f59cf122ccaffbeeabdac7bb48f`, tag `81bbc2b` (pgorch/postgres-orchestrator; job-start wake fix, schedule DST/catch-up alignment with main #8640, slimming, main d28199fb); from 21:36: `4afdccaf91272f8eb87344607e43d8fbf846ca23`, tag `4afdcca` (81bbc2b plus the round-4 review fixes: process registry and move acknowledgement, listed-only peek fence, engine connection pool, new alerts, `1899_orchestrator_processes`); from 01:33 on 12-09: **`603c37a919594781c42799085d719094a1948f78`**, tag `603c37a` (parked-timer lookahead, paged settle scan, column-limited grant, `moves_seen`) — images `api`, `worker`, `web`, `sandbox` |
 | Rolled out | 13:11–13:14 UTC with `IMAGE_TAG=24e6813 SOURCE_REF=24e68134a5… deploy/deploy.sh` (rolling, over the Phase A 17d7fec pods, exerciser running); 16:19–16:21 UTC with `IMAGE_TAG=81bbc2b SOURCE_REF=81bbc2b85a… deploy/deploy.sh`, same way; 21:36–21:38 UTC with `IMAGE_TAG=4afdcca SOURCE_REF=4afdccaf91… deploy/deploy.sh`, same way |
 | Mode | `OPENGENI_ORCHESTRATOR` unset (Temporal default), `OPENGENI_ORCHESTRATOR_DRAIN` unset (auto) on every process |
 | Postgres workspaces | `lt-tenant-000` (edf28a66…) and `lt-tenant-001` (dfe17eea…), moved with the PR's `scripts/operator/orchestrator-workspace-engine.ts` (`soak/engine.sh`, run on the build host); the other 6 tenants stay on Temporal |
@@ -46,6 +46,13 @@ running). This file is updated as the soak goes on.
 | 23:22:58 | cycle 5 out on 4afdcca: `lt-tenant-000` → temporal (settled 23:28:26.8) |
 | 23:24–23:28 | document-indexing re-measure on 4afdcca (finding 1) |
 | 23:29:43 | cycle 5 back in on 4afdcca: `lt-tenant-000` → postgres (effective 23:29:51.2, settled 23:52:26.8) |
+| 01:26:32 (12-09) | hand-applied the 603c37a in-place differences of 1898/1899 before the rollout: every 4afdcca pod went unready (finding 10) |
+| 01:33:26–01:36:39 | rolling upgrade 4afdcca → **603c37a** (no new migration files; second rolling restart for the runtime Secret) |
+| 01:46:33 | cycle 7 out on 603c37a: `lt-tenant-001` → temporal (settled 01:51:43.7) |
+| 01:52:05 | cycle 7 back in on 603c37a: `lt-tenant-001` → postgres (effective 01:52:12.7, settled 01:59:13.8) |
+| 01:53:48 | timer re-measure: 24 one-off 90 s `wait.minutes` timers, 12 Postgres (`lt-tenant-000`), 12 Temporal (`lt-tenant-003`) |
+| 02:02:27 | cycle 8 out on 603c37a: `lt-tenant-000` → temporal (settled 02:06:43.7) |
+| 08:24:49 | cycle 8 back in on 603c37a: `lt-tenant-000` → postgres (effective 08:25:01.2) |
 
 ## Moves under load (`engine.move` occurrences)
 
@@ -68,6 +75,10 @@ running turns, open waits, pending human-input requests and active schedules.
 | 22:34:59 | lt-tenant-001 | temporal → postgres (4afdcca) | 7.9 ² | 1,256.8 ³ | – | – | settled |
 | 23:22:58 | lt-tenant-000 | postgres → temporal (4afdcca) | 4.1 | 330.2 | 6, 4, 1, 13 | 5, 4, 1, 13 | settled |
 | 23:29:43 | lt-tenant-000 | temporal → postgres (4afdcca) | 8.2 ² | 1,363.8 ³ | 7, 6, 1, 13 | – | settled |
+| 01:46:33 | lt-tenant-001 | postgres → temporal (603c37a) | 4.2 | 311.5 | 3, 9, 1, 16 | 5, 10, 0, 14 | settled |
+| 01:52:05 | lt-tenant-001 | temporal → postgres (603c37a) | 7.1 ² | 421 after effective (430.9) ⁴ | 4, 10, 0, 14 | 4, 10, 0, 13 | settled |
+| 02:02:27 | lt-tenant-000 | postgres → temporal (603c37a) | 3.8 | 260.9 | 5, 5, 0, 14 | 4, 5, 0, 14 | settled |
+| 08:24:49 | lt-tenant-000 | temporal → postgres (603c37a) | 12.5 ² | 265.2 (253 after effective) | 3, 6, 1, 12 | 9, 5, 2, 12 | settled |
 
 ¹ The local watcher was lost to a restart of the machine running it. The
 last Postgres-owned session flipped at 22:04:33 (`orchestrator_sessions.updated_at`)
@@ -84,6 +95,17 @@ routed to Postgres from `effective_at` (8 s after the move), and nothing was
 lost or doubled; only the moving → settled bookkeeping took longer. The
 settle times come from the in-cluster journal, because the local watchers
 recorded them late or not at all.
+⁴ On 603c37a (paged settle scan, finding 9 fixed) the scan is no longer
+the bound. The last Temporal loops of `lt-tenant-001` at `effective_at`
+belonged to three sessions running 7-minute streamed turns (the existing-chat
+overlap schedules). The last of them, session 0dab145e, ran turn e5f70edb
+from 01:51:43 to 01:58:45; its Temporal run closed at 01:58:45, and the
+sweep beat at 01:59:13 settled the move. The Temporal runs of the other two
+closed at 01:53:10 and 01:55:04. A move in therefore settles one beat after
+the longest turn that was running on Temporal at `effective_at` finishes,
+as documented ("a busy session hands over when idle"). The scan itself took
+at most one or two beats. Work routed to Postgres from `effective_at`
+throughout.
 
 On the move out of `lt-tenant-000` on 4afdcca, `status` printed `left on
 Postgres: 654 sessions, 7 turns, 71 schedules, 4 jobs (3 delayed, the first
@@ -196,16 +218,121 @@ Temporal history 0.26 / 0.33.
 - **Multi-day timers** started before the upgrade are still waiting on both
   engines (`wait.days`, the first due 2026-12-09 14:30).
 
+## 603c37a rollout and checks
+
+Head **`603c37a919594781c42799085d719094a1948f78`**, tag `603c37a`
+(4afdcca plus 13 commits: claim lookahead with one local timer for parked
+waits, finding 7; paged settle scan, finding 9; column-limited runtime
+UPDATE grant in 1898; `moves_seen text[]` in 1899; `status` process
+summary; Engine coverage panel). No new migration files.
+
+- **Hand-applied schema differences** (maintenance connection, 01:26:32,
+  before the rollout; see finding 10 for what this caused):
+  `REVOKE UPDATE ON orchestrator_workspace_engines FROM opengeni_app;
+  GRANT UPDATE (state, effective_at, settled_at, updated_at) ON
+  orchestrator_workspace_engines TO opengeni_app;` and `ALTER TABLE
+  orchestrator_processes ADD COLUMN moves_seen text[] NOT NULL DEFAULT
+  '{}'`. Both now match the edited 1898/1899.
+- **Rollout**: `IMAGE_TAG=603c37a SOURCE_REF=603c37a9… deploy/deploy.sh`,
+  01:33:26–01:36:39, then a second rolling restart for the runtime Secret.
+- **Connections** (`pg_stat_activity`): before, at 01:28 on 4afdcca,
+  `opengeni_app` 72, `opengeni_temporal` 53, admin 21, azuresu 8, other 5
+  (159). During the rollout 196–227, after it 159. Over 01:38–08:20 the
+  average was 160 (max 184).
+- **`status`** now ends with `processes (seen in the last 90 s): api 2
+  (engine running 2), control 2 (engine running 2), turn 3 (engine running
+  3); release 603c37a`. While a move in waits, it lists each laggard with
+  its role, release, drain mode, engine state and "list read N s before the
+  move" (cycle 8: all 7 listed for about 12 s, then effective).
+- **Engine coverage panel metrics**: `opengeni_orchestrator_engine_not_running`
+  0 on every worker pod across 01:38–08:20 (401 samples);
+  `opengeni_orchestrator_unattended_due_sessions` 0 and
+  `coordinator_seen_seconds` 0–17 s (API only, read through the exerciser,
+  finding 8); `postgres_overdue_work` jobs 0 and schedules 0 throughout.
+- **Multi-day timers** still waiting on both engines across the upgrade.
+
+### Parked-timer lateness re-measured (finding 7 fix)
+
+| measure (ms, p50 / p95 / p99) | Postgres | Temporal |
+|---|---|---|
+| product `stage_seconds{stage="timer_lateness"}`, 81bbc2b (16:23–21:36) | 3 / 414 / 852 (≈148) | – |
+| same on 603c37a, 01:38–08:20 (p50 and p95 of 5-minute windows, max) | 3 / 5 | – |
+| same on 603c37a, 24 minutes after the burst (n ≈ 16) | 2.5 / 4.8 / 5.0 | – |
+| human-input expiry lateness (exerciser), 81bbc2b | 416 / 722 / 833 (20) | 90 / 116 / 161 (63) |
+| **human-input expiry lateness, 603c37a (01:38–08:20)** | **50 / 60 / 68 (17)** | 91 / 242 / 327 (116) |
+| answer or expiry → resumed turn, 603c37a | 193 / 294 / 466 (55) | 283 / 987 / 2,035 (369) |
+| 90 s timer burst at 01:53:48, `session.wait.finished` − `deadlineAt` | 4,484 / 7,992 / 8,730 (12) | 3,858 / 8,766 / 8,870 (12) |
+| same burst, wake → turn start | 405 / 712 (12) | 506 / 695 (12) |
+
+The fix works: parked waits now fire within a few ms of their deadline on
+Postgres, and human-input expiry on Postgres is faster than on Temporal.
+The exerciser's `wait.*` timer lateness (`session.wait.finished` against the
+wait's `deadlineAt`) stays at ≈ 3–5 s p50 on **both** engines, as on every
+earlier head (81bbc2b: 2,910 / 8,008 against 3,143 / 8,550 ms). That spread
+is shared and comes from outside the orchestrator stage (the wait tool's
+deadline is stamped when the tool call starts, before the turn ends), so it
+is not an engine difference.
+
+### Per-engine comparison on 603c37a (01:38–08:20 UTC, 402 minutes)
+
+Load offered: 35.7 running turns on average (48 max), 0.52 turn starts/s,
+12,515 turns. In every type, 0 occurrences failed, were lost or ran double
+(`SOAK_RUN=soak-b GROUP=engine soak/report.sh 2026-12-09T01:38:00Z
+2026-12-09T08:20:00Z`).
+
+| metric (ms, p50 / p95 / p99) | postgres (n) | temporal (n) |
+|---|---|---|
+| message → turn start (dispatch) | 263 / 603 / 1,964 (916) | 346 / 766 / 1,768 (6,355) |
+| API accept (send message) | 256 / 490 / 1,197 | 251 / 468 / 1,241 |
+| time to first streamed event | 2,140 / 7,192 / 7,899 | 2,188 / 7,086 / 7,974 |
+| turn start → first model request | 394 / 4,829 / 5,187 | 405 / 4,779 / 5,111 |
+| human-input expiry lateness | 50 / 60 / 68 (17) | 91 / 242 / 327 (116) |
+| answer/expiry → resumed turn | 193 / 294 / 466 (55) | 283 / 987 / 2,035 (369) |
+| wake → turn start (`wait.*`) | 408 / 786 / 2,939 (67) | 493 / 1,040 / 3,360 (390) |
+| cancel → stopped | 288 / 459 / 509 (28) | 650 / 948 / 1,904 (156) |
+| child dispatch | 312 / 548 / 864 (38) | 386 / 794 / 1,757 (194) |
+| child result → parent wake | 417 / 864 / 2,010 | 668 / 1,175 / 2,305 |
+| goal continuation delay | 1,222 / 1,481 / 1,583 (17) | 1,226 / 2,009 / 2,925 (113) |
+| schedule fire delay (all kinds, incl. per-account pacing) | 3,936 / 8,689 / 9,554 (370) | 4,289 / 9,215 / 10,184 (2,544) |
+| one-shot schedule nominal → turn start | 737 / 2,308 / 8,201 (20) | 902 / 2,048 / 7,795 (160) |
+| document index (exerciser) | 50 / 79 / 85 (18) | 96 / 184 / 339 (106) |
+| knowledge index (5 s check granularity) | 6,649 / 12,429 (15) | 6,550 / 13,169 (127) |
+| archive → content archived | 13,937 / 14,576 (17) | 13,278 / 13,522 (88) |
+| restore | 4,515 / 4,972 (17) | 4,511 / 4,949 (88) |
+| recording delete | 6,678 / 6,726 (5) | 6,685 / 6,950 (66) |
+| title | 13,280 / 20,808 (231) | 12,636 / 20,992 (1,385) |
+
+Product stage histogram, Postgres engine (p50 / p95 of 5-minute windows):
+wake → loop 10–18 / 26–78 ms, settle → loop 15–20 / 24 ms (800 ms once),
+dispatch → start 14–18 / 25–153 ms, timer lateness 3 / 5 ms, cancel → stop
+175–375 / 243–488 ms. `loop_to_dispatch` p95 reads 1–3 s in a few 5-minute
+windows: these are the 7-minute overlap-schedule turns on existing chats,
+whose next queued turn waits for the running one by design; the
+exerciser's dispatch p95 (603 ms against 766 ms on Temporal) shows no
+regression. 55 s at 01:38–01:39 is the rollout restart.
+
+Postgres server over the window (1-minute samples): 368 transactions/s (890
+max), 1,509 statements/s, 1,219 KiB/s WAL, 160 connections (184 max), at
+most 6 lock waits at once, `LWLock:LockManager` seen in 17 of 400 samples
+(max 12 at once), 0 deadlocks; Azure Monitor CPU 23 % average (77 % max),
+memory 63 %, IOPS 213 average (1,189 max). CPU per workload (cores, avg /
+max): turn workers 0.61 / 0.99, API 0.17 / 0.25, control workers 0.11 /
+0.23, Temporal history 0.30 / 0.45. Memory max: turn workers 4.4 GiB, control
+2.4 GiB, API 2.1 GiB.
+
 ## Stuck-work checker
 
 Scraped every minute (`opengeni_orchestrator_stuck_work{kind}`,
 `_persistent`, `_oldest_seconds`, `opengeni_orchestrator_stuck_work_total{kind,action}`,
-check age). To 14:30: **no stuck work found and no repair** on any kind
+check age). From 13:17 on 12-08 to 08:29 on 12-09, across all four heads
+(1,153 samples): **no stuck work found and no repair** on any kind
 (job_overdue, job_active_expired, turn_lease_expired, wake_outbox_stalled,
 turn_outcome_unwoken, turn_queued_unpicked, schedule_fire_overdue,
 session_due_unclaimed, session_lease_expired, turn_cancel_unacknowledged);
-both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
-≈ 40 s. The exerciser's own app-database stuck scan also found nothing.
+all 160 `stuck_work_total` series stayed at 0 and `_persistent` never rose.
+Both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
+≈ 40–57 s. The exerciser's own app-database stuck scan (234 samples) also
+found nothing. With no repair, there is nothing to root-cause.
 
 ## Findings
 
@@ -338,6 +465,34 @@ both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
    Possible fixes: page several batches per beat within a time budget, or
    skip idle sessions whose Temporal run was already seen closed.
 
+   **Fixed in 603c37a** (paged settle scan within a 10 s budget per beat,
+   8 `describe()` calls at once, closed runs skipped until their activity
+   changes). Moves in on 603c37a settled 421 s and 253 s after taking
+   effect, bounded by the longest turn still running on Temporal (moves
+   table, note ⁴), not by the scan.
+10. **Upgrade outage from hand-applying an in-place migration edit before
+   the rollout** (test-environment artefact, operator-caused; reported to
+   the lead 01:45, acknowledged). At 01:26:32, before rolling 603c37a, the
+   1898 grant change (table-wide `UPDATE` replaced by the column-limited
+   grant) was applied by hand while the 4afdcca pods were still serving.
+   The 4afdcca runtime posture check (`packages/db/src/runtime-posture.ts`)
+   requires the table-wide grant, so every 4afdcca pod (7) failed readiness
+   with 503 from ≈ 01:26:34 until the 603c37a pods replaced them (≈ 01:34–
+   01:35). For about 7 minutes the API had no endpoints: 74 exerciser
+   occurrences failed with "no session" or "create 0" because their
+   requests never reached the API. They are marked in the soak database
+   with `detail.cause`; the 603c37a per-engine window starts after the
+   rollout (01:38). No session
+   was lost or doubled; work already accepted resumed after the rollout.
+   No real environment ran the old 1898, so this cannot happen outside
+   this test. The lesson for later rounds: roll the pods first and apply
+   hand-made schema or grant differences only after every old pod is gone.
+11. **Fake-model pod restarts** (harness, not product). One of the four
+   fake-model pods exited with code 132 (illegal instruction) at 00:05:49
+   and 07:04:18; Kubernetes restarted it at once and the other three kept
+   serving. No occurrence failed around either restart (0 failed in the
+   01:38–08:20 window, which contains the second one).
+
 ## Cost log
 
 Same resources as Phase A (`RESULTS-soak-temporal-baseline.md`, prices are
@@ -356,7 +511,8 @@ for Phase B.
 | **Total** | | | | **1.44/hour ≈ $34.50/day** |
 
 Spent to 14:30 UTC: ≈ $7.25 (5.0 hours). Since the environment was created
-(≈ 09:30 UTC), to 23:36 UTC: 14.1 hours, ≈ $20.30. Real-model spend: $0.
+(≈ 09:30 UTC), to 23:36 UTC: 14.1 hours, ≈ $20.30; to 08:30 UTC on 12-09:
+23.0 hours, ≈ $33.10. Real-model spend: $0.
 
 ## How to rerun or continue
 
