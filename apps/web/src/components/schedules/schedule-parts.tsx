@@ -40,6 +40,7 @@ import {
   nextRunOf,
   ownerName,
   ownsSchedule,
+  runsAsWorkspace,
   type LastRunState,
 } from "./schedule-model";
 
@@ -290,6 +291,14 @@ export function OwnerValue({
   viewerSubjectId: string;
   size?: "sm" | "md";
 }): ReactNode {
+  // Nobody owns it, so it doesn't run as the viewer either.
+  if (runsAsWorkspace(task)) {
+    return (
+      <span data-runs-as-workspace="" className="text-fg-subtle">
+        The workspace
+      </span>
+    );
+  }
   if (ownsSchedule(task, viewerSubjectId)) {
     return <span className="text-fg-subtle">You</span>;
   }

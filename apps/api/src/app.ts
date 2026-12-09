@@ -2105,6 +2105,8 @@ export function createAppComposition(
           enabled: sessionUsageLimitsProducerEnabled(deps.settings),
         },
         eventTriggers: { enabled: eventTriggersEnabled(deps.settings) },
+        // Clients offer "Runs as: The workspace" only on servers that accept it.
+        scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
           maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,

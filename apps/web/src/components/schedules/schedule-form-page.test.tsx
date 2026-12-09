@@ -19,9 +19,19 @@ let machines: unknown[] = [];
 const updateScheduledTask = mock(
   async (_workspace: string, _id: string, _request: unknown) => task,
 );
+let createdOwner: string | null = null;
+let submitError: unknown;
+const createScheduledTask = mock(
+  async (_workspace: string, _request: unknown) =>
+    ({ ...task, id: "created-task", ownerSubjectId: createdOwner }) as ScheduledTask,
+);
+const deleteScheduledTask = mock(async (_workspace: string, _id: string) => {});
 const client = {
   getScheduledTask: async () => task,
   updateScheduledTask,
+  createScheduledTask,
+  deleteScheduledTask,
+  triggerScheduledTask: async () => ({}),
   getSession: async (_workspace: string, id: string) => chats.find((chat) => chat.id === id)!,
   listSessions: async () => chats,
   listSessionPage: async () => ({ pinned: [], sessions: chats, nextCursor: null }),
@@ -77,7 +87,7 @@ const client = {
 };
 const context = {
   client,
-  clientConfig: { mcpServers: [], defaultSandboxBackend: "none" },
+  clientConfig: { mcpServers: [], defaultSandboxBackend: "none" } as Record<string, unknown>,
   workspaces: [],
   managedSelfContext: null,
   model: "example-model",
@@ -174,7 +184,17 @@ mock.module("@opengeni/react/ui/form-dialog", () => ({
     <>
       {children}
       <p data-disabled-reason>{disabledReason}</p>
-      <button type="button" data-submit disabled={submitDisabled} onClick={() => void onSubmit?.()}>
+      <button
+        type="button"
+        data-submit
+        disabled={submitDisabled}
+        onClick={() =>
+          void onSubmit?.().catch((error: unknown) => {
+            // FormPage shows a refused save above the form.
+            submitError = error;
+          })
+        }
+      >
         Save changes
       </button>
     </>
@@ -210,6 +230,14 @@ type ScheduleFormMode = import("./schedule-form-page").ScheduleFormMode;
 beforeEach(() => {
   document.body.replaceChildren();
   updateScheduledTask.mockClear();
+  createScheduledTask.mockClear();
+  deleteScheduledTask.mockClear();
+  createdOwner = null;
+  submitError = undefined;
+  context.clientConfig = { mcpServers: [], defaultSandboxBackend: "none" };
+  context.accessContext = {
+    workspaceGrants: [{ workspaceId, permissions: ["connections:read"] }],
+  };
   privateAllowed = false;
   defaultVisibility = "workspace";
   machines = [];
@@ -547,6 +575,111 @@ test("a new schedule starts with the organization's default audience; an existin
   const edited = await render();
   expect(audienceOption(edited.container, "Workspace")!.getAttribute("aria-checked")).toBe("true");
   await act(async () => edited.root.unmount());
+});
+
+function runsAsWorkspaceServer() {
+  context.clientConfig = { ...context.clientConfig, scheduledTaskRunAsWorkspace: true };
+  context.accessContext = {
+    workspaceGrants: [{ workspaceId, permissions: ["connections:read", "scheduled_tasks:manage"] }],
+  };
+}
+
+test("a person can make a new automation run as the workspace; it can't be Only me or use their machine", async () => {
+  privateAllowed = true;
+  machines = [
+    {
+      kind: "selfhosted",
+      isSessionGroup: false,
+      scope: "user",
+      sandboxId: "my-laptop",
+      name: "My laptop",
+      state: "online",
+    },
+  ];
+  // An older server: no choice offered.
+  const older = await render({ kind: "create" });
+  expect(older.container.textContent).not.toContain("Runs as");
+  await act(async () => older.root.unmount());
+
+  runsAsWorkspaceServer();
+  createdOwner = null;
+  const { container, root } = await render({ kind: "create" });
+  expect(container.textContent).toContain("Runs as");
+  expect(audienceOption(container, "You")!.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).not.toContain("Uses only workspace connections and secrets.");
+  await act(async () => {
+    audienceOption(container, "Only me")!.click();
+    await flush();
+  });
+  await act(async () => {
+    audienceOption(container, "The workspace")!.click();
+    await flush();
+  });
+  expect(container.textContent).toContain(
+    "Uses only workspace connections and secrets. It can't notify anyone. Anyone who can manage automations can edit it.",
+  );
+  // Choosing it shares the automation and takes Only me away.
+  expect(audienceOption(container, "Workspace")!.getAttribute("aria-checked")).toBe("true");
+  expect(audienceOption(container, "Only me")!.getAttribute("aria-disabled")).toBe("true");
+  // Your own machines aren't offered.
+  expect(container.textContent).not.toContain("My laptop");
+  await act(async () => {
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent === "Edit example message")!
+      .click();
+    await flush();
+  });
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>("[data-submit]")!.click();
+    await flush();
+  });
+  expect(createScheduledTask).toHaveBeenCalledTimes(1);
+  const request = createScheduledTask.mock.calls[0]![1] as Record<string, unknown>;
+  expect(request.runAs).toBe("workspace");
+  expect(request.visibility).toBeUndefined();
+  expect(request.pinnedAccounts).toBeUndefined();
+  expect(deleteScheduledTask).not.toHaveBeenCalled();
+  await act(async () => root.unmount());
+});
+
+test("an automation an older server made owned is removed again instead of running as the person", async () => {
+  runsAsWorkspaceServer();
+  createdOwner = "viewer";
+  const { container, root } = await render({ kind: "create" });
+  await act(async () => {
+    audienceOption(container, "The workspace")!.click();
+    await flush();
+  });
+  await act(async () => {
+    [...container.querySelectorAll("button")]
+      .find((button) => button.textContent === "Edit example message")!
+      .click();
+    await flush();
+  });
+  await act(async () => {
+    container.querySelector<HTMLButtonElement>("[data-submit]")!.click();
+    await flush();
+  });
+  expect(createScheduledTask).toHaveBeenCalledTimes(1);
+  expect(deleteScheduledTask).toHaveBeenCalledWith(workspaceId, "created-task");
+  expect(String(submitError)).toContain("can't make an automation run as the workspace yet");
+  await act(async () => root.unmount());
+});
+
+test("editing shows who an automation runs as, read-only, including an API key's", async () => {
+  runsAsWorkspaceServer();
+  task = { ...task, ownerSubjectId: null } as unknown as ScheduledTask;
+  const ownerless = await render();
+  expect(ownerless.container.querySelector("[data-runs-as-read-only]")?.textContent).toBe(
+    "The workspace",
+  );
+  expect(ownerless.container.querySelector("[data-runs-as]")).toBeNull();
+  await act(async () => ownerless.root.unmount());
+
+  task = { ...task, ownerSubjectId: "viewer" } as ScheduledTask;
+  const own = await render();
+  expect(own.container.querySelector("[data-runs-as-read-only]")?.textContent).toBe("You");
+  await act(async () => own.root.unmount());
 });
 
 const AGENT = "aaaaaaaa-0000-4000-8000-000000000001";

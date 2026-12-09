@@ -1,0 +1,187 @@
+/**
+ * "Runs as: The workspace" (docs/scheduled-task-access.md, Who owns a
+ * schedule). A signed-in person may create a schedule nobody owns, like one an
+ * API key creates: its runs use service authority with workspace connections
+ * and secrets only, nobody can be notified from them, and anyone holding
+ * `scheduled_tasks:manage` may change or run it.
+ *
+ * The person who set it up is kept as the creator's label and in an audit
+ * row, never as an authority subject: the stored creator is a service subject
+ * of the task's own (`scheduledTaskWorkspaceRunSubjectId`), so no scoped
+ * lookup a run makes (machines, Sandbox Environments, personal resource
+ * authority, subscription pools, connector accounts) can resolve anything of
+ * that person's.
+ */
+import {
+  DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  type AccessGrant,
+  type Permission,
+  type ResourceRef,
+  type ScheduledTaskAgentConfig,
+} from "@opengeni/contracts";
+import { recordAuditEvent, type Database } from "@opengeni/db";
+import { HTTPException } from "hono/http-exception";
+import {
+  hasPermission,
+  hasVerifiedOwningUserAuthorization,
+  type AccessGrantAuthorization,
+} from "../access";
+import { personalConnectionDelegationSourceForGrant } from "./personal-connection-delegations";
+
+/**
+ * A signed-in person: the canonical managed cookie session (or a verified
+ * external owning user) or the exact built-in local human. Provenance stamps,
+ * never grant shape; API keys, services, delegated bearers and agent attempts
+ * do not qualify.
+ */
+export function isSignedInSchedulePerson(
+  authorization: AccessGrantAuthorization,
+  workspaceId: string,
+): boolean {
+  const { grant } = authorization;
+  if (grant.workspaceId !== workspaceId) return false;
+  if (
+    authorization.canonicalLocalHumanSession &&
+    authorization.contextIntegrity &&
+    authorization.authenticatedSubjectId === grant.subjectId &&
+    grant.principalKind === "human_session" &&
+    grant.metadata?.delegated !== true &&
+    !grant.serviceInitiator
+  )
+    return true;
+  return (
+    hasVerifiedOwningUserAuthorization(authorization) &&
+    personalConnectionDelegationSourceForGrant(grant).kind === "subject"
+  );
+}
+
+export const SCHEDULED_TASK_WORKSPACE_RUN_AUDIT_ACTION = "scheduled_task.created_as_workspace";
+
+export const SCHEDULED_TASK_WORKSPACE_RUN_AGENT_MESSAGE =
+  "Only a signed-in person can make a schedule run as the workspace. Agents can't choose it.";
+
+/**
+ * The service subject a workspace-run schedule records as its creator. It is
+ * the task's own and names no person, so it never matches anyone's personal
+ * resources.
+ */
+export function scheduledTaskWorkspaceRunSubjectId(taskId: string): string {
+  return `scheduled-task:${taskId}`;
+}
+
+/**
+ * Who may ask for `runAs: "workspace"`: a signed-in person holding
+ * `scheduled_tasks:manage`, or a key or service whose schedules are ownerless
+ * anyway (the choice then changes nothing). Agents and delegated bearers
+ * acting for a person get 403.
+ */
+export function requireScheduledTaskWorkspaceRunAuthor(input: {
+  authorization: AccessGrantAuthorization | undefined;
+  grant: AccessGrant;
+  /** The creator would already be a service with no owner (a key or service). */
+  ownerlessAnyway: boolean;
+}): void {
+  if (!hasPermission(input.grant.permissions, "scheduled_tasks:manage", input.grant.permissionMode))
+    throw new HTTPException(403, {
+      message: "You need permission to manage automations to make one run as the workspace.",
+    });
+  if (input.ownerlessAnyway) return;
+  if (
+    !input.authorization ||
+    input.authorization.grant !== input.grant ||
+    !isSignedInSchedulePerson(input.authorization, input.grant.workspaceId)
+  )
+    throw new HTTPException(403, { message: SCHEDULED_TASK_WORKSPACE_RUN_AGENT_MESSAGE });
+}
+
+const WORKSPACE_RUN = "A schedule that runs as the workspace";
+
+function personalGitHubRepositories(resources: readonly ResourceRef[] | undefined): boolean {
+  return (resources ?? []).some(
+    (resource) => resource.kind === "repository" && resource.connectionType === "github_personal",
+  );
+}
+
+/**
+ * Options that need a person's own authority, refused for a schedule nobody
+ * owns with a 422 that says what to change. Only me audiences and private
+ * chats are refused by the audience rule (`resolveScheduledTaskVisibility`),
+ * personal connector pins by the account check, which resolves no person's
+ * accounts for it, and personal event sources by the trigger check.
+ */
+export function assertScheduledTaskFitsWorkspaceRun(input: {
+  agentConfig: Partial<Pick<ScheduledTaskAgentConfig, "resources" | "memoryScope">>;
+  learningScope?: "workspace" | "personal" | undefined;
+  creatorLocked?: boolean | undefined;
+  /** The requested audience; Only me needs a person to own it. */
+  visibility?: "workspace" | "private" | undefined;
+  /** The chat it posts into is someone's Only me chat. */
+  privateChat?: boolean | undefined;
+}): void {
+  if (input.visibility === "private")
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} is visible to everyone in the workspace; it can't be Only me.`,
+    });
+  if (input.privateChat)
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} can't post into an Only me chat.`,
+    });
+  if (input.creatorLocked)
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} can't be locked to its creator; anyone who can manage automations can change it.`,
+    });
+  if (personalGitHubRepositories(input.agentConfig.resources))
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} opens repositories through the workspace's GitHub app, not Your GitHub.`,
+    });
+  if (input.agentConfig.memoryScope === "user" || input.learningScope === "personal")
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} can't use anyone's personal knowledge or memory.`,
+    });
+}
+
+/** A personal Connected Machine or Sandbox Environment belongs to a person. */
+export function assertWorkspaceRunResourceScope(
+  kind: "machine" | "rig",
+  scope: string | null | undefined,
+): void {
+  if (scope !== "user") return;
+  throw new HTTPException(422, {
+    message:
+      kind === "machine"
+        ? `${WORKSPACE_RUN} can't use a personal Connected Machine. Choose a workspace machine or the managed sandbox.`
+        : `${WORKSPACE_RUN} can't use a personal Sandbox Environment. Choose a workspace one.`,
+  });
+}
+
+/**
+ * Least privilege: a workspace-run schedule's runs never get Opengeni
+ * permissions the person who set it up does not hold. Null when they hold
+ * every default the runs would get anyway, so the runs keep following the
+ * defaults like any other ownerless schedule.
+ */
+export function workspaceRunCreatorPermissions(grant: AccessGrant): Permission[] | null {
+  const held = DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+    hasPermission(grant.permissions, permission, grant.permissionMode),
+  );
+  return held.length === DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.length ? null : held;
+}
+
+/** Who set a workspace-run schedule up, audited in the same transaction. */
+export async function recordScheduledTaskWorkspaceRunCreated(
+  tx: Database,
+  input: { grant: AccessGrant; taskId: string },
+): Promise<void> {
+  await recordAuditEvent(tx, {
+    accountId: input.grant.accountId,
+    workspaceId: input.grant.workspaceId,
+    subjectId: input.grant.subjectId,
+    action: SCHEDULED_TASK_WORKSPACE_RUN_AUDIT_ACTION,
+    targetType: "scheduled_task",
+    targetId: input.taskId,
+    metadata: {
+      runAs: "workspace",
+      principalKind: input.grant.principalKind ?? null,
+    },
+  });
+}

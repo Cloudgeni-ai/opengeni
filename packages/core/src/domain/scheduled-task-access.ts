@@ -62,12 +62,7 @@ import {
 } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import {
-  hasPermission,
-  hasVerifiedOwningUserAuthorization,
-  requirePermission,
-  type AccessGrantAuthorization,
-} from "../access";
+import { hasPermission, requirePermission, type AccessGrantAuthorization } from "../access";
 import type { ObjectStorageDependency } from "../dependencies";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
 import {
@@ -78,6 +73,7 @@ import {
 } from "./personal-connection-delegations";
 import { scheduledTaskRunTools, withWorkspaceDefaultMcpTools } from "./resources";
 import { requireVisibleScheduledTask } from "./scheduled-task-audience";
+import { isSignedInSchedulePerson } from "./scheduled-task-run-as";
 import {
   assertScheduledTaskMutationOwner,
   scheduledConnectionTools,
@@ -391,30 +387,14 @@ export function scheduledTaskAccessSource(
 }
 
 /**
- * A signed-in person: the canonical managed cookie session (or a verified
- * external owning user) or the exact built-in local human. Provenance stamps,
- * never grant shape; API keys, services, delegated bearers and agent attempts
- * do not qualify.
+ * A signed-in person may refresh access; the same provenance rule lets a
+ * person make a schedule run as the workspace (see `isSignedInSchedulePerson`).
  */
 export function isScheduledTaskAccessRefreshHuman(
   authorization: AccessGrantAuthorization,
   workspaceId: string,
 ): boolean {
-  const { grant } = authorization;
-  if (grant.workspaceId !== workspaceId) return false;
-  if (
-    authorization.canonicalLocalHumanSession &&
-    authorization.contextIntegrity &&
-    authorization.authenticatedSubjectId === grant.subjectId &&
-    grant.principalKind === "human_session" &&
-    grant.metadata?.delegated !== true &&
-    !grant.serviceInitiator
-  )
-    return true;
-  return (
-    hasVerifiedOwningUserAuthorization(authorization) &&
-    personalConnectionDelegationSourceForGrant(grant).kind === "subject"
-  );
+  return isSignedInSchedulePerson(authorization, workspaceId);
 }
 
 function scheduledTaskToolsFollowTask(task: Pick<ScheduledTask, "runMode" | "reusableSessionId">) {

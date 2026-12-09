@@ -17051,6 +17051,7 @@
         "$.publicSkillSources": "boolean?",
         "$.remoteImageFetch": "boolean?",
         "$.sandboxFiles": "boolean?",
+        "$.scheduledTaskRunAsWorkspace": "const?=[\"true\"]",
         "$.serverVersion": "string?",
         "$.sessionArchive": "object?",
         "$.sessionArchive.enabled": "const!=[\"true\"]",
@@ -19679,6 +19680,7 @@
         "$|1.pinnedAccounts[]": "ref(McpConnectionAccountSelection)",
         "$|1.pinnedAccountsRequired": "boolean?",
         "$|1.rigId": "string? null",
+        "$|1.runAs": "ref(ScheduledTaskRunAs)?",
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -19923,6 +19925,7 @@
         "$.name": "string!",
         "$.overlapPolicy": "enum?=[\"\\\"allow_concurrent\\\"\",\"\\\"buffer_one\\\"\",\"\\\"skip\\\"\",\"\\\"steer\\\"\"]",
         "$.prompt": "string!",
+        "$.runAs": "ref(ScheduledTaskRunAs)?",
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -31500,6 +31503,14 @@
         "$.serverId": "string!"
       }
     },
+    "ScheduledTaskRunAs": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"creator\\\"\",\"\\\"workspace\\\"\"]"
+      }
+    },
     "ScheduledTaskRunAwaitingHuman": {
       "io": [
         "output"
@@ -41855,6 +41866,7 @@
       "ScheduledTaskPolicyDrift": "type",
       "ScheduledTaskRun": "type",
       "ScheduledTaskRunAccessFailure": "type",
+      "ScheduledTaskRunAs": "type",
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",

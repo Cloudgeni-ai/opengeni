@@ -144,7 +144,7 @@ function useNarrow(): boolean {
 const COLUMNS: RowListColumn[] = [
   { id: "next", label: "Next run", width: 128 },
   { id: "last", label: "Last run", width: 156 },
-  { id: "owner", label: "Owner", width: 112 },
+  { id: "owner", label: "Runs as", width: 112 },
 ];
 
 export function SchedulesListPage({

@@ -103,6 +103,8 @@ import {
   isFinishedOnce,
   nextRunOf,
   ownerName,
+  runsAsWorkspace,
+  scheduleSetUpBy,
   runEventsLabel,
   runTimeLabel,
   scheduleErrorReference,
@@ -437,7 +439,11 @@ export function ScheduleDetailPage({
             chips={<StatusChip task={task} latest={latest} />}
             meta={[
               automationWhenWords(task, eventSources.sources ?? [], clock),
-              perms.own ? "by you" : `by ${ownerName(task)}`,
+              ...(runsAsWorkspace(task)
+                ? scheduleSetUpBy(task)
+                  ? [`by ${scheduleSetUpBy(task)}`]
+                  : []
+                : [perms.own ? "by you" : `by ${ownerName(task)}`]),
             ]}
             actions={
               <>
@@ -1033,7 +1039,7 @@ function ScheduleAside({
           : "Managed sandbox";
   return (
     <DetailAside label={`About ${task.name}`}>
-      <DetailAsideItem label="Owner">
+      <DetailAsideItem label="Runs as">
         <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} size="md" />
       </DetailAsideItem>
       <DetailAsideItem

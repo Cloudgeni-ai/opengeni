@@ -66,6 +66,12 @@ import { t } from "../../lib/console-text";
 import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
 import {
+  canChooseRunsAsWorkspace,
+  confirmCreatedRunsAs,
+  RunsAsField,
+  type ScheduledTaskRunAs,
+} from "../../lib/scheduled-task-run-as";
+import {
   agentTriggerAwaitsSecret,
   agentTriggerCreateRequest,
   agentTriggerRepositoryEvents,
@@ -173,6 +179,15 @@ function AgentTriggerDialogBody({
   const eventTriggers = context.clientConfig?.eventTriggers?.enabled === true;
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const visibility = agent.visibility === "private" ? "private" : "workspace";
+  // An Only me agent's triggers are Only me, so they run as the person.
+  const canRunAsWorkspace =
+    visibility === "workspace" &&
+    canChooseRunsAsWorkspace({
+      clientConfig: context.clientConfig,
+      accessContext: context.accessContext,
+      workspaceId,
+    });
+  const [runAs, setRunAs] = useState<ScheduledTaskRunAs>("creator");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   // The person's sources, with the ones added here.
@@ -489,12 +504,13 @@ function AgentTriggerDialogBody({
           sources: formSources ?? [],
           now,
           chat,
+          runAs: canRunAsWorkspace ? runAs : undefined,
         }),
       );
-      onCreated(created);
+      onCreated(await confirmCreatedRunsAs(client, workspaceId, created, runAs));
       return true;
     } catch (caught) {
-      setError(agentTriggerSaveError(caught, visibility));
+      setError(agentTriggerSaveError(caught, visibility, runAs));
       return false;
     }
   };
@@ -552,6 +568,7 @@ function AgentTriggerDialogBody({
         agentName: agent.name,
         sentence: `${words}${scheduleRepository ? `, on ${scheduleRepository}` : ""}`,
         outcome: "schedule",
+        runAs,
       });
     }
     if (!outcomeSuggestion || !outcome || outcome === "other" || outcome === "schedule") {
@@ -579,6 +596,7 @@ function AgentTriggerDialogBody({
         githubMention: context.githubStatus?.mentionHandle,
       }),
       outcome,
+      runAs,
     });
   })();
   const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
@@ -820,6 +838,15 @@ function AgentTriggerDialogBody({
               setError(null);
             }}
             error={chatIssue}
+          />
+        ) : null}
+        {picked && ready && canRunAsWorkspace ? (
+          <RunsAsField
+            value={runAs}
+            onValueChange={(next) => {
+              setRunAs(next);
+              setError(null);
+            }}
           />
         ) : null}
         {confirmation ? (

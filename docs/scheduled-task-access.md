@@ -166,6 +166,41 @@ the chats it starts are not offered `notify_user`, `notification_withdraw`,
 following the defaults at each turn. An app that wants its users notified
 creates their schedules as them (`asUser`), which makes them the owner.
 
+### Runs as: The workspace
+
+A signed-in person can make an ownerless schedule too, so it keeps running
+after they leave the workspace. On create, `runAs: "workspace"` (default
+`"creator"`) is accepted from the same signed-in people who may refresh
+access (`isSignedInSchedulePerson`: the canonical managed cookie session, a
+verified external owning user, or the built-in local human) when they hold
+`scheduled_tasks:manage`. Agents, delegated bearers and other callers get 403;
+the field is not in the agents' `scheduled_tasks_create` tool. For a key or
+service, whose schedules are ownerless already, it changes nothing. Clients
+offer the choice only when the server's client config has
+`scheduledTaskRunAsWorkspace: true`, and the web app checks that the created
+schedule really has no owner (an older server ignores the field), removing it
+again if not. The choice is made once, at creation.
+
+Such a schedule is ownerless like a key's (`ownerSubjectId` null, service
+authority, workspace connections and secrets only, nobody notified, editable
+by anyone with `scheduled_tasks:manage`). Its creator is a service subject of
+its own, `scheduled-task:<taskId>`, labelled with the person's name, so no
+lookup that falls back to the creator (machines, Sandbox Environments,
+personal resource authority, subscription pools, connector accounts, personal
+knowledge, Your GitHub) can resolve that person's own resources. An
+`audit_events` row (`scheduled_task.created_as_workspace`) records who set it
+up. Its runs never get more Opengeni permissions than that person held: when
+they lack some of the defaults, the held ones are frozen as the task's creator
+policy (`firstPartyMcpPermissions`).
+
+Options that need a person's own authority are refused with 422, at creation
+and when a later edit would add them: Only me, a post into an Only me chat,
+`creatorLocked`, Your GitHub repositories, personal memory or Agent learning,
+a personal Connected Machine or Sandbox Environment, personal connector pins
+(no person's accounts are resolved for it) and private event sources.
+Converting an existing schedule between You and The workspace is not
+supported.
+
 A creator may lock a schedule with `creatorLocked: true` when creating it.
 Only the same creator subject can then change, run or delete it;
 `scheduled_tasks:manage` alone is not enough, and agents always get 403. A
