@@ -52,6 +52,8 @@ function DollarsInput(props: {
 export function CreditAlertForm(props: {
   thresholdMicros: number;
   canManage: boolean;
+  /** The unusual-spend switch; defaults to canManage. */
+  canManageUnusualSpend?: boolean;
   onSave: (thresholdMicros: number) => Promise<number>;
   /** Absent when the server predates the setting; the row is then hidden. */
   unusualSpendEnabled?: boolean | undefined;
@@ -153,7 +155,7 @@ export function CreditAlertForm(props: {
       {props.unusualSpendEnabled !== undefined && props.onSaveUnusualSpend ? (
         <UnusualSpendSwitch
           enabled={props.unusualSpendEnabled}
-          canManage={props.canManage}
+          canManage={props.canManageUnusualSpend ?? props.canManage}
           onSave={props.onSaveUnusualSpend}
         />
       ) : null}
@@ -197,7 +199,9 @@ function UnusualSpendSwitch(props: {
           checked={pendingValue ?? props.enabled}
           pending={pendingValue !== null}
           disabled={!props.canManage}
-          disabledReason={props.canManage ? undefined : "Ask an organization owner to change this."}
+          disabledReason={
+            props.canManage ? undefined : "Ask an organization owner or admin to change this."
+          }
           onCheckedChange={(next) => void toggle(next)}
         />
       }

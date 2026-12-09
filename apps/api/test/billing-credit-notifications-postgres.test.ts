@@ -145,21 +145,63 @@ test("real billing HTTP settings require current organization billing authority 
   const [otherRow] = await fixture!
     .admin`select count(*)::int as n from billing_credit_alert_settings where account_id=${other.accountId} and not unusual_spend_alerts_enabled`;
   expect(otherRow!.n).toBe(0);
-  // Admins read billing alert settings but, like the threshold, can't change the switch.
+  // Admins read billing alert settings and change the unusual-spend switch, as
+  // they change the organization's other settings (an agent acting as them
+  // needs account:admin in its access setting), but not the threshold.
   await fixture!
     .admin`update organization_memberships set role='admin' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
   const adminPermissions = accountPermissionsForOrganizationRole("admin");
+  expect(adminPermissions).not.toContain("billing:manage");
+  const asAdministrator: Permission[] = [...adminPermissions, "account:admin"];
   expect((await call("GET", path, adminPermissions)).status).toBe(200);
+  const switched = await call("PUT", "/v1/billing/alerts", asAdministrator, {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: true,
+  });
+  expect(switched.status).toBe(200);
+  expect(await switched.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: true });
+  for (const body of [
+    { accountId: org.accountId, lowBalanceThresholdMicros: 5_000_000 },
+    {
+      accountId: org.accountId,
+      lowBalanceThresholdMicros: 5_000_000,
+      unusualSpendAlertsEnabled: false,
+    },
+  ])
+    expect((await call("PUT", "/v1/billing/alerts", asAdministrator, body)).status).toBe(403);
+  // Without account:admin in the agent's access setting, the admin's role doesn't count.
   expect(
     (
       await call("PUT", "/v1/billing/alerts", adminPermissions, {
         accountId: org.accountId,
-        unusualSpendAlertsEnabled: true,
+        unusualSpendAlertsEnabled: false,
       })
     ).status,
   ).toBe(403);
+  // An admin of one organization changes nothing in another.
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", asAdministrator, {
+        accountId: other.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  expect(await (await call("GET", path, adminPermissions)).json()).toEqual({
+    ...settings,
+    unusualSpendAlertsEnabled: true,
+  });
+  // A plain member changes neither.
   await fixture!
     .admin`update organization_memberships set role='member' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", asAdministrator, {
+        accountId: org.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
   expect((await call("GET", path, ["billing:read"])).status).toBe(403);
 });
 

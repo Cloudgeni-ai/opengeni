@@ -45,6 +45,8 @@ export function CreditProtectionSettings(props: {
   client: CreditProtectionClient;
   accountId: string;
   canManageAlerts: boolean;
+  /** The unusual-spend switch; defaults to canManageAlerts. */
+  canManageUnusualSpendAlerts?: boolean;
   canManageAutoTopUp: boolean;
   returnUrl: string;
   onNavigate?: (url: string) => void;
@@ -61,6 +63,7 @@ function AlertSettingsSection(props: {
   client: CreditProtectionClient;
   accountId: string;
   canManageAlerts: boolean;
+  canManageUnusualSpendAlerts?: boolean;
 }) {
   const load = useCallback(
     () => props.client.getBillingAlertSettings({ accountId: props.accountId }),
@@ -88,6 +91,9 @@ function AlertSettingsSection(props: {
         <CreditAlertForm
           thresholdMicros={resource.data.lowBalanceThresholdMicros}
           canManage={props.canManageAlerts && !resource.denied}
+          canManageUnusualSpend={
+            (props.canManageUnusualSpendAlerts ?? props.canManageAlerts) && !resource.denied
+          }
           onSave={async (lowBalanceThresholdMicros) =>
             (await saveAlerts({ lowBalanceThresholdMicros })).lowBalanceThresholdMicros
           }

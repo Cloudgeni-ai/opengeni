@@ -189,6 +189,7 @@ export function OrgSettingsRoute({
     organizationAdministratorSession,
     canReadBilling,
     canManageBilling,
+    canManageUnusualSpendAlerts,
     canManageAutomaticTopUp,
     canManageOrganizationApiKeys,
     canManageOwnerLevelApiKeys,
@@ -733,6 +734,7 @@ export function OrgSettingsRoute({
                 identity={adminIdentity}
                 canReadBilling={canReadBilling}
                 canManageBilling={canManageBilling}
+                canManageUnusualSpendAlerts={canManageUnusualSpendAlerts}
                 canManageAutomaticTopUp={canManageAutomaticTopUp}
                 budgetWorkspaceId={workspace}
               />
