@@ -597,7 +597,8 @@ describe("approval strip layout", () => {
     expect(value.bottom).toBeLessThanOrEqual(space.bottom + 1);
     expect(layout.box(details).left).toBe(layout.box(subject).left);
     expectPinned(screen);
-    await actRun(() => (details?.parentElement as HTMLElement).click());
+    const detailsButton = root.querySelector<HTMLElement>('[aria-label="Details"]');
+    await actRun(() => detailsButton!.click());
     expect(root.querySelector('[aria-label="Back to review"]')).not.toBeNull();
     expect(preview().getAttribute("data-lines")).toBe("6");
     expect(root.textContent).toContain("someone@example.test");
