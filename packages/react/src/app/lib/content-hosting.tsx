@@ -3,6 +3,7 @@ export {
   configureContentHosting,
   contentHosting,
   displayImageSrc,
+  setImageProxyAvailable,
   setImageProxyTicket,
   useDisplayImageSrc,
   type ContentHostingConfig,

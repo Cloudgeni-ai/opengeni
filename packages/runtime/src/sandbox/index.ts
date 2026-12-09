@@ -259,6 +259,8 @@ export {
 export {
   ensureModalRegistryImage,
   deleteModalCheckpointSnapshot,
+  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+  ModalCheckpointBindingFencedError,
   inspectModalSandboxLifecycle,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,

@@ -4,6 +4,14 @@ To install Opengeni for your team on one VM or your own Kubernetes cluster,
 start with the short [self-hosting guide](self-hosting.md). This document is
 the full reference.
 
+Planning a self-hosted install? [Self-host requirements](../docs-site/guides/self-host-requirements.mdx)
+(published at <https://docs.opengeni.ai/guides/self-host-requirements>) lists what
+an operator provides, resource requests, every outbound connection with the
+setting that avoids it, inbound endpoints, features that are off by default,
+and the limits of the in-cluster OpenSandbox backend. A change to a default-on
+network call, an outbound host, or one of those defaults updates that page in
+the same change.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -72,9 +80,9 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931)
 
-Both migrations are rolling. Routines the migration owner owns run as the
+All four migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
 for tables, views and types unless the routine's `search_path` lists `pg_temp`
 last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
@@ -87,6 +95,19 @@ which resolve names with their caller's path. Signatures, grants, owners,
 settings and results do not change. A routine whose installed body differs
 from what the migration expects is left alone with a warning; check the
 migration log for `left alone`.
+
+`1931_owner_routines_catalog_path_temp_last.sql` (rolling) then sets those 27
+routines to `search_path = pg_catalog, pg_temp`, keeping their other settings.
+Readiness accepts that path from @opengeni/db 6.46.0 (the release with 1866),
+so 1931 is rolling only from 6.46.0 or later; an install upgrading from 6.45.1
+or older applies it in a maintenance window, because its old pods fail
+readiness once 1931 commits. It also appends `pg_temp` to any other routine
+the migration owner owns in the data schema or an `opengeni_` schema that
+still pins a path without it, so an install where 1866 left one alone gets a
+second pass. On an install whose data schema is `public` this includes any
+function there that the migration owner owns and that pins a path. After it,
+every owner routine that pins a path lists `pg_temp` last. It too logs
+`left alone` for a routine it skips.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine
@@ -1993,12 +2014,78 @@ outside `local`; provider-linking, allowlists and paused sign-up gates remain in
 force. Password reset and invitation delivery still need an email provider;
 this setting does not remove production email-provider configuration requirements.
 
+### Email delivery over SMTP
+
+Every email Opengeni sends (sign-up verification, password reset, organization
+invitations, sign-in method notices, account deletion confirmation, credit
+notices and published-app abuse notices) goes through one provider, chosen by
+`OPENGENI_MANAGED_EMAIL_DELIVERY`: `resend` (the default), `ses` (Amazon
+SES, see [Email](self-hosting.md#email)), `smtp`, or `disabled`. With `smtp` the API sends through your own SMTP relay and no
+message leaves for a third-party email service. Nothing about the Resend path
+changes unless you select `smtp`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `OPENGENI_MANAGED_EMAIL_DELIVERY` | `resend` | Set to `smtp`. |
+| `OPENGENI_SMTP_HOST` | required | Hostname or IP address of the relay, without scheme, port or brackets. |
+| `OPENGENI_SMTP_PORT` | by TLS mode | `465` for `implicit`, `587` for `starttls`, `25` for `none`. |
+| `OPENGENI_SMTP_TLS_MODE` | `starttls` | `implicit`: TLS from the first byte. `starttls`: the session must upgrade with STARTTLS before anything else is sent, and a relay that does not offer it is refused. `none`: never encrypted. |
+| `OPENGENI_SMTP_ALLOW_PLAINTEXT` | `false` | Must be `true` to use `none`, and is refused with any other mode. |
+| `OPENGENI_SMTP_TLS_VERIFY` | `true` | Verify the relay's certificate and name. `false` encrypts without authenticating the relay and logs a warning at startup. |
+| `OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64` | unset | Base64 of a PEM CA certificate or bundle (`base64 -w0 ca.pem`) for a relay behind a private CA. When set, it is the only authority trusted for the relay, and only for the SMTP connection; unset, the runtime's bundled public roots apply. |
+| `OPENGENI_SMTP_USERNAME`, `OPENGENI_SMTP_PASSWORD` | unset | Set both or neither. The password is a secret: with Helm it goes in the runtime Secret, never in values. It is refused with `none`, because credentials are never sent unencrypted, and it is never logged or stored. |
+| `OPENGENI_EMAIL_FROM` | required | `Name <local@domain>` or `local@domain`, a sender your relay accepts. The built-in default sender is refused. Its address is also the SMTP envelope sender. |
+| `OPENGENI_SMTP_CONNECT_TIMEOUT_MS` | `10000` | Connecting: DNS, TCP, the greeting and the TLS upgrade (1000-60000). |
+| `OPENGENI_SMTP_SOCKET_TIMEOUT_MS` | `30000` | Longest silence tolerated after connecting (1000-60000). |
+| `OPENGENI_SMTP_SEND_TIMEOUT_MS` | `60000` | One whole delivery (5000-90000). It stays below the two-minute invitation delivery claim. |
+
+All of it is validated at startup. `OPENGENI_RESEND_API_KEY` must be unset in
+`smtp` mode, and setting any `OPENGENI_SMTP_*` value without selecting `smtp`
+fails the boot, so a relay that was configured but not selected never falls
+back to Resend unnoticed. The API opens one connection per message and keeps
+no pool. With Helm, put the non-secret settings under `config` and
+`OPENGENI_SMTP_PASSWORD` in the runtime Secret; the API is the only process
+that sends, so the relay must be reachable from the API pods.
+
+SMTP has no idempotency key: a relay cannot tell a retry from a new message.
+The outcome of each send is therefore mapped conservatively:
+
+| What happened | State | Retry |
+| --- | --- | --- |
+| The relay answered the complete message with 2xx. | `sent` | |
+| No message byte left Opengeni: the connection, TLS upgrade, certificate, login, sender, recipient or `DATA` command was refused (4xx or 5xx), the connection was lost, or a timeout struck first. | `failed` | Safe: the relay never had the message. |
+| The relay took the complete message and answered it with 4xx or 5xx. | `failed` | Safe: the relay declined it. A 4xx reply means "not accepted now", so it is a refusal, not an ambiguity. |
+| Message bytes left, and no reply to the message came back: the connection was lost, a timeout struck, or the reply was unreadable. | `outcome_unknown` | Never by the server. The relay may have queued it. |
+
+Because there is no key retention window, an `outcome_unknown` invitation is
+`reconciliation_required` at once: People & invitations offers no retry.
+Find the message in the relay's log by its `Message-ID`, which the API logs
+with the `ManagedEmailDeliveryError` (`emailMessageId`, in the form
+`<og.<40 hex>@<sender domain>>`). It is the same for every attempt of one
+delivery, so a receiving system that deduplicates by `Message-ID` also
+collapses a copy. If the relay delivered it, nothing more is needed: the
+invited person's link works. If it did not, revoke the invitation and create a
+new one. A `failed` invitation can be sent again from its row, including after
+you correct the relay settings; changing `OPENGENI_EMAIL_FROM` between attempts
+is refused, as with Resend. An invitation whose delivery was first attempted
+under one provider cannot be retried under the other after you switch between
+Resend and SMTP: revoke it and create a new one.
+
+The other emails follow the same rule through their own ledgers. A sign-in
+method notice and a credit notice are attempted once over SMTP and not
+repeated, whatever the outcome. An account deletion confirmation is retried
+after a refusal, and an ambiguous send ends that step instead of being
+repeated. Verification and password reset emails are sent once per request;
+the person asks again. With Resend these notices keep their existing retries,
+which its idempotency key makes safe.
+
 ### Durable invited-user email delivery (0351)
 
 Migration 0351 is rolling and additive. Before inviting users, configure
-`OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`; production managed-mode
-configuration validation requires the provider key unless
-`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. The default sender,
+`OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`, or an SMTP relay (see
+[Email delivery over SMTP](#email-delivery-over-smtp)); production managed-mode
+configuration validation requires the Resend key unless
+`OPENGENI_MANAGED_EMAIL_DELIVERY` is `ses`, `smtp` or `disabled`. The default sender,
 `Opengeni <auth@mail.opengeni.ai>`, works only on a Resend account that has
 verified that domain, so a deployment with its own key must set
 `OPENGENI_EMAIL_FROM` to a sender on a domain verified in its account; the API
@@ -2105,7 +2192,10 @@ the exact delivery id, provider scope/key, bearer digest, effective
 `OPENGENI_EMAIL_FROM`, and frozen safe payload. When the fence closes the state
 becomes `reconciliation_required`: inspect Resend/provider history and do not
 resend. A retry that fails before provider I/O cannot downgrade an older
-unresolved outcome to an ordinary failure.
+unresolved outcome to an ordinary failure. SMTP keeps no idempotency key, so
+its adapter declares an unkeyed scope with zero retention: the fence is closed
+from the start, an ambiguous SMTP outcome is `reconciliation_required`
+immediately, and only a clear refusal is offered again.
 The delivery also freezes its setup-link transport at first preparation.
 Changing the deployment default later does not change retries. For rolling rows
 prepared by an older API, the new API derives both link forms and selects only
@@ -2133,7 +2223,11 @@ a stable non-secret scope that changes with provider, provider account, or
 idempotency policy, and a conservative integer retention in seconds. API
 composition validates this metadata before accepting invitations. Changing the
 scope while an outcome is unresolved is intentionally refused and requires
-operator reconciliation.
+operator reconciliation. A transport whose provider keeps no idempotency key
+at all, as plain SMTP does, declares `idempotency.unkeyed: true` with zero
+retention: an ambiguous send is then never repeated by any ledger. Zero
+retention without `unkeyed` means the transport cannot send, and a sign-in
+method notice is then left unclaimed for a later provider.
 
 Repository onboarding readiness is proven by the curated `onboarding` CI lane,
 which uses a bounded process-local transport and writes only safe screenshots
@@ -2144,7 +2238,8 @@ configured, that staging has received a message, or that production is ready.
 
 Provider and environment acceptance are separate, ordered gates:
 
-1. configure `OPENGENI_RESEND_API_KEY`, `OPENGENI_EMAIL_FROM`,
+1. configure `OPENGENI_RESEND_API_KEY` (or the SMTP relay settings and
+   `OPENGENI_SMTP_PASSWORD`), `OPENGENI_EMAIL_FROM`,
    `OPENGENI_PUBLIC_BASE_URL`, and `OPENGENI_BETTER_AUTH_SECRET` through the
    environment's secret authority, never repository files or evidence;
 2. in an explicitly authorized non-production environment, send an invitation
@@ -2662,6 +2757,9 @@ token, which an `<img>` cannot send, so it fetches a short-lived signed ticket
 from `GET /v1/image-proxy/ticket` and appends it to proxy URLs; tickets are
 signed with a key derived from the Better Auth secret (or the delegation or
 integration state secret), and without one the ticket route answers 404.
+A deployment that allows no requests to hosts it did not configure turns the
+proxy off with `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false`; see
+[Outbound lookups](#outbound-lookups).
 
 Stock chat visualizations make no third-party browser request: their
 stylesheet and helper libraries (Floating UI and Lucide, at versions pinned in
@@ -4230,7 +4328,7 @@ The runtime secret must provide values such as:
   - Creating an additional organization records the signup network and applies its rate limit (HTTP 429) like a first signup (migration 1484), and a person who owns or administers a held or denied organization that has not paid starts the new one held. Each such hold is released on its own.
   - Rollout: an older release rejects unknown plan-limit fields, so set the new fields in `OPENGENI_SANDBOX_PLAN_LIMITS_JSON` only after this release runs everywhere. The defaults are `runningBoxesPerOrganization` 2, `runningBoxesPerPerson` 2, `boxSecondsPerOrganizationPerDay` 43200, `boxSecondsPerPersonPerDay` 43200 `idleDrainAllHolders` true and `cardTrialBoxSeconds` 600 for `free`, `new` and `none` (viewer-only 2/1 for `free`, 1/1 for `new` and `none`), and 0 for every count in `restricted`. `none` is bounded like Free rather than closed because a new self-serve organization has no plan row until subscription maintenance enrolls it.
 - `OPENGENI_AUTH_REQUIRED=true` and `OPENGENI_ACCESS_KEY` only when using the optional deployment shared-key boundary
-- `OPENGENI_BETTER_AUTH_SECRET`, trusted origins, public base URL, Resend key, and delegation secret when `OPENGENI_PRODUCT_ACCESS_MODE=managed`
+- `OPENGENI_BETTER_AUTH_SECRET`, trusted origins, public base URL, Resend key (or an SMTP relay: `OPENGENI_MANAGED_EMAIL_DELIVERY=smtp`, `OPENGENI_SMTP_HOST`, `OPENGENI_EMAIL_FROM` and, when the relay wants a login, `OPENGENI_SMTP_USERNAME` with the secret `OPENGENI_SMTP_PASSWORD`; see [Email delivery over SMTP](#email-delivery-over-smtp)), and delegation secret when `OPENGENI_PRODUCT_ACCESS_MODE=managed`
 - optional paired `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET` and `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET` for managed social sign-in
 - optional `OPENGENI_HEEDEO_PUBLISHABLE_KEY` (`pk_...`) and `OPENGENI_HEEDEO_SECRET_KEY` (`sk_...`, a private runtime secret: put it in the runtime Secret like `OPENGENI_SIGNUP_CHALLENGE_SECRET_KEY`, never in Helm values) on the API for Heedeo signup scoring, plus optional `OPENGENI_HEEDEO_API_URL` (default `https://app.heedeo.com`), `OPENGENI_HEEDEO_SCRIPT_URL` (default `https://heedeo.dev/i.js`) and `OPENGENI_HEEDEO_TIMEOUT_MS` (default 1500, clamped to 100–5000). Nothing happens until an operator also sets the mode; see [`signup-abuse-protection.md` § Heedeo shadow scoring](signup-abuse-protection.md#heedeo-shadow-scoring).
 - `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` (base64, exactly 32 bytes; generate with `openssl rand -base64 32`) for hosted vault values (and other encrypted connection material); required when `OPENGENI_PRODUCT_ACCESS_MODE=managed` outside local/test, optional otherwise (hosted vault writes and reference resolution fail with `encryption_key_missing` until it is set). See `docs/secrets.md`.
@@ -4706,10 +4804,20 @@ and credential renewal and refuse unsigned requests.
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`,
    `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY` and
    `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY`. With `generatedSecrets.enabled`
-   the chart adds them before anything starts. Otherwise the render fails and
-   names the missing keys. If the artifact outbox dispatcher reads a separate
+   the chart adds them before anything starts. Otherwise an upgrade never
+   fails for lack of them, and the `helm upgrade` notes name what is missing:
+   without the three passwords every component stays on the shared `control`
+   login (now restricted); without the xkey pair or the signing key the
+   release stops at step 2. The next upgrade after you add them moves on. The
+   render fails, naming the keys, on a fresh install, when the release already
+   uses what a key enables, when a setting below is forced on, or when the
+   shared `control` login is missing too. Renders without cluster access can't
+   see the Secret, so there the keys must exist before the first sync. A
+   setting turned off (`xkey: false`, `controlSignatures: false`) needs no key.
+   If the artifact outbox dispatcher reads a separate
    `artifactOutboxDispatcher.credentialsSecret`, put
-   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value. The
+   `OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD` there too, with the same value;
+   until it is there, components stay on the shared login. The
    setting `artifactOutboxDispatcher.natsControlPasswordSecretKey` is now
    `natsPasswordSecretKey`; remove the old one from your values.
 2. `helm upgrade`. NATS restarts with the component users and keeps the shared
@@ -4718,17 +4826,20 @@ and credential renewal and refuse unsigned requests.
    older pods keep working until they are replaced. `xkey` and signature
    enforcement stay off.
 3. When that rollout has finished (`kubectl rollout status` for the API,
-   worker, worker-turns and artifact outbox dispatcher Deployments),
-   `helm upgrade` again with the same values. The chart sees that every client
-   runs this release, drops the shared login, turns on `xkey` and tells agents
+   worker, worker-turns and artifact outbox dispatcher Deployments, and no
+   older pod still terminating), `helm upgrade` again with the same values.
+   The chart sees that every client pod runs this release, drops the shared
+   login, turns on `xkey` and tells agents
    to enforce signatures; machines pick up the key at their next credential
    renewal or enrollment. Later upgrades stay in this state.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
    runtime Secret.
 
-The chart decides between steps 2 and 3 by looking up the live Deployments
-(`nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and
-`selfhosted.controlSignatures`, all `auto`). Renders without cluster access
+The chart decides between steps 2 and 3 by looking up the live Deployments,
+their pods and the runtime Secret (`nats.authCallout.legacyControlUser`,
+`nats.authCallout.xkey` and `selfhosted.controlSignatures`, all `auto`), so
+the identity running `helm upgrade` needs to get Secrets and Deployments and
+list Pods in the namespace. Renders without cluster access
 (`helm template`, Argo CD, Flux with offline rendering) look like a fresh
 install, so set `legacyControlUser: true`, `xkey: false` and
 `controlSignatures: false` for the first sync and, after it has rolled out,
@@ -4906,6 +5017,81 @@ machine for themselves; a machine for the whole workspace needs
 Client SDKs surface the machine dashboard and enrollment flow through the
 `@opengeni/react/machines` subpath, and target a session at a specific machine
 with `CreateSessionRequest.targetSandboxId` (plus an optional `workingDir`).
+
+## Outbound lookups
+
+Apart from the services you configure (model providers, connectors, the
+sandbox backend, object storage, email, billing, analytics), the API and the
+workers make these requests to hosts you did not configure by default. Each
+has a switch, so a deployment with a closed egress list can turn them off
+instead of leaving them to fail:
+
+| Lookup | Host | When | Turn off with |
+| --- | --- | --- | --- |
+| Public Skill search | `skills.sh` | A person browses or searches Skills in Capabilities, an agent calls `skill_search` with scope `all` or `catalog`, or a client calls `GET /v1/workspaces/:workspaceId/skills/search` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
+| Public Skill preview, import and repository sync | `api.github.com`, `skills.sh` | A person previews or installs a Skill from a URL, a Plugin with a Skill component is previewed or installed, an agent calls `skill_install` with a URL, or an outside agent calls `skills_sync` with `direction: "repository"` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
+| Images for the console | Any public HTTPS host | The console shows an image from outside its allowed origins through `GET /v1/image-proxy` (a picture a chat links to, a model or Plugin logo, a connector's site icon), shows the icon of a link someone added to the sidebar, or stores the icon a custom MCP server advertises when it is connected | `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` |
+
+Both switches default to `true`, are validated at boot, and need no migration
+or restart order: set them in the chart's `config:` map (or the deploy
+environment, which every generated stack plan passes through: the Terraform
+profiles into `runtime.env`, `local-kubernetes` and `single-node-kubernetes` as
+Helm `config.` values) and roll the API and the workers.
+
+With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
+`api.github.com` is contacted for Skills, by the API or by a worker:
+
+- The search, preview and install routes answer `404` with "Public Skill
+  search and import are turned off on this deployment", as does previewing or
+  installing a Plugin that has a Skill component.
+- `/v1/config/client` reports `publicSkillSources: false`, and the web app
+  hides the skills.sh catalog, the "From a URL" import and the Skill choice
+  in the import dialog.
+- The agent tool `skill_search` still searches installed Skills and says that
+  public search is off (with scope `catalog`, which skips installed Skills, it
+  says no search ran and points to scope `installed`); `skill_install` refuses a URL and still installs a
+  built-in library entry (`library:<id>`); `skills_sync` refuses
+  `direction: "repository"` and still uploads and pulls.
+- Skills written or uploaded directly, the built-in library, and Skills already
+  installed keep working. An installed Skill that came from a public source
+  stays installed; updating it from its source is refused, and the web app
+  does not offer that update.
+- `OPENGENI_SKILL_IMPORT_GITHUB_TOKEN` is then unused.
+
+With `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` the API fetches no image from
+another host:
+
+- `GET /v1/image-proxy` answers `404` without fetching, and so does the
+  sidebar link icon route. `/v1/config/client` reports `remoteImageFetch:
+  false`, and the web app then does not ask for those images at all.
+- The console's Content-Security-Policy is unchanged, so the browser does not
+  load those images from their own hosts either: nobody contacts the image's
+  host. A picture a chat links to shows as its alternative text, a logo falls
+  back to the monogram, and a sidebar link keeps its default icon. Images from
+  object storage, uploaded files, generated images and the catalog's stored
+  logos are served by the deployment itself and are unaffected.
+- A console page served without the web server's content-hosting settings
+  (the Vite dev server, a static host) has no image proxy and no such policy,
+  so the web app enforces it itself: it loads only same-origin, inline
+  (`data:`/`blob:`) and API-origin images and shows the same fallbacks for the
+  rest.
+- A custom MCP server's icon is stored only when the server sent it inline (a
+  `data:` URI); an icon it names by URL is not requested.
+
+The proxy exists so the console can keep a strict image policy (exact origins
+only) and still show such images: the API fetches them with no cookies or
+referrer, refuses private addresses, and serves them inert. Turning it off
+removes the images, not the protection.
+
+Other requests to fixed public hosts are described where their feature is:
+the [breached-password check](#breached-password-check)
+(`api.pwnedpasswords.com`, `OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK`),
+[desktop app distribution](#desktop-app-distribution) (the newest desktop
+release on the `OPENGENI_AGENT_RELEASES_BASE_URL` host, unless
+`OPENGENI_DESKTOP_STABLE_VERSION` pins one), the Connected Machine agent
+release check on the same host, and the catalog import job's logo downloads
+(off by default, `catalogImport.skipLogos`). A Plugin manifest, a custom MCP
+server and an API integration are fetched from the address the person enters.
 
 ## Security Boundary
 
@@ -5394,6 +5580,38 @@ It supports:
 - Existing Temporal endpoint when `temporal.mode = "external"`.
 - Managed Azure Blob storage when `object_storage.mode = "managed"` and `object_storage.api = "azure-blob"`.
 - Existing Azure Blob or S3-compatible object storage through runtime secrets.
+- Optional private networking (`private_networking`, off by default): a created
+  or existing virtual network, AKS nodes in it, a private AKS API server, and
+  private endpoints with private DNS zones for managed PostgreSQL, the storage
+  account, Key Vault, and the registry.
+
+With `private_networking` on, each service keeps its public endpoint until its
+`public_network_access_enabled` is set to `false`. PostgreSQL uses a private
+endpoint, not a delegated subnet, so an existing managed server moves to
+private access in place. An existing AKS cluster cannot move to another
+network or to a private API server without being replaced; add the private
+endpoints only (`aks.nodes_in_virtual_network = false`) or migrate to a new
+cluster. A public endpoint can only be closed when the cluster reaches the
+private endpoints: nodes in the virtual network, or an existing network the
+operator confirms with `aks.cluster_reaches_existing_network = true`. With the
+nodes in the network it must also resolve the service's private zone: a zone
+the module links, or an existing zone the operator confirms with
+`private_dns_zones.resolution_confirmed = true`. A link on an existing network
+counts only when that network uses Azure-provided DNS and the cluster is new;
+with custom DNS servers, or on an existing cluster whose running nodes may
+still use earlier DNS settings, the operator confirms resolution the same way
+(custom DNS servers must forward each service's public zone, such as
+`postgres.database.azure.com`, to an Azure resolver that sees the private
+zone).
+Closing the storage public endpoint breaks every client of signed Blob URLs
+outside the network: browsers, Modal and other remote sandbox backends that
+download file resources and workspace archives, and Connected Machines. It is
+safe only with OpenSandbox in the same cluster (or another sandbox backend
+inside the network). Egress still leaves through the cluster's public load
+balancer; routing it through Azure Firewall is not modelled. The mode is
+tested against a mocked provider and has not been applied to a real
+subscription from this repository. See
+"Private networking" in `deploy/terraform/azure/README.md`.
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can
 upload files to signed Blob URLs without per-application registration.

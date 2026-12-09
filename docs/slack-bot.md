@@ -792,15 +792,43 @@ person IDs. During a rolling deploy a server on the previous release refuses a
 person's ID, both when preparing and when sending a message prepared by the new
 release, and the new release posts a direct message under an operation ID derived
 from its `messageId`, so the previous release never replays it either; a direct
-message is never redirected or exposed. A reply in the
-bot's direct-message thread is not routed back to the
-sending chat today; a top-level direct message to the bot still starts the
-person's own chat.
+message is never redirected or exposed. A top-level direct message to the bot
+still starts the person's own chat.
+
+A reply in the thread of a direct message a chat sent reaches that chat as a new
+message, whether or not it mentions the bot; it never starts a chat of its own,
+and a thread that already has its own Slack chat keeps it. A message shortcut on
+a message there takes its usual path. Only the person the
+message went to can reply into it, and only under
+the checks any Slack message continuing a chat passes: a linked Slack identity
+(otherwise the reply gets a prompt to link it and then resend the reply), access to the chat's workspace with
+`sessions:control`, the chat's own rules (an Only-me or private-Slack chat takes
+messages only from its owner, an open agent's chat only as the agent), and, for a
+chat in a workspace the bot is shared with, a share that is still active. A
+refused reply gets one line in the thread saying it couldn't be added. Images the
+person attaches are imported like other Slack attachments and follow the chat's
+audience: private to them in their own Slack-private chat, visible to the
+workspace in a workspace-shared chat, and private to its owner in an Only-me
+chat. Sending records the bot's conversation and thread in
+`slack_bot_direct_messages` (migration `1922`); a reply into an existing thread
+records it only when the same chat holds that thread. Slack can show the message
+before the send records its thread; a reply arriving in between waits for the
+record through the inbox's retries (about 15 seconds) and is then handled
+normally. A server on the previous
+release drops a plain reply, as before; given a reply that mentions the bot, it
+starts the person's own chat, which then keeps the thread.
+
+The read tools (`slack_bot_channel_history`, `slack_bot_thread_replies`,
+`slack_bot_list_files`, `slack_bot_file_info`, `slack_bot_file_content`) read a
+`D…` direct message only when the chat started there. A chat reads the thread of
+a direct message it sent with `slack_bot_thread_replies`, passing the person's
+user ID and the thread timestamp; the result names the person, never the `D…`
+conversation. Channels are unaffected.
 
 Where a person can answer, `slack_bot_send_prepared_message` follows the person's
 own Slack send permission: when their Slack connection's `slack_send_message` is
 set to Ask first, the bot send opens the ordinary tool approval request showing
-the channel ID (or "Direct message to" and the person's user ID), the
+the channel ID (or "Direct message to" with the person's name and user ID), the
 thread for a reply, and the message text; when it is blocked,
 the bot send is blocked too. If that permission cannot be read, the send asks.
 With no chosen permission, or no personal Slack account on the turn, the send

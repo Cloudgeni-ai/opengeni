@@ -10,7 +10,9 @@ import {
   configureContentHosting,
   contentHosting,
   displayImageSrc,
+  setImageProxyAvailable,
   setImageProxyTicket,
+  UNAVAILABLE_IMAGE_SRC,
 } from "../src/lib/content-hosting";
 import { htmlFrameHostSrc, useHtmlFrameHost } from "../src/components/artifacts/html-frame-host";
 import { PublishedHtmlArtifactFrame } from "../src/components/artifacts/published-html-artifact-frame";
@@ -62,6 +64,106 @@ test("a page signed in with a bearer token adds its image proxy ticket", () => {
   );
   setImageProxyTicket(null);
   expect(contentHosting().imageProxy?.ticket).toBeUndefined();
+});
+
+test("where the deployment turned its image proxy off, other sites' images are not requested", () => {
+  const page = "https://app.example.com";
+  configureContentHosting(proxy);
+  setImageProxyAvailable(false);
+  expect(contentHosting().imageProxy?.unavailable).toBe(true);
+  // Neither the proxy nor the image's own site is named: nothing is requested.
+  expect(displayImageSrc("https://elsewhere.example/a.png", contentHosting(), page)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+  expect(UNAVAILABLE_IMAGE_SRC.startsWith("data:")).toBe(true);
+  // What the page loads directly still loads.
+  for (const direct of [
+    "https://acct.blob.core.windows.net/c/a.png?sig=1",
+    "https://app.example.com/v1/workspaces/ws/files/a.png",
+    "/v1/workspaces/ws/files/a.png",
+    "data:image/png;base64,AAAA",
+  ]) {
+    expect(displayImageSrc(direct, contentHosting(), page)).toBe(direct);
+  }
+  // A ticket change keeps it off; turning it back on restores the proxy.
+  setImageProxyTicket("t1");
+  expect(contentHosting().imageProxy?.unavailable).toBe(true);
+  setImageProxyAvailable(true);
+  expect(contentHosting().imageProxy?.unavailable).toBeUndefined();
+  expect(displayImageSrc("https://elsewhere.example/a.png", contentHosting(), page)).toContain(
+    "/v1/image-proxy?url=",
+  );
+});
+
+test("a page without an image proxy still requests no other site's images once the deployment turned fetching off", () => {
+  const page = "http://localhost:3000";
+  const api = "http://127.0.0.1:8000";
+  const external = "https://elsewhere.example/a.png";
+  // Fetching on (or not yet known): the page loads every image itself.
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
+  setImageProxyAvailable(true, [api]);
+  expect(contentHosting().remoteImagesUnavailable).toBeUndefined();
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
+
+  setImageProxyAvailable(false, [api]);
+  expect(contentHosting().imageProxy).toBeUndefined();
+  expect(contentHosting().remoteImagesUnavailable).toEqual({ directOrigins: [api] });
+  for (const blocked of [
+    external,
+    "http://elsewhere.example/a.png",
+    "https://api.example.com/x.png",
+  ]) {
+    expect(displayImageSrc(blocked, contentHosting(), page)).toBe(UNAVAILABLE_IMAGE_SRC);
+  }
+  // Same-origin, inline, relative and the named API origin still load as given.
+  for (const allowed of [
+    `${page}/assets/logo.svg`,
+    `${api}/v1/workspaces/ws/files/a.png`,
+    "/v1/workspaces/ws/files/a.png",
+    "data:image/png;base64,AAAA",
+    "blob:http://localhost:3000/1234",
+  ]) {
+    expect(displayImageSrc(allowed, contentHosting(), page)).toBe(allowed);
+  }
+
+  setImageProxyAvailable(true, [api]);
+  expect(contentHosting().remoteImagesUnavailable).toBeUndefined();
+  expect(displayImageSrc(external, contentHosting(), page)).toBe(external);
+});
+
+test("relative image addresses are judged by where the page resolves them", () => {
+  const page = "https://app.example.com";
+  configureContentHosting(proxy);
+  // Protocol-relative reaches another site: proxied, never requested as given.
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), page)).toBe(
+    `/v1/image-proxy?url=${encodeURIComponent("https://elsewhere.example/a.png")}`,
+  );
+  // Same-origin relative paths load as given.
+  for (const relative of ["/assets/a.png", "a.png", "../b.png", "//app.example.com/c.png"]) {
+    expect(displayImageSrc(relative, contentHosting(), page)).toBe(relative);
+  }
+  setImageProxyAvailable(false);
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), page)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+
+  // A page without a proxy, with fetching off: the same holds.
+  configureContentHosting({});
+  setImageProxyAvailable(false, ["http://127.0.0.1:8000"]);
+  const local = "http://localhost:3000";
+  expect(displayImageSrc("//elsewhere.example/a.png", contentHosting(), local)).toBe(
+    UNAVAILABLE_IMAGE_SRC,
+  );
+  expect(displayImageSrc("//127.0.0.1:8000/v1/a.png", contentHosting(), local)).toBe(
+    "//127.0.0.1:8000/v1/a.png",
+  );
+  for (const relative of ["/assets/logo.svg", "logo.svg", "//localhost:3000/x.png"]) {
+    expect(displayImageSrc(relative, contentHosting(), local)).toBe(relative);
+  }
+  // A base URL on another site moves a plain relative path there too.
+  expect(
+    displayImageSrc("logo.svg", contentHosting(), local, "https://cdn.elsewhere.example/app/"),
+  ).toBe(UNAVAILABLE_IMAGE_SRC);
 });
 
 test("the frame host address names the embedding page as its parent", () => {

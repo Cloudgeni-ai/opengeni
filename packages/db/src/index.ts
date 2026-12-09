@@ -129,6 +129,7 @@ import {
   readOrganizationCodexUsage,
 } from "./organization-codex-usage";
 export * from "./organization-slack-bots";
+export * from "./slack-bot-direct-messages";
 export * from "./slack-agents";
 export * from "./agents";
 export * from "./organization-agent-runtime";
@@ -71054,6 +71055,8 @@ export type SandboxCheckpointArtifactState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
+  | "delete_reserved"
   | "deleted";
 
 export type SandboxCheckpointArtifactRegistration = {
@@ -71253,6 +71256,19 @@ export async function registerSandboxCheckpointArtifact(
           }
           if (
             input.registrationIdentity === "provider_object" &&
+            (row.state === "delete_fenced" || row.state === "delete_reserved")
+          ) {
+            // A fenced or reserved checkpoint leaves that state only through
+            // the owner's resolve routine, so an object an operator is
+            // deleting can never be revived into a live checkpoint. The owner
+            // requeues a fenced one when this deployment owns the binding
+            // again.
+            throw new SandboxCheckpointArtifactRegistrationConflictError(
+              "Modal checkpoint object is fenced until its owner resolves it",
+            );
+          }
+          if (
+            input.registrationIdentity === "provider_object" &&
             (row.state === "delete_pending" || row.state === "delete_failed")
           ) {
             await scopedDb.execute(sql`
@@ -71261,6 +71277,7 @@ export async function registerSandboxCheckpointArtifact(
                 delete_after = null,
                 delete_claim_id = null,
                 delete_claimed_at = null,
+                delete_fence_refusals = 0,
                 last_delete_error = null,
                 updated_at = now()
               where id = ${row.id}
@@ -71430,6 +71447,8 @@ export const SANDBOX_CHECKPOINT_ARTIFACT_STATES = [
   "delete_pending",
   "deleting",
   "delete_failed",
+  "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const satisfies readonly SandboxCheckpointArtifactState[];
 
@@ -72534,7 +72553,8 @@ async function foldWorkspaceArchiveOntoLease(
     const published = await scopedDb.execute<{ id: string }>(sql`
       update sandbox_checkpoint_artifacts set
         state = 'current', published_at = coalesce(published_at, now()),
-        delete_after = null, last_delete_error = null, updated_at = now()
+        delete_after = null, delete_fence_refusals = 0, last_delete_error = null,
+        updated_at = now()
       where id = ${input.checkpointArtifactId}::uuid
         and state in ('candidate', 'delete_pending', 'delete_failed')
       returning id

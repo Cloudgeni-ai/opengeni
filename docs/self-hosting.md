@@ -315,6 +315,12 @@ until you request production access in the SES console. Optional:
 ARN to the policy's resources), and `OPENGENI_SES_ENDPOINT_URL` for a VPC
 endpoint.
 
+**Your own SMTP relay.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: smtp`,
+`OPENGENI_SMTP_HOST` and `OPENGENI_EMAIL_FROM` in `config`, and add
+`OPENGENI_SMTP_PASSWORD` (when the relay needs one) to the Secret. See
+[Email delivery over SMTP](deployment.md#email-delivery-over-smtp) for the TLS
+and port settings.
+
 **Resend.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: resend` and
 `OPENGENI_EMAIL_FROM` (a sender on a domain verified in Resend) and
 `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"` in `config`, and

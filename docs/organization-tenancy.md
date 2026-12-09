@@ -1227,7 +1227,13 @@ blindly retried by the server. Each transport declares a conservative key-
 retention guarantee. The prepare boundary persists the resulting absolute safe-
 until fence, and an ambiguous retry cannot extend it. Resend declares its
 documented 24-hour retention; another injected transport supplies its own bound
-scope and retention. Once the durable fence expires, `retryState` becomes
+scope and retention. Plain SMTP has no idempotency key, so its adapter declares
+the constant unkeyed scope `smtp-v1-unkeyed` with zero retention
+(`idempotency.unkeyed`): the fence is closed from the first provider boundary,
+an ambiguous SMTP outcome is `reconciliation_required` at once, and only a
+clear refusal, where the relay definitely did not accept the message, is
+offered again. Its scope names the policy rather than the relay, because no
+later attempt depends on which relay took an earlier one. Once the durable fence expires, `retryState` becomes
 `reconciliation_required`, the API rejects a new send, and People & invitations
 instructs an administrator to reconcile provider state instead of offering a
 retry. Every allowed retry appends an attempt and preserves the delivery id,
@@ -1247,7 +1253,10 @@ path. An exact expired pre-provider claim becomes `failed`; an expired
 provider-started claim becomes `outcome_unknown`. Neither can remain a hidden
 permanent `pending` row.
 
-`OPENGENI_RESEND_API_KEY` selects the standalone Resend adapter, while embedded
+`OPENGENI_RESEND_API_KEY` selects the standalone Resend adapter and
+`OPENGENI_MANAGED_EMAIL_DELIVERY=smtp` the standalone SMTP adapter
+(`apps/api/src/auth/managed-email-smtp.ts`; settings and the outcome mapping
+are in `docs/deployment.md`, "Email delivery over SMTP"), while embedded
 hosts may inject another provider-neutral `ManagedEmailTransport`. An injected
 transport must declare a bounded sender, a stable non-secret idempotency scope
 that identifies provider/account/policy, and an integer retention guarantee;
@@ -1255,7 +1264,8 @@ composition rejects malformed metadata before any invitation can commit.
 Local/test mode uses a process-local capture transport whose entries are count-
 and TTL-bounded and one-time readable; it has no route, database, disk, or log
 surface. Production managed-mode configuration validation still requires a
-provider key; the injectable seam does not relax that deployment preflight.
+provider (the Resend key or a validated SMTP relay); the injectable seam does
+not relax that deployment preflight.
 
 Because the bearer is derived from the invitation id, the URL and signing
 configuration (`OPENGENI_PUBLIC_BASE_URL` and

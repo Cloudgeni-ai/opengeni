@@ -3916,6 +3916,49 @@ export const slackInteractionProgressDeliveries = pgTable(
   }),
 );
 
+// A direct message an agent sent to a person as the Slack bot (migration
+// 1922). A HOME row, with the bot connection; the sending chat may live in
+// another workspace sharing the bot. The person's name is captured when the
+// message is prepared; the conversation and thread once it is posted.
+export const slackBotDirectMessages = pgTable(
+  "slack_bot_direct_messages",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id").primaryKey(),
+    sessionWorkspaceId: uuid("session_workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    slackUserName: text("slack_user_name"),
+    slackChannelId: text("slack_channel_id"),
+    slackThreadTs: text("slack_thread_ts"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "slack_bot_direct_messages_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "slack_bot_direct_messages_session_fk",
+      columns: [table.sessionWorkspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+    thread: index("slack_bot_direct_messages_thread_idx")
+      .on(table.connectionId, table.slackChannelId, table.slackThreadTs)
+      .where(sql`${table.slackChannelId} is not null`),
+    sessionIndex: index("slack_bot_direct_messages_session_idx").on(
+      table.sessionWorkspaceId,
+      table.sessionId,
+    ),
+  }),
+);
+
 // Durable provider-operation identity for Opengeni Slack bot posts. The
 // server-owned durable operation UUID is also Slack's client_msg_id. `pending` is
 // safe to send, `provider_started` and `outcome_unknown` require provider read
@@ -11038,6 +11081,8 @@ export const sandboxCheckpointArtifactStateValues = [
   "delete_pending",
   "deleting",
   "delete_failed",
+  "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const;
 
@@ -11078,6 +11123,10 @@ export const sandboxCheckpointArtifacts = pgTable(
       .default("candidate"),
     deleteAfter: timestamp("delete_after", { withTimezone: true }),
     deleteAttempts: integer("delete_attempts").notNull().default(0),
+    /** Consecutive deletions the credential fence refused (migration 1934). */
+    deleteFenceRefusals: integer("delete_fence_refusals").notNull().default(0),
+    /** The operator's reservation of a delete_reserved artifact (migration 1934). */
+    deleteReservation: uuid("delete_reservation"),
     deleteClaimId: uuid("delete_claim_id"),
     deleteClaimedAt: timestamp("delete_claimed_at", { withTimezone: true }),
     lastDeleteError: text("last_delete_error"),
@@ -11150,7 +11199,7 @@ export const sandboxCheckpointArtifacts = pgTable(
       "sandbox_checkpoint_artifacts_state_check",
       sql`${table.state} in (
         'candidate', 'current', 'previous', 'delete_pending',
-        'deleting', 'delete_failed', 'deleted'
+        'deleting', 'delete_failed', 'delete_fenced', 'delete_reserved', 'deleted'
       )`,
     ),
     deleteClaimValid: check(

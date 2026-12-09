@@ -363,6 +363,37 @@ export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
 ];
 
+/** Operator switches for outbound requests to hosts the operator did not
+ * configure (both default on in @opengeni/config): public Skill search and
+ * import (skills.sh, api.github.com), read by the API and the workers, and the
+ * API's image fetches for the console (image proxy, sidebar link icons, custom
+ * MCP server icons). valueEnv passthroughs emitted only when set, so an unset
+ * deploy env leaves the defaults. See docs/deployment.md "Outbound lookups". */
+export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+  "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+];
+
+/** Profiles without Terraform deploy reviewed Helm values files and never
+ * render runtime.env, so they forward a set outbound-fetch switch as a Helm
+ * `config.` value instead. The value is normalized to `true`/`false` (the
+ * spellings @opengeni/config accepts) so the generated command stays a plain
+ * literal; anything else stops the plan instead of reaching the boot check. */
+function outboundFetchHelmValueArgs(env: Record<string, string | undefined>): string {
+  let args = "";
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === "") continue;
+    const normalized = raw.trim().toLowerCase();
+    let value: "true" | "false";
+    if (["true", "1", "yes", "y", "on"].includes(normalized)) value = "true";
+    else if (["false", "0", "no", "n", "off"].includes(normalized)) value = "false";
+    else throw new Error(`${key} must be true or false, got ${JSON.stringify(raw)}`);
+    args += ` --set-string config.${key}=${value}`;
+  }
+  return args;
+}
+
 /** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
 function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
   if (env.OPENGENI_OPENAI_API_KEY || !env.OPENGENI_BEDROCK_REGION) return true;
@@ -1702,7 +1733,9 @@ export function requiredRuntimeEnvVars(
         ? ["OPENGENI_MANAGED_EMAIL_DELIVERY"]
         : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "ses"
           ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SES_REGION", "OPENGENI_EMAIL_FROM"]
-          : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
+          : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+            ? ["OPENGENI_MANAGED_EMAIL_DELIVERY", "OPENGENI_SMTP_HOST", "OPENGENI_EMAIL_FROM"]
+            : ["OPENGENI_RESEND_API_KEY", "OPENGENI_EMAIL_FROM"]),
       "OPENGENI_GITHUB_APP_ID",
       "OPENGENI_GITHUB_CLIENT_ID",
       "OPENGENI_GITHUB_CLIENT_SECRET",
@@ -1946,6 +1979,7 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "Azure Key Vault",
       "Azure Blob container",
       "optional Azure Database for PostgreSQL",
+      "optional virtual network, private endpoints, and private DNS zones",
     );
   } else if (contract.runtime.cloud === "aws" && contract.profile === "aws-managed") {
     out.unshift(
@@ -2073,6 +2107,7 @@ function deployCommands(
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const drainUpgradeCommand =
       `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values} ` +
       `${HELM_APPLICATION_DRAIN_ARGS} --wait --timeout 10m`;
@@ -2089,7 +2124,7 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   if (contract.profile === "local-kubernetes") {
@@ -2100,6 +2135,7 @@ function deployCommands(
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const namespace = contract.runtime.namespace ?? "opengeni-local";
     const release = contract.runtime.releaseName;
     const values = helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml";
@@ -2124,7 +2160,7 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   const commands: string[] = [
@@ -2785,13 +2821,22 @@ function runtimeEnvValues(
                   valueEnv("OPENGENI_SES_ENDPOINT_URL", env.OPENGENI_SES_ENDPOINT_URL),
                   valueEnv("OPENGENI_SES_CONFIGURATION_SET", env.OPENGENI_SES_CONFIGURATION_SET),
                 ]
-              : [
-                  requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
-                  valueEnv(
-                    "OPENGENI_EMAIL_FROM",
-                    env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
-                  ),
-                ]),
+              : env.OPENGENI_MANAGED_EMAIL_DELIVERY === "smtp"
+                ? [
+                    // The operator's own relay: no Resend key, and no built-in
+                    // sender, because only the operator knows what it accepts.
+                    valueEnv("OPENGENI_MANAGED_EMAIL_DELIVERY", "smtp"),
+                    requiredEnv("OPENGENI_SMTP_HOST", env.OPENGENI_SMTP_HOST),
+                    requiredEnv("OPENGENI_EMAIL_FROM", env.OPENGENI_EMAIL_FROM),
+                    ...MANAGED_EMAIL_SMTP_OPTIONAL_ENV.map((key) => valueEnv(key, env[key])),
+                  ]
+                : [
+                    requiredEnv("OPENGENI_RESEND_API_KEY", env.OPENGENI_RESEND_API_KEY),
+                    valueEnv(
+                      "OPENGENI_EMAIL_FROM",
+                      env.OPENGENI_EMAIL_FROM ?? "Opengeni <auth@mail.opengeni.ai>",
+                    ),
+                  ]),
           valueEnv(
             "OPENGENI_GITHUB_APP_MANIFEST_BASE_URL",
             env.OPENGENI_GITHUB_APP_MANIFEST_BASE_URL ?? publicBaseUrl,
@@ -3130,6 +3175,9 @@ function runtimeEnvValues(
   for (const key of BEDROCK_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
 
   return dedupeRuntimeEnv(entries);
 }
@@ -3164,6 +3212,20 @@ function platformRuntimeEnv(contract: DeploymentContract, key: string): string |
 function requiredEnv(key: string, value: string | undefined): RuntimeEnvEntry {
   return { key, value: nonEmpty(value), required: true };
 }
+
+/** Everything about the SMTP relay except its required host. */
+const MANAGED_EMAIL_SMTP_OPTIONAL_ENV = [
+  "OPENGENI_SMTP_PORT",
+  "OPENGENI_SMTP_TLS_MODE",
+  "OPENGENI_SMTP_ALLOW_PLAINTEXT",
+  "OPENGENI_SMTP_TLS_VERIFY",
+  "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64",
+  "OPENGENI_SMTP_USERNAME",
+  "OPENGENI_SMTP_PASSWORD",
+  "OPENGENI_SMTP_CONNECT_TIMEOUT_MS",
+  "OPENGENI_SMTP_SOCKET_TIMEOUT_MS",
+  "OPENGENI_SMTP_SEND_TIMEOUT_MS",
+] as const;
 
 const MANAGED_AUTH_APPLE_ENV = [
   "OPENGENI_MANAGED_AUTH_APPLE_CLIENT_ID",

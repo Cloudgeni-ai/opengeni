@@ -397,6 +397,7 @@ async fn cycle(agent: &Agent, id: &str, deepest: LevelName, cycles: u32) {
     let id: Id = id.parse().unwrap();
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 2,
@@ -516,6 +517,7 @@ async fn a_guest_whose_memory_is_not_kept_boots_afresh_with_its_files() {
     let id: Id = "00000000-0000-4000-8000-0000000000b9".parse().unwrap();
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 2,
@@ -607,6 +609,7 @@ async fn survive_restart(lab: &Path, name: &str, deepest: LevelName, store: Opti
     let agent = Process::start(lab, name, UID, store, RECORD_FOR).await;
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 2,
@@ -757,6 +760,7 @@ async fn a_paged_guest_frozen_at_restart_is_taken_back_later() {
     let agent = Process::start(&lab, &name, UID, store, RECORD_FOR).await;
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 2,
@@ -951,6 +955,7 @@ async fn a_guest_whose_pager_died_boots_afresh() {
     let agent = Process::start(&lab, &name, UID, store, RECORD_LONG).await;
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         image: None,
         vcpus: 2,
@@ -1103,6 +1108,7 @@ async fn a_checkpoint_of_a_running_guest_boots_it_on_another_host_with_its_files
     .await;
     let config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: 2,
         memory_mib: 512,
@@ -1392,6 +1398,7 @@ async fn a_resized_sandbox_keeps_its_files_and_its_programs_only_on_the_same_mac
     .await;
     let mut config = SandboxConfig {
         disk_mib: None,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: 1,
         memory_mib: 512,
