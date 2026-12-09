@@ -1,3 +1,4 @@
+import { withoutProviderCitationHandlesInEventPayload } from "@opengeni/contracts/provider-citation-handles";
 import { siteRuntimeForwardedResponse } from "./runtime";
 
 /**
@@ -130,7 +131,12 @@ export function siteSessionEventProjection(
   )
     projected.clientEventId = source.clientEventId;
   const payload: Record<string, unknown> = {};
-  const body = options.payload === "none" ? null : record(source.payload);
+  // Events stored before citation handles left the written text may still
+  // hold them; a viewer never gets them.
+  const body =
+    options.payload === "none"
+      ? null
+      : record(withoutProviderCitationHandlesInEventPayload(type, source.payload));
   if (body) {
     for (const [name, rule] of Object.entries(fields))
       if (Object.hasOwn(body, name) && allowedField(rule, body[name])) payload[name] = body[name];

@@ -1003,6 +1003,21 @@ describe("App-safe session events", () => {
   };
   const envelopeKeys = ["id", "sessionId", "sequence", "occurredAt", "type", "turnId", "payload"];
 
+  test("an answer stored with web-search citation handles reaches a viewer without them", () => {
+    // The bytes of a handle as a Codex model wrote it, from a stored answer.
+    const handle = Buffer.from(
+      "ee888063697465ee88827475726e32313132383373656172636830ee8881",
+      "hex",
+    ).toString("utf8");
+    const message = siteSessionEventProjection({
+      ...base,
+      sequence: 4,
+      type: "agent.message.completed",
+      payload: { text: `It applies from 1 July. ${handle}`, messageId: "msg_1" },
+    });
+    expect(message?.payload).toEqual({ text: "It applies from 1 July.", messageId: "msg_1" });
+  });
+
   test("keeps message text and tool names, never tool arguments, outputs or internal ids", () => {
     const longText = "word ".repeat(2000);
     const message = siteSessionEventProjection({

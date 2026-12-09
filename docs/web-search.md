@@ -170,6 +170,36 @@ not page facts. Azure supplies result snippets only for reasoning searches, not
 page bodies. A completed hosted-call status alone is not proof of usable results.
 See the [Azure web-search contract](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/web-search).
 
+### Citation handles in Codex answers
+
+OpenAI models that search through a Codex or ChatGPT subscription can end a
+sentence with a private-use citation handle: U+E200, `cite` (or `filecite`),
+one or more U+E202-separated references such as `turn0search3` or
+`turn2view0`, then U+E201. The responses carry nothing that maps a reference
+to a page: the message has no URL annotations and the search calls hold only
+their queries. Shown as written, a reader sees `citeturn0search3`.
+
+Model history keeps the handles byte for byte, so later requests repeat the
+provider's output exactly (prompt cache, and a Responses WebSocket connection
+continues a response only when its output comes back unchanged). Opengeni's own
+record of the answer drops them where it is written
+(`packages/contracts/src/provider-citation-handles.ts`):
+
+- Streamed `agent.message.delta` text passes through
+  `ProviderCitationHandleDeltaFilter` in the turn's stream. A handle split
+  across fragments is held until it closes, together with the spaces before
+  it, so joined deltas never show part of one.
+- A completed message's `text` and a completed turn's `output` and `reply`
+  are written without handles (`withoutProviderCitationHandlesInEventPayload`,
+  applied by the session-event writers' `withBoundSessionEventPayloads`), so
+  live subscribers, the API, SDK integrations, apps and Slack get clean text.
+- Events stored before that still hold them. The chat timeline (web and React
+  Native), copied text, share links, App viewers, the inbox, push, Teams and
+  Slack remove them when they show an answer.
+
+Agents that read another session's events (`session_events`, `session_wait`,
+a worker's final answer) see the clean text too.
+
 ## Tools
 
 `web_search {query, maxResults?}` returns at most 10 results (default 5). Each
