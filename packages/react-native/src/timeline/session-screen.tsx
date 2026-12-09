@@ -334,8 +334,9 @@ function SessionScreenBody({
   // it is answered.
   const [approvalsFolded, setApprovalsFolded] = useApprovalStripCollapse(approvals);
   // With the full client, each approval card reads the server's saved review
-  // of its action after any review of the host's own: a Code Mode request
-  // carries no inline arguments, so without it the card can't say what it does.
+  // of its action after any review of the host's own: a large Code Mode
+  // request carries no inline arguments, so without it the card can't say
+  // what it does.
   const reviewWorkspaceId = controller.workspaceId;
   const reviewSessionId = controller.sessionId;
   const approvalReviews = useMemo<ApprovalStripProps["loadReview"]>(() => {
