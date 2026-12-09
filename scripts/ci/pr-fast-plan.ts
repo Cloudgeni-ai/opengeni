@@ -53,6 +53,25 @@ export const PR_DIRECT_TEST_FAN_IN = 5;
 export const PR_DIRECT_UNIT_CAP = 40;
 export const PR_DIRECT_UNIT_SECONDS = 120;
 /**
+ * A changed shared module, such as an access index or a route file, that
+ * at most this many unchanged unit test files depend on directly has all of
+ * them run in PR CI's sharded "PR shared-module tests" job, beside the fast
+ * checks, unless the fast selection already runs them. In the fast job's
+ * ranked sample they tie with the module's hundreds of indirect dependents,
+ * so a broken direct test went unselected (#8591). The database client,
+ * test settings and other mega-hubs (hundreds of direct tests) stay with
+ * the sample and Batch.
+ */
+export const PR_SHARED_TEST_FAN_IN = 80;
+/**
+ * Estimated seconds (estimatedUnitSeconds) per shared-module shard, and at
+ * most this many shards; tests over the cap are deferred to Batch, the most
+ * widely shared module's first. Sized so a shard finishes before the fast
+ * checks usually do.
+ */
+export const PR_SHARED_SHARD_SECONDS = 100;
+export const PR_SHARED_SHARD_CAP = 6;
+/**
  * Estimated seconds one unit file adds to the fast job's unit step, by how
  * run-unit-shard.ts runs it. From Batch CI's per-file times (Batch CI run
  * 46811840630, 4,756 files): an ordinary file averaged 1.6–2.1 s and a real
@@ -133,6 +152,11 @@ export type PrSelectionSignals = {
    * PR_DIRECT_TEST_FAN_IN or fewer pins the test.
    */
   directTestFanIn?: (path: string) => number | undefined;
+  /**
+   * For each changed non-test file, the unchanged unit test files depending
+   * on it directly (changedTestDependents), for the shared-module tests.
+   */
+  directTestDependents?: ReadonlyMap<string, readonly string[]>;
 };
 
 /**
@@ -799,7 +823,12 @@ export function prSelectionSignals(
     const manifestOwned = changeDistances(graph, manifestReachRoots(graph, manifests));
     const composition = importClosure(graph, PR_PROMPT_COMPOSITION);
     const promptChanged = plan.changedFiles.some((path) => composition.has(path));
-    const directTestFanIn = changedTestFanIn(graph, plan.changedFiles, discoverTestFiles().unit);
+    const directTestDependents = changedTestDependents(
+      graph,
+      plan.changedFiles,
+      discoverTestFiles().unit,
+    );
+    const directTestFanIn = changedTestFanIn(graph, directTestDependents);
     const text = diff ?? (plan.base && plan.head ? gitDiff(plan.base, plan.head) : "");
     const scores = mentionScores(
       [...plan.unitTests, ...plan.e2eTests],
@@ -820,6 +849,7 @@ export function prSelectionSignals(
         promptChanged,
         manifestDistance: (path) => manifestOwned.get(path),
         directTestFanIn,
+        directTestDependents,
       },
     };
   } catch (error) {
@@ -831,33 +861,108 @@ export function prSelectionSignals(
 }
 
 /**
- * For each test, the fewest unit test files (`unitTests`, the repository's
- * unit inventory) depending directly on any changed file it depends on
- * directly; undefined when it depends on no changed file directly
- * (signals.directTestFanIn). Changed files are not counted, so a PR adding
- * tests for a module does not push its existing tests out.
+ * For each changed non-test file, the unit test files (`unitTests`, the
+ * repository's unit inventory) that depend on it directly, in path order.
+ * Changed files are not counted, so a PR adding tests for a module does not
+ * push its existing tests out.
  */
-export function changedTestFanIn(
+export function changedTestDependents(
   graph: Pick<FileDependencyGraph, "dependencies">,
   changedFiles: readonly string[],
   unitTests: readonly string[],
-): (path: string) => number | undefined {
+): Map<string, string[]> {
   const changed = new Set(changedFiles);
   const targets = new Set(changedFiles.filter((path) => !TEST_FILE.test(path)));
-  const tests = new Map<string, number>();
-  for (const from of unitTests) {
+  const tests = new Map<string, string[]>();
+  for (const from of [...new Set(unitTests)].sort()) {
     if (changed.has(from)) continue;
     for (const target of graph.dependencies.get(from) ?? []) {
-      if (targets.has(target)) tests.set(target, (tests.get(target) ?? 0) + 1);
+      if (!targets.has(target)) continue;
+      const list = tests.get(target);
+      if (list) list.push(from);
+      else tests.set(target, [from]);
     }
   }
+  return tests;
+}
+
+/**
+ * For each test, the fewest unit test files depending directly on any
+ * changed file it depends on directly (changedTestDependents); undefined
+ * when it depends on no changed file directly (signals.directTestFanIn).
+ */
+export function changedTestFanIn(
+  graph: Pick<FileDependencyGraph, "dependencies">,
+  dependents: ReadonlyMap<string, readonly string[]>,
+): (path: string) => number | undefined {
   return (path) => {
     let fewest: number | undefined;
     for (const target of graph.dependencies.get(path) ?? []) {
-      const count = tests.get(target);
+      const count = dependents.get(target)?.length;
       if (count !== undefined && (fewest === undefined || count < fewest)) fewest = count;
     }
     return fewest;
+  };
+}
+
+/**
+ * PR CI's shared-module tests: every impacted unit test file depending
+ * directly on a changed file that at most PR_SHARED_TEST_FAN_IN unchanged
+ * unit test files depend on directly, beyond what the fast job already
+ * selects. The least shared module's tests go first; tests past
+ * PR_SHARED_SHARD_CAP shards of PR_SHARED_SHARD_SECONDS are deferred to
+ * Batch, which runs the whole impacted set anyway.
+ */
+export function selectPrSharedTests(
+  plan: Pick<ImpactPlan, "mode" | "unitTests">,
+  fastUnitTests: readonly string[],
+  signals: Pick<PrSelectionSignals, "directTestDependents"> | undefined,
+  seconds: (path: string) => number = (path) => estimatedUnitSeconds(path, readSource(path)),
+) {
+  const inventory = new Set(plan.unitTests);
+  const fast = new Set(fastUnitTests);
+  const modules =
+    plan.mode === "docs"
+      ? []
+      : [...(signals?.directTestDependents ?? new Map<string, readonly string[]>())]
+          .filter(([, tests]) => tests.length <= PR_SHARED_TEST_FAN_IN)
+          .sort(([a, x], [b, y]) => x.length - y.length || (a < b ? -1 : a > b ? 1 : 0));
+  const budget = PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS;
+  const unitTests: string[] = [];
+  const seen = new Set<string>();
+  const deferred: string[] = [];
+  let estimatedSeconds = 0;
+  for (const [, tests] of modules) {
+    for (const path of tests) {
+      if (seen.has(path) || fast.has(path) || !inventory.has(path)) continue;
+      seen.add(path);
+      const cost = Math.max(0, seconds(path));
+      if (estimatedSeconds + cost > budget) {
+        deferred.push(path);
+        continue;
+      }
+      unitTests.push(path);
+      estimatedSeconds += cost;
+    }
+  }
+  const shards =
+    unitTests.length === 0
+      ? 0
+      : Math.min(
+          PR_SHARED_SHARD_CAP,
+          Math.max(1, Math.ceil(estimatedSeconds / PR_SHARED_SHARD_SECONDS)),
+        );
+  return {
+    unitTests: unitTests.sort(),
+    matrix: shardMatrix(shards),
+    summary: {
+      fanInCap: PR_SHARED_TEST_FAN_IN,
+      modules: modules.map(([path, tests]) => ({ path, directTests: tests.length })),
+      selectedCount: unitTests.length,
+      estimatedSeconds,
+      shards,
+      deferred,
+    },
   };
 }
 
@@ -946,6 +1051,7 @@ if (import.meta.main) {
     existsSync,
     signals,
   );
+  const shared = selectPrSharedTests(plan, selected.unitTests, signals);
   // Without a usable profile every file is assumed to take a minute.
   const { weights } = e2eShardWeights();
   const touchedWorkspaces = new Set(
@@ -971,12 +1077,17 @@ if (import.meta.main) {
         prE2eMatrix: shardMatrix(lanes.e2eShards),
         prBrowserLaneMatrix: browserLaneMatrix(lanes.browserAcceptanceLanes),
         prReactTestReachesChange: reactTestReachesChange(reactCleanUnitFiles(), signals),
+        // The "PR shared-module tests" job runs these through run-unit-shard.ts.
+        prSharedUnitTests: shared.unitTests,
+        prSharedMatrix: shared.matrix,
+        prSharedUnits: shared.summary,
       },
       null,
       2,
     ),
   );
   console.log(JSON.stringify(selected.prAdmissionUnits));
+  console.log(JSON.stringify(shared.summary));
   console.log(JSON.stringify(lanes.summary));
   const warning = deferredAuthoredWarning(lanes.summary.e2eDeferredAuthored);
   if (warning) console.log(warning);
