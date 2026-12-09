@@ -5,6 +5,7 @@
 // Open: http://127.0.0.1:3000/dev/home-composer?state=empty&theme=dark
 //   state = empty | typing | long | plus | more | connectors | privacy | voice | running
 //   theme = dark | light
+//   lines = 5 | 9   (the message box's line cap; 9 is today's height)
 import { ChatComposer, MessageTimeline, type ComposerState } from "@opengeni/react";
 import { NewChatLayout } from "@opengeni/react/app/components/new-chat-layout";
 import { ComposerMobilePlus } from "@opengeni/react/app/components/composer-mobile-plus";
@@ -17,7 +18,7 @@ import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { labScenarios } from "@opengeni/react/testing";
 import type { ClientVoiceInputConfig } from "@opengeni/sdk";
 import { BoxIcon, LaptopIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import {
   galleryFirstPartyTools,
@@ -61,6 +62,10 @@ const LONG_TEXT = [
   "Then suggest three fixes, starting with the one that affects the most people.",
   "Keep it short: one table and a few sentences, no charts.",
   "If the data is missing for a step, say so instead of guessing.",
+  "Mark which numbers come from the analytics and which are estimates.",
+  "Leave out sessions from our own team and from test accounts.",
+  "Use the Oslo time zone for every date.",
+  "Link the dashboards you used at the end.",
 ].join("\n");
 
 const CONNECTORS = [
@@ -160,6 +165,7 @@ function previewState(): HomePreviewState {
 export function HomeComposerPreviewRoute() {
   usePreviewTheme();
   const state = previewState();
+  const maxLines = new URLSearchParams(window.location.search).get("lines") === "9" ? 9 : 5;
   const running = state === "running";
   // The working scenario moved to now, so its clock reads a couple of minutes.
   const workingEvents = useMemo(() => {
@@ -340,7 +346,10 @@ export function HomeComposerPreviewRoute() {
   }
 
   return (
-    <main className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg">
+    <main
+      className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg"
+      style={{ "--og-composer-max-lines": maxLines } as CSSProperties}
+    >
       <NewChatLayout
         chats={<SampleChats />}
         heading={

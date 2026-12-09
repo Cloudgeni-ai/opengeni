@@ -370,19 +370,20 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
 }
 
 /**
- * How many lines the message box grows to before it scrolls. Five lines keep
- * the composer compact and the conversation above it in view.
+ * How many lines the message box grows to before it scrolls, unless the
+ * `--og-composer-max-lines` token says otherwise.
  */
 export const COMPOSER_MAX_LINES = 5;
 
-/** The message box's height at {@link COMPOSER_MAX_LINES}, from its own line height and padding. */
+/** The message box's height at its line cap, from its own line height and padding. */
 export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number {
   const style = getComputedStyle(textarea);
   const lineHeight = Number.parseFloat(style.lineHeight);
   const line = Number.isFinite(lineHeight) ? lineHeight : 24;
   const padding =
     (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
-  return Math.round(line * COMPOSER_MAX_LINES + padding);
+  const lines = Number.parseFloat(style.getPropertyValue("--og-composer-max-lines"));
+  return Math.round(line * (lines > 0 ? lines : COMPOSER_MAX_LINES) + padding);
 }
 
 /**

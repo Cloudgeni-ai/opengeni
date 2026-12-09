@@ -63,6 +63,8 @@
   --og-radius-xl: 20px;
   /* The composer: round like a pill, still holding five lines of text. */
   --og-radius-composer: 24px;
+  /* How many lines the message box grows to before it scrolls. */
+  --og-composer-max-lines: 5;
   --og-radius-full: 9999px;
 
   /* Motion — communicates state; never decorates ---------------------------- */
