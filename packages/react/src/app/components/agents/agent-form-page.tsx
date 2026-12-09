@@ -529,15 +529,15 @@ function AgentForm({
           />
         </Field>
         <SettingRow
-          label="Remember across chats"
+          label="Learn from chats"
           description={
             memoryEnabled
-              ? "Its chats save what they learn to its Memory and read it in later chats."
+              ? "It keeps what it learns and uses it in later chats."
               : "Each chat starts fresh."
           }
           control={
             <Switch
-              aria-label="Remember across chats"
+              aria-label="Learn from chats"
               checked={memoryEnabled}
               onCheckedChange={setMemoryEnabled}
             />

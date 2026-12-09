@@ -429,7 +429,7 @@ export function AgentCanUse({
   return (
     <DetailSection
       title="Can use"
-      description="Ask first or Block applies in this agent's chats. Allow follows the connection's own setting."
+      description="Make a connection ask first, or block it, in this agent's chats."
       action={
         canEdit && !adding ? (
           <IconButton
@@ -445,7 +445,9 @@ export function AgentCanUse({
     >
       {ruled === null ? <SettingRowSkeleton /> : null}
       {ruled?.length === 0 && !adding ? (
-        <p className="m-0 text-sm text-fg-muted">Each connection follows its own setting.</p>
+        <p className="m-0 text-sm text-fg-muted">
+          No limits. Each connection works as it is set up.
+        </p>
       ) : null}
       {ruled?.map((connection) => (
         <CanUseRuleRow
