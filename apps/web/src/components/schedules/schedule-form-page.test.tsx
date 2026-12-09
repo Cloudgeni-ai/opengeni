@@ -662,6 +662,29 @@ test("a person can make a new automation run as the workspace; it can't be Only 
   await act(async () => root.unmount());
 });
 
+test("switching back to You restores who could see the automation", async () => {
+  privateAllowed = true;
+  runsAsWorkspaceServer();
+  const { container, root } = await render({ kind: "create" });
+  await act(async () => {
+    audienceOption(container, "Only me")!.click();
+    await flush();
+  });
+  await act(async () => {
+    audienceOption(container, "The workspace")!.click();
+    await flush();
+  });
+  expect(audienceOption(container, "Workspace")!.getAttribute("aria-checked")).toBe("true");
+  // Going back to You puts back who could see it before.
+  await act(async () => {
+    audienceOption(container, "You")!.click();
+    await flush();
+  });
+  expect(audienceOption(container, "Only me")!.getAttribute("aria-checked")).toBe("true");
+  expect(container.textContent).not.toContain("Uses only workspace connections and secrets.");
+  await act(async () => root.unmount());
+});
+
 test("an automation an older server made owned is removed again instead of running as the person", async () => {
   runsAsWorkspaceServer();
   createdOwner = "viewer";

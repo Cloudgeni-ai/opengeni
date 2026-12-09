@@ -388,3 +388,15 @@ test("a list of others' schedules shows no switches", async () => {
   const container = await renderList();
   expect(container.querySelectorAll('[role="switch"]')).toHaveLength(0);
 });
+
+test("a schedule nobody owns says it runs as the workspace, even among the viewer's own", async () => {
+  server = server.map((task, index) => (index === 0 ? { ...task, ownerSubjectId: null } : task));
+  const container = await renderList();
+  // One row, in both its narrow and wide layouts; the viewer's own rows say nothing.
+  const marks = [...container.querySelectorAll("[data-runs-as-workspace]")];
+  expect(marks).toHaveLength(2);
+  for (const mark of marks) expect(mark.textContent).toBe("The workspace");
+  const rows = new Set(marks.map((mark) => mark.closest("li, [role='row'], tr") ?? mark));
+  expect(rows.size).toBeLessThanOrEqual(2);
+  expect(container.textContent).toContain("Runs as");
+});

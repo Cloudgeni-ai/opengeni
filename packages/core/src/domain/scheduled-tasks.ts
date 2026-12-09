@@ -354,6 +354,20 @@ function withScheduledTaskPins(
     : rest;
 }
 
+/** Whether the chat a schedule posts into is someone's Only me chat. */
+async function scheduledTargetIsOnlyMe(
+  db: Database,
+  workspaceId: string,
+  target: Pick<Session, "id" | "tenancy"> | null | undefined,
+): Promise<boolean> {
+  if (!target) return false;
+  if (target.tenancy?.visibility === "private") return true;
+  // Internal readers omit the public tenancy projection.
+  return (
+    (await getSessionAuthorityProjection(db, workspaceId, target.id))?.visibility === "user_private"
+  );
+}
+
 /** Service attribution cannot become a personal schedule execution owner. */
 function scheduledTaskInitiatorForGrant(grant: AccessGrant) {
   const creator = creationInitiatorForGrant(grant);
@@ -551,7 +565,7 @@ export async function createValidatedScheduledTask(input: {
     assertScheduledTaskFitsWorkspaceRun({
       agentConfig: target?.memoryScope === "user" ? { memoryScope: "user" } : {},
       visibility: "visibility" in input.payload ? input.payload.visibility : undefined,
-      privateChat: target?.tenancy?.visibility === "private",
+      privateChat: await scheduledTargetIsOnlyMe(input.db, input.grant.workspaceId, target),
     });
   await validateScheduledTaskMachineTarget({
     settings: input.settings,
@@ -1650,6 +1664,7 @@ export function scheduledTaskRunForGrant<T extends { sessionId: string | null }>
 
 export function scheduledTaskAuthorityUpdateForGrant(
   grant: AccessGrant,
+  existing?: Pick<ScheduledTask, "id" | "ownerSubjectId">,
 ): Pick<
   UpdateScheduledTaskInput,
   | "refreshPersonalResourceAuthority"
@@ -1658,6 +1673,29 @@ export function scheduledTaskAuthorityUpdateForGrant(
   | "authorityUpdatedByActor"
 > {
   const writer = scheduledTaskInitiatorForGrant(grant);
+  // A person's edit to a schedule nobody owns keeps it under service
+  // authority, as it was created: runs need the revision's authority to match
+  // the (absent) owner, so recording the editor would stop every later run,
+  // and it must never bring that person's own authority to the runs. The
+  // editor's name stays as the label.
+  if (
+    existing &&
+    existing.ownerSubjectId === null &&
+    !writer.actor &&
+    writer.initiator?.kind === "subject"
+  ) {
+    const label = writer.initiator.label?.trim() || grant.subjectLabel?.trim();
+    return {
+      refreshPersonalResourceAuthority: true,
+      authorityUpdatedBy: {
+        kind: "service",
+        subjectId: scheduledTaskWorkspaceRunSubjectId(existing.id),
+        ...(label ? { label: label.slice(0, 256) } : {}),
+      },
+      authorityUpdatedByContext: {},
+      authorityUpdatedByActor: null,
+    };
+  }
   return {
     refreshPersonalResourceAuthority: true,
     ...(writer.initiator ? { authorityUpdatedBy: writer.initiator } : {}),
@@ -2570,7 +2608,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       const target = await getSession(input.db, input.grant.workspaceId, nextTargetSessionId);
       assertScheduledTaskFitsWorkspaceRun({
         agentConfig: target?.memoryScope === "user" ? { memoryScope: "user" } : {},
-        privateChat: target?.tenancy?.visibility === "private",
+        privateChat: await scheduledTargetIsOnlyMe(input.db, input.grant.workspaceId, target),
       });
     }
     if (input.payload.rigId && input.payload.rigId !== input.existing.rigId) {
@@ -2606,7 +2644,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       },
     };
   }
-  Object.assign(update, scheduledTaskAuthorityUpdateForGrant(input.grant));
+  Object.assign(update, scheduledTaskAuthorityUpdateForGrant(input.grant, input.existing));
   const linkCapture = prepareExternalLinkTaskAdmission(
     input.authorization,
     scheduledTaskInitiatorForGrant(input.grant).actor,

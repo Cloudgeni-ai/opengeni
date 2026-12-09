@@ -161,6 +161,8 @@ export type AgentTriggerStart = {
     | undefined;
   /** `owner/name`s the form's GitHub triggers start narrowed to. */
   repositories?: readonly string[] | undefined;
+  /** The workspace, when Add trigger chose it. */
+  runAs?: "workspace" | undefined;
 };
 
 /** The agent a new automation starts chats with, and its suggested trigger. */
@@ -672,6 +674,9 @@ function AgentScheduleForm({
             ? { targetSessionId: start.chat.sessionId }
             : {}),
           ...(note ? { prompt: note } : {}),
+          ...(start?.runAs === "workspace" && agent.visibility !== "private"
+            ? { runAs: "workspace" as const, visibility: "workspace" as const }
+            : {}),
           name: base.name || agent.name,
           ...(agent.visibility === "private" ? { visibility: "private" as const } : {}),
         }
@@ -1091,6 +1096,7 @@ function AgentScheduleForm({
   const canRunAsWorkspace = creating && offersRunsAs;
   // Nobody owns it: workspace connections and machines only, and no Only me.
   const workspaceRun = canRunAsWorkspace && draft.runAs === "workspace";
+  const visibilityBeforeWorkspaceRef = useRef<ScheduleDraft["visibility"] | null>(null);
   // An existing schedule nobody owns (made as the workspace or by an API key).
   const ownerlessEdit = Boolean(editing && task && runsAsWorkspace(task));
   // What only a person can own keeps it running as you.
@@ -1881,11 +1887,17 @@ function AgentScheduleForm({
           {canRunAsWorkspace ? (
             <RunsAsField
               value={draft.runAs ?? "creator"}
-              onValueChange={(runAs) =>
-                update(
-                  runAs === "workspace" ? { runAs, visibility: "workspace" } : { runAs: "creator" },
-                )
-              }
+              onValueChange={(runAs) => {
+                // The workspace is everyone's; back to You restores the audience it had.
+                if (runAs === "workspace") {
+                  visibilityBeforeWorkspaceRef.current = draft.visibility;
+                  update({ runAs, visibility: "workspace" });
+                } else {
+                  const before = visibilityBeforeWorkspaceRef.current;
+                  visibilityBeforeWorkspaceRef.current = null;
+                  update(before ? { runAs: "creator", visibility: before } : { runAs: "creator" });
+                }
+              }}
               disabledReason={runsAsYouReason}
             />
           ) : editing && task && offersRunsAs ? (
@@ -1958,6 +1970,7 @@ function AgentScheduleForm({
               modelsError={modelCatalog.error}
               existingChat={draft.runMode === "existing_session"}
               inheritsChatSettings={inheritsChatSettings}
+              workspaceRun={workspaceRun}
             />
           </Field>
           {inheritsChatSettings ? (

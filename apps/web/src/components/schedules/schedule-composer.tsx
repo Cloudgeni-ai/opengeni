@@ -314,6 +314,8 @@ export interface ComposerFieldProps {
   existingChat: boolean;
   /** A materialized reusable chat also owns its execution settings. */
   inheritsChatSettings: boolean;
+  /** Runs as the workspace: nobody's own Sandbox Environments. */
+  workspaceRun?: boolean | undefined;
 }
 
 export function ComposerField({
@@ -327,6 +329,7 @@ export function ComposerField({
   modelsError,
   existingChat,
   inheritsChatSettings,
+  workspaceRun,
 }: ComposerFieldProps) {
   const context = useAppContext();
   const { simplified } = useSimplifiedInterface();
@@ -367,7 +370,9 @@ export function ComposerField({
     update({ resources: draft.resources.filter((candidate) => candidate !== resource) });
 
   /* ----- environment */
-  const liveRigs = rigs.rigs.filter((rig) => rig.status === "active");
+  const liveRigs = rigs.rigs.filter(
+    (rig) => rig.status === "active" && !(workspaceRun && rig.scope === "user"),
+  );
   const selectedRigKnown = liveRigs.some((rig) => rig.id === draft.rigId);
   const rigOptions: SelectOption[] = [
     ...liveRigs.map((rig) => ({

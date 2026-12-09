@@ -140,6 +140,8 @@ export interface AgentTriggerFullFormStart {
   chat?: AgentTriggerChat | undefined;
   /** Chosen `owner/name`s the form's GitHub triggers are narrowed to; none covers all. */
   repositories?: readonly string[] | undefined;
+  /** The workspace, when it was chosen here. */
+  runAs?: ScheduledTaskRunAs | undefined;
 }
 
 /**
@@ -148,8 +150,13 @@ export interface AgentTriggerFullFormStart {
  */
 export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
   const repositories = start.repositories?.length ? [...start.repositories] : undefined;
-  return start.note || start.chat || repositories
-    ? { state: { agentTriggerStart: { note: start.note, chat: start.chat, repositories } } }
+  const runAs = start.runAs === "workspace" ? start.runAs : undefined;
+  return start.note || start.chat || repositories || runAs
+    ? {
+        state: {
+          agentTriggerStart: { note: start.note, chat: start.chat, repositories, runAs },
+        },
+      }
     : {};
 }
 
@@ -504,13 +511,13 @@ function AgentTriggerDialogBody({
           sources: formSources ?? [],
           now,
           chat,
-          runAs: canRunAsWorkspace ? runAs : undefined,
+          runAs: chosenRunAs,
         }),
       );
-      onCreated(await confirmCreatedRunsAs(client, workspaceId, created, runAs));
+      onCreated(await confirmCreatedRunsAs(client, workspaceId, created, chosenRunAs));
       return true;
     } catch (caught) {
-      setError(agentTriggerSaveError(caught, visibility, runAs));
+      setError(agentTriggerSaveError(caught, visibility, chosenRunAs));
       return false;
     }
   };
@@ -566,6 +573,8 @@ function AgentTriggerDialogBody({
   useEffect(() => {
     if (runsAsYouReason) setRunAs("creator");
   }, [runsAsYouReason]);
+  // What is sent: only a choice this person may make here.
+  const chosenRunAs = canRunAsWorkspace && !runsAsYouReason ? runAs : undefined;
   const confirmation = (() => {
     if (!picked || !ready || (suggestion && !outcome)) return null;
     const now = new Date();
@@ -640,6 +649,7 @@ function AgentTriggerDialogBody({
                 chat,
                 // The repository this was opened for, or the ones chosen here.
                 repositories: chosenRepositories,
+                runAs: chosenRunAs,
               }),
             )
           }

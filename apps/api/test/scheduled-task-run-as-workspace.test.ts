@@ -29,6 +29,7 @@ import {
   createDb,
   createOrganizationApiKey,
   getScheduledTaskCreatorPolicy,
+  getScheduledTaskPersonalResourceAuthoritySubject,
   getScheduledTaskRevisionAuthoritySubject,
   setMemberAllowance,
   setWorkspaceAllowance,
@@ -205,7 +206,7 @@ describe("Runs as: The workspace", () => {
         taskId: task.id,
         taskAuthorityRevision: task.authorityRevision,
       }),
-    ).not.toBe(workspace.person);
+    ).toBeNull();
 
     // Who set it up is audited.
     const audits = await admin<{ subject_id: string; metadata: Record<string, unknown> }[]>`
@@ -367,15 +368,63 @@ describe("Runs as: The workspace", () => {
     );
     expect(renamed.name).toBe("AWS Dev Watch (team)");
     expect(renamed.ownerSubjectId).toBeNull();
+
+    // Changing what it does keeps it runnable: the worker admits a run only
+    // when the revision's authority matches the (absent) owner, so a person's
+    // edit must not record that person as the schedule's authority.
+    const reworded = await updateScheduledTaskForApi(
+      client.db,
+      member.grant,
+      task.id,
+      await update(renamed, {
+        agentConfig: { ...renamed.agentConfig, prompt: "Check the dev and test accounts" },
+      }),
+    );
+    expect(reworded.agentConfig.prompt).toBe("Check the dev and test accounts");
+    expect(reworded.authorityRevision).toBeGreaterThan(renamed.authorityRevision);
+    expect(reworded.ownerSubjectId).toBeNull();
+    const creatorEdit = signedIn(workspace, workspace.person);
+    const rewordedByCreator = await updateScheduledTaskForApi(
+      client.db,
+      creatorEdit.grant,
+      task.id,
+      await validatedScheduledTaskUpdate({
+        settings: settings(),
+        db: client.db,
+        objectStorage: null,
+        grant: creatorEdit.grant,
+        authorization: creatorEdit,
+        existing: reworded,
+        toolsProvided: false,
+        payload: UpdateScheduledTaskRequest.parse({
+          agentConfig: { ...reworded.agentConfig, prompt: "Check every dev account" },
+        }),
+      }),
+    );
+    for (const edited of [reworded, rewordedByCreator]) {
+      const revision = {
+        accountId: edited.accountId,
+        workspaceId: edited.workspaceId,
+        taskId: edited.id,
+        taskAuthorityRevision: edited.authorityRevision,
+      };
+      expect(await getScheduledTaskRevisionAuthoritySubject(client.db, revision)).toBeNull();
+      expect(
+        await getScheduledTaskPersonalResourceAuthoritySubject(client.db, revision),
+      ).toBeNull();
+    }
+    expect(rewordedByCreator.ownerSubjectId).toBeNull();
+    expect(rewordedByCreator.createdBy?.kind).toBe("service");
+
     await expectHttpError(
-      update(renamed, {
-        agentConfig: { ...renamed.agentConfig, memoryScope: "user" },
+      update(rewordedByCreator, {
+        agentConfig: { ...rewordedByCreator.agentConfig, memoryScope: "user" },
       }),
       422,
       "personal knowledge or memory",
     );
     await expectHttpError(
-      update(renamed, {
+      update(rewordedByCreator, {
         agentLearning: {
           scope: "personal",
           settings: {},

@@ -398,7 +398,9 @@ export function agentTriggerAccess(
     canRemove,
     reason: canToggle
       ? null
-      : "Only whoever added it, or a workspace admin, can turn it off and on.",
+      : task.ownerSubjectId == null
+        ? "Only people who can manage automations can turn it off and on."
+        : "Only whoever added it, or a workspace admin, can turn it off and on.",
   };
 }
 
