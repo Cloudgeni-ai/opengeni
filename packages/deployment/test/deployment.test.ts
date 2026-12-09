@@ -1114,6 +1114,13 @@ describe("deployment contract", () => {
     expect(emailDisabledVars).toContain("OPENGENI_MANAGED_EMAIL_DELIVERY");
     expect(emailDisabledVars).not.toContain("OPENGENI_RESEND_API_KEY");
     expect(emailDisabledVars).not.toContain("OPENGENI_EMAIL_FROM");
+    const emailSmtpVars = requiredRuntimeEnvVars(contract, {
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "smtp",
+    });
+    expect(emailSmtpVars).toContain("OPENGENI_MANAGED_EMAIL_DELIVERY");
+    expect(emailSmtpVars).toContain("OPENGENI_SMTP_HOST");
+    expect(emailSmtpVars).toContain("OPENGENI_EMAIL_FROM");
+    expect(emailSmtpVars).not.toContain("OPENGENI_RESEND_API_KEY");
     const sesVars = requiredRuntimeEnvVars(contract, { OPENGENI_MANAGED_EMAIL_DELIVERY: "ses" });
     expect(sesVars).toContain("OPENGENI_SES_REGION");
     expect(sesVars).toContain("OPENGENI_EMAIL_FROM");

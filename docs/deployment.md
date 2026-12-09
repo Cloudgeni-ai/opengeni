@@ -2014,12 +2014,78 @@ outside `local`; provider-linking, allowlists and paused sign-up gates remain in
 force. Password reset and invitation delivery still need an email provider;
 this setting does not remove production email-provider configuration requirements.
 
+### Email delivery over SMTP
+
+Every email Opengeni sends (sign-up verification, password reset, organization
+invitations, sign-in method notices, account deletion confirmation, credit
+notices and published-app abuse notices) goes through one provider, chosen by
+`OPENGENI_MANAGED_EMAIL_DELIVERY`: `resend` (the default), `ses` (Amazon
+SES, see [Email](self-hosting.md#email)), `smtp`, or `disabled`. With `smtp` the API sends through your own SMTP relay and no
+message leaves for a third-party email service. Nothing about the Resend path
+changes unless you select `smtp`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `OPENGENI_MANAGED_EMAIL_DELIVERY` | `resend` | Set to `smtp`. |
+| `OPENGENI_SMTP_HOST` | required | Hostname or IP address of the relay, without scheme, port or brackets. |
+| `OPENGENI_SMTP_PORT` | by TLS mode | `465` for `implicit`, `587` for `starttls`, `25` for `none`. |
+| `OPENGENI_SMTP_TLS_MODE` | `starttls` | `implicit`: TLS from the first byte. `starttls`: the session must upgrade with STARTTLS before anything else is sent, and a relay that does not offer it is refused. `none`: never encrypted. |
+| `OPENGENI_SMTP_ALLOW_PLAINTEXT` | `false` | Must be `true` to use `none`, and is refused with any other mode. |
+| `OPENGENI_SMTP_TLS_VERIFY` | `true` | Verify the relay's certificate and name. `false` encrypts without authenticating the relay and logs a warning at startup. |
+| `OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64` | unset | Base64 of a PEM CA certificate or bundle (`base64 -w0 ca.pem`) for a relay behind a private CA. When set, it is the only authority trusted for the relay, and only for the SMTP connection; unset, the runtime's bundled public roots apply. |
+| `OPENGENI_SMTP_USERNAME`, `OPENGENI_SMTP_PASSWORD` | unset | Set both or neither. The password is a secret: with Helm it goes in the runtime Secret, never in values. It is refused with `none`, because credentials are never sent unencrypted, and it is never logged or stored. |
+| `OPENGENI_EMAIL_FROM` | required | `Name <local@domain>` or `local@domain`, a sender your relay accepts. The built-in default sender is refused. Its address is also the SMTP envelope sender. |
+| `OPENGENI_SMTP_CONNECT_TIMEOUT_MS` | `10000` | Connecting: DNS, TCP, the greeting and the TLS upgrade (1000-60000). |
+| `OPENGENI_SMTP_SOCKET_TIMEOUT_MS` | `30000` | Longest silence tolerated after connecting (1000-60000). |
+| `OPENGENI_SMTP_SEND_TIMEOUT_MS` | `60000` | One whole delivery (5000-90000). It stays below the two-minute invitation delivery claim. |
+
+All of it is validated at startup. `OPENGENI_RESEND_API_KEY` must be unset in
+`smtp` mode, and setting any `OPENGENI_SMTP_*` value without selecting `smtp`
+fails the boot, so a relay that was configured but not selected never falls
+back to Resend unnoticed. The API opens one connection per message and keeps
+no pool. With Helm, put the non-secret settings under `config` and
+`OPENGENI_SMTP_PASSWORD` in the runtime Secret; the API is the only process
+that sends, so the relay must be reachable from the API pods.
+
+SMTP has no idempotency key: a relay cannot tell a retry from a new message.
+The outcome of each send is therefore mapped conservatively:
+
+| What happened | State | Retry |
+| --- | --- | --- |
+| The relay answered the complete message with 2xx. | `sent` | |
+| No message byte left Opengeni: the connection, TLS upgrade, certificate, login, sender, recipient or `DATA` command was refused (4xx or 5xx), the connection was lost, or a timeout struck first. | `failed` | Safe: the relay never had the message. |
+| The relay took the complete message and answered it with 4xx or 5xx. | `failed` | Safe: the relay declined it. A 4xx reply means "not accepted now", so it is a refusal, not an ambiguity. |
+| Message bytes left, and no reply to the message came back: the connection was lost, a timeout struck, or the reply was unreadable. | `outcome_unknown` | Never by the server. The relay may have queued it. |
+
+Because there is no key retention window, an `outcome_unknown` invitation is
+`reconciliation_required` at once: People & invitations offers no retry.
+Find the message in the relay's log by its `Message-ID`, which the API logs
+with the `ManagedEmailDeliveryError` (`emailMessageId`, in the form
+`<og.<40 hex>@<sender domain>>`). It is the same for every attempt of one
+delivery, so a receiving system that deduplicates by `Message-ID` also
+collapses a copy. If the relay delivered it, nothing more is needed: the
+invited person's link works. If it did not, revoke the invitation and create a
+new one. A `failed` invitation can be sent again from its row, including after
+you correct the relay settings; changing `OPENGENI_EMAIL_FROM` between attempts
+is refused, as with Resend. An invitation whose delivery was first attempted
+under one provider cannot be retried under the other after you switch between
+Resend and SMTP: revoke it and create a new one.
+
+The other emails follow the same rule through their own ledgers. A sign-in
+method notice and a credit notice are attempted once over SMTP and not
+repeated, whatever the outcome. An account deletion confirmation is retried
+after a refusal, and an ambiguous send ends that step instead of being
+repeated. Verification and password reset emails are sent once per request;
+the person asks again. With Resend these notices keep their existing retries,
+which its idempotency key makes safe.
+
 ### Durable invited-user email delivery (0351)
 
 Migration 0351 is rolling and additive. Before inviting users, configure
-`OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`; production managed-mode
-configuration validation requires the provider key unless
-`OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`. The default sender,
+`OPENGENI_RESEND_API_KEY` and `OPENGENI_EMAIL_FROM`, or an SMTP relay (see
+[Email delivery over SMTP](#email-delivery-over-smtp)); production managed-mode
+configuration validation requires the Resend key unless
+`OPENGENI_MANAGED_EMAIL_DELIVERY` is `ses`, `smtp` or `disabled`. The default sender,
 `Opengeni <auth@mail.opengeni.ai>`, works only on a Resend account that has
 verified that domain, so a deployment with its own key must set
 `OPENGENI_EMAIL_FROM` to a sender on a domain verified in its account; the API
@@ -2126,7 +2192,10 @@ the exact delivery id, provider scope/key, bearer digest, effective
 `OPENGENI_EMAIL_FROM`, and frozen safe payload. When the fence closes the state
 becomes `reconciliation_required`: inspect Resend/provider history and do not
 resend. A retry that fails before provider I/O cannot downgrade an older
-unresolved outcome to an ordinary failure.
+unresolved outcome to an ordinary failure. SMTP keeps no idempotency key, so
+its adapter declares an unkeyed scope with zero retention: the fence is closed
+from the start, an ambiguous SMTP outcome is `reconciliation_required`
+immediately, and only a clear refusal is offered again.
 The delivery also freezes its setup-link transport at first preparation.
 Changing the deployment default later does not change retries. For rolling rows
 prepared by an older API, the new API derives both link forms and selects only
@@ -2154,7 +2223,11 @@ a stable non-secret scope that changes with provider, provider account, or
 idempotency policy, and a conservative integer retention in seconds. API
 composition validates this metadata before accepting invitations. Changing the
 scope while an outcome is unresolved is intentionally refused and requires
-operator reconciliation.
+operator reconciliation. A transport whose provider keeps no idempotency key
+at all, as plain SMTP does, declares `idempotency.unkeyed: true` with zero
+retention: an ambiguous send is then never repeated by any ledger. Zero
+retention without `unkeyed` means the transport cannot send, and a sign-in
+method notice is then left unclaimed for a later provider.
 
 Repository onboarding readiness is proven by the curated `onboarding` CI lane,
 which uses a bounded process-local transport and writes only safe screenshots
@@ -2165,7 +2238,8 @@ configured, that staging has received a message, or that production is ready.
 
 Provider and environment acceptance are separate, ordered gates:
 
-1. configure `OPENGENI_RESEND_API_KEY`, `OPENGENI_EMAIL_FROM`,
+1. configure `OPENGENI_RESEND_API_KEY` (or the SMTP relay settings and
+   `OPENGENI_SMTP_PASSWORD`), `OPENGENI_EMAIL_FROM`,
    `OPENGENI_PUBLIC_BASE_URL`, and `OPENGENI_BETTER_AUTH_SECRET` through the
    environment's secret authority, never repository files or evidence;
 2. in an explicitly authorized non-production environment, send an invitation
@@ -4254,7 +4328,7 @@ The runtime secret must provide values such as:
   - Creating an additional organization records the signup network and applies its rate limit (HTTP 429) like a first signup (migration 1484), and a person who owns or administers a held or denied organization that has not paid starts the new one held. Each such hold is released on its own.
   - Rollout: an older release rejects unknown plan-limit fields, so set the new fields in `OPENGENI_SANDBOX_PLAN_LIMITS_JSON` only after this release runs everywhere. The defaults are `runningBoxesPerOrganization` 2, `runningBoxesPerPerson` 2, `boxSecondsPerOrganizationPerDay` 43200, `boxSecondsPerPersonPerDay` 43200 `idleDrainAllHolders` true and `cardTrialBoxSeconds` 600 for `free`, `new` and `none` (viewer-only 2/1 for `free`, 1/1 for `new` and `none`), and 0 for every count in `restricted`. `none` is bounded like Free rather than closed because a new self-serve organization has no plan row until subscription maintenance enrolls it.
 - `OPENGENI_AUTH_REQUIRED=true` and `OPENGENI_ACCESS_KEY` only when using the optional deployment shared-key boundary
-- `OPENGENI_BETTER_AUTH_SECRET`, trusted origins, public base URL, Resend key, and delegation secret when `OPENGENI_PRODUCT_ACCESS_MODE=managed`
+- `OPENGENI_BETTER_AUTH_SECRET`, trusted origins, public base URL, Resend key (or an SMTP relay: `OPENGENI_MANAGED_EMAIL_DELIVERY=smtp`, `OPENGENI_SMTP_HOST`, `OPENGENI_EMAIL_FROM` and, when the relay wants a login, `OPENGENI_SMTP_USERNAME` with the secret `OPENGENI_SMTP_PASSWORD`; see [Email delivery over SMTP](#email-delivery-over-smtp)), and delegation secret when `OPENGENI_PRODUCT_ACCESS_MODE=managed`
 - optional paired `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GOOGLE_CLIENT_SECRET` and `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_ID` / `OPENGENI_MANAGED_AUTH_GITHUB_CLIENT_SECRET` for managed social sign-in
 - optional `OPENGENI_HEEDEO_PUBLISHABLE_KEY` (`pk_...`) and `OPENGENI_HEEDEO_SECRET_KEY` (`sk_...`, a private runtime secret: put it in the runtime Secret like `OPENGENI_SIGNUP_CHALLENGE_SECRET_KEY`, never in Helm values) on the API for Heedeo signup scoring, plus optional `OPENGENI_HEEDEO_API_URL` (default `https://app.heedeo.com`), `OPENGENI_HEEDEO_SCRIPT_URL` (default `https://heedeo.dev/i.js`) and `OPENGENI_HEEDEO_TIMEOUT_MS` (default 1500, clamped to 100–5000). Nothing happens until an operator also sets the mode; see [`signup-abuse-protection.md` § Heedeo shadow scoring](signup-abuse-protection.md#heedeo-shadow-scoring).
 - `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY` (base64, exactly 32 bytes; generate with `openssl rand -base64 32`) for hosted vault values (and other encrypted connection material); required when `OPENGENI_PRODUCT_ACCESS_MODE=managed` outside local/test, optional otherwise (hosted vault writes and reference resolution fail with `encryption_key_missing` until it is set). See `docs/secrets.md`.

@@ -208,6 +208,21 @@ config:
   # dedicated setupAccountIngress to remain enabled so the request cannot fall
   # through the ordinarily logged/traced primary Ingress.
   OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED: "false"
+  # Email (invitations, verification, password reset, notices) goes through
+  # Resend by default (OPENGENI_RESEND_API_KEY in the runtime Secret). To send
+  # through your own SMTP relay instead, so no message leaves for a third-party
+  # email service, set these here and put OPENGENI_SMTP_PASSWORD (when the
+  # relay wants a login) in the runtime Secret, never in values. The chart sets
+  # them on every pod; the API is the process that sends. See "Email delivery
+  # over SMTP" in docs/deployment.md.
+  # OPENGENI_MANAGED_EMAIL_DELIVERY: smtp
+  # OPENGENI_SMTP_HOST: smtp-relay.mail.svc.cluster.local
+  # OPENGENI_SMTP_PORT: "587"            # default: 465 implicit, 587 starttls, 25 none
+  # OPENGENI_SMTP_TLS_MODE: starttls     # implicit | starttls | none
+  # OPENGENI_SMTP_USERNAME: opengeni
+  # OPENGENI_EMAIL_FROM: "Example <no-reply@example.com>"
+  # A relay certificate signed by a private CA: base64 -w0 ca.pem
+  # OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ""
   # See docs/deployment.md.
   OPENGENI_BILLING_MODE: disabled
   # OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED (default "true", unset here): set
@@ -300,6 +315,8 @@ secret:
   # Provide Better Auth, Resend, Stripe, GitHub App, model-provider, database,
   # NATS, Temporal, sandbox, and object-storage secrets through this secret or
   # an ExternalSecret. Never commit real secrets in values.
+  # With OPENGENI_MANAGED_EMAIL_DELIVERY=smtp, OPENGENI_SMTP_PASSWORD belongs
+  # here and OPENGENI_RESEND_API_KEY must be absent.
   # OPENGENI_OPENROUTER_API_KEY enables the deployment-managed reviewed
   # OpenRouter catalog. It belongs here, never in config or catalog JSON.
   # OPENGENI_OPPER_API_KEY likewise enables the reviewed Opper catalog

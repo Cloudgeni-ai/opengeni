@@ -124,6 +124,25 @@ The plan lists the resources, dependencies, required secrets, and the deploy, ve
 
 Outside local development, `configured` mode needs either `OPENGENI_DELEGATION_SECRET` (delegated tokens) or `OPENGENI_AUTH_REQUIRED=true` with `OPENGENI_ACCESS_KEY` (a shared key sent as `x-opengeni-access-key`). The shared key is a simple perimeter, not per-tenant access control. See the [security boundary](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#security-boundary).
 
+## Email
+
+In `managed` mode Opengeni emails sign-up verification, password reset and organization invitations. It sends through Resend by default (`OPENGENI_RESEND_API_KEY`), or through Amazon SES with `OPENGENI_MANAGED_EMAIL_DELIVERY=ses`. To keep email inside your own infrastructure, send through your SMTP relay instead:
+
+```bash
+OPENGENI_MANAGED_EMAIL_DELIVERY=smtp
+OPENGENI_SMTP_HOST=smtp.example.com
+OPENGENI_SMTP_TLS_MODE=starttls        # or implicit (port 465)
+OPENGENI_SMTP_USERNAME=opengeni
+OPENGENI_SMTP_PASSWORD=...             # a secret: with Helm, in the runtime Secret
+OPENGENI_EMAIL_FROM="Example <no-reply@example.com>"
+```
+
+The connection is encrypted and the relay's certificate verified by default; `OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64` makes a private CA the only one trusted for the relay. An unencrypted relay needs `OPENGENI_SMTP_TLS_MODE=none` with `OPENGENI_SMTP_ALLOW_PLAINTEXT=true` and cannot use a password. `OPENGENI_RESEND_API_KEY` must be unset. With Helm, put the non-secret settings under `config`.
+
+SMTP cannot tell a retry from a new message. When a connection drops after the message was sent, Opengeni marks the invitation's delivery as unknown and does not send it again; check your relay's log for the logged `Message-ID`, then revoke and reissue the invitation if it did not arrive. See [Email delivery over SMTP](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#email-delivery-over-smtp) for every setting and outcome.
+
+To send no email at all, set `OPENGENI_MANAGED_EMAIL_DELIVERY=disabled`.
+
 ## Credit coupons
 
 With Stripe billing enabled, customers redeem promotion codes in the console. You create and manage the codes in your own Stripe account. Scoped offers redeem their fixed credit amount through a $0 checkout; customers buy additional credits separately. Plan checkout also takes a code, but only one whose Stripe coupon is restricted to that plan's product; see [subscription promotion codes](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/subscription-plans.md#promotion-codes). Set `OPENGENI_WEB_BASE_URL` if the console and API use different origins.
