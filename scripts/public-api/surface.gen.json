@@ -47584,6 +47584,9 @@
       "HoverCardContent": "value",
       "HoverCardTrigger": "value"
     },
+    "@opengeni/react/ui/icon-button": {
+      "IconButton": "value"
+    },
     "@opengeni/react/ui/in-app-click": {
       "inAppClick": "value"
     },
