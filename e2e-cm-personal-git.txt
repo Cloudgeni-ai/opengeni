@@ -1,0 +1,1 @@
+Connected Machine personal Git e2e check for PR #8696 (do not merge).
