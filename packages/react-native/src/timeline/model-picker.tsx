@@ -21,6 +21,12 @@ import { ModelMark } from "./session-list";
 import { BottomSheetScrollView } from "./sheet";
 import { SystemModelPickerSurface } from "./model-picker-surface";
 import { PlatformButton } from "./platform-button";
+import { ComposerPill, type ComposerPillProps } from "./composer";
+import {
+  hasSystemModelMenu,
+  ModelPickerTrigger,
+  type ModelMenuAction,
+} from "./model-picker-trigger";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { LabelText } from "./label-text";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
@@ -32,9 +38,7 @@ import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
    shared model picker model; only the chrome is native.
    -------------------------------------------------------------------------- */
 
-export type ModelPickerContentProps = ModelPickerInput<ReactNode> & {
-  open: boolean;
-  onClose: () => void;
+type ModelPickerSelectionProps = ModelPickerInput<ReactNode> & {
   loading?: boolean | undefined;
   error?: string | null | undefined;
   disabled?: boolean | undefined;
@@ -45,10 +49,167 @@ export type ModelPickerContentProps = ModelPickerInput<ReactNode> & {
   onSelectionFeedback?: (() => void) | undefined;
 };
 
+export type ModelPickerContentProps = ModelPickerSelectionProps & {
+  open: boolean;
+  onClose: () => void;
+};
+
 export type ModelPickerSheetProps = ModelPickerContentProps & {
   /** Replace the whole system picker while using the same catalog and callbacks. */
   renderPicker?: ((props: ModelPickerContentProps) => ReactNode) | undefined;
 };
+
+export type ComposerModelPickerProps = Omit<ModelPickerSheetProps, "open" | "onClose"> & {
+  pill: Omit<ComposerPillProps, "onPress" | "renderTrigger">;
+  /** Reload the catalog when opening the full catalog or retrying a failed load. */
+  onRefresh?: (() => void) | undefined;
+};
+
+/** The composer picker opens a menu anchored to its pill; the full catalog remains searchable. */
+export function ComposerModelPicker({
+  pill,
+  renderPicker,
+  onRefresh,
+  ...props
+}: ComposerModelPickerProps) {
+  const t = useOpenGeniText();
+  const showPurchasePrompts = useShowPurchasePrompts() && props.showPurchasePrompts !== false;
+  const [open, setOpen] = useState(false);
+  const openCatalog = () => {
+    onRefresh?.();
+    setOpen(true);
+  };
+  const hosted = Boolean(renderPicker) || !hasSystemModelMenu();
+  const view = modelPickerMenuView(t, { ...props, showPurchasePrompts }, "");
+  const callbacks = new Map<string, () => void>();
+  const { messages, groups, thinking } = view;
+  const actions: ModelMenuAction[] = [];
+  const action = (
+    id: string,
+    title: string,
+    invoke?: () => void,
+    on?: boolean,
+  ): ModelMenuAction => {
+    if (invoke) callbacks.set(id, invoke);
+    return { id, title, ...(on ? { state: "on" } : {}), attributes: { disabled: !invoke } };
+  };
+  const chooseEffort = (effort: ReasoningEffort) => {
+    props.onEffortChange(effort);
+    props.onSelectionFeedback?.();
+  };
+  const chooseLatency = (mode: LatencyMode) => {
+    props.onLatencyModeChange(mode);
+    props.onSelectionFeedback?.();
+  };
+  if (!hosted && !props.disabled) {
+    if (props.loading) actions.push(action("loading", messages.loading));
+    if (props.error) actions.push(action("error", props.error));
+    if (!props.loading && !props.error && groups.length === 0)
+      actions.push(action("empty", messages.noModels));
+    for (const group of groups) {
+      const entries = group.rows.map((row) => {
+        const hint =
+          row.unavailableReason ??
+          (!showPurchasePrompts ? row.fundingHint : requiredPlanHint(t, row.catalog));
+        return action(
+          `model:${row.id}`,
+          [row.label, hint].filter(Boolean).join(" · "),
+          row.selectable ? () => selectPickerModel(props, row) : undefined,
+          row.id === props.model,
+        );
+      });
+      if (groups.length === 1) actions.push(...entries);
+      else
+        actions.push({
+          id: `group:${group.billingClass}`,
+          title: group.label,
+          subactions: entries,
+        });
+    }
+    if (thinking?.showThinking) {
+      actions.push({
+        id: "thinking",
+        title: messages.thinking,
+        subactions: thinking.efforts.map((effort) =>
+          action(
+            `effort:${effort}`,
+            labelReasoningEffort(t, effort),
+            thinking.disabled ? undefined : () => chooseEffort(effort),
+            effort === thinking.value,
+          ),
+        ),
+      });
+    }
+    if (thinking?.speeds) {
+      actions.push({
+        id: "speed",
+        title: t("modelPickerModel.speed"),
+        subactions: thinking.speeds.map((speed) =>
+          action(
+            `speed:${speed.id}`,
+            [speed.label, speed.hint].filter(Boolean).join(" · "),
+            thinking.disabled ? undefined : () => chooseLatency(speed.id),
+            speed.id === props.latencyMode,
+          ),
+        ),
+      });
+    } else if (thinking?.showFast) {
+      actions.push(
+        action(
+          "fast",
+          [messages.fast, messages.fastRateHint].filter(Boolean).join(" · "),
+          thinking.disabled
+            ? undefined
+            : () => chooseLatency(props.latencyMode === "fast" ? "standard" : "fast"),
+          props.latencyMode === "fast",
+        ),
+      );
+    }
+    if (view.unsupportedAttachments && messages.unsupportedAttachments)
+      actions.push(action("attachments", messages.unsupportedAttachments));
+    actions.push({
+      ...action("catalog", t("modelPickerModel.searchModelsOrProviders"), openCatalog),
+      image: "magnifyingglass",
+    });
+  }
+  return (
+    <>
+      {hosted || props.disabled ? (
+        <ComposerPill {...pill} onPress={props.disabled ? undefined : openCatalog} />
+      ) : (
+        <ComposerPill
+          {...pill}
+          renderTrigger={(label) => (
+            <ModelPickerTrigger actions={actions} onAction={(id) => callbacks.get(id)?.()}>
+              {label}
+            </ModelPickerTrigger>
+          )}
+        />
+      )}
+      {open ? (
+        <ModelPickerSheet
+          {...props}
+          renderPicker={renderPicker}
+          open={open}
+          onClose={() => setOpen(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function selectPickerModel(
+  props: ModelPickerSelectionProps,
+  row: ReturnType<typeof modelPickerMenuView>["rows"][number],
+) {
+  if (props.disabled) return;
+  const choice = modelPickerChoice(props, row);
+  if (!choice) return;
+  if (choice.model !== null) props.onModelChange(choice.model);
+  props.onEffortChange(choice.effort);
+  if (choice.latencyMode !== null) props.onLatencyModeChange(choice.latencyMode);
+  props.onSelectionFeedback?.();
+}
 
 const GROUP_ICON: Record<PickerBillingClass, NativeIconName> = {
   opengeni_credits: "sparkles",
@@ -97,15 +258,6 @@ function DefaultModelPicker(props: ModelPickerContentProps) {
   const close = () => {
     setQuery("");
     props.onClose();
-  };
-  const choose = (row: (typeof view.rows)[number]) => {
-    if (props.disabled) return;
-    const choice = modelPickerChoice(props, row);
-    if (!choice) return;
-    if (choice.model !== null) props.onModelChange(choice.model);
-    props.onEffortChange(choice.effort);
-    if (choice.latencyMode !== null) props.onLatencyModeChange(choice.latencyMode);
-    props.onSelectionFeedback?.();
   };
   const label = { ...fontStyle(theme), fontSize: 15, color: c.fg };
   const muted = { ...fontStyle(theme), fontSize: 13, color: c["fg-muted"] };
@@ -286,7 +438,7 @@ function DefaultModelPicker(props: ModelPickerContentProps) {
                       accessibilityLabel={[row.label, hint].filter(Boolean).join(", ")}
                       accessibilityState={{ selected: active, disabled: !enabled }}
                       disabled={!enabled}
-                      onPress={() => choose(row)}
+                      onPress={() => selectPickerModel(props, row)}
                       style={({ pressed }) => ({
                         flexDirection: "row",
                         alignItems: "center",

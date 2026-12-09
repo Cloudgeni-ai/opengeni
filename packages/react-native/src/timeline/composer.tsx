@@ -1189,14 +1189,7 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
  * options. As on web, the muted detail (reasoning effort) gives way first, so a
  * long name never pushes it into a clipped "Ext…".
  */
-export function ComposerPill({
-  label,
-  detail,
-  onPress,
-  leading,
-  fast = false,
-  ultrafast = false,
-}: {
+export type ComposerPillProps = {
   label: string;
   /** Secondary text after the label (the reasoning effort); truncates before the label. */
   detail?: string | null | undefined;
@@ -1207,7 +1200,19 @@ export function ComposerPill({
   onPress?: (() => void) | undefined;
   /** Shown before the label (the web picker's maker mark). */
   leading?: ReactNode;
-}) {
+  /** Wrap the non-interactive label in the platform's own menu trigger. */
+  renderTrigger?: ((label: ReactNode) => ReactNode) | undefined;
+};
+
+export function ComposerPill({
+  label,
+  detail,
+  onPress,
+  leading,
+  fast = false,
+  ultrafast = false,
+  renderTrigger,
+}: ComposerPillProps) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
   // At accessibility text sizes the pill has its own line (SessionComposer)
@@ -1221,25 +1226,19 @@ export function ComposerPill({
     : fast
       ? t("native.timeline.composer.fast")
       : null;
-  return (
-    <Pressable
-      key={layoutKey}
-      accessibilityRole="button"
-      accessibilityLabel={[label, detail, speedLabel].filter(Boolean).join(", ")}
-      onPress={onPress}
-      disabled={!onPress}
-      style={({ pressed }) => ({
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 4,
-        flexShrink: 1,
-        maxWidth: wraps ? undefined : 260,
-        minHeight: platformTouchTarget(),
-        paddingHorizontal: 8,
-        borderRadius: 999,
-        backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
-      })}
-    >
+  const accessibilityLabel = [label, detail, speedLabel].filter(Boolean).join(", ");
+  const style: ViewStyle = {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    flexShrink: 1,
+    maxWidth: wraps ? undefined : 260,
+    minHeight: platformTouchTarget(),
+    paddingHorizontal: 8,
+    borderRadius: 999,
+  };
+  const contents = (
+    <>
       {leading}
       <Text
         numberOfLines={lines}
@@ -1275,6 +1274,35 @@ export function ComposerPill({
         <Icon scaleWithText name="zap" size={13} color={theme.colors.fg} fill={theme.colors.fg} />
       ) : null}
       <Icon scaleWithText name="chevron-down" size={12} color={theme.colors["fg-muted"]} />
+    </>
+  );
+  return renderTrigger ? (
+    <>
+      {renderTrigger(
+        <View
+          key={layoutKey}
+          accessible
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          style={style}
+        >
+          {contents}
+        </View>,
+      )}
+    </>
+  ) : (
+    <Pressable
+      key={layoutKey}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      disabled={!onPress}
+      style={({ pressed }) => [
+        style,
+        pressed ? { backgroundColor: theme.colors["surface-2"] } : null,
+      ]}
+    >
+      {contents}
     </Pressable>
   );
 }

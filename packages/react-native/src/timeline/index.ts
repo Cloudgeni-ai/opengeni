@@ -59,7 +59,7 @@ export {
   ToolbarButton as ComposerToolbarButton,
 } from "./composer";
 export type { ComposerFocusHandle } from "./composer";
-export { ModelPickerSheet } from "./model-picker";
+export { ComposerModelPicker, ModelPickerSheet } from "./model-picker";
 export { ModelLevelControl } from "./model-level-control";
 export { BottomSheet, BottomSheetScrollView } from "./sheet";
 export {
@@ -72,7 +72,11 @@ export { AnnotationsChip, AnnotationsSheet } from "./annotations";
 export type { AnnotationReveal, NativeAnnotationLike } from "./annotations";
 export { SessionActionsButton } from "./session-actions";
 export type { SessionAction, SessionActionsClient, SessionActionsProps } from "./session-actions";
-export type { ModelPickerContentProps, ModelPickerSheetProps } from "./model-picker";
+export type {
+  ComposerModelPickerProps,
+  ModelPickerContentProps,
+  ModelPickerSheetProps,
+} from "./model-picker";
 export type { ModelLevel, ModelLevelControlProps, ModelLevelFeedback } from "./model-level-control";
 export type { ComposerCall, SessionComposerProps } from "./composer";
 export {

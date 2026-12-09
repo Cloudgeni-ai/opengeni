@@ -10,11 +10,11 @@ import {
 } from "@opengeni/react/session-admin-access-model";
 import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
+  ComposerModelPicker,
   ComposerPill,
   fontStyle,
   Icon,
   ModelMark,
-  ModelPickerSheet,
   NativeSessionScreen,
   SessionActionsButton,
   SessionHeaderTitle,
@@ -342,7 +342,6 @@ function LiveSession(props: {
   }, [props.client, props.workspaceId, props.sessionId, t, appWorkspaceId, webBaseUrl]);
   const catalog = useWorkspaceModelCatalog(props.workspaceId);
   const computeLabel = useSessionComputeLabel(props.workspaceId, props.sessionId);
-  const [pickerOpen, setPickerOpen] = useState(false);
   // The composer owns the next turn's policy, exactly as the web picker edits it.
   const composer = controller.composer;
   const voice = useComposerVoice({
@@ -695,50 +694,48 @@ function LiveSession(props: {
             },
           },
           renderLeading: () => attachMenu,
-          options: pill ? (
-            <ComposerPill
-              label={pill.name}
-              detail={pill.effort}
-              fast={(policy?.latencyMode ?? session?.latencyMode) === "fast"}
-              ultrafast={(policy?.latencyMode ?? session?.latencyMode) === "ultrafast"}
-              leading={<ModelMark model={model ?? ""} size={14} color={theme.colors.fg} />}
-              onPress={
-                policy
-                  ? () => {
-                      catalog.refresh();
-                      setPickerOpen(true);
-                    }
-                  : undefined
-              }
-            />
-          ) : null,
+          options:
+            pill && policy ? (
+              <ComposerModelPicker
+                pill={{
+                  label: pill.name,
+                  detail: pill.effort,
+                  fast: policy.latencyMode === "fast",
+                  ultrafast: policy.latencyMode === "ultrafast",
+                  leading: <ModelMark model={model ?? ""} size={14} color={theme.colors.fg} />,
+                }}
+                rows={catalog.rows}
+                loading={catalog.loading && catalog.rows.length === 0}
+                error={catalog.error}
+                onRefresh={catalog.refresh}
+                model={policy.model}
+                effort={policy.reasoningEffort}
+                latencyMode={policy.latencyMode}
+                hasImageAttachments={controller.attachments.attachments.some(
+                  (file) => file.status !== "failed" && file.contentType.startsWith("image/"),
+                )}
+                groupPresentation={{
+                  opengeni_credits: {
+                    label: "Opengeni",
+                    icon: <BrandMark width={15} color={theme.colors["fg-subtle"]} />,
+                  },
+                }}
+                onModelChange={composer.setModel}
+                onEffortChange={composer.setReasoningEffort}
+                onLatencyModeChange={composer.setLatencyMode}
+                onSelectionFeedback={() => void Haptics.selectionAsync()}
+              />
+            ) : pill ? (
+              <ComposerPill
+                label={pill.name}
+                detail={pill.effort}
+                fast={session?.latencyMode === "fast"}
+                ultrafast={session?.latencyMode === "ultrafast"}
+                leading={<ModelMark model={model ?? ""} size={14} color={theme.colors.fg} />}
+              />
+            ) : null,
         }}
       />
-      {policy ? (
-        <ModelPickerSheet
-          open={pickerOpen}
-          onClose={() => setPickerOpen(false)}
-          rows={catalog.rows}
-          loading={catalog.loading && catalog.rows.length === 0}
-          error={catalog.error}
-          model={policy.model}
-          effort={policy.reasoningEffort}
-          latencyMode={policy.latencyMode}
-          hasImageAttachments={controller.attachments.attachments.some(
-            (file) => file.status !== "failed" && file.contentType.startsWith("image/"),
-          )}
-          groupPresentation={{
-            opengeni_credits: {
-              label: "Opengeni",
-              icon: <BrandMark width={15} color={theme.colors["fg-subtle"]} />,
-            },
-          }}
-          onModelChange={composer.setModel}
-          onEffortChange={composer.setReasoningEffort}
-          onLatencyModeChange={composer.setLatencyMode}
-          onSelectionFeedback={() => void Haptics.selectionAsync()}
-        />
-      ) : null}
     </>
   );
 }

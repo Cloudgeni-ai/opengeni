@@ -9,11 +9,10 @@ import {
   AttachmentChips,
   BAR_MAX_FONT_SCALE,
   Button,
-  ComposerPill,
+  ComposerModelPicker,
   composerRestingBottom,
   HEADING_MAX_FONT_SCALE,
   KeyboardLiftColumn,
-  ModelPickerSheet,
   fontStyle,
   ModelMark,
   Icon,
@@ -262,7 +261,6 @@ function Home() {
     effort: ReasoningEffort | null;
     latencyMode: LatencyMode;
   }>({ workspaceId: null, model: null, effort: null, latencyMode: "standard" });
-  const [pickerOpen, setPickerOpen] = useState(false);
   const selectable = catalog.rows.filter((row) => row.selectable);
   const preset = catalog.defaultSelection;
   const fallbackModel =
@@ -667,42 +665,37 @@ function Home() {
             }
             options={
               pill ? (
-                <ComposerPill
-                  label={pill.name}
-                  detail={pill.effort}
-                  fast={latencyMode === "fast"}
-                  ultrafast={latencyMode === "ultrafast"}
-                  leading={<ModelMark model={model ?? ""} size={14} color={c.fg} />}
-                  onPress={() => {
-                    catalog.refresh();
-                    setPickerOpen(true);
+                <ComposerModelPicker
+                  pill={{
+                    label: pill.name,
+                    detail: pill.effort,
+                    fast: latencyMode === "fast",
+                    ultrafast: latencyMode === "ultrafast",
+                    leading: <ModelMark model={model ?? ""} size={14} color={c.fg} />,
                   }}
+                  rows={catalog.rows}
+                  loading={catalog.loading && catalog.rows.length === 0}
+                  error={catalog.error}
+                  onRefresh={catalog.refresh}
+                  model={model ?? ""}
+                  effort={effort ?? "medium"}
+                  latencyMode={latencyMode}
+                  groupPresentation={{
+                    opengeni_credits: {
+                      label: "Opengeni",
+                      icon: <BrandMark width={15} color={c["fg-subtle"]} />,
+                    },
+                  }}
+                  onModelChange={(next) => pick({ model: next })}
+                  onEffortChange={(next) => pick({ effort: next })}
+                  onLatencyModeChange={(next) => pick({ latencyMode: next })}
+                  onSelectionFeedback={() => void Haptics.selectionAsync()}
                 />
               ) : null
             }
           />
         </KeyboardLiftColumn>
       </TabScreen>
-      <ModelPickerSheet
-        open={pickerOpen}
-        onClose={() => setPickerOpen(false)}
-        rows={catalog.rows}
-        loading={catalog.loading && catalog.rows.length === 0}
-        error={catalog.error}
-        model={model ?? ""}
-        effort={effort ?? "medium"}
-        latencyMode={latencyMode}
-        groupPresentation={{
-          opengeni_credits: {
-            label: "Opengeni",
-            icon: <BrandMark width={15} color={c["fg-subtle"]} />,
-          },
-        }}
-        onModelChange={(next) => pick({ model: next })}
-        onEffortChange={(next) => pick({ effort: next })}
-        onLatencyModeChange={(next) => pick({ latencyMode: next })}
-        onSelectionFeedback={() => void Haptics.selectionAsync()}
-      />
     </>
   );
 }

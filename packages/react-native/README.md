@@ -8,7 +8,7 @@ npx expo install @opengeni/react-native @opengeni/react @opengeni/sdk @expo/ui e
 
 ## Session surfaces
 
-The default Expo chat uses system action controls, a system model picker sheet,
+The default Expo chat uses system action controls, an anchored model menu,
 and a long-press menu on message text for Copy, Select and Share. Keep an
 accessible Copy button in the message footer; use `onCopy` to override the
 default clipboard behavior. Rebuild the native client after upgrading to pick
@@ -17,9 +17,17 @@ selectable message text still works.
 
 For a custom attachment menu, keep passing `composer.renderLeading` (or
 `SessionComposer.renderLeading`). `ComposerMenuTrigger` is a non-interactive
-surface for the menu’s own trigger. A host may also replace the presentation
-of `ModelPickerSheet` with `renderPicker`: it gets the same catalog, open
-state, selected model, reasoning and speed callbacks, and `onClose`.
+surface for the menu’s own trigger. Use `ComposerModelPicker` in the composer's
+`options` slot for the system menu on iOS and Material 3 dropdown on Android.
+The menu links to the searchable catalog. Pass `renderPicker` to replace the
+menu and catalog with your own surface; it receives the same catalog,
+selection callbacks, open state, and `onClose`. `ModelPickerSheet` remains
+available for a separately managed, searchable picker.
+
+When the timeline extends behind a transparent navigation header, pass its
+overlap as `pinnedHeadingInsetTop` on `MessageTimeline` or `NativeSessionScreen`.
+It defaults to zero. This offsets only the pinned work heading, not the scroll
+content; set `contentInsetTop` separately for the first row's resting position.
 
 For composer focus, prefer `focusRef`: it works with the platform editor and
 has a single `focus()` method. Existing `inputRef` callers still get a React

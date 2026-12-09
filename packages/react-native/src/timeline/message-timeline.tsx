@@ -101,6 +101,7 @@ import { answerReadingOffset } from "./reading-position";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { useDragScroll } from "./drag-scroll";
+import { pinnedWorkHeading } from "./pinned-work-heading";
 import {
   ActivityRail,
   FoldMemoryProvider,
@@ -229,6 +230,8 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    */
   focusSequence?: number | null | undefined;
   contentInsetTop?: number | undefined;
+  /** Distance from the timeline's top edge to a pinned work heading, e.g. below a transparent host header. Defaults to 0. */
+  pinnedHeadingInsetTop?: number | undefined;
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
   overlayInsetBottom?: number | undefined;
@@ -455,18 +458,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     }),
     [draftMarkers, flash, props.onDraftAnnotationSelect, registerSource],
   );
-  const [pinned, setPinned] = useState<{ key: string; offset: number; height: number } | null>(
-    null,
-  );
+  const headingInset = Math.max(0, props.pinnedHeadingInsetTop ?? 0);
+  const [pinned, setPinned] = useState<ReturnType<typeof pinnedWorkHeading>>(null);
   const updatePinned = useCallback(() => {
-    const y = scrollY.current;
-    let next: { key: string; offset: number; height: number } | null = null;
-    for (const [key, entry] of stickyHeaders) {
-      const end = entry.top + entry.height - entry.headerHeight;
-      if (entry.headerHeight > 0 && entry.top < y && y < end) {
-        next = { key, offset: Math.min(0, end - y), height: entry.headerHeight };
-      }
-    }
+    const next = pinnedWorkHeading(stickyHeaders, scrollY.current, headingInset);
     setPinned((current) =>
       current?.key === next?.key &&
       current?.offset === next?.offset &&
@@ -474,7 +469,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         ? current
         : next,
     );
-  }, [stickyHeaders]);
+  }, [headingInset, stickyHeaders]);
+  useEffect(updatePinned, [updatePinned]);
   const releaseFollow = useCallback(() => {
     following.current = false;
   }, []);
@@ -582,11 +578,11 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         // Collapsing from the pinned copy leaves the reader on that turn's row.
         following.current = false;
         setPinned(null);
-        scrollY.current = Math.max(0, top - 8);
+        scrollY.current = Math.max(0, top - headingInset - 8);
         scrollRef.current?.scrollTo({ y: scrollY.current, animated: false });
       },
     }),
-    [stickyHeaders],
+    [headingInset, stickyHeaders],
   );
   const measure = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
@@ -851,18 +847,25 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                   {pinned && stickyHeaders.get(pinned.key) ? (
                     <View
                       testID="pinned-work-header"
-                      {...dragScroll}
+                      pointerEvents="box-none"
                       style={{
                         position: "absolute",
-                        top: 0,
+                        top: headingInset,
                         left: 0,
                         right: 0,
-                        paddingHorizontal: 16,
-                        backgroundColor: theme.colors.bg,
-                        transform: [{ translateY: pinned.offset }],
+                        overflow: "hidden",
                       }}
                     >
-                      {stickyHeaders.get(pinned.key)!.render()}
+                      <View
+                        {...dragScroll}
+                        style={{
+                          paddingHorizontal: 16,
+                          backgroundColor: theme.colors.bg,
+                          transform: [{ translateY: pinned.offset }],
+                        }}
+                      >
+                        {stickyHeaders.get(pinned.key)!.render()}
+                      </View>
                     </View>
                   ) : null}
                   {/* Navigation owns a lane outside the reading viewport, above the composer. */}
