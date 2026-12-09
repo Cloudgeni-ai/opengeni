@@ -187,7 +187,7 @@ export type ClaimedNativePushDelivery = {
     link?: string;
     /**
      * The thread a note belongs to, such as `schedule:<task id>` for a
-     * schedule's notes (1947): its notifications replace one another on the
+     * schedule's notes (1948): its notifications replace one another on the
      * phone instead of piling up.
      */
     collapseKey?: string;

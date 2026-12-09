@@ -23,7 +23,7 @@ function fixture(
     async close() {},
   };
   const frames: (SessionListHint | DraftsChangedHint)[] = [];
-  // Inbox hints (1947) travel on their own timer; list tests ignore them.
+  // Inbox hints (1948) travel on their own timer; list tests ignore them.
   const inboxFrames: unknown[] = [];
   const reads: string[][] = [];
   const errors: unknown[] = [];

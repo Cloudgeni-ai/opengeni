@@ -25,13 +25,14 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1945-1947: a schedule's repeated notes collapse to one current note per
+// 1945-1948: a schedule's repeated notes collapse to one current note per
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no
 // phone, and every inbox change hints its recipient's open apps.
 
 const COLUMNS = "1945_inbox_schedule_thread_columns.sql";
 const INDEX = "1946_inbox_items_thread_idx.sql";
-const MIGRATION = "1947_inbox_schedule_threads_and_live_counts.sql";
+const STRANDED_INDEX = "1947_inbox_items_thread_stranded_idx.sql";
+const MIGRATION = "1948_inbox_schedule_threads_and_live_counts.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -265,23 +266,25 @@ async function settle(claimId: string, deliveryId: string, outcome: "delivered" 
     ${claimId}::uuid, ${deliveryId}::uuid, ${outcome}, ${outcome === "retry" ? "timeout" : null}, 3600)`;
 }
 
-describe("1945-1947 a schedule's notes collapse to one current note", () => {
-  test("adds columns, then the thread index concurrently, then reads it, all rolling", async () => {
+describe("1945-1948 a schedule's notes collapse to one current note", () => {
+  test("adds columns, then the thread indexes concurrently, then reads them, all rolling", async () => {
     if (!client) return;
     const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
     expect(columns).toStartWith("-- deployment-mode: rolling");
     expect(columns).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER)|INDEX|\bDO\b/i);
-    // Existing rows, and rows the previous writer adds before 1947, keep a
+    // Existing rows, and rows the previous writer adds before 1948, keep a
     // null `thread_aware`: the default comes with the new writer.
     expect(columns).not.toMatch(/ADD COLUMN thread_aware boolean DEFAULT/i);
     expect(columns).not.toMatch(/thread_aware SET DEFAULT/i);
-    const index = await Bun.file(new URL(`../drizzle/${INDEX}`, import.meta.url)).text();
-    expect(index.split("\n").slice(0, 3)).toEqual([
-      "-- deployment-mode: rolling",
-      "-- opengeni:concurrent-index lock-timeout=5s",
-      "-- opengeni:pre-release",
-    ]);
-    expect(index).toMatch(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/);
+    for (const file of [INDEX, STRANDED_INDEX]) {
+      const index = await Bun.file(new URL(`../drizzle/${file}`, import.meta.url)).text();
+      expect(index.split("\n").slice(0, 3)).toEqual([
+        "-- deployment-mode: rolling",
+        "-- opengeni:concurrent-index lock-timeout=5s",
+        "-- opengeni:pre-release",
+      ]);
+      expect(index).toMatch(/CREATE INDEX CONCURRENTLY IF NOT EXISTS/);
+    }
     const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).toMatch(/ALTER COLUMN thread_aware SET DEFAULT true/);
@@ -568,7 +571,7 @@ describe("1945-1947 a schedule's notes collapse to one current note", () => {
     const newer = await run(owner, task.id, "newer");
     await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
     const [legacy] = await openNotes(owner);
-    // The newer run posted before 1947 was live: no thread or run time recorded.
+    // The newer run posted before 1948 was live: no thread or run time recorded.
     await owned!.admin`
       update opengeni_private.inbox_items
       set thread_key = null, posted_turn_id = null, thread_aware = null,
@@ -846,6 +849,23 @@ describe("1945-1947 a schedule's notes collapse to one current note", () => {
       "Deploy failed: api",
       "Deploys OK",
     ]);
+    // Notes left with an alert are found through their own small index,
+    // however many notes the thread's chats hold.
+    const plan = await owned!.admin.begin(async (tx) => {
+      await tx`set local enable_seqscan = off`;
+      return await tx<Array<{ "QUERY PLAN": string }>>`
+        explain select 1 from opengeni_private.inbox_items stranded
+        where stranded.account_id = ${owner.scope.accountId}
+          and stranded.recipient_subject_id = ${owner.subjectId}
+          and stranded.thread_key = ${`schedule:${task.id}`}
+          and stranded.thread_key is not null
+          and stranded.superseded_by_item_id is null
+          and stranded.status <> 'open'
+          and stranded.thread_alerted_version is not null`;
+    });
+    expect(plan.map((row) => row["QUERY PLAN"]).join("\n")).toContain(
+      "inbox_items_thread_stranded_idx",
+    );
   });
 
   test("a note that repeats an update its run made in place still alerts", async () => {

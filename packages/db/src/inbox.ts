@@ -32,7 +32,7 @@ export type InboxItemRow = {
   /** Another member whose agent sent this notification (0708); null for the person's own. */
   sender: { subjectId: string; label: string } | null;
   /**
-   * A schedule's current note (1947): its thread and the earlier notes it
+   * A schedule's current note (1948): its thread and the earlier notes it
    * replaced, newest first (at most 20). Null otherwise.
    */
   thread: InboxItemThreadRow | null;
@@ -134,7 +134,7 @@ function jsonValue(value: unknown): unknown {
 
 /**
  * The thread a schedule's note carries as one `{thread}` element of its
- * choices (1947), like the server question. Null when absent or malformed.
+ * choices (1948), like the server question. Null when absent or malformed.
  */
 function threadOf(choices: unknown): InboxItemThreadRow | null {
   const parsed = jsonValue(choices);

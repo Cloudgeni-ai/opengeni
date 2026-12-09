@@ -37,11 +37,12 @@
 -- parse it as a change of no session and do nothing.
 --
 -- Bodies are the latest definitions (inbox projection 1553, list 1113) plus
--- the 1947 hunks; same signatures, so owners and grants stay. Rolling: the
+-- the 1948 hunks; same signatures, so owners and grants stay. Rolling: the
 -- columns come from 1945 and the previous release never reads them; it
 -- ignores the new list element and hint. Superseding finds the thread's open
 -- notes through the recipient's open-items index; 1946's thread index, built
--- before this migration, serves the list's earlier notes.
+-- before this migration, serves the list's earlier notes, and 1947's finds a
+-- thread's notes that left the inbox with their alert still on the phone.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -95,7 +96,6 @@ DECLARE
   v_prior_title text;
   v_prior_body text;
   v_prior_alerted boolean;
-  v_sessions uuid[];
   v_urgent boolean;
   v_snooze timestamptz;
   v_replaced integer;
@@ -456,7 +456,7 @@ BEGIN
         v_sender_label := left(coalesce(nullif(btrim(NEW.payload #>> '{sender,label}'), ''),
           'A teammate'), 200);
       END IF;
-      -- 1947: a note the person's own schedule posts belongs to the
+      -- 1948: a note the person's own schedule posts belongs to the
       -- schedule's thread: the posting turn's timed, manual or first run,
       -- else the run the scheduler started this chat for, while it is the
       -- schedule's latest. Event runs never thread (each event is its own
@@ -548,7 +548,7 @@ BEGIN
       RETURNING item.id, item.status, item.title, item.body,
         prior.superseded_by_item_id IS NOT NULL AS reopened
         INTO v_item;
-      -- 1947: the thread's current note replaces its open notes from other
+      -- 1948: the thread's current note replaces its open notes from other
       -- turns (a run's own notes stay side by side). They are resolved, not
       -- removed: each stays in its chat and is listed on this note. Notes
       -- from before 1945 have no thread; those in chats this schedule
@@ -561,7 +561,6 @@ BEGIN
       v_late := false;
       v_newer := NULL;
       v_newer_run_at := NULL;
-      v_sessions := ARRAY[NEW.session_id];
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         -- A note from an older run posted after a newer run's note (runs may
         -- overlap) is history under the newer note: it replaces nothing and
@@ -662,7 +661,7 @@ BEGIN
             item.seen_version < item.content_version
               AND item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
               AS repeatable,
-            item.snoozed_until, item.thread_earlier_count, item.thread_run_at, item.session_id
+            item.snoozed_until, item.thread_earlier_count, item.thread_run_at
         )
         -- A repeat only when every note it replaces says the same, is unread
         -- and still shows what the phone was alerted with: the phone keeps
@@ -674,23 +673,21 @@ BEGIN
             CASE WHEN bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
               THEN max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()) END,
             coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer,
-            greatest(max(replaced.thread_run_at), v_newer_run_at),
-            v_sessions || coalesce(array_agg(DISTINCT replaced.session_id), '{}')
-          INTO v_repeat, v_snooze, v_replaced, v_newer_run_at, v_sessions
+            greatest(max(replaced.thread_run_at), v_newer_run_at)
+          INTO v_repeat, v_snooze, v_replaced, v_newer_run_at
         FROM replaced;
         -- Nor while the phone may show a newer alert of a note that left
-        -- the inbox without being replaced (withdrawn or dismissed): only
-        -- notes of the same run stay open beside it, so it is in this
-        -- chat or a replaced note's. A statement of its own, so a
-        -- withdrawal the replace above waited for is seen.
+        -- the inbox without being replaced (withdrawn or dismissed) and
+        -- that no later alert of the thread has replaced. A statement of
+        -- its own, so a withdrawal the replace above waited for is seen.
         IF v_repeat AND EXISTS (
           SELECT 1 FROM opengeni_private.inbox_items stranded
-          WHERE stranded.session_id = ANY (v_sessions)
-            AND stranded.kind = 'notification'
+          WHERE stranded.account_id = NEW.account_id
             AND stranded.recipient_subject_id = v_target
             AND stranded.thread_key = v_thread
-            AND stranded.status <> 'open'
+            AND stranded.thread_key IS NOT NULL
             AND stranded.superseded_by_item_id IS NULL
+            AND stranded.status <> 'open'
             AND stranded.thread_alerted_version IS NOT NULL
         ) THEN
           v_repeat := false;
@@ -727,7 +724,7 @@ BEGIN
         END IF;
       END IF;
       -- An update in place is silent; only a new notification alerts the phone.
-      -- 1947: so is a thread's note that only repeats an unread one it
+      -- 1948: so is a thread's note that only repeats an unread one it
       -- replaced (unless time-sensitive) or keeps a replaced note's snooze;
       -- another replaces the thread's earlier notification on the phone.
       v_push := v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL;
@@ -741,16 +738,17 @@ BEGIN
         SET thread_alerted_version = item.content_version
         WHERE item.id = v_item.id;
       END IF;
-      -- This alert replaces any left behind by notes that left the inbox.
+      -- This alert replaces any the thread's notes that left the inbox
+      -- left on the phone.
       IF v_push AND v_thread IS NOT NULL THEN
         UPDATE opengeni_private.inbox_items stranded
         SET thread_alerted_version = NULL
-        WHERE stranded.session_id = ANY (v_sessions)
-          AND stranded.kind = 'notification'
+        WHERE stranded.account_id = NEW.account_id
           AND stranded.recipient_subject_id = v_target
           AND stranded.thread_key = v_thread
-          AND stranded.status <> 'open'
+          AND stranded.thread_key IS NOT NULL
           AND stranded.superseded_by_item_id IS NULL
+          AND stranded.status <> 'open'
           AND stranded.thread_alerted_version IS NOT NULL;
       END IF;
       IF v_push THEN
