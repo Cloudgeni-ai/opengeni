@@ -155,7 +155,8 @@ export function AgentRepositories({
           ? "Every chat and run opens these. GitHub triggers start only in them."
           : "Choose what it works on. Every chat and run opens them."
       }
-      variant="group"
+      // A list: on the page, never in a box.
+      variant="open"
       className="py-8"
       data-agent-repositories=""
     >

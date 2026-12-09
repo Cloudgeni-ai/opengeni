@@ -72,6 +72,22 @@ describe("agents in the browser", () => {
     await page.close();
   }, 60_000);
 
+  test("a ready-made CVE scanner gets several repositories on its page, each saved at once", async () => {
+    const page = await open("agent-template&template=cve-scanner");
+    const section = page.locator("[data-agent-repositories]");
+    await section.getByText("Repositories", { exact: true }).waitFor();
+    for (const name of ["acme/api", "acme/web"]) {
+      await section.getByRole("button", { name: "Add a repository" }).click();
+      await page.getByRole("option", { name }).click();
+      await section.locator(`[data-agent-repository='${name}']`).waitFor();
+    }
+    await section.getByText("Every chat and run opens these.", { exact: false }).waitFor();
+    await section.getByRole("button", { name: "Remove acme/api" }).click();
+    await section.locator("[data-agent-repository='acme/api']").waitFor({ state: "detached" });
+    expect(await section.locator("[data-agent-repository]").count()).toBe(1);
+    await page.close();
+  }, 60_000);
+
   test("an agent's Settings show how to call it in each linked Slack workspace", async () => {
     const page = await open("agent-settings");
     // One handle per linked Slack workspace, so wait on the first.
