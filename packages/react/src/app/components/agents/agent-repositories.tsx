@@ -160,8 +160,9 @@ export function AgentRepositories({
             ? "Choose at least one: it needs a repository to work on."
             : "Choose what it works on. Every new chat and run opens them."
       }
-      // A list: on the page, never in a box.
+      // A list: on the page, never in a box, with the same quiet dividers.
       variant="open"
+      divided
       className="py-8"
       data-agent-repositories=""
     >

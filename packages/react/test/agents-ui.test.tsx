@@ -1801,10 +1801,18 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
-  // Under one Suggested label; switching it on opens the light dialog at the
-  // suggestion, because it needs a choice first. The full form stays one link away.
-  expect(container.querySelector("[data-agent-suggested-heading]")?.textContent).toBe("Suggested");
+  // One flat list on the page: no box, no "Suggested" label or tag, the
+  // ready-made one after the agent's own, in the same rows with a switch.
+  const whenItWorks = container.querySelector<HTMLElement>("[data-agent-when-it-works]")!;
+  expect(whenItWorks.getAttribute("data-variant")).toBe("open");
+  expect(whenItWorks.textContent).not.toContain("Suggested");
+  const rows = [
+    ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
+  ];
+  expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
   expect(suggested[0]!.textContent).not.toContain("Set up");
+  // Switching it on opens the light dialog at the suggestion, because it
+  // needs a choice first. The full form stays one link away.
   await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
@@ -1936,7 +1944,7 @@ async function openAgentTrigger(
     )!;
     await act(async () => row.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   } else {
-    await act(async () => button(container, "Add trigger").click());
+    await act(async () => button(container, "Add automation").click());
   }
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
@@ -3094,8 +3102,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   };
   const mine = { ...base, id: "task-mine", name: "Mine", ownerSubjectId: "user-me" };
   const adas = { ...base, id: "task-ada", name: "Ada's", ownerSubjectId: "user-ada" };
+  // A paused one listed first still shows after the ones that are on.
+  const paused = { ...base, id: "task-paused", status: "paused", ownerSubjectId: "user-me" };
   const client = fakeAgentsClient([agent], {
-    tasks: [mine, adas],
+    tasks: [paused, mine, adas],
     eventSources: [GITHUB_SOURCE],
     members: [{ subjectId: "user-ada", subjectLabel: "Ada Berg" }],
     lastRuns: { "task-mine": "2026-11-25T09:00:00.000Z" },
@@ -3105,8 +3115,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
-  expect(rows).toHaveLength(2);
+  const all = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(all).toHaveLength(3);
+  expect(all[2]!.querySelector("[role='switch']")?.getAttribute("aria-checked")).toBe("false");
+  const rows = all.slice(0, 2);
   for (const row of rows) {
     expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
       "When a pull request opens",

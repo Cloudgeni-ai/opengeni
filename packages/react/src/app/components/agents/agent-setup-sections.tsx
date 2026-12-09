@@ -142,6 +142,15 @@ function useEventDescriptions(workspaceId: string, sourceIds: readonly string[])
   return (sourceId: string, eventType: string) => described.get(`${sourceId} ${eventType}`);
 }
 
+/** The agent's automations with the ones that are on first, otherwise in order. */
+function onFirst<T extends { status: string }>(tasks: readonly T[] | null): T[] {
+  if (!tasks) return [];
+  return [
+    ...tasks.filter((task) => task.status === "active"),
+    ...tasks.filter((task) => task.status !== "active"),
+  ];
+}
+
 /**
  * When it works: each trigger as one readable sentence, whose access it runs
  * with and when it last ran, with a switch and remove for whoever may change
@@ -312,14 +321,21 @@ export function AgentWhenItWorks({
     <>
       <Section
         title="When it works"
-        variant="group"
+        // One flat list on the page, never in a box: its automations and the
+        // ready-made ones alike, a switch each, the ones that are on first.
+        variant="open"
+        divided
         // The page body's rhythm (DetailSection's py-8), so the heading and Add
-        // trigger keep clear of the header above and Recent work below.
+        // automation keep clear of the header above and Recent work below.
         className="py-8"
         data-agent-when-it-works=""
         action={
           canAdd ? (
-            <IconButton label="Add trigger" onClick={() => setAdding({})} data-agent-add-trigger="">
+            <IconButton
+              label="Add automation"
+              onClick={() => setAdding({})}
+              data-agent-add-trigger=""
+            >
               <PlusIcon />
             </IconButton>
           ) : undefined
@@ -337,7 +353,7 @@ export function AgentWhenItWorks({
             description={`Runs as the person who mentions it · ${slackAgentCallText(agent.name)}`}
           />
         ) : null}
-        {tasks?.map((task) => {
+        {onFirst(tasks).map((task) => {
           const shape = agentTriggerShapeOfTask(task, sources);
           const sentence = agentTriggerSentence(t, shape, {
             agentName: agent.name,
@@ -399,17 +415,8 @@ export function AgentWhenItWorks({
             />
           );
         })}
-        {/* Suggestions sit under one quiet label. Each keeps its switch:
-            switching one on adds it, or opens its setup when it needs a
-            choice first, and it stays off until that is done. */}
-        {canAdd && offers.length > 0 ? (
-          <p
-            className="m-0 pt-5 pb-1 text-xs font-medium text-fg-muted"
-            data-agent-suggested-heading=""
-          >
-            Suggested
-          </p>
-        ) : null}
+        {/* Ready-made ones follow, off, in the same rows: switching one on adds
+            it, or opens its setup when it needs a choice first. */}
         {canAdd
           ? offers.map((offer) => (
               <SettingRow
