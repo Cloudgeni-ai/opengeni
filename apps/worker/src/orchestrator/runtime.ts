@@ -87,8 +87,8 @@ const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
 /**
  * Connections of the engine's own pool by role (claims, lease renewals,
  * releases, dispatch insert, pickup and completion, sweeps, hint flushes), so
- * they never queue behind activities on the shared pool. pg-boss keeps the
- * shared pool. The coordinator's loops need about 10 in the bench (500
+ * they never queue behind activities on the shared pool. Job starts keep the
+ * shared pool; DBOS has its own small pool (createOrchestratorDbosPool). The coordinator's loops need about 10 in the bench (500
  * sessions): with 5 its wake_to_loop p50 grows from 9 ms to 0.9 s, with 3 to
  * 1.8 s. The turn runner's dispatch_to_start is unchanged with 3. Each
  * connection counts against max_connections, so the turn role defaults to 3.
@@ -171,6 +171,8 @@ export type OrchestratorWorkerRuntime = {
   readonly worker: OrchestratorWorkerHook;
   /** The process's LISTEN connection while the engine runs (none through a transaction pooler). */
   readonly notifications?: OrchestratorNotificationSource | undefined;
+  /** This process in orchestrator_processes (the job engine's DBOS executor id). */
+  readonly process?: OrchestratorProcess;
   /**
    * The worker's workflow signaler: session signals routed by ownership and,
    * when Temporal runs, everything else from `temporal()`. Without Temporal
@@ -189,7 +191,7 @@ export type OrchestratorWorkerRuntime = {
   /**
    * Dormant runtimes only: run `start` once the Postgres engine starts in
    * place (the cutover marker appeared), for the parts the worker opens
-   * itself (its pg-boss job lanes, crons and the schedule tick). A failed
+   * itself (its DBOS job queues, crons and the schedule tick). A failed
    * start is retried on the next marker check; what it returns is closed with
    * the runtime. Runs at once if the engine already started.
    */
@@ -252,7 +254,9 @@ export async function createOrchestratorWorkerRuntime(
 ): Promise<OrchestratorWorkerRuntime | undefined> {
   // Registered while it runs, so moves to Postgres wait for it (§3.1).
   const process = orchestratorProcess(input.settings, input.role);
-  const runtime = await openOrchestratorWorkerRuntime({ ...input, process });
+  const runtime: OrchestratorWorkerRuntime & { process?: OrchestratorProcess } =
+    await openOrchestratorWorkerRuntime({ ...input, process });
+  Object.assign(runtime, { process });
   const close = runtime.close.bind(runtime);
   runtime.close = async () => {
     await close();
@@ -749,7 +753,7 @@ function emitPostgresOwnedWork(
   for (const kind of ["sessions", "dispatches", "schedules", "jobs"] as const) {
     observability?.setGauge?.({
       name: ORCHESTRATOR_POSTGRES_OWNED_WORK_METRIC,
-      help: "Work the Postgres orchestrator still owns: sessions with a lease or timer, turn dispatches whose outcome is unprocessed, schedules it owns or is handing over, and unfinished pg-boss jobs (the drain check before an image rollback: every kind must be 0).",
+      help: "Work the Postgres orchestrator still owns: sessions with a lease or timer, turn dispatches whose outcome is unprocessed, schedules it owns or is handing over, and unfinished job workflow runs (the drain check before an image rollback: every kind must be 0).",
       labels: { kind },
       value: owned[kind],
     });

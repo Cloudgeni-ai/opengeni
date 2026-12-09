@@ -422,7 +422,7 @@ export async function clearStuckScheduleClaims(
 }
 
 // ---------------------------------------------------------------------------
-// pg-boss jobs (migration 1896's schema)
+// Job workflow runs (DBOS's workflow_status, migration 1896's schema)
 
 export type StuckJobRow = {
   jobId: string;
@@ -430,96 +430,98 @@ export type StuckJobRow = {
   state: string;
   workflowType: string | null;
   workflowId: string | null;
+  /** The executor holding a running run (job_orphaned only). */
+  executorId: string | null;
   overdueMs: number;
 };
 
 type JobSql = {
   id: string;
-  name: string;
+  queue: string;
   state: string;
   workflow_type: string | null;
   workflow_id: string | null;
+  executor_id: string | null;
   overdue_ms: number;
 };
 
 const jobRow = (row: JobSql): StuckJobRow => ({
   jobId: row.id,
-  queue: row.name,
+  queue: row.queue,
   state: row.state,
   workflowType: row.workflow_type,
   workflowId: row.workflow_id,
+  executorId: row.executor_id,
   overdueMs: Number(row.overdue_ms),
 });
 
 const jobRows = async (db: Database, query: (table: SQL) => SQL) =>
   (await orchestratorJobRows<JobSql>(db, query)).map(jobRow);
 
-/**
- * The orchestrator's queue names (`ORCHESTRATOR_JOB_QUEUE_NAMES`, passed in so
- * this module does not load pg-boss) as a literal array, so the planner
- * prunes partitions and reads `job_i14` by name.
- */
 const queueNames = (queues: readonly string[]) =>
   sql.raw(`array[${queues.map((name) => `'${name.replaceAll("'", "''")}'`).join(", ")}]::text[]`);
+const nowMs = sql`(extract(epoch from now()) * 1000)::bigint`;
+const liveExecutor = (alias: string, liveMs: number) =>
+  sql.raw(`exists (select 1 from orchestrator_processes p
+    where p.process_id = ${alias}.executor_id
+      and p.seen_at > now() - interval '${Math.max(0, Math.round(liveMs))} milliseconds')`);
 
 /**
- * Jobs waiting to start for more than `graceMs` on a queue where no job is
- * active within its expiry and heartbeat: no lane takes that queue (lanes
- * poll every 1 to 2 s). A lane busy with long jobs keeps live active jobs and
- * never matches. Reads pg-boss's `job_i14` (name, state, blocked, start_after).
+ * Runs waiting to start for more than `graceMs` (enqueued, or delayed past
+ * their due time) on a queue where no live executor runs anything: no
+ * process polls that queue (DBOS polls every second). A queue busy with long
+ * runs on live executors never matches. Reads DBOS's in-flight and delayed
+ * indexes.
  */
 export async function findStuckOverdueJobs(
   db: Database,
-  input: { queues: readonly string[]; graceMs: number; limit: number },
+  input: { queues: readonly string[]; graceMs: number; liveMs: number; limit: number },
 ): Promise<StuckJobRow[]> {
+  const due = sql`case when j.status = 'DELAYED' then j.delay_until_epoch_ms else j.updated_at end`;
   return await jobRows(
     db,
-    (table) => sql`select j.id::text as id, j.name, j.state::text as state,
-        j.data->>'workflowType' as workflow_type, j.data->>'workflowId' as workflow_id,
-        ${ageMs("j.start_after")} as overdue_ms
+    (table) => sql`select j.workflow_uuid as id, j.queue_name as queue, j.status as state,
+        j.attributes->>'workflowType' as workflow_type, j.attributes->>'workflowId' as workflow_id,
+        null::text as executor_id, (${nowMs} - ${due})::float8 as overdue_ms
       from ${table} j
-      where j.name = any(${queueNames(input.queues)}) and j.state in ('created', 'retry') and not j.blocked
-        and j.start_after < now() - ${ms(input.graceMs)}
+      where j.queue_name = any(${queueNames(input.queues)})
+        and ((j.status = 'ENQUEUED' and j.updated_at < ${nowMs} - ${input.graceMs}::bigint)
+          or (j.status = 'DELAYED' and j.delay_until_epoch_ms < ${nowMs} - ${input.graceMs}::bigint))
         and not exists (select 1 from ${table} a
-          where a.name = j.name and a.state = 'active'
-            and a.started_on + a.expire_seconds * interval '1 second' > now()
-            and (a.heartbeat_seconds is null
-              or a.heartbeat_on + a.heartbeat_seconds * interval '1 second' > now()))
-      order by j.start_after
+          where a.queue_name = j.queue_name and a.status = 'PENDING' and ${liveExecutor("a", input.liveMs)})
+      order by ${due}
       limit ${input.limit}`,
   );
 }
 
 /**
- * Active jobs past their expiry or heartbeat deadline by more than `graceMs`
- * that pg-boss's supervisor has not failed (control workers supervise every
- * 30 s, but expire a queue's jobs only when its 600 s monitor claim is due).
- * Reads `job_i14`.
+ * Running runs whose executor has not been live for `graceMs` past the
+ * liveness window: the dead-executor recovery of the control workers
+ * (every 10 s) has not re-enqueued them. Reads DBOS's in-flight index.
  */
-export async function findStuckActiveJobs(
+export async function findStuckOrphanedJobs(
   db: Database,
-  input: { queues: readonly string[]; graceMs: number; limit: number },
+  input: { queues: readonly string[]; graceMs: number; liveMs: number; limit: number },
 ): Promise<StuckJobRow[]> {
   return await jobRows(
     db,
-    (table) => sql`select j.id::text as id, j.name, j.state::text as state,
-        j.data->>'workflowType' as workflow_type, j.data->>'workflowId' as workflow_id,
-        (extract(epoch from (now() - least(
-          j.started_on + j.expire_seconds * interval '1 second',
-          coalesce(j.heartbeat_on + j.heartbeat_seconds * interval '1 second', 'infinity'::timestamptz)
-        ))) * 1000)::float8 as overdue_ms
+    (table) => sql`select j.workflow_uuid as id, j.queue_name as queue, j.status as state,
+        j.attributes->>'workflowType' as workflow_type, j.attributes->>'workflowId' as workflow_id,
+        j.executor_id,
+        coalesce((extract(epoch from (now() - p.seen_at)) * 1000)::float8 - ${input.liveMs}::float8,
+          (${nowMs} - j.updated_at)::float8) as overdue_ms
       from ${table} j
-      where j.name = any(${queueNames(input.queues)}) and j.state = 'active'
-        and (j.started_on + j.expire_seconds * interval '1 second' < now() - ${ms(input.graceMs)}
-          or (j.heartbeat_seconds is not null
-            and j.heartbeat_on + j.heartbeat_seconds * interval '1 second' < now() - ${ms(input.graceMs)}))
-      order by j.started_on
+      left join orchestrator_processes p on p.process_id = j.executor_id
+      where j.queue_name = any(${queueNames(input.queues)}) and j.status = 'PENDING'
+        and (p.process_id is null and j.updated_at < ${nowMs} - ${input.graceMs}::bigint
+          or p.seen_at < now() - ${ms(input.liveMs + input.graceMs)})
+      order by j.updated_at
       limit ${input.limit}`,
   );
 }
 
-/** Which of these jobs are still active (after an on-demand supervise pass). */
-export async function stillActiveJobs(
+/** Which of these runs are still running (after a recovery pass). */
+export async function stillRunningJobs(
   db: Database,
   input: { queues: readonly string[]; jobIds: string[] },
 ): Promise<Set<string>> {
@@ -527,11 +529,11 @@ export async function stillActiveJobs(
   if (jobIds.length === 0 || input.queues.length === 0) return new Set();
   const rows = await jobRows(
     db,
-    (table) => sql`select j.id::text as id, j.name, j.state::text as state,
-        null::text as workflow_type, null::text as workflow_id, 0::float8 as overdue_ms
+    (table) => sql`select j.workflow_uuid as id, j.queue_name as queue, j.status as state,
+        null::text as workflow_type, null::text as workflow_id, j.executor_id, 0::float8 as overdue_ms
       from ${table} j
-      where j.name = any(${queueNames(input.queues)}) and j.state = 'active'
-        and j.id = any(array(select value::uuid from jsonb_array_elements_text(${JSON.stringify(jobIds)}::jsonb)))`,
+      where j.queue_name = any(${queueNames(input.queues)}) and j.status = 'PENDING'
+        and j.workflow_uuid = any(array(select value from jsonb_array_elements_text(${JSON.stringify(jobIds)}::jsonb)))`,
   );
   return new Set(rows.map((row) => row.jobId));
 }

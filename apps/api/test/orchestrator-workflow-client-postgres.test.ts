@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createDb, type DbClient } from "@opengeni/db";
 import { recordOrchestratorCutoverMarker } from "@opengeni/orchestrator";
-import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -14,7 +14,7 @@ import {
 
 // The API's engine composition (docs/postgres-orchestrator.md §2.3, §3) on
 // real PostgreSQL: the default returns the Temporal client untouched, and a
-// Postgres-only API starts non-session work as pg-boss jobs. The transitional
+// Postgres-only API starts non-session work as DBOS job runs. The transitional
 // cases, which reach a real Temporal server, are in
 // test/integration/postgres-orchestrator-temporal.integration.ts.
 
@@ -109,7 +109,11 @@ describe("API workflow client composition", () => {
     if (!shared) return;
     const created: string[] = [];
     const composed = await createOrchestratorApiWorkflowClient({
-      settings: testSettings({ dbSchema: shared.schema, orchestrator: "postgres" }),
+      settings: testSettings({
+        databaseUrl: shared.appUrl,
+        dbSchema: shared.schema,
+        orchestrator: "postgres",
+      }),
       db: client!.db,
       temporal: async () => {
         created.push("temporal");
@@ -119,7 +123,9 @@ describe("API workflow client composition", () => {
       handoverSweepIntervalMs: 0,
     });
     try {
-      await shared.admin.unsafe(`delete from ${orchestratorJobsSchema(shared.schema)}.job`);
+      await shared.admin.unsafe(
+        `delete from ${orchestratorDbosSchema(shared.schema)}.workflow_status`,
+      );
       await composed.client.scheduleTransientObjectDeletion({
         workspaceId: "11111111-1111-4111-8111-111111111111",
         objectKeys: ["d"],
@@ -127,7 +133,7 @@ describe("API workflow client composition", () => {
       });
       await composed.client.check?.();
       const [jobs] = await shared.admin.unsafe<{ count: number }[]>(
-        `select count(*)::int as count from ${orchestratorJobsSchema(shared.schema)}.job`,
+        `select count(*)::int as count from ${orchestratorDbosSchema(shared.schema)}.workflow_status`,
       );
       expect(jobs).toEqual({ count: 1 });
       // Written before anything was routed to Postgres, so Temporal-primary
@@ -152,6 +158,7 @@ describe("API workflow client composition", () => {
       // Invalid TLS material: the in-place start fails at its own Temporal
       // connection, after the API's existing bundle was lent to it.
       settings: testSettings({
+        databaseUrl: shared.appUrl,
         dbSchema: shared.schema,
         temporalTlsClientCertificateBase64: "!not-base64!",
         temporalTlsClientPrivateKeyBase64: "!not-base64!",

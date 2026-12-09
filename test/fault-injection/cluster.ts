@@ -194,23 +194,28 @@ export class Cluster {
   }
 
   /** Start (or restart) a process; resolves once it is ready. */
-  async start(process: ManagedProcess, timeoutMs = 120_000): Promise<void> {
+  async start(
+    process: ManagedProcess,
+    timeoutMs = Number(globalThis.process.env.FAULT_READY_TIMEOUT_MS ?? 120_000),
+  ): Promise<void> {
     if (process.state === "up" || process.state === "starting") return;
     process.generation += 1;
     process.state = "starting";
     this.notePrimaries();
     process.expectingExit = false;
+    // FAULT_BUN_SMOL=1: Bun's smaller-heap mode, for runs on small machines.
+    const bun = globalThis.process.env.FAULT_BUN_SMOL === "1" ? ["bun", "--smol"] : ["bun"];
     const command =
       process.kind === "api"
         ? [
-            "bun",
+            ...bun,
             "--no-env-file",
             "--preload",
             "./test/fault-injection/diagnostics-preload.ts",
             "apps/api/src/index.ts",
           ]
         : [
-            "bun",
+            ...bun,
             "--no-env-file",
             "--preload",
             "./test/fault-injection/diagnostics-preload.ts",

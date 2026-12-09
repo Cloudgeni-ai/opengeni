@@ -3,8 +3,13 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { scheduledActionWorkflowId, scheduleMatchingTimes } from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  ORCHESTRATOR_JOB_QUEUES,
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
@@ -33,7 +38,7 @@ const QUEUE = ORCHESTRATOR_JOB_QUEUES.control;
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 let scope: { accountId: string; workspaceId: string; subjectId: string };
 
@@ -44,9 +49,12 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, {
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = new OrchestratorJobs(starts!.client, client.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
@@ -63,7 +71,7 @@ beforeAll(async () => {
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await client?.close();
   await shared?.release();
 }, 120_000);
@@ -91,8 +99,8 @@ async function row(of: ScheduledTask) {
 
 async function postgresFired(of: ScheduledTask): Promise<Set<string>> {
   const rows = await shared!.admin.unsafe<{ key: string }[]>(
-    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
-     where name = $1 and singleton_key like $2`,
+    `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+     where queue_name = $1 and attributes->>'workflowId' like $2`,
     [QUEUE, `${of.temporalScheduleId}-workflow-%`],
   );
   return new Set(rows.map((entry) => entry.key));

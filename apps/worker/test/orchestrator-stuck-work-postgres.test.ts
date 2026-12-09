@@ -15,13 +15,13 @@ import {
   ORCHESTRATOR_JOB_QUEUES,
   openPostgresJobsRuntime,
   OrchestratorJobs,
-  PgBoss,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
   type PostgresJobsRuntime,
 } from "@opengeni/orchestrator/jobs";
 import {
   databaseClockMs,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
+  orchestratorDbosSchema,
   runScheduledTaskTick,
   saveScheduledTaskOrchestration,
   scheduledActionWorkflowId,
@@ -41,7 +41,7 @@ import { openPostgresWorkerJobs } from "../src/orchestrator/jobs/worker-jobs";
 import { createOrchestratorWorkerRuntime } from "../src/orchestrator/runtime";
 
 // The stuck-work checker (docs/postgres-orchestrator.md §5, "Stuck work") for
-// user schedules and pg-boss jobs on PostgreSQL, on the restricted runtime
+// user schedules and DBOS job runs on PostgreSQL, on the restricted runtime
 // role with FORCE RLS, and where the worker starts it: only where the
 // Postgres engine runs. Sessions, turns and the wake outbox are in
 // test/integration/postgres-orchestrator-stuck-work.integration.ts.
@@ -60,7 +60,7 @@ const quiet = { info: () => undefined, warn: () => undefined, error: () => undef
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let first: DbClient | null = null;
 let second: DbClient | null = null;
-let apiBoss: PgBoss | null = null;
+let apiStarts: OrchestratorJobStarts | null = null;
 let apiJobs: OrchestratorJobs | null = null;
 
 beforeAll(async () => {
@@ -72,16 +72,19 @@ beforeAll(async () => {
   first = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
   second = createDb(shared.appUrl, { max: 4, searchPath: SCHEMA });
   // Another process (the API): it sends jobs, never wakes this process's lanes.
-  apiBoss = new PgBoss(orchestratorPgBossOptions({ db: second.db, dbSchema: SCHEMA, role: "api" }));
-  await apiBoss.start();
-  apiJobs = new OrchestratorJobs(apiBoss, second.db, {
+  apiStarts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: second.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  apiJobs = new OrchestratorJobs(apiStarts!.client, second.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
 }, 300_000);
 
 afterAll(async () => {
-  await apiBoss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await apiStarts?.close();
   await first?.close();
   await second?.close();
   await shared?.release();
@@ -207,8 +210,8 @@ async function owned(
 
 async function firedKeys(of: ScheduledTask): Promise<string[]> {
   const rows = await shared!.admin.unsafe<{ key: string }[]>(
-    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
-     where name = $1 and singleton_key like $2 order by singleton_key`,
+    `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+     where queue_name = $1 and attributes->>'workflowId' like $2 order by key, created_at`,
     [QUEUE, `${of.temporalScheduleId}-workflow-%`],
   );
   return rows.map((row) => row.key);
@@ -270,6 +273,7 @@ describe("where the checker runs", () => {
     // The Postgres engine: the control target's session part, and the
     // worker's job lanes and tick part.
     const postgresSettings = testSettings({
+      databaseUrl: shared!.appUrl,
       dbSchema: SCHEMA,
       orchestrator: "postgres",
       orchestratorDrain: "auto",
@@ -291,7 +295,7 @@ describe("where the checker runs", () => {
       db,
       role: "control",
       observability: active.observability as never,
-      runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+      runtime: { pollMs: 100, shutdownGraceMs: 1_000 },
     });
     try {
       await jobs!.run({});
@@ -432,36 +436,62 @@ describe("stuck user schedules", () => {
 // ---------------------------------------------------------------------------
 // Jobs
 
-describe("stuck pg-boss jobs", () => {
+describe("stuck job runs", () => {
   const runtimes: PostgresJobsRuntime[] = [];
-  const open = async (activities: Record<string, unknown>, idlePollMs: number) => {
+  // DBOS allows one launch per process: one runtime at a time.
+  const open = async (activities: Record<string, unknown>) => {
     const opened = await openPostgresJobsRuntime({
       workflows: ORCHESTRATOR_WORKFLOWS,
-      settings: { dbSchema: SCHEMA },
+      settings: { databaseUrl: shared!.appUrl, dbSchema: SCHEMA },
       db: first!.db,
       role: "control",
       definitions: jobStepDefinition,
       log: quiet,
-      idlePollMs,
+      pollMs: 100,
       shutdownGraceMs: 1_000,
+      // Recovery runs when the checker asks (no timer); a peer is dead after 3 s.
+      liveness: { liveMs: 3_000, beatMs: 200, fenceMs: 2_000, recoverEveryMs: 3_600_000 },
     });
-    opened.runLanes(activities as never);
     runtimes.push(opened);
+    await opened.runLanes(activities as never);
     return opened;
   };
-  const jobsOf = (runtime: PostgresJobsRuntime) => ({
+  const jobsOf = (runtime?: PostgresJobsRuntime) => ({
     queues: QUEUES,
-    localQueues: runtime.laneQueues,
-    supervise: (queue: string) => runtime.boss.supervise(queue),
-    wakeLanes: () => runtime.wakeLanes(),
+    ...(runtime ? { recover: () => runtime.recoverDeadExecutors() } : {}),
   });
+  const dbos = () => orchestratorDbosSchema(SCHEMA);
   const clean = async () => {
-    await Promise.allSettled(runtimes.splice(0).map((runtime) => runtime.close()));
-    if (shared) await shared.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    for (const runtime of runtimes.splice(0)) await runtime.close().catch(() => undefined);
+    if (shared) {
+      await shared.admin.unsafe(
+        `delete from ${dbos()}.workflow_status;
+         delete from ${SCHEMA}.orchestrator_processes where role = 'control'`,
+      );
+    }
   };
   afterAll(clean, 60_000);
 
-  test("job_overdue: a job no lane picked up is woken for, and runs once", async () => {
+  /** A run that `executor` dequeued and is running (as DBOS's dequeue records it). */
+  const abandon = async (executor: string) => {
+    const workflowId = `session-workflow-wake-dispatcher-${crypto.randomUUID()}`;
+    await apiJobs!.startWorkflow({
+      workflowType: "sessionWorkflowWakeDispatcherWorkflow",
+      workflowId,
+      input: null,
+    });
+    const [run] = await shared!.admin.unsafe<{ id: string }[]>(
+      `update ${dbos()}.workflow_status set status = 'PENDING', executor_id = $2,
+         recovery_attempts = 1, application_version = 'opengeni-jobs-1',
+         started_at_epoch_ms = (extract(epoch from now() - interval '1 hour') * 1000)::bigint,
+         updated_at = (extract(epoch from now() - interval '1 hour') * 1000)::bigint
+       where attributes->>'workflowId' = $1 returning workflow_uuid as id`,
+      [workflowId, executor],
+    );
+    return { workflowId, jobId: run!.id };
+  };
+
+  test("job_overdue: a run no live lane takes is reported for the operator, then runs once a lane starts", async () => {
     if (skip()) return;
     await clean();
     const calls: string[] = [];
@@ -471,13 +501,10 @@ describe("stuck pg-boss jobs", () => {
         return { indexed: true };
       },
     };
-    // A live control process whose lanes idle for an hour: only a local wake
-    // makes them fetch (the API's sends cannot wake them). Idle polls back
-    // off 1 s, 2 s, 4 s, 8 s...; after 7.5 s the next poll is at 15 s.
-    const lanes = await open(activities, 3_600_000);
-    const { checker, recorder } = checkerFor({ jobs: jobsOf(lanes) });
+    // No process runs the job lanes (DBOS polls every second where one does):
+    // nothing in this process can repair it, so the case is reported.
+    const { checker, recorder } = checkerFor({ jobs: jobsOf() });
     try {
-      await sleep(7_500);
       const workflowId = `document-index-${crypto.randomUUID()}`;
       await apiJobs!.startWorkflow({
         workflowType: "documentIndexWorkflow",
@@ -485,127 +512,72 @@ describe("stuck pg-boss jobs", () => {
         input: { documentId: workflowId },
       });
       await sleep(GRACE_MS * 2);
-      expect(calls).toEqual([]);
       const report = await checker.runNow();
       expect(casesFor(report, workflowId)).toMatchObject([
-        { kind: "job_overdue", action: "wake", ids: { queue: QUEUE, workflow: workflowId } },
+        {
+          kind: "job_overdue",
+          action: "none",
+          reason: "no_local_repair",
+          ids: { queue: QUEUE, workflow: workflowId },
+        },
       ]);
-      expect(recorder.repairs("job_overdue", "wake")).toBe(1);
+      expect(recorder.repairs("job_overdue", "none")).toBe(1);
       expect(recorder.logged("job_overdue", workflowId).length).toBe(1);
+      // A control worker starts: its lanes take the run, once.
+      await open(activities);
       const deadline = Date.now() + 10_000;
       while (!calls.includes(workflowId) && Date.now() < deadline) await sleep(50);
-      expect(calls).toEqual([workflowId]);
-
-      // Race: the checker's wake, the lanes' own wake and a second process's
-      // lanes starting (their first fetch).
-      const raced = `document-index-${crypto.randomUUID()}`;
-      await apiJobs!.startWorkflow({
-        workflowType: "documentIndexWorkflow",
-        workflowId: raced,
-        input: { documentId: raced },
-      });
-      await sleep(GRACE_MS * 2);
-      await Promise.all([
-        checker.runNow(),
-        Promise.resolve(lanes.wakeLanes()),
-        open(activities, 100),
-        checker.runNow(),
-      ]);
-      const until = Date.now() + 10_000;
-      while (!calls.includes(raced) && Date.now() < until) await sleep(50);
       await sleep(1_000);
-      expect(calls.filter((id) => id === raced)).toEqual([raced]);
+      expect(calls).toEqual([workflowId]);
+      expect(casesFor(await checker.runNow(), workflowId)).toEqual([]);
     } finally {
       await checker.close();
       await clean();
     }
   }, 60_000);
 
-  test("job_active_expired: a job left active by a dead worker is expired through pg-boss and retried once", async () => {
+  test("job_orphaned: a dead executor's running run is recovered through DBOS and re-run once", async () => {
     if (skip()) return;
     await clean();
     const calls: Array<{ workflowId: string; attempt: number }> = [];
-    const lanes = await open(
-      {
-        dispatchSessionWorkflowWakes: async () => {
-          calls.push({
-            workflowId: Context.current().info.workflowExecution.workflowId,
-            attempt: Context.current().info.attempt,
-          });
-          return { delivered: 0 };
-        },
+    const lanes = await open({
+      dispatchSessionWorkflowWakes: async () => {
+        calls.push({
+          workflowId: Context.current().info.workflowExecution.workflowId,
+          attempt: Context.current().info.attempt,
+        });
+        return { delivered: 0 };
       },
-      100,
-    );
+    });
     const { checker, recorder } = checkerFor({ jobs: jobsOf(lanes) });
     const other = checkerFor({ jobs: jobsOf(lanes) });
-    const jobTable = `${orchestratorJobsSchema(SCHEMA)}.job`;
-    // A worker fetched the job and died; its deadline passed long ago, and the
-    // supervisors' last expiry pass on the queue was long ago too (in
-    // production the grace exceeds pg-boss's 600 s monitor interval).
-    const abandon = async () => {
-      lanes.drain();
-      const workflowId = `session-workflow-wake-dispatcher-${crypto.randomUUID()}`;
-      await apiJobs!.startWorkflow({
-        workflowType: "sessionWorkflowWakeDispatcherWorkflow",
-        workflowId,
-        input: null,
-      });
-      const [job] = (await apiBoss!.fetch(QUEUE)) ?? [];
-      expect((job?.data as { workflowId?: string })?.workflowId).toBe(workflowId);
-      await shared!.admin.unsafe(
-        `update ${jobTable} set started_on = now() - interval '1 day',
-          heartbeat_on = now() - interval '1 day' where id = $1`,
-        [job!.id],
-      );
-      await shared!.admin.unsafe(
-        `update ${orchestratorJobsSchema(SCHEMA)}.queue set monitor_claim_on = now() - interval '1 hour'`,
-      );
-      return { workflowId, jobId: job!.id };
-    };
-    let racing: PostgresJobsRuntime | undefined;
     try {
+      // A recovering process first waits out the liveness window itself.
+      await sleep(3_500);
+      // A checker repairs only once it has seen itself healthy.
       await checker.runNow();
       await other.checker.runNow();
-      const stuck = await abandon();
+      // An executor dequeued the run and died: it has no live registration.
+      const stuck = await abandon("dead-executor-1");
       const report = await checker.runNow();
       expect(casesFor(report, stuck.workflowId)).toMatchObject([
-        { kind: "job_active_expired", action: "supervise" },
+        { kind: "job_orphaned", action: "recover", ids: { executor: "dead-executor-1" } },
       ]);
-      expect(recorder.repairs("job_active_expired", "supervise")).toBe(1);
-      expect(recorder.logged("job_active_expired", stuck.jobId).length).toBe(1);
-      const [state] = await shared!.admin.unsafe<{ state: string }[]>(
-        `select state::text as state from ${jobTable} where id = $1`,
-        [stuck.jobId],
-      );
-      expect(state?.state).not.toBe("active");
-      // The dead worker cannot complete the expired attempt.
-      await apiBoss!.complete(QUEUE, stuck.jobId).catch(() => undefined);
-      // A live lane retries it.
-      racing = await open(
-        {
-          dispatchSessionWorkflowWakes: async () => {
-            calls.push({
-              workflowId: Context.current().info.workflowExecution.workflowId,
-              attempt: Context.current().info.attempt,
-            });
-            return { delivered: 0 };
-          },
-        },
-        100,
-      );
+      expect(recorder.repairs("job_orphaned", "recover")).toBe(1);
+      expect(recorder.logged("job_orphaned", stuck.jobId).length).toBe(1);
       const deadline = Date.now() + 15_000;
       while (!calls.some((call) => call.workflowId === stuck.workflowId) && Date.now() < deadline) {
         await sleep(100);
       }
       await sleep(1_000);
+      // The lost attempt counts: the re-run is attempt 2.
       expect(calls.filter((call) => call.workflowId === stuck.workflowId)).toEqual([
         { workflowId: stuck.workflowId, attempt: 2 },
       ]);
 
-      // Race: two checkers and pg-boss's own supervise pass on the same job.
-      const raced = await abandon();
-      await Promise.all([checker.runNow(), other.checker.runNow(), racing.boss.supervise(QUEUE)]);
+      // Race: two checkers and the runtime's own recovery pass on the same run.
+      const raced = await abandon("dead-executor-2");
+      await Promise.all([checker.runNow(), other.checker.runNow(), lanes.recoverDeadExecutors()]);
       const until = Date.now() + 15_000;
       while (!calls.some((call) => call.workflowId === raced.workflowId) && Date.now() < until) {
         await sleep(100);
@@ -614,11 +586,23 @@ describe("stuck pg-boss jobs", () => {
       expect(calls.filter((call) => call.workflowId === raced.workflowId)).toEqual([
         { workflowId: raced.workflowId, attempt: 2 },
       ]);
-      const [retries] = await shared!.admin.unsafe<{ n: number }[]>(
-        `select count(*)::int as n from ${jobTable} where id = $1 and retry_count = 1`,
+      const [recovered] = await shared!.admin.unsafe<{ n: number }[]>(
+        `select recovery_attempts::int as n from ${dbos()}.workflow_status where workflow_uuid = $1`,
         [raced.jobId],
       );
-      expect(retries?.n).toBe(1);
+      expect(recovered?.n).toBe(2);
+
+      // A live executor's running run is never recovered.
+      const live = await abandon("live-executor");
+      await shared!.admin.unsafe(
+        `insert into ${SCHEMA}.orchestrator_processes
+           (process_id, role, release, drain, engine_running, moves_seen, seen_at)
+         values ('live-executor', 'control', 'test', 'auto', true, '{}'::text[], now())`,
+      );
+      expect(casesFor(await checker.runNow(), live.workflowId)).toEqual([]);
+      await lanes.recoverDeadExecutors();
+      await sleep(1_000);
+      expect(calls.some((call) => call.workflowId === live.workflowId)).toBe(false);
     } finally {
       await checker.close();
       await other.checker.close();
@@ -634,16 +618,13 @@ describe("stuck pg-boss jobs", () => {
       finish = resolve;
     });
     const started: string[] = [];
-    const lanes = await open(
-      {
-        indexDocument: async (input: { documentId: string }) => {
-          started.push(input.documentId);
-          await long;
-          return { indexed: true };
-        },
+    const lanes = await open({
+      indexDocument: async (input: { documentId: string }) => {
+        started.push(input.documentId);
+        await long;
+        return { indexed: true };
       },
-      100,
-    );
+    });
     const { checker } = checkerFor({ jobs: jobsOf(lanes) });
     try {
       const running = `document-index-${crypto.randomUUID()}`;
@@ -674,8 +655,8 @@ describe("stuck pg-boss jobs", () => {
       console.info(
         `stuck-work jobs check cost: ${statements} statements, median ${durations[2]!.toFixed(1)} ms, max ${durations[4]!.toFixed(1)} ms`,
       );
-      // Two detection queries on pg-boss's job_i14 index, each after a
-      // catalog lookup of the job table; nothing else when healthy.
+      // Two detection queries on DBOS's status indexes, each after a
+      // catalog lookup of the workflow table; nothing else when healthy.
       expect(statements).toBeLessThanOrEqual(4);
     } finally {
       finish();

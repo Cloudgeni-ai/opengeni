@@ -9,9 +9,10 @@ import {
   ORCHESTRATOR_WAKE_CHANNEL,
 } from "../sql/sessions";
 import type { OrchestratorObservability } from "../metrics";
+import { ORCHESTRATOR_PROCESS_LIVE_MS } from "../sql/workspaces";
 import {
   clearStuckScheduleClaims,
-  findStuckActiveJobs,
+  findStuckOrphanedJobs,
   findStuckCancelledTurns,
   findStuckDueSessions,
   findStuckExpiredSessionLeases,
@@ -22,7 +23,7 @@ import {
   findStuckUnwokenOutcomes,
   markStuckTurnsLost,
   releaseStuckSessionLeases,
-  stillActiveJobs,
+  stillRunningJobs,
   wakeStuckOutcomeSessions,
 } from "./sql";
 
@@ -31,9 +32,9 @@ import {
  * periodic safety net inside the Postgres engine that finds work that should
  * be progressing but is not, repairs it through the engine's own fenced path,
  * counts it and logs it. It never runs work itself: a repair frees a lease,
- * declares a dead turn lost, makes a session due, re-sends a wake-up or asks
- * pg-boss's supervisor to expire a job; the normal claim, pickup, tick or
- * lane then takes it, under the same fences as always. Every repair is a
+ * declares a dead turn lost, makes a session due, re-sends a wake-up or
+ * re-enqueues a dead executor's job runs; the normal claim, pickup, tick or
+ * queue then takes it, under the same fences as always. Every repair is a
  * compare-and-set on what the check observed (or an idempotent hint), so a
  * normal path racing it wins or loses cleanly and work runs at most once.
  *
@@ -54,7 +55,7 @@ export const ORCHESTRATOR_STUCK_WORK_KINDS = [
   "wake_outbox_stalled",
   "schedule_fire_overdue",
   "job_overdue",
-  "job_active_expired",
+  "job_orphaned",
 ] as const;
 export type OrchestratorStuckWorkKind = (typeof ORCHESTRATOR_STUCK_WORK_KINDS)[number];
 
@@ -63,7 +64,7 @@ export type OrchestratorStuckWorkKind = (typeof ORCHESTRATOR_STUCK_WORK_KINDS)[n
  * `release` freed an expired session lease, `mark_lost` declared a dead turn
  * lost, `wake` made a session due, `notify` asked every coordinator to pump
  * the wake outbox, `nudge` dropped an impossible schedule claim or woke the
- * tick, `supervise` ran pg-boss's expiry pass, and `none` changed nothing
+ * tick, `recover` re-enqueued a dead executor's job runs, and `none` changed nothing
  * (the normal path got there first, the repair waits for healthy database
  * access, or this process has no safe repair for it).
  */
@@ -74,7 +75,7 @@ const STUCK_WORK_ACTIONS = [
   "wake",
   "notify",
   "nudge",
-  "supervise",
+  "recover",
   "none",
 ] as const;
 export type OrchestratorStuckWorkAction = (typeof STUCK_WORK_ACTIONS)[number];
@@ -88,13 +89,13 @@ const SESSION_KINDS: readonly OrchestratorStuckWorkKind[] = [
   "turn_cancel_unacknowledged",
 ];
 const SCHEDULE_KINDS: readonly OrchestratorStuckWorkKind[] = ["schedule_fire_overdue"];
-const JOB_KINDS: readonly OrchestratorStuckWorkKind[] = ["job_overdue", "job_active_expired"];
+const JOB_KINDS: readonly OrchestratorStuckWorkKind[] = ["job_overdue", "job_orphaned"];
 
 /**
  * Conservative defaults. Every grace is several times the normal path's own
  * cadence (claim poll 1 s, takeover and lost-turn sweep 5 s, turn pickup
- * 2 s, schedule tick 1 s, lane poll 2 s, pg-boss expiry pass every 30 s
- * per queue), so only
+ * 2 s, schedule tick 1 s, queue poll 1 s, dead-executor recovery every
+ * 10 s after a 90 s liveness window), so only
  * work the normal path failed to move is flagged. Legitimately long work is
  * never measured: a running turn or loop with a live lease, a parked timer
  * in the future, a saturated queue with live workers.
@@ -111,8 +112,8 @@ const STUCK_WORK_DEFAULTS = {
   electionHoldMs: 5_000,
   /** Items per kind and check (the gauges count up to this). */
   limit: 100,
-  /** An on-demand pg-boss supervise pass is abandoned after this long. */
-  superviseTimeoutMs: 30_000,
+  /** An on-demand recovery pass is abandoned after this long. */
+  recoverTimeoutMs: 30_000,
   graceMs: {
     session_due_unclaimed: 2 * 60_000,
     session_lease_expired: 2 * 60_000,
@@ -123,10 +124,9 @@ const STUCK_WORK_DEFAULTS = {
     wake_outbox_stalled: 5 * 60_000,
     schedule_fire_overdue: 2 * 60_000,
     job_overdue: 5 * 60_000,
-    // pg-boss expires active jobs in its monitor pass, which runs every
-    // monitorIntervalSeconds (30 s, orchestratorPgBossOptions); allow several
-    // passes.
-    job_active_expired: 2 * 60_000,
+    // Past the 90 s liveness window: control workers recover dead executors'
+    // runs every 10 s, so this allows many passes.
+    job_orphaned: 2 * 60_000,
   } satisfies Record<OrchestratorStuckWorkKind, number>,
 } as const;
 
@@ -159,19 +159,15 @@ export type OrchestratorStuckWorkCheckerOptions = {
   };
   /** User schedules; `wakeTick` wakes this process's schedule tick. */
   schedules?: { wakeTick?: () => void };
-  /** pg-boss jobs: the orchestrator's queues, and this process's supervisor and lanes. */
+  /** Job workflow runs: the orchestrator's queues, and this process's recovery pass. */
   jobs?: {
     /** `ORCHESTRATOR_JOB_QUEUE_NAMES` (from `@opengeni/orchestrator/jobs`). */
     queues: readonly string[];
-    /** Queues this process's lanes take (a wake reaches only those). */
-    localQueues?: readonly string[];
-    /** pg-boss's expiry pass for one queue (`boss.supervise(queue)`). */
-    supervise?: (queue: string) => Promise<void>;
-    /** Wake this process's lanes now instead of at their next poll. */
-    wakeLanes?: () => void;
+    /** Re-enqueue the runs of dead executors (`runtime.recoverDeadExecutors`). */
+    recover?: () => Promise<unknown>;
   };
   /**
-   * Declaring a lease dead (`release`, `mark_lost`, `supervise`) waits until
+   * Declaring a lease dead (`release`, `mark_lost`, `recover`) waits until
    * this process had healthy database access for this long, so after an
    * outage every owner gets a full lease to renew first (invariant 5). Pass
    * the longest session or turn lease; default 60 s.
@@ -761,77 +757,58 @@ async function checkJobs(
     ...(row.workflowId ? { workflow: row.workflowId } : {}),
   });
 
-  // Waiting jobs no lane takes: wake this process's lanes (they fetch
-  // through pg-boss as always). Another process's lane (the turn lane runs
-  // on turn workers) has no local repair: the alert is the signal.
+  // Waiting runs no live executor takes. DBOS polls its queues (no wake-up
+  // to send): the alert is the signal.
   const overdue = await findStuckOverdueJobs(db, {
     queues: jobs.queues,
     graceMs: config.grace.job_overdue,
+    liveMs: ORCHESTRATOR_PROCESS_LIVE_MS,
     limit: STUCK_WORK_DEFAULTS.limit,
   });
-  let wokeLanes = false;
   for (const row of overdue) {
-    const local = jobs.wakeLanes !== undefined && (jobs.localQueues ?? []).includes(row.queue);
-    if (local && !wokeLanes) {
-      wokeLanes = true;
-      try {
-        jobs.wakeLanes!();
-      } catch {
-        // A closing runtime: the next check sees the job again.
-      }
-    }
     cases.push(
-      stuckCase(
-        config,
-        "job_overdue",
-        row.overdueMs,
-        jobIds(row),
-        local ? "wake" : "none",
-        local ? undefined : "no_local_repair",
-      ),
+      stuckCase(config, "job_overdue", row.overdueMs, jobIds(row), "none", "no_local_repair"),
     );
   }
 
-  // Active jobs past their deadline that no supervisor expired: run
-  // pg-boss's own expiry pass for their queues (it fails or retries them,
-  // and the old worker's settlement is fenced on the attempt).
-  const expired = await findStuckActiveJobs(db, {
+  // Running runs of dead executors that recovery has not re-enqueued: run
+  // the recovery pass now (DBOS.recoverWorkflows; the dead executor's late
+  // checkpoints are fenced by DBOS's owner check).
+  const orphaned = await findStuckOrphanedJobs(db, {
     queues: jobs.queues,
-    graceMs: config.grace.job_active_expired,
+    graceMs: config.grace.job_orphaned,
+    liveMs: ORCHESTRATOR_PROCESS_LIVE_MS,
     limit: STUCK_WORK_DEFAULTS.limit,
   });
-  if (expired.length > 0) {
+  if (orphaned.length > 0) {
     let repaired = new Set<string>();
-    if (healthy && jobs.supervise) {
-      const supervise = jobs.supervise;
-      for (const queue of new Set(expired.map((row) => row.queue))) {
-        try {
-          await withTimeout(supervise(queue), STUCK_WORK_DEFAULTS.superviseTimeoutMs);
-        } catch (error) {
-          config.observability?.warn?.(
-            `Postgres orchestrator stuck-work supervise of ${queue} failed: ${describeOrchestratorError(error)}`,
-            { surface: "postgres_orchestrator" },
-          );
-        }
+    if (healthy && jobs.recover) {
+      try {
+        await withTimeout(jobs.recover(), STUCK_WORK_DEFAULTS.recoverTimeoutMs);
+      } catch (error) {
+        config.observability?.warn?.(
+          `Postgres orchestrator stuck-work job recovery failed: ${describeOrchestratorError(error)}`,
+          { surface: "postgres_orchestrator" },
+        );
       }
-      const still = await stillActiveJobs(db, {
+      const still = await stillRunningJobs(db, {
         queues: jobs.queues,
-        jobIds: expired.map((row) => row.jobId),
+        jobIds: orphaned.map((row) => row.jobId),
       });
-      repaired = new Set(expired.map((row) => row.jobId).filter((id) => !still.has(id)));
+      repaired = new Set(orphaned.map((row) => row.jobId).filter((id) => !still.has(id)));
     }
-    for (const row of expired) {
+    for (const row of orphaned) {
       const done = repaired.has(row.jobId);
       cases.push(
         stuckCase(
           config,
-          "job_active_expired",
+          "job_orphaned",
           row.overdueMs,
-          jobIds(row),
-          done ? "supervise" : "none",
+          { ...jobIds(row), ...(row.executorId ? { executor: row.executorId } : {}) },
+          done ? "recover" : "none",
           done
             ? undefined
-            : !jobs.supervise
+            : !jobs.recover
               ? "no_local_repair"
               : healthy
                 ? "repair_failed"

@@ -48,7 +48,7 @@ import { createApiNonSessionWorkflowStarts, type ApiWorkflowStarter } from "./wo
  * The API's session workflow client when the Postgres orchestrator runs
  * (docs/postgres-orchestrator.md §2.1, §2.3, §2.4, §3). Session signals bump
  * the session's row and wake its coordinator; with both engines they are
- * routed by recorded ownership. Non-session workflows start as pg-boss jobs
+ * routed by recorded ownership. Non-session workflows start as DBOS job runs
  * when Postgres is the primary (Temporal keeps what it already runs), and user
  * schedules go through the orchestrated synchronizer and handover sweep.
  */
@@ -235,7 +235,7 @@ function startCoordinatorLivenessWatch(input: {
 /**
  * The API's workflow client. With the default settings this is exactly
  * `temporal()`; otherwise the session methods go to the Postgres engine (or
- * the router), non-session starts go to the primary engine (pg-boss jobs or
+ * the router), non-session starts go to the primary engine (DBOS job runs or
  * Temporal), and user schedules to the orchestrated synchronizer.
  */
 export async function createOrchestratorApiWorkflowClient<

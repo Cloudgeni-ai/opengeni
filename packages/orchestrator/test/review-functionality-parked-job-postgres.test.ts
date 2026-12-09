@@ -5,11 +5,11 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { bootstrapWorkspace, createDb, type DbClient } from "@opengeni/db";
+import type { DBOSClient } from "@dbos-inc/dbos-sdk";
 import {
+  createOrchestratorDbosClient,
   OrchestratorJobs,
-  PgBoss,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
+  orchestratorDbosSchema,
   type OrchestratorWorkflowCatalogue,
 } from "../src/sql/jobs";
 import {
@@ -21,7 +21,7 @@ import { createOrchestratorWorkspaceRouting } from "../src/sessions/workspaces";
 import { startOrchestratorMigrationSweep } from "../src/sessions/cutover";
 
 // Review proof (functionality, PR #8574 round 3): a delayed job parked for
-// Temporal (start_after 'infinity') whose start has not succeeded yet when
+// Temporal (its DBOS delay pushed past PARK_BASE) whose start has not succeeded yet when
 // the workspace moves to Postgres again. The move to Postgres settles without
 // looking at parked jobs; once settled the sweep skips the workspace, so the
 // job is never re-driven nor unparked: it never runs, and it counts as
@@ -44,7 +44,7 @@ const WORKFLOWS: OrchestratorWorkflowCatalogue = {
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
 let operator: DbClient | null = null;
-let boss: PgBoss | null = null;
+let dbos: DBOSClient | null = null;
 let jobs: OrchestratorJobs | null = null;
 
 beforeAll(async () => {
@@ -55,13 +55,14 @@ beforeAll(async () => {
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
   operator = createDb(shared.adminUrl, { max: 2, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA, workflows: WORKFLOWS });
+  dbos = await createOrchestratorDbosClient({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+  });
+  jobs = new OrchestratorJobs(dbos, client.db, { dbSchema: SCHEMA, workflows: WORKFLOWS });
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await dbos?.destroy().catch(() => undefined);
   await client?.close();
   await operator?.close();
   await shared?.release();
@@ -74,7 +75,7 @@ describe("review: parked delayed job when the workspace moves to Postgres again"
     await shared!.admin.unsafe(
       `delete from ${SCHEMA}.orchestrator_workspace_engines;
        delete from ${SCHEMA}.orchestrator_processes;
-       delete from ${orchestratorJobsSchema(SCHEMA)}.job`,
+       delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`,
     );
     const access = await bootstrapWorkspace(db, {
       accountExternalSource: "test",
@@ -97,8 +98,9 @@ describe("review: parked delayed job when the workspace moves to Postgres again"
     const jobRow = async () =>
       (
         await shared!.admin.unsafe<{ state: string; parked: boolean }[]>(
-          `select state, start_after = 'infinity' as parked
-            from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+          `select status as state, delay_until_epoch_ms >= 1e15 as parked
+            from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+            where attributes @> jsonb_build_object('workflowId', $1::text)`,
           [workflowId],
         )
       )[0];
@@ -143,7 +145,7 @@ describe("review: parked delayed job when the workspace moves to Postgres again"
     try {
       const first = await sweep.runOnce();
       expect(first.failures?.join("\n")).toContain("Temporal unreachable");
-      expect(await jobRow()).toEqual({ state: "created", parked: true });
+      expect(await jobRow()).toEqual({ state: "DELAYED", parked: true });
       expect((await state())?.state).toBe("moving");
 
       // The operator moves the workspace to Postgres again; Temporal is still down.
@@ -167,7 +169,7 @@ describe("review: parked delayed job when the workspace moves to Postgres again"
       const owned = await orchestratorPostgresOwnedWork(db);
       expect({ settled, job, started: started.length, ownedJobs: owned.jobs }).toEqual({
         settled: "settled",
-        job: { state: "cancelled", parked: true },
+        job: { state: "CANCELLED", parked: true },
         started: 1,
         ownedJobs: 0,
       });

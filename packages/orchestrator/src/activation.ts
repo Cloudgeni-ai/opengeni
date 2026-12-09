@@ -336,7 +336,7 @@ export async function reportOrchestratorOverdueWork(
   for (const kind of ["schedules", "jobs"] as const) {
     observability?.setGauge?.({
       name: ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
-      help: "Postgres-owned user schedules past their fire time and pg-boss jobs waiting to start, both by more than five minutes (nonzero: no process runs the Postgres engine's schedule tick or job lanes, or they are far behind).",
+      help: "Postgres-owned user schedules past their fire time and job workflow runs waiting to start, both by more than five minutes (nonzero: no process runs the Postgres engine's schedule tick or job lanes, or they are far behind).",
       labels: { kind },
       value: overdue[kind],
     });

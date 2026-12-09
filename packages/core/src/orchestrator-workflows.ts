@@ -6,7 +6,7 @@
  * starter and worker agrees; the worker defines the steps themselves.
  */
 
-/** A Temporal activity's options in pg-boss units (the engine's OrchestratorStepPolicy). */
+/** A Temporal activity's options in the job engine's units (the engine's OrchestratorStepPolicy). */
 export type OrchestratorStepPolicy = {
   startToCloseSeconds: number;
   heartbeatSeconds?: number;

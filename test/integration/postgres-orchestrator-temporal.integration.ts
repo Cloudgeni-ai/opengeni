@@ -23,8 +23,13 @@ import {
 } from "@opengeni/orchestrator";
 import { readOrchestratorSession } from "@opengeni/orchestrator/testing";
 import { resolveOrchestratorEngines } from "@opengeni/config";
-import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  ORCHESTRATOR_JOB_QUEUES,
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
   lockScheduledTaskOrchestration,
@@ -96,7 +101,7 @@ let services: TestServices | null = null;
 let temporalAddress: string | null = null;
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let jobStarts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 let connection: Connection | null = null;
 let temporal: Client | null = null;
@@ -116,9 +121,12 @@ beforeAll(async () => {
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
   // The API's send-only options.
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, {
+  jobStarts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = new OrchestratorJobs(jobStarts!.client, client.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
@@ -149,7 +157,7 @@ beforeAll(async () => {
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await jobStarts?.close();
   await connection?.close();
   await client?.close();
   await shared?.release();
@@ -250,8 +258,8 @@ async function tickFor(of: ScheduledTask, ms: number): Promise<void> {
 
 async function postgresFired(of: ScheduledTask): Promise<Set<string>> {
   const rows = await shared!.admin.unsafe<{ key: string }[]>(
-    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
-     where name = $1 and singleton_key like $2`,
+    `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+     where queue_name = $1 and attributes->>'workflowId' like $2`,
     [QUEUE, `${of.temporalScheduleId}-workflow-%`],
   );
   return new Set(rows.map((entry) => entry.key));
@@ -632,21 +640,21 @@ suite("user schedules on a freshly migrated database, with Temporal", () => {
   // No GRANT anywhere: the sweep and the tick use only what this release's
   // migrations and role provisioning give the runtime.
   const fresh = restrictedDatabase("fresh-database-schedules", "og_fresh_sched");
-  let freshBoss: PgBoss | null = null;
+  let freshStarts: OrchestratorJobStarts | null = null;
   afterAll(async () => {
-    await freshBoss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+    await freshStarts?.close();
   });
 
   test("transitional: the sweep hands a Temporal-owned task over and the tick fires it, each time once", async () => {
     const db = fresh.client!.db;
     const admin = fresh.shared!.admin;
     const schema = fresh.shared!.schema;
-    freshBoss = new PgBoss(orchestratorPgBossOptions({ db, dbSchema: schema, role: "api" }));
-    await freshBoss.start();
-    const freshJobs = new OrchestratorJobs(freshBoss, db, {
-      dbSchema: schema,
+    freshStarts = await openOrchestratorJobStarts({
+      settings: { databaseUrl: fresh.shared!.appUrl, dbSchema: schema },
+      db,
       workflows: ORCHESTRATOR_WORKFLOWS,
     });
+    const freshJobs = freshStarts.jobs;
     const access = await bootstrapWorkspace(db, {
       accountExternalSource: "test",
       accountExternalId: crypto.randomUUID(),
@@ -733,8 +741,8 @@ suite("user schedules on a freshly migrated database, with Temporal", () => {
     const fired = new Set(
       (
         await admin.unsafe<{ key: string }[]>(
-          `select singleton_key as key from ${orchestratorJobsSchema(schema)}.job
-           where name = $1 and singleton_key like $2`,
+          `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(schema)}.workflow_status
+           where queue_name = $1 and attributes->>'workflowId' like $2`,
           [QUEUE, `${scheduleId}-workflow-%`],
         )
       ).map((entry) => entry.key),
@@ -788,15 +796,20 @@ suite("API workflow client while Temporal runs", () => {
   const api = restrictedDatabase("orchestrator-api-client", "og_api");
   const transitionalSettings = () =>
     testSettings({
+      databaseUrl: api.shared!.appUrl,
       dbSchema: api.shared!.schema,
       orchestrator: "postgres",
       temporalHost: temporalAddress!,
     });
   const jobRows = async () =>
     await api.shared!.admin.unsafe<{ workflowType: string; delayed: boolean; input: unknown }[]>(
-      `select data->>'workflowType' as "workflowType", start_after > now() + interval '30 seconds' as delayed,
-         data->'input' as input
-       from ${orchestratorJobsSchema(api.shared!.schema)}.job`,
+      `select s.attributes->>'workflowType' as "workflowType",
+         (s.status = 'DELAYED' and s.delay_until_epoch_ms
+           > (extract(epoch from now() + interval '30 seconds') * 1000)::bigint) as delayed,
+         (i.inputs::jsonb)->0->'input' as input
+       from ${orchestratorDbosSchema(api.shared!.schema)}.workflow_status s
+       join ${orchestratorDbosSchema(api.shared!.schema)}.workflow_input i
+         on i.workflow_uuid = s.workflow_uuid`,
     );
 
   test("a Postgres primary starts non-session work as jobs and keeps session methods on Temporal", async () => {
@@ -866,7 +879,7 @@ suite("API workflow client while Temporal runs", () => {
       .digest("hex")}`;
     try {
       await api.shared!.admin.unsafe(
-        `delete from ${orchestratorJobsSchema(api.shared!.schema)}.job`,
+        `delete from ${orchestratorDbosSchema(api.shared!.schema)}.workflow_status`,
       );
       await composed.client.scheduleTransientObjectDeletion!({
         workspaceId,
@@ -895,6 +908,7 @@ suite("API workflow client while Temporal runs", () => {
     const warnings: string[] = [];
     const composed = await createOrchestratorApiWorkflowClient({
       settings: testSettings({
+        databaseUrl: api.shared!.appUrl,
         dbSchema: api.shared!.schema,
         orchestrator: "temporal",
         temporalHost: temporalAddress!,
@@ -949,6 +963,7 @@ suite("worker engine resolution while Temporal runs", () => {
   test("a running default turn worker starts its Postgres engine in place when the marker appears", async () => {
     const db = resolution.client!.db;
     const settings = testSettings({
+      databaseUrl: resolution.shared!.appUrl,
       dbSchema: resolution.shared!.schema,
       orchestrator: "temporal",
       orchestratorDrain: "auto",
@@ -1021,9 +1036,9 @@ suite("worker engine resolution while Temporal runs", () => {
 
 suite("in-place activation of a control worker, with Temporal", () => {
   const inPlace = restrictedDatabase("orchestrator-in-place-jobs", "og_in_place_jobs");
-  let apiBoss: PgBoss | null = null;
+  let apiStarts: OrchestratorJobStarts | null = null;
   afterAll(async () => {
-    await apiBoss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+    await apiStarts?.close();
   });
 
   test("the marker appearing mid-run starts the job lanes too, the Temporal engine is recorded only once its worker is connected, and marker clear stops it again", async () => {
@@ -1032,6 +1047,7 @@ suite("in-place activation of a control worker, with Temporal", () => {
     const admin = inPlace.shared!.admin;
     await admin.unsafe(`delete from ${schema}.orchestrator_cutover_marker`);
     const settings = testSettings({
+      databaseUrl: inPlace.shared!.appUrl,
       dbSchema: schema,
       orchestrator: "temporal",
       orchestratorDrain: "auto",
@@ -1068,7 +1084,7 @@ suite("in-place activation of a control worker, with Temporal", () => {
         db,
         role: "control",
         observability: observability as never,
-        runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+        runtime: { pollMs: 100, shutdownGraceMs: 1_000 },
       });
       await opened!.run({
         maintainSiteAuthConnections: async () => {
@@ -1086,12 +1102,12 @@ suite("in-place activation of a control worker, with Temporal", () => {
     const running = target.run();
     try {
       // The Postgres-primary API queued a job before any worker ran the engine.
-      apiBoss = new PgBoss(orchestratorPgBossOptions({ db, dbSchema: schema, role: "api" }));
-      await apiBoss.start();
-      await new OrchestratorJobs(apiBoss, db, {
-        dbSchema: schema,
+      apiStarts = await openOrchestratorJobStarts({
+        settings: { databaseUrl: inPlace.shared!.appUrl, dbSchema: schema },
+        db,
         workflows: ORCHESTRATOR_WORKFLOWS,
-      }).startWorkflow({
+      });
+      await apiStarts.jobs.startWorkflow({
         workflowType: "siteAuthMaintenanceWorkflow",
         workflowId: `site-auth-maintenance-${crypto.randomUUID()}`,
         input: null,

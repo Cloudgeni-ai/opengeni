@@ -46,7 +46,7 @@ export type SentMessage = {
   eventId?: string;
   api?: string;
   error?: string;
-  /** `job`: posted by a scheduled task run (a pg-boss job), not by the client. */
+  /** `job`: posted by a scheduled task run (a job run), not by the client. */
   via?: "client" | "job";
   taskId?: string;
   schedule?: "manual" | "once";
@@ -324,7 +324,7 @@ export class Workload {
 
   /**
    * A message posted by a job: a scheduled task targeting the session, run
-   * either by a manual trigger (a pg-boss job started by the API) or by a
+   * either by a manual trigger (a job run started by the API) or by a
    * one-shot schedule a few seconds out (the schedule tick starts the job).
    * The run posts the prompt into the session like a user message.
    */

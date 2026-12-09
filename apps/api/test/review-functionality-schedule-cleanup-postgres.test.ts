@@ -1,3 +1,4 @@
+import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import {
@@ -7,8 +8,11 @@ import {
   deleteWorkspaceIfQuiescent,
   type DbClient,
 } from "@opengeni/db";
-import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+  type OrchestratorJobs,
+} from "@opengeni/orchestrator/jobs";
 import {
   createScheduledTaskSynchronizer,
   type ScheduledTaskSynchronizer,
@@ -33,7 +37,7 @@ const SCHEMA = "og_rv_func_cleanup";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 
 beforeAll(async () => {
@@ -43,13 +47,16 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, { dbSchema: SCHEMA });
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = starts.jobs;
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await client?.close();
   await shared?.release();
 }, 120_000);

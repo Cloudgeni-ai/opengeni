@@ -16,7 +16,7 @@ import {
   type OrchestratorNotificationSource,
 } from "@opengeni/orchestrator";
 import { createDb, type DbClient } from "@opengeni/db";
-import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -264,20 +264,23 @@ describe("turn runner cancel channel", () => {
 
   test("a role without grants can read no orchestrator row or job payload", async () => {
     if (!shared || !client) return;
-    const jobs = orchestratorJobsSchema(shared.schema);
+    const jobs = orchestratorDbosSchema(shared.schema);
     for (const relation of [
       `${shared.schema}.orchestrator_sessions`,
       `${shared.schema}.orchestrator_turn_dispatches`,
       `${shared.schema}.orchestrator_cutover_marker`,
       `${shared.schema}.scheduled_task_orchestration`,
-      `${jobs}.job`,
-      `${jobs}.job_common`,
-      `${jobs}.schedule`,
+      `${jobs}.workflow_status`,
+      `${jobs}.workflow_input`,
+      `${jobs}.operation_outputs`,
+      `${jobs}.workflow_schedules`,
     ]) {
       await expect(intruder!.unsafe(`select 1 from ${relation} limit 1`)).rejects.toThrow(
         /permission denied/,
       );
     }
-    await expect(intruder!.unsafe(`select ${jobs}.job_now()`)).rejects.toThrow(/permission denied/);
+    await expect(
+      intruder!.unsafe(`select ${jobs}.enqueue_workflow('opengeniJob', 'opengeni-control')`),
+    ).rejects.toThrow(/permission denied/);
   }, 60_000);
 });

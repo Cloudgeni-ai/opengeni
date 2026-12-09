@@ -3,7 +3,7 @@ import type { ScheduledTask, ScheduledTaskScheduleSpec } from "@opengeni/contrac
 import { appliedScheduleOf } from "@opengeni/orchestrator/testing";
 import { applyScheduledTaskSchedule } from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
   saveScheduledTaskOrchestration,
@@ -94,7 +94,7 @@ const activities = {
  */
 async function controlWorker(on: DbClient): Promise<PostgresWorkerJobs> {
   const opened = (await openPostgresWorkerJobs({
-    settings: testSettings({ dbSchema: SCHEMA }),
+    settings: testSettings({ databaseUrl: shared!.appUrl, dbSchema: SCHEMA }),
     engines: {
       primary: "postgres",
       temporal: false,
@@ -204,23 +204,31 @@ function delaysOf(fires: Array<{ taskId: string; nominalMs: number }>, from: Map
 }
 
 /**
- * A time of each task's fire job step from the job table (database clock,
- * returned on the process clock): its creation (when the tick or the previous
- * step committed it) or its start (when a lane, in any process, took it).
+ * A time of each task's fire run from DBOS's tables (database clock, returned
+ * on the process clock): its creation (when the tick committed it), its
+ * dequeue (when a lane, in any process, took it) or the start of its
+ * `dispatch` step.
  */
 async function jobStepTimes(
   taskIds: string[],
-  step: "reserve" | "dispatch",
-  column: "created_on" | "started_on",
+  at: "enqueued" | "dequeued" | "dispatch",
 ): Promise<Map<string, number>> {
+  const dbos = orchestratorDbosSchema(SCHEMA);
+  const column =
+    at === "enqueued"
+      ? "s.created_at"
+      : at === "dequeued"
+        ? "s.started_at_epoch_ms"
+        : "o.started_at_epoch_ms";
   const found = await shared!.admin.unsafe<Array<{ task_id: string; at_ms: number | null }>>(
-    `select data->'input'->>'taskId' as task_id,
-       (extract(epoch from ${column}) * 1000)::float8 as at_ms
-     from ${orchestratorJobsSchema(SCHEMA)}.job
-     where data->>'workflowType' = 'scheduledTaskFireWorkflow'
-       and data->>'step' = $2
-       and data->'input'->>'taskId' = any($1::text[])`,
-    [taskIds, step],
+    `select (i.inputs::jsonb)->0->'input'->>'taskId' as task_id, min(${column})::float8 as at_ms
+     from ${dbos}.workflow_status s
+     join ${dbos}.workflow_input i on i.workflow_uuid = s.workflow_uuid
+     ${at === "dispatch" ? `join ${dbos}.operation_outputs o on o.workflow_uuid = s.workflow_uuid and o.function_name = 'dispatch'` : ""}
+     where s.attributes->>'workflowType' = 'scheduledTaskFireWorkflow'
+       and (i.inputs::jsonb)->0->'input'->>'taskId' = any($1::text[])
+     group by 1`,
+    [taskIds],
   );
   return new Map(
     found
@@ -274,7 +282,7 @@ async function loadedScenario(kind: Kind, otherWorkers = 0): Promise<Summary> {
   if (otherWorkers === 0) {
     await waitForDispatch(ids, nominalMs + 60_000);
   } else {
-    while ((await jobStepTimes(ids, "dispatch", "started_on")).size < ids.length) {
+    while ((await jobStepTimes(ids, "dispatch")).size < ids.length) {
       if (Date.now() + clockOffsetMs > nominalMs + 60_000)
         throw new Error("Fires never dispatched");
       await Bun.sleep(50);
@@ -285,16 +293,13 @@ async function loadedScenario(kind: Kind, otherWorkers = 0): Promise<Summary> {
     `${label}: this process's CPU ${Math.round((cpu.user + cpu.system) / 1_000)} ms over ${Date.now() - wallBefore} ms`,
   );
   const fires = tasks.map((task) => ({ taskId: task.id, nominalMs }));
-  summarize(`${label} enqueued`, delaysOf(fires, await jobStepTimes(ids, "reserve", "created_on")));
+  summarize(`${label} enqueued`, delaysOf(fires, await jobStepTimes(ids, "enqueued")));
   if (otherWorkers === 0) {
     summarize(`${label} pickup`, delaysOf(fires, pickedUp));
     return summarize(`${label} dispatch`, delaysOf(fires, dispatched));
   }
-  summarize(`${label} pickup`, delaysOf(fires, await jobStepTimes(ids, "reserve", "started_on")));
-  return summarize(
-    `${label} dispatch`,
-    delaysOf(fires, await jobStepTimes(ids, "dispatch", "started_on")),
-  );
+  summarize(`${label} pickup`, delaysOf(fires, await jobStepTimes(ids, "dequeued")));
+  return summarize(`${label} dispatch`, delaysOf(fires, await jobStepTimes(ids, "dispatch")));
 }
 
 describe("scheduled task fire delay on PostgreSQL", () => {
@@ -311,14 +316,14 @@ describe("scheduled task fire delay on PostgreSQL", () => {
       report.push("idle statements: pg_stat_statements is not loaded; not measured");
       return;
     }
-    const boss = orchestratorJobsSchema(SCHEMA);
+    const dbos = orchestratorDbosSchema(SCHEMA);
     const sample = async () => {
       const [row] = await shared!.admin<
-        Array<{ tick: string | null; boss: string | null; total: string | null }>
+        Array<{ tick: string | null; dbos: string | null; total: string | null }>
       >`
         select
           sum(calls) filter (where query ilike '%scheduled_task_orchestration_claims%') as tick,
-          sum(calls) filter (where query ilike ${`%${boss}%`}) as boss,
+          sum(calls) filter (where query ilike ${`%${dbos}%`}) as dbos,
           sum(calls) as total
         from pg_stat_statements s
         join pg_roles r on r.oid = s.userid
@@ -327,7 +332,7 @@ describe("scheduled task fire delay on PostgreSQL", () => {
       `;
       return {
         tick: Number(row?.tick ?? 0),
-        boss: Number(row?.boss ?? 0),
+        dbos: Number(row?.dbos ?? 0),
         total: Number(row?.total ?? 0),
       };
     };
@@ -337,24 +342,27 @@ describe("scheduled task fire delay on PostgreSQL", () => {
     await Bun.sleep(IDLE_WINDOW_MS);
     const end = await sample();
     const seconds = (Date.now() - startedMs) / 1_000;
-    const rate = (key: "tick" | "boss" | "total") => ((end[key] - start[key]) / seconds).toFixed(2);
+    const rate = (key: "tick" | "dbos" | "total") => ((end[key] - start[key]) / seconds).toFixed(2);
     report.push(
-      `idle statements/s over ${seconds.toFixed(1)} s: tick ${rate("tick")}, pg-boss ${rate("boss")}, all app-role ${rate("total")}`,
+      `idle statements/s over ${seconds.toFixed(1)} s: tick ${rate("tick")}, DBOS ${rate("dbos")}, all app-role ${rate("total")}`,
     );
   }, 120_000);
 
   test("one-shot fires on an idle worker", async () => {
     if (skipWithoutDb()) return;
     const summary = await idleScenario("once");
-    expect(summary.p50).toBeLessThan(750);
-    expect(summary.max).toBeLessThan(2_000);
+    // The tick (every second) enqueues the fire run; DBOS dequeues by polling
+    // only (every second, no wake-up), so a fire waits up to one tick plus one
+    // poll (docs/postgres-orchestrator.md §2.3).
+    expect(summary.p50).toBeLessThan(1_500);
+    expect(summary.max).toBeLessThan(2_500);
   }, 300_000);
 
   test("every-minute fires on an idle worker", async () => {
     if (skipWithoutDb()) return;
     const summary = await idleScenario("every-minute");
-    expect(summary.p50).toBeLessThan(750);
-    expect(summary.max).toBeLessThan(2_000);
+    expect(summary.p50).toBeLessThan(1_500);
+    expect(summary.max).toBeLessThan(2_500);
   }, 300_000);
 
   test("one-shot fires with many tasks due at once", async () => {

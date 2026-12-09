@@ -6,18 +6,15 @@ import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@te
 import { ORCHESTRATOR_STEP_POLICIES, ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { createDb, type DbClient } from "@opengeni/db";
 import {
-  createOrchestratorNotificationSource,
-  type OrchestratorNotificationSource,
-} from "@opengeni/orchestrator";
-import {
-  createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
+  openOrchestratorJobStarts,
   ORCHESTRATOR_JOB_QUEUES,
-  OrchestratorJobs,
-  orchestratorStepJobOptions,
+  type OrchestratorJobs,
+  type OrchestratorJobStarts,
+  orchestratorRetryDelayMs,
   type OrchestratorStepPolicy,
 } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema } from "@opengeni/orchestrator/testing";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -28,11 +25,7 @@ import {
   jobStepDefinition,
 } from "../src/orchestrator/jobs/definitions";
 import { openPostgresJobsRuntime, type PostgresJobsRuntime } from "@opengeni/orchestrator/jobs";
-import {
-  POSTGRES_INTERNAL_JOB_SCHEDULES,
-  registerPostgresInternalSchedules,
-  unregisterPostgresInternalSchedules,
-} from "../src/orchestrator/jobs/worker-jobs";
+import { POSTGRES_INTERNAL_JOB_SCHEDULES } from "../src/orchestrator/jobs/worker-jobs";
 
 // Read from the worker entry's source so the test does not start its imports.
 const workerEntry = readFileSync(join(import.meta.dir, "../src/index.ts"), "utf8");
@@ -50,12 +43,16 @@ const SESSION_STORAGE_MAINTENANCE_PERIOD_MS = entryConstant(
   "SESSION_STORAGE_MAINTENANCE_PERIOD_MS",
 );
 
-// The Postgres orchestrator's job engine on real PostgreSQL, on the restricted
-// runtime role with FORCE RLS (docs/postgres-orchestrator.md §2.3).
+// The Postgres orchestrator's job engine (DBOS Transact) on real PostgreSQL,
+// on the restricted runtime role with FORCE RLS (docs/postgres-orchestrator.md
+// §2.3). DBOS allows one launch per process, so each test opens at most one
+// runtime at a time; other processes' starts use a DBOS client.
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
+let dbos = "";
 const runtimes: PostgresJobsRuntime[] = [];
+const clients: Array<{ close: () => Promise<void> }> = [];
 
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-jobs", "og_jobs");
@@ -63,18 +60,25 @@ beforeAll(async () => {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
     return;
   }
+  dbos = orchestratorDbosSchema(shared.schema);
   client = createDb(shared.appUrl, { max: 6, searchPath: shared.schema });
 }, 300_000);
 
 // Every test's runtimes share the queues, so none may outlive its test.
 afterEach(async () => {
-  await Promise.allSettled(runtimes.splice(0).map((opened) => opened.close()));
-  // Nor may their leftover retries reach the next test's runtime.
-  if (shared) await shared.admin.unsafe(`delete from ${orchestratorJobsSchema(shared.schema)}.job`);
+  for (const opened of runtimes.splice(0)) await opened.close().catch(() => undefined);
+  await Promise.allSettled(clients.splice(0).map((opened) => opened.close()));
+  // Nor may their leftover runs reach the next test's runtime.
+  if (shared) {
+    await shared.admin.unsafe(
+      `delete from ${dbos}.workflow_status; delete from ${dbos}.workflow_input;
+       delete from ${dbos}.workflow_schedules; delete from ${shared.schema}.orchestrator_processes`,
+    );
+  }
 }, 60_000);
 
 afterAll(async () => {
-  await Promise.allSettled(runtimes.map((opened) => opened.close()));
+  for (const opened of runtimes) await opened.close().catch(() => undefined);
   await client?.close();
   await shared?.release();
 }, 120_000);
@@ -88,30 +92,51 @@ const log = {
 
 type Calls = Array<{ name: string; args: unknown[]; attempt: number }>;
 
+const settings = () => ({ databaseUrl: shared!.appUrl, dbSchema: shared!.schema });
+
 async function runtime(
   activities: Record<string, unknown>,
   options: {
     role?: "control" | "turn";
     onWorkflowDone?: Parameters<typeof openPostgresJobsRuntime>[0]["onWorkflowDone"];
-    idlePollMs?: number;
-    notifications?: OrchestratorNotificationSource;
+    pollMs?: number;
+    liveness?: Parameters<typeof openPostgresJobsRuntime>[0]["liveness"];
   } = {},
 ) {
   const opened = await openPostgresJobsRuntime({
     workflows: ORCHESTRATOR_WORKFLOWS,
-    settings: { dbSchema: shared!.schema },
+    settings: settings(),
     db: client!.db,
     role: options.role ?? "control",
     definitions: jobStepDefinition,
     log,
-    idlePollMs: options.idlePollMs ?? 100,
+    pollMs: options.pollMs ?? 100,
     shutdownGraceMs: 2_000,
     ...(options.onWorkflowDone ? { onWorkflowDone: options.onWorkflowDone } : {}),
-    ...(options.notifications ? { notifications: options.notifications } : {}),
+    ...(options.liveness ? { liveness: options.liveness } : {}),
   });
-  opened.runLanes(activities);
   runtimes.push(opened);
+  await opened.runLanes(activities);
   return opened;
+}
+
+async function closeRuntime(opened: PostgresJobsRuntime) {
+  runtimes.splice(runtimes.indexOf(opened), 1);
+  await opened.close();
+}
+
+/** Starts from a process that runs no job (the API): a DBOS client, never launched. */
+async function sender(): Promise<{
+  jobs: OrchestratorJobs;
+  dbos: OrchestratorJobStarts["client"];
+}> {
+  const opened = await openOrchestratorJobStarts({
+    settings: settings(),
+    db: client!.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  clients.push(opened);
+  return { jobs: opened.jobs, dbos: opened.client };
 }
 
 function recorder(
@@ -140,6 +165,28 @@ async function until<T>(
   }
 }
 
+async function runsOf(workflowId: string) {
+  return await shared!.admin.unsafe<
+    { id: string; status: string; executor: string | null; recoveries: number }[]
+  >(
+    `select workflow_uuid as id, status, executor_id as executor,
+       recovery_attempts::int as recoveries
+     from ${dbos}.workflow_status where attributes->>'workflowId' = $1 order by created_at`,
+    [workflowId],
+  );
+}
+
+/** Record `executor` as having dequeued the run and started its attempt, as DBOS's dequeue does. */
+async function claimFor(workflowId: string, executor: string) {
+  await shared!.admin.unsafe(
+    `update ${dbos}.workflow_status set status = 'PENDING', executor_id = $2,
+       recovery_attempts = recovery_attempts + 1, application_version = 'opengeni-jobs-1',
+       started_at_epoch_ms = (extract(epoch from now()) * 1000)::bigint
+     where attributes->>'workflowId' = $1`,
+    [workflowId, executor],
+  );
+}
+
 const skip = () => !shared;
 let sequence = 0;
 const unique = (prefix: string) => `${prefix}-${process.pid}-${Date.now()}-${(sequence += 1)}`;
@@ -164,24 +211,14 @@ describe("job model", () => {
     }
   });
 
-  test("step policies map to pg-boss retry options", () => {
-    expect(orchestratorStepJobOptions(ORCHESTRATOR_STEP_POLICIES.deleteTransientObjects)).toEqual({
-      retryLimit: 49,
-      retryDelay: 30,
-      retryBackoff: true,
-      retryDelayMax: 3_600,
-      expireInSeconds: 150,
-    });
+  test("retry delays follow Temporal's backoff (coefficient 2, capped)", () => {
+    const policy = ORCHESTRATOR_STEP_POLICIES.deleteTransientObjects;
+    expect([1, 2, 3, 7, 8].map((attempt) => orchestratorRetryDelayMs(policy, attempt))).toEqual([
+      30_000, 60_000, 120_000, 1_920_000, 3_600_000,
+    ]);
     expect(
-      orchestratorStepJobOptions(ORCHESTRATOR_STEP_POLICIES.transcribeRecordingVersion, 1),
-    ).toMatchObject({
-      retryLimit: 6,
-      heartbeatSeconds: 180,
-    });
-    expect(
-      orchestratorStepJobOptions(ORCHESTRATOR_STEP_POLICIES.dispatchSessionWorkflowWakes)
-        .retryLimit,
-    ).toBe(1_000_000);
+      orchestratorRetryDelayMs(ORCHESTRATOR_STEP_POLICIES.dispatchSessionWorkflowWakes, 1),
+    ).toBe(1_000);
   });
 
   test("internal cron schedules keep the Temporal Schedule ids and periods", () => {
@@ -327,14 +364,8 @@ describe("job engine on PostgreSQL", () => {
       args: [{ accountId: "a", workspaceId: "w", operationId: "o" }],
     });
     // Turn-lane work is not taken by a control runtime.
-    const turn = await runtime(
-      { reconcileVideoGenerationOperation: async () => ({ action: "terminal" }) },
-      { role: "turn" },
-    );
-    await until(
-      async () => (await turn.workflow.getHandle(video).describe()).status.name,
-      (s) => s === "COMPLETED",
-    );
+    await Bun.sleep(1_000);
+    expect((await runsOf(video)).map((run) => run.status)).toEqual(["ENQUEUED"]);
     await expect(
       engine.workflow.start("videoGenerationWorkflow", {
         workflowId: video,
@@ -363,9 +394,27 @@ describe("job engine on PostgreSQL", () => {
       async () => (await engine.workflow.getHandle(rig).describe()).status.name,
       (s) => s === "COMPLETED",
     );
+
+    // A turn worker takes the turn lane; a completed REJECT_DUPLICATE id stays taken.
+    await closeRuntime(engine);
+    const turn = await runtime(
+      { reconcileVideoGenerationOperation: async () => ({ action: "terminal" }) },
+      { role: "turn" },
+    );
+    await until(
+      async () => (await turn.workflow.getHandle(video).describe()).status.name,
+      (s) => s === "COMPLETED",
+    );
+    await expect(
+      turn.workflow.start("videoGenerationWorkflow", {
+        workflowId: video,
+        workflowIdReusePolicy: "REJECT_DUPLICATE",
+        args: [{}],
+      }),
+    ).rejects.toBeInstanceOf(WorkflowExecutionAlreadyStartedError);
   }, 90_000);
 
-  test("startDelay and step delays become startAfter", async () => {
+  test("startDelay and step delays become DBOS delays", async () => {
     if (skip()) return;
     const started: number[] = [];
     const engine = await runtime({
@@ -386,20 +435,19 @@ describe("job engine on PostgreSQL", () => {
     expect(started[0]! - requested).toBeGreaterThanOrEqual(2_400);
   }, 60_000);
 
-  test("a local start wakes its lane at once, a delayed one at its start time, a transactional one on nudge", async () => {
+  test("starts from this process, a caller's transaction and the API are taken at the next queue poll", async () => {
     if (skip()) return;
     const ran = new Map<string, number>();
-    // Idle polling far slower than every expectation below: only wakes can meet them.
+    // DBOS has no wake-up: every start waits for the next poll of its queue.
+    const pollMs = 1_000;
     const engine = await runtime(
       {
         indexDocument: async (input: { documentId: string }) =>
           void ran.set(input.documentId, Date.now()),
-        deleteTransientObjects: async (input: { workspaceId: string }) =>
-          void ran.set(input.workspaceId, Date.now()),
       },
-      { idlePollMs: 30_000 },
+      { pollMs },
     );
-    const idle = () => Bun.sleep(3_500);
+    const api = await sender();
     const ranAfter = async (key: string, fromMs: number) => {
       await until(
         async () => ran.has(key),
@@ -407,99 +455,39 @@ describe("job engine on PostgreSQL", () => {
       );
       return ran.get(key)! - fromMs;
     };
-
-    await idle();
-    const delayedAt = Date.now();
-    await engine.workflow.start("transientObjectDeletionWorkflow", {
-      workflowId: unique("transient-object-deletion"),
-      startDelay: 1_500,
-      args: [{ workspaceId: "delayed", objectKeys: ["k"] }],
-    });
-    const delayed = await ranAfter("delayed", delayedAt);
-    expect(delayed).toBeGreaterThanOrEqual(1_400);
-    expect(delayed).toBeLessThan(2_300);
-
-    await idle();
-    const immediateAt = Date.now();
-    await engine.workflow.start("documentIndexWorkflow", {
-      workflowId: unique("document-index"),
-      args: [{ documentId: "immediate" }],
-    });
-    expect(await ranAfter("immediate", immediateAt)).toBeLessThan(700);
-
-    await idle();
-    // A start in the caller's transaction is not visible before the commit,
-    // so it does not wake the lane itself; the caller nudges after committing.
-    await client!.db.transaction(async (tx) => {
-      await engine.jobs.startWorkflow(
-        {
-          workflowType: "documentIndexWorkflow",
-          workflowId: unique("document-index"),
-          input: { documentId: "transactional" },
-        },
-        tx,
-      );
-    });
-    const nudgedAt = Date.now();
-    engine.jobs.nudgeWorkflow("documentIndexWorkflow");
-    expect(await ranAfter("transactional", nudgedAt)).toBeLessThan(700);
-  }, 60_000);
-
-  test("a start from a process without the lane (the API) wakes the lane's worker through NOTIFY", async () => {
-    if (skip()) return;
-    const ran = new Map<string, number>();
-    const notifications = createOrchestratorNotificationSource(shared!.appUrl, {
-      searchPath: shared!.schema,
-      reconnectDelayMs: 100,
-    });
-    const api = createDb(shared!.appUrl, { max: 2, searchPath: shared!.schema });
-    const boss = createOrchestratorPgBoss({ db: api.db, dbSchema: shared!.schema, role: "api" });
-    try {
-      await new Promise<void>((resolve) => {
-        const unsubscribe = notifications.subscribe((event) => {
-          if (event.type !== "connected") return;
-          unsubscribe();
-          resolve();
-        });
+    const pickups: Record<string, number> = {};
+    for (const round of [1, 2, 3]) {
+      await Bun.sleep(1_700);
+      const localAt = Date.now();
+      await engine.workflow.start("documentIndexWorkflow", {
+        workflowId: unique("document-index"),
+        args: [{ documentId: `local-${round}` }],
       });
-      // Idle polling far slower than the expectation: only the hint can meet it.
-      await runtime(
-        {
-          indexDocument: async (input: { documentId: string }) =>
-            void ran.set(input.documentId, Date.now()),
-        },
-        { idlePollMs: 30_000, notifications },
-      );
-      await boss.start();
-      const workflow = createOrchestratorWorkflowFacade(
-        new OrchestratorJobs(boss, api.db, {
-          dbSchema: shared!.schema,
-          workflows: ORCHESTRATOR_WORKFLOWS,
-        }),
-      );
-      for (const documentId of ["api-1", "api-2", "api-3"]) {
-        await Bun.sleep(3_500);
-        const startedAt = Date.now();
-        await workflow.start("documentIndexWorkflow", {
-          workflowId: unique("document-index"),
-          args: [{ documentId }],
-        });
-        await until(
-          async () => ran.has(documentId),
-          (done) => done,
+      pickups[`local-${round}`] = await ranAfter(`local-${round}`, localAt);
+      await Bun.sleep(1_300);
+      const txAt = Date.now();
+      await client!.db.transaction(async (tx) => {
+        await engine.jobs.startWorkflow(
+          {
+            workflowType: "documentIndexWorkflow",
+            workflowId: unique("document-index"),
+            input: { documentId: `transactional-${round}` },
+          },
+          tx,
         );
-        const pickupMs = ran.get(documentId)! - startedAt;
-        console.info(`API-started job: start to handler ${pickupMs} ms`);
-        expect(pickupMs).toBeLessThan(700);
-      }
-    } finally {
-      await boss
-        .stop({ graceful: false, close: false, wait: true } as never)
-        .catch(() => undefined);
-      await api.close();
-      await notifications.close();
+      });
+      pickups[`transactional-${round}`] = await ranAfter(`transactional-${round}`, txAt);
+      await Bun.sleep(1_100);
+      const apiAt = Date.now();
+      await createOrchestratorWorkflowFacade(api.jobs).start("documentIndexWorkflow", {
+        workflowId: unique("document-index"),
+        args: [{ documentId: `api-${round}` }],
+      });
+      pickups[`api-${round}`] = await ranAfter(`api-${round}`, apiAt);
     }
-  }, 60_000);
+    console.info(`start to handler (ms): ${JSON.stringify(pickups)}`);
+    for (const ms of Object.values(pickups)) expect(ms).toBeLessThan(pollMs + 1_000);
+  }, 90_000);
 
   test("a multi-step workflow carries its state and run id across steps", async () => {
     if (skip()) return;
@@ -586,18 +574,7 @@ describe("job engine on PostgreSQL", () => {
       maximumIntervalSeconds: 1,
     };
     const workflowId = unique("recording-transcript");
-    // A separate send-only boss claims the first attempt and loses it the way
-    // pg-boss's supervisor records a lost heartbeat.
-    const thief = createOrchestratorPgBoss({
-      db: client!.db,
-      dbSchema: shared!.schema,
-      role: "api",
-    });
-    await thief.start();
-    const jobs = new OrchestratorJobs(thief, client!.db, {
-      dbSchema: shared!.schema,
-      workflows: ORCHESTRATOR_WORKFLOWS,
-    });
+    const { jobs } = await sender();
     await jobs.startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
       workflowId,
@@ -610,23 +587,17 @@ describe("job engine on PostgreSQL", () => {
       },
       policy,
     });
-    const [claimed] = (await thief.fetch(ORCHESTRATOR_JOB_QUEUES.control, {
-      batchSize: 1,
-      includeMetadata: true,
-    })) as unknown as Array<{
-      id: string;
-      retryCount: number;
-    }>;
-    expect(claimed).toBeDefined();
-    await thief.fail(ORCHESTRATOR_JOB_QUEUES.control, claimed as never, {
-      message: "job heartbeat timeout",
-    });
-    await thief.stop({ graceful: false, close: false } as never);
+    // An executor that is gone (no orchestrator_processes row) took the only
+    // attempt, the way DBOS's dequeue records it, and died mid-attempt.
+    await claimFor(workflowId, "gone-executor");
     const calls: Calls = [];
-    const engine = await runtime({
-      transcribeRecordingVersion: recorder(calls, "transcribe"),
-      failRecordingTranscript: recorder(calls, "settle", (input) => void settled.push(input)),
-    });
+    const engine = await runtime(
+      {
+        transcribeRecordingVersion: recorder(calls, "transcribe"),
+        failRecordingTranscript: recorder(calls, "settle", (input) => void settled.push(input)),
+      },
+      { liveness: { liveMs: 1_000, recoverEveryMs: 200 } },
+    );
     await until(
       async () => (await engine.workflow.getHandle(workflowId).describe()).status.name,
       (s) => s === "COMPLETED",
@@ -636,77 +607,131 @@ describe("job engine on PostgreSQL", () => {
     expect(settled[0]).toMatchObject({ errorCode: "worker_stopped", processingOwner: "v" });
   }, 60_000);
 
-  // Regression (fault injection seed 104): pg-boss 12 expires jobs only in a
-  // supervise pass that also claims the queue's monitor interval. With a
-  // 600 s monitor interval, a step held by a SIGKILLed control worker stayed
-  // active up to ten minutes past its expiry, so its workflow (a scheduled
-  // task's dispatch) looked stuck.
-  test("the next supervise pass retries a step whose worker died past its expiry", async () => {
+  // DBOS recovers only its own executor id at launch. A control worker
+  // re-enqueues the runs of executors with no live orchestrator_processes
+  // beat (DBOS.recoverWorkflows); an executor that still beats is left alone.
+  test("a dead executor's runs are recovered; a live executor's runs are not", async () => {
     if (skip()) return;
-    // orchestratorPgBossOptions: superviseIntervalSeconds = monitorIntervalSeconds = 30.
-    const monitorIntervalSeconds = 30;
-    const schema = orchestratorJobsSchema(shared!.schema);
-    const workflowId = unique("recording-transcript");
-    const dead = createOrchestratorPgBoss({ db: client!.db, dbSchema: shared!.schema, role: "api" });
-    await dead.start();
-    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
-    await new OrchestratorJobs(dead, client!.db, { dbSchema: shared!.schema }).startWorkflow({
-      workflowType: "recordingTranscriptWorkflow",
-      workflowId,
-      input: {
-        accountId: "a",
-        workspaceId: "w",
-        recordingId: "r",
-        versionId: "v",
-        ownerSubjectId: "s",
-      },
-    });
-    const [claimed] = (await dead.fetch(ORCHESTRATOR_JOB_QUEUES.control, {
-      batchSize: 1,
-    })) as unknown as Array<{ id: string }>;
-    expect(claimed).toBeDefined();
-    // The claiming process dies without settling its job.
-    await dead.stop({ graceful: false, close: false } as never);
-    // Its expiry passed, and the last monitor claim is older than one
-    // supervise interval but well inside the old 600 s monitor interval.
-    await shared!.admin.unsafe(
-      `update ${schema}.job set started_on = now() - make_interval(secs => expire_seconds + 60) where id = $1`,
-      [claimed!.id],
-    );
-    await shared!.admin.unsafe(
-      `update ${schema}.queue set monitor_claim_on = now() - make_interval(secs => $2), monitor_on = now() - make_interval(secs => $2) where name = $1`,
-      [ORCHESTRATOR_JOB_QUEUES.control, monitorIntervalSeconds + 15],
-    );
-    const supervisor = createOrchestratorPgBoss({
-      db: client!.db,
-      dbSchema: shared!.schema,
-      role: "control",
-    });
-    await supervisor.start();
-    try {
-      await supervisor.supervise();
-      const [row] = await shared!.admin.unsafe(
-        `select state::text as state from ${schema}.job where id = $1`,
-        [claimed!.id],
-      );
-      expect(row!.state).not.toBe("active");
-    } finally {
-      await supervisor.stop({ graceful: false, close: false } as never);
+    const { jobs } = await sender();
+    // A step with retries left (summaries: 5 attempts): the lost attempt
+    // counts as one, as a timed-out attempt does on Temporal.
+    const dead = unique("summary");
+    const alive = unique("summary");
+    for (const [workflowId, documentId] of [
+      [dead, "dead"],
+      [alive, "alive"],
+    ] as const) {
+      await jobs.startWorkflow({
+        workflowType: "recordingImportedSummaryWorkflow",
+        workflowId,
+        input: { documentId },
+      });
     }
+    await claimFor(dead, "dead-executor");
+    await claimFor(alive, "live-executor");
+    await shared!.admin.unsafe(
+      `insert into ${shared!.schema}.orchestrator_processes
+         (process_id, role, release, drain, engine_running, moves_seen, seen_at)
+       values ('live-executor', 'control', 'test', 'auto', true, '{}'::text[], now()),
+              ('dead-executor', 'control', 'test', 'auto', true, '{}'::text[], now() - interval '1 hour')`,
+    );
+    // The live executor keeps beating.
+    const beat = setInterval(() => {
+      void shared!.admin
+        .unsafe(
+          `update ${shared!.schema}.orchestrator_processes set seen_at = now()
+           where process_id = 'live-executor'`,
+        )
+        .catch(() => undefined);
+    }, 500);
+    const calls: Calls = [];
+    const engine = await runtime(
+      { summarizeImportedRecording: recorder(calls, "summarize") },
+      { liveness: { liveMs: 5_000, recoverEveryMs: 200 } },
+    ).catch((error: unknown) => {
+      clearInterval(beat);
+      throw error;
+    });
+    await until(
+      async () => (await engine.workflow.getHandle(dead).describe()).status.name,
+      (s) => s === "COMPLETED",
+      30_000,
+    );
+    // Its in-flight attempt is re-run: attempt 2 (the lost one counts).
+    expect(calls).toEqual([{ name: "summarize", args: [{ documentId: "dead" }], attempt: 2 }]);
+    await Bun.sleep(1_500);
+    expect((await runsOf(alive)).map((run) => [run.status, run.executor])).toEqual([
+      ["PENDING", "live-executor"],
+    ]);
+    // Once that executor stops beating, it is dead too.
+    clearInterval(beat);
+    await shared!.admin.unsafe(
+      `update ${shared!.schema}.orchestrator_processes set seen_at = now() - interval '1 hour'
+       where process_id = 'live-executor'`,
+    );
+    await until(
+      async () => (await engine.workflow.getHandle(alive).describe()).status.name,
+      (s) => s === "COMPLETED",
+      30_000,
+    );
+  }, 60_000);
+
+  test("an executor that cannot confirm its beat fences itself before a peer may recover it", async () => {
+    if (skip()) return;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const reasons: string[] = [];
+    const engine = await runtime(
+      {
+        summarizeImportedRecording: async () => {
+          try {
+            await Promise.race([gate, Context.current().cancelled]);
+          } catch (error) {
+            reasons.push((error as { message?: string }).message ?? "");
+            throw error;
+          }
+        },
+      },
+      { liveness: { liveMs: 6_000, beatMs: 200, fenceMs: 1_500, recoverEveryMs: 200 } },
+    );
+    const workflowId = unique("summary");
+    await engine.workflow.start("recordingImportedSummaryWorkflow", {
+      workflowId,
+      args: [{}],
+    });
+    await until(
+      async () => (await runsOf(workflowId)).map((run) => run.status).join(),
+      (status) => status === "PENDING",
+    );
+    // The beat's table is unreachable for this process (its writes fail).
+    await shared!.admin.unsafe(
+      `revoke update on ${shared!.schema}.orchestrator_processes from opengeni_app`,
+    );
+    try {
+      await until(
+        async () => reasons.length,
+        (count) => count === 1,
+      );
+      expect(reasons).toEqual(["WORKER_SHUTDOWN"]);
+    } finally {
+      await shared!.admin.unsafe(
+        `grant update on ${shared!.schema}.orchestrator_processes to opengeni_app`,
+      );
+    }
+    release();
+    // Beating again, it relaunches and its own recovery re-runs the step.
+    await until(
+      async () => (await engine.workflow.getHandle(workflowId).describe()).status.name,
+      (s) => s === "COMPLETED",
+      30_000,
+    );
   }, 60_000);
 
   test("signalWithStart coalesces requests into a run that has not started yet", async () => {
     if (skip()) return;
-    const sender = createOrchestratorPgBoss({
-      db: client!.db,
-      dbSchema: shared!.schema,
-      role: "api",
-    });
-    await sender.start();
-    const jobs = new OrchestratorJobs(sender, client!.db, {
-      dbSchema: shared!.schema,
-      workflows: ORCHESTRATOR_WORKFLOWS,
-    });
+    const { jobs } = await sender();
     const workflowId = unique("wake-dispatcher");
     const results = await Promise.all(
       Array.from({ length: 5 }, () =>
@@ -718,13 +743,12 @@ describe("job engine on PostgreSQL", () => {
       ),
     );
     expect(results.filter((result) => result === "started")).toHaveLength(1);
-    const schema = orchestratorJobsSchema(shared!.schema);
     const [row] = await shared!.admin.unsafe(
-      `select count(*)::int as queued from ${schema}.job_common where data->>'workflowId' = $1 and state < 'active'`,
+      `select count(*)::int as queued from ${dbos}.workflow_status
+       where attributes->>'workflowId' = $1 and status in ('ENQUEUED', 'DELAYED')`,
       [workflowId],
     );
     expect(row!.queued).toBe(1);
-    await sender.stop({ graceful: false, close: false } as never);
   }, 60_000);
 
   test("drain stops taking jobs while in-flight steps finish", async () => {
@@ -760,7 +784,7 @@ describe("job engine on PostgreSQL", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     expect(calls).toHaveLength(1);
     expect((await engine.workflow.getHandle(second).describe()).status.name).toBe("RUNNING");
-    await engine.close();
+    await closeRuntime(engine);
     // Another runtime (the other engine replica) picks the queued job up.
     const next = await runtime({ summarizeImportedRecording: recorder(calls, "summarize") });
     await until(
@@ -772,30 +796,32 @@ describe("job engine on PostgreSQL", () => {
   test("internal maintenance crons register and unregister idempotently", async () => {
     if (skip()) return;
     const engine = await runtime({});
-    await registerPostgresInternalSchedules(engine.boss);
-    await registerPostgresInternalSchedules(engine.boss);
-    const schema = orchestratorJobsSchema(shared!.schema);
+    await engine.applyCrons(POSTGRES_INTERNAL_JOB_SCHEDULES);
+    await engine.applyCrons(POSTGRES_INTERNAL_JOB_SCHEDULES);
     const rows = await shared!.admin.unsafe(
-      `select name, key, cron, timezone from ${schema}.schedule order by key`,
+      `select schedule_name, schedule, cron_timezone, queue_name
+       from ${dbos}.workflow_schedules order by schedule_name`,
     );
-    expect(rows.map((row) => [row.name, row.key, row.cron, row.timezone])).toEqual([
-      [ORCHESTRATOR_JOB_QUEUES.control, FILE_UPLOAD_REAPER_SCHEDULE_ID, "*/15 * * * *", "UTC"],
+    expect(
+      rows.map((row) => [row.schedule_name, row.schedule, row.cron_timezone, row.queue_name]),
+    ).toEqual([
+      [FILE_UPLOAD_REAPER_SCHEDULE_ID, "*/15 * * * *", "UTC", ORCHESTRATOR_JOB_QUEUES.control],
       [
-        ORCHESTRATOR_JOB_QUEUES.control,
         SESSION_STORAGE_MAINTENANCE_SCHEDULE_ID,
         "*/5 * * * *",
         "UTC",
+        ORCHESTRATOR_JOB_QUEUES.control,
       ],
     ]);
-    await unregisterPostgresInternalSchedules(engine.boss);
-    expect(await shared!.admin.unsafe(`select 1 from ${schema}.schedule`)).toHaveLength(0);
+    await engine.removeCrons(POSTGRES_INTERNAL_JOB_SCHEDULES.map((cron) => cron.scheduleId));
+    expect(await shared!.admin.unsafe(`select 1 from ${dbos}.workflow_schedules`)).toHaveLength(0);
   }, 60_000);
 
   test("the worker entry opens nothing by default and runs lanes plus the schedule tick otherwise", async () => {
     if (skip()) return;
     const { openPostgresWorkerJobs } = await import("../src/orchestrator/jobs/worker-jobs");
     const { testSettings } = await import("@opengeni/testing/settings");
-    const settings = testSettings({ dbSchema: shared!.schema });
+    const workerSettings = testSettings({ databaseUrl: shared!.appUrl, dbSchema: shared!.schema });
     const lines: string[] = [];
     const observability = {
       info: (message: string) => void lines.push(`info ${message}`),
@@ -804,7 +830,7 @@ describe("job engine on PostgreSQL", () => {
     } as never;
     expect(
       await openPostgresWorkerJobs({
-        settings,
+        settings: workerSettings,
         engines: {
           primary: "temporal",
           temporal: true,
@@ -817,7 +843,7 @@ describe("job engine on PostgreSQL", () => {
       }),
     ).toBeUndefined();
     const opened = await openPostgresWorkerJobs({
-      settings,
+      settings: workerSettings,
       engines: {
         primary: "temporal",
         temporal: true,
@@ -827,7 +853,7 @@ describe("job engine on PostgreSQL", () => {
       db: client!.db,
       role: "control",
       observability,
-      runtime: { idlePollMs: 100, shutdownGraceMs: 1_000 },
+      runtime: { pollMs: 100, shutdownGraceMs: 1_000 },
     });
     expect(opened?.primary).toBe(false);
     // A Postgres-owned schedule that is due: the control worker's tick fires
@@ -883,8 +909,8 @@ describe("job engine on PostgreSQL", () => {
     await until(
       async () =>
         await shared!.admin.unsafe<{ n: number }[]>(
-          `select count(*)::int as n from ${orchestratorJobsSchema(shared!.schema)}.job
-           where singleton_key like $1`,
+          `select count(*)::int as n from ${dbos}.workflow_status
+           where attributes->>'workflowId' like $1`,
           [`${task.temporalScheduleId}-workflow-%`],
         ),
       (found) => (found[0]?.n ?? 0) >= 1,

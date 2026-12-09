@@ -3468,8 +3468,8 @@ describe("Temporal workflow integration", () => {
         // or new producer is available to restart the workflow after failure.
         await Promise.all(Array.from({ length: 31 }, () => handle.signal("dispatchRequested")));
         // Temporal retries the silent attempt on its heartbeat timeout; the
-        // Postgres job engine once pg-boss supervision (every 30 s) sees the
-        // missed 15-second heartbeat.
+        // Postgres job engine once its step watchdog sees the missed
+        // 15-second heartbeat.
         await resultWithin(handle, backend === "postgres" ? 75_000 : 45_000);
         expect(await handle.result()).toEqual(expected);
         expect(dispatchAttempts).toContain(2); // the silent attempt was retried

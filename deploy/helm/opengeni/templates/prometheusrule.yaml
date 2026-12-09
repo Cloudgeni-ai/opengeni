@@ -420,7 +420,7 @@ spec:
             value: '{{ "{{ printf `%.0f` $value }}" }} in 15 minutes'
             user_impact: 'The affected sessions, schedules or background jobs were delayed by at least the kind''s grace period, then continued.'
             next_step: 'Find the worker log lines "Postgres orchestrator stuck work: kind=..." for the ids and fix the normal path that missed them.'
-            description: The checker found work past its grace period that no loop, tick or lane had moved, and repaired it through the engine's normal fenced path (a wake, a lease release, a lost-turn sweep, a schedule nudge, a lane wake or a pg-boss supervise pass). Nothing ran twice; the delay is the cost.
+            description: The checker found work past its grace period that no loop, tick or lane had moved, and repaired it through the engine's normal fenced path (a wake, a lease release, a lost-turn sweep, a schedule nudge or a dead executor's job runs re-enqueued). The delay is the cost.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/postgres-orchestrator.md#stuck-work
         - alert: OpenGeniOrchestratorStuckWorkPersistent
           # Items still stuck one check interval after their grace period at

@@ -11,13 +11,12 @@ import {
 } from "@opengeni/orchestrator";
 import type { OrchestratorSessionSignalKind } from "@opengeni/orchestrator/testing";
 import {
-  createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
+  openOrchestratorJobStarts,
   openPostgresJobsRuntime,
-  OrchestratorJobs,
 } from "@opengeni/orchestrator/jobs";
 import {
-  orchestratorJobsSchema,
+  orchestratorDbosSchema,
   type OrchestratorWorkflowOutcome,
 } from "@opengeni/orchestrator/testing";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -473,8 +472,9 @@ const jobTestLog = {
 
 /**
  * The Postgres counterpart of a Temporal worker for the non-session workflows
- * (docs/postgres-orchestrator.md §2.3): a control process's pg-boss job lanes
- * on the test database, taking jobs with `activities` once `run()` is called.
+ * (docs/postgres-orchestrator.md §2.3): a control process's job lanes (DBOS
+ * queues) on the test database, taking jobs with `activities` once `run()`
+ * is called. DBOS allows one launch per process: one such worker at a time.
  */
 export async function postgresJobWorker(
   database: OrchestratorTestDatabase,
@@ -482,12 +482,12 @@ export async function postgresJobWorker(
 ): Promise<PostgresTestWorker> {
   const runtime = await openPostgresJobsRuntime({
     workflows: ORCHESTRATOR_WORKFLOWS,
-    settings: { dbSchema: "" },
+    settings: { databaseUrl: database.appUrl, dbSchema: "" },
     db: database.db,
     role: "control",
     definitions: jobStepDefinition,
     log: jobTestLog,
-    idlePollMs: 100,
+    pollMs: 100,
     shutdownGraceMs: 2_000,
   });
   let release: () => void = () => undefined;
@@ -498,7 +498,7 @@ export async function postgresJobWorker(
   return {
     run: () => {
       running ??= (async () => {
-        runtime.runLanes(activities);
+        await runtime.runLanes(activities);
         await stopped;
         await runtime.close();
       })();
@@ -508,7 +508,7 @@ export async function postgresJobWorker(
   };
 }
 
-const unfinishedJobStates = new Set(["created", "retry", "active"]);
+const unfinishedJobStates = new Set(["ENQUEUED", "DELAYED", "PENDING"]);
 
 type JobHandle = {
   workflowId: string;
@@ -532,7 +532,7 @@ export type PostgresJobClient = {
 
 /**
  * The slice of `@temporalio/client`'s `Client` the job workflow scenarios
- * use, backed by pg-boss (an API process's send-only pg-boss). `result()`
+ * use, backed by DBOS (an API process's DBOS client, never launched). `result()`
  * resolves when every run of the workflow id has finished, with the last
  * finished run's result (Temporal: the handle follows the run chain to its
  * end); a failed run rejects it as Temporal's WorkflowFailedError does.
@@ -542,28 +542,41 @@ export async function openPostgresJobClient(
   database: OrchestratorTestDatabase,
   options: { resultPollMs?: number } = {},
 ): Promise<PostgresJobClient> {
-  const boss = createOrchestratorPgBoss({ db: database.db, dbSchema: "", role: "api" });
-  await boss.start();
-  const jobs = new OrchestratorJobs(boss, database.db, {
-    dbSchema: "",
+  const starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: database.appUrl, dbSchema: "" },
+    db: database.db,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
+  const jobs = starts.jobs;
   const facade = createOrchestratorWorkflowFacade(jobs);
-  const schema = orchestratorJobsSchema("");
+  const schema = orchestratorDbosSchema("");
   const workflowTypes = new Map<string, string>();
+  const rowsOf = <T>(result: unknown) =>
+    (Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])) as T[];
   const jobsOf = async (workflowId: string) => {
     const result = await database.db.execute(sql`
-      select state::text as state, output
-      from ${sql.identifier(schema)}.job_common
-      where data->>'workflowId' = ${workflowId}
-      order by coalesce(completed_on, created_on), created_on
+      select s.status as state, o.output, o.error
+      from ${sql.identifier(schema)}.workflow_status s
+      left join ${sql.identifier(schema)}.workflow_output o on o.workflow_uuid = s.workflow_uuid
+      where s.attributes->>'workflowId' = ${workflowId}
+      order by coalesce(s.completed_at, s.created_at), s.created_at
     `);
-    return (
-      Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
-    ) as Array<{
-      state: string;
-      output: OrchestratorWorkflowOutcome | null;
-    }>;
+    return rowsOf<{ state: string; output: string | null; error: string | null }>(result).map(
+      (row) => ({
+        state: row.state,
+        output: row.output ? (JSON.parse(row.output) as OrchestratorWorkflowOutcome | null) : null,
+        error: row.error,
+      }),
+    );
+  };
+  const errorText = (error: string | null) => {
+    if (!error) return null;
+    try {
+      const parsed = JSON.parse(error) as { message?: string } | string;
+      return typeof parsed === "string" ? parsed : (parsed?.message ?? error);
+    } catch {
+      return error;
+    }
   };
   const handle = (workflowId: string, firstExecutionRunId?: string): JobHandle => ({
     workflowId,
@@ -580,11 +593,11 @@ export async function openPostgresJobClient(
         const rows = await jobsOf(workflowId);
         if (rows.length > 0 && rows.every((row) => !unfinishedJobStates.has(row.state))) {
           const last = rows.at(-1)!;
-          if (last.state === "completed" && last.output?.workflowStatus === "completed") {
+          if (last.state === "SUCCESS" && last.output?.workflowStatus === "completed") {
             return last.output.result;
           }
           throw new Error("Workflow execution failed", {
-            cause: new Error(last.output?.error ?? `job ${last.state}`),
+            cause: new Error(last.output?.error ?? errorText(last.error) ?? `job ${last.state}`),
           });
         }
         await new Promise((resolve) => setTimeout(resolve, options.resultPollMs ?? 100));
@@ -613,18 +626,14 @@ export async function openPostgresJobClient(
     started: (workflowId) => workflowTypes.has(workflowId),
     runs: async (workflowId) => {
       const result = await database.db.execute(sql`
-        select count(distinct data->>'runId')::int as runs
-        from ${sql.identifier(schema)}.job_common
-        where data->>'workflowId' = ${workflowId}
+        select count(distinct (i.inputs::jsonb)->0->>'runId')::int as runs
+        from ${sql.identifier(schema)}.workflow_status s
+        join ${sql.identifier(schema)}.workflow_input i on i.workflow_uuid = s.workflow_uuid
+        where s.attributes->>'workflowId' = ${workflowId}
       `);
-      const rows = (
-        Array.isArray(result) ? result : ((result as { rows?: unknown[] }).rows ?? [])
-      ) as Array<{ runs: number }>;
-      return rows[0]?.runs ?? 0;
+      return rowsOf<{ runs: number }>(result)[0]?.runs ?? 0;
     },
-    close: async () => {
-      await boss.stop({ graceful: false, close: false } as never).catch(() => undefined);
-    },
+    close: starts.close,
   };
 }
 

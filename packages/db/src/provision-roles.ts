@@ -3003,25 +3003,26 @@ BEGIN
         );
       END IF;
     END LOOP;
-    -- Migration 1896: the Postgres orchestrator's job queue (pg-boss) lives in
-    -- <schema>_jobs (opengeni_jobs for public). Its tables are not
-    -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
+    -- Migration 1896: the Postgres orchestrator's job engine (DBOS Transact's
+    -- system tables) lives in <schema>_dbos (opengeni_dbos for public). Its
+    -- tables are not tenant-scoped; the runtime role gets DML and EXECUTE and
+    -- owns nothing.
     IF EXISTS (
-      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorJobsSchemaName(schema))}
+      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorDbosSchemaName(schema))}
     ) THEN
-      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)});
-      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)});
+      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorDbosSchemaName(schema))}, ${literal(role)});
+      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorDbosSchemaName(schema))}, ${literal(role)});
       EXECUTE format(
         'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
+        ${literal(orchestratorDbosSchemaName(schema))}, ${literal(role)}
+      );
+      EXECUTE format(
+        'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO %I',
+        ${literal(orchestratorDbosSchemaName(schema))}, ${literal(role)}
       );
       EXECUTE format(
         'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
-      );
-      EXECUTE format(
-        'GRANT USAGE ON TYPE %I.job_state TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
+        ${literal(orchestratorDbosSchemaName(schema))}, ${literal(role)}
       );
     END IF;
   END IF;
@@ -3029,9 +3030,9 @@ END $$;
 `);
 }
 
-/** The pg-boss schema of migration 1896 (orchestratorJobsSchema in packages/orchestrator/src/sql/jobs.ts). */
-function orchestratorJobsSchemaName(schema: string): string {
-  return schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
+/** The DBOS schema of migration 1896 (orchestratorDbosSchema in packages/orchestrator/src/sql/jobs.ts). */
+function orchestratorDbosSchemaName(schema: string): string {
+  return schema === "public" ? "opengeni_dbos" : `${schema}_dbos`;
 }
 
 function commaSeparated(value: string): string[] {

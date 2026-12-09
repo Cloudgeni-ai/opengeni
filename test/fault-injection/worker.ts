@@ -10,7 +10,7 @@ import { Ledger, LedgerModel } from "./ledger-model";
  * A real Opengeni worker process (control or turn role) for the
  * fault-injection harness: the production worker service
  * (`createOpenGeniWorkerService`, as `apps/worker` runs it, with its
- * orchestrator runtime, pg-boss job lanes, schedule tick and maintenance
+ * orchestrator runtime, DBOS job lanes, schedule tick and maintenance
  * cadences), with the ledger model in place of a provider and without the
  * worker's HTTP listener (several workers share one host). Configuration
  * comes only from the environment the harness sets: FAULT_LEDGER_DIR and

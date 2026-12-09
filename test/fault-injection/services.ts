@@ -90,7 +90,7 @@ async function createTemporalNamespace(address: string, namespace: string): Prom
         await connection.workflowService.countWorkflowExecutions({ namespace });
         await connection.workflowService.describeWorkflowExecution({
           namespace,
-          execution: { workflowId: "fault-namespace-probe" },
+          execution: { workflowId: "fault-readiness-probe" },
         });
         return;
       } catch (error) {

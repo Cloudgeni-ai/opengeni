@@ -594,7 +594,7 @@ const SettingsSchema = z.object({
   temporalTlsClientPrivateKeyBase64: z.string().optional(),
   // Which engine coordinates session loops, turn dispatch, background jobs and
   // user schedules. `temporal` (the default) keeps today's behaviour exactly.
-  // `postgres` runs the Postgres-native coordinator, turn dispatch, pg-boss jobs
+  // `postgres` runs the Postgres-native coordinator, turn dispatch, DBOS jobs
   // and next_fire_at schedules; Temporal is then optional (docs/postgres-orchestrator.md).
   orchestrator: z.enum(["temporal", "postgres"]).default("temporal"),
   // Whether this process also runs the other engine so work it still owns can
@@ -614,7 +614,7 @@ const SettingsSchema = z.object({
   orchestratorMaxSessionLoops: z.coerce.number().int().min(1).max(10_000).default(512),
   // Postgres engine: connections of its own pool in a control worker and in a
   // turn worker (claims, lease renewals, dispatch, sweeps, hint flushes;
-  // pg-boss and activities keep the shared pool), opened on demand. Each
+  // job starts and activities keep the shared pool), opened on demand. Each
   // counts against max_connections. A control worker's session loops need
   // about 10 (docs/postgres-orchestrator.md, "Benchmark").
   orchestratorControlPoolMax: z.coerce.number().int().min(1).max(100).default(10),

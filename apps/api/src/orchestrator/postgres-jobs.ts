@@ -2,9 +2,9 @@ import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
 import {
-  createOrchestratorPgBoss,
   createOrchestratorWorkflowFacade,
-  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobs,
 } from "@opengeni/orchestrator/jobs";
 import {
   createApiNonSessionWorkflowStarts,
@@ -13,10 +13,9 @@ import {
 } from "./workflow-starts";
 
 /**
- * The API's send-only pg-boss (docs/postgres-orchestrator.md §2.3): it starts
- * jobs on the API's own pool and never fetches, supervises or runs cron, so
- * it adds no polling and no connections. Loaded dynamically, only when the
- * Postgres engine is the primary.
+ * The API's job starts (docs/postgres-orchestrator.md §2.3): a DBOS client
+ * that never launches, so it polls nothing. Loaded dynamically, only when
+ * the Postgres engine runs.
  */
 export async function openApiPostgresJobs(input: {
   settings: Settings;
@@ -30,17 +29,15 @@ export async function openApiPostgresJobs(input: {
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
-  const boss = createOrchestratorPgBoss({
+  const opened = await openOrchestratorJobStarts({
+    settings: input.settings,
     db: input.db,
-    dbSchema: input.settings.dbSchema,
-    role: "api",
-  });
-  logApiPgBossErrors(boss, input.logger);
-  await boss.start();
-  const jobs = new OrchestratorJobs(boss, input.db, {
-    dbSchema: input.settings.dbSchema,
     workflows: ORCHESTRATOR_WORKFLOWS,
+    ...(input.logger
+      ? { log: { info: () => undefined, warn: (message: string) => input.logger!.warn(message) } }
+      : {}),
   });
+  const jobs = opened.jobs;
   const workflow = createOrchestratorWorkflowFacade(jobs);
   return {
     jobs,
@@ -51,26 +48,6 @@ export async function openApiPostgresJobs(input: {
       workflow: workflow as never,
     }),
     check: async () => await jobs.check(),
-    close: async () => {
-      await boss.stop({ graceful: false, close: false } as never).catch(() => undefined);
-    },
+    close: opened.close,
   };
-}
-
-/**
- * pg-boss reports its background failures (for one, the queue cache refresh
- * on a lost connection) as `error` events. An EventEmitter with no `error`
- * listener throws instead, which surfaced as an unhandled rejection that
- * exited the API whenever PostgreSQL was briefly unreachable. pg-boss retries
- * on its next tick, so the error is only logged.
- */
-export function logApiPgBossErrors(
-  boss: { on(event: "error", listener: (error: unknown) => void): unknown },
-  logger?: Pick<Console, "warn">,
-): void {
-  boss.on("error", (error: unknown) => {
-    logger?.warn("Postgres orchestrator job queue error", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
 }

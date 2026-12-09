@@ -2,8 +2,11 @@ import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
 import { orchestratorPostgresOwnedWork } from "@opengeni/orchestrator";
-import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
@@ -21,7 +24,7 @@ import { createOrchestratorWorkerRuntime } from "../src/orchestrator/runtime";
 // Temporal primary, the owned-work check counted only orchestrator sessions
 // and unprocessed turn dispatches, so a user schedule the Postgres
 // orchestrator owns (its Temporal Schedule was deleted at handover) and its
-// queued pg-boss fire job stalled with readiness green and no log line. The
+// queued fire job stalled with readiness green and no log line. The
 // check now counts schedules (owned or mid-handover) and unfinished jobs, and
 // reports them in the error, the gauge and readiness.
 
@@ -29,7 +32,7 @@ const SCHEMA = "og_drain_false_owned";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-drain-false-owned", SCHEMA);
@@ -38,19 +41,22 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await client?.close();
   await shared?.release();
 }, 120_000);
 
 describe("DRAIN=false with Temporal primary", () => {
   test("a Postgres-owned schedule and its queued fire job are reported: error with counts, gauge, failing readiness", async () => {
-    if (!client || !boss || !shared) return;
+    if (!client || !starts || !shared) return;
     const db = client.db;
     const scope = (
       await bootstrapWorkspace(db, {
@@ -75,7 +81,7 @@ describe("DRAIN=false with Temporal primary", () => {
       metadata: {},
       createdBy: { kind: "subject", subjectId: scope.subjectId },
     });
-    const jobs = new OrchestratorJobs(boss, db, {
+    const jobs = new OrchestratorJobs(starts!.client, db, {
       dbSchema: SCHEMA,
       workflows: ORCHESTRATOR_WORKFLOWS,
     });

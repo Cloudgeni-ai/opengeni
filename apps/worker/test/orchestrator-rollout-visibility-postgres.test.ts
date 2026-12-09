@@ -7,8 +7,12 @@ import {
   orchestratorPostgresOwnedWork,
   recordOrchestratorCutoverMarker,
 } from "@opengeni/orchestrator";
-import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import { waitFor } from "@opengeni/testing/process";
 import { testSettings } from "@opengeni/testing/settings";
 import {
@@ -36,7 +40,7 @@ const SCHEMA = "og_rollout_visibility";
 
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 
 beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-rollout-visibility", SCHEMA);
@@ -45,12 +49,15 @@ beforeAll(async () => {
     return;
   }
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await client?.close();
   await shared?.release();
 }, 120_000);
@@ -103,7 +110,7 @@ async function postgresOwnedSchedule(db: DbClient["db"]) {
       remove: async () => undefined,
     },
     db,
-    jobs: new OrchestratorJobs(boss!, db, { dbSchema: SCHEMA, workflows: ORCHESTRATOR_WORKFLOWS }),
+    jobs: starts!.jobs,
   }).sync(task);
   return { scope, task };
 }
@@ -114,7 +121,7 @@ describe("Postgres orchestrator rollout visibility", () => {
     const db = client.db;
     const admin = shared.admin;
     const { scope, task } = await postgresOwnedSchedule(db);
-    const jobs = new OrchestratorJobs(boss!, db, {
+    const jobs = new OrchestratorJobs(starts!.client, db, {
       dbSchema: SCHEMA,
       workflows: ORCHESTRATOR_WORKFLOWS,
     });
@@ -142,8 +149,9 @@ describe("Postgres orchestrator rollout visibility", () => {
       [task.id],
     );
     await admin.unsafe(
-      `update ${orchestratorJobsSchema(SCHEMA)}.job
-         set start_after = now() - interval '20 minutes' where singleton_key = $1`,
+      `update ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+         set updated_at = (extract(epoch from now() - interval '20 minutes') * 1000)::bigint
+       where attributes->>'workflowId' = $1`,
       [workflowId],
     );
     const overdue = await orchestratorPostgresOverdueWork(db, { graceMs: 5 * 60_000 });
@@ -197,7 +205,7 @@ describe("Postgres orchestrator rollout visibility", () => {
       expect(error?.message).toContain("1 queued jobs (oldest 20 min waiting)");
     } finally {
       await runtime!.close();
-      await admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+      await admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
       await admin.unsafe(
         `update ${SCHEMA}.scheduled_task_orchestration_claims set next_fire_at = now() + interval '1 hour'`,
       );

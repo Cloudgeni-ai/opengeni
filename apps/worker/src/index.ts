@@ -928,7 +928,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
-          notifications: orchestrator?.notifications,
+          ...(orchestrator?.process ? { process: orchestrator.process } : {}),
         })
       : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
@@ -1046,7 +1046,7 @@ export async function createOpenGeniWorkerService(
           db: options.activityDependencies.db,
           role: options.role,
           observability,
-          notifications: dormantOrchestrator.notifications,
+          ...(dormantOrchestrator.process ? { process: dormantOrchestrator.process } : {}),
         });
         if (!jobs) return { close: async () => undefined };
         try {
@@ -1115,7 +1115,7 @@ export async function createOpenGeniWorkerService(
     // ---- Postgres orchestrator: the Temporal cadences below start Temporal
     // workflows, so they run only where Temporal runs and is the primary for
     // new work (the coordinator pumps the session wake outbox itself). With the
-    // Postgres engine, its pg-boss crons and cadences start jobs when it is the
+    // Postgres engine, its DBOS crons and cadences start jobs when it is the
     // primary (after removing the Temporal Schedules), or are removed so it
     // only drains. ----
     const temporalRuns = orchestrator?.engines.temporal !== false;

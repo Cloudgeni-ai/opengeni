@@ -22,14 +22,11 @@ export const ORCHESTRATOR_DISPATCH_CHANNEL = "opengeni_orchestrator_dispatch";
 export const ORCHESTRATOR_CANCEL_CHANNEL = "opengeni_orchestrator_cancel";
 /** The workflow-wake outbox has committed revisions to deliver. */
 export const ORCHESTRATOR_WAKE_OUTBOX_CHANNEL = "opengeni_orchestrator_wake_outbox";
-/** A pg-boss job is due on the queue in `taskQueue` (a start from a process without that lane). */
-export const ORCHESTRATOR_JOB_CHANNEL = "opengeni_orchestrator_job";
 export const ORCHESTRATOR_CHANNELS = [
   ORCHESTRATOR_WAKE_CHANNEL,
   ORCHESTRATOR_DISPATCH_CHANNEL,
   ORCHESTRATOR_CANCEL_CHANNEL,
   ORCHESTRATOR_WAKE_OUTBOX_CHANNEL,
-  ORCHESTRATOR_JOB_CHANNEL,
 ] as const;
 export type OrchestratorChannel = (typeof ORCHESTRATOR_CHANNELS)[number];
 
@@ -1331,8 +1328,8 @@ export async function orchestratorCoordinatorStatus(
  * lease or a timer, and turn dispatches whose outcome no loop processed.
  * Temporal-primary processes with OPENGENI_ORCHESTRATOR_DRAIN=false report it.
  * Also the schedule and job halves: user schedules the Postgres engine owns
- * or is handing over (migration 1897's claims table) and pg-boss jobs not yet
- * finished (created, retry or active). This is the Postgres-owned drain check
+ * or is handing over (migration 1897's claims table) and job workflows not
+ * yet finished (enqueued, delayed or running). This is the Postgres-owned drain check
  * (the gauge `opengeni_orchestrator_postgres_owned_work`): before an image
  * rollback below the release that added the engine, every count must be 0.
  */
@@ -1354,7 +1351,10 @@ export async function orchestratorPostgresOwnedWork(
       (select count(*) from scheduled_task_orchestration_claims
         where backend = 'postgres' or handover_pending)::float8 as schedules`,
   );
-  const jobs = await orchestratorJobTableCount(db, sql`state in ('created', 'retry', 'active')`);
+  const jobs = await orchestratorJobTableCount(
+    db,
+    sql`status in ('ENQUEUED', 'DELAYED', 'PENDING') and queue_name like 'opengeni-%'`,
+  );
   return {
     sessions: Number(row?.sessions ?? 0),
     dispatches: Number(row?.dispatches ?? 0),
@@ -1376,39 +1376,44 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
 }
 
 /**
- * Rows from the pg-boss job table of this connection's data schema (the
- * schema migration 1896 creates: opengeni_jobs for public, otherwise
- * `<schema>_jobs`; orchestratorJobsSchema computes the same). No rows while
+ * Rows from the DBOS workflow table of this connection's data schema (the
+ * schema migration 1896 creates: opengeni_dbos for public, otherwise
+ * `<schema>_dbos`; orchestratorDbosSchema computes the same). No rows while
  * the table does not exist.
  */
 export async function orchestratorJobRows<T extends Record<string, unknown>>(
   db: Database,
-  query: (table: SQL) => SQL,
+  query: (table: SQL, tableOf: (name: "workflow_input") => SQL) => SQL,
 ): Promise<T[]> {
   const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
     db,
-    sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
-      from (select case when current_schema() = 'public' then 'opengeni_jobs'
-        else current_schema() || '_jobs' end as name) s`,
+    sql`select s.name as jobs_schema,
+        to_regclass(format('%I.workflow_status', s.name)) is not null as present
+      from (select case when current_schema() = 'public' then 'opengeni_dbos'
+        else current_schema() || '_dbos' end as name) s`,
   );
   if (!schema?.present) return [];
-  const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
+  const tableOf = (name: string) =>
+    sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".${name}`);
   try {
-    return await rawRows<T>(db, query(table));
+    return await rawRows<T>(db, query(tableOf("workflow_status"), tableOf));
   } catch (error) {
     if (nestedPostgresSqlState(error) === "42P01") return [];
     throw error;
   }
 }
 
-/** Count pg-boss jobs matching `where`, with the age of the oldest `oldestColumn`. */
+/** Count job workflows matching `where`, with the age of the oldest due time. */
 export async function orchestratorJobTableCount(
   db: Database,
   where: SQL,
-  options: { oldestColumn?: "start_after" } = {},
+  options: { oldestDue?: boolean } = {},
 ): Promise<{ count: number; oldestAgeMs: number | null }> {
-  const oldest = options.oldestColumn
-    ? sql.raw(`(extract(epoch from (now() - min(${options.oldestColumn}))) * 1000)::float8`)
+  // Due time in epoch ms: a delayed run is due at delay_until, an enqueued
+  // one since it was (re)queued (updated_at).
+  const oldest = options.oldestDue
+    ? sql`(extract(epoch from now()) * 1000
+        - min(case when status = 'DELAYED' then delay_until_epoch_ms else updated_at end))::float8`
     : sql`null::float8`;
   const [row] = await orchestratorJobRows<{ n: number; oldest_ms: number | null }>(
     db,
@@ -1421,9 +1426,9 @@ export async function orchestratorJobTableCount(
 /**
  * Postgres-owned work that is overdue: user schedules the Postgres engine
  * owns whose next fire is past `graceMs` with no tick holding them, and
- * pg-boss jobs waiting to start for longer than `graceMs`. Nonzero means no
+ * job workflows waiting to start for longer than `graceMs`. Nonzero means no
  * process runs the Postgres engine's ticks or job lanes (or they are far
- * behind). Reads the tick's due index and pg-boss's fetch index.
+ * behind). Reads the tick's due index and DBOS's queue and delay indexes.
  */
 export async function orchestratorPostgresOverdueWork(
   db: Database,
@@ -1443,11 +1448,13 @@ export async function orchestratorPostgresOverdueWork(
         and next_fire_at < now() - ${input.graceMs} * interval '1 millisecond'
         and (claim_until is null or claim_until < now())`,
   );
+  const dueBefore = sql`(extract(epoch from now()) * 1000)::bigint - ${input.graceMs}::bigint`;
   const jobs = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry')
-      and start_after < now() - ${input.graceMs} * interval '1 millisecond'`,
-    { oldestColumn: "start_after" },
+    sql`queue_name like 'opengeni-%' and (
+        (status = 'ENQUEUED' and updated_at < ${dueBefore})
+        or (status = 'DELAYED' and delay_until_epoch_ms < ${dueBefore}))`,
+    { oldestDue: true },
   );
   return {
     schedules: Number(row?.n ?? 0),

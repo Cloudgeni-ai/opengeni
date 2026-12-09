@@ -3,7 +3,7 @@
  * (docs/postgres-orchestrator.md). The worker and the API define the
  * workflows on top of it: the session workflow (`SessionLoopHost`), the job
  * workflows (`@opengeni/orchestrator/jobs`) and the scheduled-task handlers
- * (`@opengeni/orchestrator/schedules`). Those two entry points load pg-boss
+ * (`@opengeni/orchestrator/schedules`). Those two entry points load DBOS
  * and the schedule engine, so processes import them lazily, only when the
  * Postgres engine runs.
  */

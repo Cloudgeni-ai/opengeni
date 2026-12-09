@@ -10,7 +10,12 @@ import {
   type DbClient,
 } from "@opengeni/db";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
-import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
+import {
+  ORCHESTRATOR_JOB_QUEUES,
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
 import {
   advanceScheduledTaskFires,
   createOrchestratedScheduleSynchronizer,
@@ -18,8 +23,7 @@ import {
   listOrchestratorWorkspaceEngines,
   lockScheduledTaskOrchestration,
   orchestratorEngineActivation,
-  orchestratorJobsSchema,
-  orchestratorPgBossOptions,
+  orchestratorDbosSchema,
   readScheduledTaskOrchestration,
   runScheduledTaskHandoverSweep,
   saveScheduledTaskOrchestration,
@@ -75,7 +79,7 @@ let shared: RestrictedRuntimeTestDatabase | null = null;
 let client: DbClient | null = null;
 /** The operator's connection: only it may start a move. */
 let operator: DbClient | null = null;
-let boss: PgBoss | null = null;
+let jobStarts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 let connection: Connection | null = null;
 let temporal: Client | null = null;
@@ -93,9 +97,12 @@ beforeAll(async () => {
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 8, searchPath: SCHEMA });
   operator = createDb(shared.adminUrl, { max: 2, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, {
+  jobStarts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = new OrchestratorJobs(jobStarts!.client, client.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
@@ -116,7 +123,7 @@ beforeAll(async () => {
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await jobStarts?.close();
   await connection?.close();
   await client?.close();
   await shared?.release();
@@ -217,8 +224,8 @@ async function tick(of: ScheduledTask): Promise<void> {
 /** Which backend started each nominal time in (fromMs, toMs]. */
 async function ledger(of: ScheduledTask, fromMs: number, toMs: number) {
   const fired = await shared!.admin.unsafe<{ key: string }[]>(
-    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
-     where name = $1 and singleton_key like $2`,
+    `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+     where queue_name = $1 and attributes->>'workflowId' like $2`,
     [ORCHESTRATOR_JOB_QUEUES.control, `${of.temporalScheduleId}-workflow-%`],
   );
   const postgres = new Set(fired.map((entry) => entry.key));
@@ -347,7 +354,7 @@ suite("per-workspace engine selection", () => {
   test("a default API routes jobs of a listed workspace to Postgres and everything else to Temporal, and stops routing once the list is empty", async () => {
     const db = client!.db;
     await clearList();
-    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    await shared!.admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
     const calls: string[] = [];
     const warnings: string[] = [];
     const record =
@@ -398,8 +405,11 @@ suite("per-workspace engine selection", () => {
     const jobWorkspaces = async () =>
       (
         await shared!.admin.unsafe<{ workspace: string | null; type: string }[]>(
-          `select data->'input'->>'workspaceId' as workspace, data->>'workflowType' as type
-           from ${orchestratorJobsSchema(SCHEMA)}.job order by created_on`,
+          `select (i.inputs::jsonb)->0->'input'->>'workspaceId' as workspace,
+             s.attributes->>'workflowType' as type
+           from ${orchestratorDbosSchema(SCHEMA)}.workflow_status s
+           join ${orchestratorDbosSchema(SCHEMA)}.workflow_input i on i.workflow_uuid = s.workflow_uuid
+           order by s.created_at`,
         )
       ).map((row) => [row.type, row.workspace]);
     const temporalIds: string[] = [];
@@ -433,7 +443,7 @@ suite("per-workspace engine selection", () => {
         agentId: crypto.randomUUID(),
         operationId,
       });
-      // The listed workspace's job is a pg-boss job; the other workspace's
+      // The listed workspace's job is a DBOS job run; the other workspace's
       // and the workspace-less publish move start on Temporal.
       expect(await jobWorkspaces()).toEqual([["transientObjectDeletionWorkflow", listed]]);
       const otherDeletion = `transient-object-deletion-${other}-${createHash("sha256")
@@ -453,7 +463,7 @@ suite("per-workspace engine selection", () => {
       // running through several checks until that job is gone.
       await Bun.sleep(500);
       expect(warnings.some((line) => line.includes("stopping it in this API"))).toBe(false);
-      await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+      await shared!.admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
       await waitFor(() => warnings.some((line) => line.includes("stopping it in this API")), {
         timeoutMs: 15_000,
         describe: () => warnings.join("\n"),
@@ -557,7 +567,7 @@ suite("per-workspace engine selection", () => {
   test("a move back to Temporal hands a delayed job start to Temporal with its remaining delay and settles", async () => {
     const db = client!.db;
     await clearList();
-    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    await shared!.admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
     const { workspaceId } = await workspace("Delayed job");
     const workflowId = `transient-object-deletion-${workspaceId}-${crypto.randomUUID()}`;
     const startAfter = new Date(Date.now() + 6 * 3_600_000);
@@ -591,10 +601,11 @@ suite("per-workspace engine selection", () => {
       expect(report.delayedStartsToTemporal).toBe(1);
       expect(report.workspacesSettled).toBe(1);
       const [job] = await shared!.admin.unsafe<{ state: string }[]>(
-        `select state from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+        `select status as state from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+         where attributes->>'workflowId' = $1`,
         [workflowId],
       );
-      expect(job?.state).toBe("cancelled");
+      expect(job?.state).toBe("CANCELLED");
       const described = await temporal!.workflow.getHandle(workflowId).describe();
       expect(described.status.name).toBe("RUNNING");
       expect(described.taskQueue).toBe(TASK_QUEUE);
@@ -617,7 +628,7 @@ suite("per-workspace engine selection", () => {
   test("a failed Temporal start leaves its job parked and re-driven while other jobs and workspaces settle", async () => {
     const db = client!.db;
     await clearList();
-    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    await shared!.admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
     const failing = await workspace("Delayed job, failing start");
     const other = await workspace("No delayed jobs");
     const startAfter = new Date(Date.now() + 6 * 3_600_000);
@@ -647,8 +658,9 @@ suite("per-workspace engine selection", () => {
     const jobRow = async (workflowId: string) =>
       (
         await shared!.admin.unsafe<{ state: string; parked: boolean }[]>(
-          `select state, start_after = 'infinity' as parked
-            from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+          `select status as state, delay_until_epoch_ms >= 1e15 as parked
+            from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+           where attributes->>'workflowId' = $1`,
           [workflowId],
         )
       )[0];
@@ -692,14 +704,14 @@ suite("per-workspace engine selection", () => {
       expect(await settled(other.workspaceId)).toBe(true);
       expect(await settled(failing.workspaceId)).toBe(false);
       const states = await Promise.all(ids.map(jobRow));
-      const handed = states.findIndex((row) => row?.state === "cancelled");
+      const handed = states.findIndex((row) => row?.state === "CANCELLED");
       const parked = states[1 - handed]!;
-      // Parked, not lost: still created (the move stays open) and never fetched.
-      expect(parked).toEqual({ state: "created", parked: true });
+      // Parked, not lost: still delayed (the move stays open) and never dequeued.
+      expect(parked).toEqual({ state: "DELAYED", parked: true });
       const second = await sweep.runOnce();
       expect(second.failures).toBeUndefined();
       expect(second.delayedStartsToTemporal).toBe(1);
-      expect(await jobRow(ids[1 - handed]!)).toEqual({ state: "cancelled", parked: true });
+      expect(await jobRow(ids[1 - handed]!)).toEqual({ state: "CANCELLED", parked: true });
       expect(await settled(failing.workspaceId)).toBe(true);
       for (const workflowId of ids) {
         const described = await temporal!.workflow.getHandle(workflowId).describe();
@@ -719,7 +731,7 @@ suite("per-workspace engine selection", () => {
   test("a handed-over job keeps its starter's queue and reuse policy, survives an earlier closed run of its id, and a re-drive never starts it twice", async () => {
     const db = client!.db;
     await clearList();
-    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    await shared!.admin.unsafe(`delete from ${orchestratorDbosSchema(SCHEMA)}.workflow_status`);
     const { workspaceId } = await workspace("Delayed job re-drive");
     const input = { workspaceId, objectKeys: ["recording.webm"] };
     const reused = `transient-object-deletion-${workspaceId}-reused-${crypto.randomUUID()}`;
@@ -789,7 +801,8 @@ suite("per-workspace engine selection", () => {
     const jobId = async (workflowId: string) =>
       (
         await shared!.admin.unsafe<{ id: string }[]>(
-          `select id::text as id from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+          `select workflow_uuid as id from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+           where attributes->>'workflowId' = $1`,
           [workflowId],
         )
       )[0]!.id;

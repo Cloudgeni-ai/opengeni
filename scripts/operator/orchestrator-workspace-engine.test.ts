@@ -11,7 +11,7 @@ import {
   orchestratorEngineActivation,
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
-import { createOrchestratorPgBoss, OrchestratorJobs } from "@opengeni/orchestrator/jobs";
+import { openOrchestratorJobStarts } from "@opengeni/orchestrator/jobs";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import {
   recordOrchestratorCutoverMarker,
@@ -222,24 +222,24 @@ describe("orchestrator-workspace-engine", () => {
     const db = client.db;
     const { workspaceId } = await workspace();
     const workflowId = `transient-object-deletion-${crypto.randomUUID()}`;
-    const boss = createOrchestratorPgBoss({ db, dbSchema: shared!.schema, role: "api" });
-    await boss.start();
-    try {
-      const jobs = new OrchestratorJobs(boss, db, {
-        dbSchema: shared!.schema,
-        workflows: {
-          transientObjectDeletionWorkflow: {
-            lane: "control",
-            firstStep: "delete",
-            policy: {
-              startToCloseSeconds: 120,
-              maximumAttempts: 50,
-              initialIntervalSeconds: 30,
-              maximumIntervalSeconds: 3600,
-            },
+    const starts = await openOrchestratorJobStarts({
+      settings: { databaseUrl: shared!.appUrl, dbSchema: shared!.schema },
+      db,
+      workflows: {
+        transientObjectDeletionWorkflow: {
+          lane: "control",
+          firstStep: "delete",
+          policy: {
+            startToCloseSeconds: 120,
+            maximumAttempts: 50,
+            initialIntervalSeconds: 30,
+            maximumIntervalSeconds: 3600,
           },
         },
-      });
+      },
+    });
+    const jobs = starts.jobs;
+    try {
       await jobs.startWorkflow({
         workflowType: "transientObjectDeletionWorkflow",
         workflowId,
@@ -249,8 +249,10 @@ describe("orchestrator-workspace-engine", () => {
       // Parked as handed to Temporal (its start not confirmed yet), then the
       // workspace moves to Postgres again.
       await shared!.admin.unsafe(
-        `update ${jobs.schema}.job set start_after = 'infinity',
-          output = jsonb_build_object('handedToTemporal', 0) where singleton_key = $1`,
+        `update ${jobs.schema}.workflow_status
+           set delay_until_epoch_ms = delay_until_epoch_ms + 1e15::bigint,
+             attributes = attributes || '{"handedAt": 0, "handoverAttempts": 1}'::jsonb
+         where attributes->>'workflowId' = $1`,
         [workflowId],
       );
       await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
@@ -262,10 +264,10 @@ describe("orchestrator-workspace-engine", () => {
         "  left on Temporal: 0 sessions handing over, 0 schedules, 1 job being handed over (a failed start is retried each sweep and logged)",
       );
     } finally {
-      await boss.stop({ graceful: false, close: false } as never).catch(() => undefined);
+      await starts.close();
       // Neither may hold the marker clear below.
       await shared!.admin.unsafe(
-        `delete from ${shared!.schema}_jobs.job where singleton_key = $1`,
+        `delete from ${jobs.schema}.workflow_status where attributes->>'workflowId' = $1`,
         [workflowId],
       );
       await shared!.admin.unsafe(

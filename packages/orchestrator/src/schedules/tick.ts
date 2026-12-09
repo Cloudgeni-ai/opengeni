@@ -1,10 +1,5 @@
-import {
-  advanceScheduledTaskFires,
-  SCHEDULED_TASK_FIRE_WORKFLOW_TYPE,
-  type ScheduledFireJobs,
-} from "./fires";
+import { advanceScheduledTaskFires, type ScheduledFireJobs } from "./fires";
 import type { Database } from "@opengeni/db";
-import type { OrchestratorJobs } from "../sql/jobs";
 import {
   claimDueScheduledTaskFiresWithNextDue,
   deleteScheduledTaskOrchestration,
@@ -33,8 +28,7 @@ export type ScheduledTaskTickLogger = Pick<Console, "info" | "warn" | "error">;
 
 export type ScheduledTaskTickInput = {
   db: Database;
-  /** With nudgeWorkflow (a worker's jobs), committed fires wake the local fire lane. */
-  jobs: ScheduledFireJobs & Partial<Pick<OrchestratorJobs, "nudgeWorkflow">>;
+  jobs: ScheduledFireJobs;
   /** Tasks claimed per tick. */
   limit?: number;
   /** How long a claim keeps other ticks away from a task. */
@@ -107,10 +101,6 @@ export async function runScheduledTaskTick(
         if (outcome.kind === "advanced") {
           result.advanced += 1;
           result.started.push(...outcome.started);
-          // Committed: the fire jobs are visible to this process's lane now.
-          if (outcome.started.length > 0) {
-            input.jobs.nudgeWorkflow?.(SCHEDULED_TASK_FIRE_WORKFLOW_TYPE);
-          }
           if (outcome.nextDueInMs !== null) {
             const dueAtMs = Date.now() + outcome.nextDueInMs;
             nextDueAtMs = nextDueAtMs === null ? dueAtMs : Math.min(nextDueAtMs, dueAtMs);

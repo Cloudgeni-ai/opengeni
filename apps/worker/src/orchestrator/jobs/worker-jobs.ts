@@ -1,13 +1,7 @@
 import type { OrchestratorEngines, Settings } from "@opengeni/config";
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import type { Database } from "@opengeni/db";
-import {
-  ORCHESTRATOR_JOB_QUEUES,
-  orchestratorStepJobOptions,
-  orchestratorWorkflowEntry,
-  type OrchestratorJobData,
-  type PgBoss,
-} from "@opengeni/orchestrator/jobs";
+import { ORCHESTRATOR_JOB_QUEUES } from "@opengeni/orchestrator/jobs";
 import type { AttributeValue, Attributes, Observability } from "@opengeni/observability";
 import type { DocumentServices } from "@opengeni/documents";
 import { nudgeScheduledTaskFire } from "@opengeni/orchestrator/schedules";
@@ -29,10 +23,11 @@ import {
 /**
  * Deployment-wide maintenance that ran on Temporal Schedules (interval,
  * overlap SKIP, catch-up 1 minute). On the Postgres orchestrator they are
- * pg-boss cron schedules on UTC wall time, which matches Temporal's
- * epoch-aligned intervals for these periods. The job's singleton key is the
- * schedule id, so a tick while the previous run is still going is skipped.
- * The ids equal the Temporal Schedule ids in apps/worker/src/index.ts.
+ * DBOS cron schedules on UTC wall time, which matches Temporal's
+ * epoch-aligned intervals for these periods. Each tick starts the workflow
+ * with the schedule id as its workflow id, so a tick while the previous run
+ * is still going is skipped. The ids equal the Temporal Schedule ids in
+ * apps/worker/src/index.ts.
  */
 export const POSTGRES_INTERNAL_JOB_SCHEDULES = [
   {
@@ -49,39 +44,11 @@ export const POSTGRES_INTERNAL_JOB_SCHEDULES = [
   },
 ] as const;
 
-/** Register the internal maintenance crons (idempotent: schedule() upserts by queue and key). */
-export async function registerPostgresInternalSchedules(boss: PgBoss): Promise<void> {
-  for (const schedule of POSTGRES_INTERNAL_JOB_SCHEDULES) {
-    const entry = orchestratorWorkflowEntry(ORCHESTRATOR_WORKFLOWS, schedule.workflowType);
-    const data: Omit<OrchestratorJobData, "runId"> = {
-      workflowType: schedule.workflowType,
-      workflowId: schedule.scheduleId,
-      step: entry.firstStep,
-      input: null,
-      policy: entry.policy,
-    };
-    await boss.schedule(ORCHESTRATOR_JOB_QUEUES[entry.lane], schedule.cron, data, {
-      key: schedule.scheduleId,
-      tz: "UTC",
-      singletonKey: schedule.scheduleId,
-      ...orchestratorStepJobOptions(entry.policy, entry.extraAttempts ?? 0),
-    } as never);
-  }
-}
-
-/** Remove the internal crons (Temporal is the primary again); in-flight runs finish. */
-export async function unregisterPostgresInternalSchedules(boss: PgBoss): Promise<void> {
-  for (const schedule of POSTGRES_INTERNAL_JOB_SCHEDULES) {
-    const entry = orchestratorWorkflowEntry(ORCHESTRATOR_WORKFLOWS, schedule.workflowType);
-    await boss.unschedule(ORCHESTRATOR_JOB_QUEUES[entry.lane], schedule.scheduleId);
-  }
-}
-
 export type PostgresWorkerJobs = {
   runtime: PostgresJobsRuntime;
   /** Whether new jobs go to the Postgres engine (it is the primary). */
   primary: boolean;
-  /** The worker's non-session starts on pg-boss; use them when `primary`. */
+  /** The worker's non-session starts on the job engine; use them when `primary`. */
   starts: ReturnType<typeof createWorkerWorkflowStarts>;
   /**
    * Start taking jobs; control workers also start the user schedule tick
@@ -112,11 +79,12 @@ export async function openPostgresWorkerJobs(input: {
   db: Database;
   role: "control" | "turn";
   observability: Observability;
-  notifications?: PostgresJobsRuntimeOptions["notifications"] | undefined;
+  /** This process in orchestrator_processes: the DBOS executor id. */
+  process?: PostgresJobsRuntimeOptions["process"];
   runtime?: Partial<
     Pick<
       PostgresJobsRuntimeOptions,
-      "concurrency" | "idlePollMs" | "shutdownGraceMs" | "onWorkflowDone" | "boss"
+      "concurrency" | "pollMs" | "shutdownGraceMs" | "onWorkflowDone" | "process" | "poolMax"
     >
   >;
 }): Promise<PostgresWorkerJobs | undefined> {
@@ -130,7 +98,7 @@ export async function openPostgresWorkerJobs(input: {
     workflows: ORCHESTRATOR_WORKFLOWS,
     definitions: jobStepDefinition,
     log,
-    ...(input.notifications ? { notifications: input.notifications } : {}),
+    ...(input.process ? { process: input.process } : {}),
     ...input.runtime,
     onWorkflowDone: async (data, outcome) => {
       // A buffered (BUFFER_ONE) user schedule fire starts once this one ends.
@@ -157,7 +125,7 @@ export async function openPostgresWorkerJobs(input: {
     primary,
     starts: createWorkerWorkflowStarts(input.settings, runtime.workflow as never),
     run: async (activities) => {
-      runtime.runLanes(activities);
+      await runtime.runLanes(activities);
       if (input.role !== "control" || tick) return;
       const { startScheduledTaskTick } = await import("@opengeni/orchestrator/schedules");
       tick = startScheduledTaskTick({
@@ -165,7 +133,7 @@ export async function openPostgresWorkerJobs(input: {
         jobs: runtime.jobs,
         logger: scheduleLogger(log),
       });
-      // The stuck-work safety net for user schedules and pg-boss jobs
+      // The stuck-work safety net for user schedules and job workflow runs
       // (docs/postgres-orchestrator.md §5): control workers of this engine only.
       stuck = startOrchestratorStuckWorkChecker({
         db: input.db,
@@ -173,18 +141,16 @@ export async function openPostgresWorkerJobs(input: {
         schedules: { wakeTick: () => tick?.wake() },
         jobs: {
           queues: Object.values(ORCHESTRATOR_JOB_QUEUES),
-          localQueues: runtime.laneQueues,
-          supervise: (queue) => runtime.boss.supervise(queue),
-          wakeLanes: () => runtime.wakeLanes(),
+          recover: () => runtime.recoverDeadExecutors(),
         },
       });
     },
     startInternalSchedules: async ({ observability, documentServices }) => {
       if (!primary) {
-        await unregisterPostgresInternalSchedules(runtime.boss);
+        await runtime.removeCrons(POSTGRES_INTERNAL_JOB_SCHEDULES.map((cron) => cron.scheduleId));
         return { close: async () => undefined };
       }
-      await registerPostgresInternalSchedules(runtime.boss);
+      await runtime.applyCrons(POSTGRES_INTERNAL_JOB_SCHEDULES);
       return await startInternalMaintenanceCadences({
         settings: input.settings,
         observability,

@@ -13,7 +13,7 @@ if (!appUrl || !schema) throw new Error("OPENGENI_FIRE_LATENCY_APP_URL and _SCHE
 const quiet = { info: () => undefined, warn: () => undefined, error: () => undefined };
 const client = createDb(appUrl, { max: 10, searchPath: schema });
 const worker = (await openPostgresWorkerJobs({
-  settings: testSettings({ dbSchema: schema }),
+  settings: testSettings({ databaseUrl: appUrl, dbSchema: schema }),
   engines: {
     primary: "postgres",
     temporal: false,

@@ -230,7 +230,7 @@ async function runParent(): Promise<void> {
       await Bun.sleep(idleSeconds * 1000);
       return (await engineStats()).calls / idleSeconds;
     };
-    /** Rows written to the engine's tables (orchestrator_*, scheduled_task_orchestration*, pg-boss). */
+    /** Rows written to the engine's tables (orchestrator_*, scheduled_task_orchestration*, DBOS). */
     const tableWrites = async () => {
       // Backends flush their table statistics about once a second.
       await Bun.sleep(1_500);

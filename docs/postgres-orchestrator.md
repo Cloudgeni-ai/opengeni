@@ -46,11 +46,11 @@ target.
   (§3.1)? The same statement records the process in
   `orchestrator_processes` (one row per process, removed on shutdown). Until
   one of them is true nothing else is new: no ownership
-  reads, pollers, LISTEN connection, pg-boss or extra Temporal connection. A
+  reads, pollers, LISTEN connection, DBOS or extra Temporal connection. A
   missing table reads as "no". When the marker appears (for example an
   API with `OPENGENI_ORCHESTRATOR=postgres` wrote it), the process starts the
   Postgres engine in place for good: the Temporal peek fence, ownership
-  routing of signals, the coordinator or turn runner, the pg-boss lanes and
+  routing of signals, the coordinator or turn runner, the DBOS job lanes and
   the schedule tick. A listed workspace starts the same engine without
   writing the marker, and the process stops it again once the list is empty
   and Postgres owns nothing (§3.1). A failed start is retried at the next
@@ -232,73 +232,115 @@ Temporal workflow file is unchanged in behaviour.
   hours, then the sweeper deletes it oldest first, 500 per statement. Rows
   are not compacted first: clearing payloads writes more WAL than it frees.
 
-### 2.3 Background jobs (pg-boss)
+### 2.3 Background jobs (DBOS Transact)
 
-Every other workflow in `apps/worker/src/workflows` runs as a chain of
-pg-boss jobs. pg-boss is a good fit here and a bad one for turns: jobs are
-idempotent step chains whose activities already tolerate a retry, while a
-turn must never run twice and pg-boss has no fencing token (§6).
+Every other workflow in `apps/worker/src/workflows` runs as a DBOS Transact
+workflow run. DBOS fits here and not turns: a job is a chain of short,
+idempotent activity calls whose activities already tolerate a retry, so
+DBOS's per-step journal and its recovery (re-run the step that was in
+flight) are what we want; a turn is one step lasting minutes to hours that
+must never run twice, and DBOS has no step heartbeat, lease, fencing token
+or preemptive cancel (§6).
 
-- **Engine.** pg-boss 12.41.0 in-process, schema `opengeni_jobs`
-  (`<schema>_jobs` for a dedicated data schema) created by migration 1896
-  from its construction plan; the runtime starts with `migrate: false` and
-  gets DML, never CREATE. pg-boss uses the process's own postgres.js pool, so
-  it opens no connections and uses no LISTEN.
-- **Queues.** Four `exclusive` queues (one queued or active job per singleton
-  key): `opengeni-control`, `opengeni-lifecycle`, `opengeni-browser` on
-  control workers, `opengeni-turn` on turn workers.
-- **Steps.** A workflow is a chain of step jobs sharing a `pg:` run id
-  (`apps/worker/src/orchestrator/jobs/definitions.ts`). Each step calls the
-  same activity function in the activity Context with that call's Temporal
-  options (`ORCHESTRATOR_STEP_POLICIES` in `@opengeni/core`), and completes its job and sends the
-  next in one transaction fenced on job id and attempt. The last job carries
-  the outcome that `describe()` reads.
-- **Id reuse.** The singleton key is the workflow id. `ALLOW_DUPLICATE`
-  rejects while a run is queued or active; `REJECT_DUPLICATE` uses a
-  deterministic first-job id (UUIDv5), so it also rejects after the run
-  finished while pg-boss keeps the job (7 days); rejections raise the same
+- **Engine.** `@dbos-inc/dbos-sdk` 5.7.0 (MIT, open source only: no
+  Conductor, no `@dbos-inc/dbos-enterprise`, no `internal/*` imports),
+  in-process. Its system schema `opengeni_dbos` (`<schema>_dbos` for a
+  dedicated data schema) is created by migration 1896, which replays DBOS's
+  own migrations 1–136 without the `pg_notify` triggers (invariant 6); the
+  runtime starts with `runMigrations: false` and gets DML only, and
+  readiness checks the schema is at version 136. DBOS runs on its own
+  node-postgres pool per process (at most 4 connections in a worker, 2 in
+  the API, idle-closing), with `useListenNotify: false`, no admin server
+  and no OTLP.
+- **One process, one DBOS.** `DBOS.launch()` is a process-wide singleton.
+  A process with job lanes launches it; the API and other starters use a
+  `DBOSClient`, which launches nothing and polls nothing
+  (`openOrchestratorJobStarts`). An embedder that already launches its own
+  DBOS application in the process that calls `runOpenGeniWorker` gets a
+  clear error when the Postgres engine starts its job lanes there; it must
+  run Opengeni's worker in a separate process. Nothing changes for
+  embedders on the default Temporal engine.
+- **Queues.** Four DBOS queues: `opengeni-control`, `opengeni-lifecycle`,
+  `opengeni-browser` on control workers (32 runs each per process, the
+  Temporal control worker's activity slots), `opengeni-turn` on turn
+  workers (4).
+- **Runs and steps.** Every job is a run of the one registered workflow
+  `opengeniJob`, whose input names the workflow type and step
+  (`apps/worker/src/orchestrator/jobs/definitions.ts`). The workflow is a
+  loop: each attempt of each step is one checkpointed DBOS step that calls
+  the same activity function in the activity Context with that call's
+  Temporal options (`ORCHESTRATOR_STEP_POLICIES` in `@opengeni/core`), and
+  what follows depends only on that step's journaled result, so a run
+  recovered on another worker replays the finished attempts and re-runs the
+  one in flight. Inputs, step outputs and results are plain JSON (a custom
+  serializer), so they stay readable in SQL.
+- **Application version.** DBOS dequeues and recovers only runs of the
+  current application version, and moving runs across versions is an
+  enterprise feature, so every release uses the fixed version
+  `opengeni-jobs-1`. Rolling deploys are safe because the workflow function
+  is data-driven: a run's steps are named by its input, and a new release
+  must keep old step names replayable (as with Temporal patching).
+- **Id reuse.** A start takes a per-workflow-id advisory lock, applies
+  Temporal's id reuse policy, and enqueues in the caller's transaction
+  when there is one (`enqueueInTransaction` through a small adapter over
+  the Drizzle transaction). Every waiting or running run of an id holds one
+  of four DBOS deduplication slots, so "a run of this id is waiting or
+  running" is one indexed read. `REJECT_DUPLICATE` uses the run id
+  `job:<workflowId>`, so it also rejects after the run finished while DBOS
+  keeps the run (7 days); rejections raise the same
   `WorkflowExecutionAlreadyStartedError` the start sites handle.
-- **Retries and timeouts.** `maximumAttempts` becomes `retryLimit`,
-  intervals become exponential `retryDelay`/`retryDelayMax`, start-to-close
-  is a local timer, heartbeat timeout a local watchdog plus pg-boss
-  `heartbeatSeconds`. A step that handles exhaustion itself gets one extra
-  attempt so a lost last attempt still runs its failure handling.
-  pg-boss fails a timed-out or heartbeat-lost job only in its per-queue
-  monitor pass, which runs every 30 s (`monitorIntervalSeconds`, claimed in
-  the database so one control worker runs it per interval). A step whose
-  worker died or ignores cancellation is retried at most about 30 s after
-  its heartbeat or start-to-close timeout. Measured on PostgreSQL 17 with a
-  wake-dispatcher step that stops heartbeating (15 s heartbeat timeout): the
-  retry started 28 s after the first attempt (478 s with the earlier 600 s
-  interval). One idle control worker with its job lanes ran 2.4 statements
-  and 65 WAL bytes per second (1.8 and 4 before); the difference is the
-  monitor pass, which runs once per interval for the whole deployment.
+- **Retries and timeouts.** `maximumAttempts` and Temporal's backoff are
+  applied by the workflow loop: a backoff up to 30 s waits inside the run, a
+  longer one (or a step's own delay) ends the run and enqueues a
+  continuation run with a DBOS delay, so nothing long sleeps in memory or
+  holds a queue slot. Start-to-close is a local timer and heartbeat timeout
+  a local watchdog; both cancel the attempt with `TIMED_OUT` as Temporal
+  does, and an attempt that ignores the cancellation is abandoned after 1 s
+  so the retry starts without waiting for it (Temporal overlaps the same
+  way). A step that handles exhaustion itself gets one extra attempt so a
+  lost last attempt still runs its failure handling; an attempt lost with
+  its worker counts as a failed attempt (from DBOS's `recovery_attempts`).
+- **Dead executors.** DBOS recovers only its own executor id at launch and
+  does not notice dead peers. Every process with job lanes beats its
+  `orchestrator_processes` row every 10 s (the DBOS executor id is the
+  process id); every control worker, every 10 s, calls
+  `DBOS.recoverWorkflows` for executors whose row is missing or older than
+  90 s and that still hold `PENDING` runs on our queues. The guard against
+  recovering a live executor has two halves: an executor that cannot
+  confirm a beat for 60 s (monotonic clock, timed from before the write)
+  cancels its attempts and shuts DBOS down before any peer can count it
+  dead, and relaunches under the same id once a beat succeeds; and a
+  control worker recovers peers only after its own beats succeeded for the
+  whole 90 s, so a partition on its side does not make everyone else look
+  dead. DBOS's owner token then refuses the old executor's late
+  checkpoints, but an attempt's side effects can run twice, exactly as with
+  a heartbeat-timeout retry on Temporal. On a graceful stop a worker lets
+  in-flight attempts finish (30 s), then hands its parked runs over at once
+  with `recoverWorkflows` on its own id.
 - **Wake dispatcher.** A dispatch request while a run is active queues one
-  follow-up run (requests coalesce into a queued run), which may start while
-  a stalled run is still active. Temporal overlaps too: a heartbeat-timeout
-  retry starts while the silent attempt may still run, and the maintenance
-  workflow dispatches independently. Overlap is harmless because every
-  dispatch claims outbox rows through the fenced claim path, so a wake is
-  delivered by one claim; serial runs would need a dedicated queue for one
-  workflow type.
-- **Wakes.** A job a process starts or advances wakes that process's lane
-  after commit. A due job for a lane the process does not run (an API start,
-  or a turn worker starting a control job) sends a hint on
-  `opengeni_orchestrator_job` instead, and the processes running that lane
-  fetch at once. The hint only triggers a normal fetch; without it, idle
-  lanes poll every 1–2 s. Measured on PostgreSQL 17, an API-started job with
-  a separate control worker went from start to handler in p50/p95 13/34 ms
-  (1,265/1,959 ms when only the idle poll found it).
+  follow-up run (requests coalesce into a run that has not started), which
+  may start while a stalled run is still active. Temporal overlaps too, and
+  every dispatch claims outbox rows through the fenced claim path, so a
+  wake is delivered by one claim.
+- **Latency.** DBOS dequeues by polling only (no NOTIFY): every queue is
+  polled once a second per process. A job started by the API or by another
+  lane waits for the next poll: measured on PostgreSQL 17, start to handler
+  ranges from about 0.25 s to 1.1 s depending on the poll phase (p50 about
+  0.55 s), against 13/34 ms p50/p95 with the previous NOTIFY-hinted queue.
+  Every job here is background work (indexing, reapers, wake dispatch,
+  lifecycle), not on a user's turn path.
 - **Crons.** The internal Temporal Schedules (file-upload reaper, session
-  storage maintenance) become pg-boss crons with the same ids and periods
-  when Postgres is primary, and the Temporal Schedules are deleted; they are
+  storage maintenance) become DBOS schedules (`DBOS.applySchedules`, UTC
+  cron with the same ids and periods) when Postgres is primary; each tick
+  starts the job under the schedule id, so a tick while the previous run
+  is active is skipped. The Temporal Schedules are deleted; they are
   recreated when Temporal is primary again.
 - **Starts.** `createOrchestratorWorkflowFacade` gives start sites a
   Temporal-shaped `client.workflow` (start, signalWithStart, getHandle,
   describe), so API and worker start code is shared between engines.
 - **Payloads and retention.** Payloads are workflow inputs only (ids,
-  enums, timestamps). Finished jobs are deleted after 7 days, queued jobs
-  expire after 30.
+  enums, timestamps). Finished runs (with their journal) are deleted after
+  7 days by a control worker every 10 minutes.
 
 ### 2.4 User schedules
 
@@ -430,7 +472,8 @@ select
   (select count(*) from orchestrator_turn_dispatches where outcome_processed_at is null) as dispatches,
   (select count(*) from scheduled_task_orchestration_claims
     where backend = 'postgres' or handover_pending) as schedules,
-  (select count(*) from opengeni_jobs.job where state in ('created', 'retry', 'active')) as jobs;
+  (select count(*) from opengeni_dbos.workflow_status
+    where status in ('ENQUEUED', 'DELAYED', 'PENDING') and queue_name like 'opengeni-%') as jobs;
 ```
 
 **Rollback** flips `OPENGENI_ORCHESTRATOR` back to `temporal`. The marker
@@ -466,7 +509,7 @@ rolling forward, readiness answers 503 until this release's
 then every process warns every 30 s that it cannot read the process
 registry and the workspace list.
 
-Migrations 1895–1899 only add tables and the pg-boss schema, with no
+Migrations 1895–1899 only add tables and the DBOS system schema, with no
 SECURITY DEFINER routine, so the previous release runs beside this one on
 the same database.
 
@@ -602,8 +645,8 @@ right at a move boundary can start on both engines only if two processes
 route it at different sides of the boundary within one 5 s refresh; jobs
 are idempotent by workflow id on each engine, not across them. The
 per-workspace work count reads the session and dispatch tables by workspace
-and the job table through pg-boss's index of live jobs (filtered by the
-engine's queue names, never the retained history), and runs only while a
+and DBOS's `workflow_status` for live runs only (waiting, delayed or
+running on the engine's queues, never the retained history), and runs only while a
 move is unsettled.
 
 **Cost in the default mode.** The check stays one statement per process
@@ -643,7 +686,7 @@ and 3 in a turn worker, opened on demand
 ## 4. Interface and code map
 
 `@opengeni/orchestrator` has three entry points. The main one does not load
-pg-boss or the schedule engine; processes import the other two lazily, only
+DBOS or the schedule engine; processes import the other two lazily, only
 when the Postgres engine runs.
 
 **`@opengeni/orchestrator`: the session engine.**
@@ -685,10 +728,13 @@ when the Postgres engine runs.
 
 **`@opengeni/orchestrator/jobs`: background workflows.**
 `openPostgresJobsRuntime({ workflows, definitions, activities, … })` runs
-the lanes of a role; a workflow is `(data) => JobStepDefinition`, built from
-`next`, `done`, `failed`. `OrchestratorJobs` and
-`createOrchestratorWorkflowFacade` start jobs. `workflows` is the
-application's catalogue: each workflow type's lane, first step and policy.
+the lanes of a role on DBOS (launch, queues, liveness beat, dead-executor
+recovery, crons, retention); a workflow is `(data) => JobStepDefinition`,
+built from `next`, `done`, `failed`. `openOrchestratorJobStarts` gives a
+process that runs no jobs (the API) a DBOS client for starts;
+`OrchestratorJobs` and `createOrchestratorWorkflowFacade` start jobs.
+`workflows` is the application's catalogue: each workflow type's lane,
+first step and policy.
 
 The application owns every workflow name and policy: `@opengeni/core`
 (`orchestrator-workflows.ts`) holds `ORCHESTRATOR_WORKFLOWS`,
@@ -709,7 +755,7 @@ The application owns every workflow name and policy: `@opengeni/core`
 | Engine | `packages/orchestrator/src`: `sessions/` (coordinator, turn runner, routing, cutover), `sql/` (every query), `wake/` (LISTEN, hints), `jobs/`, `schedules/`, `stuck/`, `activation.ts` (dormant engine) |
 | Workflows on top | `packages/core/src/orchestrator-workflows.ts` (catalogue), `apps/worker/src/orchestrator/session-loop.ts`, `apps/worker/src/orchestrator/jobs/definitions.ts`, `apps/worker/src/orchestrator/runtime.ts` (wiring) |
 | API wiring | `apps/api/src/orchestrator/` (workflow client, job starts) |
-| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (pg-boss), `1897_*` (schedules), `1898_*` (per-workspace list), `1899_*` (process registry) |
+| Migrations | `packages/db/drizzle/1895_*` (sessions), `1896_*` (DBOS system schema), `1897_*` (schedules), `1898_*` (per-workspace list), `1899_*` (process registry) |
 | Operator scripts | `scripts/operator/orchestrator-workspace-engine.ts` (§3.1), `scripts/operator/bench-postgres-orchestrator.ts` |
 | Deployment | Helm `orchestrator.*` values, compose, `bun run dev` |
 
@@ -764,7 +810,7 @@ it: `wake_to_loop` p50 0.9 s instead of 9 ms) and
 `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` (3) in a turn worker (its
 `dispatch_to_start` is the same as with 10). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
-pg-boss and activities use the shared pool.
+Activities use the shared pool; DBOS has its own small pool (§2.3).
 
 **Runbook.**
 
@@ -867,8 +913,8 @@ with reason `awaiting_health`.
 | `turn_cancel_unacknowledged` | a cancelled turn's worker still renews its lease | 10 min | re-send the cancel hint (`hint`) | the runner re-reads the row and aborts only if it asks for it |
 | `wake_outbox_stalled` | this process's wake-outbox pump made no successful pass while the outbox stayed due at two checks in a row | 5 min (for an in-flight pass) | NOTIFY the outbox channel so every coordinator pumps (`notify`) | delivery is the revision-fenced dispatcher activity |
 | `schedule_fire_overdue` | a Postgres-owned schedule's next fire is past with no live tick claim, or with a claim further ahead than any tick takes (600 s) | 2 min | drop the impossible claim and wake the local tick (`nudge`) | the tick locks the row, re-checks it, and starts each nominal time under a deterministic workflow id |
-| `job_overdue` | a pg-boss job waits past its start time on a queue with no live active job (no lane takes it) | 5 min | wake this process's lanes for their queues (`wake`) | the lanes fetch through pg-boss as always |
-| `job_active_expired` | an active pg-boss job is past its expiry or heartbeat deadline and the supervisor did not expire it | 2 min (pg-boss expires a queue every 30 s) | run pg-boss's own supervise pass for the queue (`supervise`) | pg-boss fails or retries it; settling is fenced to the fetched attempt, so the dead worker cannot complete it |
+| `job_overdue` | a DBOS run waits past its start time on a queue where no live executor runs anything (no lane takes it) | 5 min | none (`no_local_repair`): DBOS polls its queues, there is no wake-up to re-send | — |
+| `job_orphaned` | a running (`PENDING`) DBOS run belongs to an executor whose `orchestrator_processes` row is missing or older than the 90 s liveness window, and recovery has not re-enqueued it | 2 min past the liveness window (recovery runs every 10 s) | run the dead-executor recovery now (`recover`, `DBOS.recoverWorkflows`) | only executors that are not live are recovered; a live one fences itself before it can look dead (§2.3); DBOS's owner token refuses the dead executor's late checkpoints |
 
 `none` means nothing changed, with a reason in the log line: `resolved`
 (the normal path got there first), `awaiting_health`, `no_local_repair` (a
@@ -916,8 +962,8 @@ find the log lines and root-cause it.
 | `turn_cancel_unacknowledged` | the owner's logs (`owner=`); a turn that ignores its abort signal |
 | `wake_outbox_stalled` | the coordinator's outbox pump errors; a pass wedged on a slow statement |
 | `schedule_fire_overdue` | the tick's errors, a worker with job lanes running; `reason=no_local_repair` means no process with a tick checked it |
-| `job_overdue` | lanes for that queue; with `reason=no_local_repair`, the turn workers |
-| `job_active_expired` | the worker that held the job; pg-boss supervise errors |
+| `job_overdue` | workers running that queue's lanes (control workers, or turn workers for `opengeni-turn`): running, ready, beating `orchestrator_processes` |
+| `job_orphaned` | the executor that held the run (`executor_id`); the control workers' "dead executor recovery failed" warnings |
 
 If the persistent alert stays with `awaiting_health`, the checker's own
 database access keeps failing (see the stale alert and readiness). With
@@ -930,36 +976,60 @@ makes no progress) is outside the checker; the turn alerts cover it.
 statements (median 26 to 35 ms, max 33 to 41 ms across test runs on a shared host), each on
 a partial index: `orchestrator_sessions_due_idx` (2 buffers),
 `orchestrator_sessions_leased_idx` (visits the live loops, 501 buffers) and
-`orchestrator_turn_dispatches_running_idx` (30 buffers). The job check is 4
-statements (2 on pg-boss's `job_i14`, each after a catalog lookup of the job
-table; median 4 ms), the schedule check 1 on
+`orchestrator_turn_dispatches_running_idx` (30 buffers). The job check is 2
+statements on DBOS's `workflow_status` joined to `orchestrator_processes`
+(not re-measured at scale for DBOS), the schedule check 1 on
 `scheduled_task_orchestration_claims_due_idx` (1 ms); repairs add one
 statement per kind that has items. Once a minute per scope, fleet-wide.
 
-**Limits.** `job_overdue` on the turn queue and schedules on a process
-without a tick have no local repair: the checker runs on control workers,
-and turn lanes already poll every 1–2 s, so an overdue turn job means no
-turn worker runs its lane (the persistent alert is the signal). Schedules in
+**Limits.** `job_overdue` and schedules on a process without a tick have
+no local repair: DBOS queues are polled every second by every live
+executor, so an overdue run means no live process runs that queue (the
+persistent alert is the signal). Schedules in
 a handover between engines (`handover_pending`) are not checked: the API's
 handover sweep retries them every 30 s, and the Postgres-owned drain check
 (§3) and `orchestrator-workspace-engine.ts status` (§3.1) count them.
 
-## 6. Why our own engine
+## 6. Why our own engine, and where DBOS fits
 
 We reviewed the Postgres-backed workflow libraries before keeping this
 engine:
 
 - **Absurd:** no fencing; its docs allow brief overlapping execution of a
   task.
-- **DBOS Transact** (MIT): cross-node recovery without the paid Conductor
-  means detecting dead executors ourselves; steps may run more than once;
-  it needs deterministic replay and its own schema.
+- **DBOS Transact** (MIT): used for background jobs (§2.3), not for session
+  loops or turns (below).
 - **pgflow:** tied to Supabase.
 - **Graphile Worker:** recovery of crashed workers is in the paid Pro only.
 - **Vercel Workflow (Postgres World):** needs a compiler plus a
   deterministic VM.
-- **pg-boss for turn dispatch:** no fencing tokens, so an expired job that
-  is retried while the old worker still runs executes twice.
+- **A job queue (pg-boss or DBOS) for turn dispatch:** no fencing tokens,
+  so an expired or recovered turn that is retried while the old worker
+  still runs executes twice.
+
+**DBOS, area by area** (`@dbos-inc/dbos-sdk` 5.7.0, open source only,
+measured on PostgreSQL 17 on a 4 vCPU host):
+
+| Area | Engine | Why |
+| --- | --- | --- |
+| Jobs and multi-step background workflows | DBOS | Its queues, per-step journal, recovery of in-flight steps, delayed runs, deduplication and schedules replace the pg-boss runtime, its schema, the job NOTIFY hints and the supervisor path. We add executor liveness (DBOS does not detect dead executors), the Temporal retry and timeout semantics, id reuse policies and the hand-over to Temporal. |
+| Internal crons | DBOS | `DBOS.applySchedules` with the same ids and periods. |
+| User schedules | ours | Temporal-compatible intervals with phase, start and end times, run-once, catch-up windows and the SKIP, BUFFER_ONE and ALLOW_ALL overlap policies are checked against a Temporal oracle; DBOS schedules are cron strings with a time zone and backfill, which cannot express phases, intervals that do not divide a day, end times or buffered overlap. The fire itself is a DBOS job. |
+| Session loops, wakes, timers, turn dispatch and cancel | ours | A sibling spike ran the unchanged session loop on DBOS: 6.5–8 times the statements and about 3 times the WAL per turn, message to turn start p50/p95 1,344/2,001 ms against 26/85 ms, timer lateness with 5,000 parked sessions 7.5 s against 39 ms, cancel 354 ms against 16 ms, and two replies after a long network cut or a false recovery of a live executor where ours gave one. A turn is one step lasting minutes to hours: DBOS has no step heartbeat, lease, fencing token or preemptive cancel (5.7 fences journal writes by owner, which does not stop the old step's side effects), and its journal and deterministic replay add writes to a loop that restarts cleanly from Postgres state. |
+| Recovery and dead executors | ours, driving DBOS | `DBOS.recoverWorkflows` re-enqueues; detection, the self-fence and the guard are ours (§2.3), on the existing process registry. |
+| Admission, autoscaling metrics, stuck work | ours | DBOS has no memory-aware admission or backlog metrics; the stuck-work checker now reads DBOS's tables for jobs. |
+| Cutover and rollback | ours | DBOS has no notion of a second engine; the job hand-over parks and cancels DBOS runs by SQL. |
+
+**What DBOS costs here.** Dequeue is polling only, once a second per queue
+and process: an idle control worker with its three job queues runs about
+12 more statements per second than with pg-boss, and a job started from
+another process waits for the next poll (p50 about 0.5 s instead of 13 ms).
+A step checkpoint is about 4 statements. DBOS adds its own node-postgres
+pool per process (up to 4 connections in a worker, 2 in the API). DBOS is
+one launch per process. A recovered attempt re-runs, so its side effects
+can happen twice (as with Temporal's heartbeat-timeout retry). We depend on
+DBOS's schema shape (version 136, replayed by migration 1896): a DBOS
+upgrade that migrates the schema needs a new expand-only migration.
 
 At code level:
 
@@ -976,5 +1046,5 @@ At code level:
   cutover marker is a singleton; the wake outbox is product state; hints are
   not durable at all. A shared lease table would add a statement and a
   join to every claim and renewal.
-- **pg-boss** carries what fits it (idempotent step chains and crons) and
+- **DBOS** carries what fits it (idempotent step chains and crons) and
   stays off turns and session loops, which need fencing.

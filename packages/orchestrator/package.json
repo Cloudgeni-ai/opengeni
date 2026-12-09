@@ -1,7 +1,7 @@
 {
   "name": "@opengeni/orchestrator",
   "version": "6.47.0",
-  "description": "Opengeni's PostgreSQL orchestrator engine: fenced session leases, turn dispatch, wake-ups, pg-boss jobs and scheduled tasks.",
+  "description": "Opengeni's PostgreSQL orchestrator engine: fenced session leases, turn dispatch, wake-ups, DBOS-backed jobs and scheduled tasks.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -50,6 +50,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
+    "@dbos-inc/dbos-sdk": "5.7.0",
     "@opengeni/config": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/db": "workspace:*",
@@ -58,7 +59,6 @@
     "@temporalio/client": "^1.17.0",
     "@temporalio/workflow": "^1.17.0",
     "drizzle-orm": "^0.45.2",
-    "pg-boss": "12.41.0",
     "postgres": "^3.4.7"
   },
   "devDependencies": {

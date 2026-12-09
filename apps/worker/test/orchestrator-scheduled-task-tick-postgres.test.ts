@@ -7,8 +7,13 @@ import {
   scheduleMatchingTimes,
 } from "@opengeni/orchestrator/testing";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorJobsSchema, orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  ORCHESTRATOR_JOB_QUEUES,
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
+import { orchestratorDbosSchema } from "@opengeni/orchestrator/testing";
 import {
   databaseClockMs,
   readScheduledTaskOrchestration,
@@ -25,7 +30,7 @@ import { runScheduledTaskTick } from "@opengeni/orchestrator/testing";
 import { startScheduledTaskTick } from "@opengeni/orchestrator/schedules";
 
 // The Postgres orchestrator's user-schedule tick on PostgreSQL with real
-// pg-boss jobs, on the restricted runtime role (docs/postgres-orchestrator.md §2.4).
+// DBOS job runs, on the restricted runtime role (docs/postgres-orchestrator.md §2.4).
 
 const SCHEMA = "og_tick";
 const QUEUE = ORCHESTRATOR_JOB_QUEUES.control;
@@ -34,7 +39,7 @@ const MINUTE = 60_000;
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let first: DbClient | null = null;
 let second: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 let secondJobs: OrchestratorJobs | null = null;
 const quiet = { info: () => undefined, warn: () => undefined, error: () => undefined };
@@ -48,20 +53,23 @@ beforeAll(async () => {
   first = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
   second = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
   // The API's send-only options.
-  boss = new PgBoss(orchestratorPgBossOptions({ db: first.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, first.db, {
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: first.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = new OrchestratorJobs(starts!.client, first.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
-  secondJobs = new OrchestratorJobs(boss, second.db, {
+  secondJobs = new OrchestratorJobs(starts!.client, second.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await first?.close();
   await second?.close();
   await shared?.release();
@@ -146,21 +154,24 @@ async function due(of: ScheduledTask) {
 
 async function firedKeys(of: ScheduledTask): Promise<string[]> {
   const rows = await shared!.admin.unsafe<{ key: string }[]>(
-    `select singleton_key as key from ${orchestratorJobsSchema(SCHEMA)}.job
-     where name = $1 and singleton_key like $2 order by singleton_key`,
+    `select attributes->>'workflowId' as key from ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+     where queue_name = $1 and attributes->>'workflowId' like $2 order by key, created_at`,
     [QUEUE, `${of.temporalScheduleId}-workflow-%`],
   );
   return rows.map((row) => row.key);
 }
 
-/** End every running fire, as the fire job does when its run is dispatched. */
+/** End every running fire, as DBOS does when a fire run completes. */
 async function finishFires(): Promise<number> {
-  const fetched = (await boss!.fetch(QUEUE, { batchSize: 500 })) ?? [];
-  for (const job of fetched) {
-    // No output: latestRun reads a completed job without a failed outcome as COMPLETED.
-    await boss!.complete(QUEUE, job.id);
-  }
-  return fetched.length;
+  const finished = await shared!.admin.unsafe(
+    `update ${orchestratorDbosSchema(SCHEMA)}.workflow_status
+       set status = 'SUCCESS', deduplication_id = null,
+         completed_at = (extract(epoch from now()) * 1000)::bigint
+     where queue_name = $1 and status in ('ENQUEUED', 'DELAYED', 'PENDING')
+     returning workflow_uuid`,
+    [QUEUE],
+  );
+  return finished.length;
 }
 
 const ids = (of: ScheduledTask, times: number[]) =>
@@ -183,8 +194,11 @@ describe("scheduled task tick", () => {
       expected,
     );
     expect(await firedKeys(subject)).toEqual([...expected].sort());
+    const dbos = orchestratorDbosSchema(SCHEMA);
     const [job] = await shared.admin.unsafe<{ data: { workflowType: string; input: unknown } }[]>(
-      `select data from ${orchestratorJobsSchema(SCHEMA)}.job where singleton_key = $1`,
+      `select (i.inputs::jsonb)->0 as data from ${dbos}.workflow_status s
+       join ${dbos}.workflow_input i on i.workflow_uuid = s.workflow_uuid
+       where s.attributes->>'workflowId' = $1`,
       [expected[0]],
     );
     expect(job!.data.workflowType).toBe("scheduledTaskFireWorkflow");

@@ -2,8 +2,11 @@ import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ScheduledTask } from "@opengeni/contracts";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
-import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
+import {
+  OrchestratorJobs,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
+} from "@opengeni/orchestrator/jobs";
 import {
   readScheduledTaskOrchestration,
   withScheduledTaskScope,
@@ -37,7 +40,7 @@ const TASK_QUEUE = `handover-precedence-${crypto.randomUUID()}`;
 let shared: RestrictedRuntimeTestDatabase | null = null;
 let services: TestServices | null = null;
 let client: DbClient | null = null;
-let boss: PgBoss | null = null;
+let starts: OrchestratorJobStarts | null = null;
 let jobs: OrchestratorJobs | null = null;
 let connection: Connection | null = null;
 let temporal: Client | null = null;
@@ -53,9 +56,12 @@ beforeAll(async () => {
   shared = await acquireRestrictedRuntimeTestDatabase("orchestrator-handover-precedence", SCHEMA);
   if (!shared) throw new Error("these tests need a real PostgreSQL database");
   client = createDb(shared.appUrl, { max: 6, searchPath: SCHEMA });
-  boss = new PgBoss(orchestratorPgBossOptions({ db: client.db, dbSchema: SCHEMA, role: "api" }));
-  await boss.start();
-  jobs = new OrchestratorJobs(boss, client.db, {
+  starts = await openOrchestratorJobStarts({
+    settings: { databaseUrl: shared.appUrl, dbSchema: SCHEMA },
+    db: client.db,
+    workflows: ORCHESTRATOR_WORKFLOWS,
+  });
+  jobs = new OrchestratorJobs(starts!.client, client.db, {
     dbSchema: SCHEMA,
     workflows: ORCHESTRATOR_WORKFLOWS,
   });
@@ -86,7 +92,7 @@ beforeAll(async () => {
 }, 300_000);
 
 afterAll(async () => {
-  await boss?.stop({ graceful: false, close: false } as never).catch(() => undefined);
+  await starts?.close();
   await connection?.close();
   await client?.close();
   await shared?.release();

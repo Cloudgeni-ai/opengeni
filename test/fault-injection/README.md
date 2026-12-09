@@ -2,7 +2,7 @@
 
 A seeded, randomized fault-injection harness for the Postgres orchestrator
 (`docs/postgres-orchestrator.md`): its session coordinator, turn dispatch,
-leases, fencing, wake outbox and NOTIFY, pg-boss jobs, durable timers, the
+leases, fencing, wake outbox and NOTIFY, DBOS job runs, durable timers, the
 global cutover flip, per-workspace engine moves and the stuck-work checker. It is black-box: real `apps/api` and worker processes
 (control and turn roles) configured only through their environment, faults
 applied from outside (signals, a TCP proxy, Docker networking), and checks
@@ -15,7 +15,7 @@ model's ledger. Nothing in the engine is changed or hooked.
 | --- | --- |
 | `run.ts` | CLI: services, cluster, workload, fault plan, supervisor, continuous and final checks, summary |
 | `cluster.ts` | API, control and turn processes (`Bun.spawn`), restart, signals, an MCP balancer over the live APIs |
-| `worker.ts` | A real worker process: the production worker service (`createOpenGeniWorkerService`: orchestrator runtime, pg-boss lanes, schedule tick, cadences) with the ledger model as its model, without the HTTP listener |
+| `worker.ts` | A real worker process: the production worker service (`createOpenGeniWorkerService`: orchestrator runtime, DBOS job lanes, schedule tick, cadences) with the ledger model as its model, without the HTTP listener |
 | `ledger-model.ts` | The fake model. User messages carry a directive `FI[key=… ms=… kind=plain\|wait wait=…]`; the model streams for `ms` and answers `ACK <key> <nonce>` (a `wait` first calls `wait_for_input`, a durable timer). Every call is appended to a per-process JSONL ledger with its nonce and the activity identity (activity id, run id, attempt) the engine gave it |
 | `proxy.ts` | One TCP proxy route per process in front of PostgreSQL: latency, partition (bytes held, connections kept), refuse, reset (all connections or only the LISTEN connection) and dropping NOTIFY deliveries |
 | `workload.ts` | Seeded session actors: messages, bursts that queue, timer waits, pause/resume, cancels, jobs (scheduled tasks run by a manual trigger or a one-shot schedule) |
@@ -88,11 +88,11 @@ settle:
   their processes was under a fault that could cost it its lease.
 - **No stuck work.** Once faults stop, within the settle bound (counted from
   the later of the end of faults, the last open timer's deadline and the
-  expiry of a pg-boss job a killed worker still holds, which is when pg-boss
-  may first retry it): no non-terminal turn, no expired orchestrator
+  recovery of a DBOS job run a killed worker still holds, which is when its
+  executor's liveness beat is 90 s old and the next recovery pass sees it): no non-terminal turn, no expired orchestrator
   session lease that nobody took over, no overdue session timer, no
-  unprocessed turn dispatch, no overdue wake outbox row, no pg-boss job left
-  created/retry/active, no agent wait past its deadline that did not wake its
+  unprocessed turn dispatch, no overdue wake outbox row, no due DBOS job run
+  left enqueued, delayed or pending, no agent wait past its deadline that did not wake its
   session, no workspace move left unsettled.
 - **No stuck-work repair without a fault.** The engine's stuck-work checker
   (docs/postgres-orchestrator.md "Stuck work") logs every case it finds

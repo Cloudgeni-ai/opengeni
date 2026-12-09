@@ -1,6 +1,6 @@
 /**
- * @opengeni/orchestrator/jobs: every non-session workflow as a pg-boss job
- * chain of steps (docs/postgres-orchestrator.md, "Jobs"). The worker defines
+ * @opengeni/orchestrator/jobs: every non-session workflow as a DBOS workflow
+ * of steps (docs/postgres-orchestrator.md, "Jobs"). The worker defines
  * the workflows (step definitions) and registers its activities.
  */
 
@@ -24,13 +24,15 @@ export {
   type JobStepOutcome,
 } from "./steps";
 export {
-  createOrchestratorPgBoss,
+  createOrchestratorDbosClient,
+  createOrchestratorDbosPool,
   createOrchestratorWorkflowFacade,
+  openOrchestratorJobStarts,
+  type OrchestratorJobStarts,
   ORCHESTRATOR_JOB_QUEUES,
   OrchestratorJobs,
-  orchestratorStepJobOptions,
+  orchestratorRetryDelayMs,
   orchestratorWorkflowEntry,
-  PgBoss,
   type OrchestratorJobData,
   type OrchestratorStepPolicy,
   type OrchestratorWorkflowCatalogue,

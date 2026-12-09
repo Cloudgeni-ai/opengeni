@@ -412,18 +412,20 @@ export class InvariantChecker {
   }
 
   /**
-   * When pg-boss may first retry the active job that expires last: a step
-   * held by a killed worker is retried only after its own expiry (Temporal's
-   * start-to-close) or, for a heartbeating step, its heartbeat timeout, so
-   * the settle bound runs from there.
+   * When a job run a killed worker still holds may first be re-run: DBOS
+   * runs are recovered once their executor's liveness beat is older than
+   * 90 s (orchestrator_processes) and the next recovery pass (every 10 s)
+   * sees it, so the settle bound runs from there. Runs on executors that
+   * still beat finish under their own step timeouts.
    */
   async activeJobExpiry(): Promise<number> {
     const [row] = await this.sql<Array<{ expires: Date | null }>>`
-      select max(least(
-        started_on + make_interval(secs => expire_seconds),
-        coalesce(heartbeat_on, started_on) + make_interval(secs => coalesce(heartbeat_seconds, expire_seconds))
-      )) as expires
-      from opengeni_jobs.job where state = 'active'`;
+      select max(coalesce(p.seen_at, to_timestamp(w.updated_at / 1000.0))
+          + interval '100 seconds') as expires
+      from opengeni_dbos.workflow_status w
+      left join orchestrator_processes p on p.process_id = w.executor_id
+      where w.status = 'PENDING' and w.queue_name like 'opengeni-%'
+        and (p.process_id is null or p.seen_at < now() - interval '15 seconds')`;
     return row?.expires ? new Date(row.expires).getTime() : 0;
   }
 
@@ -541,16 +543,21 @@ export class InvariantChecker {
         detail: `${outbox[0]!.count} wake outbox rows are overdue`,
       });
     }
+    // DBOS job runs (docs/postgres-orchestrator.md §2.3): due and not done.
+    // A run parked while handed to Temporal is due only past 1e15 ms.
+    const cutoffMs = cutoff.getTime();
     const jobs = await this.sql<Array<{ name: string; state: string; count: string }>>`
-      select name, state::text, count(*)::text from opengeni_jobs.job
-      where state in ('created', 'retry', 'active') and created_on < ${cutoff}
-        and start_after < ${cutoff}
+      select coalesce(attributes->>'workflowType', workflow_name) as name, status as state,
+        count(*)::text
+      from opengeni_dbos.workflow_status
+      where status in ('ENQUEUED', 'DELAYED', 'PENDING') and queue_name like 'opengeni-%'
+        and created_at < ${cutoffMs} and coalesce(delay_until_epoch_ms, 0) < ${cutoffMs}
       group by 1, 2`.catch(() => [] as Array<{ name: string; state: string; count: string }>);
     for (const row of jobs) {
       findings.push({
         invariant: "no_stuck_work",
         kind: "job_not_settled",
-        detail: `${row.count} pg-boss jobs of ${row.name} are still ${row.state}`,
+        detail: `${row.count} job runs of ${row.name} are still ${row.state}`,
         evidence: row,
       });
     }
