@@ -375,6 +375,27 @@ export class InvariantChecker {
   }
 
   /**
+   * The turn completed as a budget stop whose detail is a database error:
+   * `ensureRunAllowedBetweenModelCalls`
+   * (apps/worker/src/activities/agent-turn/admission.ts) wraps every error of
+   * the credit check except an unreadable usage limit in
+   * `BudgetExhaustedError`, so a connection reset during that check completes
+   * the turn with `segmentLimit: budget_exhausted` and no reply (seeds 941
+   * and 942). Returns the stop's detail, or null.
+   */
+  private async infrastructureBudgetStop(turnId: string): Promise<string | null> {
+    const rows = await this.sql<Array<{ detail: string | null }>>`
+      select payload->>'detail' as detail from session_events
+      where turn_id = ${turnId}::uuid and type = 'turn.completed'
+        and payload->>'segmentLimit' = 'budget_exhausted'
+      order by sequence desc limit 1`;
+    const detail = rows[0]?.detail ?? null;
+    return detail && /^Database transaction|database|connection|ECONNRESET|terminat/iu.test(detail)
+      ? detail
+      : null;
+  }
+
+  /**
    * The turn was woken by an agent wait's timeout, and the turn that armed
    * that wait either saw its wait_for_input call fail (`failed`: an
    * interrupted attempt's "side-effect outcome is unknown", or a failed write
@@ -830,6 +851,23 @@ export class InvariantChecker {
       const replyExpected =
         turn.status === "completed" && !(directive.kind === "wait" && interrupted);
       if (replyExpected && nonces.size === 0) {
+        const stop = await this.infrastructureBudgetStop(turn.id);
+        if (stop) {
+          this.report({
+            invariant: "no_lost_turn",
+            kind: "completed_as_budget_exhausted",
+            key,
+            sessionId: message.session_id,
+            turnId: turn.id,
+            detail: `turn ${turn.id} of message ${key} was completed with segmentLimit budget_exhausted and no reply because a database error in the between-calls credit check ("${stop}") was treated as a budget stop`,
+            from,
+            to,
+            evidence: { turn, attempts: attemptsByTurn.get(turn.id) ?? [], detail: stop },
+            known:
+              "a database error in the between-calls credit check completes the turn without a reply",
+          });
+          continue;
+        }
         this.report({
           invariant: "no_lost_turn",
           kind: directive.kind === "wait" ? "timer_never_answered" : "completed_without_reply",
