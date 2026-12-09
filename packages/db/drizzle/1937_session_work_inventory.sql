@@ -71,6 +71,14 @@
 --     make a weeks-old fire current, and every claim of this release drops
 --     one before admission. A directly paused session selected for its fire
 --     keeps its turn unmarked for the person's Resume.
+--     Accepted rolling-window case: until every worker runs this release, a
+--     claim of the previous release still delivers such a fire if that
+--     exact session is claimed meanwhile (say its person messages it); the
+--     previous release's repair never wakes these sessions. At worst one old
+--     fire runs late as the session's own work. Dropping the fires here
+--     instead would need a FORCE-RLS owner window on session_system_updates
+--     and scheduled_task_runs and a SQL copy of
+--     transition_scheduled_agent_run.
 -- Queued prompts and other pending inputs stay where they are, visible and
 -- recallable; the session's next wake (a new message, Resume, an unblocking
 -- transaction) runs them as
