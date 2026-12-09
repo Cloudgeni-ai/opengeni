@@ -813,18 +813,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       ) {
         const ceiling = (await getScheduledTaskCreatorPolicy(db, task.workspaceId, task.id))
           ?.firstPartyMcpPermissions;
-        if (
-          workspaceRunTargetExceedsCeiling(
-            {
-              firstPartyMcpPermissions: canonicalSecretPermissions(
-                targetSessionExecutionBase.firstPartyMcpPermissions ?? [
-                  ...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
-                ],
-              ),
-            },
-            ceiling ? canonicalSecretPermissions(ceiling) : null,
-          )
-        )
+        if (workspaceRunTargetExceedsCeiling(targetSessionExecutionBase, ceiling ?? null))
           return await refuseAdmission(
             "scheduled_authority_unavailable",
             false,

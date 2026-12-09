@@ -20,6 +20,7 @@ import {
   type ScheduledTaskAgentConfig,
 } from "@opengeni/contracts";
 import {
+  canonicalSecretPermissions,
   getScheduledTaskCreatorPolicy,
   getWorkspaceUsage,
   recordAuditEvent,
@@ -254,14 +255,20 @@ export async function assertOwnerlessEditWithinEditorPermissions(
  * so a schedule made as the workspace may post only into a chat whose
  * permissions stay within the schedule's own (`ceiling`; null is the
  * defaults). Otherwise the chat would lift its runs past the person.
+ * Legacy permission names count as their current ones on both sides, so
+ * saving and every run compare the same permissions.
  */
 export function workspaceRunTargetExceedsCeiling(
   target: { firstPartyMcpPermissions?: readonly Permission[] | null } | null | undefined,
   ceiling: readonly Permission[] | null,
 ): boolean {
   if (!target) return false;
-  const allowed = new Set(ceiling ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS);
-  const chat = target.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+  const allowed = new Set(
+    canonicalSecretPermissions(ceiling ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
+  );
+  const chat = canonicalSecretPermissions(
+    target.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
+  );
   return chat.some((permission) => !allowed.has(permission));
 }
 

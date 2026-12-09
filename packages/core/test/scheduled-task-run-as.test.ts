@@ -7,6 +7,7 @@ import {
   isSignedInSchedulePerson,
   scheduledTaskWorkspaceRunSubjectId,
   workspaceRunCreatorPermissions,
+  workspaceRunTargetExceedsCeiling,
 } from "../src/domain/scheduled-task-run-as";
 import type { AccessGrantAuthorization } from "../src/access";
 import { scheduledTaskAuthorityUpdateForGrant } from "../src/domain/scheduled-tasks";
@@ -35,6 +36,29 @@ function status(work: () => void): number | null {
 }
 
 describe("Runs as: The workspace", () => {
+  test("an existing chat is compared with legacy permission names counted as current ones", () => {
+    const ceiling = ["workspace:read", "secrets:use"] as const;
+    // An older chat still stores the legacy name of a permission the schedule holds.
+    expect(
+      workspaceRunTargetExceedsCeiling(
+        { firstPartyMcpPermissions: ["workspace:read", "variable-sets:use"] },
+        [...ceiling],
+      ),
+    ).toBe(false);
+    expect(
+      workspaceRunTargetExceedsCeiling({ firstPartyMcpPermissions: ["secrets:use"] }, [
+        "variable-sets:use",
+      ]),
+    ).toBe(false);
+    expect(
+      workspaceRunTargetExceedsCeiling(
+        { firstPartyMcpPermissions: ["workspace:read", "variable-sets:use", "sessions:control"] },
+        [...ceiling],
+      ),
+    ).toBe(true);
+    expect(workspaceRunTargetExceedsCeiling(null, [...ceiling])).toBe(false);
+  });
+
   test("a personal Connected Machine or Sandbox Environment is refused; workspace ones are fine", () => {
     expect(status(() => assertWorkspaceRunResourceScope("machine", "user"))).toBe(422);
     expect(status(() => assertWorkspaceRunResourceScope("rig", "user"))).toBe(422);
