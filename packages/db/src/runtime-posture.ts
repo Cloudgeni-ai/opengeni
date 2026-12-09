@@ -671,7 +671,7 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // trigger that calls sync_scheduled_task_blocker_inbox_notice_v1 once the
   // runtime may). Triggers fire without the writing role holding EXECUTE.
   "scheduled_task_blocker_inbox_notice()",
-  // Migration 1952: the inbox live hint trigger (an invoker trigger that only
+  // Migration 1957: the inbox live hint trigger (an invoker trigger that only
   // calls pg_notify). Triggers fire without the writing role holding EXECUTE.
   "inbox_items_live_hint_v1()",
   "sync_usage_maintenance_due()",

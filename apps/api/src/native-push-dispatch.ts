@@ -25,7 +25,7 @@ const CLAIM_SECONDS = 60;
 /**
  * A send gives up this long before its claim's lease ends, so it is never
  * still in flight once another dispatcher may send the thread's next push
- * (1952: one of a thread's pushes to a phone at a time).
+ * (1957: one of a thread's pushes to a phone at a time).
  */
 const SEND_LEASE_MARGIN_MS = 10_000;
 /** The longest one provider request (or FCM token exchange) may take. */
@@ -225,7 +225,7 @@ export function nativePushInterruptionLevel(
 /**
  * How iOS groups and replaces an alert. A chat-less notice (1503) groups
  * with the other notices and shows on its own; one session's alerts of a
- * rule replace each other; one schedule's notes (1952) group and replace
+ * rule replace each other; one schedule's notes (1957) group and replace
  * each other across the chats its runs post from.
  */
 export function nativeApnsGrouping(payload: ClaimedNativePushDelivery["payload"]): {
@@ -247,7 +247,7 @@ export function nativePushData(payload: NativePushPayload) {
     workspaceId: payload.workspaceId,
     subjectId: payload.subjectId,
     rule: payload.rule,
-    // A schedule's note (1952): the app keeps its alert while the thread is open.
+    // A schedule's note (1957): the app keeps its alert while the thread is open.
     ...(payload.collapseKey ? { thread: payload.collapseKey } : {}),
     // Which of the thread's alerts is newest, whatever order they reach the phone in.
     ...(payload.collapseKey && typeof payload.threadOrder === "number"
