@@ -74,6 +74,7 @@ import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
 import { restoredImageKey } from "../lib/image-markers";
+import { escapeStopsRun } from "./composer-escape";
 import {
   AttachmentChips,
   ComposerTip,
@@ -119,7 +120,7 @@ export type ComposerDraftState = Pick<
 
 export type ComposerControlState = Pick<
   ComposerState,
-  "pause" | "pausing" | "resume" | "resumeScope" | "resuming"
+  "pause" | "pausing" | "resume" | "resumeScope" | "resuming" | "stop" | "stopping"
 >;
 
 export type ComposerControlLinks = {
@@ -149,11 +150,11 @@ export type ComposerSubmitBlocker =
 
 /**
  * How the composer offers run control.
- * - `pause`: the workstream Pause control and paused-state strip (default; the
- *   Opengeni console).
- * - `stop`: a Stop control only while a response runs. Stopping pauses this
- *   conversation; the next message continues it, so people never see a paused
- *   state they have to resume. Pauses applied elsewhere still show.
+ * - `stop` (default): a Stop control while the conversation works. Stop (or
+ *   Escape in the chat) ends what runs now; the chat is left idle, not paused,
+ *   and nothing starts again until the next message. Pauses applied elsewhere
+ *   still show the paused strip.
+ * - `pause`: the workstream Pause control instead of Stop.
  * - `none`: no run control.
  */
 export type ComposerRunControl = "pause" | "stop" | "none";
@@ -173,13 +174,12 @@ export type UseChatComposerControllerOptions = {
   onClearView?: (() => void) | undefined;
   onPaste?: ((event: ClipboardEvent<HTMLTextAreaElement>) => void) | undefined;
   messages?: Partial<ChatComposerMessages> | undefined;
-  /** Run control presentation. Defaults to `pause`. */
+  /** Run control presentation. Defaults to `stop`. */
   runControl?: ComposerRunControl | undefined;
   /**
-   * A response is in progress; shows the Stop control under `runControl="stop"`.
-   * Under `pause` it keeps Pause available while this conversation is idle,
-   * for example while work it started is still running or a wake (an agent's
-   * timed wait or a scheduled run) is pending.
+   * A response is in progress, or work this conversation started is still
+   * running or a wake (an agent's timed wait or a scheduled run) is pending:
+   * keeps Stop (or Pause) available while the conversation itself is idle.
    */
   running?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
@@ -334,7 +334,7 @@ export function useChatComposerController({
   onClearView,
   onPaste,
   messages: messageOverrides,
-  runControl = "pause",
+  runControl = "stop",
   running = false,
   queuedRecall,
   imageTags = false,
@@ -348,7 +348,7 @@ export function useChatComposerController({
   // report `working` keeps the working controls, as before.
   const deliveryWorking = delivery.working ?? true;
   // Send's wording follows what Send does right now, like the Steer/Queue
-  // choice beside it. Only Pause lingers: pausing just after work stops is
+  // choice beside it. Only Stop lingers: stopping just after work ends is
   // harmless, while a lingering "Queue message" would describe a Send that no
   // longer queues.
   const working = deliveryWorking;
@@ -373,24 +373,9 @@ export function useChatComposerController({
   const pauseButtonRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
-  const controlPaused = effectiveControl?.state === "paused";
-  // Set when this composer's Stop paused the conversation; cleared once it runs
-  // again. Pauses from anyone or anywhere else are never reinterpreted.
-  const [stoppedHere, setStoppedHere] = useState(false);
-  useEffect(() => {
-    if (!controlPaused) setStoppedHere(false);
-  }, [controlPaused]);
-  // Under Stop, the stopped response is not a state to manage: hide it and let
-  // the next message continue (a Steer resumes a paused branch). It applies
-  // only to this conversation's own pause with nothing queued behind it.
-  const resumesOnSend =
-    runControl === "stop" &&
-    stoppedHere &&
-    controlPaused &&
-    effectiveControl?.directState === "paused" &&
-    effectiveControl.additionalBlockerCount === 0 &&
-    queuedAheadCount === 0;
-  const paused = controlPaused && !resumesOnSend;
+  // Paused only by a pause applied elsewhere (a person or agent pausing the
+  // workstream or workspace); Stop never pauses.
+  const paused = effectiveControl?.state === "paused";
   const [controlDetailsOpen, setControlDetailsOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -603,9 +588,9 @@ export function useChatComposerController({
     setNotice((current) => (current === shown ? null : current));
   }, []);
   // A held Send uses the composer as it is when it is released.
-  const latestSendRef = useRef({ delivery, resumesOnSend, singleSend });
+  const latestSendRef = useRef({ delivery, singleSend });
   useLayoutEffect(() => {
-    latestSendRef.current = { delivery, resumesOnSend, singleSend };
+    latestSendRef.current = { delivery, singleSend };
   });
   const deliveryCanSend = delivery.canSend;
   useEffect(() => {
@@ -689,7 +674,6 @@ export function useChatComposerController({
           }
         }
         const current = latestSendRef.current;
-        if (current.resumesOnSend) return await current.delivery.steer();
         // With one Send, Cmd/Ctrl+Enter is just Send.
         if (mode !== "steer" || current.singleSend) return await current.delivery.send();
         // Cmd/Ctrl+Enter and the button beside Send send the other way:
@@ -890,33 +874,57 @@ export function useChatComposerController({
     }
   }, []);
 
+  const controlBusy = Boolean(control?.pausing || control?.resuming || control?.stopping);
   const pause = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.pause(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resume = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resume(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resumeScope = useCallback(
     async (option: EffectiveSessionControl["resumeOptions"][number]): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resumeScope(option));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
 
+  // A host without Stop (an older custom composer state) keeps Pause.
   const stop = useCallback(async (): Promise<boolean> => {
-    const stopped = await pause();
-    if (stopped && mountedRef.current) setStoppedHere(true);
-    return stopped;
-  }, [pause]);
+    if (!control || controlBusy) return false;
+    const stopRun = control.stop;
+    if (!stopRun) return await pause();
+    return await runControlOperation(() => stopRun());
+  }, [control, controlBusy, pause, runControlOperation]);
+  const stopping = Boolean(control?.stopping);
+  // Escape in the chat stops the run, like Stop, whenever Stop is offered.
+  const stopOffered =
+    runControl === "stop" &&
+    !paused &&
+    control !== undefined &&
+    (effectiveControl ? workstreamWorking : running);
+  const escapeBlocked = helpOpen || confirmState !== null;
+  useEffect(() => {
+    if (!stopOffered || escapeBlocked) return;
+    // On window, so every handler nearer the target (menus, the palette, an
+    // IME, dictation) has had Escape first and could mark it handled.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const root = rootRef.current;
+      if (!root || !escapeStopsRun(event, root)) return;
+      event.preventDefault();
+      void stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [escapeBlocked, stop, stopOffered]);
 
   return {
     id,
@@ -948,6 +956,7 @@ export function useChatComposerController({
     running,
     pausing: control?.pausing ?? false,
     resuming: control?.resuming ?? false,
+    stopping,
     pause,
     stop,
     resume,
@@ -1626,20 +1635,29 @@ export type ComposerPauseButtonProps = Omit<
 >;
 
 /**
- * Whether Pause is offered: `shown` while this conversation (or work it
- * started, or a pending wake) keeps it working; `reserved` when Pause would be
- * offered but nothing is working, so its room stays in the row (see
- * {@link PauseButtonSlot}); `none` otherwise.
+ * Whether the run control (Stop, or Pause under `runControl="pause"`) is
+ * offered: `shown` while this conversation (or work it started, or a pending
+ * wake) keeps it working; `reserved` when it would be offered but nothing is
+ * working, so its room stays in the row (see {@link PauseButtonSlot}); `none`
+ * otherwise. A host that tracks no workstream control shows Stop only while
+ * `running`.
  */
-function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
-  if (
-    controller.runControl !== "pause" ||
-    !controller.effectiveControl ||
-    controller.paused ||
-    !controller.hasControl
-  )
+function runControlPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  if (controller.runControl === "none" || controller.paused || !controller.hasControl)
     return "none";
+  if (!controller.effectiveControl) {
+    if (controller.runControl !== "stop") return "none";
+    return controller.running ? "shown" : "none";
+  }
   return controller.workstreamWorking ? "shown" : "reserved";
+}
+
+function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "pause" ? runControlPresence(controller) : "none";
+}
+
+function stopPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "stop" ? runControlPresence(controller) : "none";
 }
 
 /** Pause's box, shared by the button and the room it keeps when hidden. */
@@ -1657,7 +1675,7 @@ const PAUSE_YIELDS_CLASS = "og-composer-pause-yields max-sm:hidden";
  */
 export function PauseButtonSlot() {
   const controller = useComposerController();
-  if (pausePresence(controller) !== "reserved") return null;
+  if (runControlPresence(controller) !== "reserved") return null;
   return (
     <span
       aria-hidden
@@ -1722,9 +1740,9 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Stop the running response. Rendered only under `runControl="stop"` while a
- * response runs; stopping pauses this conversation and the next message
- * continues it.
+ * Stop what the conversation is doing now. Shown while it works (the default
+ * `runControl="stop"`); Escape in the chat does the same. The chat is left
+ * idle, not paused, and nothing starts again until the next message.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
   function ComposerStopButton(
@@ -1733,31 +1751,31 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
   ) {
     const t = useOpenGeniText();
     const controller = useComposerController();
-    if (
-      controller.runControl !== "stop" ||
-      !controller.running ||
-      !controller.hasControl ||
-      controller.effectiveControl?.state === "paused"
-    )
-      return null;
-    const busy = controller.pausing;
+    if (stopPresence(controller) !== "shown") return null;
+    const busy = controller.stopping || controller.pausing || controller.resuming;
     const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
     const tip = title ?? controller.messages.stopTitle ?? label;
+    // Like Pause before it, Stop steps aside on a narrow composer while there
+    // is a draft, so Send and its Queue/Steer choice keep the room.
+    const yieldsToDraft = controller.submitBlocker !== "empty";
     return (
       <ComposerTip tip={tip}>
         <button
           data-analytics-action="stop"
           data-og-composer-stop=""
           {...props}
-          ref={ref}
+          ref={mergeRefs(controller.pauseButtonRef, ref)}
           type="button"
           onClick={() => void controller.stop()}
           disabled={busy}
           aria-label={label}
           className={cn(
-            "inline-flex size-8 items-center justify-center rounded-og-md border border-og-border pointer-coarse:size-11",
-            "bg-og-surface-1 text-og-fg transition-colors duration-150",
-            "hover:bg-og-surface-2 disabled:opacity-50",
+            PAUSE_BOX_CLASS,
+            "rounded-og-md border border-og-border",
+            "bg-og-surface-2 text-og-fg-muted transition-colors duration-150",
+            "hover:bg-og-surface-3 hover:text-og-fg",
+            "disabled:opacity-50",
+            yieldsToDraft && PAUSE_YIELDS_CLASS,
             className,
           )}
         >

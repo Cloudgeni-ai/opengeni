@@ -432,7 +432,8 @@ function SessionScreenBody({
   const status = controller.sessionStatus;
   const paused = queue.effectiveControl?.state === "paused";
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
-  const busy = composer.sending || composer.pausing || composer.resuming;
+  const busy =
+    composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
   const { ratings, rate } = useTurnRatings(feedback);
   const failed = controller.connectionState === "error";
   useAutoRecover(
@@ -596,8 +597,9 @@ function SessionScreenBody({
           sending: composer.sending,
           running: controller.runActive,
           paused: paused,
-          pauseBusy: composer.pausing || composer.resuming,
+          pauseBusy: composer.pausing || composer.resuming || composer.stopping === true,
           onPause: () => void composer.pause(),
+          ...(composer.stop ? { onStop: () => void composer.stop?.() } : {}),
           onResume: () => void composer.resume(),
           onAttach: composerSlots?.onAttach ?? (() => void attachments.pickImages()),
           onPasteImages: (files) => void attachments.addFiles(files),

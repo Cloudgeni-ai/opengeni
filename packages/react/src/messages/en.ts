@@ -1317,7 +1317,7 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopTheResponse": "Stop the response",
+  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -3840,6 +3840,7 @@ export const englishMessages = {
   "native.presentation.noQueuedPrompts": "No queued prompts",
   "native.presentation.other": "Other",
   "native.presentation.pause": "Pause",
+  "native.presentation.stop": "Stop",
   "native.presentation.preparing": "Preparing…",
   "native.presentation.queue": "Queue",
   "native.presentation.queued": "Queued",
@@ -6236,6 +6237,7 @@ export const englishMessages = {
   "timeline.projection.filesCouldNotBeSaved":
     "This chat's files couldn't be saved before its workspace machine shut down.",
   "timeline.projection.interrupted": "Interrupted.",
+  "timeline.projection.stopped": "Stopped.",
   "timeline.projection.messageAnsweredWhenThereIsRoom":
     "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
   "timeline.projection.needsYou": "Needs you",

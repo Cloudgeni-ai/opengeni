@@ -3818,6 +3818,24 @@ export class OpenGeniClient {
     });
   }
 
+  /**
+   * Stop what the session and the sessions it started are doing now. The
+   * running response ends as stopped, questions and approvals close, an
+   * active goal pauses and your own queued messages return to your composer.
+   * The session is not paused: nothing starts again until a new message.
+   */
+  async stopSession(
+    workspaceId: string,
+    sessionId: string,
+    options: { reason?: string; clientEventId?: string } = {},
+  ): Promise<SessionControlResponse> {
+    return await this.controlSession(workspaceId, sessionId, {
+      action: "stop",
+      clientEventId: options.clientEventId ?? crypto.randomUUID(),
+      ...(options.reason ? { reason: options.reason } : {}),
+    });
+  }
+
   async sendApprovalDecision(
     workspaceId: string,
     sessionId: string,
@@ -4085,7 +4103,7 @@ export class OpenGeniClient {
     workspaceId: string,
     sessionId: string,
     request: {
-      action: "pause" | "resume" | "cancel";
+      action: "pause" | "resume" | "cancel" | "stop";
       reason?: string;
       clientEventId: string;
       expectedControlEtag?: string;
