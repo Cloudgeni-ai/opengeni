@@ -848,6 +848,28 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
+  test("a note that repeats an update its run made in place still alerts", async () => {
+    if (!client) return;
+    const owner = await person("repeat-after-update");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "deploy", title: "Deploy failed" });
+    // The run updates its note in place: no alert, so the phone still shows the failure.
+    await note(owner, first.chat.id, first.turnId, { key: "deploy", title: "Deploy recovered" });
+    // The next run says the same as the updated note, but alerts to replace the failure.
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "deploy", title: "Deploy recovered" });
+    // Repeats of that alert, and of a silent repeat, stay silent.
+    for (const label of ["c", "d"]) {
+      const next = await run(owner, task.id, label);
+      await note(owner, next.chat.id, next.turnId, { key: "deploy", title: "Deploy recovered" });
+    }
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploy failed",
+      "Deploy recovered",
+    ]);
+  });
+
   test("runs posting at the same time still leave one open note", async () => {
     if (!client) return;
     const owner = await person("concurrent");

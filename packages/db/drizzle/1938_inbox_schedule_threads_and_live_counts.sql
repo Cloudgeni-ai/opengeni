@@ -91,6 +91,7 @@ DECLARE
   v_late boolean;
   v_item record;
   v_repeat boolean;
+  v_push boolean;
   v_urgent boolean;
   v_snooze timestamptz;
   v_replaced integer;
@@ -640,13 +641,21 @@ BEGIN
                     AND run.task_id = v_thread_task
                     AND run.trigger_type IN ('scheduled', 'manual', 'initial')))
             )
-          RETURNING item.title, item.body, item.seen_version < item.content_version AS unread,
+          RETURNING item.title, item.body,
+            -- Unread, and its current content is what the phone was alerted
+            -- with: not changed in place since (never null, so bool_and
+            -- below skips no row).
+            item.seen_version < item.content_version
+              AND item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
+              AS repeatable,
             item.snoozed_until, item.thread_earlier_count, item.thread_run_at
         )
-        -- A repeat only when every note it replaces says the same and is
-        -- unread: the phone keeps one alert per thread, the last one sent,
-        -- so a note that repeats only one of several replaced notes alerts.
-        SELECT coalesce(bool_and(replaced.unread
+        -- A repeat only when every note it replaces says the same, is unread
+        -- and still shows what the phone was alerted with: the phone keeps
+        -- one alert per thread, the last one sent, so a note that repeats
+        -- only one of several replaced notes, or a note its run changed in
+        -- place without an alert, alerts.
+        SELECT coalesce(bool_and(replaced.repeatable
               AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
             CASE WHEN bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
               THEN max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()) END,
@@ -689,7 +698,16 @@ BEGIN
       -- 1938: so is a thread's note that only repeats an unread one it
       -- replaced (unless time-sensitive) or keeps a replaced note's snooze;
       -- another replaces the thread's earlier notification on the phone.
-      IF v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL THEN
+      v_push := v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL;
+      -- A thread's note that alerts, or silently repeats notes the phone
+      -- shows, is what the phone shows now; a later update in place moves
+      -- past it.
+      IF v_thread IS NOT NULL AND (v_push OR (v_new AND NOT v_late AND v_repeat)) THEN
+        UPDATE opengeni_private.inbox_items item
+        SET thread_alerted_version = item.content_version
+        WHERE item.id = v_item.id;
+      END IF;
+      IF v_push THEN
         PERFORM opengeni_private.enqueue_native_push_v3(
           NEW.session_id, 'agent',
           CASE WHEN v_target = v_recipient THEN NEW.id::text
