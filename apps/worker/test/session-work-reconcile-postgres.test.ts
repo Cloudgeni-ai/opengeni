@@ -11,7 +11,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   getOrCreateSessionSystemUpdateOutbox,
   initializeSessionStartAtomically,
   listSessionSystemUpdatesForTurn,
@@ -21,6 +20,7 @@ import {
   requestSessionCompaction,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import type { EventBus } from "@opengeni/events";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
@@ -431,7 +431,7 @@ async function claimNext(ctx: Awaited<ReturnType<typeof fixture>>) {
 // one reconciler because the session has work by the one definition.
 test("a queued prompt whose wake was lost is woken and runs", async () => {
   const ctx = await fixture();
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: ctx.grant.accountId,
     workspaceId: ctx.grant.workspaceId!,
     sessionId: ctx.parent.id,
