@@ -254,14 +254,6 @@ describe("Runs as: The workspace", () => {
     );
     await expectHttpError(
       create(
-        signedIn(workspace, workspace.person, {}, { metadata: { delegated: true } }),
-        request(),
-      ),
-      403,
-      "Only a signed-in person",
-    );
-    await expectHttpError(
-      create(
         signedIn(
           workspace,
           workspace.person,
@@ -276,6 +268,16 @@ describe("Runs as: The workspace", () => {
     const rows = await admin<{ count: number }[]>`
       select count(*)::int as count from scheduled_tasks where workspace_id = ${workspace.workspaceId}`;
     expect(rows[0]!.count).toBe(0);
+
+    // A delegated bearer's schedules are ownerless already, as a key's are:
+    // the choice changes nothing and never records the person as creator.
+    const delegated = await create(
+      signedIn(workspace, workspace.person, {}, { metadata: { delegated: true } }),
+      request(),
+    );
+    expect(delegated.ownerSubjectId).toBeNull();
+    expect(delegated.createdBy?.kind).toBe("service");
+    expect(delegated.createdBy?.subjectId).not.toStartWith("scheduled-task:");
   }, 60_000);
 
   test("options that need a person's own authority are refused with a reason", async () => {

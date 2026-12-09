@@ -1091,6 +1091,8 @@ function AgentScheduleForm({
   const canRunAsWorkspace = creating && offersRunsAs;
   // Nobody owns it: workspace connections and machines only, and no Only me.
   const workspaceRun = canRunAsWorkspace && draft.runAs === "workspace";
+  // An existing schedule nobody owns (made as the workspace or by an API key).
+  const ownerlessEdit = Boolean(editing && task && runsAsWorkspace(task));
   useEffect(() => {
     // An Only me chat needs someone to own what posts into it.
     if (privateReason)
@@ -1698,7 +1700,14 @@ function AgentScheduleForm({
         back={back}
         submitDisabled={submitBlocked}
         disabledReason={blockedReason}
-        footerStart="Runs with your connected accounts."
+        footerStart={
+          // The Runs as hint already says it while it is being chosen.
+          workspaceRun
+            ? undefined
+            : ownerlessEdit
+              ? "Runs with workspace connections."
+              : "Runs with your connected accounts."
+        }
       >
         <FieldStack>
           {cantRunHere ? (
@@ -2012,8 +2021,8 @@ function AgentScheduleForm({
                   <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <p className="min-w-0 text-xs text-fg-muted">
                       {pinnedGroupNames.length > 0
-                        ? `Pinned for ${pinnedGroupNames.join(", ")}. Other connectors use your current accounts each run.`
-                        : "Each run uses your current accounts. Changing one here pins it."}
+                        ? `Pinned for ${pinnedGroupNames.join(", ")}. Other connectors use ${ownerlessEdit ? "workspace" : "your current"} accounts each run.`
+                        : `Each run uses ${ownerlessEdit ? "workspace" : "your current"} accounts. Changing one here pins it.`}
                     </p>
                     {pinnedGroupNames.length > 0 ? (
                       <Button

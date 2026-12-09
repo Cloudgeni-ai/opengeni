@@ -618,6 +618,7 @@ test("a person can make a new automation run as the workspace; it can't be Only 
   expect(container.textContent).toContain(
     "Uses only workspace connections and secrets. It can't notify anyone. Anyone who can manage automations can edit it.",
   );
+  expect(container.textContent).not.toContain("Runs with your connected accounts.");
   // Choosing it shares the automation and takes Only me away.
   expect(audienceOption(container, "Workspace")!.getAttribute("aria-checked")).toBe("true");
   expect(audienceOption(container, "Only me")!.getAttribute("aria-disabled")).toBe("true");
@@ -674,6 +675,8 @@ test("editing shows who an automation runs as, read-only, including an API key's
     "The workspace",
   );
   expect(ownerless.container.querySelector("[data-runs-as]")).toBeNull();
+  expect(ownerless.container.textContent).toContain("use workspace accounts each run.");
+  expect(ownerless.container.textContent).not.toContain("your current accounts");
   await act(async () => ownerless.root.unmount());
 
   task = { ...task, ownerSubjectId: "viewer" } as ScheduledTask;
