@@ -231,11 +231,16 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
   overlayInsetBottom?: number | undefined;
   /**
-   * Changes whenever the reader sends: the timeline resumes following the
-   * latest row, so a message sent while reading (or annotating) older
-   * history comes into view.
+   * Changes whenever the viewer sends, so the timeline can bring the new
+   * message into view. `NativeSessionScreen` supplies this for its composer.
    */
   followLatestSignal?: number | undefined;
+  /**
+   * Return to the latest message on the viewer's own send. Defaults to true.
+   * Set false to keep their reading position without disabling live following
+   * or Jump to latest.
+   */
+  followOwnSend?: boolean | undefined;
   /**
    * Called when the reader starts dragging the conversation. The session
    * screen folds a pinned approval card here so the history it covered can
@@ -651,13 +656,16 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     [requestOlder, followAnswer],
   );
   const followLatestSignal = props.followLatestSignal ?? 0;
+  const lastFollowLatestSignal = useRef(0);
   useEffect(() => {
-    if (!followLatestSignal) return;
+    const changed = lastFollowLatestSignal.current !== followLatestSignal;
+    lastFollowLatestSignal.current = followLatestSignal;
+    if (!changed || !followLatestSignal || props.followOwnSend === false) return;
     following.current = true;
     followTail.current = false;
     setShowJump(false);
     followAnswer(true);
-  }, [followLatestSignal, followAnswer]);
+  }, [followLatestSignal, followAnswer, props.followOwnSend]);
   // The pinned header copy and the navigation lane sit outside the scroll
   // view's touch area. Dragging on them scrolls the transcript, as it would on
   // the content beneath, instead of being taken as a tap on the header.

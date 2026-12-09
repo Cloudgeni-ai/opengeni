@@ -301,6 +301,8 @@ export function scheduledTaskCreateToolInput(options: { events: boolean } = { ev
         creatorLocked: true,
         pinnedAccounts: true,
         pinnedAccountsRequired: true,
+        // Runs as: The workspace is a signed-in person's choice.
+        runAs: true,
         ...(options.events ? {} : { events: true as const }),
       })
       .strict()

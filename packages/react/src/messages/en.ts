@@ -4729,6 +4729,8 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
+  "realtime.realtimeControl.voiceReady": "Voice ready",
+  "realtime.realtimeControl.voiceSettings": "Voice settings",
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",

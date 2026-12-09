@@ -37,6 +37,12 @@ describe("API-key service header provenance", () => {
         serviceInitiatorFromHeaders(new Headers({ "x-opengeni-service-initiator": name })),
       ).toThrow("reserved console-test: prefix");
     }
+    // A workspace-run schedule's creator subject is the server's own too.
+    expect(() =>
+      serviceInitiatorFromHeaders(
+        new Headers({ "x-opengeni-service-initiator": "scheduled-task:other-task" }),
+      ),
+    ).toThrow("reserved scheduled-task: prefix");
     for (const context of [
       "[]",
       "null",

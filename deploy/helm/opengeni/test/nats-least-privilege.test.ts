@@ -57,12 +57,27 @@ function env(manifest: Manifest): Env[] {
   return manifest.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
 }
 
-/** A live client Deployment as the API server returns it. */
+/**
+ * A live client Deployment as the API server returns it. This chart stamps
+ * nats-control-signing beside nats-control-keys whenever the signing key exists.
+ */
 function workload(
   name: string,
-  options: { annotated?: boolean; keys?: boolean; enforced?: boolean; rolledOut?: boolean } = {},
+  options: {
+    annotated?: boolean;
+    keys?: boolean;
+    signing?: boolean;
+    enforced?: boolean;
+    rolledOut?: boolean;
+  } = {},
 ) {
-  const { annotated = true, keys = annotated, enforced = false, rolledOut = true } = options;
+  const {
+    annotated = true,
+    keys = annotated,
+    signing = keys,
+    enforced = false,
+    rolledOut = true,
+  } = options;
   return {
     metadata: { name: `t-opengeni-${name}`, generation: 4 },
     spec: {
@@ -71,6 +86,7 @@ function workload(
           annotations: {
             ...(annotated ? { "opengeni.ai/nats-component-users": "true" } : {}),
             ...(keys ? { "opengeni.ai/nats-control-keys": "true" } : {}),
+            ...(signing ? { "opengeni.ai/nats-control-signing": "true" } : {}),
             ...(enforced ? { "opengeni.ai/nats-least-privilege": "true" } : {}),
           },
         },
@@ -183,20 +199,35 @@ describe("NATS least privilege rollout", () => {
         }),
       ),
     ).toMatchObject(PHASE_ONE);
-    // Once switched, a draining pod never turns it back.
+    // Once switched, a draining pod never turns it back: a release that
+    // switched tells agents in its ConfigMap to refuse unsigned requests.
     expect(
       natsState(
         await render(["--is-upgrade"], {
           workloads: CLIENTS.map((name) => workload(name, { enforced: true })),
           pods: [pod({})],
+          controlSignaturesEnforced: true,
         }),
       ),
     ).toMatchObject(PHASE_TWO);
+    // Until agents enforce, a draining pod that may not sign holds enforcement back.
+    expect(
+      natsState(
+        await render(["--is-upgrade"], {
+          workloads: CLIENTS.map((name) => workload(name, { enforced: true })),
+          pods: [pod({ "opengeni.ai/nats-component-users": "true" })],
+        }),
+      ),
+    ).toMatchObject({ ...PHASE_TWO, enforced: false });
   });
 
   test("once enforced, a later upgrade mid-rollout never turns it back off", async () => {
     const live = CLIENTS.map((name) => workload(name, { enforced: true, rolledOut: false }));
-    expect(natsState(await render(["--is-upgrade"], { workloads: live }))).toMatchObject(PHASE_TWO);
+    expect(
+      natsState(
+        await render(["--is-upgrade"], { workloads: live, controlSignaturesEnforced: true }),
+      ),
+    ).toMatchObject(PHASE_TWO);
   });
 
   test("explicit settings override the automatic step", async () => {
@@ -479,9 +510,15 @@ describe("NATS least privilege rollout", () => {
   // Charts before nats-control-keys marked every client nats-least-privilege
   // without looking at the keys, and checked them only for the chart's own
   // NATS. On NATS a deployment runs itself such pods may never have signed.
-  describe("an upgrade from a chart that marked least privilege without checking keys", () => {
+  // Charts before nats-control-signing stamped nats-control-keys without the
+  // signing key while selfhosted.controlSignatures was false. Only a release
+  // whose ConfigMap enforces signatures proves its pods held the key.
+  describe("an upgrade from a chart whose marks don't prove the signing key", () => {
     const markedUnchecked = (rolledOut = true) =>
       CLIENTS.map((name) => workload(name, { keys: false, enforced: true, rolledOut }));
+    // What a chart before nats-control-signing stamped with controlSignatures=false and no key.
+    const markedWithoutSigning = (rolledOut = true) =>
+      CLIENTS.map((name) => workload(name, { signing: false, enforced: true, rolledOut }));
     const SIGNING_KEY = "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY";
     const externalNats = [
       "--set",
@@ -509,21 +546,26 @@ describe("NATS least privilege rollout", () => {
           find(manifests, "ConfigMap", "t-opengeni-config").data!
             .OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED === "true",
         keys: CLIENTS.map((name) => annotations(name)["opengeni.ai/nats-control-keys"] === "true"),
+        signing: CLIENTS.map(
+          (name) => annotations(name)["opengeni.ai/nats-control-signing"] === "true",
+        ),
         marked: CLIENTS.map(
           (name) => annotations(name)["opengeni.ai/nats-least-privilege"] === "true",
         ),
       };
     };
-    const NOT_SIGNING = {
-      enforced: false,
-      keys: [false, false, false, false],
-      marked: [false, false, false, false],
-    };
+    const ALL = [true, true, true, true];
+    const NONE = [false, false, false, false];
     const RUNTIME = ["OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL", "OPENGENI_DATABASE_URL"];
 
     test("on NATS you run yourself, upgrades without the signing key and keeps not signing", async () => {
       for (const workloads of [markedUnchecked(), markedUnchecked(false)]) {
-        expect(await externalState({ secretKeys: RUNTIME, workloads })).toEqual(NOT_SIGNING);
+        // An old enforcing ConfigMap proves nothing for these pods either.
+        for (const controlSignaturesEnforced of [false, true]) {
+          expect(
+            await externalState({ secretKeys: RUNTIME, workloads, controlSignaturesEnforced }),
+          ).toEqual({ enforced: false, keys: ALL, signing: NONE, marked: NONE });
+        }
       }
     });
 
@@ -532,30 +574,96 @@ describe("NATS least privilege rollout", () => {
       // The old pods may not sign: hand agents no verification key yet.
       expect(await externalState({ secretKeys, workloads: markedUnchecked() })).toEqual({
         enforced: false,
-        keys: [true, true, true, true],
-        marked: [false, false, false, false],
+        keys: ALL,
+        signing: ALL,
+        marked: NONE,
       });
       const signing = CLIENTS.map((name) => workload(name));
       expect(await externalState({ secretKeys, workloads: signing })).toEqual({
         enforced: true,
-        keys: [true, true, true, true],
-        marked: [true, true, true, true],
+        keys: ALL,
+        signing: ALL,
+        marked: ALL,
       });
     });
 
-    test("a release that enforced with the signing key never steps back", async () => {
-      const enforced = CLIENTS.map((name) => workload(name, { enforced: true, rolledOut: false }));
-      expect(
-        (await externalState({ secretKeys: [...RUNTIME, SIGNING_KEY], workloads: enforced }))
-          .enforced,
-      ).toBe(true);
-      const { exitCode, stderr } = await helmTemplate(externalNats, {
-        secretKeys: RUNTIME,
-        workloads: enforced,
+    // The documented way past the check above: one release with
+    // controlSignatures=false, then back to auto (or the default) without the key.
+    test("a release marked while controlSignatures was false upgrades to auto without the key", async () => {
+      for (const workloads of [markedWithoutSigning(), markedWithoutSigning(false)]) {
+        expect(await externalState({ secretKeys: RUNTIME, workloads })).toEqual({
+          enforced: false,
+          keys: ALL,
+          signing: NONE,
+          marked: ALL,
+        });
+      }
+      // A later key takes the two steps: pods that hold it, then enforcement.
+      const secretKeys = [...RUNTIME, SIGNING_KEY];
+      expect(await externalState({ secretKeys, workloads: markedWithoutSigning() })).toEqual({
+        enforced: false,
+        keys: ALL,
+        signing: ALL,
+        marked: ALL,
       });
-      expect(exitCode).not.toBe(0);
-      expect(stderr).toContain(`has no ${SIGNING_KEY}`);
-      expect(stderr).toContain("already runs with NATS least privilege");
+      expect(
+        await externalState({
+          secretKeys,
+          workloads: CLIENTS.map((name) => workload(name, { enforced: true, rolledOut: false })),
+        }),
+      ).toMatchObject({ enforced: false, signing: ALL });
+      expect(
+        await externalState({
+          secretKeys,
+          workloads: CLIENTS.map((name) => workload(name, { enforced: true })),
+        }),
+      ).toEqual({ enforced: true, keys: ALL, signing: ALL, marked: ALL });
+    });
+
+    test("on the chart's NATS, a release marked while controlSignatures was false stays on", async () => {
+      const existing = ["--set", "generatedSecrets.enabled=false", "--is-upgrade"];
+      const withoutSigning = [
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
+        "OPENGENI_NATS_API_PASSWORD",
+        "OPENGENI_NATS_WORKER_PASSWORD",
+        "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      ];
+      // The shared login stays dropped and xkey on; only signatures wait for the key.
+      for (const workloads of [markedWithoutSigning(), markedWithoutSigning(false)]) {
+        expect(
+          natsState(await render(existing, { secretKeys: withoutSigning, workloads })),
+        ).toMatchObject({ ...PHASE_TWO, enforced: false });
+      }
+    });
+
+    test("a release that enforced with the signing key never steps back", async () => {
+      // Pods of this chart, and of charts that marked control-keys only with the key while enforcing.
+      for (const signing of [true, false]) {
+        const enforced = CLIENTS.map((name) =>
+          workload(name, { signing, enforced: true, rolledOut: false }),
+        );
+        const live = { workloads: enforced, controlSignaturesEnforced: true };
+        expect(
+          (await externalState({ ...live, secretKeys: [...RUNTIME, SIGNING_KEY] })).enforced,
+        ).toBe(true);
+        const { exitCode, stderr } = await helmTemplate(externalNats, {
+          ...live,
+          secretKeys: RUNTIME,
+        });
+        expect(exitCode).not.toBe(0);
+        expect(stderr).toContain(`has no ${SIGNING_KEY}`);
+        expect(stderr).toContain("already refuse unsigned control requests");
+        // Turning signatures off is the way back (docs/deployment.md, rolling back).
+        const off = await helmTemplate(
+          [...externalNats, "--set", "selfhosted.controlSignatures=false"],
+          { ...live, secretKeys: RUNTIME },
+        );
+        expect(off.exitCode).toBe(0);
+      }
     });
 
     test("on the chart's NATS, which checked the keys, the mark still holds", async () => {
@@ -574,15 +682,22 @@ describe("NATS least privilege rollout", () => {
       ];
       // Mid-rollout too: xkey, enforcement and the dropped shared login stay.
       expect(
-        natsState(await render(existing, { secretKeys: all, workloads: markedUnchecked(false) })),
+        natsState(
+          await render(existing, {
+            secretKeys: all,
+            workloads: markedUnchecked(false),
+            controlSignaturesEnforced: true,
+          }),
+        ),
       ).toMatchObject(PHASE_TWO);
       const { exitCode, stderr } = await helmTemplate([...selfHost, ...existing], {
         secretKeys: all.filter((key) => key !== SIGNING_KEY),
         workloads: markedUnchecked(),
+        controlSignaturesEnforced: true,
       });
       expect(exitCode).not.toBe(0);
       expect(stderr).toContain(`has no ${SIGNING_KEY}`);
-      expect(stderr).toContain("already runs with NATS least privilege");
+      expect(stderr).toContain("already refuse unsigned control requests");
     });
   });
 

@@ -1,6 +1,7 @@
 # 48. A scratch sandbox's disk takes no flushes
 
-Status: Accepted, 2026-12-09. Amends
+Status: Accepted, 2026-12-09; amended the same day (a scratch disk is part
+of a template's shape). Amends
 [47](0047-a-sandboxs-disk-passes-its-guests-flushes-on.md) (which drives
 pass their guest's flushes on).
 
@@ -44,8 +45,23 @@ lives.
   so a host of an earlier release reads it and passes flushes on: a
   scratch sandbox there is slower, never less durable. Hosts and the
   control service roll out in either order.
-- **Templates' build VMs keep `Writeback`**: what they write becomes every
-  sandbox's starting image.
+- **A scratch disk is part of a template's shape.** A new sandbox is a
+  restore of its shape's template, and a restore keeps the devices its
+  memory image was saved with: Firecracker's snapshot load cannot change a
+  drive's cache type, and the guest kernel already knows from boot whether
+  its disk takes flushes. So a scratch sandbox restores only from a
+  template whose VM booted with a scratch disk, a template of its own
+  (`2x1024+scratch`), and every other sandbox from one booted with
+  `Writeback`. Either template's disk is synced on the host before it is
+  published, so the build's cache type changes nothing about the image.
+  Ready sandboxes of a shape are claimed only by creates of that shape.
+
+  As first shipped, template VMs always booted with `Writeback`, so every
+  sandbox the front door created, scratch or not, still took its guest's
+  flushes: three runner sandboxes on a host reported `Writeback` from
+  their VMMs' `/vm/config`, and a guest's 4 KiB `O_DSYNC` write took about
+  15 ms. Only a sandbox booted cold, without a template, got the scratch
+  disk.
 
 ## Consequences
 
@@ -61,3 +77,5 @@ lives.
   before 47.
 - A paused sandbox killed at its timeout keeps its scratch disk after a
   resume: the device its VM booted with is restored with it.
+- A host keeps one template per disk class of a shape it serves, so a
+  shape used both ways costs two templates' disk and build time.

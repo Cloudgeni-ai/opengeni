@@ -793,6 +793,21 @@ to hosts that offer them; other pools' teams reach none.
   awake is refused as `busy` unless the body has `"awake": true`; one
   woken again each time it is handed off answers `unavailable`, and
   asking again is safe.
+- **Growing a disk where it runs.** `POST /v1/sandboxes/<id>/grow-disk`
+  with `{"disk_mib"}` makes the disk at least that long without handing
+  the sandbox off (ADR 49): its host books and lengthens the disk, tells
+  a running VM, and the guest grows its file system live; a sleeping
+  sandbox wakes on the longer disk, and one with no owner takes it at
+  its next wake. A host busy with a step for it answers `409 busy`; one
+  whose disk fits the length only after disk relief frees idle copies
+  or caches waits for that within the request; one whose disk cannot
+  take the length answers `503 no_capacity`, and a host from
+  before this `503 unavailable`; nothing moves, and asking again later is
+  safe. Opengeni asks for about 8 GiB more whenever a sandbox's agent reports
+  under 2 GiB free, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32768
+  MiB by default; `0` turns it off). Grown disks show in
+  `opengeni_compute_disk_growth_total{outcome}` on the API and
+  `grow_disk` in the hosts' request metrics.
 - **Removing a host.** Drain it to zero, then delete the machine (on GCP,
   `gcloud compute instance-groups managed delete-instances` so the group
   does not replace it). Never delete a host that still owns sandboxes: the

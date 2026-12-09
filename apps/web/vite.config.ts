@@ -227,8 +227,10 @@ const config = defineConfig({
               // Questions and command controls mount only when their session
               // surface is active. Keep their implementations behind those
               // lazy imports instead of recursively merging them into chat.
+              // The question form's choice rows and secret field go with it:
+              // left to grouping they land in a chunk every new chat loads.
               name: "session-conditional-panels",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|choice-row|secret-question-field|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
               includeDependenciesRecursively: false,
               priority: 21,
             },

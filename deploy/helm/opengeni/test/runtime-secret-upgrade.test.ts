@@ -144,13 +144,24 @@ export function requiredSecretKeys(stdout: string): string[] {
 
 /**
  * A previous release's client Deployment, rolled out: from before any of this
- * release's annotations, or `marked` by a chart that stamped
- * nats-least-privilege on every client without checking any key.
+ * release's annotations, `marked` by a chart that stamped nats-least-privilege
+ * on every client without checking any key, or `markedWithoutSigning` by one
+ * that also stamped nats-control-keys without the signing key while
+ * selfhosted.controlSignatures was false.
  */
-function previousRelease(name: string, marked = false) {
-  const annotations = marked
-    ? { "opengeni.ai/nats-component-users": "true", "opengeni.ai/nats-least-privilege": "true" }
-    : {};
+function previousRelease(name: string, marks: "none" | "marked" | "markedWithoutSigning") {
+  const annotations = {
+    none: {},
+    marked: {
+      "opengeni.ai/nats-component-users": "true",
+      "opengeni.ai/nats-least-privilege": "true",
+    },
+    markedWithoutSigning: {
+      "opengeni.ai/nats-component-users": "true",
+      "opengeni.ai/nats-control-keys": "true",
+      "opengeni.ai/nats-least-privilege": "true",
+    },
+  }[marks];
   return {
     metadata: { name: `t-opengeni-${name}`, generation: 3 },
     spec: { template: { metadata: { annotations } } },
@@ -174,13 +185,20 @@ export async function checkUpgrade(chart: string = CHART) {
     );
     const clients = ["api", "worker-control", "worker-turns", "artifact-outbox-dispatcher"];
     const lives = [
-      { label: "previous pods running", workloads: clients.map((name) => previousRelease(name)) },
+      {
+        label: "previous pods running",
+        workloads: clients.map((name) => previousRelease(name, "none")),
+      },
       { label: "no live client Deployments", workloads: [] },
     ];
     if (MARKED_WITHOUT_KEYS.has(profile)) {
       lives.push({
         label: "previous pods marked least privilege without its keys",
-        workloads: clients.map((name) => previousRelease(name, true)),
+        workloads: clients.map((name) => previousRelease(name, "marked")),
+      });
+      lives.push({
+        label: "previous pods marked while controlSignatures was false",
+        workloads: clients.map((name) => previousRelease(name, "markedWithoutSigning")),
       });
     }
     for (const { label: state, workloads } of lives) {

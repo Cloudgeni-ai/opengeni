@@ -961,3 +961,35 @@ test("actual attempt claim completes while a ledger holds the membership key", a
     await tx`select id from sessions where id=${scope.sessionId} for update`;
   });
 });
+
+test("the ledger holds the organization membership fence shared, so readers never queue it", async () => {
+  const scope = await fixture({ human: true });
+  const key = `organization-membership:${scope.accountId}`;
+  const settledWithin = (work: Promise<unknown>, ms: number) => {
+    void work.catch(() => undefined);
+    return Promise.race([work.then(() => true), Bun.sleep(ms).then(() => false)]);
+  };
+  const op = operation();
+  // Another request reading the organization's membership holds the key
+  // shared. Recording and reading a tool operation only authorize against
+  // membership, so they must run alongside it.
+  await shared.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock_shared(hashtextextended(${key},0))`;
+    const capture = command(scope, "capture", op);
+    expect(await settledWithin(capture, 3_000)).toBe(true);
+    expect(await capture).toBe("created");
+    const read = command(scope, "read", { operationId: op.operationId });
+    expect(await settledWithin(read, 3_000)).toBe(true);
+    expect(await read).toMatchObject({ status: "found" });
+  });
+  // A membership change still holds the key exclusively, and the ledger still
+  // waits for it, so an operation never authorizes against a membership that
+  // is being changed.
+  let read: Promise<any> | undefined;
+  await shared.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${key},0))`;
+    read = command(scope, "read", { operationId: op.operationId });
+    expect(await settledWithin(read, 500)).toBe(false);
+  });
+  expect(await read).toMatchObject({ status: "found" });
+});
