@@ -349,6 +349,33 @@ describe("useFileAttachments", () => {
     await again.unmount();
   });
 
+  test("a private paste stays private when it comes back before the chat's visibility is known", async () => {
+    const scopes: unknown[] = [];
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    type Props = { draftKey: string; scope: "workspace" | "personal" | undefined };
+    const hook = await renderHook(
+      ({ draftKey, scope }: Props) =>
+        useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey, scope }),
+      { draftKey: "chat-a", scope: "personal" } as Props,
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    // Another chat, then back to the private one while its visibility loads.
+    await hook.rerender({ draftKey: "chat-b", scope: undefined });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", scope: undefined });
+    await flush();
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(scopes).toEqual(["personal", "personal"]);
+    await hook.unmount();
+  });
+
   test("remove(id) revokes the attachment's object-URL", async () => {
     const client = fakeClient({ uploadFile: async () => fakeAsset() });
     const hook = await renderHook(

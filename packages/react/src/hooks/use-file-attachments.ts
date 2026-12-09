@@ -30,6 +30,13 @@ export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<Cha
   draftKey?: string | undefined;
 };
 
+type UploadScope = "workspace" | "personal" | undefined;
+
+/** The more private of two upload scopes; "personal" wins. */
+function morePrivate(first: UploadScope, second: UploadScope): UploadScope {
+  return first === "personal" || second === "personal" ? "personal" : (first ?? second);
+}
+
 export type FileAttachment = {
   id: string;
   name: string;
@@ -201,6 +208,10 @@ export function useFileAttachments(
   const appShots = useRef<Map<string, AppShotCapture>>(new Map());
   // A pasted text's line count, sent with its upload and stored with the file.
   const pastedTexts = useRef<Map<string, { lines: number }>>(new Map());
+  // The scope a pasted text has uploaded to. Its uploads never get less
+  // private, even when the host's scope is briefly unknown (a chat whose
+  // visibility is still loading) or the paste comes back in a reopened draft.
+  const pasteScopes = useRef<Map<string, UploadScope>>(new Map());
   // The person's own pasted text, kept after upload so the composer can put it
   // back in the box. Never used to upload or retry.
   const pastedTextFiles = useRef<Map<string, File>>(new Map());
@@ -270,6 +281,7 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pasteScopes.current.clear();
     pastedTextFiles.current.clear();
     revokeAllPreviews();
     setAttachments([]);
@@ -285,25 +297,34 @@ export function useFileAttachments(
     // These maps live as long as the hook; only their entries change.
     const sourceFiles = sources.current;
     const pasteLines = pastedTexts.current;
+    const scopes = pasteScopes.current;
     const pasteFiles = pastedTextFiles.current;
     return () => {
       const left = attachmentsRef.current.flatMap((attachment) => {
         const file = pasteFiles.get(attachment.id);
         return attachment.pastedText && attachment.status !== "ready" && file
-          ? [{ id: attachment.id, file, lines: attachment.pastedText.lines }]
+          ? [
+              {
+                id: attachment.id,
+                file,
+                lines: attachment.pastedText.lines,
+                scope: scopes.get(attachment.id),
+              },
+            ]
           : [];
       });
       keepPastes(
         client,
         draftKey,
         openedWith,
-        left.map(({ file, lines }) => ({ file, lines })),
+        left.map(({ file, lines, scope }) => ({ file, lines, scope })),
       );
       if (left.length === 0) return;
       const gone = new Set(left.map(({ id }) => id));
       for (const id of gone) {
         sourceFiles.delete(id);
         pasteLines.delete(id);
+        scopes.delete(id);
         pasteFiles.delete(id);
       }
       setAttachments((current) => current.filter((attachment) => !gone.has(attachment.id)));
@@ -333,12 +354,17 @@ export function useFileAttachments(
   const startUpload = useCallback(
     (id: string, file: File) => {
       const generation = scopeGeneration.current;
+      const pasted = pastedTexts.current.has(id);
+      const scope = pasted
+        ? morePrivate(pasteScopes.current.get(id), options.scope)
+        : options.scope;
+      if (pasted) pasteScopes.current.set(id, scope);
       void client
         .uploadFile(workspaceId, {
           filename: file.name || "file",
           contentType: file.type || "application/octet-stream",
           data: file,
-          ...(options.scope ? { scope: options.scope } : {}),
+          ...(scope ? { scope } : {}),
           ...(appShots.current.has(id) ? { appShot: appShots.current.get(id) } : {}),
           ...(pastedTexts.current.has(id) ? { pastedText: pastedTexts.current.get(id) } : {}),
         })
@@ -350,6 +376,7 @@ export function useFileAttachments(
           sources.current.delete(id);
           appShots.current.delete(id);
           pastedTexts.current.delete(id);
+          pasteScopes.current.delete(id);
           setAttachments((current) =>
             current.map((attachment) =>
               attachment.id === id
@@ -391,14 +418,19 @@ export function useFileAttachments(
     [client, workspaceId, options.scope, formatError],
   );
 
-  const addFiles = useCallback(
-    (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) => {
+  const addFilesIn = useCallback(
+    (
+      files: Iterable<File>,
+      addOptions: { pastedText?: { lines: number } } | undefined,
+      keptScope: UploadScope,
+    ) => {
       for (const file of files) {
         const id = createAttachmentId();
         sources.current.set(id, file);
         if (addOptions?.pastedText) {
           pastedTexts.current.set(id, addOptions.pastedText);
           pastedTextFiles.current.set(id, file);
+          if (keptScope) pasteScopes.current.set(id, keptScope);
         }
         const previewUrl = isImage(file) ? URL.createObjectURL(file) : undefined;
         if (previewUrl) previewUrls.current.set(id, previewUrl);
@@ -419,15 +451,22 @@ export function useFileAttachments(
     },
     [startUpload],
   );
+  const addFiles = useCallback(
+    (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) =>
+      addFilesIn(files, addOptions, undefined),
+    [addFilesIn],
+  );
 
   // The draft opens again: its pastes left uploading come back as chips. After
-  // layout effects, so a host clearing the list on this change keeps them.
-  const addFilesRef = useRef(addFiles);
-  addFilesRef.current = addFiles;
+  // layout effects, so a host clearing the list on this change keeps them. A
+  // paste that was uploading privately stays private, even before the host
+  // knows the reopened chat's visibility.
+  const addFilesRef = useRef(addFilesIn);
+  addFilesRef.current = addFilesIn;
   useEffect(() => {
     if (!draftKey) return;
-    for (const { file, lines } of takePastes(client, draftKey)) {
-      addFilesRef.current([file], { pastedText: { lines } });
+    for (const { file, lines, scope } of takePastes(client, draftKey)) {
+      addFilesRef.current([file], { pastedText: { lines } }, scope);
     }
   }, [client, draftKey]);
 
@@ -590,6 +629,7 @@ export function useFileAttachments(
       sources.current.delete(id);
       appShots.current.delete(id);
       pastedTexts.current.delete(id);
+      pasteScopes.current.delete(id);
       pastedTextFiles.current.delete(id);
       revokePreview(id);
       setAttachments((current) => current.filter((attachment) => attachment.id !== id));
@@ -615,6 +655,7 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pasteScopes.current.clear();
     pastedTextFiles.current.clear();
     revokeAllPreviews();
     setAttachments([]);

@@ -5,7 +5,12 @@
 // signed-in account changes, and the old one's pastes go with it), and a
 // per-tab token in session storage that signing out removes along with every
 // other Opengeni session-storage entry.
-type KeptPaste = { file: File; lines: number };
+type KeptPaste = {
+  file: File;
+  lines: number;
+  /** The scope it was uploading to, so a private paste stays private. */
+  scope?: "workspace" | "personal" | undefined;
+};
 
 const TOKEN_KEY = "opengeni.pastesLeftUploading";
 let kept = new WeakMap<object, Map<string, { token: string; pastes: KeptPaste[] }>>();
