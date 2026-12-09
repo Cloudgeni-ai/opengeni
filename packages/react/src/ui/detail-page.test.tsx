@@ -76,6 +76,23 @@ describe("DetailPage anatomy", () => {
     expect(header(true)).not.toContain("basis-72");
   });
 
+  test("with inline actions, the meta line runs under the title and the actions", () => {
+    const html = renderToStaticMarkup(
+      <DetailPageHeader
+        inlineActions
+        leading={<span>CS</span>}
+        title="CVE scanner"
+        meta={["Checks dependencies for known vulnerabilities."]}
+        actions={<button type="button">Chat</button>}
+      />,
+    );
+    expect(html).toContain("grid-cols-[auto_minmax(0,1fr)_auto]");
+    expect(html).toContain("row-span-2");
+    const meta = html.slice(html.indexOf('class="col-span-2'));
+    expect(meta).toContain("Checks dependencies");
+    expect(meta).not.toContain("Chat");
+  });
+
   test("a section's icon action keeps the title's line, with the description under the title", () => {
     const html = renderToStaticMarkup(
       <DetailSection

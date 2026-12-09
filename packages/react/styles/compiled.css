@@ -7650,6 +7650,11 @@
       padding-left: calc(var(--spacing) * 0);
     }
   }
+:where(.og-root).last\:-mr-2,:where(.og-root) .last\:-mr-2 {
+    &:last-child {
+      margin-right: calc(var(--spacing) * -2);
+    }
+  }
 :where(.og-root).last\:mb-0,:where(.og-root) .last\:mb-0 {
     &:last-child {
       margin-bottom: calc(var(--spacing) * 0);
@@ -12606,6 +12611,13 @@
       &::after {
         --tw-content: '';
         content: var(--tw-content);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:last\:-mr-3\.5,:where(.og-root) .pointer-coarse\:last\:-mr-3\.5 {
+    @media (pointer: coarse) {
+      &:last-child {
+        margin-right: calc(var(--spacing) * -3.5);
       }
     }
   }
