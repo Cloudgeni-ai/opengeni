@@ -54,12 +54,12 @@ export const agents = pgTable(
       .notNull()
       .default("creator_and_admins"),
     /**
-     * The model its chats and triggers run on when they name none (1900).
+     * The model its chats and triggers run on when they name none (1939).
      * Null follows the workspace default.
      */
     model: text("model"),
     /**
-     * Its own reasoning level (1900), with or without a model; null uses the
+     * Its own reasoning level (1939), with or without a model; null uses the
      * default of the model that runs.
      */
     reasoningEffort: text("reasoning_effort"),

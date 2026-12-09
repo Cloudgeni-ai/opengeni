@@ -396,7 +396,7 @@ Instructions, since it joined the First message the same way.
 ### Model
 
 An agent can have its own model and its own reasoning level (`model` and
-`reasoningEffort`; migration `1900_agent_model.sql`). They are two settings:
+`reasoningEffort`; migration `1939_agent_model.sql`). They are two settings:
 either may be set without the other, so an agent can stay on the workspace
 default model and still reason harder. Both are null by default, which
 follows the workspace default as every agent did before the settings.

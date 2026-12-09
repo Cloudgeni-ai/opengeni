@@ -79,13 +79,13 @@ export type AgentRecord = {
    */
   editAccess: AgentEditAccessValue;
   /**
-   * The model its chats and triggers run on when they name none (1900). Null
+   * The model its chats and triggers run on when they name none (1939). Null
    * follows the workspace default.
    */
   model: string | null;
   /**
    * The reasoning level its chats and triggers use when they name none
-   * (1900), with or without a model of its own. Null uses the default of the
+   * (1939), with or without a model of its own. Null uses the default of the
    * model that runs.
    */
   reasoningEffort: string | null;
