@@ -794,10 +794,11 @@ export function createModelHistoryAttachmentProjector(
   );
   // References the history budget left out this turn, by their message (its
   // content, which carries when it was sent, survives the copies history
-  // projection makes) and their place in it. A part of that history
-  // (compaction measuring one message, a prefix or the kept tail) leaves them
-  // out too, without reading them, even when a newer reference to the same
-  // file is shown. The file id only keys the byte cache.
+  // projection makes), their place in it and their file. A part of that
+  // history (compaction measuring one message, a prefix or the kept tail)
+  // leaves them out too, without reading them, even when a newer reference to
+  // the same file is shown. A reference identical to one shown newer in the
+  // same projection is never recorded, so a resent message keeps its paste.
   const pastedLeftOut = new Set<string>();
   const messageKey = (item: Record<string, unknown>) =>
     createHash("sha256")
@@ -867,7 +868,7 @@ export function createModelHistoryAttachmentProjector(
         messageBytes += file.sizeBytes;
         pastedFits.push({
           key: occurrence(index, refIndex),
-          reference: `${(message ??= messageKey(items[index]!))}:${refIndex}`,
+          reference: `${(message ??= messageKey(items[index]!))}:${refIndex}:${file.id}`,
           file,
         });
       });
@@ -877,6 +878,7 @@ export function createModelHistoryAttachmentProjector(
     // their file receipt, so newer pastes can push older ones out. The newest
     // message's pastes always fit, as one message budget is less.
     const pastedToShow = new Map<string, FileAsset>();
+    const shownReferences = new Set<string>();
     let historyBytes = 0;
     for (const { key, reference, file } of [...pastedFits].reverse()) {
       if (pastedLeftOut.has(reference)) {
@@ -885,10 +887,11 @@ export function createModelHistoryAttachmentProjector(
       }
       if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
         pastedTooLong.add(key);
-        pastedLeftOut.add(reference);
+        if (!shownReferences.has(reference)) pastedLeftOut.add(reference);
         continue;
       }
       historyBytes += file.sizeBytes;
+      shownReferences.add(reference);
       pastedToShow.set(file.id, file);
     }
 

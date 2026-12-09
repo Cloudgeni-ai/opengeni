@@ -1903,6 +1903,34 @@ describe("pasted text", () => {
     expect(reads).toBe(1);
   });
 
+  test("an older message reading the same as the newest never pushes the newest paste out on a later call", async () => {
+    const pastes = Array.from({ length: 6 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000007${String(at).padStart(2, "0")}`,
+    }));
+    // The oldest and newest messages read the same; the newest carries a
+    // different paste in one case and the very same paste (a resend) in the other.
+    for (const newestFile of [pastes[5]!, pastes[0]!]) {
+      const history = pastes.map((asset, at) => ({
+        ...user(at === 0 || at === 5 ? "Same" : `Paste ${at}`),
+        [MODEL_ATTACHMENT_REFS_FIELD]: [
+          { kind: "file", fileId: at === 5 ? newestFile.id : asset.id },
+        ],
+      }));
+      const projector = createModelHistoryAttachmentProjector(
+        { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+        async () => bytes,
+        async () => pastes,
+      );
+      const first = await projector(history);
+      const second = await projector(history);
+      expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
+      expect(second.map((item) => JSON.stringify(item))).toEqual(
+        first.map((item) => JSON.stringify(item)),
+      );
+    }
+  });
+
   test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,
