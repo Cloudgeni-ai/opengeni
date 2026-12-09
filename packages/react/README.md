@@ -188,6 +188,12 @@ separately. Pass `conversationProps` for message rendering and tool renderers,
 `createSession` to create chats through your own endpoint, or `sessionId` /
 `onSessionChange` to control the selection (for example from the URL).
 
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `SessionConversation`,
+`SessionConversationView`, `SessionApp`, or `MessageTimeline`. With `OpenGeniChat`,
+pass `conversationProps={{ followOwnSend: false }}`. This leaves live following at
+the bottom and the **Jump to latest** button unchanged.
+
 Live voice is opt-in, because a call spends your credits and asks the browser
 for the microphone. Turn it on with `realtimeVoice={true}` (via `OpenGeniChat`'s
 `conversationProps` too).

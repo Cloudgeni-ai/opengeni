@@ -663,6 +663,7 @@ function LiveSession(props: {
       />
       <NativeSessionScreen
         controller={controller}
+        followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
         client={props.client}

@@ -363,7 +363,7 @@ function SessionScreenBody({
     composer.clearAnnotationReviewTarget?.();
   }, [composer]);
   const [queuedReview, setQueuedReview] = useState<readonly NativeAnnotationLike[] | null>(null);
-  // Each send brings the conversation back to its latest row.
+  // Alert the timeline to a send; its followOwnSend prop controls the jump.
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.

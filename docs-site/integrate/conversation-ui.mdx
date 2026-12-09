@@ -27,6 +27,8 @@ icon: "palette"
 
 The new-chat composer is the same as the follow-up one: attachments, your `conversationProps.composerProps`, and the model picker when offered. Files attached to the first message are added to the new chat.
 
+Sending returns a scrolled-up reader to the latest message by default. To keep their reading position while sending, pass `conversationProps={{ followOwnSend: false }}` to `OpenGeniChat`, or `followOwnSend={false}` to `SessionConversation`, `SessionConversationView`, `SessionApp`, or `MessageTimeline`. React Native's `NativeSessionScreen` and `MessageTimeline` take the same prop. It leaves live following at the bottom and **Jump to latest** unchanged. Opengeni's own web and mobile apps keep the reader's position when they send.
+
 Live voice is off unless you turn it on, because each call is paid from your Opengeni credits per minute and asks the browser for the microphone. Pass `conversationProps={{ realtimeVoice: true }}`. The composer then shows a voice button when your workspace has a voice model available (for example hosted GPT Live). Starting voice in a new chat creates an empty conversation and starts the call there; typed text and attachments remain an unsent draft, not an invented first message. The user talks, the voice model answers, hands work to the agent in the same chat, and the transcript appears in the timeline.
 
 The indicator shown while the agent starts says "Thinking…". Use `conversationProps={{ genieLoading: { phrases: ["One moment…"] } }}` for your own copy, or `genieLoading.render` for your own visual.
