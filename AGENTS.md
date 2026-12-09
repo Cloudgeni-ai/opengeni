@@ -915,6 +915,21 @@ Migration 0351 owns invited-user email delivery. Persist the stable bearer and p
 
 Keep provider resource inventories, cleanup notes, cloud account identifiers, private endpoints, generated credentials, kubeconfigs, Terraform state, plans, local tfvars, service-account keys, and access keys in private operator-controlled storage outside the repository.
 
+OpenSandbox sandbox Pods are denied the cloud metadata endpoints by
+`deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml`, applied by every
+OpenSandbox stack plan before the chart. Only a cluster with a policy engine
+enforces it, and the shipped Terraform roots install none by default
+(`aks.network_policy` is the Azure opt-in). Never add a `::/0` block to it (on
+IPv4-only Cilium that reopens `169.254.169.254`), and remember `NetworkPolicy`
+allows add up, so a stricter allowlist replaces the default instead of joining
+it. See "Sandbox egress and the cloud metadata endpoints" in `docs/deployment.md`.
+`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml`, applied the
+same way, lets sandbox Pods accept connections only from the OpenSandbox
+server, ingress gateway and controller (TCP 5758): execd runs unauthenticated,
+so a peer that admits the `opensandbox` namespace, or an `ipBlock`, lets one
+sandbox drive another. A new component that dials sandbox Pods needs its own
+allow. See "Sandbox ingress isolation" in `docs/deployment.md`.
+
 Use official upstream charts/operators or managed services for production platform services. Opengeni's chart should own Opengeni API, web, worker, migrations, and integration resources. Built-in Postgres, Temporal, NATS, and Garage/MinIO templates are disposable conformance fixtures for local, CI, and smoke verification only; do not present them as lightweight production alternatives.
 
 Agent goal lifecycle exposes `goal_resume` alongside `goal_pause`: any pause reason or actor is resumable; active goals return unchanged. Agent guidance resumes only when the user asks to continue or the agent's own pause blocker clears, never because the user asked a question. See `docs/goals.md`.

@@ -1659,6 +1659,33 @@ describe("API helpers", () => {
     expect(item?.tools).toHaveLength(1);
   });
 
+  test("registry search turned off finds nothing and never contacts the registry", async () => {
+    const requests: string[] = [];
+    const record = async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response(JSON.stringify({ servers: [] }), { status: 200 });
+    };
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = record as unknown as typeof fetch;
+    try {
+      // Through the injected transport and through the default global one.
+      expect(
+        await discoverMcpRegistryCapabilities({
+          query: "github",
+          limit: 5,
+          enabled: false,
+          fetchImpl: record,
+        }),
+      ).toEqual([]);
+      expect(await discoverMcpRegistryCapabilities({ query: "github", enabled: false })).toEqual(
+        [],
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requests).toEqual([]);
+  });
+
   test("records MCP connectivity metadata after a successful enable probe", async () => {
     const metadata = await validateMcpCapabilityConnection(
       capabilityItem({
@@ -2676,6 +2703,24 @@ describe("GET /v1/config/client", () => {
     expect(enabled.connectedMachines).toBe(true);
     const disabled = await fetchClientConfig(testSettings({ sandboxSelfhostedEnabled: false }));
     expect(disabled.connectedMachines).toBe(false);
+  });
+
+  test("tells clients whether public MCP registry search is offered", async () => {
+    const offered = await fetchClientConfig(testSettings());
+    expect(offered.mcpRegistryDiscovery).toBe(true);
+    const off = await fetchClientConfig(testSettings({ mcpRegistryDiscoveryEnabled: false }));
+    expect(off.mcpRegistryDiscovery).toBe(false);
+  });
+
+  test("tells clients whether the desktop app can be downloaded", async () => {
+    const lookup = await fetchClientConfig(testSettings());
+    expect(lookup.desktopDownloads).toBe(true);
+    const pinned = await fetchClientConfig(
+      testSettings({ desktopReleaseLookupEnabled: false, desktopStableVersion: "1.2.3" }),
+    );
+    expect(pinned.desktopDownloads).toBe(true);
+    const off = await fetchClientConfig(testSettings({ desktopReleaseLookupEnabled: false }));
+    expect(off.desktopDownloads).toBe(false);
   });
 
   test("tells clients whether this deployment can export editable artifacts", async () => {

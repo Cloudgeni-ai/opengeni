@@ -33,6 +33,7 @@ const RELEASE_FILE =
   /^Opengeni-(mac\.dmg|mac\.zip|windows\.exe|windows-(?:x64|arm64)\.exe|linux-(?:x86_64|arm64)\.AppImage|linux-(?:amd64|arm64)\.deb|linux-(?:x86_64|aarch64)\.rpm)$/u;
 
 const STABLE_VERSION = /^(\d+)\.(\d+)\.(\d+)$/u;
+const DESKTOP_DOWNLOADS_OFF_MESSAGE = "Desktop downloads are turned off on this deployment.";
 const TAG_PREFIX = "desktop-v";
 
 /** The versioned release file for a version-less name, or null if it isn't one. */
@@ -114,6 +115,12 @@ export function refsFromLsRefs(response: Uint8Array | string): string[] {
 export interface DesktopVersionResolverOptions {
   /** An operator pin. When set, it is the only version ever served. */
   pinnedVersion?: string | undefined;
+  /**
+   * False when the operator turned the release lookup off
+   * (OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false): the release host is never
+   * asked, so without a pin there is no version to serve.
+   */
+  lookupEnabled?: boolean | undefined;
   releasesBase: string;
   fetchImpl?: typeof fetch;
   now?: () => number;
@@ -131,13 +138,20 @@ export interface DesktopVersionResolverOptions {
  * the same egress address; on October 27, 2026 production's NAT address had
  * used it up and every download answered 503. The REST API remains a fallback.
  * A lookup is shared by concurrent requests and reused for ten minutes. When
- * GitHub is unreachable the last known version keeps serving.
+ * GitHub is unreachable the last known version keeps serving. With the lookup
+ * turned off nothing is ever requested: the pin is served, and without one the
+ * resolver answers 404.
  */
 export function createDesktopVersionResolver(
   options: DesktopVersionResolverOptions,
 ): () => Promise<string> {
   const { pinnedVersion } = options;
   if (pinnedVersion) return async () => pinnedVersion;
+  if (options.lookupEnabled === false) {
+    return async () => {
+      throw new HTTPException(404, { message: DESKTOP_DOWNLOADS_OFF_MESSAGE });
+    };
+  }
   const repository = githubRepositoryOf(options.releasesBase);
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
@@ -240,12 +254,18 @@ export function registerDesktopDistributionRoutes(
   deps: ApiRouteDeps,
   resolveVersion = createDesktopVersionResolver({
     pinnedVersion: deps.settings.desktopStableVersion,
+    lookupEnabled: deps.settings.desktopReleaseLookupEnabled,
     releasesBase: deps.settings.agentReleasesBaseUrl.replace(/\/+$/u, ""),
   }),
 ): void {
   const releasesBase = deps.settings.agentReleasesBaseUrl.replace(/\/+$/u, "");
+  // With the lookup off and no pin there is no release to install, so the
+  // installer is not offered either.
+  const downloadsOff =
+    !deps.settings.desktopReleaseLookupEnabled && !deps.settings.desktopStableVersion;
 
   app.get(DESKTOP_INSTALLER_PATH, async (c) => {
+    if (downloadsOff) throw new HTTPException(404, { message: DESKTOP_DOWNLOADS_OFF_MESSAGE });
     installerBody ??= await readFile(new URL("install.sh", INSTALL_DIR), "utf8");
     return c.text(desktopInstallerFor(installerBody, deps.settings.publicBaseUrl), 200, {
       "content-type": "text/x-shellscript; charset=utf-8",

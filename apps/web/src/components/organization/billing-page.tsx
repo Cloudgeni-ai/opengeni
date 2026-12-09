@@ -76,6 +76,8 @@ export function OrganizationBillingPage({
   identity: OrganizationAdminIdentity;
   canReadBilling: boolean;
   canManageBilling: boolean;
+  /** Absent: billing managers only. */
+  canManageUnusualSpendAlerts?: boolean;
   canManageAutomaticTopUp: boolean;
   /** The workspace whose budget page is open. */
   budgetWorkspaceId?: string | undefined;
@@ -112,12 +114,14 @@ function BillingOverview({
   identity,
   canReadBilling,
   canManageBilling,
+  canManageUnusualSpendAlerts = canManageBilling,
   canManageAutomaticTopUp,
   onOpenBudget,
 }: {
   identity: OrganizationAdminIdentity;
   canReadBilling: boolean;
   canManageBilling: boolean;
+  canManageUnusualSpendAlerts?: boolean;
   canManageAutomaticTopUp: boolean;
   onOpenBudget: (workspaceId: string) => void;
 }) {
@@ -464,6 +468,7 @@ function BillingOverview({
             client={client}
             accountId={accountId}
             canManageAlerts={canManageBilling}
+            canManageUnusualSpendAlerts={canManageUnusualSpendAlerts}
             canManageAutoTopUp={canManageAutomaticTopUp}
             returnUrl={returnUrl}
           />

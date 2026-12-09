@@ -170,6 +170,29 @@ When Opengeni runs in a container, `localhost` in a model URL still reaches your
 
 The single-machine profile does this with `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"` under `config`. Other deployments accept only public HTTPS model URLs, as hosted Opengeni does; set it to `true` on the API and worker processes to use a model server on your network there. Only model endpoints can then use `http` and private, LAN and localhost addresses (link-local and cloud metadata addresses stay blocked). Anyone who can add a model connection can then point Opengeni's servers at those addresses, including services inside your cluster, so turn it on only where you trust them, and set it to `"false"` in the single-machine profile if you don't. To have a localhost model URL reach a specific address, set `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` to a hostname or IP.
 
+## LiteLLM or another private gateway
+
+To send model calls through an OpenAI-compatible gateway on your own network, such as a LiteLLM proxy in the cluster, declare it in `OPENGENI_MODEL_PROVIDERS_JSON` on the API and both workers. A gateway declared there may use `http` and a private address, such as a Service name or a `10.x` address. `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS` is not needed for it: that setting only decides whether a custom endpoint that someone connects in the console may use a private address.
+
+For a LiteLLM proxy at `litellm.litellm.svc.cluster.local:4000` that serves the model names `gpt-4o` and `claude-sonnet`, these are the settings in `.env` form, as `bun run dev` reads them. With Helm, put the JSON and the two model settings under `config` and `LITELLM_API_KEY` in the runtime Secret.
+
+```dotenv .env
+LITELLM_API_KEY="<a LiteLLM key>"
+OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
+# Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
+OPENGENI_OPENAI_MODEL=litellm/gpt-4o
+OPENGENI_OPENAI_ALLOWED_MODELS=litellm/gpt-4o,litellm/claude-sonnet
+```
+
+Knowledge indexing and tool search use a separate embedding model, which this provider entry does not cover. Without an OpenAI key, point it at the gateway too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL` to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and `OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway serves. Otherwise no embedder is available: Knowledge documents stay queued until one is configured, and tool search ranks by keywords only. To index Knowledge without an embedding endpoint, set `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local embedder makes no network calls and still indexes Knowledge, but it matches shared words rather than meaning, and tool search skips embedding-based ranking with it.
+
+- `baseUrl` is the gateway's OpenAI-compatible root, normally ending in `/v1`. Inside a container, `localhost` is the container itself, so use the Service name or the host's address.
+- `apiKeyEnv` names the environment variable that holds the gateway key. If the gateway takes no key, use `"kind": "anonymous"` and leave `apiKeyEnv` out.
+- `id` is the name Opengeni lists; `upstreamModelId` is the model name the gateway knows. Give `id` a prefix such as `litellm/`.
+- `api` is `chat` (Chat Completions, the default) or `responses`. Use `chat` unless every model behind the gateway supports Responses.
+
+The [model provider reference](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/model-providers.md#litellm-or-another-private-gateway) covers extra headers, stream timeouts, retries, pricing under billing, and what was tested against a real LiteLLM proxy.
+
 ## Defaults that reach outside your deployment
 
 A few defaults name a service you may not have chosen. Set each one on purpose:

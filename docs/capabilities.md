@@ -823,6 +823,13 @@ Search the official MCP Registry for public remote MCP servers:
 curl "http://127.0.0.1:8000/v1/workspaces/$WORKSPACE_ID/capabilities/discovery/mcp-registry?query=social&limit=20"
 ```
 
+This is the only request Opengeni makes to the registry, and only when someone
+searches it. A deployment can turn it off with
+`OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false`: the route then answers an empty
+`items` list without contacting the registry, and the web app stops offering
+the search. The stored catalog is unaffected. See
+[Outbound lookups](deployment.md#outbound-lookups).
+
 Add a public remote MCP server to the local catalog:
 
 ```bash

@@ -4494,7 +4494,13 @@ contract explicitly selects `sandbox.backend=opensandbox`. The stack wrapper:
   Helm 4 treats `--post-renderer` as a plugin name, so render with
   `helm template ... | scripts/operator/opensandbox-image-post-renderer.sh | kubectl apply -f -`;
 - mounts a generic BatchSandbox template, or the Azure-specific variant that
-  selects/tolerates the dedicated sandbox node pool.
+  selects/tolerates the dedicated sandbox node pool;
+- applies a `NetworkPolicy` that denies sandbox Pods the cloud instance
+  metadata endpoints, which only a cluster with a policy engine enforces (see
+  [Sandbox egress and the cloud metadata endpoints](#sandbox-egress-and-the-cloud-metadata-endpoints));
+- applies a `NetworkPolicy` that lets sandbox Pods accept connections only
+  from the OpenSandbox components, so one sandbox cannot reach another (see
+  [Sandbox ingress isolation](#sandbox-ingress-isolation)).
 
 Required runtime values are:
 
@@ -4586,6 +4592,391 @@ profile is not evidence for 500 desktop sandbox environments. An Azure deploymen
 OpenSandbox must enable this pool because its Azure BatchSandbox template pins
 workloads to that scheduling contract. Generic Kubernetes and k3s use the
 unconstrained template instead.
+
+#### Sandbox egress and the cloud metadata endpoints
+
+Code an agent runs in a sandbox Pod must not reach the cloud instance metadata
+endpoint. On AKS it answers with tokens for the node's kubelet identity, and on
+EKS with the node role's credentials. The BatchSandbox templates already set
+`automountServiceAccountToken: false`, which keeps the Kubernetes token out of
+the Pod; this closes the cloud one.
+
+Every plan that selects `sandbox.backend=opensandbox` applies
+`deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml` to the
+`opensandbox` namespace before it installs the OpenSandbox chart, on every
+cloud and with either BatchSandbox template. Its one `NetworkPolicy` selects
+every Pod in that namespace and allows all egress except these addresses:
+
+| Address              | Endpoint                                               |
+| -------------------- | ------------------------------------------------------ |
+| `169.254.169.254/32` | Instance metadata on AWS, Azure, Google Cloud and most other providers |
+| `169.254.169.252/32` | Where the GKE metadata server listens (port 988)       |
+| `168.63.129.16/32`   | Azure WireServer, the node's platform agent endpoint   |
+| `100.100.100.200/32` | Instance metadata on Alibaba Cloud                     |
+
+Everything else a sandbox uses stays reachable: cluster DNS, in-cluster
+Services, the API routes the sandbox is given (MCP, Codemode, the Git broker),
+object storage downloads, Git hosts and package registries. The policy has no
+ingress part; which sources may connect to a sandbox Pod is the job of the
+[sandbox ingress policy](#sandbox-ingress-isolation). It excludes single addresses and not the whole
+link-local range, because node-local DNS caches live there. A Pod that sets
+`dnsPolicy: Default` on AKS resolves through `168.63.129.16` and would lose
+DNS; the shipped templates keep the cluster DNS default.
+
+The policy carries no IPv6 rule, so on a dual-stack cluster sandbox Pods get no
+IPv6 egress outside the cluster and the IPv6 metadata addresses
+(`fd00:ec2::254` on AWS, `fd20:ce::254` on Google Cloud) are unreachable with
+it. To give them IPv6 egress, add a second policy with
+`ipBlock: { cidr: "::/0", except: ["fd00:ec2::254/128", "fd20:ce::254/128"] }`
+and run the IPv4 and IPv6 probes below again. Never add it on a cluster whose
+policy engine runs IPv4 only: on such a Cilium cluster `::/0` selects all
+external traffic, and the IPv4 metadata address is reachable again.
+
+**The policy protects nothing unless the cluster enforces `NetworkPolicy`,** and
+the shipped Terraform roots do not turn that on:
+
+| Cluster | Enforced |
+| ------- | -------- |
+| AKS from `deploy/terraform/azure`, default settings | **No.** Azure CNI runs without a policy engine. Set `aks.network_policy` (see `deploy/terraform/azure/README.md`). On an existing cluster AKS installs the engine by reimaging every node pool at once. |
+| AKS with Calico, Azure Network Policy Manager, or Azure CNI Powered by Cilium | Yes |
+| EKS from `deploy/terraform/aws` | **No**, until network policy is enabled on the Amazon VPC CNI add-on in strict mode, or another engine that enforces from Pod startup is installed. The VPC CNI's default standard mode is not enough: see below. |
+| GKE from `deploy/terraform/gcp` | **No**, until network policy enforcement or Dataplane V2 is enabled. That root already runs the GKE metadata server (`GKE_METADATA`), which keeps the node service account's credentials from Pods. |
+| k3s from `scripts/operator/bootstrap-opensandbox-k3s.sh` | Yes, through the controller k3s embeds (off only with `--disable-network-policy`) |
+| Other Kubernetes | With Calico, Cilium, Antrea, kube-router or another engine. Flannel alone enforces nothing. |
+
+On EKS, the Amazon VPC CNI starts each new Pod with all traffic allowed in its
+default `standard` enforcing mode and programs the Pod's rules afterwards. A
+sandbox could reach the metadata endpoint, or accept connections from another
+sandbox, in that window, and applying the policies before the Helm install does
+not close it. Treat these policies as a sandbox boundary on EKS only with
+fail-closed startup: set `NETWORK_POLICY_ENFORCING_MODE=strict` on the VPC CNI
+(the `aws-node` container), so new Pods start with all traffic denied until
+their policies apply, or use another engine that enforces from Pod startup.
+Strict mode applies to every new Pod in the cluster, not only sandboxes, so
+first add policies that admit everything else needs, CoreDNS included. See
+[AWS: policy enforcement at Pod startup](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html#cni-network-policy-configure-policy).
+A passing probe below does not show that window is closed, because the probe
+Pod's rules may already be in place when it sends its first request; check the
+enforcing mode on the cluster itself.
+
+The stack plan repeats the row that applies under its notes. An object that
+exists says nothing about enforcement, so prove it on the live cluster with a
+Pod in the sandbox namespace (the sandbox image has `curl`):
+
+```bash
+kubectl -n opensandbox run metadata-probe --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
+    curl -s -m 5 -o /dev/null -w "metadata: http %{http_code}\n" \
+      -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
+    curl -s -m 10 -o /dev/null -w "internet: http %{http_code}\n" https://example.com/'
+```
+
+Any status other than `000` on the first line, an error status included,
+means the endpoint answered and the policy is not enforced. A `000` proves
+something only next to a positive control: the same request from a Pod that no
+egress policy selects must reach the endpoint. A cloud control (an IMDS hop
+limit, the AKS IMDS restriction) or a disabled endpoint also gives `000`, with
+or without the policy. Run the control in a namespace that has no egress
+`NetworkPolicy` (`default`, usually), on the node pool that runs the
+sandboxes:
+
+```bash
+kubectl -n default run metadata-control --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
+    curl -s -m 5 -o /dev/null -w "metadata control: http %{http_code}\n" \
+      -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01"'
+```
+
+Enforced looks like `metadata control` with a status other than `000`, then
+`metadata: http 000` (the request timed out) with `internet: http 200`. When
+the control shows `000` too, the endpoint is closed to Pods by something else
+and the probe cannot tell whether the policy is enforced: treat enforcement as
+unverified. Run both again after changing the network plugin, the policy
+engine, the policy or the node pool's metadata settings.
+
+That probe tests IPv4 only. On a dual-stack cluster, also test your provider's
+IPv6 metadata address, with the same two controls: the same metadata request
+from a Pod outside the sandbox namespace, and an IPv6 request to the internet
+from the sandbox namespace. On EC2 the IPv6 metadata endpoint is a separate
+instance setting, off unless enabled, so a working IPv6 internet path says
+nothing about it. On EKS:
+
+```bash
+probe6='
+  curl -6 -s -m 5 -o /dev/null -w "metadata6: http %{http_code}\n" \
+    "http://[fd00:ec2::254]/latest/meta-data/"
+  curl -6 -s -m 10 -o /dev/null -w "internet6: http %{http_code}\n" https://example.com/'
+
+# Control: outside the sandbox namespace, on the sandboxes' node pool.
+kubectl -n default run metadata-control-v6 --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
+
+# Probe: in the sandbox namespace.
+kubectl -n opensandbox run metadata-probe-v6 --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
+```
+
+On Google Cloud, probe `http://[fd20:ce::254]/computeMetadata/v1/` with
+`-H "Metadata-Flavor: Google"`. IPv6 is verified only when the control shows a
+`metadata6` status other than `000` and the probe shows `metadata6: http 000`
+with `internet6: http 200`. When the control's `metadata6` is `000`, the
+endpoint is off or unreachable for Pods on those nodes; when the probe's
+`internet6` is not `200`, the Pod has no IPv6 path. Either way the run cannot
+test the policy, so treat IPv6 as unverified, not as protected.
+
+`bun run deployment:opensandbox-verify-cluster -- --expect-metadata-egress-denied`
+adds a check of the objects themselves: it reads every `NetworkPolicy` in the
+namespace and fails when, taken together, they would let a sandbox Pod reach
+one of the addresses above (no policy, or a second policy whose allows reopen
+them). It also fails on any IPv6 `ipBlock`, the dual-stack policy above
+included, because it cannot tell from the objects whether the engine applies
+that block to IPv4 too; on such a cluster rely on the IPv4 and IPv6 probes. It
+cannot see whether the cluster enforces policies, so it complements the probes
+and does not replace them. The verifier reads `NetworkPolicy` objects, and the
+cluster-scoped sandbox `Namespace` for the ingress check, only when one of
+these flags asks for them, so a credential limited to the two OpenSandbox
+namespaces still runs the other checks.
+
+This repository's tests cover the manifest and the plan. The manifest was also
+run on local kind clusters with Calico, Cilium and kind's own CNI against a
+stand-in metadata endpoint. It has not been run on AKS, EKS or GKE.
+
+On Cilium (Azure CNI Powered by Cilium, GKE Dataplane V2) `ipBlock` does not
+match node addresses, so this policy also cuts sandbox Pods off from the nodes
+and the Kubernetes API server, which they do not need. If cluster DNS is served
+from a node-local address there, allow it with a `CiliumNetworkPolicy` that has
+`toEntities: [host]` limited to port 53.
+
+Each cloud has a control of its own that works without a policy engine and can
+be added to this one. On EKS, requiring IMDSv2 with a hop limit of 1 in the
+node launch template stops Pods on the Pod network from getting credentials.
+On AKS, the IMDS restriction preview blocks the endpoint for every Pod that is
+not on the host network, but cannot be combined with several add-ons,
+Container Insights among them.
+
+To opt out, plan with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
+The plan then deletes the policy instead of applying it, and says so in its
+notes. Any value other than `enabled` or `disabled` is refused. To replace the
+default with a policy of your own, follow the order under
+[A stricter egress allowlist](#a-stricter-egress-allowlist).
+
+```bash
+OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled \
+  bun run deployment:stack -- --profile azure-managed
+```
+
+##### A stricter egress allowlist
+
+`NetworkPolicy` rules only add up: a Pod may reach whatever any one policy
+allows. The default policy allows nearly everything, so a narrower policy
+applied next to it changes nothing. Replace the default in this order, so the
+namespace is never without an egress policy:
+
+1. Apply your own policy (under a name other than `opengeni-sandbox-egress`)
+   to the `opensandbox` namespace. Until step 2 it adds nothing, because the
+   default still allows the rest.
+2. Run the stack with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
+   It deletes only `opengeni-sandbox-egress` and stops re-applying it.
+3. Check that your policy is still there
+   (`kubectl -n opensandbox get networkpolicy`), then run the probe above.
+
+Never delete the default first: with no policy at all the namespace is wide
+open until yours lands, and an interrupted rollout leaves it that way.
+
+A starting point that allows cluster DNS, the Opengeni API inside the cluster
+and HTTPS to public addresses:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress-allowlist
+  namespace: opensandbox
+spec:
+  podSelector: {}
+  policyTypes:
+    - Egress
+  egress:
+    # Cluster DNS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # The Opengeni API, when the sandbox reaches it inside the cluster.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opengeni
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: 8000
+    # HTTPS to public addresses only: no private ranges, no link-local range
+    # (which holds the metadata endpoints), no Azure WireServer.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 168.63.129.16/32
+      ports:
+        - protocol: TCP
+          port: 443
+```
+
+Adjust it to what your sandboxes reach:
+
+- The API address in `OPENGENI_MCP_URL`, which carries the MCP, Codemode and
+  Git broker routes. A public URL is covered by the HTTPS rule, with one
+  exception: when that address is a load balancer of the same cluster,
+  kube-proxy usually sends the traffic straight to the ingress controller Pods,
+  so the policy engine sees a Pod address. Add a rule for the ingress
+  controller's namespace then. An ingress on a private address needs a rule of
+  its own, and so does a different API namespace or port.
+- The object storage endpoint that serves signed file downloads. Cloud
+  endpoints are covered by the HTTPS rule; in-cluster Garage or MinIO, or a
+  private endpoint, needs a rule.
+- Git hosts, package registries and anything else the agents' work needs,
+  including port 22 for Git over SSH.
+- A DNS rule that matches your cluster. The `k8s-app: kube-dns` label is the
+  usual one for CoreDNS; a node-local DNS cache needs its own address.
+
+`NetworkPolicy` matches addresses, not host names. An allowlist of domains
+needs the policy engine's own resource (a Cilium `toFQDNs` rule, for example)
+or an egress proxy or firewall in front of the cluster. After any change, run
+the probe above, and start a session that clones a repository and reads an
+attached file.
+
+#### Sandbox ingress isolation
+
+Each sandbox Pod runs OpenSandbox's execd on port 44772. It speaks plain HTTP,
+runs commands and reads and writes files for whoever calls it, including the
+private files that carry resolved secrets, and its `/proxy/{port}` route
+forwards to every other port in the Pod. execd checks the
+`X-EXECD-ACCESS-TOKEN` header only when it is started with an access token
+(`EXECD_ACCESS_TOKEN` or `--access-token`). The pinned execd image (v1.0.21,
+digest in `deploy/stacks/opensandbox-source.lock`) skips the check when the
+token is empty, the pinned lifecycle server starts execd on Kubernetes without
+one, and Opengeni sets none. Without a network boundary, code in one sandbox
+that learns another sandbox Pod's IP can run commands in it.
+
+Every plan that selects `sandbox.backend=opensandbox` therefore applies
+`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml` to the
+`opensandbox` namespace before it installs the OpenSandbox chart. It selects
+every Pod in that namespace and accepts connections only from these Pods in
+`opensandbox-system`:
+
+| Source Pods (labels) | Ports | Why it connects |
+| -------------------- | ----- | --------------- |
+| Lifecycle server (`app.kubernetes.io/name: opensandbox-server`) | any | Its `/sandboxes/{id}/proxy/{port}` route carries exec, files and unsigned Channel B (ttyd on 7681, noVNC on 6080, browserd) to the Pod IP. |
+| Ingress gateway (`app.kubernetes.io/name: opensandbox-ingress-gateway`) | any | Signed Channel B (`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true`). The stock values run the gateway in gateway mode, so every endpoint the server hands out without its proxy goes through it too. |
+| Controller (`app.kubernetes.io/name: opensandbox`, `control-plane: controller-manager`) | TCP 5758 | Starts the workload of a sandbox claimed from a Pool (`OPENGENI_OPENSANDBOX_POOL_REF`) through the task executor. |
+
+These are every component of the pinned release that dials a sandbox Pod.
+Opengeni's API and workers reach sandboxes only through the lifecycle Service
+or the gateway, never by Pod IP, and the kubelet's probes come from the node,
+which policy engines allow. Sandbox Pods can still open connections to each
+other, since the egress policy allows them; the receiving Pod refuses them.
+Like the egress policy it protects nothing unless the cluster enforces
+`NetworkPolicy`: the
+[enforcement table](#sandbox-egress-and-the-cloud-metadata-endpoints) applies
+to both.
+
+Two paths stay open between sandboxes, because they go through the
+OpenSandbox Services, not to a Pod:
+
+- The lifecycle server does not ask for its API key on the
+  `/sandboxes/{id}/proxy/{port}` route, and the egress policy lets sandbox
+  Pods reach the `opensandbox-server` Service.
+- Without signed endpoints the gateway routes by sandbox ID alone. With
+  `OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true` it refuses a request without a
+  valid signature.
+
+Both need the other sandbox's ID, a random UUID that the API key guards in the
+list API. To close them as well, add an ingress policy in `opensandbox-system`
+that admits the Opengeni API and worker Pods, and your TLS terminator for the
+gateway, to the `opensandbox-server` and `opensandbox-ingress-gateway` Pods,
+and nothing from the `opensandbox` namespace. The stack does not ship one,
+because those sources differ per deployment.
+
+Other changes that need a source added:
+
+- Another source that must reach sandbox Pods (a metrics scraper, say) gets a
+  policy of its own next to this one; allows add up. Never give it a peer that
+  matches the `opensandbox` namespace or an `ipBlock` that covers Pod
+  addresses.
+- With the gateway disabled (`gateway.enabled: false`) and
+  `OPENGENI_OPENSANDBOX_USE_SERVER_PROXY=false`, the server hands out Pod
+  addresses and Opengeni's workers dial them; allow the worker Pods then.
+- A different release name or namespace for the OpenSandbox chart changes the
+  labels and namespace this policy matches.
+
+Prove it on the live cluster against one explicit sandbox Pod. First start a
+session that runs a command, and open the terminal or desktop view if your
+sandboxes use them, to confirm that the lifecycle server and the gateway still
+get through. Keep that session running and pick its Pod: the newest Pod in the
+list, if nothing else is starting, and it must show `true` under `READY`. A
+pending, terminating or idle Pool Pod is not a valid target.
+
+```bash
+kubectl -n opensandbox get pods --sort-by=.metadata.creationTimestamp \
+  -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,NODE:.spec.nodeName'
+pod="REPLACE_WITH_SESSION_POD_NAME"  # the session's Pod from the list above
+kubectl -n opensandbox wait --for=condition=Ready "pod/$pod" --timeout=60s
+target=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.status.podIP}')
+node=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.spec.nodeName}')
+
+# Control from an allowed source: the Pod's own node, which NetworkPolicy
+# always admits. kubectl leaves a node-debugger-* Pod behind; delete it after.
+kubectl debug "node/$node" -q -i --image="$OPENGENI_OPENSANDBOX_IMAGE" -- \
+  curl -s -m 5 -o /dev/null -w "execd from node: http %{http_code}\n" "http://$target:44772/"
+
+# Denied source: another Pod in the sandbox namespace.
+kubectl -n opensandbox run ingress-probe --rm -i --restart=Never \
+  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- \
+  curl -s -m 5 -o /dev/null -w "execd: http %{http_code}\n" "http://$target:44772/"
+```
+
+Read the control first. `execd from node` must show a status other than
+`000`, an error status included, which proves the target is listening and
+reachable. If it shows `000`, the target is not listening or not reachable, and
+the second line proves nothing: pick a Ready sandbox Pod and run both again.
+With a good control, enforced looks like `execd: http 000` (the request timed
+out). Any other status, an error status included, means the probe reached
+execd.
+
+`bun run deployment:opensandbox-verify-cluster -- --expect-sandbox-ingress-isolated`
+checks the objects: it reads every `NetworkPolicy` in the namespace and the
+namespace's labels, and fails when no ingress policy selects every Pod or when
+any policy admits Pods of the sandbox namespace or an `ipBlock`. It is strict
+on purpose, because it cannot see which labels or addresses future sandbox
+Pods get, and like the egress check it cannot see whether the cluster enforces
+policies.
+
+This repository's tests cover the manifest, the plan and the verifier. The
+policy has not been run on a cluster yet.
+
+To opt out, plan with `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled`.
+The plan then deletes the policy instead of applying it, and says so in its
+notes. Any value other than `enabled` or `disabled` is refused. To replace the
+default with your own policy, apply yours first (under a name other than
+`opengeni-sandbox-ingress`), then run the stack with the opt-out, then check
+with `kubectl -n opensandbox get networkpolicy` that yours remains. The other
+order leaves sandbox Pods open to each other until yours lands.
 
 Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
@@ -5175,8 +5566,19 @@ stable `desktop-v` tag on the `OPENGENI_AGENT_RELEASES_BASE_URL` repository,
 listed over Git's smart HTTP protocol (not the rate-limited REST API, which is
 only a fallback) and cached for ten minutes; set
 `OPENGENI_DESKTOP_STABLE_VERSION` to pin a version, which a release host other
-than GitHub requires. The API needs outbound HTTPS to `github.com`. Route
-`/desktop` to the `api` service in the ingress.
+than GitHub requires. The lookup needs outbound HTTPS from the API to
+`github.com` (and `api.github.com` for the fallback); a pinned version is
+served without it. Route `/desktop` to the `api` service in the ingress.
+
+Set `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false` (default `true`) and the
+API never asks the release host which release is newest. With
+`OPENGENI_DESKTOP_STABLE_VERSION` set, the routes keep serving that version,
+redirecting to `OPENGENI_AGENT_RELEASES_BASE_URL`, which can be a mirror you
+host. Without a pin there is no release to serve, so every `/desktop` route,
+the installer included, answers 404. `/v1/config/client` then reports
+`desktopDownloads: false`, and the web app stops offering the desktop app: the
+account menu has no download entries, and connecting a computer uses the
+command, as for a server. See [Outbound lookups](#outbound-lookups).
 
 ### The deployment's own address
 
@@ -5248,12 +5650,15 @@ instead of leaving them to fail:
 | Public Skill search | `skills.sh` | A person browses or searches Skills in Capabilities, an agent calls `skill_search` with scope `all` or `catalog`, or a client calls `GET /v1/workspaces/:workspaceId/skills/search` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
 | Public Skill preview, import and repository sync | `api.github.com`, `skills.sh` | A person previews or installs a Skill from a URL, a Plugin with a Skill component is previewed or installed, an agent calls `skill_install` with a URL, or an outside agent calls `skills_sync` with `direction: "repository"` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
 | Images for the console | Any public HTTPS host | The console shows an image from outside its allowed origins through `GET /v1/image-proxy` (a picture a chat links to, a model or Plugin logo, a connector's site icon), shows the icon of a link someone added to the sidebar, or stores the icon a custom MCP server advertises when it is connected | `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` |
+| Public MCP registry search | `registry.modelcontextprotocol.io` | A person searches Capabilities and chooses "Search the whole public registry", or a client calls `GET /v1/workspaces/:workspaceId/capabilities/discovery/mcp-registry` | `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` |
+| Newest desktop release | `github.com`, then `api.github.com` (the repository of `OPENGENI_AGENT_RELEASES_BASE_URL`) | A request to `/desktop/latest` or `/desktop/latest/<file>` with no pinned version, at most every ten minutes | `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false`, or pin `OPENGENI_DESKTOP_STABLE_VERSION` |
 
-Both switches default to `true`, are validated at boot, and need no migration
-or restart order: set them in the chart's `config:` map (or the deploy
+All four switches default to `true`, are validated at boot, and need no
+migration or restart order: set them in the chart's `config:` map (or the deploy
 environment, which every generated stack plan passes through: the Terraform
 profiles into `runtime.env`, `local-kubernetes` and `single-node-kubernetes` as
-Helm `config.` values) and roll the API and the workers.
+Helm `config.` values) and roll the API and the workers. The registry and
+desktop switches are read by the API only.
 
 With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
 `api.github.com` is contacted for Skills, by the API or by a worker:
@@ -5300,14 +5705,23 @@ only) and still show such images: the API fetches them with no cookies or
 referrer, refuses private addresses, and serves them inert. Turning it off
 removes the images, not the protection.
 
+With `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` the registry is never
+contacted. The search route keeps its response shape and answers an empty
+`items` list, the web app stops offering the registry search, and
+`/v1/config/client` reports `mcpRegistryDiscovery: false`. The stored catalog
+(curated connections and the imported snapshot, including its Community
+entries), custom connections and everything already connected are unaffected.
+
+[Desktop app distribution](#desktop-app-distribution) describes the desktop
+switch.
+
 Other requests to fixed public hosts are described where their feature is:
 the [breached-password check](#breached-password-check)
 (`api.pwnedpasswords.com`, `OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK`),
-[desktop app distribution](#desktop-app-distribution) (the newest desktop
-release on the `OPENGENI_AGENT_RELEASES_BASE_URL` host, unless
-`OPENGENI_DESKTOP_STABLE_VERSION` pins one), the Connected Machine agent
-release check on the same host, and the catalog import job's logo downloads
-(off by default, `catalogImport.skipLogos`). A Plugin manifest, a custom MCP
+the Connected Machine agent release check on the
+`OPENGENI_AGENT_RELEASES_BASE_URL` host (pin `OPENGENI_AGENT_STABLE_VERSION`
+to skip it), and the catalog import job's logo downloads (off by default,
+`catalogImport.skipLogos`). A Plugin manifest, a custom MCP
 server and an API integration are fetched from the address the person enters.
 
 ## Security Boundary

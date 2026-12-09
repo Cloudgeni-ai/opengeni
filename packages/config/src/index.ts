@@ -923,6 +923,16 @@ const SettingsSchema = z.object({
     .string()
     .regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u)
     .optional(),
+  // Whether the API may ask the release host (GitHub by default) which desktop
+  // release is newest. Off, the API never makes that request: with
+  // desktopStableVersion set, /desktop/* serves that release; without it, the
+  // /desktop/* routes answer 404.
+  desktopReleaseLookupEnabled: EnvBoolean.default(true),
+  // Whether Capabilities may search the public MCP registry
+  // (registry.modelcontextprotocol.io) when a person asks for it. Off, the
+  // search answers with no results and the API never contacts the registry;
+  // the stored catalog and configured connections are unaffected.
+  mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -7195,6 +7205,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     agentStableVersion: optional("OPENGENI_AGENT_STABLE_VERSION"),
     agentBetaVersion: optional("OPENGENI_AGENT_BETA_VERSION"),
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
+    desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
+    mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),
@@ -11927,8 +11939,8 @@ function assertUniqueModelIdentities(models: ConfiguredModel[]): void {
  * (configuredAllowedModels-from-openai, mapped to "responses" with
  * hostedWebSearch/contextWindow/reasoningEffort from the flat settings), then
  * each registry provider's models (label→id, hostedWebSearch/reasoningEffort
- * default false). De-duplicated by id (first wins) so the default model stays
- * first and the built-in allow-list takes precedence over registry entries.
+ * default false), with the default model moved first. An id declared by two
+ * providers is an error (assertUniqueModelIdentities), never a silent choice.
  */
 export function configuredModels(
   settings: Settings,
@@ -11944,14 +11956,16 @@ export function configuredModels(
   // (apps/worker agent-turn runSettings) — including a `codex/<slug>` id, or a
   // registry id like "accounts/fireworks/models/glm-5p2" — so without this
   // filter the built-in allow-list would emit a `{ id, providerId: <azure> }`
-  // entry that, by the first-wins de-dup below, shadows the real registry /
-  // codex-subscription provider and ships the id to Azure as a deployment name
-  // (opaque DeploymentNotFound 404). A `<provider>/<model>`-namespaced id (it
+  // entry for it. When the registry or codex-subscription provider also
+  // declares the id, that duplicate makes assertUniqueModelIdentities below
+  // fail with "declared by both"; when no other provider declares it, the
+  // built-in entry would ship the id to Azure as a deployment name (opaque
+  // DeploymentNotFound 404). A `<provider>/<model>`-namespaced id (it
   // contains "/") that a registry actually owns is never a valid Azure/OpenAI
   // deployment name, and a `codex/`-prefixed id never is either — exclude both
-  // from the built-in list. A BARE id a registry merely redeclares (e.g.
-  // "gpt-5.6-sol") is left in place so the built-in still wins it via the first-wins
-  // de-dup below (preserving the documented built-in-precedence contract). When
+  // from the built-in list. A BARE id a registry redeclares (e.g. "gpt-5.6-sol")
+  // is left in place, and assertUniqueModelIdentities below then fails loud
+  // ("declared by both") instead of silently choosing an owner. When
   // a codex/ id has NO codex provider injected (no active subscription) it then
   // resolves to nothing and getModel fails loud with
   // CodexSubscriptionUnavailableError instead of mis-routing to Azure.

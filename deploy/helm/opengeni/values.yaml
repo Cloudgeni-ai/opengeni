@@ -245,6 +245,15 @@ config:
   # products) use the organization's own connected subscriptions. Only for an
   # operator who owns the subscriptions it connects and accepts its provider's
   # terms. See docs/deployment.md.
+  # OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED (default "true", unset here): set
+  # "false" so the API never contacts the public MCP registry
+  # (registry.modelcontextprotocol.io). Capabilities then offers only the stored
+  # catalog and configured connections.
+  # OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED (default "true", unset here): set
+  # "false" so the API never asks the release host (github.com by default) for
+  # the newest desktop release. A pinned OPENGENI_DESKTOP_STABLE_VERSION is
+  # still served; without one, the /desktop routes answer 404.
+  # See docs/deployment.md "Outbound lookups".
   # The offer and both new resource charges require separate operator activation.
   OPENGENI_VERIFIED_SIGNUP_TRIAL_CREDITS_ENABLED: "false"
   OPENGENI_SANDBOX_WARM_BILLING_MODE: usage_only

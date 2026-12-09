@@ -70,6 +70,7 @@ export {
   deferScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
+export * from "./scheduled-task-run-summaries";
 export * from "./session-target";
 export * from "./session-prompt-persona";
 export * from "./personal-instructions";
@@ -27964,12 +27965,19 @@ export async function backfillOrganizationSessionOwnership(
   );
 }
 
-async function lockOrganizationMembershipLifecycle(
+/**
+ * The organization membership lifecycle fence in shared mode. Every lifecycle
+ * writer takes this key exclusively, so none can commit while a holder acts
+ * on what it read, but holders do not wait for each other: reads of one
+ * organization's different subscription accounts run side by side. Take it
+ * first in the transaction and never ask for it exclusively afterwards.
+ */
+async function lockOrganizationMembershipLifecycleShared(
   scopedDb: Database,
   accountId: string,
 ): Promise<void> {
   await scopedDb.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${accountId}`}, 0))`,
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${accountId}`}, 0))`,
   );
 }
 
@@ -27992,10 +28000,12 @@ async function withOrganizationCodexAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       // Shared-workspace creation and every organization membership lifecycle
-      // writer use this canonical prefix. Hold it before the administration
-      // overview and before any Codex workspace inventory so a new workspace
-      // cannot commit after the source snapshot was captured.
-      await lockOrganizationMembershipLifecycle(scopedDb, input.organizationId);
+      // writer take this canonical prefix exclusively. Hold it (shared) before
+      // the administration overview and before any Codex workspace inventory
+      // so a new workspace cannot commit after the source snapshot was
+      // captured. Shared: administrator reads of the organization's accounts
+      // never queue behind each other, only behind a lifecycle writer.
+      await lockOrganizationMembershipLifecycleShared(scopedDb, input.organizationId);
       // An account administrator the request proved (for example the
       // deployment's configured key) has no organization membership for the
       // overview to find; its recorded authority is the check instead.
@@ -43862,11 +43872,13 @@ function sessionEventExcludeTypesFilter(
 }
 
 /**
- * The step types session_events_conversation_page_idx leaves out (migration
- * 1944), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
+ * The step types session_events_conversation_page_v2_idx leaves out (migration
+ * 1947), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
  * predicate spells these literals and so does the query that uses it:
  * PostgreSQL proves a partial index only from literals, never from the bind
- * parameters of a generic plan.
+ * parameters of a generic plan. Both compare `type` under COLLATE "C", so a
+ * read of one specific type never proves the predicate and keeps its type
+ * index.
  */
 export const SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES = [
   "agent.toolCall.created",
@@ -43912,7 +43924,7 @@ function isConversationCandidateRead(
  * calls it skipped, not the rows it returned. Instead, each branch below is
  * an ordered, limited index scan, and the outer query merges them:
  *
- * - conversation rows from session_events_conversation_page_idx, which holds
+ * - conversation rows from session_events_conversation_page_v2_idx, which holds
  *   no step rows, and each step type the reader still wants, by type;
  * - presented calls by name: the session's distinct tool names are walked in
  *   session_events_tool_name_page_idx (one probe each, a handful per session)
@@ -43943,7 +43955,7 @@ function conversationCandidateRows(input: {
       where ${scope} and ${where} order by ${event.sequence} ${order} limit ${limit})`;
   const branches: SQL[] = [
     branch(
-      sql`${event.type} not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
+      sql`(${event.type} collate "C") not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
         and ${notInArray(event.type, [...input.excludeTypes])}`,
     ),
   ];

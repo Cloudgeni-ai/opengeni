@@ -27,7 +27,11 @@ let mintImpl: (input: MintInput) => Promise<MintResult> = async (input) =>
   echo(`oget_preview${++mintCount}.sig`, input);
 const mintEnrollToken = mock(async (_workspaceId: string, input: MintInput) => mintImpl(input));
 const copyTextToClipboard = mock(async (_text: string) => true);
-const context = { client: { mintEnrollToken }, accessContext: { subjectId: "person" } };
+const context = {
+  client: { mintEnrollToken },
+  accessContext: { subjectId: "person" },
+  clientConfig: {} as { desktopDownloads?: boolean | undefined },
+};
 mock.module("../../app-context", () => ({ useAppContext: () => context }));
 mock.module("../../../clipboard", () => ({ copyTextToClipboard }));
 // Outside the desktop app (the web) unless a test puts this computer here.
@@ -77,6 +81,7 @@ afterAll(() => {
 });
 beforeEach(() => {
   desktop = null;
+  context.clientConfig = {};
   mintCount = 0;
   mintImpl = async (input) => echo(`oget_preview${++mintCount}.sig`, input);
   mintEnrollToken.mockClear();
@@ -218,6 +223,26 @@ describe("Connect a machine dialog", () => {
       expect(h.text()).toContain("Machine connected");
       expect(h.text()).not.toContain("replacing the old version");
       expect(h.onConnected).toHaveBeenCalledTimes(1);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a deployment that serves no desktop release offers no app, only the command", async () => {
+    context.clientConfig = { desktopDownloads: false };
+    const h = await render({ advanced: false });
+    try {
+      expect(h.text()).not.toContain("Download for Mac");
+      expect(h.text()).not.toContain("Open app and connect");
+      expect(h.text()).not.toContain("Connect a server instead");
+      expect(h.dialog()?.querySelector("[data-desktop-connect]")).toBeNull();
+      const links = [...h.dialog()!.querySelectorAll<HTMLAnchorElement>("a")];
+      expect(links.some((link) => link.href.includes("/desktop/"))).toBe(false);
+      expect(h.dialog()?.querySelector("[data-connect-machine-setup]")).not.toBeNull();
+      expect(mintEnrollToken.mock.calls.length).toBeGreaterThan(0);
+      expect(h.command()).not.toContain("/desktop/");
+      await click(h.button("Linux"));
+      expect(h.text()).not.toContain("Download .deb");
     } finally {
       await h.close();
     }

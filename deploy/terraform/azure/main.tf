@@ -202,6 +202,14 @@ resource "azurerm_kubernetes_cluster" "this" {
     # an existing cluster when changed.
     service_cidr   = local.aks_requested_service_cidr
     dns_service_ip = local.aks_requested_dns_service_ip
+    # Unset leaves the policy engine alone: none on a cluster this module
+    # created, and whatever an operator installed outside Terraform. Without
+    # an engine AKS ignores every NetworkPolicy, including the one that keeps
+    # sandbox Pods off the instance metadata endpoint. Installing one on an
+    # existing cluster reimages every node pool at once. Switching an
+    # installed engine to the other one replaces the cluster; unsetting the
+    # variable later leaves the installed engine in place.
+    network_policy = var.aks.network_policy
 
     load_balancer_profile {
       outbound_ip_address_ids  = [azurerm_public_ip.aks_egress.id]
