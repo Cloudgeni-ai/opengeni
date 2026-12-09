@@ -12,8 +12,8 @@ export function SystemModelPickerSurface(props: ModelPickerSurfaceProps) {
     <BottomSheet
       isPresented={props.open}
       onDismiss={props.onClose}
-      snapPoints={Platform.OS === "android" ? ["full"] : [{ fraction: 0.86 }]}
-      contentPadding={0}
+      snapPoints={["half", "full"]}
+      contentPadding={{ top: Platform.OS === "ios" ? 16 : 0 }}
       containerColor={colors["surface-1"]}
     >
       <RNHostView>
