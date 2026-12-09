@@ -4,7 +4,9 @@ import {
   type ScheduledFireJobs,
 } from "./fires";
 import type { Database } from "@opengeni/db";
+import { orchestratorLogMessage } from "../metrics";
 import type { OrchestratorJobs } from "../sql/jobs";
+import { describeOrchestratorError } from "../sql/sessions";
 import {
   claimDueScheduledTaskFiresWithNextDue,
   deleteScheduledTaskOrchestration,
@@ -120,12 +122,14 @@ export async function runScheduledTaskTick(
         }
       } catch (error) {
         result.failed += 1;
-        logger.error("Scheduled task tick failed for a task; a later tick retries it", {
-          accountId: ref.accountId,
-          workspaceId: ref.workspaceId,
-          taskId: ref.taskId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.error(
+          orchestratorLogMessage("Scheduled task tick failed for a task; a later tick retries it", {
+            accountId: ref.accountId,
+            workspaceId: ref.workspaceId,
+            taskId: ref.taskId,
+            error: describeOrchestratorError(error),
+          }),
+        );
       }
     }
   };
@@ -177,11 +181,13 @@ async function advanceClaimedTask(
     await saveScheduledTaskOrchestration(tx, advance.row);
     const { result } = advance;
     if (result.missedCatchupWindow > 0 || result.bufferOverruns > 0) {
-      (input.logger ?? console).warn("Scheduled task fires were missed", {
-        taskId: ref.taskId,
-        missedCatchupWindow: result.missedCatchupWindow,
-        bufferOverruns: result.bufferOverruns,
-      });
+      (input.logger ?? console).warn(
+        orchestratorLogMessage("Scheduled task fires were missed", {
+          taskId: ref.taskId,
+          missedCatchupWindow: result.missedCatchupWindow,
+          bufferOverruns: result.bufferOverruns,
+        }),
+      );
     }
     return {
       kind: "advanced",
@@ -229,9 +235,11 @@ export function startScheduledTaskTick(
           );
         }
       } catch (error) {
-        logger.error("Scheduled task tick failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.error(
+          orchestratorLogMessage("Scheduled task tick failed", {
+            error: describeOrchestratorError(error),
+          }),
+        );
       }
       if (state.closed) break;
       if (woken) continue;

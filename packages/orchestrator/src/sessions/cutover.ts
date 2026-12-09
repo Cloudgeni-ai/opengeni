@@ -25,7 +25,7 @@ import {
 import { temporalSignalArgs, type TemporalSessionSignalPort } from "./routing";
 import type { Database } from "@opengeni/db";
 import { isPostgresOrchestratorRunId } from "../activity-context";
-import type { OrchestratorObservability } from "../metrics";
+import { orchestratorLogMessage, type OrchestratorObservability } from "../metrics";
 import type { OrchestratorWorkflowCatalogue, OrchestratorWorkflowEntry } from "../sql/jobs";
 import {
   asOrchestratorMigrationSweeper,
@@ -729,11 +729,13 @@ export function startOrchestratorMigrationSweep(input: {
             (report.workspacesSettled ?? 0) >
           0
         ) {
-          input.observability?.info?.("Postgres orchestrator migration sweep moved sessions", {
-            surface: "postgres_orchestrator",
-            primary: input.primary,
-            ...report,
-          });
+          input.observability?.info?.(
+            orchestratorLogMessage("Postgres orchestrator migration sweep moved sessions", {
+              primary: input.primary,
+              ...report,
+            }),
+            { surface: "postgres_orchestrator" },
+          );
         }
       },
       (error: unknown) =>

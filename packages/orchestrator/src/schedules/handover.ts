@@ -13,7 +13,9 @@ import {
   withWorkspaceRls,
   type Database,
 } from "@opengeni/db";
+import { orchestratorLogMessage } from "../metrics";
 import {
+  describeOrchestratorError,
   orchestratorPostgresPrimarySeen,
   recordOrchestratorPostgresPrimarySeen,
 } from "../sql/sessions";
@@ -190,9 +192,11 @@ async function handoverStep(
   if (row?.handover?.direction === "to_postgres" && row.handover.phase === "deleting") {
     if (temporal) await temporal.remove(task.temporalScheduleId);
     else
-      context.logger?.warn("A Temporal schedule moved to Postgres was left paused", {
-        taskId: task.id,
-      });
+      context.logger?.warn(
+        orchestratorLogMessage("A Temporal schedule moved to Postgres was left paused", {
+          taskId: task.id,
+        }),
+      );
     await saveScheduledTaskOrchestration(tx, { ...row, handover: null });
     return { kind: "continue" };
   }
@@ -603,11 +607,13 @@ export async function runScheduledTaskHandoverSweep(
       result[moved.state] += 1;
     } catch (error) {
       result.failed += 1;
-      logger.warn("Moving a scheduled task's schedule failed; the sweep retries it", {
-        taskId: ref.taskId,
-        workspaceId: ref.workspaceId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger.warn(
+        orchestratorLogMessage("Moving a scheduled task's schedule failed; the sweep retries it", {
+          taskId: ref.taskId,
+          workspaceId: ref.workspaceId,
+          error: describeOrchestratorError(error),
+        }),
+      );
     }
   };
 
@@ -635,9 +641,12 @@ export async function runScheduledTaskHandoverSweep(
       schedules = await context.temporal.listScheduledTaskSchedules(pageSize * maxPages);
     } catch (error) {
       result.failed += 1;
-      logger.warn("Listing Temporal schedules for the handover failed; the sweep retries", {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logger.warn(
+        orchestratorLogMessage(
+          "Listing Temporal schedules for the handover failed; the sweep retries",
+          { error: describeOrchestratorError(error) },
+        ),
+      );
       return result;
     }
     for (const schedule of schedules) {
@@ -711,9 +720,12 @@ export function startScheduledTaskHandoverSweep(
           beating = true;
           recordOrchestratorPostgresPrimarySeen(context.db)
             .catch((error: unknown) => {
-              logger.warn("Refreshing the Postgres-primary schedule handover precedence failed", {
-                error: error instanceof Error ? error.message : String(error),
-              });
+              logger.warn(
+                orchestratorLogMessage(
+                  "Refreshing the Postgres-primary schedule handover precedence failed",
+                  { error: describeOrchestratorError(error) },
+                ),
+              );
             })
             .finally(() => {
               beating = false;
@@ -734,12 +746,22 @@ export function startScheduledTaskHandoverSweep(
           );
         }
         if (swept.failed > 0 || swept.pending > 0) {
-          logger.warn("Scheduled task handover sweep left work for its next pass", swept);
+          logger.warn(
+            orchestratorLogMessage("Scheduled task handover sweep left work for its next pass", {
+              listed: swept.listed,
+              settled: swept.settled,
+              deferred: swept.deferred,
+              pending: swept.pending,
+              failed: swept.failed,
+            }),
+          );
         }
       } catch (error) {
-        logger.error("Scheduled task handover sweep failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.error(
+          orchestratorLogMessage("Scheduled task handover sweep failed", {
+            error: describeOrchestratorError(error),
+          }),
+        );
       }
       if (state.closed) break;
       await new Promise<void>((resolve) => {

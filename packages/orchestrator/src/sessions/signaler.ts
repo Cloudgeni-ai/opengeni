@@ -17,7 +17,7 @@ import {
   type OrchestratorSessionIdentity,
 } from "../sql/sessions";
 import { isPostgresOrchestratorRunId } from "../activity-context";
-import type { OrchestratorObservability } from "../metrics";
+import { orchestratorLogMessage, type OrchestratorObservability } from "../metrics";
 
 /**
  * Default quiet period after the last Temporal-engine process: Temporal's
@@ -157,8 +157,11 @@ export function createOrchestratorSessionSignals(input: {
       if (Date.now() - lastPendingWarnAtMs > 60_000) {
         lastPendingWarnAtMs = Date.now();
         input.observability?.warn?.(
-          "A Temporal turn attempt stays pending: a process running the Temporal engine was seen recently. Finish the drain (docs/postgres-orchestrator.md §3) before removing Temporal.",
-          { surface: "postgres_orchestrator", workflowId: activity.workflowId },
+          orchestratorLogMessage(
+            "A Temporal turn attempt stays pending: a process running the Temporal engine was seen recently. Finish the drain (docs/postgres-orchestrator.md §3) before removing Temporal.",
+            { workflowId: activity.workflowId },
+          ),
+          { surface: "postgres_orchestrator" },
         );
       }
       return "pending";

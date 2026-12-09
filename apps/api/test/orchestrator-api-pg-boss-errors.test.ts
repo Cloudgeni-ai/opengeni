@@ -19,9 +19,8 @@ describe("the API's pg-boss errors", () => {
     const warned: unknown[][] = [];
     logApiPgBossErrors(boss, { warn: (...args: unknown[]) => void warned.push(args) });
     expect(() => boss.emit("error", new Error("read ECONNRESET"))).not.toThrow();
-    expect(warned).toEqual([
-      ["Postgres orchestrator job queue error", { error: "read ECONNRESET" }],
-    ]);
+    // The error is in the message: plain and structured logs both keep it.
+    expect(warned).toEqual([["Postgres orchestrator job queue error (error=read ECONNRESET)"]]);
   });
 
   test("without a logger the error is still absorbed", () => {

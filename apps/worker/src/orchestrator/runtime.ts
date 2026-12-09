@@ -737,11 +737,7 @@ async function reportMissingDrainPhase(input: {
   }
   observability?.warn?.(
     `Postgres orchestrator became primary without the drain phase while this install shows Temporal history (${evidence.join(", ")}): roll out OPENGENI_ORCHESTRATOR_DRAIN=true with Temporal primary everywhere before OPENGENI_ORCHESTRATOR=postgres (docs/postgres-orchestrator.md §3). Until every older Temporal-primary process is gone, a session can run on both engines.`,
-    {
-      surface: "postgres_orchestrator",
-      markerExisted: input.marker.existed,
-      temporalEngineSeen: input.marker.temporalEngineSeen,
-    },
+    { surface: "postgres_orchestrator" },
   );
 }
 
@@ -773,7 +769,6 @@ async function createDormantOrchestratorWorkerRuntime(
   listed: readonly string[] = [],
 ): Promise<OrchestratorWorkerRuntime> {
   const { settings, observability } = input;
-  const logAttributes = { surface: "postgres_orchestrator", role: input.role };
   let closed = false;
   let temporalWorkerConnected = false;
   let resolveActivated: (runtime: OrchestratorWorkerRuntime) => void = () => undefined;
@@ -801,7 +796,7 @@ async function createDormantOrchestratorWorkerRuntime(
       .catch((error: unknown) =>
         observability?.warn?.(
           `Postgres orchestrator job lanes did not close cleanly: ${describeOrchestratorError(error)}`,
-          logAttributes,
+          { surface: "postgres_orchestrator" },
         ),
       );
   };
@@ -813,7 +808,6 @@ async function createDormantOrchestratorWorkerRuntime(
     listed,
     where: "this process",
     ...(observability ? { observability } : {}),
-    logAttributes: { role: input.role },
     open: async (by) =>
       await createActiveOrchestratorWorkerRuntime(
         { ...input, temporalWorkerConnected, inPlace: true, workspacesOnly: by === "workspaces" },
@@ -829,7 +823,7 @@ async function createDormantOrchestratorWorkerRuntime(
         } catch (error) {
           observability?.warn?.(
             `Postgres orchestrator could not start its job lanes and schedules in place; retrying on the next check: ${describeOrchestratorError(error)}`,
-            logAttributes,
+            { surface: "postgres_orchestrator" },
           );
         }
       }

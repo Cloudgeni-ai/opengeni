@@ -100,7 +100,11 @@ export type SessionLoopHost<T extends SessionWorkflowTypes = SessionWorkflowType
   /** Now on the database clock (durable deadlines are compared with its now()). */
   now(): number;
   random(): number;
-  warn(message: string, fields?: Record<string, unknown>): void;
+  /** Fields are ids and counts; they go into the message text (orchestratorLogMessage). */
+  warn(
+    message: string,
+    fields?: Record<string, string | number | boolean | null | undefined>,
+  ): void;
 };
 
 /** A session workflow: runs until the session closes or the host stops it. */

@@ -8,6 +8,24 @@ export type OrchestratorObservability = Partial<
 >;
 
 /**
+ * A log message carrying its details as `key=value` text. Plain logs print
+ * only the message, and structured logs publish only reviewed attribute names
+ * (PUBLIC_TELEMETRY_ATTRIBUTE_KEYS in packages/observability), dropping any
+ * other key: ids, counts and error descriptions go here. Never user content
+ * (an activity's error message, for one: see jobStepErrorFacts).
+ */
+export function orchestratorLogMessage(
+  message: string,
+  details: Record<string, string | number | boolean | null | undefined>,
+): string {
+  const text = Object.entries(details)
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([key, value]) => `${key}=${value}`)
+    .join(" ");
+  return text ? `${message} (${text})` : message;
+}
+
+/**
  * Latency of the Postgres orchestrator's stages, in seconds, by a bounded
  * stage name (docs/postgres-orchestrator.md §5):
  *

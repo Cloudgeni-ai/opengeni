@@ -759,6 +759,15 @@ expiry dominated, kept out of `wake_to_loop`). The end-to-end figure
 comparable on both engines is the "queue" segment of the turn timing
 profile.
 
+**Logs.** Plain logs print only the message, and structured logs publish
+only reviewed attribute names, so every orchestrator log line carries its
+ids, counts and error descriptions in the message as `key=value`
+(`orchestratorLogMessage`). A job step's error shows only its class and
+failure code (`error=Error/processing_failed`), since its message can carry
+user or provider content; pg-boss keeps the message on the job.
+`packages/orchestrator/test/log-attributes.test.ts` fails on any
+orchestrator log call passing an attribute the projection drops.
+
 **Gauges and counters** (Grafana board
 `deploy/observability/dashboards/postgres-orchestrator.json`):
 `opengeni_orchestrator_due_sessions`, `..._oldest_due_seconds`,

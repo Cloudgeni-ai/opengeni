@@ -11,6 +11,7 @@ import {
   type ApiNonSessionWorkflowStarts,
   type ApiWorkflowStarter,
 } from "./workflow-starts";
+import { describeOrchestratorError, orchestratorLogMessage } from "@opengeni/orchestrator";
 
 /**
  * The API's send-only pg-boss (docs/postgres-orchestrator.md §2.3): it starts
@@ -69,8 +70,10 @@ export function logApiPgBossErrors(
   logger?: Pick<Console, "warn">,
 ): void {
   boss.on("error", (error: unknown) => {
-    logger?.warn("Postgres orchestrator job queue error", {
-      error: error instanceof Error ? error.message : String(error),
-    });
+    logger?.warn(
+      orchestratorLogMessage("Postgres orchestrator job queue error", {
+        error: describeOrchestratorError(error),
+      }),
+    );
   });
 }

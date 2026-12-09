@@ -13,6 +13,7 @@ export {
   cancelledJobError,
   done,
   failed,
+  jobStepErrorFacts,
   jobStepFailure,
   next,
   nonRetryableJobError,

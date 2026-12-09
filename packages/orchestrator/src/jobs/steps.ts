@@ -113,6 +113,16 @@ export function nonRetryableJobError(error: unknown): boolean {
   return error instanceof ApplicationFailure && error.nonRetryable === true;
 }
 
+/**
+ * What a log shows of an activity's error: its class and failure code, never
+ * its message, which may carry user or provider content (pg-boss keeps the
+ * message on the job).
+ */
+export function jobStepErrorFacts(error: unknown): string {
+  const name = error instanceof Error ? error.name : typeof error;
+  return `${name}/${jobStepFailure(error, "attempts").code}`;
+}
+
 export function cancelledJobError(error: unknown): error is CancelledFailure {
   return error instanceof CancelledFailure;
 }

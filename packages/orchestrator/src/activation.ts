@@ -84,7 +84,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   /** Where the engine runs, in log lines ("this process", "this API"). */
   where: string;
   observability?: OrchestratorObservability;
-  logAttributes?: Record<string, string>;
   open(by: "marker" | "workspaces"): Promise<R>;
   /** The engine started. */
   started?(runtime: R): void;
@@ -96,7 +95,6 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   ownedWork?(owned: OrchestratorPostgresOwnedWork): void;
 }): Promise<OrchestratorActivation<R>> {
   const { db, observability, recheckMs, where } = input;
-  const attributes = { surface: SURFACE, ...input.logAttributes };
   const every = `every ${Math.round(recheckMs / 1000)} s`;
   let active: R | undefined;
   let activating: Promise<void> | null = null;
@@ -105,7 +103,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let listed: ReadonlySet<string> = new Set(input.listed ?? []);
   let markerSeen = false;
   let checkedAtMs = performance.now();
-  const warn = (message: string) => observability?.warn?.(message, attributes);
+  const warn = (message: string) => observability?.warn?.(message, { surface: SURFACE });
   const reportNotRunning = () =>
     observability?.setGauge?.({
       name: ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
@@ -124,14 +122,14 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   const reportFailure = (what: string, error: unknown) => {
     consecutiveFailures += 1;
     const message = `Postgres orchestrator ${what} failed (${consecutiveFailures} in a row; retrying ${every}): ${describeOrchestratorError(error)}`;
-    if (consecutiveFailures === 1) observability?.info?.(message, attributes);
-    else observability?.warn?.(message, attributes);
+    if (consecutiveFailures === 1) observability?.info?.(message, { surface: SURFACE });
+    else observability?.warn?.(message, { surface: SURFACE });
   };
   const reportSuccess = () => {
     if (consecutiveFailures > 0) {
       observability?.info?.(
         `Postgres orchestrator checks succeed again after ${consecutiveFailures} ${consecutiveFailures === 1 ? "failure" : "failures"}`,
-        attributes,
+        { surface: SURFACE },
       );
     }
     consecutiveFailures = 0;
@@ -149,14 +147,14 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         reportSuccess();
         observability?.warn?.(
           `${by === "marker" ? "Postgres orchestrator cutover marker appeared" : "Workspaces are listed to run on the Postgres orchestrator"}: started it in ${where}`,
-          attributes,
+          { surface: SURFACE },
         );
         input.started?.(runtime);
         await input.whileActive?.();
       } catch (error) {
         observability?.warn?.(
           `Postgres orchestrator could not start in ${where}; retrying on the next check (${every}): ${describeOrchestratorError(error)}`,
-          attributes,
+          { surface: SURFACE },
         );
       }
     });
@@ -179,7 +177,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           const runtime = active!;
           observability?.warn?.(
             `No cutover marker and no workspace is listed to run on the Postgres orchestrator, and it owns no work: stopping it in ${where}`,
-            attributes,
+            { surface: SURFACE },
           );
           await input.beforeStop?.();
           active = undefined;
@@ -218,13 +216,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           (observability?.error ?? observability?.warn)?.call(
             observability,
             `OPENGENI_ORCHESTRATOR_DRAIN=false but the Postgres orchestrator still owns open work (${orchestratorOwnedWorkText(owned)}); it will not run until a process drains it (set OPENGENI_ORCHESTRATOR_DRAIN=auto)`,
-            {
-              ...attributes,
-              sessions: String(owned.sessions),
-              dispatches: String(owned.dispatches),
-              schedules: String(owned.schedules),
-              jobs: String(owned.jobs),
-            },
+            { surface: SURFACE },
           );
         }
       }

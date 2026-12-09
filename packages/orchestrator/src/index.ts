@@ -124,7 +124,7 @@ export {
   orchestratorTurnBacklog,
   type OrchestratorPostgresOwnedWork,
 } from "./sql/sessions";
-export type { OrchestratorObservability } from "./metrics";
+export { orchestratorLogMessage, type OrchestratorObservability } from "./metrics";
 
 // The stuck-work checker: a periodic safety net that finds work the engine
 // should be moving but is not, repairs it through the fenced normal paths,

@@ -20,6 +20,7 @@ import {
   describeOrchestratorError,
   notifyOrchestratorWakeOutbox,
   orchestratorCoordinatorStatus,
+  orchestratorLogMessage,
   orchestratorDatabaseNowMs,
   orchestratorEngineActivation,
   orchestratorProcess,
@@ -206,16 +207,18 @@ function startCoordinatorLivenessWatch(input: {
       });
       if (unattended) {
         input.logger?.error?.(
-          "Postgres orchestrator sessions are due but no session coordinator is alive: check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (or OPENGENI_ORCHESTRATOR=postgres).",
-          {
-            surface: "postgres_orchestrator",
-            dueSessions: String(status.dueSessions),
-            oldestDueSeconds: String(Math.round((status.oldestDueAgeMs ?? 0) / 1000)),
-            coordinatorSeenSeconds:
-              status.coordinatorSeenAgeMs === null
-                ? "never"
-                : String(Math.round(status.coordinatorSeenAgeMs / 1000)),
-          },
+          orchestratorLogMessage(
+            "Postgres orchestrator sessions are due but no session coordinator is alive: check that control workers run this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (or OPENGENI_ORCHESTRATOR=postgres).",
+            {
+              dueSessions: status.dueSessions,
+              oldestDueSeconds: Math.round((status.oldestDueAgeMs ?? 0) / 1000),
+              coordinatorSeenSeconds:
+                status.coordinatorSeenAgeMs === null
+                  ? "never"
+                  : Math.round(status.coordinatorSeenAgeMs / 1000),
+            },
+          ),
+          { surface: "postgres_orchestrator" },
         );
       }
       // Schedules and jobs the Postgres engine owns that no process runs

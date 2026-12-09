@@ -1,6 +1,7 @@
 import type { Settings } from "@opengeni/config";
 import type { Database } from "@opengeni/db";
-import { ORCHESTRATOR_JOB_CHANNEL } from "../sql/sessions";
+import { orchestratorLogMessage } from "../metrics";
+import { describeOrchestratorError, ORCHESTRATOR_JOB_CHANNEL } from "../sql/sessions";
 import type { OrchestratorNotificationSource } from "../wake/notifications";
 import {
   createOrchestratorPgBoss,
@@ -25,6 +26,7 @@ import {
 import {
   cancelledJobError,
   failed,
+  jobStepErrorFacts,
   jobStepFailure,
   nonRetryableJobError,
   type JobActivities,
@@ -133,9 +135,11 @@ export async function openPostgresJobsRuntime(
     options.boss ??
     createOrchestratorPgBoss({ db: options.db, dbSchema: options.settings.dbSchema, role });
   boss.on("error", (error: unknown) =>
-    options.log.warn("Postgres orchestrator job queue error", {
-      error: error instanceof Error ? error.message : String(error),
-    }),
+    options.log.warn(
+      orchestratorLogMessage("Postgres orchestrator job queue error", {
+        error: describeOrchestratorError(error),
+      }),
+    ),
   );
   await boss.start();
   const lanes = options.lanes ?? jobLanesForRole(options.role);
@@ -231,10 +235,12 @@ export async function openPostgresJobsRuntime(
         fetched = ((await boss.fetch(queue, { batchSize: free, includeMetadata: true })) ??
           []) as unknown as FetchedJob[];
       } catch (error) {
-        options.log.warn("Postgres orchestrator job fetch failed", {
-          queue,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        options.log.warn(
+          orchestratorLogMessage("Postgres orchestrator job fetch failed", {
+            queue,
+            error: describeOrchestratorError(error),
+          }),
+        );
         await pause(idlePollMs);
         continue;
       }
@@ -266,10 +272,12 @@ export async function openPostgresJobsRuntime(
     let cancel: (reason: OrchestratorCancelReason) => void = () => undefined;
     const promise = (async () => {
       if (!definition) {
-        options.log.warn("Postgres orchestrator job has no step definition", {
-          workflowType: data.workflowType,
-          step: data.step,
-        });
+        options.log.warn(
+          orchestratorLogMessage("Postgres orchestrator job has no step definition", {
+            workflowType: data.workflowType,
+            step: data.step,
+          }),
+        );
         await settle(
           job,
           lane,
@@ -402,12 +410,14 @@ export async function openPostgresJobsRuntime(
       await settle(job, lane, data, outcome);
     })().catch((error: unknown) => {
       // Settling failed (database unavailable): pg-boss's expiry retries the step.
-      options.log.warn("Postgres orchestrator could not settle a job; it will be retried", {
-        workflowType: data.workflowType,
-        workflowId: data.workflowId,
-        step: data.step,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      options.log.warn(
+        orchestratorLogMessage("Postgres orchestrator could not settle a job; it will be retried", {
+          workflowType: data.workflowType,
+          workflowId: data.workflowId,
+          step: data.step,
+          error: describeOrchestratorError(error),
+        }),
+      );
     });
     return { promise, cancel: (reason: OrchestratorCancelReason) => cancel(reason) };
   };
@@ -421,13 +431,15 @@ export async function openPostgresJobsRuntime(
     failure: JobStepFailure,
   ) => {
     if (!definition.onFailure) {
-      options.log.warn("Postgres orchestrator workflow failed", {
-        workflowType: data.workflowType,
-        workflowId: data.workflowId,
-        step: data.step,
-        exhaustedBy: failure.exhaustedBy,
-        error: failure.message,
-      });
+      options.log.warn(
+        orchestratorLogMessage("Postgres orchestrator workflow failed", {
+          workflowType: data.workflowType,
+          workflowId: data.workflowId,
+          step: data.step,
+          exhaustedBy: failure.exhaustedBy,
+          error: jobStepErrorFacts(failure.error),
+        }),
+      );
       await settle(job, lane, data, failed(failure.message));
       return;
     }
@@ -451,13 +463,15 @@ export async function openPostgresJobsRuntime(
         ...(cancelledJobError(error) && reason ? { cancelled: reason } : {}),
       },
     );
-    options.log.info("Postgres orchestrator step failed; pg-boss retries it", {
-      workflowType: data.workflowType,
-      workflowId: data.workflowId,
-      step: data.step,
-      attempt: job.retryCount + 1,
-      error: message,
-    });
+    options.log.info(
+      orchestratorLogMessage("Postgres orchestrator step failed; pg-boss retries it", {
+        workflowType: data.workflowType,
+        workflowId: data.workflowId,
+        step: data.step,
+        attempt: job.retryCount + 1,
+        error: jobStepErrorFacts(error),
+      }),
+    );
   };
 
   const settle = async (
@@ -494,11 +508,13 @@ export async function openPostgresJobsRuntime(
       try {
         await options.onWorkflowDone(data, result);
       } catch (error) {
-        options.log.warn("Postgres orchestrator workflow completion hook failed", {
-          workflowType: data.workflowType,
-          workflowId: data.workflowId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        options.log.warn(
+          orchestratorLogMessage("Postgres orchestrator workflow completion hook failed", {
+            workflowType: data.workflowType,
+            workflowId: data.workflowId,
+            error: describeOrchestratorError(error),
+          }),
+        );
       }
     }
   };
@@ -512,10 +528,12 @@ export async function openPostgresJobsRuntime(
       if (loops.length > 0 || draining) return;
       activities = registered;
       loops = lanes.map((lane) => runLane(lane));
-      options.log.info("Started Postgres orchestrator job lanes", {
-        role: options.role,
-        lanes: lanes.join(","),
-      });
+      options.log.info(
+        orchestratorLogMessage("Started Postgres orchestrator job lanes", {
+          role: options.role,
+          lanes: lanes.join(","),
+        }),
+      );
     },
     wakeLanes: () => {
       if (!draining) wakeAll();

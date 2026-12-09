@@ -3,6 +3,7 @@ import { ORCHESTRATOR_STEP_POLICIES, type OrchestratorStepPolicyName } from "@op
 import {
   done,
   failed,
+  jobStepErrorFacts,
   next as nextStep,
   type JobStepContext,
   type JobStepDefinition,
@@ -10,6 +11,7 @@ import {
   type OrchestratorJobData,
   type OrchestratorWorkflowStart,
 } from "@opengeni/orchestrator/jobs";
+import { describeOrchestratorError, orchestratorLogMessage } from "@opengeni/orchestrator";
 import {
   SANDBOX_REAPER_MAINTENANCE_WORKFLOW_ID,
   sandboxDrainWorkflowId,
@@ -57,7 +59,7 @@ function single(
 async function startChildren(
   context: JobStepContext,
   children: OrchestratorWorkflowStart[],
-  describe: (start: OrchestratorWorkflowStart) => Record<string, unknown>,
+  describe: (start: OrchestratorWorkflowStart) => Record<string, string>,
 ): Promise<Array<"started" | "already_running" | "failed">> {
   return await Promise.all(
     children.map(async (child) => {
@@ -68,11 +70,13 @@ async function startChildren(
         });
         return result === "started" ? ("started" as const) : ("already_running" as const);
       } catch (error) {
-        context.log.warn("Postgres orchestrator child start deferred to a later sweep", {
-          workflowType: child.workflowType,
-          ...describe(child),
-          error: error instanceof Error ? error.message : String(error),
-        });
+        context.log.warn(
+          orchestratorLogMessage("Postgres orchestrator child start deferred to a later sweep", {
+            workflowType: child.workflowType,
+            ...describe(child),
+            error: describeOrchestratorError(error),
+          }),
+        );
         return "failed" as const;
       }
     }),
@@ -460,9 +464,11 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
         return done();
       },
       onFailure: (context, failure) => {
-        context.log.warn("sandbox reaper maintenance deferred to a later sweep", {
-          error: failure.message,
-        });
+        context.log.warn(
+          orchestratorLogMessage("sandbox reaper maintenance deferred to a later sweep", {
+            error: jobStepErrorFacts(failure.error),
+          }),
+        );
         return done();
       },
     },
@@ -505,12 +511,14 @@ export const JOB_WORKFLOW_DEFINITIONS: Record<string, Record<string, JobStepDefi
       },
       onFailure: (context, failure) => {
         const target = (context.input as { target?: Record<string, unknown> }).target ?? {};
-        context.log.warn("sandbox idle checkpoint deferred to a later sweep", {
-          workspaceId: target.workspaceId,
-          sandboxGroupId: target.sandboxGroupId,
-          leaseEpoch: target.leaseEpoch,
-          error: failure.message,
-        });
+        context.log.warn(
+          orchestratorLogMessage("sandbox idle checkpoint deferred to a later sweep", {
+            workspaceId: String(target.workspaceId),
+            sandboxGroupId: String(target.sandboxGroupId),
+            leaseEpoch: String(target.leaseEpoch),
+            error: jobStepErrorFacts(failure.error),
+          }),
+        );
         return done();
       },
     },

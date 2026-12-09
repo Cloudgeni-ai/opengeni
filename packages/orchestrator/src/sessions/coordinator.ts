@@ -56,6 +56,7 @@ import type {
 import {
   countOrchestratorEvent,
   observeOrchestratorStage,
+  orchestratorLogMessage,
   ORCHESTRATOR_LISTEN_CONNECTED_METRIC,
   ORCHESTRATOR_PARKED_SESSIONS_METRIC,
   ORCHESTRATOR_PURGE_BACKLOG_METRIC,
@@ -1153,10 +1154,12 @@ export class PostgresSessionCoordinator {
       if (this.retentionCursor === null) break;
     }
     if (removed > 0) {
-      this.config.observability?.info?.("Postgres orchestrator removed rows of deleted sessions", {
-        surface: "postgres_orchestrator",
-        removed: String(removed),
-      });
+      this.config.observability?.info?.(
+        orchestratorLogMessage("Postgres orchestrator removed rows of deleted sessions", {
+          removed,
+        }),
+        { surface: "postgres_orchestrator" },
+      );
     }
   }
 
@@ -1398,11 +1401,10 @@ export class PostgresSessionCoordinator {
       now: () => this.dbNow(),
       random: this.config.random ?? Math.random,
       warn: (message, fields) =>
-        this.config.observability?.warn?.(message, {
-          surface: "postgres_orchestrator",
-          sessionId: state.sessionId,
-          ...fields,
-        }),
+        this.config.observability?.warn?.(
+          orchestratorLogMessage(message, { sessionId: state.sessionId, ...fields }),
+          { surface: "postgres_orchestrator" },
+        ),
     };
   }
 
