@@ -1056,7 +1056,7 @@ test("backfill steps stay on UTC hours across a fractional daylight-saving chang
 }, 300_000);
 
 // A backfill step reads a bounded number of debits however busy the scope:
-// ten per fold row of the call's batch, rounded out to whole UTC hours.
+// two per fold row of the call's batch, rounded out to whole UTC hours.
 test("a backfill step stops at the hour of its debit cap", async () => {
   const grant = await workspace();
   const { accountId, workspaceId } = grant;
@@ -1082,11 +1082,11 @@ test("a backfill step stops at the hour of its debit cap", async () => {
         select ready, backfilled_from as from from opengeni_private.insights_usage_charge_rollup_scopes
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`
     )[0]!;
-  // A batch of 1 caps the step at 10 debits: the 10th latest is in the
+  // A batch of 5 caps the step at 10 debits: the 10th latest is in the
   // fourth hour from the top, so the step covers four whole hours.
-  expect(await maintainOnce(1)).toBe(1);
+  expect(await maintainOnce(5)).toBe(1);
   expect(await scope()).toEqual({ ready: false, from: new Date(top - 3 * HOUR) });
-  expect(await maintainOnce(1)).toBe(1);
+  expect(await maintainOnce(5)).toBe(1);
   expect((await scope()).ready).toBe(true);
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);

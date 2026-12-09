@@ -9,7 +9,7 @@ import { withDatabaseStatementTimeout, type Database } from "./database";
 const MAINTAIN_CHARGE_ROLLUPS =
   "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean)";
 
-/** One call's statement timeout: a fold batch or one backfill step (at most a week and about 50,000 of one scope's debits). */
+/** One call's statement timeout: a fold batch or one backfill step (at most a week and about 10,000 of one scope's debits). */
 export const INSIGHTS_USAGE_CHARGE_ROLLUP_CALL_TIMEOUT_MS = 60_000;
 
 function rows<T>(result: T[] | { rows: T[] }): T[] {
