@@ -10,10 +10,10 @@ beforeEach(() => localStorage.clear());
 test("adding agents to a product leads with the product set, for that account and organization only", () => {
   rememberSignupUseCase({ account: "Ada@Example.test", organizationId: "org-a", useCase: "embed" });
   expect(signupStarterSet("ada@example.test", "org-a")).toBe("product");
-  expect(signupStarterSet("ada@example.test", "org-b")).toBe("everyday");
-  expect(signupStarterSet("grace@example.test", "org-a")).toBe("everyday");
-  expect(signupStarterSet(null, "org-a")).toBe("everyday");
-  expect(signupStarterSet("ada@example.test", undefined)).toBe("everyday");
+  expect(signupStarterSet("ada@example.test", "org-b")).toBe("general");
+  expect(signupStarterSet("grace@example.test", "org-a")).toBe("general");
+  expect(signupStarterSet(null, "org-a")).toBe("general");
+  expect(signupStarterSet("ada@example.test", undefined)).toBe("general");
 });
 
 test("running agents in the cloud, a later answer, and unreadable storage", () => {
@@ -23,13 +23,13 @@ test("running agents in the cloud, a later answer, and unreadable storage", () =
   rememberSignupUseCase({ account: "ada@example.test", organizationId: "org-a", useCase: "embed" });
   expect(signupStarterSet("ada@example.test", "org-a")).toBe("product");
   localStorage.setItem("opengeni.signupUseCase.v1", "not json");
-  expect(signupStarterSet("ada@example.test", "org-a")).toBe("everyday");
+  expect(signupStarterSet("ada@example.test", "org-a")).toBe("general");
 });
 
-test("no answer (skipped the question, or signed up before it existed) gets the everyday set", () => {
-  expect(signupStarterSet("ada@example.test", "org-a")).toBe("everyday");
-  expect(signupStarterSet("ada@example.test", "org-a", undefined)).toBe("everyday");
-  expect(signupStarterSet(undefined, undefined)).toBe("everyday");
+test("no answer (skipped the question, or signed up before it existed) gets the general set", () => {
+  expect(signupStarterSet("ada@example.test", "org-a")).toBe("general");
+  expect(signupStarterSet("ada@example.test", "org-a", undefined)).toBe("general");
+  expect(signupStarterSet(undefined, undefined)).toBe("general");
 });
 
 test("help with everyday things leads with the everyday set, for that account and organization only", () => {
@@ -55,7 +55,7 @@ test("keeps the newest twenty organizations", () => {
       organizationId: `org-${index}`,
       useCase: "embed",
     });
-  expect(signupStarterSet("ada@example.test", "org-0")).toBe("everyday");
+  expect(signupStarterSet("ada@example.test", "org-0")).toBe("general");
   expect(signupStarterSet("ada@example.test", "org-24")).toBe("product");
   expect(Object.keys(JSON.parse(localStorage.getItem("opengeni.signupUseCase.v1")!))).toHaveLength(
     20,
