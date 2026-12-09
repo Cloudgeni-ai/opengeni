@@ -902,6 +902,8 @@ describe("session-work reconciler", () => {
     // Only this release's settlement selector returns it: the inventory the
     // previous release's repair calls never does, so it cannot resume it.
     expect(await discovered(before.sessionId)).toBe(false);
+    expect(await discovered(before.sessionId, { previousRelease: true })).toBe(false);
+    expect(await discovered(after.sessionId, { previousRelease: true })).toBe(true);
     expect(await selectedForSettlement(before.sessionId)).toBe(true);
 
     await repairAll();

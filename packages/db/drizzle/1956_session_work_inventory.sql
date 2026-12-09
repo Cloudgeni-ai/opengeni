@@ -78,7 +78,8 @@
 --     exact session is claimed meanwhile, whether its person messages it or
 --     one of the previous release's two repairs wakes it (an idle, goalless
 --     parent with a pending child result, or a recovering turn its original
---     quiescence inventory selects, as it does today). At worst one old fire
+--     quiescence inventory still selects: one stranded after the cutover, or
+--     already marked expired or directly paused). At worst one old fire
 --     runs late as the session's own work. Dropping the fires here
 --     instead would need a FORCE-RLS owner window on session_system_updates
 --     and scheduled_task_runs and a SQL copy of
@@ -96,9 +97,12 @@
 -- release's reconciler selects the new inventory, by setting
 -- opengeni.session_work_inventory = 'v2' for its listing transaction. The
 -- previous release calls the same signature without it and gets its exact
--- original candidates (the last branch, unchanged), so its quiescence repair
--- behaves as before while the deployment rolls; its child-result scanner
--- keeps its unchanged inventory too. Each attempt waits at most 300 ms for a
+-- original candidates (the last branch), so its quiescence repair behaves as
+-- before while the deployment rolls, except that it no longer lists a turn
+-- the settlement owns (stranded before the cutover, not directly paused, not
+-- yet marked expired): its wake would postdate the cutover and let the turn
+-- resume. Its child-result scanner keeps its unchanged inventory. Each
+-- attempt waits at most 300 ms for a
 -- lock and retries a busy catalog after a short random pause. Every table the
 -- three selections read already admits the 'wakes' maintenance claim
 -- (1672-1676, 1801-1848, 1955). The cutover function is new and invoker-rights; only
@@ -463,11 +467,27 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
             ORDER BY latest.execution_generation DESC, latest.updated_at DESC, latest.id DESC LIMIT 1
           ) attempt ON true
           LEFT JOIN %1$I.session_workflow_wake_outbox wake ON wake.workspace_id = session.workspace_id AND wake.session_id = session.id
+          LEFT JOIN LATERAL (
+            SELECT session_latest.started_at
+            FROM %1$I.session_turn_attempts session_latest
+            WHERE session_latest.workspace_id = session.workspace_id
+              AND session_latest.session_id = session.id
+            ORDER BY session_latest.started_at DESC, session_latest.id DESC LIMIT 1
+          ) latest ON true
           WHERE turn.status = 'recovering' AND turn.active_attempt_id IS NULL
             AND attempt.state = 'closed' AND attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')
             AND (attempt.quiesced_at IS NULL AND session.status = 'recovering'
               OR attempt.quiesced_at IS NOT NULL AND session.status NOT IN ('failed', 'cancelled'))
             AND attempt.closed_at < now() - interval '2 minutes'
+            -- Except what this release's one-time settlement owns: a turn
+            -- stranded before the cutover, not directly paused and not yet
+            -- marked expired for this execution. Waking it would make its
+            -- wake newer than the cutover, so the settlement would never
+            -- select it and the next wake would resume it. Once marked, both
+            -- releases' claims stop it instead of running it.
+            AND NOT (%3$s AND session.direct_control_state IS DISTINCT FROM 'paused'
+              AND (turn.metadata -> 'workerLossResumeExpired' ->> 'executionGeneration')
+                IS DISTINCT FROM turn.execution_generation::text)
             AND (EXISTS (
               SELECT 1 FROM %1$I.session_attempt_interruptions interruption
               WHERE interruption.workspace_id = session.workspace_id AND interruption.session_id = session.id
