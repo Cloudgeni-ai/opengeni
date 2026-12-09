@@ -2609,7 +2609,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     if (input.existing.action.kind === "agent_turn" && editKind !== "label")
       await assertOwnerlessRunsWithinMemberAllowance(input.db, input.grant, "change");
     if (input.existing.action.kind === "agent_turn" && editKind === "steer")
-      await assertOwnerlessEditWithinEditorPermissions(input.db, input.grant, input.existing.id);
+      await assertOwnerlessEditWithinEditorPermissions(input.db, input.grant, input.existing);
     // Nor gain other options that need a person's own authority. Options it
     // already has stay, so an older ownerless schedule still saves.
     const priorRepositories = new Set(

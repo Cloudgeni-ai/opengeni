@@ -217,17 +217,26 @@ export function workspaceRunCreatorPermissions(grant: AccessGrant): Permission[]
 }
 
 /**
- * Least privilege on later edits too: whoever changes what a schedule nobody
- * owns does (its message, tools, agent or where it runs) steers runs that
- * keep the Opengeni permissions frozen when it was made, so they must hold
- * those permissions themselves. Renaming, pausing or resuming steers nothing.
+ * Least privilege on later edits too: a person, or their agent, who changes
+ * what a schedule made as the workspace does (its message, tools, agent or
+ * where it runs) steers runs that keep the Opengeni permissions frozen when it
+ * was made, so they must hold those permissions themselves. Renaming, pausing
+ * or resuming steers nothing. Schedules keys made, and edits by keys and
+ * services, keep the existing rule: anyone with `scheduled_tasks:manage`.
  */
 export async function assertOwnerlessEditWithinEditorPermissions(
   db: Database,
   grant: AccessGrant,
-  taskId: string,
+  task: { id: string; createdBy?: { subjectId?: string | undefined } | null | undefined },
 ): Promise<void> {
-  const policy = await getScheduledTaskCreatorPolicy(db, grant.workspaceId, taskId);
+  if (task.createdBy?.subjectId !== scheduledTaskWorkspaceRunSubjectId(task.id)) return;
+  if (
+    grant.principalKind === "api_key" ||
+    grant.principalKind === "configured_key" ||
+    grant.principalKind === "service"
+  )
+    return;
+  const policy = await getScheduledTaskCreatorPolicy(db, grant.workspaceId, task.id);
   const runs = policy?.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
   const missing = runs.filter(
     (permission) => !hasPermission(grant.permissions, permission, grant.permissionMode),
