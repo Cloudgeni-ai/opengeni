@@ -35,14 +35,39 @@ function note(index: number, fields: Partial<InboxItem> = {}): InboxItem {
 }
 
 describe("groupInboxNotes", () => {
-  test("a schedule's daily notes from fourteen run chats are one row, newest first", () => {
+  test("a schedule's daily notes from fourteen run chats are one row, in the list's order", () => {
     const daily = Array.from({ length: 14 }, (_, index) => note(index + 1));
     const other = note(0, { sessionId: "research", sessionTitle: "Research", title: "Ready" });
-    const groups = groupInboxNotes([...[...daily].reverse(), other]);
+    const groups = groupInboxNotes([other, ...[...daily].reverse()]);
     expect(groups.map((group) => group.notes.length)).toEqual([1, 14]);
     expect(groups[0]!.latest.id).toBe(other.id);
+    // Inside the row, newest posted first.
     expect(groups[1]!.latest.id).toBe(daily[0]!.id);
     expect(groups[1]!.notes.map((each) => each.id)).toEqual(daily.map((each) => each.id));
+  });
+
+  test("snoozing or reading touches every note, and the newest posted still stands for the row", () => {
+    const later = new Date(base + DAY).toISOString();
+    // The server stamps each attention write: here the older notes were written last.
+    const daily = Array.from({ length: 8 }, (_, index) =>
+      note(index + 1, index >= 6 ? { updatedAt: later } : {}),
+    );
+    const [group] = groupInboxNotes(daily);
+    expect(group!.latest.id).toBe(daily[0]!.id);
+  });
+
+  test("apart keeps otherwise joined notes in separate rows", () => {
+    const soon = "2026-12-09T10:00:00.000Z";
+    const tomorrow = "2026-12-10T07:00:00.000Z";
+    const groups = groupInboxNotes(
+      [
+        note(1, { snoozedUntil: soon }),
+        note(2, { snoozedUntil: tomorrow }),
+        note(3, { snoozedUntil: tomorrow }),
+      ],
+      { apart: (item) => item.snoozedUntil ?? "" },
+    );
+    expect(groups.map((group) => group.notes.length)).toEqual([1, 2]);
   });
 
   test("several notes from one untitled chat join; another untitled chat stays apart", () => {

@@ -47,7 +47,7 @@ function item(index: number, fields: Partial<InboxItem> = {}): InboxItem {
 
 type Update = { dismissed?: true; snoozedUntil?: string | null };
 
-function fixture(items: InboxItem[], options: { refuse?: Set<string> } = {}) {
+function fixture(items: InboxItem[], options: { refuse?: Set<string>; hold?: Promise<void> } = {}) {
   const updates: [string, unknown][] = [];
   let listed = items;
   let reads = 0;
@@ -63,6 +63,7 @@ function fixture(items: InboxItem[], options: { refuse?: Set<string> } = {}) {
       },
       updateInboxItem: async (id: string, update: Update) => {
         updates.push([id, update]);
+        await options.hold;
         if (options.refuse?.has(id)) throw new Error("refused");
         if (update.dismissed) listed = listed.filter((each) => each.id !== id);
         if (update.snoozedUntil !== undefined) {
@@ -199,6 +200,62 @@ test("a row of repeats snoozes as one, waits as one row and comes back as one", 
   }
 });
 
+test("while a row's notes are being snoozed, its menu offers nothing that could race them", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { context, updates } = fixture(daily, { hold });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    await pick(rows(view.container, "From your agents")[0]!, "Snooze for 1 hour");
+    // The first six are in flight; the row already waits under Snoozed.
+    expect(updates).toHaveLength(6);
+    const [snoozed] = rows(view.container, "Snoozed");
+    const trigger = snoozed!.querySelector<HTMLButtonElement>(
+      'button[aria-label^="More actions for"]',
+    )!;
+    await actRun(() => {
+      trigger.dispatchEvent(
+        new PointerEvent("pointerdown", { button: 0, ctrlKey: false, bubbles: true }),
+      );
+    });
+    await settle();
+    const unsnooze = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+      (each) => each.textContent?.trim() === "Unsnooze",
+    );
+    expect(unsnooze?.getAttribute("aria-disabled")).toBe("true");
+    await actRun(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    release();
+    await settle();
+    await settle();
+    expect(updates).toHaveLength(14);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("snoozed notes that come back at different times wait in separate rows", async () => {
+  const soon = new Date(Date.now() + 3_600_000).toISOString();
+  const later = new Date(Date.now() + 2 * DAY).toISOString();
+  const { context } = fixture([
+    item(1, { snoozedUntil: soon }),
+    item(2, { snoozedUntil: later }),
+    item(3, { snoozedUntil: later }),
+  ]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const snoozed = rows(view.container, "Snoozed");
+    expect(snoozed).toHaveLength(2);
+    expect(snoozed.map((row) => row.textContent?.includes("2 notes"))).toEqual([false, true]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a note the server refuses comes back at once, in the same row", async () => {
   const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
   const refused = daily[3]!;
@@ -238,7 +295,7 @@ test("a note shows two lines, and its whole text and facts are one tap away", as
     // Until asked, neither the bullets nor the facts show.
     expect(row!.querySelector("dl")).toBeNull();
     expect(row!.querySelector("li li")).toBeNull();
-    const more = row!.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    const more = row!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
     expect(more?.textContent).toBe("More");
     await actRun(() => more!.click());
     expect(more!.getAttribute("aria-expanded")).toBe("true");
@@ -248,6 +305,72 @@ test("a note shows two lines, and its whole text and facts are one tap away", as
     expect(row!.querySelector('[data-inbox-clamp="2"]')).toBeNull();
   } finally {
     await view.unmount();
+  }
+});
+
+test("a short note's link is one tap away, though its text fits in two lines", async () => {
+  const note = item(1, {
+    sessionTitle: "Reports",
+    body: "[Open report](https://example.com/report)",
+  });
+  const { context } = fixture([note]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.querySelector("a")).toBeNull();
+    const more = row!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
+    expect(more?.textContent).toBe("More");
+    await actRun(() => more!.click());
+    expect(row!.querySelector("a")?.getAttribute("href")).toBe("https://example.com/report");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a long reply opens in place; a short one offers nothing more", async () => {
+  // Happy DOM lays nothing out: a body over 120 characters is taller than its two lines.
+  const heights = {
+    scrollHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight"),
+    clientHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight"),
+  };
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return (this.textContent?.length ?? 0) > 120 ? 120 : 40;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 40,
+  });
+  const long = item(1, {
+    kind: "reply",
+    sessionTitle: "Landing page copy",
+    title: "Landing page copy",
+    body: `Here are three shorter hero lines. ${"I'd pick the second one. ".repeat(8)}`,
+  });
+  const short = item(2, {
+    kind: "reply",
+    sessionTitle: "Q4 board deck",
+    title: "Q4 board deck",
+    body: "I tightened the deck to 12 slides.",
+  });
+  const { context } = fixture([long, short]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [longRow, shortRow] = rows(view.container, "Replies");
+    expect(shortRow!.querySelector('button[aria-label^="More: "]')).toBeNull();
+    const more = longRow!.querySelector<HTMLButtonElement>('button[aria-label^="More: "]');
+    expect(more?.textContent).toBe("More");
+    await actRun(() => more!.click());
+    expect(longRow!.querySelector('[data-inbox-clamp="2"]')).toBeNull();
+    expect(longRow!.textContent).toContain("I'd pick the second one.");
+  } finally {
+    await view.unmount();
+    for (const [name, descriptor] of Object.entries(heights)) {
+      if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[name];
+    }
   }
 });
 

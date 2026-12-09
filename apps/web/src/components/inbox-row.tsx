@@ -66,12 +66,10 @@ export function InboxRow(props: {
   subtitle?: string;
   /** Two lines at most. */
   body?: ReactNode;
-  /** Rich content shown in full (a notification's message and facts). */
-  content?: ReactNode;
   /**
    * The whole note in place of `body`, behind a quiet "More" at the end of
    * the meta line. Offered when `body` is cut, or always when `full` adds
-   * something `body` can't show (an agent's facts).
+   * something `body` can't show (an agent's facts, or a link).
    */
   full?: { content: ReactNode; addsMore: boolean };
   meta: string[];
@@ -155,7 +153,6 @@ export function InboxRow(props: {
               {props.body}
             </div>
           ) : null}
-          {props.content}
           <p className="mt-0.5 flex min-w-0 items-baseline text-xs leading-[18px] text-fg-subtle">
             {props.meta.length > 0 ? (
               <>

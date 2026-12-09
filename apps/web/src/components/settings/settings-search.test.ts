@@ -110,6 +110,33 @@ describe("settings search", () => {
     expect((voice.link.props as { search: unknown }).search).toEqual({ section: "general" });
   });
 
+  test("Inbox settings open at their section, and only for someone with an Inbox", () => {
+    const preferences: SettingsRailSection[] = [
+      {
+        id: "account",
+        label: "You",
+        groups: [
+          {
+            items: [
+              {
+                id: "account:preferences",
+                label: "Preferences",
+                icon: SlidersHorizontalIcon,
+                link: link({ section: "preferences" }),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const inbox = settingsSearchEntries(preferences).find((entry) => entry.label === "Inbox");
+    expect(inbox?.location).toBe("You · Preferences");
+    expect(inbox!.link.props).toMatchObject({ search: { section: "preferences" }, hash: "inbox" });
+    const without = settingsSearchEntries(preferences, true, false);
+    expect(without.map((entry) => entry.label)).not.toContain("Inbox");
+    expect(without.map((entry) => entry.label)).toContain("Preferences");
+  });
+
   test("finds the MCP setup by the words people use for it", () => {
     for (const query of ["mcp", "claude code", "Cursor", "coding agent", "install"]) {
       expect(labels(query)).toContain("Outside agents");

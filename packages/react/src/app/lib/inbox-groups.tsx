@@ -48,23 +48,34 @@ export function inboxNoteGroupKey(item: InboxEntry): string {
   ].join("\u0000");
 }
 
-function newestFirst(a: InboxEntry, b: InboxEntry): number {
-  return b.updatedAt.localeCompare(a.updatedAt) || b.id.localeCompare(a.id);
+/**
+ * Newest posted first. Not `updatedAt`: snoozing, unsnoozing and reading touch
+ * every note of a row, and must not change which one stands for it.
+ */
+function newestPostedFirst(a: InboxEntry, b: InboxEntry): number {
+  return b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
 }
 
-/** `items` as rows, newest row first; a row of one note is a group of one. */
-export function groupInboxNotes(items: readonly InboxEntry[]): InboxNoteGroup[] {
+/**
+ * `items` as rows; a row of one note is a group of one. Rows keep the list's
+ * order: each stands where its first note in `items` does. `apart` keeps
+ * notes that would join apart, for example snoozed notes that return at
+ * different times.
+ */
+export function groupInboxNotes(
+  items: readonly InboxEntry[],
+  options: { apart?: (item: InboxEntry) => string } = {},
+): InboxNoteGroup[] {
   const groups = new Map<string, InboxEntry[]>();
   for (const item of items) {
-    const key = inboxNoteGroupKey(item);
+    const base = inboxNoteGroupKey(item);
+    const key = options.apart ? `${base}\u0000${options.apart(item)}` : base;
     const notes = groups.get(key);
     if (notes) notes.push(item);
     else groups.set(key, [item]);
   }
-  return [...groups]
-    .map(([key, notes]) => {
-      notes.sort(newestFirst);
-      return { key, latest: notes[0]!, notes };
-    })
-    .sort((a, b) => newestFirst(a.latest, b.latest));
+  return [...groups].map(([key, notes]) => {
+    notes.sort(newestPostedFirst);
+    return { key, latest: notes[0]!, notes };
+  });
 }

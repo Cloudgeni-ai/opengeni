@@ -117,10 +117,19 @@ function Spans({ spans }: { spans: NotificationSpan[] }) {
   });
 }
 
+/** True when the message links somewhere: its two-line preview is text only. */
+function hasInlineLink(body: string): boolean {
+  return parseNotificationText(body).some((block) =>
+    (block.kind === "paragraph" ? [block.spans] : block.items).some((spans) =>
+      spans.some((span) => span.kind === "link"),
+    ),
+  );
+}
+
 /**
- * An agent's whole note: its message (short paragraphs and bullets) and the
- * facts it chose to show, as a quiet two-column list. The row shows two lines
- * of it until the person asks for the rest.
+ * An agent's whole note or reply: its message (short paragraphs and bullets)
+ * and the facts it chose to show, as a quiet two-column list. The row shows
+ * two lines of it until the person asks for the rest.
  */
 function NotificationContent({ item }: { item: InboxEntry }) {
   const blocks = parseNotificationText(item.body);
@@ -239,8 +248,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const fromAgents = groupInboxNotes(awake.filter((item) => item.kind === "notification"));
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
-  // Snoozed together, they wait together: the same rows as above.
-  const snoozedRows = groupInboxNotes(snoozed);
+  // Snoozed together, they wait together: the same rows as above, kept apart
+  // when they come back at different times.
+  const snoozedRows = groupInboxNotes(snoozed, { apart: (item) => item.snoozedUntil ?? "" });
   const billingNotifications = useMemo(
     () => (scope === "all" ? allBillingNotifications : []),
     [scope, allBillingNotifications],
@@ -341,8 +351,17 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     />
   );
 
-  const run = async (item: InboxEntry, label: string, action: () => Promise<unknown>) => {
-    setBusy((current) => ({ ...current, [item.id]: label }));
+  /**
+   * Runs `action` for an item, or for every note of a row: each is busy until
+   * it settles, so its row offers nothing that could race it.
+   */
+  const run = async (
+    target: InboxEntry | InboxEntry[],
+    label: string,
+    action: () => Promise<unknown>,
+  ) => {
+    const ids = (Array.isArray(target) ? target : [target]).map((each) => each.id);
+    setBusy((current) => ({ ...current, ...Object.fromEntries(ids.map((id) => [id, label])) }));
     try {
       await action();
       void inbox.refresh();
@@ -351,7 +370,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       void inbox.refresh();
       toast.error(userErrorText(error, "That didn't go through. Try again."));
     } finally {
-      setBusy(({ [item.id]: _done, ...rest }) => rest);
+      setBusy((current) =>
+        Object.fromEntries(Object.entries(current).filter(([id]) => !ids.includes(id))),
+      );
     }
   };
 
@@ -424,7 +445,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if (!latest) return;
     if (notes.length === 1) return dismiss(latest);
     const ids = new Set(notes.map((note) => note.id));
-    void run(latest, "dismiss", async () => {
+    void run(notes, "dismiss", async () => {
       inbox.patchItems((current) => current.filter((candidate) => !ids.has(candidate.id)));
       await updateEach(notes, { dismissed: true });
     });
@@ -436,7 +457,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     if (notes.length === 1) return snooze(latest, until);
     const ids = new Set(notes.map((note) => note.id));
     const snoozedUntil = until ? until.toISOString() : null;
-    void run(latest, "snooze", async () => {
+    void run(notes, "snooze", async () => {
       inbox.patchItems((current) =>
         current.map((candidate) =>
           ids.has(candidate.id) ? { ...candidate, snoozedUntil } : candidate,
@@ -603,8 +624,11 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         subtitle={item.subtitle || undefined}
         body={description(item)}
         full={
-          item.kind === "notification"
-            ? { content: <NotificationContent item={item} />, addsMore: item.facts.length > 0 }
+          item.kind === "notification" || item.kind === "reply"
+            ? {
+                content: <NotificationContent item={item} />,
+                addsMore: item.facts.length > 0 || hasInlineLink(item.body),
+              }
             : undefined
         }
         meta={rowMeta}
@@ -629,23 +653,28 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
                 <DropdownMenuSeparator />
               </>
             ) : null}
+            {/* While a row's notes are being snoozed or dismissed, nothing else may race them. */}
             {isSnoozed(item, now) ? (
-              <DropdownMenuItem onSelect={() => snoozeNotes(notes, null)}>
+              <DropdownMenuItem disabled={pending} onSelect={() => snoozeNotes(notes, null)}>
                 Unsnooze
               </DropdownMenuItem>
             ) : (
               <>
                 <DropdownMenuItem
+                  disabled={pending}
                   onSelect={() => snoozeNotes(notes, new Date(Date.now() + 3_600_000))}
                 >
                   Snooze for 1 hour
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => snoozeNotes(notes, tomorrowMorning())}>
+                <DropdownMenuItem
+                  disabled={pending}
+                  onSelect={() => snoozeNotes(notes, tomorrowMorning())}
+                >
                   Snooze until tomorrow
                 </DropdownMenuItem>
               </>
             )}
-            <DropdownMenuItem onSelect={() => dismissNotes(notes)}>
+            <DropdownMenuItem disabled={pending} onSelect={() => dismissNotes(notes)}>
               {item.kind === "notification" || item.kind === "reply"
                 ? grouped
                   ? `Dismiss all ${notes.length}`
