@@ -264,6 +264,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_scan(a uuid, w 
     RETURNS TABLE(hour timestamp with time zone, session_id uuid, provider text, model text, scheduled_task_id uuid, charged_micros bigint, debits bigint)
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
     AS $$
       WITH debits AS MATERIALIZED(
         -- One branch per kind of scope, so the debit index finds the scope's
@@ -301,33 +302,42 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_scan(a uuid, w 
   -- a fold costs the rows it folds, however long the scope's queue. A SQL
   -- function's plan does not know its arguments, and the queues' statistics
   -- may be stale, so the plan must not depend on estimates. A scope's queue
-  -- rows are read as a row comparison that only the scope index can serve;
+  -- rows are read as a row comparison that only the scope index can serve,
+  -- next to plain equalities on the scope that keep the row estimates small
+  -- (a row comparison alone is estimated at a large share of the queue);
   -- every other read is a per-row LATERAL lookup, kept out of join
   -- reordering by a LIMIT or OFFSET. A queue lookup by call key names only
   -- the key, and a ledger lookup only the account and the source id (the
   -- scope is checked after), so only the key or source index matches all
   -- of its conditions. No two row sets are joined, so no estimate can turn a fold
   -- into a scan of a whole table, of other scopes' backlog, or a nested loop
-  -- over two queue batches.
+  -- over two queue batches. The rollup functions run without JIT: a fold's
+  -- plans are made on every call, and compiling them would cost more than
+  -- the fold.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid, wk uuid, change_through bigint,
     pending_through bigint, lo timestamp with time zone, hi timestamp with time zone)
     RETURNS TABLE(hour timestamp with time zone, session_id uuid, provider text, model text, scheduled_task_id uuid, charged_micros bigint, debits bigint)
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
     AS $$
       WITH changes AS MATERIALIZED(
         SELECT c.id,c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
         FROM opengeni_private.insights_usage_charge_call_changes c
-        WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_through)
+        WHERE c.account_id=a AND c.workspace_id=wk AND(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_through)
       ), moved AS MATERIALIZED(
         -- Keys with folded changes, and the identity they had before them.
-        SELECT DISTINCT ON(c.turn_id,c.source_key) c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
+        -- The key's debit source ids are columns here: under row security an
+        -- expression of the key computed inside the ledger lookup can't be an
+        -- index condition, so the lookup would walk the account's debits.
+        SELECT DISTINCT ON(c.turn_id,c.source_key) c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id,
+          c.turn_id::text||':'||c.source_key AS source_lower,upper(c.turn_id::text)||':'||c.source_key AS source_upper
         FROM changes c ORDER BY c.turn_id,c.source_key,c.id
       ), pending AS MATERIALIZED(
         SELECT p.id,p.hour,p.turn_id,p.source_key,p.metadata_session,p.charged_micros,p.debits
         FROM opengeni_private.insights_usage_charge_pending p
-        WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_through)
+        WHERE p.account_id=a AND p.workspace_key=wk AND(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_through)
       ), deltas AS(
         -- A moved key's debits already in the rollups (its ledger debits
         -- minus every queued row of the key, folded now or later) move from
@@ -348,7 +358,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
             -c.amount_micros AS charged,1::bigint AS n
           FROM(SELECT c.occurred_at,c.metadata,c.amount_micros,c.workspace_id FROM %1$I.credit_ledger_entries c
             WHERE m.source_key<>'' AND c.account_id=a
-              AND c.source_id IN(m.turn_id::text||':'||m.source_key,upper(m.turn_id::text)||':'||m.source_key)
+              AND c.source_id IN(m.source_lower,m.source_upper)
               AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 OFFSET 0) c
           WHERE c.workspace_id=wk
           UNION ALL
@@ -503,14 +513,15 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_facts_%1$s() RE
 
   -- A TRUNCATE of the ledger leaves no charge; one of the calls changes the
   -- attribution of every debit without queueing it, so every scope is
-  -- backfilled again and readers return to the debits until then.
+  -- backfilled again and readers return to the debits until then. Each
+  -- trigger names its table by its argument.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     AS $$
     BEGIN
-      IF TG_TABLE_NAME='credit_ledger_entries' THEN
+      IF TG_ARGV[0]='ledger' THEN
         DELETE FROM opengeni_private.insights_usage_charge_pending;
         DELETE FROM opengeni_private.insights_usage_charge_rollups;
       ELSE
@@ -534,6 +545,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated() RET
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uuid, wk uuid, max_rows integer) RETURNS integer
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
     AS $$
     DECLARE
       w uuid:=nullif(wk,'00000000-0000-0000-0000-000000000000'::uuid);
@@ -551,12 +563,13 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       LOCK TABLE %1$I.model_call_facts, %1$I.credit_ledger_entries IN ACCESS SHARE MODE;
       IF NOT pg_try_advisory_xact_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(a,wk)) THEN RETURN 0; END IF;
       -- Row comparisons, so the scope index is the only one that can serve
-      -- these reads in any plan, whatever the queues' statistics.
+      -- these reads in any plan, whatever the queues' statistics, with plain
+      -- equalities that keep the estimates (and so the plans) small.
       SELECT max(q.id) INTO change_bound FROM(SELECT c.id FROM opengeni_private.insights_usage_charge_call_changes c
-        WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,9223372036854775807)
+        WHERE c.account_id=a AND c.workspace_id=wk AND(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,9223372036854775807)
         ORDER BY c.account_id,c.workspace_id,c.id LIMIT max_rows) q;
       SELECT max(q.id) INTO pending_bound FROM(SELECT p.id FROM opengeni_private.insights_usage_charge_pending p
-        WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,9223372036854775807)
+        WHERE p.account_id=a AND p.workspace_key=wk AND(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,9223372036854775807)
         ORDER BY p.account_id,p.workspace_key,p.id LIMIT max_rows) q;
       change_bound:=coalesce(change_bound,0);
       pending_bound:=coalesce(pending_bound,0);
@@ -566,9 +579,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       WITH unfolded AS MATERIALIZED(
           SELECT * FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,wk,change_bound,pending_bound,'-infinity','infinity')),
         pending_done AS(DELETE FROM opengeni_private.insights_usage_charge_pending p
-          WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_bound) RETURNING 1),
+          WHERE p.account_id=a AND p.workspace_key=wk AND(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_bound) RETURNING 1),
         changes_done AS(DELETE FROM opengeni_private.insights_usage_charge_call_changes c
-          WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_bound) RETURNING 1)
+          WHERE c.account_id=a AND c.workspace_id=wk AND(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_bound) RETURNING 1)
       SELECT(SELECT coalesce(array_agg(ROW(a,w,u.hour,u.session_id,u.provider,u.model,u.scheduled_task_id,
             u.charged_micros,u.debits)::opengeni_private.insights_usage_charge_rollups),'{}') FROM unfolded u),
         (SELECT count(*) FROM pending_done),(SELECT count(*) FROM changes_done)
@@ -603,6 +616,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
     RETURNS timestamp with time zone
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
     AS $$
     DECLARE
       wk uuid:=coalesce(w,'00000000-0000-0000-0000-000000000000'::uuid);
@@ -716,6 +730,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
 CREATE FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(max_rows integer, backfill boolean) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+    SET jit TO 'off'
     AS $$
     DECLARE
       nil constant uuid:='00000000-0000-0000-0000-000000000000';
@@ -854,7 +869,7 @@ CREATE TRIGGER insights_usage_charge_update AFTER UPDATE ON model_call_facts
   REFERENCING OLD TABLE AS removed NEW TABLE AS added
   FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_facts_update();
 CREATE TRIGGER insights_usage_charge_truncate AFTER TRUNCATE ON model_call_facts
-  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated();
+  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated('calls');
 CREATE TRIGGER insights_usage_charge_insert AFTER INSERT ON credit_ledger_entries
   REFERENCING NEW TABLE AS added
   FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_ledger_insert();
@@ -865,7 +880,7 @@ CREATE TRIGGER insights_usage_charge_update AFTER UPDATE ON credit_ledger_entrie
   REFERENCING OLD TABLE AS removed NEW TABLE AS added
   FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_ledger_update();
 CREATE TRIGGER insights_usage_charge_truncate AFTER TRUNCATE ON credit_ledger_entries
-  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated();
+  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated('ledger');
 
 -- Under the trigger locks: every scope that can have earlier debits
 -- (managed_accounts and workspaces have no forced row security).
