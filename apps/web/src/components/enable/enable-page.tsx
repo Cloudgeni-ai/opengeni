@@ -525,7 +525,7 @@ function AgentEnable({
             ? "Connect GitHub to choose them."
             : (context.githubRepos?.length ?? 0) + repositories.length === 0
               ? "GitHub shares no repositories with Opengeni yet."
-              : "Every chat and run opens them.",
+              : "Every new chat and run opens them.",
         }}
         facts={facts}
         wontDoWithoutAsking={template?.setup?.wontDoWithoutAsking ?? []}

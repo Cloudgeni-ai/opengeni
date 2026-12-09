@@ -81,7 +81,7 @@ describe("agents in the browser", () => {
       await page.getByRole("option", { name }).click();
       await section.locator(`[data-agent-repository='${name}']`).waitFor();
     }
-    await section.getByText("Every chat and run opens these.", { exact: false }).waitFor();
+    await section.getByText("Every new chat and run opens these.", { exact: false }).waitFor();
     await section.getByRole("button", { name: "Remove acme/api" }).click();
     await section.locator("[data-agent-repository='acme/api']").waitFor({ state: "detached" });
     expect(await section.locator("[data-agent-repository]").count()).toBe(1);

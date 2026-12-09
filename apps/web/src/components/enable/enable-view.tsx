@@ -316,7 +316,7 @@ export function EnableView(props: EnableViewProps) {
                       </MetaChip>
                     </span>
                   }
-                  description={repositories?.note ?? "Every chat and run opens them."}
+                  description={repositories?.note ?? "Every new chat and run opens them."}
                   control={repositories?.picker ?? undefined}
                 />
               ) : null}
