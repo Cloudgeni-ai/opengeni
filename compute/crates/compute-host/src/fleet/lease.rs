@@ -719,7 +719,9 @@ fn capacity(status: &HostStatus, info: &HostInfo, image: &str, guest: Option<&st
         ready: status
             .templates
             .iter()
-            .filter(|template| template.ready > 0)
+            // The service asks for clones by image and size only, which a
+            // sandbox of another disk class could not claim.
+            .filter(|template| template.ready > 0 && !template.scratch_disk)
             .map(|template| ReadyClones {
                 image: image.to_owned(),
                 vcpus: u32::from(template.vcpus),

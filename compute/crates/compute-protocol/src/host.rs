@@ -1232,6 +1232,10 @@ pub struct TemplateStatus {
     /// The image its sandboxes start as; omitted, the host's base image.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<ImageId>,
+    /// Its sandboxes' disks offer their guests no flush
+    /// ([`SandboxConfig::scratch_disk`]); omitted, they pass them on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scratch_disk: bool,
     pub state: TemplateState,
     /// Ready sandboxes of the shape: restored, warm and paused, waiting
     /// for a create to claim one.

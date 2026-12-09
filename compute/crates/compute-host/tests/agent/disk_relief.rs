@@ -21,11 +21,7 @@ use super::{Delays, Fake, Lab, NEVER, id};
 const PLENTY: u64 = 1 << 50;
 
 /// The shape of the template the host keeps, when it keeps one.
-const SHAPE: Shape = Shape {
-    image: None,
-    vcpus: 1,
-    memory_mib: 256,
-};
+const SHAPE: Shape = Shape::new(1, 256);
 
 struct Host {
     handle: Handle,
