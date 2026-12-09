@@ -27,11 +27,14 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import {
+  claimSessionWorkForAttempt,
   createDb,
   createOrganizationApiKey,
+  createSession,
   getScheduledTaskCreatorPolicy,
   getScheduledTaskPersonalResourceAuthoritySubject,
   getScheduledTaskRevisionAuthoritySubject,
+  initializeSessionStartAtomically,
   setMemberAllowance,
   setWorkspaceAllowance,
   type DbClient,
@@ -158,6 +161,59 @@ function request(extra: Record<string, unknown> = {}, agentConfig: Record<string
     runAs: "workspace",
     ...extra,
   });
+}
+
+/** The grant a person's agent calls with: it names the worker, not the person. */
+async function agentOf(workspace: Fixture, subjectId: string): Promise<AccessGrantAuthorization> {
+  const session = await createSession(client.db, {
+    accountId: workspace.accountId,
+    workspaceId: workspace.workspaceId,
+    initialMessage: "Look after the team's automations",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: settings().openaiModel,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    firstPartyMcpPermissions: MEMBER_PERMISSIONS,
+    createdBy: { kind: "subject", subjectId, label: subjectId },
+    createdByContext: {},
+  });
+  const started = await initializeSessionStartAtomically(client.db, {
+    accountId: workspace.accountId,
+    workspaceId: workspace.workspaceId,
+    sessionId: session.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+    goal: null,
+  });
+  if (!started.turn) throw new Error("test session did not create an initial turn");
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, workspace.workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error("test attempt was not claimed");
+  return signedIn(
+    workspace,
+    "worker:first-party-mcp",
+    { canonicalManagedHumanSession: false },
+    {
+      subjectLabel: "Opengeni worker",
+      principalKind: "agent_attempt",
+      metadata: {
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        attemptId,
+        executionGeneration: claimed.turn.executionGeneration,
+      },
+    },
+  );
 }
 
 function create(authorization: AccessGrantAuthorization, payload: CreateScheduledTaskRequest) {
@@ -456,7 +512,7 @@ describe("Runs as: The workspace", () => {
     await expectHttpError(
       update(fuller, { agentConfig: { ...fuller.agentConfig, prompt: "Read every secret" } }),
       403,
-      "permissions you don't have",
+      "you don't have permission to",
     );
     const paused = await updateScheduledTaskForApi(
       client.db,
@@ -565,6 +621,55 @@ describe("Runs as: The workspace", () => {
       422,
       "can't run a schedule that runs as the workspace",
     );
+
+    // Their agent is held to their allowance too, though its grant names
+    // the worker rather than them.
+    const cappedAgent = await agentOf(workspace, workspace.person);
+    await expectHttpError(
+      triggerScheduledTaskForGrant(client.db, cappedAgent.grant, workflowClient, {
+        task: byMember,
+        agentRunUsageIdempotencyKey: `agent-run-now-${byMember.id}`,
+        triggerWorkflowId: `agent-run-now-${byMember.id}`,
+        initiator: { kind: "subject", subjectId: workspace.person },
+      }),
+      422,
+      "can't run a schedule that runs as the workspace",
+    );
+
+    // An agent of someone without a ceiling may change it, and the schedule
+    // stays under its own service subject, so its runs are still admitted.
+    const memberAgent = await agentOf(workspace, workspace.member);
+    const current = (await create(
+      signedIn(workspace, workspace.member),
+      request(),
+    )) as ScheduledTask;
+    const byAgent = await updateScheduledTaskForApi(
+      client.db,
+      memberAgent.grant,
+      current.id,
+      await validatedScheduledTaskUpdate({
+        settings: settings(),
+        db: client.db,
+        objectStorage: null,
+        grant: memberAgent.grant,
+        authorization: memberAgent,
+        existing: current,
+        toolsProvided: false,
+        payload: UpdateScheduledTaskRequest.parse({
+          agentConfig: { ...current.agentConfig, prompt: "Check the staging account" },
+        }),
+      }),
+    );
+    expect(byAgent.agentConfig.prompt).toBe("Check the staging account");
+    expect(byAgent.ownerSubjectId).toBeNull();
+    expect(
+      await getScheduledTaskRevisionAuthoritySubject(client.db, {
+        accountId: byAgent.accountId,
+        workspaceId: byAgent.workspaceId,
+        taskId: byAgent.id,
+        taskAuthorityRevision: byAgent.authorityRevision,
+      }),
+    ).toBeNull();
   }, 60_000);
 
   test("an organization key's schedule is ownerless already; the choice changes nothing", async () => {

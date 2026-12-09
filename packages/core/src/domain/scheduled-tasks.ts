@@ -2670,12 +2670,15 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     };
   }
   Object.assign(update, scheduledTaskAuthorityUpdateForGrant(input.grant, input.existing));
-  const linkCapture = prepareExternalLinkTaskAdmission(
-    // A schedule nobody owns carries no editor's linked-account authority, so
-    // revoking one person's link never stops it.
-    input.existing.ownerSubjectId === null ? undefined : input.authorization,
-    scheduledTaskInitiatorForGrant(input.grant).actor,
-  );
+  // A schedule nobody owns carries no editor's (or their agent's)
+  // linked-account authority, so revoking one person's link never stops it.
+  const linkCapture =
+    input.existing.ownerSubjectId === null
+      ? undefined
+      : prepareExternalLinkTaskAdmission(
+          input.authorization,
+          scheduledTaskInitiatorForGrant(input.grant).actor,
+        );
   if (linkCapture) update.captureLinkAuthority = linkCapture;
   if (update.clonePersonalResourceAuthorityFromRevision !== undefined) {
     update.refreshPersonalResourceAuthority = false;

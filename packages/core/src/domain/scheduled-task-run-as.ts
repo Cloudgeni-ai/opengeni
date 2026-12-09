@@ -33,6 +33,7 @@ import {
   type AccessGrantAuthorization,
 } from "../access";
 import { personalConnectionDelegationSourceForGrant } from "./personal-connection-delegations";
+import { scheduledTaskViewerSubjectForGrant } from "./scheduled-task-audience";
 
 /**
  * A signed-in person: the canonical managed cookie session (or a verified
@@ -124,8 +125,9 @@ export async function assertWorkspaceRunAllowedHere(
 /**
  * Runs nobody owns are counted only against the workspace's allowance, so a
  * member whose own allowance an admin limits can't make, change, turn back on
- * or run one; that would step around their allowance. Workspace admins can
- * change their own allowance, so theirs doesn't stop them.
+ * or run one, nor can their agents; that would step around their allowance.
+ * Workspace admins can change their own allowance, so theirs doesn't stop
+ * them. Keys and services have no member allowance.
  */
 export async function assertOwnerlessRunsWithinMemberAllowance(
   db: Database,
@@ -133,13 +135,16 @@ export async function assertOwnerlessRunsWithinMemberAllowance(
   verb: "make" | "change" | "run",
 ): Promise<void> {
   if (hasPermission(grant.permissions, "workspace:admin", grant.permissionMode)) return;
+  // An agent's grant names the worker, not the person it acts for.
+  const person = await scheduledTaskViewerSubjectForGrant(db, grant);
+  if (!person) return;
   const usage = await getWorkspaceUsage(db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
-    subjectId: grant.subjectId,
+    subjectId: person,
     limit: 1,
   });
-  if (usage.members.some((member) => member.subjectId === grant.subjectId && member.limit !== null))
+  if (usage.members.some((member) => member.subjectId === person && member.limit !== null))
     throw new HTTPException(422, {
       message: `Your usage allowance applies to everything you run, so you can't ${verb} ${WORKSPACE_RUN.charAt(0).toLowerCase()}${WORKSPACE_RUN.slice(1)}. Ask a workspace admin.`,
     });
@@ -230,20 +235,17 @@ export async function assertOwnerlessEditWithinEditorPermissions(
   task: { id: string; createdBy?: { subjectId?: string | undefined } | null | undefined },
 ): Promise<void> {
   if (task.createdBy?.subjectId !== scheduledTaskWorkspaceRunSubjectId(task.id)) return;
-  if (
-    grant.principalKind === "api_key" ||
-    grant.principalKind === "configured_key" ||
-    grant.principalKind === "service"
-  )
-    return;
+  // Keys and services, which act for no person, keep the existing rule. An
+  // agent's permissions are at most its person's.
+  if (!(await scheduledTaskViewerSubjectForGrant(db, grant))) return;
   const policy = await getScheduledTaskCreatorPolicy(db, grant.workspaceId, task.id);
   const runs = policy?.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
-  const missing = runs.filter(
+  const missing = runs.some(
     (permission) => !hasPermission(grant.permissions, permission, grant.permissionMode),
   );
-  if (missing.length > 0)
+  if (missing)
     throw new HTTPException(403, {
-      message: `${WORKSPACE_RUN} can use permissions you don't have (${missing.join(", ")}), so you can't change what it does. Ask someone who has them.`,
+      message: `${WORKSPACE_RUN} can do things you don't have permission to do, so you can't change what it does. Ask a workspace admin.`,
     });
 }
 
