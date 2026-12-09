@@ -635,7 +635,7 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
   });
 
-  test("a thread's push queued later is newer even when its transaction started first", async () => {
+  test("a thread's push queued later is newer, whatever its transaction start or the clock says", async () => {
     if (!client) return;
     const owner = await person("push-order");
     const task = await schedule(owner, "new_session_per_run");
@@ -643,12 +643,19 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     await note(owner, first.chat.id, first.turnId, { key: "r", title: "Deploys OK" });
     const second = await run(owner, task.id, "b");
     await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy failed: api" });
-    // B's transaction began before A's (it waited on a lock), so its row's
-    // `created_at` is the earlier one; the order it was queued in still wins.
+    // B's transaction began before A's (it waited on a lock), or the clock
+    // went back: its row's `created_at` is the earlier one. The order it was
+    // queued in, from a sequence, still wins.
     await owned!.admin`
       update opengeni_private.native_push_deliveries
       set created_at = created_at - interval '1 minute'
       where auth_session_id = ${owner.authSessionId} and payload->>'title' = 'Deploy failed: api'`;
+    const orders = await owned!.admin<Array<{ title: string; order: string }>>`
+      select payload->>'title' as title, payload->>'threadOrder' as order
+      from opengeni_private.native_push_deliveries
+      where auth_session_id = ${owner.authSessionId} order by (payload->>'threadOrder')::bigint`;
+    expect(orders.map((row) => row.title)).toEqual(["Deploys OK", "Deploy failed: api"]);
+    expect(orders.every((row) => /^[1-9][0-9]*$/.test(row.order))).toBe(true);
     expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: api"]);
   });
 
@@ -667,8 +674,33 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect(a.mine.map((push) => push.title)).toEqual(["Deploys OK"]);
     const second = await run(owner, task.id, "b");
     await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy failed: api" });
-    // Another replica leaves B until A's send settles.
-    expect((await claimDue(owner)).mine).toEqual([]);
+    // Another replica leaves B until A's send settles, and wakes the pumps
+    // for when B is due again.
+    const wakes: string[] = [];
+    const listener = postgres(owned!.adminUrl, { max: 1 });
+    try {
+      await listener.listen("opengeni_queue_wakes", (payload) => wakes.push(payload));
+      expect((await claimDue(owner)).mine).toEqual([]);
+      for (let attempt = 0; attempt < 40 && wakes.length === 0; attempt += 1) await Bun.sleep(25);
+    } finally {
+      await listener.end();
+    }
+    expect(wakes.map((wake) => JSON.parse(wake))).toContainEqual({ queue: "native_push", in: 1000 });
+    // A send whose lease ran out (the dispatcher has given up on it) holds nothing.
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries set claimed_until = now() - interval '1 second'
+      where id = ${a.mine[0]!.id}`;
+    await due();
+    const afterLease = await claimDue(owner);
+    expect(afterLease.mine.map((push) => push.title)).toEqual(["Deploy failed: api"]);
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries
+      set claimed_until = now() + interval '1 minute', claim_id = ${a.claimId}
+      where id = ${a.mine[0]!.id}`;
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries
+      set claimed_until = null, claim_id = null, next_attempt_at = now() - interval '1 second'
+      where id = ${afterLease.mine[0]!.id}`;
     // A fails for now: B goes, and A's retry is then dropped.
     await settle(a.claimId, a.mine[0]!.id, "retry");
     await due();

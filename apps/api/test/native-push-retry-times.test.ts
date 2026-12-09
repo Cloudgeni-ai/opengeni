@@ -86,3 +86,26 @@ test("a batch with nothing to retry reports no due time", async () => {
   });
   expect(result.retryAts).toEqual([]);
 });
+
+test("each send gets a deadline before its claim's lease ends (1938)", async () => {
+  spies.push(
+    spyOn(db, "claimNativePushDeliveries").mockResolvedValue([delivery(1, 0)]),
+    spyOn(db, "settleNativePushDelivery").mockResolvedValue(undefined as never),
+  );
+  const deadlines: Array<number | undefined> = [];
+  const before = Date.now();
+  await drainNativePushDeliveries({
+    db: {} as Database,
+    settings: testSettings(),
+    senders: {
+      android: async (_push, options) => {
+        deadlines.push(options?.deadline);
+        return { outcome: "delivered" };
+      },
+    },
+  });
+  // The lease is 60 s; the send must be over at least 10 s before it ends.
+  expect(deadlines).toHaveLength(1);
+  expect(deadlines[0]!).toBeGreaterThanOrEqual(before + 50_000);
+  expect(deadlines[0]!).toBeLessThanOrEqual(Date.now() + 50_000);
+});

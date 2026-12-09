@@ -22,12 +22,12 @@
 -- that repeats the title and message of a replaced note the person has not
 -- read alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
--- schedule, and its `threadOrder` (the time it was queued, under the thread
--- lock). A thread's push still waiting to be sent (or retried) is dropped
--- once a later one for the same phone exists, and only one of a thread's
--- pushes to a phone is sent at a time, so an older alert never replaces the
--- newer one on the phone (`claim_native_push_deliveries_v2`). The replaced
--- notes stay in their chats, and
+-- schedule, and its `threadOrder` (from a new sequence, taken under the
+-- thread lock). A thread's push still waiting to be sent (or retried) is
+-- dropped once a later one for the same phone exists, and only one of a
+-- thread's pushes to a phone is sent at a time, so an older alert never
+-- replaces the newer one on the phone (`claim_native_push_deliveries_v2`).
+-- The replaced notes stay in their chats, and
 -- `list_inbox_items_v3` lists them on the current note as a `{thread}`
 -- element of its choices (the 1113 pattern: same signature and grants;
 -- older readers keep only `{id, label}` choices).
@@ -44,6 +44,13 @@
 -- before this migration, serves the list's earlier notes.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
+
+-- The order a thread's pushes were queued in: taken under the thread lock,
+-- so it follows the order the thread's notes opened in, whatever the clock
+-- or a transaction's start time says. CACHE 1 hands values out in order
+-- across sessions. New, so the previous release never reads it.
+CREATE SEQUENCE opengeni_private.native_push_thread_order_seq AS bigint CACHE 1;
+REVOKE ALL ON SEQUENCE opengeni_private.native_push_thread_order_seq FROM PUBLIC;
 
 -- Rows written from here on are thread-aware; rows the previous writer added
 -- after 1936 stay null with older ones, so the catch-up below still sees them.
@@ -697,10 +704,8 @@ BEGIN
             'sequence', CASE WHEN v_target = v_recipient OR coalesce(v_shared, false)
               THEN NEW.sequence END,
             'collapseKey', v_thread,
-            -- Taken under the thread lock, so it follows the order the
-            -- thread's notes opened in (a transaction's start time may not).
             'threadOrder', CASE WHEN v_thread IS NOT NULL
-              THEN extract(epoch FROM clock_timestamp()) END)),
+              THEN nextval('opengeni_private.native_push_thread_order_seq') END)),
           v_target,
           -- Another member's private session would not open for them.
           v_target = v_recipient OR coalesce(v_shared, false));
@@ -790,8 +795,10 @@ $list$;
 -- - A due push is dropped (failed, `superseded`) when a later push for the
 --   same thread and phone exists (by `threadOrder`), delivered or not.
 -- - It waits while another of the thread's pushes to that phone is being
---   sent (claimed and unsettled), and is decided again a second later, so
---   waiting pushes don't take the batch's places.
+--   sent (claimed, its lease not expired; the dispatcher gives up on a send
+--   before its lease ends), and is decided again a second later, when a
+--   queue hint wakes the pumps, so waiting pushes don't take the batch's
+--   places.
 -- - One claimer decides a thread's pushes to a phone at a time (a
 --   transaction advisory lock; another claimer leaves them for its next
 --   pass), and decides after taking it, with a fresh snapshot, so it sees
@@ -806,6 +813,9 @@ CREATE OR REPLACE FUNCTION opengeni_private.claim_native_push_deliveries_v2(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $claim$
 DECLARE
   v_picked uuid[];
+  v_kept uuid[] := '{}';
+  v_row record;
+  v_waiting integer;
 BEGIN
   IF p_claim_id IS NULL THEN
     RAISE EXCEPTION 'native push claim id is required' USING ERRCODE = '22023';
@@ -820,14 +830,18 @@ BEGIN
     LIMIT greatest(1, least(p_limit, 100))
     FOR UPDATE SKIP LOCKED
   ) picked;
-  -- A thread's pushes to a phone that another claimer is deciding wait.
-  SELECT coalesce(array_agg(delivery.id), '{}') INTO v_picked
-  FROM opengeni_private.native_push_deliveries delivery
-  WHERE delivery.id = ANY (v_picked)
-    AND CASE WHEN delivery.payload->>'collapseKey' IS NULL THEN true
-      ELSE pg_try_advisory_xact_lock(hashtextextended(
-        'native-push-thread:' || delivery.auth_session_id || ':'
-          || (delivery.payload->>'collapseKey'), 0)) END;
+  -- A thread's pushes to a phone that another claimer is deciding wait. A
+  -- loop over the picked rows, so only their threads are ever locked.
+  FOR v_row IN
+    SELECT delivery.id, delivery.auth_session_id, delivery.payload->>'collapseKey' AS thread
+    FROM opengeni_private.native_push_deliveries delivery
+    WHERE delivery.id = ANY (v_picked)
+  LOOP
+    IF v_row.thread IS NULL OR pg_try_advisory_xact_lock(hashtextextended(
+        'native-push-thread:' || v_row.auth_session_id || ':' || v_row.thread, 0)) THEN
+      v_kept := v_kept || v_row.id;
+    END IF;
+  END LOOP;
   RETURN QUERY
   WITH picked AS (
     SELECT delivery.id,
@@ -837,10 +851,8 @@ BEGIN
           WHERE newer.auth_session_id = delivery.auth_session_id
             AND newer.payload->>'collapseKey' = delivery.payload->>'collapseKey'
             AND newer.failed_at IS NULL
-            AND coalesce((newer.payload->>'threadOrder')::numeric,
-                extract(epoch FROM newer.created_at))
-              > coalesce((delivery.payload->>'threadOrder')::numeric,
-                extract(epoch FROM delivery.created_at))
+            AND (newer.payload->>'threadOrder')::bigint
+              > (delivery.payload->>'threadOrder')::bigint
         ) THEN 'drop'
         WHEN EXISTS (
           SELECT 1 FROM opengeni_private.native_push_deliveries sending
@@ -852,7 +864,7 @@ BEGIN
         ) THEN 'wait'
         ELSE 'claim' END AS decision
     FROM opengeni_private.native_push_deliveries delivery
-    WHERE delivery.id = ANY (v_picked)
+    WHERE delivery.id = ANY (v_kept)
   ), dropped AS (
     UPDATE opengeni_private.native_push_deliveries delivery SET
       failed_at = now(),
@@ -877,6 +889,18 @@ BEGIN
   FROM claimed
   JOIN opengeni_private.native_push_devices device
     ON device.auth_session_id = claimed.auth_session_id;
+  -- Waiting pushes (kept, neither claimed nor dropped) are due again in a
+  -- second: hint the pumps then (1714), which otherwise back off toward
+  -- their idle cap after a pass that claims nothing.
+  SELECT count(*) INTO v_waiting
+  FROM opengeni_private.native_push_deliveries delivery
+  WHERE delivery.id = ANY (v_kept)
+    AND delivery.claim_id IS DISTINCT FROM p_claim_id
+    AND delivery.failed_at IS NULL AND delivery.delivered_at IS NULL;
+  IF v_waiting > 0 THEN
+    PERFORM pg_notify('opengeni_queue_wakes',
+      json_build_object('queue', 'native_push', 'in', 1000)::text);
+  END IF;
 END
 $claim$;
 

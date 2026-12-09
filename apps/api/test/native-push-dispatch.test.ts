@@ -416,6 +416,27 @@ describe("FCM sender", () => {
         .outcome,
     ).toBe("failed");
   });
+
+  test("a send never starts after its lease, even when the token exchange ran long (1938)", async () => {
+    const { calls, fetcher } = fakeFetch(200);
+    // Out of time before anything starts: nothing is sent.
+    const late = createFcmSender({ serviceAccountJson, fetch: fetcher });
+    expect((await late(delivery(), { deadline: Date.now() - 1 })).outcome).toBe("retry");
+    expect(calls).toHaveLength(0);
+    // The token exchange answers after the deadline: the message isn't sent.
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes("oauth2")) await held;
+      return await fetcher(input, init);
+    }) as typeof fetch;
+    const send = createFcmSender({ serviceAccountJson, fetch: slow });
+    const pending = send(delivery(), { deadline: Date.now() + 50 });
+    await Bun.sleep(80);
+    release();
+    expect((await pending).outcome).toBe("retry");
+    expect(calls.filter((call) => call.url.includes("messages:send"))).toHaveLength(0);
+  });
 });
 
 describe("native app sign-in helpers", () => {
