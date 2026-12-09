@@ -151,7 +151,7 @@ export type OrganizationMemberCapabilities = {
 
 /**
  * Mirrors the membership command's owner/admin/member transition authority
- * (migration 0263; since 1922 an admin can also make a member an admin). An
+ * (migration 0263; since 1945 an admin can also make a member an admin). An
  * admin acts only on members, so they cannot undo an admin they made.
  */
 export function organizationMemberCapabilities(

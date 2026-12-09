@@ -721,7 +721,7 @@ managed-human administration plane without making organization membership a
 workspace grant. Owners may invite a human as owner, administrator, or member.
 Administrators may invite a member or another administrator, change a member's
 role to administrator, and revoke a pending member or administrator invitation
-(migration 1922). Making someone an owner stays owner-only, and an
+(migration 1945). Making someone an owner stays owner-only, and an
 administrator still acts only on members: they cannot change, suspend, or
 remove another administrator or an owner, so only an owner can take the
 administrator role away again. A new invitation replaces the pending ones for

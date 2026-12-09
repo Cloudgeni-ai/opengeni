@@ -323,7 +323,7 @@ describe("organization admins administer the organization", () => {
     // An admin cannot make anyone an owner; PostgreSQL refuses without revealing why.
     expect((await changeRole(admin, "owner")).status).toBe(409);
     expect((await revision()).role).toBe("member");
-    // An admin makes a member an admin (migration 1922), but cannot take it
+    // An admin makes a member an admin (migration 1945), but cannot take it
     // back: the person is now an admin, and only an owner acts on admins.
     expect((await changeRole(admin, "admin")).status).toBe(200);
     expect((await revision()).role).toBe("admin");

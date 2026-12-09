@@ -1,5 +1,5 @@
 /**
- * Migration 1922: an organization admin can make another person an admin (by
+ * Migration 1945: an organization admin can make another person an admin (by
  * invitation or by changing a member's role) and revoke a pending admin
  * invitation. Owners stay owner-made, an admin still cannot act on a person
  * who is already an admin or owner, and an admin's new invitation never
