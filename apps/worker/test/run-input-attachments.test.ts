@@ -1816,6 +1816,45 @@ describe("pasted text", () => {
     expect(partTexts(after[1]).at(-1)).toContain("[End of pasted text]");
   });
 
+  test("across the history the newest pastes are held, up to four message budgets, read a few at a time", async () => {
+    // Ten messages, each paste fitting its own message, that together pass
+    // four message budgets (eight pastes here): the oldest keep their receipt.
+    const pastes = Array.from({ length: 10 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000005${String(at).padStart(2, "0")}`,
+    }));
+    const history = pastes.map((asset, at) => ({
+      ...user(`Paste ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+    }));
+    const reads: string[] = [];
+    let reading = 0;
+    let mostAtOnce = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      {
+        supportsImageInput: true,
+        inputFileMediaTypes: [],
+        pastedTextBudgetBytes: bytes.length * 2,
+      },
+      async (asset) => {
+        reads.push(asset.id);
+        reading += 1;
+        mostAtOnce = Math.max(mostAtOnce, reading);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        reading -= 1;
+        return bytes;
+      },
+      async () => pastes,
+    )(history);
+    const last = projected.map((item) => partTexts(item).at(-1) ?? "");
+    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+      true,
+    );
+    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
+    expect(mostAtOnce).toBe(4);
+  });
+
   test("a message's pastes share its budget in order, each repeat counted", async () => {
     let reads = 0;
     const twice = {

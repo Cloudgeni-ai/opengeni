@@ -45,6 +45,7 @@ import {
   type HistoryProviderApi,
   type OpenGeniRuntime,
 } from "@opengeni/runtime";
+import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
 import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
@@ -298,6 +299,17 @@ const PASTED_TEXT_BYTES_PER_TOKEN = 3;
 const PASTED_TEXT_SHARE_OF_INPUT = 0.5;
 // Used only when neither the model nor the run settings name a context budget.
 const FALLBACK_INPUT_TOKENS = 1_000_000;
+/**
+ * Pasted text a turn holds across its whole history, newest message first.
+ * Four message budgets are twice the turn's input at three bytes a token, so
+ * anything past it could never be sent in full anyway; older pastes past it
+ * keep their file receipt instead of all being read into memory at once (for
+ * example after a switch to a model with a larger window). Never more than
+ * retained images may use.
+ */
+const PASTED_TEXT_HISTORY_BUDGETS = 4;
+// Pasted texts read from storage at once.
+const PASTED_TEXT_READ_CONCURRENCY = 4;
 
 /**
  * How many bytes of pasted text a turn shows in full, given the tokens its
@@ -776,6 +788,10 @@ export function createModelHistoryAttachmentProjector(
   // Each pasted text is read once per turn; null keeps its file reference.
   const pastedTextById = new Map<string, string | null>();
   const pastedBudget = policy.pastedTextBudgetBytes ?? pastedTextBudgetBytes(undefined);
+  const pastedHistoryBudget = Math.min(
+    MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
+    pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
+  );
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -825,8 +841,8 @@ export function createModelHistoryAttachmentProjector(
     // older paste never hides a new one. History as a whole is measured with
     // the text inlined, so compaction still sees what is sent.
     const pastedTooLong = new Set<string>();
-    const pastedToShow = new Map<string, FileAsset>();
     const occurrence = (index: number, refIndex: number) => `${index}:${refIndex}`;
+    const pastedFits: Array<{ key: string; file: FileAsset }> = [];
     for (const [index, refs] of refsByIndex) {
       if (items[index]![MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
       let messageBytes = 0;
@@ -838,8 +854,26 @@ export function createModelHistoryAttachmentProjector(
           return;
         }
         messageBytes += file.sizeBytes;
-        pastedToShow.set(file.id, file);
+        pastedFits.push({ key: occurrence(index, refIndex), file });
       });
+    }
+    // Across the history, newest first, the texts held stay within
+    // `pastedHistoryBudget`; older pastes past it keep their file receipt.
+    // The newest message's pastes always fit, as one message budget is less.
+    const pastedToShow = new Map<string, FileAsset>();
+    let historyBytes = 0;
+    for (const { key, file } of [...pastedFits].reverse()) {
+      if (pastedToShow.has(file.id)) continue;
+      if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
+        pastedTooLong.add(key);
+        continue;
+      }
+      historyBytes += file.sizeBytes;
+      pastedToShow.set(file.id, file);
+    }
+    // Texts this projection no longer shows are not held for the turn.
+    for (const id of pastedTextById.keys()) {
+      if (!pastedToShow.has(id)) pastedTextById.delete(id);
     }
 
     if (readFileBytes) {
@@ -911,8 +945,10 @@ export function createModelHistoryAttachmentProjector(
       // A pasted text reaches every model as text in its message, like typed
       // text, whatever the model's image or file support.
       const pasted = [...pastedToShow.values()].filter((file) => !pastedTextById.has(file.id));
-      const pastedTexts = await Promise.all(
-        pasted.map(async (file) => await readPastedText(file, readFileBytes)),
+      const pastedTexts = await mapConcurrently(
+        pasted,
+        PASTED_TEXT_READ_CONCURRENCY,
+        async (file) => await readPastedText(file, readFileBytes),
       );
       pasted.forEach((file, index) => pastedTextById.set(file.id, pastedTexts[index] ?? null));
     }
