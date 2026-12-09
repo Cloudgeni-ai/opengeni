@@ -677,7 +677,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         (routine) =>
           routine.name === "site_session_cancellation_capability_active(uuid, uuid, uuid, uuid)",
       )?.configuration,
-    ).toContain("search_path=pg_catalog");
+    ).toContain("search_path=pg_catalog, pg_temp");
     const retired = new Set<string>(Object.values(RETIRING_FEATURE_TABLES).flat());
     const present = new Set(posture.tables.map((table) => table.name));
     // Only explicitly retiring objects may be absent. Compare exact names,

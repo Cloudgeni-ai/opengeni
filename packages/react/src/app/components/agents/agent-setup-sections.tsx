@@ -27,9 +27,13 @@ import { toast } from "../../lib/toast";
 import { usePersonName } from "../../lib/use-person-name";
 import { AgentCanUse as AgentCanUseSection } from "./agent-can-use";
 import { AgentSkills as AgentSkillsSection } from "./agent-skills";
-import { AgentTriggerDialog } from "./agent-trigger-dialog";
+import {
+  AgentTriggerDialog,
+  agentTriggerFullFormState,
+  type AgentTriggerFullFormStart,
+} from "./agent-trigger-dialog";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
-import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
+import { githubConnectedOf } from "../../lib/github-connect";
 import {
   addAgentSuggestedTrigger,
   agentTriggerOffers,
@@ -38,18 +42,17 @@ import {
   agentUsesGitHub,
   suggestionMentionHint,
   type AgentTriggerOffer,
-  type AgentTriggerChat,
 } from "./agent-trigger-model";
 import {
-  agentRepositoryCoverage,
-  agentRepositoryStartsWords,
   agentTriggerAccess,
   agentTriggerDetails,
+  agentTriggerGitHubShapeAnywhere,
   agentTriggerRunsAs,
   agentTriggerSentence,
   agentTriggerShapeOfTask,
-  type AgentRepositoryTrigger,
+  agentTriggerShortWords,
 } from "./agent-trigger-words";
+import { AgentRepositories, type AgentRepositoriesTrigger } from "./agent-repositories";
 
 const VERSION_CONFLICT =
   "Someone else changed this agent. Reload to see their change, then try again.";
@@ -168,7 +171,11 @@ export function AgentWhenItWorks({
   const [sources, setSources] = useState<{ id: string; name: string; kind: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   // The light Add trigger dialog, blank or at one offer.
-  const [adding, setAdding] = useState<{ offer?: AgentTriggerOffer } | null>(null);
+  const [adding, setAdding] = useState<{
+    offer?: AgentTriggerOffer;
+    /** Start a GitHub trigger narrowed to this repository (`owner/name`). */
+    repository?: string;
+  } | null>(null);
   const viewer = {
     subjectId: accessContext.subjectId,
     canManage: hasWorkspacePermission(accessContext, workspaceId, "scheduled_tasks:manage"),
@@ -210,11 +217,7 @@ export function AgentWhenItWorks({
   // The full form starts at the suggestion, or at the source picked in the dialog.
   const openFullForm = (
     offer: AgentTriggerOffer | undefined,
-    start: {
-      sourceId?: string | undefined;
-      note?: string | undefined;
-      chat?: AgentTriggerChat | undefined;
-    } = {},
+    start: AgentTriggerFullFormStart = {},
   ) =>
     void navigate({
       to: "/workspaces/$workspaceId/automations/new",
@@ -226,14 +229,7 @@ export function AgentWhenItWorks({
         ...(start.sourceId ? { source: start.sourceId } : {}),
         returnTo: "agent",
       },
-      // The note stays out of the address, so links and analytics never carry it.
-      ...(start.note || start.chat
-        ? {
-            state: {
-              agentTriggerStart: { note: start.note, chat: start.chat },
-            },
-          }
-        : {}),
+      ...agentTriggerFullFormState(start),
     });
   const addSource = (kind?: string) =>
     void navigate({
@@ -318,18 +314,35 @@ export function AgentWhenItWorks({
   // A shared agent already starts when someone asks it in Slack.
   const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
   const now = new Date();
-  // Its triggers, each able to say the GitHub events that reach one repository.
-  const repositoryTriggers: AgentRepositoryTrigger[] = (tasks ?? []).map((task) => ({
-    shape: agentTriggerShapeOfTask(task, sources),
-    on: task.status === "active",
-    words: (events) =>
-      agentTriggerSentence(t, events, {
-        agentName: agent.name,
-        now,
-        eventDescription,
-        githubMention,
-      }).replace(/^When /u, ""),
-  }));
+  // Its GitHub triggers in words, without the repositories each covers:
+  // every GitHub event of a trigger, or only the ones that reach one repository.
+  const repositoryTriggers: AgentRepositoriesTrigger[] = (tasks ?? []).flatMap((task) => {
+    const shape = agentTriggerShapeOfTask(task, sources);
+    if (!agentTriggerGitHubShapeAnywhere(shape)) return [];
+    const access = agentTriggerAccess(task, viewer);
+    return [
+      {
+        task,
+        short: (fullName) => {
+          const events = agentTriggerGitHubShapeAnywhere(shape, fullName);
+          return events ? agentTriggerShortWords(events) : "";
+        },
+        sentence: (fullName) => {
+          const events = agentTriggerGitHubShapeAnywhere(shape, fullName);
+          return events
+            ? agentTriggerSentence(t, events, {
+                agentName: agent.name,
+                now,
+                eventDescription,
+                githubMention,
+              })
+            : "";
+        },
+        // Whoever may remove a trigger may change where it works.
+        access: { canToggle: access.canToggle, canChange: access.canRemove, reason: access.reason },
+      },
+    ];
+  });
   return (
     <>
       <Section
@@ -458,6 +471,7 @@ export function AgentWhenItWorks({
             agent={agent}
             workspaceId={workspaceId}
             suggestion={adding?.offer?.suggestion}
+            repositories={adding?.repository ? [adding.repository] : undefined}
             open={adding !== null}
             onOpenChange={(open) => {
               if (!open) setAdding(null);
@@ -472,74 +486,18 @@ export function AgentWhenItWorks({
           />
         ) : null}
       </Section>
-      <AgentRepositories workspaceId={workspaceId} triggers={repositoryTriggers} />
+      <AgentRepositories
+        workspaceId={workspaceId}
+        triggers={repositoryTriggers}
+        busy={busy}
+        canAdd={canAdd}
+        onSetOn={(task, on) => void setOn(task, on)}
+        onChanged={(task) =>
+          setTasks((list) => list?.map((row) => (row.id === task.id ? task : row)) ?? null)
+        }
+        onAddFor={(repository) => setAdding({ repository })}
+      />
     </>
-  );
-}
-
-/** A long list folds to this many rows, with the rest one click away. */
-const AGENT_REPOSITORIES_FOLD_AT = 8;
-
-/**
- * Repositories: each one GitHub shares with Opengeni, with what starts the
- * agent there, so a repository nothing reaches (or one missing from the list)
- * is visible before someone comments on it. Shown once the agent has a GitHub
- * trigger; which repositories are shared is changed on Connected tools.
- */
-function AgentRepositories({
-  workspaceId,
-  triggers,
-}: {
-  workspaceId: string;
-  triggers: readonly AgentRepositoryTrigger[];
-}) {
-  const context = useAppContext();
-  const navigate = useNavigate();
-  const [showAll, setShowAll] = useState(false);
-  const coverage = agentRepositoryCoverage(context.githubRepos ?? [], triggers);
-  if (coverage === null) return null;
-  const href = githubConnectHref(workspaceId);
-  const loading = context.githubCatalogReady === false && coverage.length === 0;
-  const shown = showAll ? coverage : coverage.slice(0, AGENT_REPOSITORIES_FOLD_AT);
-  return (
-    <Section
-      title="Repositories"
-      description="The repositories GitHub shares with Opengeni, and what starts it in each. A comment or pull request in any other repository never reaches it."
-      variant="group"
-      className="py-8"
-      data-agent-repositories=""
-      action={
-        <Button type="button" variant="outline" size="sm" onClick={() => void navigate({ href })}>
-          Change repositories
-        </Button>
-      }
-    >
-      {loading ? (
-        <SettingRowSkeleton />
-      ) : coverage.length === 0 ? (
-        <SettingRow
-          label="GitHub shares no repositories with Opengeni"
-          description="Nothing on GitHub can start it until a repository is shared."
-        />
-      ) : null}
-      {shown.map((repository) => (
-        <SettingRow
-          key={repository.fullName}
-          data-agent-repository={repository.fullName}
-          label={repository.fullName}
-          description={agentRepositoryStartsWords(repository.startedBy)}
-        />
-      ))}
-      {coverage.length > shown.length ? (
-        <SettingRow
-          label={
-            <RowButton onClick={() => setShowAll(true)}>
-              Show all {coverage.length} repositories
-            </RowButton>
-          }
-        />
-      ) : null}
-    </Section>
   );
 }
 
