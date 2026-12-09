@@ -56,6 +56,15 @@ graph or diff cannot be read, selection falls back to touched packages with a
 warning annotation. `pr-ci-escapes.test.ts` replays recorded escapes
 (`fixtures/pr-ci-escapes/`) through `impact.ts` and `pr-fast-plan.ts`.
 
+`selectPrSharedTests` picks the "PR shared-module tests" job's files: every
+impacted unit test depending directly on a changed file that at most
+`PR_SHARED_TEST_FAN_IN` unchanged unit test files depend on directly
+(`changedTestDependents`), minus the fast selection, least shared module
+first, within `PR_SHARED_SHARD_CAP` shards of `PR_SHARED_SHARD_SECONDS`;
+the rest are deferred to Batch. The plan records them as
+`prSharedUnitTests`, `prSharedMatrix` and `prSharedUnits`, and each shard runs
+its part through `run-unit-shard.ts`, as Batch's unit shards do.
+
 # Test shard timing profiles
 
 `run-test-shard.ts` uses deterministic longest-first placement, then runs each

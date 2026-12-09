@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
-import { PublicSkillSearchError } from "@opengeni/core";
+import { PublicSkillSearchError, PublicSkillSourcesDisabledError } from "@opengeni/core";
 import { createSkillSearchAttemptToolDefinition } from "../src/activities/agent-turn/skill-search";
 
 const scope = {
@@ -52,6 +52,57 @@ describe("skill_search gateway definition", () => {
       public: [hit],
       partial: false,
     });
+  });
+
+  test("with public search turned off, installed hits are returned with a notice, not an error", async () => {
+    const environment = createAttemptToolEnvironment({
+      scope,
+      generation: 1,
+      definitions: [
+        createSkillSearchAttemptToolDefinition({
+          authorize: async () => {},
+          listWorkspace: async () => [
+            { id: "skill-1", name: "deploy", description: "Deploy a service" },
+          ],
+          // What the client does when OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false.
+          publicSearch: {
+            search: async () => {
+              throw new PublicSkillSourcesDisabledError();
+            },
+          },
+        }),
+      ],
+    });
+    for (const searchScope of ["all", "catalog"] as const) {
+      const result = await environment.callModel({
+        modelName: "skill_search",
+        arguments: { query: "deploy", scope: searchScope },
+        subjectId: "agent:test",
+      });
+      expect(result.isError).toBeFalsy();
+      const output = result.structuredContent as {
+        workspace: Array<{ id: string }>;
+        public: unknown[];
+        partial: boolean;
+        errors: unknown[];
+        notice?: string;
+      };
+      expect(output.workspace.map((entry) => entry.id)).toEqual(
+        searchScope === "all" ? ["skill-1"] : [],
+      );
+      expect(output.public).toEqual([]);
+      expect(output.partial).toBe(false);
+      expect(output.errors).toEqual([]);
+      expect(output.notice).toContain("turned off on this deployment");
+      if (searchScope === "all") {
+        expect(output.notice).toContain("only installed Skills were searched");
+      } else {
+        // A catalog search never looked at installed Skills.
+        expect(output.notice).toContain("no search ran");
+        expect(output.notice).toContain('scope "installed"');
+        expect(output.notice).not.toContain("installed Skills were searched");
+      }
+    }
   });
 
   test("installed search never contacts a public provider", async () => {

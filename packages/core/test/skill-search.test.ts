@@ -5,6 +5,10 @@ import {
   PublicSkillSearchError,
   type PublicSkillSearchInput,
 } from "../src/domain/skill-search";
+import {
+  PUBLIC_SKILL_SOURCES_OFF_MESSAGE,
+  PublicSkillSourcesDisabledError,
+} from "../src/domain/public-skill-sources";
 
 // Fixture based on the official CLI-used endpoint observed 2026-09-08.
 const skill = {
@@ -25,6 +29,34 @@ const fixture = {
 const settings = testSettings();
 
 describe("public Skill search", () => {
+  test("turned off, it refuses with the reason and sends nothing", async () => {
+    const requests: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return Response.json(fixture);
+    }) as unknown as typeof fetch;
+    try {
+      const off = testSettings({ publicSkillSourcesEnabled: false });
+      // The injected transport records every request the client would make.
+      // The client with the default transport (undici, which the global
+      // recorder would not see) must refuse the same way, before reaching it.
+      const injected = createPublicSkillSearchClient(off, async (url) => {
+        requests.push(String(url));
+        return Response.json(fixture);
+      });
+      for (const client of [injected, createPublicSkillSearchClient(off)]) {
+        const refusal = await client.search({ query: "react" }).catch((error: unknown) => error);
+        expect(refusal).toBeInstanceOf(PublicSkillSourcesDisabledError);
+        expect((refusal as PublicSkillSourcesDisabledError).status).toBe(404);
+        expect((refusal as Error).message).toBe(PUBLIC_SKILL_SOURCES_OFF_MESSAGE);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requests).toEqual([]);
+  });
+
   test("makes exactly one credential-free bounded search request and normalizes metadata", async () => {
     let calls = 0;
     const client = createPublicSkillSearchClient(

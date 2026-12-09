@@ -429,6 +429,11 @@ Replay: [notices/catalogs](run-lifecycle.md),
 shares prepared prefixes with both Responses compaction modes; Chat retains
 its transcript adapter. Both modes retain recent system-role input batches
 within existing budgets, preserving chronological accepted goal snapshots.
+Each live history and model of a session sends one stored system prompt and
+tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
+applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
+as appended history items, and compaction or a model switch starts the next
+epoch.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -3687,6 +3692,11 @@ Workspace-authorized `GET /v1/workspaces/:workspaceId/skills/search?q=...` uses 
 unauthenticated skills.sh adapter: no Vercel account, linking or key required.
 The undocumented upstream compatibility endpoint's failures remain visible and
 retryable, never empty results.
+A deployment that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` never
+contacts skills.sh or GitHub for Skills: the gate is in the two source clients
+(`packages/core/src/domain/public-skill-sources.ts`), so the routes, Plugin
+Skill components, the agent Skill tools and `skills_sync` all refuse with the
+same reason. See [Outbound lookups](deployment.md#outbound-lookups).
 
 Embeds use `OpenGeniClient.searchPublicSkills`, `SkillDiscovery` from
 `@opengeni/react/connect`, and `@opengeni/react/connect.css`. Hosts supply queries

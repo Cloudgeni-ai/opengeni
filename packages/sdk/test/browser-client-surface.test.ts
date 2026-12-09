@@ -231,6 +231,10 @@ const pendingBillingAlertMethods = ["listBillingCreditNotifications"];
 // by SDK callers. Remove the entry when a browser consumer lands.
 const pendingAgentsMethods = ["listAgentRevisions"];
 
+// The chat Details panel's summary lands as a backend/SDK slice before its
+// separately owned web panel. Remove the entry when that browser consumer lands.
+const pendingChatDetailsMethods = ["getSessionDetails"];
+
 // A shared agent is in every linked Slack workspace, so the web neither places
 // it in one Slack workspace nor takes it out of one; the methods stay for
 // existing callers (put places it, delete answers why it cannot leave).
@@ -367,6 +371,7 @@ describe("browser client runtime surface", () => {
         ...pendingModelAccountMethods,
         ...pendingBillingAlertMethods,
         ...pendingAgentsMethods,
+        ...pendingChatDetailsMethods,
         ...alwaysAvailableAgentSlackMethods,
         ...retiredLegacyAgentScreenMethods,
         ...chatShareLinkMethods,

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import type { RunCredentialsResolution } from "@opengeni/contracts";
 import {
+  RUN_CREDENTIAL_FILES_DIRECTORY,
   RunCredentialValidationError,
   clearRunCredentials,
   clearRunCredentialsForAttempt,
@@ -396,6 +397,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const firstRead = await wrapped.exec({
       cmd: `printf '%s|%s|' "$AWS_ACCESS_KEY_ID" "$KUBECONFIG"; cat "$KUBECONFIG"`,
     });
+    // Ordinary files stay pinned to the generation whose environment names them.
     expect(firstRead.stdout).toContain(`access|${runCredentialRoot(sessionId)}/versions/`);
     expect(firstRead.stdout).toEndWith("cluster: first\n");
     expect(JSON.stringify(session.state.manifest?.entries ?? {})).not.toContain("run-credentials");
@@ -422,6 +424,58 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       cmd: `printf '%s|%s' "\${AWS_ACCESS_KEY_ID-unset}" "\${KUBECONFIG-unset}"`,
     });
     expect(cleared.stdout).toBe("unset|unset");
+  });
+
+  test("renewable files keep their path and name each other; other files keep their bytes", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    // A provider's shell snippet that expands the variable itself, later.
+    const opaque = `export X="${RUN_CREDENTIAL_FILES_DIRECTORY}/x"\n`;
+    const generation = (token: string) =>
+      normalizeRunCredentialsResolution(
+        resolution({
+          environment: {},
+          files: [
+            { path: "gcp/subject-token.jwt", content: token, mode: "0400", renewable: true },
+            {
+              path: "gcp/credentials.json",
+              content: `{"credential_source":{"file":"${RUN_CREDENTIAL_FILES_DIRECTORY}/gcp/subject-token.jwt"}}\n`,
+              mode: "0400",
+              renewable: true,
+            },
+            { path: "shell/profile", content: opaque },
+          ],
+          fileEnvironment: {
+            GOOGLE_APPLICATION_CREDENTIALS: "gcp/credentials.json",
+            PROFILE_FILE: "shell/profile",
+          },
+        }),
+        expected,
+      );
+    const options = { sessionId, attemptId, executionGeneration: 1 };
+    await materializeRunCredentials(session as never, generation("first"), options);
+    const wrapped = withRunCredentialsSession(session, sessionId);
+    const readNamedFile = `cat "$(sed -E 's/.*"file":"([^"]+)".*/\\1/' "$GOOGLE_APPLICATION_CREDENTIALS")"`;
+    expect((await wrapped.exec({ cmd: readNamedFile })).stdout).toBe("first");
+    const named = (await wrapped.exec({ cmd: `cat "$GOOGLE_APPLICATION_CREDENTIALS"` })).stdout;
+    expect(named).toContain(`${runCredentialRoot(sessionId)}/live/files/gcp/subject-token.jwt`);
+    expect((await wrapped.exec({ cmd: `cat "$PROFILE_FILE"` })).stdout).toBe(opaque);
+    // A long-running process keeps the renewable path it started with.
+    const startedWith = (
+      await wrapped.exec({ cmd: `printf '%s' "$GOOGLE_APPLICATION_CREDENTIALS"` })
+    ).stdout;
+    expect(startedWith).toContain("/live/files/");
+    // Three renewals, so the first generation is pruned; the path still reads.
+    for (const round of ["second", "third", "fourth"]) {
+      await materializeRunCredentials(session as never, generation(round), {
+        ...options,
+        pruneSupersededGenerations: true,
+      });
+    }
+    expect((await wrapped.exec({ cmd: readNamedFile })).stdout).toBe("fourth");
+    const readStarted = `cat "$(sed -E 's/.*"file":"([^"]+)".*/\\1/' ${startedWith})"`;
+    expect((await session.exec({ cmd: readStarted })).stdout).toBe("fourth");
   });
 
   test("an empty auth-needed generation removes material from an earlier generation", async () => {

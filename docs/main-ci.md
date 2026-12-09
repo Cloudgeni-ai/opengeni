@@ -44,6 +44,14 @@ the PR instead of failing a batch of PRs:
   `scripts/ci/pr-ci-escapes.test.ts` replays PRs that escaped PR CI into a
   failed batch and requires the tests Batch failed on to be selected; add a
   new escape there.
+- Shared modules: every other unit test file that imports or names a changed
+  file directly, when at most 80 unchanged unit test files do (an access
+  index, a route file, a contract), runs in the **PR shared-module tests**
+  job beside the fast checks: up to 6 shards of about 100 estimated seconds
+  each, at Batch's unit test concurrency, the least shared module's tests
+  first; the rest are deferred to Batch. In the sample those tests tie with
+  the module's hundreds of indirect dependents (#8591). The database client,
+  test settings and other mega-hubs stay with the sample and Batch.
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a
   fixture under a package's `test/` directory) run in E2E and in their

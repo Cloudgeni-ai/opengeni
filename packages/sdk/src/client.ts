@@ -318,7 +318,7 @@ import {
   type SessionEventStreamTransport,
   type StreamSessionEventsOptions,
 } from "./stream";
-import type { SessionModelContextResponse } from "./model-context";
+import type { SessionDetailsResponse, SessionModelContextResponse } from "./model-context";
 import {
   abortableReadRetryDelay,
   isSafeReadMethod,
@@ -2101,6 +2101,17 @@ export class OpenGeniClient {
     return await this.requestJson<SessionModelContextResponse>(
       "GET",
       `${sessionPath(workspaceId, sessionId)}/model-context`,
+    );
+  }
+
+  /**
+   * A cheap summary of one chat for its Details panel: context usage,
+   * connectors needing reconnect, instruction layers and Knowledge scopes.
+   */
+  async getSessionDetails(workspaceId: string, sessionId: string): Promise<SessionDetailsResponse> {
+    return await this.requestJson<SessionDetailsResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/details`,
     );
   }
 

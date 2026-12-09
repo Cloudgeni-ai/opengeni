@@ -64,6 +64,7 @@ import { Switch } from "@opengeni/react/ui/switch";
 import { modelPayerHint } from "@opengeni/react/app/lib/model-payer";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
+import { useAgent } from "@opengeni/react/app/lib/agents";
 import { formatElapsedSeconds } from "@opengeni/react/app/lib/format";
 import {
   markScheduledTaskAttentionSeen,
@@ -999,19 +1000,28 @@ function ScheduleAside({
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const machineId = task.agentConfig.machineTarget?.targetSandboxId;
   const fleet = useWorkspaceMachines({ enabled: Boolean(machineId) });
+  // An automation that names no model runs on its agent's own model when the
+  // agent has one this workspace can run, then on the workspace default.
+  const followsDefault = !scheduleInheritsChatSettings(task) && !task.agentConfig.model;
+  const ownAgent = useAgent(
+    workspaceId,
+    followsDefault ? (task.agentConfig.agentId ?? null) : null,
+  ).agent;
+  const agentModel = ownAgent?.model ?? null;
   const model = useMemo(() => {
     if (scheduleInheritsChatSettings(task)) return null;
     const chosen = task.agentConfig.model;
-    const id = chosen ?? catalog.defaultSelection?.model;
-    const row = id ? catalog.rows.find((candidate) => candidate.id === id) : undefined;
-    const name = row
-      ? `${row.label} · ${modelPayerHint(row)}`
-      : id
-        ? modelDisplayName(id)
-        : undefined;
-    if (chosen) return name ?? chosen;
+    const named = (id: string | undefined) => {
+      const row = id ? catalog.rows.find((candidate) => candidate.id === id) : undefined;
+      return row ? `${row.label} · ${modelPayerHint(row)}` : id ? modelDisplayName(id) : undefined;
+    };
+    if (chosen) return named(chosen) ?? chosen;
+    if (agentModel && catalog.rows.some((row) => row.id === agentModel && row.selectable)) {
+      return `Agent's model - ${named(agentModel)}`;
+    }
+    const name = named(catalog.defaultSelection?.model);
     return name ? `Workspace default - ${name}` : "Workspace default";
-  }, [catalog.defaultSelection?.model, catalog.rows, task]);
+  }, [agentModel, catalog.defaultSelection?.model, catalog.rows, task]);
   const machine = machineId
     ? fleet.machines.find((candidate) => candidate.sandboxId === machineId)
     : undefined;

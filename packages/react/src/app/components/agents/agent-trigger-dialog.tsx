@@ -7,7 +7,8 @@
  * kind they can still add. A kind not added yet shows its setup step right
  * here: Opengeni adds GitHub, Slack or This workspace in place, a webhook is
  * created in place and shows its URL, an app's webhook (Linear, Sentry,
- * Tailscale or another app) is created in place and takes the secret that app shows (one field, kept
+ * Tailscale, Azure Monitor or another app) is created in place and takes the secret that app shows,
+ * or for an app that can't sign the one the person added to the URL (one field, kept
  * only on the server and never shown again), GitHub not yet connected makes
  * Connect GitHub the one action, and any other kind (Gmail's mailbox, an MCP
  * server) opens Add a source. A suggested
@@ -41,6 +42,7 @@ import {
   createEventSourceRequest,
   eventSourceAddLabel,
   eventSourceChoiceName,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   pastedWebhookSetup,
   type EventSourceChoice,
@@ -109,22 +111,40 @@ export interface AgentTriggerDialogProps {
   workspaceId: string;
   /** A suggested trigger to start from; undefined starts at the picker. */
   suggestion?: AgentTemplateTrigger | undefined;
+  /** Repositories (`owner/name`) a GitHub trigger starts narrowed to; the person can change them. */
+  repositories?: readonly string[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The automation it saved. */
   onCreated: (task: ScheduledTask) => void;
   /**
    * The full New automation form, for settings this dialog doesn't show,
-   * starting at the source picked here when there is one, with the note and
-   * chat choice.
+   * starting at the source picked here when there is one, with the note,
+   * chat choice and chosen repositories.
    */
-  onOpenFullForm: (start: {
-    sourceId?: string | undefined;
-    note?: string | undefined;
-    chat?: AgentTriggerChat | undefined;
-  }) => void;
+  onOpenFullForm: (start: AgentTriggerFullFormStart) => void;
   /** The "Add a source" page, at the kind a trigger needs. */
   onAddSource: (choice?: EventSourceChoice) => void;
+}
+
+/** What the dialog had when it handed over to the full form. */
+export interface AgentTriggerFullFormStart {
+  sourceId?: string | undefined;
+  note?: string | undefined;
+  chat?: AgentTriggerChat | undefined;
+  /** Chosen `owner/name`s the form's GitHub triggers are narrowed to; none covers all. */
+  repositories?: readonly string[] | undefined;
+}
+
+/**
+ * The full form's history state: the note, chat choice and repositories stay
+ * out of the address, so links and analytics never carry them.
+ */
+export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
+  const repositories = start.repositories?.length ? [...start.repositories] : undefined;
+  return start.note || start.chat || repositories
+    ? { state: { agentTriggerStart: { note: start.note, chat: start.chat, repositories } } }
+    : {};
 }
 
 export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
@@ -140,6 +160,7 @@ function AgentTriggerDialogBody({
   agent,
   workspaceId,
   suggestion,
+  repositories: startRepositories,
   open,
   onOpenChange,
   onCreated,
@@ -330,7 +351,9 @@ function AgentTriggerDialogBody({
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
   // Chosen `owner/name`s; none covers every repository.
-  const [chosenRepositories, setChosenRepositories] = useState<string[]>([]);
+  const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
+    ...(startRepositories ?? []),
+  ]);
 
   const leave = (go: () => void) => {
     onOpenChange(false);
@@ -587,6 +610,8 @@ function AgentTriggerDialogBody({
                 sourceId: fullFormSourceId,
                 note: draft.instructions.trim() || undefined,
                 chat,
+                // The repository this was opened for, or the ones chosen here.
+                repositories: chosenRepositories,
               }),
             )
           }
@@ -639,7 +664,11 @@ function AgentTriggerDialogBody({
           />
         ) : null}
         {!picked ? null : setup && !setupReady ? (
-          <SetupStep setup={setup} name={setupName} />
+          <SetupStep
+            setup={setup}
+            name={setupName}
+            ownSecret={setupChoice ? eventSourceChoiceSecretIsOwn(setupChoice) : false}
+          />
         ) : awaitingSecret && pickedSource && pasted ? (
           <div data-agent-trigger-secret="" className="min-w-0">
             <PastedWebhookSteps
@@ -808,7 +837,16 @@ function AgentTriggerDialogBody({
 }
 
 /** A kind of source not added yet, and what adding it takes, in one line. */
-function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) {
+function SetupStep({
+  setup,
+  name,
+  ownSecret,
+}: {
+  setup: AgentTriggerSetup;
+  name: string;
+  /** The app can't sign: the person adds a secret of their own to the URL. */
+  ownSecret: boolean;
+}) {
   if (setup === "connect_github") {
     return (
       <div data-agent-trigger-setup={setup}>
@@ -822,7 +860,9 @@ function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) 
       : setup === "create_webhook"
         ? "Opengeni creates a URL that apps can send events to."
         : setup === "create_pasted"
-          ? `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
+          ? ownSecret
+            ? `Opengeni creates a webhook URL for ${name}, then takes the secret you add to it.`
+            : `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
           : `Add ${name} first.`;
   return (
     <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-fg-muted">

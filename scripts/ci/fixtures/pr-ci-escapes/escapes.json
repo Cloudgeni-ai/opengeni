@@ -258,6 +258,32 @@
         "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
       ],
       "missedE2eTests": []
+    },
+    {
+      "name": "#8591 changed agent-token authorization in the shared access index; a usage route test importing it failed in Batch",
+      "pr": 8591,
+      "mergeCommit": "548c7ae4aa3b6dbdb80bec86d343f0c31048b378",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/47948577725",
+      "diff": "8591.diff",
+      "changedFiles": [
+        ".changeset/agent-token-organization-powers.md",
+        "apps/api/src/routes/api-keys.ts",
+        "apps/api/src/routes/billing.ts",
+        "apps/api/src/routes/workspaces.ts",
+        "apps/api/test/agent-token-organization-powers.test.ts",
+        "apps/api/test/developer-setup-api-key.test.ts",
+        "docs/design/api-compatibility-policy.md",
+        "docs/organization-tenancy.md",
+        "packages/core/src/access/index.ts",
+        "packages/core/src/domain/sessions.ts",
+        "packages/core/test/developer-setup-credential-ceiling.test.ts",
+        "packages/db/src/index.ts",
+        "scripts/public-api/breaking-changes.json"
+      ],
+      "missedUnitTests": [
+        "apps/api/test/usage-allowances-routes.test.ts"
+      ],
+      "missedE2eTests": []
     }
   ]
 }

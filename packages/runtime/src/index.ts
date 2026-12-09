@@ -170,11 +170,15 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  signAwsRequest,
   type AssumeAwsRoleInput,
+  type AwsCredentials,
   type AssumedAwsRoleCredentials,
   type AwsCredentialProvider,
 } from "./aws-sts";
+export * from "./cloud-identity";
 export * from "./anthropic-request-size";
+export * from "./prompt-epoch";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,
@@ -869,7 +873,8 @@ export {
 import {
   joinPersistentAgentInstructionLayers,
   buildModelContextSnapshotFromRequest,
-  buildProviderRequestSnapshot,
+  buildProviderRequestCapture,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -1062,8 +1067,11 @@ export {
 export {
   buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
+  buildProviderRequestCapture,
   createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
+  type ModelContextParts,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -13016,6 +13024,12 @@ export type RunAgentStreamOptions = {
   onContentlessModelResponse?: () => void;
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
+  /**
+   * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
+   * every model request of the run sends the epoch's system instructions and
+   * tool descriptions instead of a fresh render. Absent: requests go as rendered.
+   */
+  promptEpoch?: ModelCallLifecycle["promptEpoch"];
   /** Abort the provider/tool loop when the owning activity is cancelled. */
   signal?: AbortSignal;
   /** Nonblocking phase measurements for request preparation before provider I/O. */
@@ -13114,6 +13128,8 @@ export type RunAgentStreamOptions = {
    */
   onModelVisibleContext?: (
     snapshot: import("@opengeni/contracts").ModelContextSnapshot,
+    /** Provider-request captures only: the content-free breakdown of its context. */
+    capture?: ModelVisibleContextCapture,
   ) => void | Promise<void>;
 };
 
@@ -13247,16 +13263,15 @@ function bindModelVisibleContextCapture(
   };
   capture.nextProviderRequestIndex = () => nextModelContextCaptureIndex(agent);
   capture.onProviderRequest = async (provider, body, unavailableReason, index) => {
-    await onCapture(
-      buildProviderRequestSnapshot({
-        provider,
-        body,
-        ...(unavailableReason ? { unavailableReason } : {}),
-        requestIndex: index ?? nextModelContextCaptureIndex(agent),
-        persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
-        genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
-      }),
-    );
+    const { snapshot, contextParts } = buildProviderRequestCapture({
+      provider,
+      body,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      requestIndex: index ?? nextModelContextCaptureIndex(agent),
+      persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
+      genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
+    });
+    await onCapture(snapshot, { contextParts });
   };
   agentModelContextCaptures.set(agent, capture);
   return capture;
@@ -13311,6 +13326,7 @@ export async function runAgentStream(
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
       () =>
         withPreparedCompactionRequest(
@@ -14425,14 +14441,15 @@ export async function applyMissingManifestEntries(
 }
 
 /**
- * ENV PIN for provided sessions (the ownership-inversion turn path). The SDK
- * validates the FULL target manifest environment against a live provided
- * session's baked env BEFORE reducing to its entry-only delta
- * (validateNoEnvironmentDelta -> session-fatal UserError on ANY difference).
- * Since W1 the manifest env is deployment constants only and nothing compares
- * or reports it: a turn resuming an existing box always declares the box's OWN
- * env, so per-deploy constant changes can never kill a warm box. Fresh
- * constants land at the next cold-create; user secrets ride per command.
+ * ENV PIN for provided sessions (the ownership-inversion turn path): the turn's
+ * manifest declares the live box's OWN env, so the agent's manifest describes
+ * the box it runs on (lazy setup records materialized directories only when
+ * the rest of the manifest matches). The pinned Agents SDK no longer refuses a
+ * run over an env difference (a provided session keeps its own env; see
+ * patches/@openai%2Fagents-core), so a route that moves after this pin cannot
+ * fail a later run of the attempt. Since W1 the manifest env is deployment
+ * constants only: fresh constants land at the next cold-create; user secrets
+ * ride per command.
  */
 export async function pinProvidedSessionManifestEnvironment(
   agent: Agent<any, any>,
@@ -14532,10 +14549,9 @@ export async function runOwnedSandboxSetup(
   const setupSession = setupChatGitSessionKey
     ? withGitSessionSession(ownerSetupSession, setupChatGitSessionKey)
     : ownerSetupSession;
-  // ENV PIN (provided sessions): the SDK validates the FULL recomputed manifest
-  // env against the live box's baked env before applying its entry-only delta
-  // (validateNoEnvironmentDelta — session-fatal on ANY difference). Adopt the
-  // box's own env; constants only since W1, so there is nothing to report.
+  // ENV PIN (provided sessions): adopt the live box's own env so the agent's
+  // manifest describes this box; constants only since W1, so there is nothing
+  // to report.
   await pinProvidedSessionManifestEnvironment(agent, session, {
     ...(opts.onRuntimeEvent ? { onRuntimeEvent: opts.onRuntimeEvent } : {}),
   });

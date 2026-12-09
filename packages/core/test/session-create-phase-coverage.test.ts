@@ -173,6 +173,8 @@ for (const node of calls) {
             subjectId: "subject",
             workspaceSettings: {},
             billingOrigin: "app",
+            // The agent the chat is with, whose own model comes first (none here).
+            agentId: null,
           },
         ]);
       if (phase === "capability_settings")

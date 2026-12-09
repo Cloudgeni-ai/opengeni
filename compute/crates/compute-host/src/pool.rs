@@ -768,6 +768,9 @@ fn template_vm(
         cpu_weight: shape.cpu_weight(),
         boot_args: sources.boot_args.clone(),
         network: sources.networked.then(|| Isolated::new(name).vm_network()),
+        // What a template's VM writes becomes the image every sandbox
+        // made from it starts with.
+        scratch_disk: false,
     }
     .spec();
     (paths, spec)

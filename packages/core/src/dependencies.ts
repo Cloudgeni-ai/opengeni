@@ -240,6 +240,15 @@ export type ManagedEmailTransport = {
   readonly idempotency: {
     readonly scope: string;
     readonly retentionSeconds: number;
+    /**
+     * True for a provider that delivers but keeps no idempotency key at all
+     * (plain SMTP). `retentionSeconds` is then 0: an `outcome_unknown` send is
+     * never repeated by the server, while a `failed` one, which the provider
+     * definitely did not accept, stays retryable. A transport that sends
+     * nothing (no provider, delivery disabled) also declares 0 but leaves
+     * this unset, so ledgers can tell "cannot deduplicate" from "cannot send".
+     */
+    readonly unkeyed?: boolean;
   };
   send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult>;
 };

@@ -6677,6 +6677,18 @@ export type ClientConfig = {
   /** Whether people can connect their own computers; absent on older servers. */
   connectedMachines?: boolean | undefined;
   /**
+   * Whether this deployment offers public Skill search and import (skills.sh
+   * and GitHub); false when the operator turned it off, absent on older
+   * servers (available).
+   */
+  publicSkillSources?: boolean | undefined;
+  /**
+   * Whether the API fetches images from other hosts for the console (the image
+   * proxy and sidebar link icons); false when the operator turned it off,
+   * absent on older servers (available).
+   */
+  remoteImageFetch?: boolean | undefined;
+  /**
    * Whether this deployment can export an editable artifact as an Office file;
    * absent on older servers.
    */

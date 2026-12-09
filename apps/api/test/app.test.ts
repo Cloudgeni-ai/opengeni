@@ -2684,6 +2684,17 @@ describe("GET /v1/config/client", () => {
     const absent = await fetchClientConfig(testSettings({ artifactMaterializerDeployed: false }));
     expect(absent.artifactExport).toBe(false);
   });
+
+  test("tells clients whether public Skill sources and remote images are offered", async () => {
+    const offered = await fetchClientConfig(testSettings());
+    expect(offered.publicSkillSources).toBe(true);
+    expect(offered.remoteImageFetch).toBe(true);
+    const off = await fetchClientConfig(
+      testSettings({ publicSkillSourcesEnabled: false, remoteImageFetchEnabled: false }),
+    );
+    expect(off.publicSkillSources).toBe(false);
+    expect(off.remoteImageFetch).toBe(false);
+  });
 });
 
 describe("managed session-set route ownership", () => {

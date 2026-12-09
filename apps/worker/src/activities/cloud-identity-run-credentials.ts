@@ -1,0 +1,209 @@
+import type { Settings } from "@opengeni/config";
+import {
+  azureIdentitySettings,
+  azureWorkspaceAccessToken,
+  cloudIdentityAudience,
+  cloudIdentityFailureMessage,
+  gcpIdentitySettings,
+  gcpWorkspaceAccessToken,
+  workspaceCloudIdentityTrust,
+  type CloudExchangeTransport,
+} from "@opengeni/core";
+import {
+  getWorkspaceCloudIdentity,
+  listWorkspaceCloudIdentities,
+  type Database,
+  type WorkspaceCloudIdentityRow,
+} from "@opengeni/db";
+import { AZURE_MANAGEMENT_SCOPE, GCP_STS_TOKEN_URL } from "@opengeni/runtime";
+import { RUN_CREDENTIAL_FILES_DIRECTORY } from "@opengeni/runtime/sandbox";
+import {
+  createCloudIdentityResolver,
+  withinDeadline,
+  type CloudIdentityAdapter,
+  type CloudIdentityResolver,
+  type CloudIdentityResolverOptions,
+} from "./cloud-identity-resolver";
+
+const AZURE_TOKEN_FILE = "azure/federated-token.jwt";
+const GCP_ATTEMPT_TIMEOUT_MS = 30_000;
+const GCP_TOKEN_FILE = "gcp/subject-token.jwt";
+const GCP_CREDENTIALS_FILE = "gcp/credentials.json";
+const READ_TIMEOUT_MS = 10_000;
+
+export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExchangeTransport;
+
+/**
+ * Azure: the Opengeni workspace token as a federated token file, the way AKS
+ * workload identity delivers one. Azure SDKs (DefaultAzureCredential /
+ * WorkloadIdentityCredential), Terraform's azurerm provider (ARM_* with
+ * OIDC) and `az login --federated-token` use it. The worker first redeems it
+ * once, so a misconfigured trust shows up as a notice, not as a failing
+ * command.
+ */
+function azureAdapter(
+  db: Database,
+  settings: Settings,
+  scope: { accountId: string; workspaceId: string },
+  deps: CloudIdentityResolverDeps,
+): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
+  const trust = workspaceCloudIdentityTrust(settings, scope);
+  return {
+    providerDomain: "azure.microsoft.com",
+    read: ({ timeoutMs }) => getWorkspaceCloudIdentity(db, scope, "azure", { timeoutMs }),
+    fingerprint: (row) => JSON.stringify(["azure", row.settings]),
+    resource: (row) => azureIdentitySettings(row).clientId,
+    readFailureMessage: (name) =>
+      `Opengeni could not read the workspace's Azure identity settings (${name}). It tries again shortly.`,
+    issue: async (row, { input }) => {
+      const azure = azureIdentitySettings(row);
+      const { assertion } = await azureWorkspaceAccessToken(
+        db,
+        settings,
+        { ...scope, sessionId: input.sessionId },
+        azure,
+        AZURE_MANAGEMENT_SCOPE,
+        deps,
+      );
+      const subscription = azure.subscriptionId
+        ? { AZURE_SUBSCRIPTION_ID: azure.subscriptionId, ARM_SUBSCRIPTION_ID: azure.subscriptionId }
+        : {};
+      return {
+        environment: {
+          AZURE_TENANT_ID: azure.tenantId,
+          AZURE_CLIENT_ID: azure.clientId,
+          AZURE_AUTHORITY_HOST: "https://login.microsoftonline.com/",
+          ARM_TENANT_ID: azure.tenantId,
+          ARM_CLIENT_ID: azure.clientId,
+          ARM_USE_OIDC: "true",
+          ...subscription,
+        },
+        files: [
+          { path: AZURE_TOKEN_FILE, content: assertion.token, mode: "0400", renewable: true },
+        ],
+        fileEnvironment: {
+          AZURE_FEDERATED_TOKEN_FILE: AZURE_TOKEN_FILE,
+          ARM_OIDC_TOKEN_FILE_PATH: AZURE_TOKEN_FILE,
+        },
+        expiresAt: assertion.expiresAt,
+      };
+    },
+    failureMessage: (row, error) =>
+      cloudIdentityFailureMessage("azure", error, { ...trust, azure: azureIdentitySettings(row) }),
+  };
+}
+
+/**
+ * GCP: a workload identity federation credential configuration
+ * (`external_account`) that reads the Opengeni workspace token from a file.
+ * Google client libraries (Application Default Credentials), gcloud
+ * (CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE) and Terraform's google provider
+ * use it and exchange the token themselves. The worker first exchanges it
+ * once, so a misconfigured pool or missing impersonation grant shows up as a
+ * notice.
+ */
+function gcpAdapter(
+  db: Database,
+  settings: Settings,
+  scope: { accountId: string; workspaceId: string },
+  deps: CloudIdentityResolverDeps,
+): CloudIdentityAdapter<WorkspaceCloudIdentityRow> {
+  const trust = workspaceCloudIdentityTrust(settings, scope);
+  return {
+    providerDomain: "cloud.google.com",
+    read: ({ timeoutMs }) => getWorkspaceCloudIdentity(db, scope, "gcp", { timeoutMs }),
+    fingerprint: (row) => JSON.stringify(["gcp", row.settings]),
+    resource: (row) => {
+      const gcp = gcpIdentitySettings(row);
+      return gcp.serviceAccountEmail ?? gcp.workloadIdentityProvider;
+    },
+    readFailureMessage: (name) =>
+      `Opengeni could not read the workspace's GCP identity settings (${name}). It tries again shortly.`,
+    issue: async (row, { input }) => {
+      const gcp = gcpIdentitySettings(row);
+      const { subjectToken } = await gcpWorkspaceAccessToken(
+        db,
+        settings,
+        { ...scope, sessionId: input.sessionId },
+        gcp,
+        deps,
+      );
+      const configuration = {
+        type: "external_account",
+        audience: cloudIdentityAudience("gcp", gcp),
+        subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+        token_url: GCP_STS_TOKEN_URL,
+        credential_source: { file: `${RUN_CREDENTIAL_FILES_DIRECTORY}/${GCP_TOKEN_FILE}` },
+        ...(gcp.serviceAccountEmail
+          ? {
+              service_account_impersonation_url: `https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/${encodeURIComponent(gcp.serviceAccountEmail)}:generateAccessToken`,
+            }
+          : {}),
+        universe_domain: "googleapis.com",
+      };
+      return {
+        environment: gcp.projectId
+          ? {
+              GOOGLE_CLOUD_PROJECT: gcp.projectId,
+              CLOUDSDK_CORE_PROJECT: gcp.projectId,
+            }
+          : {},
+        files: [
+          { path: GCP_TOKEN_FILE, content: subjectToken.token, mode: "0400", renewable: true },
+          {
+            path: GCP_CREDENTIALS_FILE,
+            content: `${JSON.stringify(configuration, null, 2)}\n`,
+            mode: "0400",
+            renewable: true,
+          },
+        ],
+        fileEnvironment: {
+          GOOGLE_APPLICATION_CREDENTIALS: GCP_CREDENTIALS_FILE,
+          CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: GCP_CREDENTIALS_FILE,
+        },
+        expiresAt: subjectToken.expiresAt,
+      };
+    },
+    failureMessage: (row, error) =>
+      cloudIdentityFailureMessage("gcp", error, { ...trust, gcp: gcpIdentitySettings(row) }),
+  };
+}
+
+/**
+ * The workspace's Azure and GCP identities as run-credential resolvers, one
+ * per enabled identity. One bounded read when the workspace has none.
+ */
+export async function workspaceCloudIdentityResolvers(
+  db: Database,
+  settings: Settings,
+  scope: { accountId: string; workspaceId: string },
+  deps: CloudIdentityResolverDeps = {},
+): Promise<{ cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[]> {
+  let rows: WorkspaceCloudIdentityRow[];
+  try {
+    // The statement timeout starts only once a connection is free: the
+    // wall-clock bound also covers waiting for one.
+    const timeoutMs = deps.readTimeoutMs ?? READ_TIMEOUT_MS;
+    rows = await withinDeadline(listWorkspaceCloudIdentities(db, scope, { timeoutMs }), timeoutMs);
+  } catch {
+    // Unreadable now: this turn runs without them, as without any.
+    return [];
+  }
+  const resolvers: { cloud: "azure" | "gcp"; resolver: CloudIdentityResolver }[] = [];
+  for (const row of rows.filter((candidate) => candidate.enabled)) {
+    const adapter =
+      row.cloud === "azure"
+        ? azureAdapter(db, settings, scope, deps)
+        : gcpAdapter(db, settings, scope, deps);
+    // GCP makes two exchanges in a row (STS, then impersonation).
+    const attemptTimeoutMs =
+      deps.attemptTimeoutMs ?? (row.cloud === "gcp" ? GCP_ATTEMPT_TIMEOUT_MS : undefined);
+    const resolver = await createCloudIdentityResolver(adapter, {
+      ...deps,
+      // The longer GCP attempt never stretches the settings read.
+      ...(attemptTimeoutMs ? { attemptTimeoutMs, readTimeoutMs: READ_TIMEOUT_MS } : {}),
+    });
+    if (resolver) resolvers.push({ cloud: row.cloud, resolver });
+  }
+  return resolvers;
+}
