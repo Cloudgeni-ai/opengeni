@@ -11,7 +11,7 @@ import {
   MENU_NOTE_CLASS,
   MENU_SURFACE_CLASS,
 } from "../lib/menu-styles";
-import { labelReasoningEffort, type PickerModelRow } from "../model-policy";
+import { findPickerRow, labelReasoningEffort, type PickerModelRow } from "../model-policy";
 import {
   compactEffortLabel,
   groupPresentationFor,
@@ -39,17 +39,24 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
   const view = modelPickerMenuView(t, { ...props, showPurchasePrompts }, query);
   const { messages, rows, groups } = view;
   const selected = view.selected;
+  const inherit = props.inheritOption;
+  const inheriting = inherit?.selected === true;
+  const inheritedRow = inherit?.model ? findPickerRow(rows, inherit.model) : null;
   const choose = (row: ClientPickerModelRow) => {
     if (props.disabled) return;
     const choice = modelPickerChoice(props, row);
     if (!choice) return;
-    if (choice.model !== null) props.onModelChange(choice.model);
+    // While inheriting, `model` is what the default resolves to; choosing
+    // that same model still makes it the setting's own.
+    const model = choice.model ?? (inheriting ? row.id : null);
+    if (model !== null) props.onModelChange(model);
     // Hosts may commit the combined model/effort draft through this callback.
     props.onEffortChange(choice.effort);
     if (choice.latencyMode !== null) props.onLatencyModeChange(choice.latencyMode);
   };
   const modelRow = (row: ClientPickerModelRow) => {
     const hint = row.unavailableReason ?? row.fundingHint;
+    const checked = !inheriting && row.id === props.model;
     return (
       <PickerNavRow
         key={row.id}
@@ -62,17 +69,17 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
         hint={hint}
         disabled={props.disabled || !row.selectable}
         title={[row.label, hint].filter(Boolean).join(" · ")}
-        active={row.selectable && row.id === props.model}
+        active={row.selectable && checked}
         showChevron={false}
         trailing={
-          row.catalog.cost === "free" || row.id === props.model ? (
+          row.catalog.cost === "free" || checked ? (
             <span className="flex items-center gap-2">
               {row.catalog.cost === "free" ? (
                 <span className="rounded-full bg-og-surface-2 px-1.5 py-0.5 text-og-control text-og-fg-muted">
                   {messages.free}
                 </span>
               ) : null}
-              {row.id === props.model ? (
+              {checked ? (
                 <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
               ) : null}
             </span>
@@ -158,6 +165,35 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
           </div>
         ) : rows.some((row) => row.selectable) ? (
           <>
+            {inherit && !view.searching ? (
+              // The inheriting choice comes first, set apart like a group.
+              <section
+                aria-label={inherit.label}
+                className="[&+section]:mt-1.5 [&+section]:border-t [&+section]:border-og-border [&+section]:pt-1.5"
+              >
+                <PickerNavRow
+                  icon={
+                    inheritedRow && props.collapseScopes !== false ? (
+                      <ModelMark model={inheritedRow.catalog} className="size-4 text-og-fg-muted" />
+                    ) : undefined
+                  }
+                  label={inherit.label}
+                  hint={inheritedRow?.label}
+                  disabled={props.disabled}
+                  active={inheriting}
+                  showChevron={false}
+                  trailing={
+                    inheriting ? (
+                      <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
+                    ) : null
+                  }
+                  testId="model-picker-choice-inherit"
+                  onClick={() => {
+                    if (!props.disabled) inherit.onSelect();
+                  }}
+                />
+              </section>
+            ) : null}
             {groups.map((group) => (
               <section
                 key={group.billingClass}

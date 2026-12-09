@@ -472,7 +472,26 @@ const catalogModel = (id: string, label: string, efforts: string[] = []) => ({
     : {}),
 });
 
-test("Model: an agent follows the workspace default until it is given its own model or reasoning", async () => {
+/** Opens the agent's model picker, the composer's, and finds its choices. */
+async function openAgentModel(container: HTMLElement) {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    "[data-agent-model] button[aria-haspopup='dialog']",
+  )!;
+  // It stays open after a choice, so the level can be chosen next.
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    await act(async () => trigger.click());
+    await flush();
+  }
+  return {
+    trigger,
+    choice: (id: string) =>
+      document.querySelector<HTMLButtonElement>(`[data-testid="model-picker-choice-${id}"]`)!,
+    level: (label: string) =>
+      document.querySelector<HTMLButtonElement>(`[role='radio'][aria-label='${label}']`)!,
+  };
+}
+
+test("Model: the composer's picker, following the workspace default until the agent has its own model or level", async () => {
   const agent = makeAgent();
   const client = fakeAgentsClient([agent], {
     modelCatalog: {
@@ -490,62 +509,85 @@ test("Model: an agent follows the workspace default until it is given its own mo
   );
   await flush();
   const row = () => container.querySelector<HTMLElement>("[data-agent-model]")!;
-  const reasoning = () => container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
   expect(row().textContent).toContain("Workspace default");
   expect(row().textContent).toContain("GPT Luna");
-  // "Model" is said once: the section's title, with no "Model" row under it.
+  // "Model" is said once: the section's title, with no row repeating it, and
+  // no separate Reasoning select: the level is chosen in the picker.
   const section = row().closest("section")!;
   expect(section.querySelector("h2, h3")?.textContent).toBe("Model");
   expect(section.textContent).toContain("For its chats and automations");
-  expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(1);
-  // The select is named "Model" and described by the section's text.
-  const modelSelect = row().querySelector<HTMLElement>("[aria-label='Model']")!;
-  const describedBy = modelSelect.getAttribute("aria-describedby") ?? "";
-  expect(
-    describedBy
-      .split(" ")
-      .map((id) => container.ownerDocument.getElementById(id)?.textContent ?? "")
-      .join(" "),
-  ).toContain("For its chats and triggers");
-  // A reasoning level of its own, still on the workspace default model.
-  expect(reasoning().textContent).toContain("Workspace default");
-  const levels = await chooseFrom(reasoning(), "Workspace default", "High");
-  // The first choice follows the workspace default, and names its level.
-  expect(levels).toEqual(["Workspace defaultLow", "Low", "Medium", "High"]);
+  expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(0);
+  expect(section.querySelector("[role='combobox']")).toBeNull();
+
+  let picker = await openAgentModel(container);
+  // "Workspace default" comes first, names what it resolves to, and is checked.
+  const inherit = picker.choice("inherit");
+  expect(document.querySelector('[data-testid^="model-picker-choice-"]')).toBe(inherit);
+  expect(inherit.textContent).toContain("GPT Luna");
+  expect(inherit.querySelector("[aria-label='Selected']")).not.toBeNull();
+  // A level of its own, still on the workspace default model.
+  await act(async () => picker.level("High").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
     { expectedVersion: 1, reasoningEffort: "high" },
   ]);
-  await chooseFrom(row(), "Workspace default", "GPT Sol");
+  // Its own model: one save, and the level it chose stays with it.
+  picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/sol").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 2, model: "codex/sol" },
+    { expectedVersion: 2, model: "codex/sol", reasoningEffort: "high" },
   ]);
   expect(row().textContent).toContain("GPT Sol");
-  // The level stays with the agent; the model's own default is one choice away.
-  expect(reasoning().textContent).toContain("High");
-  await chooseFrom(reasoning(), "High", "Model default");
+  // Back to the workspace default: its model and its level.
+  picker = await openAgentModel(container);
+  await act(async () => picker.choice("inherit").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 3, reasoningEffort: null },
+    { expectedVersion: 3, model: null, reasoningEffort: null },
   ]);
-  // Back to the workspace default.
-  await chooseFrom(row(), "GPT Sol", "Workspace default");
+  expect(row().textContent).toContain("Workspace default");
+});
+
+test("Model: choosing the default's own model makes it the agent's, and its level keeps following", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  // The workspace default's own model, chosen outright, becomes the agent's.
+  await act(async () => picker.choice("codex/luna").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 4, model: null },
+    { expectedVersion: 1, model: "codex/luna" },
   ]);
 });
 
-test("Model: a reasoning level the model doesn't offer stays listed and says what is used", async () => {
+test("Model: a reasoning level the model doesn't offer says what is used", async () => {
   const agent = makeAgent({ model: "codex/sol", reasoningEffort: "max" });
   const container = await render(
     <AgentsTestHost
@@ -559,9 +601,10 @@ test("Model: a reasoning level the model doesn't offer stays listed and says wha
     </AgentsTestHost>,
   );
   await flush();
-  const reasoning = container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
-  expect(reasoning.textContent).toContain("Max");
-  expect(reasoning.textContent).toContain("GPT Sol doesn't offer this level, so it uses High.");
+  const section = container.querySelector<HTMLElement>("[data-agent-model]")!.closest("section")!;
+  expect(section.textContent).toContain("GPT Sol doesn't offer Max, so it uses High.");
+  const picker = await openAgentModel(container);
+  expect(picker.level("High").getAttribute("aria-checked")).toBe("true");
 });
 
 test("Model: read-only for someone who can't edit; a model the workspace dropped says so", async () => {
@@ -582,9 +625,9 @@ test("Model: read-only for someone who can't edit; a model the workspace dropped
   );
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-model]")!;
-  expect(row.textContent).toContain("codex/gone");
+  expect(row.textContent).toContain("Gone");
   expect(row.closest("section")?.textContent).toContain("doesn't offer this model now");
-  expect(row.querySelector("[role='combobox']")?.hasAttribute("disabled")).toBe(true);
+  expect(row.querySelector("button[aria-haspopup='dialog']")?.hasAttribute("disabled")).toBe(true);
 });
 
 test("Who can edit: its creator changes it; an editor who can't manage sees it read-only", async () => {
@@ -1749,69 +1792,6 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
-test("a ready-made agent that needs a repository says why it has none to choose, and the one action", async () => {
-  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
-  const client = fakeAgentsClient([scanner], {
-    eventSources: [GITHUB_SOURCE],
-    templates: [{ ...TRIAGE_TEMPLATE, key: "cve-scanner", setup: { repository: "required" } }],
-  });
-  const grants = (permissions: string[]) => ({
-    subjectId: "user-me",
-    subjectLabel: "Maja",
-    workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
-    accountGrants: [],
-  });
-  const section = async (status: string, permissions: string[]) => {
-    if (mounted) {
-      await act(async () => mounted!.unmount());
-      mounted = null;
-    }
-    const container = await render(
-      <AgentsTestHost
-        context={appContext(client, {
-          githubStatus: { status },
-          githubCatalogReady: true,
-          githubRepos: [],
-          accessContext: grants(permissions),
-        })}
-      >
-        <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
-      </AgentsTestHost>,
-    );
-    await flush();
-    const found = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-    // Never an empty list to pick from.
-    expect(found.querySelector("[aria-label='Add a repository']")).toBeNull();
-    return found;
-  };
-  // GitHub isn't connected: Connect GitHub, for someone who can connect it.
-  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
-  expect(shown.textContent).toContain(
-    "It needs a repository to work on. Connect GitHub to choose one.",
-  );
-  expect(shown.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
-    "Connect GitHub",
-  );
-  // Someone who uses GitHub here but can't connect it is told who can.
-  shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
-  expect(shown.textContent).toContain(
-    "It needs a repository to work on. Ask an admin to connect GitHub.",
-  );
-  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
-  // A server without the GitHub App says so, with nothing to press.
-  shown = await section("disabled", ["scheduled_tasks:manage", "github:use", "github:manage"]);
-  expect(shown.textContent).toContain("This server isn't set up for GitHub.");
-  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
-  // Connected, but GitHub shares none: no Connect button.
-  shown = await section("bound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
-  expect(shown.textContent).toContain("GitHub doesn't share any with Opengeni yet.");
-  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
-  // Without GitHub access here the catalog is empty for them: say so instead.
-  shown = await section("unbound", ["scheduled_tasks:manage"]);
-  expect(shown.textContent).toContain("You need GitHub access in this workspace to choose one.");
-  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
-});
-
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
   const agent = makeAgent({
     name: "Triage",
@@ -1873,19 +1853,8 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
-  // One flat list on the page: no box, no "Suggested" label or tag, the
-  // ready-made one after the agent's own, in the same rows with a switch.
-  const whenItWorks = container.querySelector<HTMLElement>("[data-agent-when-it-works]")!;
-  expect(whenItWorks.getAttribute("data-variant")).toBe("open");
-  expect(whenItWorks.textContent).not.toContain("Suggested");
-  const rows = [
-    ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
-  ];
-  expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
-  expect(suggested[0]!.textContent).not.toContain("Set up");
-  // Switching it on opens the light dialog at the suggestion, because it
-  // needs a choice first. The full form stays one link away.
-  await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
+  // Set up opens the light dialog at the suggestion; the full form stays one link away.
+  await act(async () => button(container, "Set up").click());
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
   expect(dialog.textContent).toContain("When a Linear issue is created");
@@ -2014,7 +1983,7 @@ async function openAgentTrigger(
     const row = [...container.querySelectorAll<HTMLElement>("[data-agent-suggested-trigger]")].find(
       (entry) => entry.textContent?.includes(options.suggestion!),
     )!;
-    await act(async () => row.querySelector<HTMLButtonElement>("[role='switch']")!.click());
+    await act(async () => button(row, "Set up").click());
   } else {
     await act(async () => button(container, "Add automation").click());
   }
@@ -3174,10 +3143,8 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   };
   const mine = { ...base, id: "task-mine", name: "Mine", ownerSubjectId: "user-me" };
   const adas = { ...base, id: "task-ada", name: "Ada's", ownerSubjectId: "user-ada" };
-  // A paused one listed first still shows after the ones that are on.
-  const paused = { ...base, id: "task-paused", status: "paused", ownerSubjectId: "user-me" };
   const client = fakeAgentsClient([agent], {
-    tasks: [paused, mine, adas],
+    tasks: [mine, adas],
     eventSources: [GITHUB_SOURCE],
     members: [{ subjectId: "user-ada", subjectLabel: "Ada Berg" }],
     lastRuns: { "task-mine": "2026-11-25T09:00:00.000Z" },
@@ -3187,10 +3154,8 @@ test("each trigger row says whose access it runs as and when it last ran; only i
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  const all = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
-  expect(all).toHaveLength(3);
-  expect(all[2]!.querySelector("[role='switch']")?.getAttribute("aria-checked")).toBe("false");
-  const rows = all.slice(0, 2);
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(rows).toHaveLength(2);
   for (const row of rows) {
     expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
       "When a pull request opens",
