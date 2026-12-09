@@ -1994,6 +1994,35 @@ describe("deployment contract", () => {
     }
   });
 
+  test("forwards the MCP registry and desktop release switches in the non-Terraform Kubernetes plans", () => {
+    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
+      const contract = deploymentProfiles[profileId];
+      const finalHelm = (env: Record<string, string | undefined>) => {
+        const commands = stackPlanFor(contract, "none", env).deployCommands.filter((command) =>
+          command.startsWith("helm upgrade --install"),
+        );
+        return commands[commands.length - 1] ?? "";
+      };
+      const configured = finalHelm({
+        OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+        OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "Off",
+      });
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false",
+      );
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false",
+      );
+      const absent = finalHelm({});
+      for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+        expect(absent).not.toContain(`config.${key}`);
+      }
+      expect(() =>
+        stackPlanFor(contract, "none", { OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "maybe" }),
+      ).toThrow("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED must be true or false");
+    }
+  });
+
   test("renders the session usage limits producer flag only when configured", () => {
     expect(SESSION_USAGE_LIMITS_PASSTHROUGH_ENV).toEqual(["OPENGENI_SESSION_USAGE_LIMITS_ENABLED"]);
     const outputs = {

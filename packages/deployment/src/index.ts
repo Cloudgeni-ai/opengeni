@@ -394,13 +394,14 @@ export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
 ];
 
 /** Profiles without Terraform deploy reviewed Helm values files and never
- * render runtime.env, so they forward a set outbound-fetch switch as a Helm
- * `config.` value instead. The value is normalized to `true`/`false` (the
+ * render runtime.env, so they forward a set outbound-fetch or outbound-lookup
+ * switch as a Helm `config.` value instead. The value is normalized to
+ * `true`/`false` (the
  * spellings @opengeni/config accepts) so the generated command stays a plain
  * literal; anything else stops the plan instead of reaching the boot check. */
 function outboundFetchHelmValueArgs(env: Record<string, string | undefined>): string {
   let args = "";
-  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+  for (const key of [...OUTBOUND_FETCH_PASSTHROUGH_ENV, ...OUTBOUND_LOOKUP_PASSTHROUGH_ENV]) {
     const raw = env[key];
     if (raw === undefined || raw.trim() === "") continue;
     const normalized = raw.trim().toLowerCase();
