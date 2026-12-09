@@ -14457,6 +14457,14 @@ export const creditLedgerEntries = pgTable(
       .where(
         sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
       ),
+    // One workspace's model debits in time order (or the account's debits
+    // without one), so the charge rollup backfill finds a scope's next range
+    // by index probes, however few its debits in a busy account (1956).
+    modelDebitWorkspace: index("credit_ledger_entries_model_debit_workspace_idx")
+      .on(table.accountId, table.workspaceId, table.occurredAt)
+      .where(
+        sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
+      ),
     accountCreated: index("credit_ledger_entries_account_created_idx").on(
       table.accountId,
       table.createdAt,

@@ -176,11 +176,14 @@ CREATE TABLE opengeni_private.insights_usage_charge_pending (
     charged_micros bigint NOT NULL,
     debits integer NOT NULL
 );
+-- A fold reads a scope's rows in id order, always as a row comparison on
+-- (account_id, workspace_key, id), which no other index can serve.
 CREATE INDEX insights_usage_charge_pending_scope_idx
   ON opengeni_private.insights_usage_charge_pending (account_id, workspace_key, id);
--- A fold finds the queued debits of a call key whose call changed.
+-- A fold finds the queued debits of a call key whose call changed, by the
+-- key alone (checking the scope after), so the scope index can't serve it.
 CREATE INDEX insights_usage_charge_pending_key_idx
-  ON opengeni_private.insights_usage_charge_pending (account_id, workspace_key, turn_id, source_key)
+  ON opengeni_private.insights_usage_charge_pending (turn_id, source_key)
   WHERE turn_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_pending IS
   'Eligible debits inserted, deleted or moved and not folded into insights_usage_charge_rollups yet (1952).';
@@ -200,9 +203,10 @@ CREATE TABLE opengeni_private.insights_usage_charge_call_changes (
 );
 CREATE INDEX insights_usage_charge_call_changes_scope_idx
   ON opengeni_private.insights_usage_charge_call_changes (account_id, workspace_id, id);
--- A fold finds the first change of a key after the rows it folds.
+-- A fold finds the first change of a key after the rows it folds, by the
+-- key alone, as for the pending debits.
 CREATE INDEX insights_usage_charge_call_changes_key_idx
-  ON opengeni_private.insights_usage_charge_call_changes (account_id, workspace_id, turn_id, source_key, id);
+  ON opengeni_private.insights_usage_charge_call_changes (turn_id, source_key, id);
 COMMENT ON TABLE opengeni_private.insights_usage_charge_call_changes IS
   'Call keys whose call changed, with the identity before the change, not folded into insights_usage_charge_rollups yet (1952).';
 
@@ -296,11 +300,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_scan(a uuid, w 
   -- to the bounds and, by index, only the other rows of their call keys, so
   -- a fold costs the rows it folds, however long the scope's queue. A SQL
   -- function's plan does not know its arguments, and the queues' statistics
-  -- may be stale, so the plan must not depend on estimates: the queue scans
-  -- carry an explicit lower id bound (an index range in any plan), and every
-  -- other read is a per-row LATERAL lookup by its call key, kept out of join
-  -- reordering by a LIMIT or OFFSET. No two row sets are joined, so no
-  -- estimate can turn a fold into a scan of a whole table or a nested loop
+  -- may be stale, so the plan must not depend on estimates. A scope's queue
+  -- rows are read as a row comparison that only the scope index can serve;
+  -- every other read is a per-row LATERAL lookup, kept out of join
+  -- reordering by a LIMIT or OFFSET. A queue lookup by call key names only
+  -- the key, and a ledger lookup only the account and the source id (the
+  -- scope is checked after), so only the key or source index matches all
+  -- of its conditions. No two row sets are joined, so no estimate can turn a fold
+  -- into a scan of a whole table, of other scopes' backlog, or a nested loop
   -- over two queue batches.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid, wk uuid, change_through bigint,
@@ -312,9 +319,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
       WITH changes AS MATERIALIZED(
         SELECT c.id,c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
         FROM opengeni_private.insights_usage_charge_call_changes c
-        WHERE c.account_id=a AND c.workspace_id=wk AND c.id<=change_through
-          AND c.id>=(SELECT f.id FROM opengeni_private.insights_usage_charge_call_changes f
-            WHERE f.account_id=a AND f.workspace_id=wk ORDER BY f.id LIMIT 1)
+        WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_through)
       ), moved AS MATERIALIZED(
         -- Keys with folded changes, and the identity they had before them.
         SELECT DISTINCT ON(c.turn_id,c.source_key) c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
@@ -322,9 +327,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
       ), pending AS MATERIALIZED(
         SELECT p.id,p.hour,p.turn_id,p.source_key,p.metadata_session,p.charged_micros,p.debits
         FROM opengeni_private.insights_usage_charge_pending p
-        WHERE p.account_id=a AND p.workspace_key=wk AND p.id<=pending_through
-          AND p.id>=(SELECT f.id FROM opengeni_private.insights_usage_charge_pending f
-            WHERE f.account_id=a AND f.workspace_key=wk ORDER BY f.id LIMIT 1)
+        WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_through)
       ), deltas AS(
         -- A moved key's debits already in the rollups (its ledger debits
         -- minus every queued row of the key, folded now or later) move from
@@ -334,23 +337,25 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
           v.sign*x.charged AS charged,v.sign*x.n AS n
         FROM moved m
         LEFT JOIN LATERAL(SELECT true AS found,c.session_id,c.provider,c.model,c.scheduled_task_id
-          FROM opengeni_private.insights_usage_charge_call_changes c
-          WHERE c.account_id=a AND c.workspace_id=wk AND c.turn_id=m.turn_id AND c.source_key=m.source_key
-            AND c.id>change_through ORDER BY c.id LIMIT 1) l ON true
+          FROM(SELECT c.* FROM opengeni_private.insights_usage_charge_call_changes c
+            WHERE c.turn_id=m.turn_id AND c.source_key=m.source_key AND c.id>change_through OFFSET 0) c
+          WHERE c.account_id=a AND c.workspace_id=wk ORDER BY c.id LIMIT 1) l ON true
         LEFT JOIN LATERAL(SELECT f.session_id,f.provider,f.model,f.scheduled_task_id FROM %1$I.model_call_facts f
           WHERE l.found IS NULL AND f.account_id=a AND f.workspace_id=wk AND f.turn_id=m.turn_id AND f.source_key=m.source_key LIMIT 1) f ON true
         CROSS JOIN LATERAL(
           SELECT date_trunc('hour',c.occurred_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour,
             CASE WHEN c.metadata->>'sessionId'~'%2$s$' THEN(c.metadata->>'sessionId')::uuid END AS metadata_session,
             -c.amount_micros AS charged,1::bigint AS n
-          FROM %1$I.credit_ledger_entries c
-          WHERE m.source_key<>'' AND c.account_id=a
-            AND c.source_id IN(m.turn_id::text||':'||m.source_key,upper(m.turn_id::text)||':'||m.source_key)
-            AND c.workspace_id=wk AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0
+          FROM(SELECT c.occurred_at,c.metadata,c.amount_micros,c.workspace_id FROM %1$I.credit_ledger_entries c
+            WHERE m.source_key<>'' AND c.account_id=a
+              AND c.source_id IN(m.turn_id::text||':'||m.source_key,upper(m.turn_id::text)||':'||m.source_key)
+              AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 OFFSET 0) c
+          WHERE c.workspace_id=wk
           UNION ALL
           SELECT p.hour,p.metadata_session,-p.charged_micros,-p.debits::bigint
-          FROM opengeni_private.insights_usage_charge_pending p WHERE p.account_id=a AND p.workspace_key=wk
-            AND p.turn_id=m.turn_id AND p.source_key=m.source_key
+          FROM(SELECT p.* FROM opengeni_private.insights_usage_charge_pending p
+            WHERE p.turn_id=m.turn_id AND p.source_key=m.source_key OFFSET 0) p
+          WHERE p.account_id=a AND p.workspace_key=wk
           -- Not flattened into the outer query: each key probes the indexes
           -- by its own call key, whatever the estimates.
           OFFSET 0) x
@@ -367,9 +372,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
           CASE WHEN l.found IS NULL THEN f.scheduled_task_id ELSE l.scheduled_task_id END,p.charged_micros,p.debits
         FROM pending p
         LEFT JOIN LATERAL(SELECT true AS found,c.session_id,c.provider,c.model,c.scheduled_task_id
-          FROM opengeni_private.insights_usage_charge_call_changes c
-          WHERE c.account_id=a AND c.workspace_id=wk AND c.turn_id=p.turn_id AND c.source_key=p.source_key
-            AND c.id>change_through ORDER BY c.id LIMIT 1) l ON true
+          FROM(SELECT c.* FROM opengeni_private.insights_usage_charge_call_changes c
+            WHERE c.turn_id=p.turn_id AND c.source_key=p.source_key AND c.id>change_through OFFSET 0) c
+          WHERE c.account_id=a AND c.workspace_id=wk ORDER BY c.id LIMIT 1) l ON true
         LEFT JOIN LATERAL(SELECT f.session_id,f.provider,f.model,f.scheduled_task_id FROM %1$I.model_call_facts f
           WHERE l.found IS NULL AND f.account_id=a AND f.workspace_id=wk AND f.turn_id=p.turn_id AND f.source_key=p.source_key LIMIT 1) f ON true
       ) SELECT d.hour,d.session_id,d.provider,d.model,d.scheduled_task_id,sum(d.charged)::bigint,sum(d.n)::bigint
@@ -545,10 +550,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       -- so it never lands between the statements below.
       LOCK TABLE %1$I.model_call_facts, %1$I.credit_ledger_entries IN ACCESS SHARE MODE;
       IF NOT pg_try_advisory_xact_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(a,wk)) THEN RETURN 0; END IF;
+      -- Row comparisons, so the scope index is the only one that can serve
+      -- these reads in any plan, whatever the queues' statistics.
       SELECT max(q.id) INTO change_bound FROM(SELECT c.id FROM opengeni_private.insights_usage_charge_call_changes c
-        WHERE c.account_id=a AND c.workspace_id=wk ORDER BY c.id LIMIT max_rows) q;
+        WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,9223372036854775807)
+        ORDER BY c.account_id,c.workspace_id,c.id LIMIT max_rows) q;
       SELECT max(q.id) INTO pending_bound FROM(SELECT p.id FROM opengeni_private.insights_usage_charge_pending p
-        WHERE p.account_id=a AND p.workspace_key=wk ORDER BY p.id LIMIT max_rows) q;
+        WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,9223372036854775807)
+        ORDER BY p.account_id,p.workspace_key,p.id LIMIT max_rows) q;
       change_bound:=coalesce(change_bound,0);
       pending_bound:=coalesce(pending_bound,0);
       IF change_bound=0 AND pending_bound=0 THEN RETURN 0; END IF;
@@ -557,9 +566,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       WITH unfolded AS MATERIALIZED(
           SELECT * FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,wk,change_bound,pending_bound,'-infinity','infinity')),
         pending_done AS(DELETE FROM opengeni_private.insights_usage_charge_pending p
-          WHERE p.account_id=a AND p.workspace_key=wk AND p.id<=pending_bound RETURNING 1),
+          WHERE(p.account_id,p.workspace_key,p.id)>=(a,wk,0) AND(p.account_id,p.workspace_key,p.id)<=(a,wk,pending_bound) RETURNING 1),
         changes_done AS(DELETE FROM opengeni_private.insights_usage_charge_call_changes c
-          WHERE c.account_id=a AND c.workspace_id=wk AND c.id<=change_bound RETURNING 1)
+          WHERE(c.account_id,c.workspace_id,c.id)>=(a,wk,0) AND(c.account_id,c.workspace_id,c.id)<=(a,wk,change_bound) RETURNING 1)
       SELECT(SELECT coalesce(array_agg(ROW(a,w,u.hour,u.session_id,u.provider,u.model,u.scheduled_task_id,
             u.charged_micros,u.debits)::opengeni_private.insights_usage_charge_rollups),'{}') FROM unfolded u),
         (SELECT count(*) FROM pending_done),(SELECT count(*) FROM changes_done)
@@ -620,8 +629,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
       -- costs no step; all of the rest once nothing is older. Both bounds
       -- are UTC hours (168 hours, not 7 days, whatever the session's time
       -- zone), so the debits of the range are exactly the debits of its
-      -- rollup hours. Each kind of scope has its own queries, so the indexes
-      -- find the scope's workspace in every plan.
+      -- rollup hours. Each kind of scope has its own queries, so the
+      -- workspace debit index (1956) finds the scope's debits in every plan,
+      -- and a scope with few or no debits in a busy account costs probes.
       IF w IS NULL THEN
         top:=greatest((SELECT max(c.occurred_at) FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id IS NULL
             AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 AND c.occurred_at<hi),
