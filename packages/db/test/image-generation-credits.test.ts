@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import {
   applyCreditLedgerEntry,
   beginImageGenerationOperation,
@@ -233,6 +237,7 @@ async function imageUsage(value: Fixture) {
 }
 
 async function workspaceAllowanceUsed(workspaceId: string): Promise<number> {
+  await foldUsageAllowances(shared!.admin, workspaceId);
   const [row] = await shared!.admin`
     select coalesce(sum(used),0)::bigint as used from opengeni_private.workspace_allowance_counters
     where workspace_id=${workspaceId} and subject_id=''`;

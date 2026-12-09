@@ -1,0 +1,385 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { sql } from "drizzle-orm";
+import {
+  applyCreditLedgerEntry,
+  bootstrapWorkspace,
+  checkWorkspaceAllowance,
+  createDb,
+  grantWorkspaceCredits,
+  maintainWorkspaceAllowances,
+  setWorkspaceAllowance,
+  withRlsContext,
+} from "../src/index";
+
+// 1969: recording a debit or unbilled usage appends one queue row and takes
+// no lock or row that the workspace's other writers share; the fold applies
+// the queue later and usage/check add what is not folded yet.
+
+setDefaultTimeout(120_000);
+let shared: SharedTestDatabase;
+let app: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("usage-allowance-lockfree");
+  if (!acquired) throw new Error("PostgreSQL test database unavailable");
+  shared = acquired;
+  app = createDb(shared.appUrl, { max: 40 });
+}, 180_000);
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+});
+
+type Scope = { accountId: string; workspaceId: string; actorSubjectId: string; subjectId: string };
+
+async function fixture(included = 1_000, grants: Array<[string, number]> = []): Promise<Scope> {
+  const subjectId = `user:lockfree:${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(app.db, {
+    accountExternalSource: "allowance-lockfree",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Lock-free",
+    workspaceExternalSource: "allowance-lockfree",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Lock-free",
+    subjectId,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const personalId = crypto.randomUUID();
+  await shared.admin`insert into workspaces(id,account_id,name) values(${personalId},${grant.accountId},'Personal')`;
+  await shared.admin`insert into organization_memberships(account_id,subject_id,role,status,personal_workspace_id)
+    values(${grant.accountId},${subjectId},'owner','active',${personalId})`;
+  const scope = {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    actorSubjectId: subjectId,
+    subjectId,
+  };
+  await setWorkspaceAllowance(app.db, {
+    ...scope,
+    includedCredits: included,
+    period: "monthly",
+    unbilledUsage: "list_price",
+    expectedVersion: 0,
+  });
+  for (const [operationId, credits] of grants) {
+    await grantWorkspaceCredits(app.db, { ...scope, operationId, credits });
+  }
+  // A schedule receipt names the workspace's member as the debit's human.
+  await shared.admin`insert into opengeni_private.usage_allowance_attribution_receipts
+    (account_id,workspace_id,source_kind,source_id,attribution)
+    values (${scope.accountId},${scope.workspaceId},'schedule',${`run:${scope.workspaceId}`},
+      ${shared.admin.json({ kind: "human", initiatingHumanSubjectId: subjectId })})`;
+  return scope;
+}
+
+function debitInput(scope: Scope, micros: number, human = false) {
+  return {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    type: human ? "scheduled_task_debit" : "model_usage_debit",
+    amountMicros: -micros,
+    sourceType: human ? "scheduled_task_run" : "test",
+    sourceId: human ? `run:${scope.workspaceId}` : crypto.randomUUID(),
+    idempotencyKey: crypto.randomUUID(),
+  };
+}
+
+async function rawUsage(scope: Scope, db = app.db) {
+  return await withRlsContext(db, scope, async (tx) => {
+    const rows = await tx.execute(
+      sql`select usage_allowance_command(${JSON.stringify({
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        subjectId: scope.subjectId,
+        action: "usage",
+      })}::jsonb) as r`,
+    );
+    return (rows as unknown as Array<{ r: RawUsage }>)[0]!.r;
+  });
+}
+type RawUsage = {
+  used: number;
+  includedUsed: number;
+  grantsUsed: number;
+  grantsRemaining: number;
+  members: Array<{ subjectId: string; used: number }>;
+};
+
+/** Holds `statement` open in its own transaction until released. */
+async function hold(statement: (tx: typeof shared.admin) => Promise<unknown>) {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const done = shared.admin.begin(async (tx) => {
+    await statement(tx as unknown as typeof shared.admin);
+    held.resolve();
+    await release.promise;
+  });
+  done.catch(held.reject);
+  await held.promise;
+  return async () => {
+    release.resolve();
+    await done;
+  };
+}
+
+describe("allowance writes take no workspace-wide lock (1969)", () => {
+  test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
+    // Fails before 1969: the debit waits for the fence and the rows.
+    const scope = await fixture(100, [["bought", 50]]);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    // What a policy edit, refund or fold holds, and every row the old
+    // trigger updated: the policy row, the period counter and the grants.
+    const release = await hold(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`},0))`;
+      await tx`select 1 from opengeni_private.workspace_usage_allowances where workspace_id=${scope.workspaceId} for update`;
+      await tx`select 1 from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId} for update`;
+      await tx`select 1 from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId} for update`;
+    });
+    try {
+      await withRlsContext(app.db, scope, async (tx) => {
+        await tx.execute(sql`set local lock_timeout = '1s'`);
+        await applyCreditLedgerEntry(tx, debitInput(scope, 120, true));
+      });
+      await shared.admin.begin(async (tx) => {
+        await tx`set local lock_timeout = '1s'`;
+        await tx`select count_unbilled_allowance_usage(${scope.accountId}::uuid,${scope.workspaceId}::uuid,
+          ${scope.subjectId},7,'public')`;
+      });
+      // Admission reads past the held fence and counts what is queued.
+      const usage = await withRlsContext(app.db, scope, async (tx) => {
+        await tx.execute(sql`set local lock_timeout = '1s'`);
+        return await rawUsage(scope, tx);
+      });
+      expect(usage).toMatchObject({
+        used: 137,
+        includedUsed: 100,
+        grantsUsed: 37,
+        grantsRemaining: 13,
+      });
+      expect(usage.members.find((member) => member.subjectId === scope.subjectId)?.used).toBe(127);
+    } finally {
+      await release();
+    }
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const [counter] = await shared.admin`select used::int,included_used::int,grants_used::int
+      from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId} and subject_id=''`;
+    expect(counter).toEqual({ used: 137, included_used: 100, grants_used: 37 });
+    expect(await rawUsage(scope)).toMatchObject({ used: 137, includedUsed: 100, grantsUsed: 37 });
+  });
+
+  test("concurrent writers, folds and readers: every snapshot is exact and nothing is lost or doubled", async () => {
+    const included = 40_000;
+    const scope = await fixture(included, [
+      ["first", 30_000],
+      ["second", 1_000_000],
+    ]);
+    const writers = 32;
+    const perWriter = 25;
+    const state = { writing: true };
+    const checks: string[] = [];
+    const folder = (async () => {
+      let folds = 0;
+      while (state.writing) {
+        if (folds % 2 === 0) await maintainWorkspaceAllowances(app.db, { limit: 100 });
+        else await foldUsageAllowances(shared.admin, scope.workspaceId);
+        folds += 1;
+        await Bun.sleep(5);
+      }
+      return folds;
+    })();
+    const reader = (async () => {
+      let reads = 0;
+      while (state.writing) {
+        // One snapshot for the allowance read and the ledger it must match.
+        await withRlsContext(
+          app.db,
+          scope,
+          async (tx) => {
+            const usage = await rawUsage(scope, tx);
+            const rows = await tx.execute(sql`select
+                coalesce(sum(-amount_micros),0)::bigint as total,
+                coalesce(sum(-amount_micros) filter (where source_type='scheduled_task_run'),0)::bigint as human
+              from credit_ledger_entries where workspace_id=${scope.workspaceId}::uuid and amount_micros<0`);
+            const ledger = (rows as unknown as Array<{ total: string; human: string }>)[0]!;
+            const total = Number(ledger.total);
+            const includedUsed = Math.min(total, included);
+            const grantsUsed = Math.min(total - includedUsed, 1_030_000);
+            const expected = {
+              used: total,
+              includedUsed,
+              grantsUsed,
+              grantsRemaining: 1_030_000 - grantsUsed,
+              member: Number(ledger.human),
+            };
+            const actual = {
+              used: usage.used,
+              includedUsed: usage.includedUsed,
+              grantsUsed: usage.grantsUsed,
+              grantsRemaining: usage.grantsRemaining,
+              member: usage.members.find((m) => m.subjectId === scope.subjectId)?.used ?? 0,
+            };
+            if (JSON.stringify(actual) !== JSON.stringify(expected))
+              checks.push(`${JSON.stringify(actual)} != ${JSON.stringify(expected)}`);
+          },
+          { isolationLevel: "repeatable read" },
+        );
+        reads += 1;
+      }
+      return reads;
+    })();
+    let expectedTotal = 0;
+    let expectedHuman = 0;
+    const amounts = Array.from({ length: writers }, (_writer, w) =>
+      Array.from({ length: perWriter }, (_amount, i) => 1 + ((w * 7919 + i * 104_729) % 997)),
+    );
+    await Promise.all(
+      amounts.map(async (list, w) => {
+        for (const [i, micros] of list.entries()) {
+          const human = (w + i) % 3 === 0;
+          const input = debitInput(scope, micros, human);
+          if (i % 10 === 9) {
+            // A rolled-back debit leaves nothing behind.
+            await withRlsContext(app.db, scope, async (tx) => {
+              await applyCreditLedgerEntry(tx, input);
+              throw new Error("roll back");
+            }).catch(() => undefined);
+            continue;
+          }
+          await applyCreditLedgerEntry(app.db, input);
+          // The same idempotency key again is not a second debit.
+          if (i % 7 === 3) await applyCreditLedgerEntry(app.db, input);
+          expectedTotal += micros;
+          if (human) expectedHuman += micros;
+        }
+      }),
+    );
+    state.writing = false;
+    const [folds, reads] = await Promise.all([folder, reader]);
+    expect(checks).toEqual([]);
+    expect(folds).toBeGreaterThan(0);
+    expect(reads).toBeGreaterThan(0);
+    const before = await rawUsage(scope);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await rawUsage(scope)).toEqual(before);
+    const [pending] = await shared.admin`select count(*)::int as n
+      from opengeni_private.usage_allowance_pending where workspace_id=${scope.workspaceId}`;
+    expect(pending!.n).toBe(0);
+    const counters =
+      await shared.admin`select subject_id,used::int,included_used::int,grants_used::int
+      from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId} order by subject_id`;
+    const includedUsed = Math.min(expectedTotal, included);
+    expect([...counters]).toEqual([
+      {
+        subject_id: "",
+        used: expectedTotal,
+        included_used: includedUsed,
+        grants_used: expectedTotal - includedUsed,
+      },
+      { subject_id: scope.subjectId, used: expectedHuman, included_used: 0, grants_used: 0 },
+    ]);
+    // Grants are spent in expiry-then-creation order: the first one fully.
+    const grants = await shared.admin`select operation_id,remaining::int
+      from opengeni_private.workspace_allowance_grants where workspace_id=${scope.workspaceId} order by operation_id`;
+    expect([...grants]).toEqual([
+      { operation_id: "first", remaining: 0 },
+      { operation_id: "second", remaining: 1_030_000 - (expectedTotal - includedUsed) },
+    ]);
+  });
+
+  test("a fold that rolls back is applied once later; a deleted workspace's queue is dropped", async () => {
+    const scope = await fixture(100);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 30, true));
+    await expect(
+      shared.admin.begin(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scope.workspaceId}`},0))`;
+        await tx`select fold_usage_allowance_pending(${scope.accountId}::uuid,${scope.workspaceId}::uuid,null)`;
+        throw new Error("fold lost");
+      }),
+    ).rejects.toThrow("fold lost");
+    expect(await rawUsage(scope)).toMatchObject({ used: 30, includedUsed: 30 });
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    expect(await rawUsage(scope)).toMatchObject({ used: 30, includedUsed: 30 });
+    const [counter] =
+      await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
+      where workspace_id=${scope.workspaceId} and subject_id=''`;
+    expect(counter!.used).toBe(30);
+
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 5));
+    await shared.admin`delete from workspaces where id=${scope.workspaceId}`;
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const [left] = await shared.admin`select count(*)::int as n
+      from opengeni_private.usage_allowance_pending where workspace_id=${scope.workspaceId}`;
+    expect(left!.n).toBe(0);
+  });
+
+  test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
+    const scope = await fixture(100, [["bought", 1_000]]);
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    // The active window is an old month that ends a moment from now.
+    const end = new Date(Date.now() + 1_500);
+    const [saved] =
+      await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
+      where workspace_id=${scope.workspaceId}`;
+    await shared.admin.begin(async (tx) => {
+      await tx`update opengeni_private.workspace_usage_allowances set active_period_key='2000-01',
+        active_start_at='2000-01-01',active_end_at=${end} where workspace_id=${scope.workspaceId}`;
+      await tx`update opengeni_private.workspace_allowance_periods set period_key='2000-01'
+        where workspace_id=${scope.workspaceId}`;
+      await tx`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
+        where workspace_id=${scope.workspaceId} and period_key=${saved!.active_period_key}`;
+    });
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 80, true));
+    await Bun.sleep(Math.max(0, end.getTime() - Date.now() + 200));
+    await applyCreditLedgerEntry(app.db, debitInput(scope, 300, true));
+    // The 80 belongs to the old window and the 300 to the new one; the read
+    // folds in a subtransaction it rolls back.
+    const [beforeRead] = await shared.admin`select count(*)::int as n
+      from opengeni_private.usage_allowance_pending where workspace_id=${scope.workspaceId}`;
+    expect(beforeRead!.n).toBe(2);
+    expect(await rawUsage(scope)).toMatchObject({
+      used: 300,
+      includedUsed: 100,
+      grantsUsed: 200,
+      grantsRemaining: 800,
+    });
+    expect(await checkWorkspaceAllowance(app.db, scope)).toBeNull();
+    const [afterRead] = await shared.admin`select count(*)::int as n
+      from opengeni_private.usage_allowance_pending where workspace_id=${scope.workspaceId}`;
+    expect(afterRead!.n).toBe(2);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
+    const counters =
+      await shared.admin`select period_key,subject_id,used::int,included_used::int,grants_used::int
+      from opengeni_private.workspace_allowance_counters where workspace_id=${scope.workspaceId}
+      order by period_key,subject_id`;
+    const current = counters.find((row) => row.period_key !== "2000-01")!.period_key;
+    expect([...counters]).toEqual([
+      { period_key: "2000-01", subject_id: "", used: 90, included_used: 90, grants_used: 0 },
+      {
+        period_key: "2000-01",
+        subject_id: scope.subjectId,
+        used: 90,
+        included_used: 0,
+        grants_used: 0,
+      },
+      { period_key: current, subject_id: "", used: 300, included_used: 100, grants_used: 200 },
+      {
+        period_key: current,
+        subject_id: scope.subjectId,
+        used: 300,
+        included_used: 0,
+        grants_used: 0,
+      },
+    ]);
+    const [closed] = await shared.admin`select closed_at=${end}::timestamptz as at_end
+      from opengeni_private.workspace_allowance_periods
+      where workspace_id=${scope.workspaceId} and period_key='2000-01'`;
+    expect(closed!.at_end).toBe(true);
+  });
+});

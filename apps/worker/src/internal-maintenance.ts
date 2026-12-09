@@ -14,6 +14,7 @@ import {
   insightsUsageChargeRollupMaintenanceAvailable,
   listBillingCreditAlertAccounts,
   maintainInsightsUsageChargeRollups,
+  maintainWorkspaceAllowances,
   browserDeadlineCheckpointDue,
   knowledgeIndexDue,
   maintainSubscriptionPlans,
@@ -70,6 +71,12 @@ export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
 export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
 /** Each tick folds and backfills for at most this long, so ticks stay short. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
+/**
+ * Allowance debits are queued (1969) and folded into the counters here, then
+ * maintained (rollover, notifications). Reads add the queue, so admission
+ * never waits for this; it bounds the backlog and notification delay.
+ */
+export const USAGE_ALLOWANCE_FOLD_PERIOD_MS = 1_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -84,6 +91,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "billing-credit-alerts",
   "automation-run-counter-compaction",
   "insights-usage-charge-fold",
+  "usage-allowance-fold",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -180,6 +188,18 @@ export async function internalMaintenanceCadences(input: {
   const jobs = new Set(input.jobs ?? INTERNAL_MAINTENANCE_JOBS);
   const taskQueue = settings.temporalTaskQueue;
   const cadences: MaintenanceCadence[] = [];
+  if (jobs.has("usage-allowance-fold")) {
+    cadences.push({
+      job: "usage-allowance-fold",
+      periodMs: USAGE_ALLOWANCE_FOLD_PERIOD_MS,
+      // The definer returns at once when nothing is queued or due.
+      hasWork: async () => true,
+      start: async () => {
+        await maintainWorkspaceAllowances(db, { limit: 100 });
+        return "started";
+      },
+    });
+  }
   if (jobs.has("insights-usage-charge-fold")) {
     // Until a release grants the definer (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
     // there is nothing this process can do: Spend reads the debits.

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import {
   acquireOwnerMigratedTestDatabase,
   acquireSharedTestDatabase,
+  foldUsageAllowances,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
@@ -92,6 +93,10 @@ async function charge(
   });
 }
 
+async function fold(scope: { workspaceId: string }) {
+  await foldUsageAllowances(shared.admin, scope.workspaceId);
+}
+
 describe("usage allowance DB lifecycle", () => {
   test("clear tombstone version is discoverable and exact lost-response replay cannot clear a successor", async () => {
     const scope = await fixture();
@@ -135,6 +140,7 @@ describe("usage allowance DB lifecycle", () => {
         expectedVersion: 0,
       });
       await charge(scope, 20);
+      await fold(scope);
       const [saved] =
         await shared.admin`select active_period_key from opengeni_private.workspace_usage_allowances
         where workspace_id=${scope.workspaceId}`;
@@ -770,6 +776,7 @@ describe("usage allowance DB lifecycle", () => {
     });
     // A share of the whole pool: spending a grant doesn't lower it.
     expect(usage.members[0]!.limit).toBe(100);
+    await fold(scope);
     const grants =
       await shared.admin`select operation_id,remaining::integer from opengeni_private.workspace_allowance_grants
       where workspace_id=${scope.workspaceId} order by operation_id`;

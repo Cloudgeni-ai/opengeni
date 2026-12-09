@@ -1,0 +1,1197 @@
+-- deployment-mode: rolling
+-- Recording a debit or unbilled usage no longer waits for the other writers
+-- of its workspace.
+--
+-- The allowance triggers (count_workspace_allowance_debit on every negative
+-- ledger entry with a workspace, and count_unbilled_allowance_usage for
+-- unbilled calls, recording tracks and transcripts) took the workspace's
+-- 'usage-allowance:' advisory lock until commit and updated the same rows
+-- (the policy row, the period's workspace counter, the grants). Every charge
+-- of one workspace queued behind the previous one's commit: about 270
+-- debits/s for one workspace with 64 writers, against about 1,000/s without
+-- the trigger.
+--
+-- Design: an append-only queue folded later.
+-- * The triggers keep their checks and their attribution (the workspace pin
+--   and mismatch error, the member read from the exact receipts) and insert
+--   one row into opengeni_private.usage_allowance_pending: amount, member,
+--   kind, settlement time, and the ledger id and operation for a video
+--   debit. They take no advisory lock and update no shared row.
+-- * fold_usage_allowance_pending applies a workspace's rows in id order with
+--   exactly the logic the triggers ran: the period at settlement time
+--   (rollover and close), the included/grant split against the period's
+--   counter, grants in expiry order, member counters, video allocations, the
+--   period snapshot and the maintenance due time. It runs under the old
+--   'usage-allowance:' lock, which only folds, policy edits, refunds and
+--   maintenance take, and deletes the rows it applied in the same
+--   transaction, so a snapshot sees every row either in the queue or in the
+--   counters, never both.
+-- * Time never runs backwards for the fold: a row counts at
+--   greatest(its settlement time, the workspace's watermark), and the
+--   watermark advances past every fold, policy edit, refund and maintenance.
+--   So a row the fold applies after an edit behaves as a debit settled after
+--   that edit, as it would have under the lock.
+-- * Readers stay exact without the lock. usage and check
+--   (usage_allowance_read) add the unfolded rows in the same snapshot: the
+--   amount to used and to its member, and the included/grant split in closed
+--   form (included = least(tail, included credits - (used - grants used)),
+--   grants = least(the rest, grants valid now)), which is what folding the
+--   rows would give when they all fall in the current period and no grant
+--   with credit left expires between the oldest row and now. Otherwise the
+--   read folds under the lock in a subtransaction, reads, and rolls the fold
+--   back, so reads still write nothing. The pool (included credits + grants
+--   used + grants remaining) is unchanged by unfolded rows.
+-- * Policy edits (set, clear, member, grant), video refunds and maintenance
+--   fold the workspace first, under the lock they already take, then run as
+--   before. A refund therefore always finds its debit's allocation.
+-- * maintain_usage_allowances first folds the workspaces with the oldest
+--   queued rows (try-lock, skipping a busy workspace), then maintains as
+--   before, so notifications follow the folded counters. The worker calls it
+--   every second (usage-allowance-fold); the API pump keeps calling it too.
+--
+-- Rejected: sharded counters with escrow. The included/grant split is
+-- sequential (each debit's share depends on the counter before it), grants
+-- are consumed in expiry order, and a video refund needs each debit's exact
+-- split, so escrowed shards cannot give the same results.
+--
+-- Rolling: new owner-only tables, new owner-only helpers, and new bodies with
+-- the same signatures, owners and grants for the triggers,
+-- usage_allowance_command, maintain_usage_allowances,
+-- reverse_video_allowance_refund, usage_allowance_effective_period and
+-- capture_usage_allowance_period. No new runtime routine, so nothing is
+-- withheld for a release. The previous release calls the same entry points:
+-- its API pump runs maintain_usage_allowances, which now folds, and its reads
+-- add the queue, so admission stays exact while it runs. A transaction that
+-- counted a debit with the old trigger still holds the old lock until it
+-- commits, and every fold takes that lock first, so its counters are never
+-- read half-written.
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '5min';
+
+-- No foreign key: a debit appends one row and checks no parent. A fold drops
+-- the rows of a workspace that no longer exists, whose counters were deleted
+-- with it.
+CREATE TABLE opengeni_private.usage_allowance_pending (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    data_schema text NOT NULL,
+    account_id uuid NOT NULL,
+    workspace_id uuid NOT NULL,
+    -- 'debit' always counts; 'unbilled' counts when the policy prices
+    -- unbilled usage at list price.
+    kind text NOT NULL CHECK (kind IN ('debit', 'unbilled')),
+    amount bigint NOT NULL CHECK (amount > 0),
+    human_subject_id text,
+    -- clock_timestamp() and now() of the writer: the time the trigger used.
+    settled_at timestamp with time zone NOT NULL,
+    transaction_at timestamp with time zone NOT NULL,
+    -- A video debit's ledger row and operation, for its allocation.
+    ledger_id uuid,
+    video_operation_id uuid,
+    CHECK ((ledger_id IS NULL) = (video_operation_id IS NULL))
+);
+CREATE INDEX usage_allowance_pending_workspace_idx
+  ON opengeni_private.usage_allowance_pending (workspace_id, id);
+COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (1969).';
+
+CREATE TABLE opengeni_private.usage_allowance_fold_state (
+    workspace_id uuid PRIMARY KEY,
+    account_id uuid NOT NULL,
+    -- The latest time an allowance write took effect; queued rows take effect
+    -- no earlier.
+    watermark timestamp with time zone NOT NULL,
+    FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
+);
+COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
+  'Per workspace: the allowance fold watermark (1969).';
+
+REVOKE ALL ON TABLE opengeni_private.usage_allowance_pending FROM PUBLIC;
+REVOKE ALL ON TABLE opengeni_private.usage_allowance_fold_state FROM PUBLIC;
+
+DO $install$
+DECLARE
+  data_schema text := current_schema();
+BEGIN
+  -- usage_allowance_effective_period without the table read, so a fold can
+  -- evaluate it against the policy row it holds in memory.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_effective_period_from(p_key text, p_start timestamptz,
+    p_end timestamptz, p_config jsonb, p_at timestamptz)
+  RETURNS TABLE(period_key text, start_at timestamptz, end_at timestamptz)
+  LANGUAGE plpgsql STABLE SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE calculated record;
+BEGIN
+  IF p_key IS NOT NULL AND p_config->>'period'='none' THEN
+    RETURN QUERY SELECT p_key,p_start,NULL::timestamptz;
+    RETURN;
+  END IF;
+  IF p_key IS NOT NULL AND p_end IS NULL AND p_config->>'period'='monthly' THEN
+    SELECT * INTO calculated FROM usage_allowance_period(p_config,p_at);
+    RETURN QUERY SELECT p_key,p_start,calculated.end_at;
+    RETURN;
+  END IF;
+  IF p_key IS NOT NULL AND (p_end IS NULL OR p_at<p_end) THEN
+    RETURN QUERY SELECT p_key,p_start,p_end;
+  ELSE
+    SELECT * INTO calculated FROM usage_allowance_period(p_config,p_at);
+    -- An anchor edit can make the next calculated month overlap the current
+    -- accounting key. Extend that window instead of clearing its counters.
+    RETURN QUERY SELECT calculated.period_key,
+      CASE WHEN calculated.period_key=p_key THEN p_start ELSE calculated.start_at END,
+      calculated.end_at;
+  END IF;
+END $body$
+$create$, data_schema);
+
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_effective_period(p_workspace uuid, p_config jsonb, p_at timestamptz)
+  RETURNS TABLE(period_key text, start_at timestamptz, end_at timestamptz)
+  LANGUAGE plpgsql STABLE SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE saved opengeni_private.workspace_usage_allowances%%ROWTYPE;
+BEGIN
+  SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
+  RETURN QUERY SELECT * FROM usage_allowance_effective_period_from(saved.active_period_key,
+    saved.active_start_at,saved.active_end_at,p_config,p_at);
+END $body$
+$create$, data_schema);
+
+  -- capture_usage_allowance_period with the writer's transaction time, which
+  -- a fold applies on its behalf.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION capture_usage_allowance_period_at(p_account uuid, p_workspace uuid,
+    p_config jsonb, p_at timestamptz, p_now timestamptz)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE period_row record;
+BEGIN
+  SELECT * INTO period_row FROM usage_allowance_effective_period(p_workspace,p_config,p_at);
+  INSERT INTO opengeni_private.workspace_allowance_periods
+    (account_id,workspace_id,period_key,config,start_at,end_at,grants_remaining,member_count,grants_snapshot,
+      member_rules,updated_at)
+  SELECT p_account,p_workspace,period_row.period_key,p_config,period_row.start_at,period_row.end_at,
+    coalesce((SELECT sum(remaining) FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=p_workspace
+      AND (expires_at IS NULL OR expires_at>p_at)),0),
+    (SELECT count(*) FROM usage_allowance_members(p_account,p_workspace)),
+    coalesce((SELECT jsonb_agg(jsonb_build_object('remaining',remaining,'expiresAt',expires_at))
+      FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=p_workspace AND remaining>0),'[]'::jsonb),
+    coalesce((SELECT jsonb_object_agg(m.subject_id,jsonb_build_object('rule',rules.rule,'version',coalesce(rules.version,0)))
+      FROM usage_allowance_members(p_account,p_workspace) m LEFT JOIN opengeni_private.workspace_member_allowances rules
+        ON rules.workspace_id=p_workspace AND rules.subject_id=m.subject_id),'{}'::jsonb),
+    p_now
+  ON CONFLICT (workspace_id,period_key) DO UPDATE SET config=excluded.config,
+    start_at=excluded.start_at,end_at=excluded.end_at,grants_remaining=excluded.grants_remaining,
+    member_count=excluded.member_count,grants_snapshot=excluded.grants_snapshot,
+    member_rules=excluded.member_rules,updated_at=excluded.updated_at
+    WHERE opengeni_private.workspace_allowance_periods.closed_at IS NULL;
+END $body$
+$create$, data_schema);
+
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION capture_usage_allowance_period(p_account uuid, p_workspace uuid, p_config jsonb, p_at timestamptz)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+BEGIN
+  PERFORM capture_usage_allowance_period_at(p_account,p_workspace,p_config,p_at,now());
+END $body$
+$create$, data_schema);
+
+  -- Advances a workspace's fold watermark. Callers hold the
+  -- 'usage-allowance:' lock.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_fold_mark(p_account uuid, p_workspace uuid, p_at timestamptz)
+  RETURNS void
+  LANGUAGE sql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+  INSERT INTO opengeni_private.usage_allowance_fold_state AS state (workspace_id,account_id,watermark)
+  SELECT p_workspace,p_account,p_at WHERE p_at IS NOT NULL
+    AND EXISTS (SELECT 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account)
+  ON CONFLICT (workspace_id) DO UPDATE SET watermark=greatest(state.watermark,excluded.watermark)
+    WHERE state.watermark<excluded.watermark;
+$body$
+$create$, data_schema);
+
+  -- Applies up to p_limit (null: all) queued rows of one workspace, in id
+  -- order, exactly as the triggers applied each before 1969. The caller holds
+  -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer)
+  RETURNS integer
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE
+  v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+    WHERE t.oid='workspaces'::regclass);
+  opened integer;
+  n integer; i integer; j integer; ng integer := 0;
+  r_id bigint[]; r_kind text[]; r_amount bigint[]; r_human text[]; r_settled timestamptz[];
+  r_txat timestamptz[]; r_ledger uuid[]; r_video uuid[];
+  k_key text[]; k_inc bigint[]; k_grant bigint[]; k_alloc jsonb[]; k_counted boolean[];
+  g_op text[]; g_remaining bigint[]; g_expires timestamptz[]; g_used bigint[];
+  saved opengeni_private.workspace_usage_allowances%%ROWTYPE;
+  cfg jsonb; list_price boolean;
+  cur_key text; cur_start timestamptz; cur_end timestamptz;
+  wm timestamptz; eff timestamptz; any_counted boolean := false;
+  p record;
+  seg_open boolean := false; seg_key text; seg_used bigint; seg_grants bigint;
+  seg_at timestamptz; seg_now timestamptz;
+  included bigint; grant_used bigint; pending bigint; take bigint; allocations jsonb;
+BEGIN
+  PERFORM 1 FROM workspaces WHERE id=p_workspace AND account_id=p_account FOR KEY SHARE;
+  IF NOT FOUND THEN
+    IF EXISTS (SELECT 1 FROM workspaces WHERE id=p_workspace) THEN
+      RAISE EXCEPTION 'allowance fold workspace mismatch' USING ERRCODE='23503';
+    END IF;
+    -- Deleted with its counters: nothing left to count against.
+    DELETE FROM opengeni_private.usage_allowance_pending
+      WHERE workspace_id=p_workspace AND data_schema=v_data_schema;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    RETURN n;
+  END IF;
+  SELECT array_agg(q.id ORDER BY q.id),array_agg(q.kind ORDER BY q.id),array_agg(q.amount ORDER BY q.id),
+      array_agg(q.human_subject_id ORDER BY q.id),array_agg(q.settled_at ORDER BY q.id),
+      array_agg(q.transaction_at ORDER BY q.id),array_agg(q.ledger_id ORDER BY q.id),
+      array_agg(q.video_operation_id ORDER BY q.id)
+    INTO r_id,r_kind,r_amount,r_human,r_settled,r_txat,r_ledger,r_video
+  FROM (SELECT * FROM opengeni_private.usage_allowance_pending
+    WHERE workspace_id=p_workspace AND data_schema=v_data_schema ORDER BY id LIMIT p_limit) q;
+  n := coalesce(array_length(r_id,1),0);
+  IF n=0 THEN RETURN 0; END IF;
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
+    (pg_backend_pid(),pg_current_xact_id(),v_data_schema,p_account,p_workspace)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened = ROW_COUNT;
+  SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace;
+  cfg := saved.config;
+  list_price := coalesce(cfg->>'unbilledUsage'='list_price',false);
+  cur_key := saved.active_period_key; cur_start := saved.active_start_at; cur_end := saved.active_end_at;
+  SELECT watermark INTO wm FROM opengeni_private.usage_allowance_fold_state WHERE workspace_id=p_workspace;
+  IF cfg IS NOT NULL THEN
+    -- Only the fold, under the lock, changes these until it is done.
+    SELECT array_agg(operation_id ORDER BY expires_at NULLS LAST,created_at,operation_id),
+        array_agg(remaining ORDER BY expires_at NULLS LAST,created_at,operation_id),
+        array_agg(expires_at ORDER BY expires_at NULLS LAST,created_at,operation_id)
+      INTO g_op,g_remaining,g_expires
+    FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=p_workspace AND remaining>0;
+    ng := coalesce(array_length(g_op,1),0);
+  END IF;
+  g_used := array_fill(0::bigint,ARRAY[ng]);
+  k_key := array_fill(NULL::text,ARRAY[n]); k_inc := array_fill(0::bigint,ARRAY[n]);
+  k_grant := array_fill(0::bigint,ARRAY[n]); k_alloc := array_fill('[]'::jsonb,ARRAY[n]);
+  k_counted := array_fill(false,ARRAY[n]);
+  FOR i IN 1..n+1 LOOP
+    IF i<=n THEN
+      eff := greatest(r_settled[i],wm);
+      wm := eff;
+      CONTINUE WHEN r_kind[i]<>'debit' AND NOT list_price;
+      SELECT * INTO p FROM usage_allowance_effective_period_from(cur_key,cur_start,cur_end,cfg,eff);
+    END IF;
+    -- Close a period segment: its grants and its snapshot as its last row
+    -- left them, before the next period starts.
+    IF seg_open AND (i>n OR p.period_key IS DISTINCT FROM seg_key) THEN
+      UPDATE opengeni_private.workspace_allowance_grants grants SET remaining=grants.remaining-used.amount
+        FROM unnest(g_op,g_used) used(operation_id,amount)
+        WHERE grants.workspace_id=p_workspace AND grants.operation_id=used.operation_id AND used.amount>0;
+      g_used := array_fill(0::bigint,ARRAY[ng]);
+      PERFORM capture_usage_allowance_period_at(p_account,p_workspace,cfg,seg_at,seg_now);
+      seg_open := false;
+    END IF;
+    EXIT WHEN i>n;
+    IF cfg IS NOT NULL AND (cur_key IS DISTINCT FROM p.period_key OR cur_start IS DISTINCT FROM p.start_at
+      OR cur_end IS DISTINCT FROM p.end_at) THEN
+      IF cur_key IS DISTINCT FROM p.period_key THEN
+        UPDATE opengeni_private.workspace_allowance_periods SET closed_at=coalesce(cur_end,eff)
+          WHERE workspace_id=p_workspace AND period_key=cur_key AND closed_at IS NULL;
+      END IF;
+      UPDATE opengeni_private.workspace_usage_allowances SET active_period_key=p.period_key,
+        active_start_at=p.start_at,active_end_at=p.end_at WHERE workspace_id=p_workspace;
+      cur_key := p.period_key; cur_start := p.start_at; cur_end := p.end_at;
+    END IF;
+    IF NOT seg_open THEN
+      seg_open := true; seg_key := p.period_key; seg_used := 0; seg_grants := 0;
+      SELECT coalesce(c.used,0),coalesce(c.grants_used,0) INTO seg_used,seg_grants
+        FROM opengeni_private.workspace_allowance_counters c
+        WHERE c.workspace_id=p_workspace AND c.period_key=seg_key AND c.subject_id='';
+      seg_used := coalesce(seg_used,0); seg_grants := coalesce(seg_grants,0);
+    END IF;
+    included := 0; grant_used := 0; allocations := '[]'::jsonb;
+    IF cfg IS NOT NULL THEN
+      included := least(r_amount[i],greatest(0,(cfg->>'includedCredits')::bigint-(seg_used-seg_grants)));
+      pending := r_amount[i]-included;
+      FOR j IN 1..ng LOOP
+        EXIT WHEN pending=0;
+        CONTINUE WHEN g_remaining[j]<=0 OR g_expires[j]<=eff;
+        take := least(pending,g_remaining[j]);
+        g_remaining[j] := g_remaining[j]-take;
+        g_used[j] := g_used[j]+take;
+        IF r_video[i] IS NOT NULL THEN
+          allocations := allocations||jsonb_build_array(jsonb_build_object('operationId',g_op[j],'credits',take));
+        END IF;
+        grant_used := grant_used+take;
+        pending := pending-take;
+      END LOOP;
+    END IF;
+    seg_used := seg_used+r_amount[i]; seg_grants := seg_grants+grant_used;
+    seg_at := eff; seg_now := r_txat[i];
+    k_key[i] := seg_key; k_inc[i] := included; k_grant[i] := grant_used; k_alloc[i] := allocations;
+    k_counted[i] := true; any_counted := true;
+  END LOOP;
+  IF any_counted THEN
+    INSERT INTO opengeni_private.workspace_allowance_counters
+      (workspace_id,account_id,period_key,subject_id,used,included_used,grants_used)
+    SELECT p_workspace,p_account,u.period_key,'',sum(u.amount),sum(u.included),sum(u.grants)
+      FROM unnest(k_key,r_amount,k_inc,k_grant,k_counted) u(period_key,amount,included,grants,counted)
+      WHERE u.counted GROUP BY u.period_key
+    ON CONFLICT (workspace_id,period_key,subject_id) DO UPDATE SET
+      used=opengeni_private.workspace_allowance_counters.used+excluded.used,
+      included_used=opengeni_private.workspace_allowance_counters.included_used+excluded.included_used,
+      grants_used=opengeni_private.workspace_allowance_counters.grants_used+excluded.grants_used;
+    INSERT INTO opengeni_private.workspace_allowance_counters (workspace_id,account_id,period_key,subject_id,used)
+    SELECT p_workspace,p_account,u.period_key,u.human,sum(u.amount)
+      FROM unnest(k_key,r_human,r_amount,k_counted) u(period_key,human,amount,counted)
+      WHERE u.counted AND u.human IS NOT NULL GROUP BY u.period_key,u.human
+    ON CONFLICT (workspace_id,period_key,subject_id) DO UPDATE SET
+      used=opengeni_private.workspace_allowance_counters.used+excluded.used;
+    -- A debit deleted before its fold took its allocation with it.
+    INSERT INTO opengeni_private.workspace_video_allowance_allocations
+      (ledger_id,account_id,workspace_id,operation_id,period_key,human_subject_id,
+        amount,included_used,grants_used,grant_allocations)
+    SELECT u.ledger_id,p_account,p_workspace,u.operation_id,u.period_key,u.human,
+        u.amount,u.included,u.grants,u.allocations
+      FROM unnest(r_ledger,r_video,k_key,r_human,r_amount,k_inc,k_grant,k_alloc,k_counted)
+        u(ledger_id,operation_id,period_key,human,amount,included,grants,allocations,counted)
+      WHERE u.counted AND u.ledger_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM credit_ledger_entries l WHERE l.id=u.ledger_id)
+      ORDER BY u.ledger_id;
+    UPDATE opengeni_private.workspace_usage_allowances SET maintenance_next_at=least(maintenance_next_at,clock_timestamp())
+      WHERE workspace_id=p_workspace;
+  END IF;
+  PERFORM usage_allowance_fold_mark(p_account,p_workspace,wm);
+  DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
+  IF opened=1 THEN
+    DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+      AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=v_data_schema AND workspace_id=p_workspace;
+  END IF;
+  RETURN n;
+END $body$
+$create$, data_schema);
+
+  -- Same signature. Appends the debit instead of counting it.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION count_workspace_allowance_debit() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+    AS $body$
+DECLARE
+  human text; candidate text; amount bigint := -NEW.amount_micros;
+  attribution jsonb; billing_workspace uuid; video boolean;
+  opened integer;
+BEGIN
+  IF NEW.workspace_id IS NULL OR NEW.amount_micros >= 0 THEN RETURN NULL; END IF;
+  PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'allowance debit workspace mismatch' USING ERRCODE='23503'; END IF;
+  -- The capability only lets this definer read the attribution receipts.
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
+    (pg_backend_pid(),pg_current_xact_id(),TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened = ROW_COUNT;
+  -- Exact source receipts take precedence over caller metadata. to_jsonb
+  -- allows 0547 to coexist with old writers until 0548 adds the immutable
+  -- attribution column; absent legacy receipts remain workspace-only.
+  IF NEW.source_type='voice_transcription' THEN
+    SELECT receipt.attribution INTO attribution FROM opengeni_private.usage_allowance_attribution_receipts receipt
+    WHERE receipt.account_id=NEW.account_id AND receipt.workspace_id=NEW.workspace_id
+      AND receipt.source_kind='voice_transcription' AND receipt.source_id=NEW.source_id
+      AND receipt.idempotency_key='voice.transcription_cost:'||NEW.source_id
+      AND receipt.quantity=amount AND NEW.type='voice_transcription_debit';
+    attribution:=coalesce(attribution,'{"kind":"unknown"}'::jsonb);
+  ELSIF NEW.source_type='voice_realtime' THEN
+    SELECT receipt.attribution INTO attribution FROM opengeni_private.usage_allowance_attribution_receipts receipt
+    WHERE receipt.account_id=NEW.account_id AND receipt.workspace_id=NEW.workspace_id
+      AND receipt.source_kind='voice_realtime' AND receipt.source_id=NEW.source_id
+      AND receipt.idempotency_key='voice.realtime_cost:'||NEW.source_id
+      AND receipt.quantity=amount AND NEW.type='voice_realtime_debit';
+    attribution:=coalesce(attribution,'{"kind":"unknown"}'::jsonb);
+  ELSIF NEW.source_type='knowledge_query' THEN
+    SELECT receipt.attribution INTO attribution FROM opengeni_private.usage_allowance_attribution_receipts receipt
+    WHERE receipt.account_id=NEW.account_id AND receipt.workspace_id=NEW.workspace_id
+      AND receipt.source_kind='knowledge_query' AND receipt.source_id=NEW.source_id
+      AND receipt.idempotency_key='knowledge.query_cost:'||NEW.source_id
+      AND receipt.quantity=amount;
+    attribution:=coalesce(attribution,'{"kind":"unknown"}'::jsonb);
+  ELSIF NEW.source_type='scheduled_task_run' THEN
+    SELECT receipt.attribution INTO attribution FROM opengeni_private.usage_allowance_attribution_receipts receipt
+      WHERE receipt.account_id=NEW.account_id AND receipt.workspace_id=NEW.workspace_id
+        AND receipt.source_kind='schedule' AND receipt.source_id=NEW.source_id;
+    attribution:=coalesce(attribution,'{"kind":"unknown"}'::jsonb);
+  ELSIF NEW.source_type='knowledge_revision' AND NEW.source_id ~* '^[0-9a-f-]{36}$' THEN
+    SELECT to_jsonb(j)->'billing_attribution',
+      CASE WHEN e.scope='personal' THEN coalesce(
+        (SELECT om.personal_workspace_id FROM organization_memberships om
+          WHERE om.account_id=e.account_id AND om.subject_id=e.scope_subject_id AND om.status='active'),
+        e.origin_workspace_id) ELSE e.origin_workspace_id END
+      INTO attribution,billing_workspace
+    FROM knowledge_index_jobs j JOIN knowledge_entries e
+      ON e.id=j.entry_id AND e.account_id=j.account_id
+    WHERE j.account_id=NEW.account_id AND j.revision_id=NEW.source_id::uuid;
+    IF billing_workspace IS DISTINCT FROM NEW.workspace_id THEN attribution:=NULL; END IF;
+  ELSIF NEW.source_type='sandbox_lease' AND split_part(NEW.source_id,':',1) ~* '^[0-9a-f-]{36}$'
+    AND split_part(NEW.source_id,':',2) ~ '^[0-9]+$' THEN
+    SELECT lease.resume_state#>'{opengeniWarmBilling,attribution}' INTO attribution
+    FROM sandbox_leases lease WHERE lease.account_id=NEW.account_id AND lease.workspace_id=NEW.workspace_id
+      AND lease.sandbox_group_id=split_part(NEW.source_id,':',1)::uuid
+      AND lease.lease_epoch=split_part(NEW.source_id,':',2)::integer;
+  END IF;
+  -- Verified source receipts freeze the causal human alongside the turn.
+  -- Personal Knowledge can outlive/rebind away from the turn's workspace;
+  -- its retained receipt remains authoritative without widening turn reads.
+  IF attribution->>'kind' IN ('human','turn') THEN human:=attribution->>'initiatingHumanSubjectId'; END IF;
+  candidate := CASE WHEN attribution IS NOT NULL THEN NULL
+    WHEN NEW.source_type IN ('session_turn','model_response')
+    THEN CASE WHEN split_part(NEW.source_id,':',1) ~*
+      '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      THEN split_part(NEW.source_id,':',1) ELSE NEW.metadata->>'turnId' END
+    ELSE NEW.metadata->>'turnId' END;
+  IF human IS NULL AND candidate ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    SELECT receipt.attribution->>'initiatingHumanSubjectId' INTO human
+    FROM opengeni_private.usage_allowance_attribution_receipts receipt
+      WHERE receipt.source_kind='turn' AND receipt.source_id=candidate::uuid::text
+        AND receipt.workspace_id=NEW.workspace_id AND receipt.account_id=NEW.account_id;
+  END IF;
+  video := NEW.type='video_generation_debit' AND NEW.source_type='video_generation_operation'
+    AND NEW.source_id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    AND NEW.idempotency_key='credit:video_generation_debit:'||NEW.source_id;
+  -- Settlement time, not caller-supplied occurred_at, decides pool expiry and
+  -- period. Late settlements cannot spend an already expired historical pool.
+  INSERT INTO opengeni_private.usage_allowance_pending
+    (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at,
+      ledger_id,video_operation_id)
+  VALUES (TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id,'debit',amount,human,clock_timestamp(),now(),
+    CASE WHEN video THEN NEW.id END,CASE WHEN video THEN NEW.source_id::uuid END);
+  IF opened=1 THEN
+    DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+      AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=TG_TABLE_SCHEMA AND workspace_id=NEW.workspace_id;
+  END IF;
+  RETURN NULL;
+END $body$
+$create$, data_schema);
+
+  -- Same signature. Appends usage the policy prices at list price.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION count_unbilled_allowance_usage(p_account_id uuid, p_workspace_id uuid, p_human text,
+    p_amount bigint, p_data_schema text)
+  RETURNS void
+  LANGUAGE plpgsql SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE cfg jsonb; opened integer;
+BEGIN
+  IF p_workspace_id IS NULL OR coalesce(p_amount,0) <= 0 THEN RETURN; END IF;
+  PERFORM 1 FROM workspaces WHERE id=p_workspace_id AND account_id=p_account_id FOR KEY SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'allowance debit workspace mismatch' USING ERRCODE='23503'; END IF;
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
+    (pg_backend_pid(),pg_current_xact_id(),p_data_schema,p_account_id,p_workspace_id)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened = ROW_COUNT;
+  SELECT config INTO cfg FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=p_workspace_id;
+  -- The fold counts it only if the policy still prices it when applied.
+  IF cfg->>'unbilledUsage'='list_price' THEN
+    INSERT INTO opengeni_private.usage_allowance_pending
+      (data_schema,account_id,workspace_id,kind,amount,human_subject_id,settled_at,transaction_at)
+    VALUES (p_data_schema,p_account_id,p_workspace_id,'unbilled',p_amount,p_human,clock_timestamp(),now());
+  END IF;
+  IF opened=1 THEN
+    DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+      AND transaction_id=pg_current_xact_id_if_assigned() AND data_schema=p_data_schema AND workspace_id=p_workspace_id;
+  END IF;
+END $body$
+$create$, data_schema);
+
+  -- usage/check against the counters plus the unfolded rows, in one
+  -- snapshot and without a lock. Null when the closed form is not provably
+  -- what a fold would give (unless p_force): the rows reach back into another
+  -- period, or a grant with credit left expired since the oldest of them.
+  -- The caller has opened the workspace's capability.
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_read(p_input jsonb, a uuid, w uuid, p_force boolean)
+  RETURNS jsonb
+  LANGUAGE plpgsql STABLE SECURITY DEFINER
+  SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+  AS $body$
+DECLARE
+  action text := p_input->>'action';
+  subject text := p_input->>'subjectId';
+  prior opengeni_private.workspace_usage_allowances%%ROWTYPE;
+  read_config jsonb; historical opengeni_private.workspace_allowance_periods%%ROWTYPE;
+  historical_read boolean := false;
+  read_at timestamptz := clock_timestamp();
+  as_of timestamptz := read_at;
+  period_row record; now_period record; first_period record;
+  v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+    WHERE t.oid='workspaces'::regclass);
+  list_price boolean;
+  tail_first timestamptz; tail_total bigint; tail_from timestamptz; tail boolean := false;
+  base_used bigint; base_grants bigint; tail_included bigint := 0; tail_grants bigint := 0; valid_grants bigint;
+  result jsonb;
+BEGIN
+  SELECT * INTO prior FROM opengeni_private.workspace_usage_allowances WHERE workspace_id = w AND account_id = a;
+  list_price := coalesce(prior.config->>'unbilledUsage'='list_price',false);
+  SELECT min(q.settled_at),coalesce(sum(q.amount),0) INTO tail_first,tail_total
+    FROM opengeni_private.usage_allowance_pending q
+    WHERE q.workspace_id=w AND q.data_schema=v_data_schema AND (q.kind='debit' OR list_price);
+  SELECT * INTO now_period FROM usage_allowance_effective_period(w,prior.config,read_at);
+  IF tail_total>0 THEN
+    tail_from := greatest(tail_first,(SELECT state.watermark FROM opengeni_private.usage_allowance_fold_state state
+      WHERE state.workspace_id=w));
+    SELECT * INTO first_period FROM usage_allowance_effective_period(w,prior.config,tail_from);
+    IF NOT p_force AND (first_period.period_key IS DISTINCT FROM now_period.period_key
+      OR first_period.start_at IS DISTINCT FROM now_period.start_at
+      OR first_period.end_at IS DISTINCT FROM now_period.end_at
+      OR (prior.config IS NOT NULL AND EXISTS (SELECT 1 FROM opengeni_private.workspace_allowance_grants g
+        WHERE g.workspace_id=w AND g.remaining>0 AND g.expires_at>tail_from AND g.expires_at<=read_at))) THEN
+      RETURN NULL;
+    END IF;
+    tail := true;
+  END IF;
+  read_config:=prior.config;
+  historical_read:=coalesce(p_input->>'period','current')<>'current' AND
+    p_input->>'period' IS DISTINCT FROM now_period.period_key;
+  IF coalesce(p_input->>'period','current') <> 'current' THEN
+    IF p_input->>'period' !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' THEN
+      RAISE EXCEPTION 'invalid allowance period' USING ERRCODE = '22023';
+    END IF;
+    IF historical_read THEN
+      as_of := ((p_input->>'period') || '-01')::timestamp AT TIME ZONE 'UTC'
+        + make_interval(days => least(coalesce((prior.config->>'anchorDay')::integer,1),
+          extract(day FROM ((p_input->>'period') || '-01')::timestamp + interval '1 month - 1 day')::integer) - 1);
+    END IF;
+  END IF;
+  SELECT * INTO period_row FROM usage_allowance_effective_period(w,prior.config, as_of);
+  IF historical_read THEN
+    -- Unfolded rows all count in the current period.
+    tail := false;
+    SELECT * INTO historical FROM opengeni_private.workspace_allowance_periods WHERE workspace_id=w
+      AND period_key=p_input->>'period';
+    read_config:=historical.config;
+    IF FOUND THEN
+      period_row.start_at:=historical.start_at; period_row.end_at:=historical.end_at;
+      period_row.period_key:=historical.period_key;
+    ELSE
+      read_config:=NULL;
+      -- Missing history is unknown, never the active accounting window.
+      -- In particular a current nonrenewing pot must not answer an old
+      -- YYYY-MM request with today's counters.
+      period_row.period_key:=p_input->>'period';
+      period_row.start_at:=NULL;
+      period_row.end_at:=NULL;
+    END IF;
+  END IF;
+  IF tail AND prior.config IS NOT NULL THEN
+    -- The fold's split of the rows, summed: included credits first, then the
+    -- grants valid throughout (checked above) in any order.
+    SELECT c.used,c.grants_used INTO base_used,base_grants FROM opengeni_private.workspace_allowance_counters c
+      WHERE c.workspace_id=w AND c.period_key=period_row.period_key AND c.subject_id='';
+    tail_included := least(tail_total,greatest(0,(prior.config->>'includedCredits')::bigint
+      -(coalesce(base_used,0)-coalesce(base_grants,0))));
+    SELECT coalesce(sum(g.remaining),0) INTO valid_grants FROM opengeni_private.workspace_allowance_grants g
+      WHERE g.workspace_id=w AND g.remaining>0 AND (g.expires_at IS NULL OR g.expires_at>read_at);
+    tail_grants := least(tail_total-tail_included,valid_grants);
+  END IF;
+  SELECT jsonb_build_object(
+    'config', read_config, 'period', jsonb_build_object('start',period_row.start_at,'end',period_row.end_at),
+    'used', coalesce((SELECT used FROM opengeni_private.workspace_allowance_counters WHERE workspace_id=w AND period_key=period_row.period_key AND subject_id=''),0)
+      +CASE WHEN tail THEN tail_total ELSE 0 END,
+    'includedUsed', coalesce((SELECT included_used FROM opengeni_private.workspace_allowance_counters WHERE workspace_id=w AND period_key=period_row.period_key AND subject_id=''),0)
+      +tail_included,
+    'grantsUsed', coalesce((SELECT grants_used FROM opengeni_private.workspace_allowance_counters WHERE workspace_id=w AND period_key=period_row.period_key AND subject_id=''),0)
+      +tail_grants,
+    'grantsRemaining', CASE WHEN historical_read THEN coalesce((SELECT sum((g->>'remaining')::bigint)
+      FROM jsonb_array_elements(historical.grants_snapshot) g WHERE g->>'expiresAt' IS NULL
+        OR (g->>'expiresAt')::timestamptz>coalesce(historical.end_at,historical.updated_at)),0)
+      ELSE coalesce((SELECT sum(remaining) FROM opengeni_private.workspace_allowance_grants WHERE workspace_id=w AND (expires_at IS NULL OR expires_at > read_at)),0)
+        -tail_grants END,
+    'memberCount', CASE WHEN historical_read THEN coalesce(historical.member_count,0)
+      ELSE (SELECT count(*) FROM usage_allowance_members(a,w)) END,
+    'members', coalesce((SELECT jsonb_agg(row_data ORDER BY row_data->>'subjectId') FROM (
+      SELECT jsonb_build_object('subjectId', subjects.subject_id,
+        'rule', CASE WHEN historical_read THEN historical.member_rules#>ARRAY[subjects.subject_id,'rule'] ELSE rules.rule END,
+        'version', CASE WHEN historical_read THEN coalesce((historical.member_rules#>>ARRAY[subjects.subject_id,'version'])::bigint,0)
+          ELSE coalesce(rules.version,0) END, 'used',coalesce(counter.used,0)+coalesce(unfolded.used,0),
+        'externalIdentity', CASE WHEN action='check' THEN NULL ELSE (SELECT jsonb_build_object('source',e.source,'externalId',e.external_id)
+          FROM external_identities e WHERE e.account_id=a AND e.subject_id=subjects.subject_id) END) row_data
+      FROM (
+        SELECT eligible.subject_id FROM usage_allowance_members(a,w) eligible WHERE action<>'check' AND NOT historical_read
+        UNION SELECT subject WHERE subject IS NOT NULL AND EXISTS (
+          SELECT 1 FROM usage_allowance_members(a,w) eligible WHERE eligible.subject_id=subject)
+        UNION SELECT jsonb_object_keys(CASE WHEN jsonb_typeof(historical.member_rules)='object'
+          THEN historical.member_rules ELSE '{}'::jsonb END) WHERE historical_read AND action<>'check'
+        UNION SELECT subject_id FROM opengeni_private.workspace_allowance_counters WHERE workspace_id=w
+          AND period_key=period_row.period_key AND subject_id<>'' AND historical_read AND action<>'check'
+      ) subjects
+      LEFT JOIN opengeni_private.workspace_member_allowances rules ON rules.workspace_id=w AND rules.subject_id=subjects.subject_id
+      LEFT JOIN opengeni_private.workspace_allowance_counters counter ON counter.workspace_id=w AND counter.period_key=period_row.period_key AND counter.subject_id=subjects.subject_id
+      LEFT JOIN (SELECT q.human_subject_id,sum(q.amount)::bigint AS used FROM opengeni_private.usage_allowance_pending q
+        WHERE tail AND q.workspace_id=w AND q.data_schema=v_data_schema AND (q.kind='debit' OR list_price)
+          AND q.human_subject_id IS NOT NULL GROUP BY q.human_subject_id) unfolded
+        ON unfolded.human_subject_id=subjects.subject_id
+      WHERE (subject IS NULL OR subjects.subject_id=subject)
+        AND (p_input->>'cursor' IS NULL OR subjects.subject_id > p_input->>'cursor')
+      ORDER BY subjects.subject_id LIMIT least(greatest(coalesce((p_input->>'limit')::integer,100),1),500)+1
+    ) page), '[]'::jsonb)
+  ) INTO result;
+  RETURN result;
+END $body$
+$create$, data_schema);
+END
+$install$;
+
+REVOKE ALL ON FUNCTION usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_effective_period(uuid, jsonb, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_fold_mark(uuid, uuid, timestamp with time zone) FROM PUBLIC;
+REVOKE ALL ON FUNCTION fold_usage_allowance_pending(uuid, uuid, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION count_workspace_allowance_debit() FROM PUBLIC;
+REVOKE ALL ON FUNCTION count_unbilled_allowance_usage(uuid, uuid, text, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION usage_allowance_read(jsonb, uuid, uuid, boolean) FROM PUBLIC;
+
+DO $install$
+DECLARE
+  data_schema text := current_schema();
+BEGIN
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION usage_allowance_command(p_input jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+AS $body$
+DECLARE
+  a uuid := (p_input->>'accountId')::uuid;
+  w uuid := (p_input->>'workspaceId')::uuid;
+  action text := p_input->>'action';
+  subject text := p_input->>'subjectId';
+  expected bigint := (p_input->>'expectedVersion')::bigint;
+  prior opengeni_private.workspace_usage_allowances%%ROWTYPE;
+  member_prior opengeni_private.workspace_member_allowances%%ROWTYPE;
+  grant_prior opengeni_private.workspace_allowance_grants%%ROWTYPE;
+  clear_prior opengeni_private.workspace_allowance_clear_receipts%%ROWTYPE;
+  clear_request jsonb;
+  v bigint;
+  opened integer;
+  result jsonb;
+  period_row record;
+  as_of timestamptz := clock_timestamp();
+  read_config jsonb; historical opengeni_private.workspace_allowance_periods%%ROWTYPE;
+  historical_read boolean:=false;
+  v_data_schema text := (SELECT n.nspname FROM pg_class t JOIN pg_namespace n ON n.oid=t.relnamespace
+    WHERE t.oid='workspaces'::regclass);
+BEGIN
+  IF opengeni_private.workspace_rls_visible(a, w) IS DISTINCT FROM true OR a IS NULL OR w IS NULL THEN
+    RAISE EXCEPTION 'allowance workspace scope denied' USING ERRCODE = '42501';
+  END IF;
+  IF action IN ('set','clear','member','grant') THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('organization-membership:'||a::text,0));
+    IF p_input->>'actorType' NOT IN ('subject','human_session','api_key')
+      OR p_input->>'actorSubjectId' IS DISTINCT FROM opengeni_private.current_subject_id() THEN
+      RAISE EXCEPTION 'allowance actor scope denied' USING ERRCODE='42501';
+    END IF;
+    IF (action<>'member' OR p_input->>'actorSubjectId' LIKE 'api_key:%%') AND NOT
+      (p_input->>'actorSubjectId'='dev' AND p_input->>'actorType' IN ('subject','human_session')
+        AND EXISTS (SELECT 1 FROM managed_accounts local_account WHERE local_account.id=a
+          AND local_account.external_source='opengeni:local' AND local_account.external_id='default')) THEN
+      PERFORM opengeni_private.assert_organization_administrator(a,p_input->>'actorSubjectId');
+      IF p_input->>'actorSubjectId' LIKE 'api_key:%%' AND NOT EXISTS (
+        SELECT 1 FROM api_keys k WHERE k.account_id=a AND 'api_key:'||k.id::text=p_input->>'actorSubjectId'
+          AND k.credential_kind='organization' AND k.workspace_id IS NULL AND k.revoked_at IS NULL
+          AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+          AND k.permissions ? 'workspace:admin' AND k.permissions ? 'api_keys:manage'
+      ) THEN RAISE EXCEPTION 'full organization key required' USING ERRCODE='42501'; END IF;
+    END IF;
+  END IF;
+  -- Preserve the canonical workspace-prefix order before the FK pins taken
+  -- by counter/policy inserts. Otherwise a workspace writer waiting for this
+  -- fence can deadlock with a policy writer waiting for its workspace pin.
+  IF action IN ('get','state') THEN
+    PERFORM 1 FROM workspaces WHERE id=w AND account_id=a;
+  ELSE
+    PERFORM 1 FROM workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
+  END IF;
+  IF NOT FOUND THEN RAISE EXCEPTION 'allowance workspace not found' USING ERRCODE='23503'; END IF;
+  -- One fence shared by policy mutations, folds, refunds and maintenance.
+  -- usage and check read the counters plus the queue without it.
+  IF action NOT IN ('usage','check') THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
+  END IF;
+  opened := 0;
+  IF action NOT IN ('get','state') THEN
+  INSERT INTO opengeni_private.usage_allowance_capabilities
+    VALUES (pg_backend_pid(), pg_current_xact_id(), v_data_schema, a, w)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened = ROW_COUNT;
+  END IF;
+  -- An edit applies after every debit already queued.
+  IF action IN ('set','clear','member','grant') THEN
+    PERFORM fold_usage_allowance_pending(a,w,NULL);
+  END IF;
+  SELECT * INTO prior FROM opengeni_private.workspace_usage_allowances WHERE workspace_id = w AND account_id = a;
+  IF action='member' AND p_input->>'actorSubjectId' NOT LIKE 'api_key:%%'
+    AND NOT (p_input->>'actorSubjectId'='dev' AND EXISTS (SELECT 1 FROM managed_accounts local_account
+      WHERE local_account.id=a AND local_account.external_source='opengeni:local' AND local_account.external_id='default'))
+    AND NOT EXISTS (SELECT 1 FROM organization_memberships personal_owner
+      WHERE personal_owner.account_id=a AND personal_owner.status='active'
+        AND personal_owner.subject_id=p_input->>'actorSubjectId' AND personal_owner.personal_workspace_id=w)
+    AND NOT EXISTS (
+    SELECT 1 FROM workspace_memberships m JOIN organization_memberships om
+      ON om.account_id=m.account_id AND om.subject_id=m.subject_id AND om.status='active'
+    WHERE m.workspace_id=w AND m.subject_id=p_input->>'actorSubjectId'
+      AND (m.role IN ('owner','admin') OR m.permissions ? 'workspace:admin')
+  ) THEN RAISE EXCEPTION 'workspace administrator required' USING ERRCODE='42501'; END IF;
+  IF action='clear' AND p_input ? 'operationId' THEN
+    IF octet_length(coalesce(p_input->>'operationId','')) NOT BETWEEN 1 AND 256 THEN
+      RAISE EXCEPTION 'invalid allowance clear operation' USING ERRCODE='22023';
+    END IF;
+    clear_request:=jsonb_build_object('expectedVersion',expected,
+      'actorSubjectId',p_input->>'actorSubjectId','actorType',p_input->>'actorType');
+    SELECT * INTO clear_prior FROM opengeni_private.workspace_allowance_clear_receipts
+      WHERE workspace_id=w AND account_id=a AND operation_id=p_input->>'operationId';
+    IF FOUND THEN
+      IF clear_prior.request IS DISTINCT FROM clear_request THEN
+        RAISE EXCEPTION 'allowance clear operation conflict' USING ERRCODE='23505';
+      END IF;
+      IF prior.config IS NOT NULL OR prior.version IS DISTINCT FROM
+        (clear_prior.result->>'version')::bigint THEN
+        RAISE EXCEPTION 'allowance clear replay superseded' USING ERRCODE='40001';
+      END IF;
+      IF opened=1 THEN
+        DELETE FROM opengeni_private.usage_allowance_capabilities
+          WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id_if_assigned()
+            AND data_schema=v_data_schema AND workspace_id=w;
+      END IF;
+      RETURN clear_prior.result;
+    END IF;
+  END IF;
+  -- Settle the pre-edit active window BEFORE switching period mode. In
+  -- particular monthly -> none retains this window's settled counters, never
+  -- a stale window's counters when no maintenance/read ran during rollover.
+  IF action IN ('set','clear','member','grant') AND prior.config IS NOT NULL THEN
+    SELECT * INTO period_row FROM usage_allowance_effective_period(w,prior.config,as_of);
+    IF prior.active_period_key IS DISTINCT FROM period_row.period_key THEN
+      UPDATE opengeni_private.workspace_allowance_periods
+        SET closed_at=coalesce(prior.active_end_at,as_of)
+        WHERE workspace_id=w AND period_key=prior.active_period_key AND closed_at IS NULL;
+    END IF;
+    UPDATE opengeni_private.workspace_usage_allowances SET active_period_key=period_row.period_key,
+      active_start_at=period_row.start_at,active_end_at=period_row.end_at WHERE workspace_id=w
+      RETURNING * INTO prior;
+    PERFORM capture_usage_allowance_period(a,w,prior.config,as_of);
+  END IF;
+  IF action IN ('set','clear','member','grant') THEN
+    IF octet_length(coalesce(p_input->>'actorSubjectId','')) NOT BETWEEN 1 AND 1024
+      OR octet_length(coalesce(p_input->>'actorType','')) NOT BETWEEN 1 AND 128 THEN
+      RAISE EXCEPTION 'allowance actor required' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM workspaces WHERE id = w AND account_id = a) THEN
+      RAISE EXCEPTION 'allowance workspace not found' USING ERRCODE = '23503';
+    END IF;
+  END IF;
+  IF action IN ('set','clear') THEN
+    IF action='set' AND validate_usage_allowance_config(p_input->'config') IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'invalid allowance config' USING ERRCODE='22023';
+    END IF;
+    IF expected IS NULL OR expected < 0 OR
+      (action='clear' AND expected=0) OR
+      (expected = 0 AND prior.version IS NOT NULL) OR
+      (expected <> 0 AND expected <> coalesce(prior.version, 0)) THEN
+      RAISE EXCEPTION 'allowance version conflict' USING ERRCODE = '40001';
+    END IF;
+    v := coalesce(prior.version, 0) + 1;
+    INSERT INTO opengeni_private.workspace_usage_allowances
+      (workspace_id, account_id, config, version, actor_subject_id, actor_type)
+    VALUES (w, a, CASE WHEN action = 'set' THEN p_input->'config' END, v,
+      p_input->>'actorSubjectId', p_input->>'actorType')
+    ON CONFLICT (workspace_id) DO UPDATE SET config = excluded.config,
+      version = excluded.version, actor_subject_id = excluded.actor_subject_id,
+      actor_type = excluded.actor_type, updated_at = now();
+    result := CASE WHEN action = 'set'
+      THEN (p_input->'config') || jsonb_build_object('version', v)
+      ELSE jsonb_build_object('version', v) END;
+    IF action='clear' AND p_input ? 'operationId' THEN
+      INSERT INTO opengeni_private.workspace_allowance_clear_receipts
+        (workspace_id,account_id,operation_id,request,result)
+        VALUES(w,a,p_input->>'operationId',clear_request,result);
+    END IF;
+  ELSIF action = 'member' THEN
+    IF p_input ? 'externalIdentity' THEN
+      IF subject IS NOT NULL OR jsonb_typeof(p_input->'externalIdentity') IS DISTINCT FROM 'object' THEN
+        RAISE EXCEPTION 'ambiguous allowance member identity' USING ERRCODE='22023';
+      END IF;
+      SELECT identity.subject_id INTO subject FROM external_identities identity
+        JOIN usage_allowance_members(a,w) eligible ON eligible.subject_id=identity.subject_id
+      WHERE identity.account_id=a AND identity.source=p_input#>>'{externalIdentity,source}'
+        AND identity.external_id=p_input#>>'{externalIdentity,externalId}'
+        AND identity.status='active';
+      IF NOT FOUND THEN RAISE EXCEPTION 'active allowance member not found' USING ERRCODE='23503'; END IF;
+    END IF;
+    IF validate_usage_allowance_rule(p_input->'rule') IS DISTINCT FROM true THEN
+      RAISE EXCEPTION 'invalid member allowance rule' USING ERRCODE='22023';
+    END IF;
+    IF octet_length(coalesce(subject,'')) NOT BETWEEN 1 AND 1024 THEN
+      RAISE EXCEPTION 'allowance subject required' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM usage_allowance_members(a,w) eligible WHERE eligible.subject_id=subject)
+    THEN RAISE EXCEPTION 'active allowance member required' USING ERRCODE='23503'; END IF;
+    SELECT * INTO member_prior FROM opengeni_private.workspace_member_allowances WHERE workspace_id = w AND subject_id = subject;
+    IF expected IS NULL OR expected <> coalesce(member_prior.version, 0) THEN
+      RAISE EXCEPTION 'member allowance version conflict' USING ERRCODE = '40001';
+    END IF;
+    v := coalesce(member_prior.version, 0) + 1;
+    INSERT INTO opengeni_private.workspace_member_allowances
+      (workspace_id, account_id, subject_id, rule, version, actor_subject_id, actor_type)
+    VALUES (w, a, subject, nullif(p_input->'rule','null'::jsonb), v,
+      p_input->>'actorSubjectId', p_input->>'actorType')
+    ON CONFLICT (workspace_id, subject_id) DO UPDATE SET rule = excluded.rule,
+      version = excluded.version, actor_subject_id = excluded.actor_subject_id,
+      actor_type = excluded.actor_type, updated_at = now();
+    result := jsonb_build_object('subjectId', subject, 'rule', p_input->'rule', 'version', v);
+  ELSIF action = 'grant' THEN
+    IF coalesce(p_input->>'operationId','')='' OR
+      validate_usage_allowance_rule(jsonb_build_object('credits',p_input->'credits')) IS DISTINCT FROM true
+      OR (p_input->>'credits')::numeric<=0 THEN
+      RAISE EXCEPTION 'invalid allowance grant' USING ERRCODE='22023';
+    END IF;
+    SELECT * INTO grant_prior FROM opengeni_private.workspace_allowance_grants
+      WHERE workspace_id = w AND operation_id = p_input->>'operationId';
+    IF FOUND THEN
+      IF grant_prior.credits <> (p_input->>'credits')::bigint
+        OR grant_prior.expires_at IS DISTINCT FROM (p_input->>'expiresAt')::timestamptz THEN
+        RAISE EXCEPTION 'allowance grant operation conflict' USING ERRCODE = '23505';
+      END IF;
+    ELSE
+      INSERT INTO opengeni_private.workspace_allowance_grants
+        (workspace_id, account_id, operation_id, credits, remaining, expires_at, actor_subject_id, actor_type)
+      VALUES (w, a, p_input->>'operationId', (p_input->>'credits')::bigint,
+        (p_input->>'credits')::bigint, (p_input->>'expiresAt')::timestamptz,
+        p_input->>'actorSubjectId', p_input->>'actorType')
+      RETURNING * INTO grant_prior;
+    END IF;
+    result := jsonb_build_object('operationId', grant_prior.operation_id,
+      'credits', grant_prior.credits, 'remaining', grant_prior.remaining, 'expiresAt', grant_prior.expires_at);
+  ELSIF action = 'get' THEN
+    result := CASE WHEN prior.config IS NULL THEN NULL ELSE prior.config || jsonb_build_object('version', prior.version) END;
+  ELSIF action = 'state' THEN
+    result := jsonb_build_object('version',coalesce(prior.version,0),'config',
+      CASE WHEN prior.config IS NULL THEN NULL ELSE prior.config || jsonb_build_object('version',prior.version) END);
+  ELSIF action IN ('usage','check') THEN
+    result := usage_allowance_read(p_input,a,w,false);
+    IF result IS NULL THEN
+      -- The queue reaches into another period or past a grant's expiry:
+      -- fold under the lock, read, and roll the fold back, so a read still
+      -- writes nothing. The lock goes with the subtransaction.
+      BEGIN
+        PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:' || w::text, 0));
+        FOR attempt IN 1..5 LOOP
+          PERFORM fold_usage_allowance_pending(a,w,NULL);
+          result := usage_allowance_read(p_input,a,w,attempt=5);
+          EXIT WHEN result IS NOT NULL;
+        END LOOP;
+        RAISE EXCEPTION 'allowance read fold undone' USING ERRCODE='OGAR1';
+      EXCEPTION WHEN SQLSTATE 'OGAR1' THEN NULL;
+      END;
+    END IF;
+  ELSE
+    RAISE EXCEPTION 'invalid allowance action' USING ERRCODE = '22023';
+  END IF;
+  IF action IN ('set','grant','member') THEN
+    SELECT config INTO read_config FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=w;
+    IF read_config IS NOT NULL THEN
+      SELECT * INTO period_row FROM usage_allowance_effective_period(w,read_config,clock_timestamp());
+      IF prior.active_period_key IS NOT NULL AND prior.active_period_key IS DISTINCT FROM period_row.period_key THEN
+        UPDATE opengeni_private.workspace_allowance_periods SET closed_at=coalesce(prior.active_end_at,clock_timestamp())
+          WHERE workspace_id=w AND period_key=prior.active_period_key AND closed_at IS NULL;
+      END IF;
+      UPDATE opengeni_private.workspace_usage_allowances SET
+        active_period_key=period_row.period_key,active_start_at=period_row.start_at,active_end_at=period_row.end_at,
+        maintenance_next_at=clock_timestamp(),maintenance_cursor=NULL WHERE workspace_id=w;
+      PERFORM capture_usage_allowance_period(a,w,read_config,clock_timestamp());
+    END IF;
+  END IF;
+  IF action IN ('set','clear','member','grant') THEN
+    PERFORM usage_allowance_fold_mark(a,w,clock_timestamp());
+  END IF;
+  IF opened = 1 THEN
+    DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
+      AND transaction_id=pg_current_xact_id_if_assigned()
+      AND usage_allowance_capabilities.data_schema=v_data_schema AND workspace_id=w;
+  END IF;
+  RETURN result;
+END $body$
+$create$, data_schema);
+
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION reverse_video_allowance_refund()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+AS $body$
+DECLARE
+  allocation opengeni_private.workspace_video_allowance_allocations%%ROWTYPE;
+  debit credit_ledger_entries%%ROWTYPE;
+  grant_allocation jsonb;
+  restored bigint:=0;
+  affected integer;
+  opened integer;
+  cfg jsonb;
+  grant_expiry timestamptz;
+  snapshot_boundary timestamptz;
+BEGIN
+  IF NEW.workspace_id IS NULL OR NEW.type<>'video_generation_refund'
+    OR NEW.source_type IS DISTINCT FROM 'video_generation_operation' OR NEW.amount_micros<=0
+    OR NEW.source_id IS NULL
+    OR NEW.idempotency_key IS DISTINCT FROM 'credit:video_generation_refund:'||NEW.source_id THEN
+    RETURN NULL;
+  END IF;
+  -- Match the debit writer's workspace prefix and serialize against admission,
+  -- grants, policy edits, rollover snapshots, and another refund.
+  PERFORM 1 FROM workspaces WHERE id=NEW.workspace_id AND account_id=NEW.account_id FOR KEY SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'Video allowance refund workspace mismatch' USING ERRCODE='23503'; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||NEW.workspace_id::text,0));
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES
+    (pg_backend_pid(),pg_current_xact_id(),TG_TABLE_SCHEMA,NEW.account_id,NEW.workspace_id)
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened=ROW_COUNT;
+  -- The debit's allocation is written when its queued row is folded.
+  PERFORM fold_usage_allowance_pending(NEW.account_id,NEW.workspace_id,NULL);
+  SELECT * INTO allocation FROM opengeni_private.workspace_video_allowance_allocations
+    WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id
+      AND operation_id::text=NEW.source_id FOR UPDATE;
+  IF FOUND THEN
+    SELECT * INTO debit FROM credit_ledger_entries WHERE id=allocation.ledger_id;
+    IF NOT FOUND OR debit.account_id IS DISTINCT FROM NEW.account_id
+      OR debit.workspace_id IS DISTINCT FROM NEW.workspace_id
+      OR debit.type IS DISTINCT FROM 'video_generation_debit'
+      OR debit.source_type IS DISTINCT FROM 'video_generation_operation'
+      OR debit.source_id IS DISTINCT FROM NEW.source_id
+      OR debit.idempotency_key IS DISTINCT FROM 'credit:video_generation_debit:'||NEW.source_id
+      OR debit.amount_micros IS DISTINCT FROM -allocation.amount
+      OR NEW.amount_micros IS DISTINCT FROM allocation.amount THEN
+      RAISE EXCEPTION 'Video allowance refund does not match its original debit' USING ERRCODE='23514';
+    END IF;
+    IF allocation.reversed_by_ledger_id IS NOT NULL THEN
+      IF allocation.reversed_by_ledger_id IS DISTINCT FROM NEW.id THEN
+        RAISE EXCEPTION 'Video allowance debit already reversed by another refund' USING ERRCODE='23514';
+      END IF;
+      -- Same committed ledger replay has no second accounting effect.
+    ELSE
+      UPDATE opengeni_private.workspace_allowance_counters SET used=used-allocation.amount,
+        included_used=included_used-allocation.included_used,
+        grants_used=grants_used-allocation.grants_used
+      WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id
+        AND period_key=allocation.period_key AND subject_id='';
+      GET DIAGNOSTICS affected=ROW_COUNT;
+      IF affected<>1 THEN
+        RAISE EXCEPTION 'Video allowance refund counter unavailable' USING ERRCODE='23514';
+      END IF;
+      IF allocation.human_subject_id IS NOT NULL THEN
+        UPDATE opengeni_private.workspace_allowance_counters SET used=used-allocation.amount
+        WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id
+          AND period_key=allocation.period_key AND subject_id=allocation.human_subject_id;
+        GET DIAGNOSTICS affected=ROW_COUNT;
+        IF affected<>1 THEN
+          RAISE EXCEPTION 'Video allowance refund member counter unavailable' USING ERRCODE='23514';
+        END IF;
+      END IF;
+      SELECT coalesce(end_at,updated_at) INTO snapshot_boundary FROM opengeni_private.workspace_allowance_periods
+        WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id AND period_key=allocation.period_key;
+      FOR grant_allocation IN SELECT value FROM jsonb_array_elements(allocation.grant_allocations) LOOP
+        UPDATE opengeni_private.workspace_allowance_grants SET remaining=remaining+(grant_allocation->>'credits')::bigint
+          WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id
+            AND operation_id=grant_allocation->>'operationId'
+          RETURNING expires_at INTO grant_expiry;
+        GET DIAGNOSTICS affected=ROW_COUNT;
+        IF affected<>1 THEN
+          RAISE EXCEPTION 'Video allowance refund grant unavailable' USING ERRCODE='23514';
+        END IF;
+        restored:=restored+(grant_allocation->>'credits')::bigint;
+        -- Historical snapshots are observed facts, not today's grant pool.
+        -- Append just this restored portion using the original period's
+        -- historical expiry boundary, without changing its policy/member facts.
+        IF snapshot_boundary IS NOT NULL THEN
+          UPDATE opengeni_private.workspace_allowance_periods SET
+            grants_remaining=grants_remaining+CASE WHEN grant_expiry IS NULL
+              OR grant_expiry>snapshot_boundary THEN (grant_allocation->>'credits')::bigint ELSE 0 END,
+            grants_snapshot=grants_snapshot||jsonb_build_array(jsonb_build_object(
+              'remaining',(grant_allocation->>'credits')::bigint,'expiresAt',grant_expiry))
+          WHERE account_id=NEW.account_id AND workspace_id=NEW.workspace_id AND period_key=allocation.period_key;
+        END IF;
+      END LOOP;
+      IF restored<>allocation.grants_used THEN
+        RAISE EXCEPTION 'Video allowance refund allocation mismatch' USING ERRCODE='23514';
+      END IF;
+      UPDATE opengeni_private.workspace_video_allowance_allocations SET reversed_by_ledger_id=NEW.id
+        WHERE ledger_id=allocation.ledger_id;
+      -- Current admission excludes expired grants even after their remaining
+      -- balance is restored. Original-period counters are never moved forward.
+      SELECT config INTO cfg FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=NEW.workspace_id;
+      PERFORM capture_usage_allowance_period(NEW.account_id,NEW.workspace_id,cfg,clock_timestamp());
+      PERFORM usage_allowance_fold_mark(NEW.account_id,NEW.workspace_id,clock_timestamp());
+    END IF;
+  END IF;
+  -- No receipt means a pre-recording debit. Never fabricate allocations from
+  -- usage-event totals or reverse another period's counters.
+  IF opened=1 THEN
+    DELETE FROM opengeni_private.usage_allowance_capabilities
+      WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id_if_assigned()
+        AND data_schema=TG_TABLE_SCHEMA AND workspace_id=NEW.workspace_id;
+  END IF;
+  RETURN NULL;
+END $body$
+$create$, data_schema);
+
+  EXECUTE format($create$
+CREATE OR REPLACE FUNCTION maintain_usage_allowances(p_limit integer, p_member_limit integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
+AS $body$
+DECLARE
+  target record; saved opengeni_private.workspace_usage_allowances%%ROWTYPE; p record; member_row record;
+  opened integer; tenant_opened integer; processed integer:=0; seen integer;
+  last_subject text; previous_account text:=current_setting('opengeni.account_id',true);
+  previous_workspace text:=current_setting('opengeni.workspace_id',true);
+  v_data_schema text:=(SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE c.oid='workspaces'::regclass);
+  member_limit integer:=greatest(1,least(coalesce(p_member_limit,100),200));
+BEGIN
+  -- Fold the workspaces with the oldest queued debits first. A workspace
+  -- whose lock is busy (an edit, refund, read or another fold) is folded by
+  -- that holder or the next pass. Folds are not counted as maintained.
+  IF EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending WHERE data_schema=v_data_schema) THEN
+    FOR target IN SELECT q.account_id,q.workspace_id FROM (SELECT pending.account_id,pending.workspace_id,pending.id
+        FROM opengeni_private.usage_allowance_pending pending WHERE pending.data_schema=v_data_schema
+        ORDER BY pending.id LIMIT 10000) q
+      GROUP BY q.account_id,q.workspace_id ORDER BY min(q.id) LIMIT greatest(1,least(coalesce(p_limit,20),100))
+    LOOP
+      PERFORM set_config('opengeni.account_id',target.account_id::text,true);
+      PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
+      BEGIN
+        PERFORM 1 FROM workspaces WHERE id=target.workspace_id FOR KEY SHARE;
+        IF NOT FOUND OR pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
+          PERFORM fold_usage_allowance_pending(target.account_id,target.workspace_id,20000);
+        END IF;
+      EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'usage allowance fold of workspace %% failed: %%',target.workspace_id,SQLSTATE;
+      END;
+    END LOOP;
+    PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
+    PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM opengeni_private.usage_maintenance_due
+    WHERE data_schema=v_data_schema AND kind='allowance' AND due_at<=clock_timestamp())
+    AND NOT EXISTS (SELECT 1 FROM opengeni_private.usage_maintenance_due projection
+      JOIN opengeni_private.usage_allowance_membership_changes changes
+        ON changes.data_schema=projection.data_schema AND changes.account_id=projection.account_id
+      WHERE projection.data_schema=v_data_schema AND projection.kind='allowance'
+        AND projection.membership_ready AND changes.revision>projection.seen_membership_revision) THEN
+    RETURN 0;
+  END IF;
+  INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
+    v_data_schema,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000')
+    ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS opened=ROW_COUNT;
+  FOR target IN SELECT policy.account_id,policy.workspace_id,
+      coalesce(changes.revision,0) AS membership_target_revision
+    FROM opengeni_private.workspace_usage_allowances policy
+    LEFT JOIN opengeni_private.usage_allowance_membership_changes changes
+      ON changes.data_schema=v_data_schema AND changes.account_id=policy.account_id
+    WHERE policy.config IS NOT NULL AND (policy.maintenance_next_at<=clock_timestamp()
+      OR (policy.maintenance_error IS NULL AND policy.maintenance_membership_revision<coalesce(changes.revision,0)))
+    ORDER BY least(policy.maintenance_next_at,CASE WHEN policy.maintenance_error IS NULL
+      AND policy.maintenance_membership_revision<coalesce(changes.revision,0) THEN changes.changed_at END),
+      policy.workspace_id LIMIT greatest(1,least(coalesce(p_limit,20),100))
+  LOOP
+    PERFORM set_config('opengeni.account_id',target.account_id::text,true);
+    PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
+    PERFORM 1 FROM workspaces WHERE id=target.workspace_id AND account_id=target.account_id FOR KEY SHARE;
+    IF NOT FOUND THEN CONTINUE; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0));
+    INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
+      v_data_schema,target.account_id,target.workspace_id) ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS tenant_opened=ROW_COUNT;
+    BEGIN
+      PERFORM fold_usage_allowance_pending(target.account_id,target.workspace_id,NULL);
+      SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=target.workspace_id;
+      IF saved.config IS NOT NULL AND (saved.maintenance_next_at<=clock_timestamp()
+        OR (saved.maintenance_error IS NULL AND saved.maintenance_membership_revision<target.membership_target_revision)) THEN
+        IF saved.maintenance_membership_revision<target.membership_target_revision THEN
+          saved.maintenance_cursor:=NULL;
+        END IF;
+        SELECT * INTO p FROM usage_allowance_effective_period(target.workspace_id,saved.config,clock_timestamp());
+        IF saved.active_period_key IS DISTINCT FROM p.period_key THEN
+          UPDATE opengeni_private.workspace_allowance_periods SET closed_at=coalesce(saved.active_end_at,clock_timestamp())
+            WHERE workspace_id=target.workspace_id AND period_key=saved.active_period_key AND closed_at IS NULL;
+          saved.maintenance_cursor:=NULL;
+        END IF;
+        UPDATE opengeni_private.workspace_usage_allowances SET active_period_key=p.period_key,active_start_at=p.start_at,
+          active_end_at=p.end_at WHERE workspace_id=target.workspace_id;
+        PERFORM capture_usage_allowance_period(target.account_id,target.workspace_id,saved.config,clock_timestamp());
+        INSERT INTO opengeni_private.workspace_allowance_counters(account_id,workspace_id,period_key,subject_id)
+          VALUES(target.account_id,target.workspace_id,p.period_key,'') ON CONFLICT DO NOTHING;
+        PERFORM emit_usage_allowance_notifications(target.account_id,target.workspace_id,saved.config,p.period_key,p.end_at,NULL);
+        seen:=0; last_subject:=NULL;
+        FOR member_row IN SELECT subject_id FROM usage_allowance_members(target.account_id,target.workspace_id)
+          WHERE saved.maintenance_cursor IS NULL OR subject_id>saved.maintenance_cursor
+          ORDER BY subject_id LIMIT member_limit+1
+        LOOP
+          seen:=seen+1;
+          EXIT WHEN seen>member_limit;
+          INSERT INTO opengeni_private.workspace_allowance_counters(account_id,workspace_id,period_key,subject_id)
+            VALUES(target.account_id,target.workspace_id,p.period_key,member_row.subject_id) ON CONFLICT DO NOTHING;
+          PERFORM emit_usage_allowance_notifications(target.account_id,target.workspace_id,saved.config,
+            p.period_key,p.end_at,member_row.subject_id);
+          last_subject:=member_row.subject_id;
+        END LOOP;
+        UPDATE opengeni_private.workspace_usage_allowances SET membership_revision=CASE WHEN seen>member_limit THEN saved.membership_revision ELSE greatest(saved.membership_revision,target.membership_target_revision) END,
+          maintenance_membership_revision=greatest(saved.maintenance_membership_revision,target.membership_target_revision),
+          maintenance_cursor=CASE WHEN seen>member_limit THEN last_subject END,
+          maintenance_next_at=CASE WHEN seen>member_limit
+            THEN clock_timestamp()+interval '1 second'
+            ELSE least(p.end_at,(SELECT min(expires_at)
+              FROM opengeni_private.workspace_allowance_grants
+              WHERE workspace_id=target.workspace_id AND remaining>0 AND expires_at>clock_timestamp())) END,
+          maintenance_error=NULL WHERE workspace_id=target.workspace_id;
+        processed:=processed+1;
+        PERFORM usage_allowance_fold_mark(target.account_id,target.workspace_id,clock_timestamp());
+      END IF;
+    EXCEPTION WHEN OTHERS THEN
+      UPDATE opengeni_private.workspace_usage_allowances SET maintenance_next_at=clock_timestamp()+interval '1 minute',
+        maintenance_error=SQLSTATE WHERE workspace_id=target.workspace_id;
+    END;
+    IF tenant_opened=1 THEN DELETE FROM opengeni_private.usage_allowance_capabilities
+      WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id_if_assigned()
+        AND usage_allowance_capabilities.data_schema=v_data_schema
+        AND workspace_id=target.workspace_id; END IF;
+  END LOOP;
+  IF opened=1 THEN DELETE FROM opengeni_private.usage_allowance_capabilities
+    WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id_if_assigned()
+      AND usage_allowance_capabilities.data_schema=v_data_schema
+      AND workspace_id='00000000-0000-0000-0000-000000000000'::uuid; END IF;
+  PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
+  PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
+  RETURN processed;
+END $body$
+$create$, data_schema);
+
+END
+$install$;
