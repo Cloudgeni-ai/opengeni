@@ -1,19 +1,23 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 const WRAPPER = resolve(root, "docker/opengeni-docker");
 const SH = Bun.which("sh")!;
+const BUN = process.execPath;
 
 let dir: string;
 let runDir: string;
+/** Engines a test started without the wrapper, killed after it. */
+let handStarted: Bun.Subprocess[];
 
 /**
- * A stand-in Docker Engine: it records its environment and how often it
- * started, then listens on the socket it was given, like dockerd, until it is
- * killed. `mode` "crash" exits at once after a log line.
+ * A stand-in Docker Engine: it records its environment, working directory,
+ * open descriptors and how often it started, then listens on the socket it
+ * was given, like dockerd, until it is killed. `mode` "crash" exits at once
+ * after a log line.
  */
 async function engine(mode: "serve" | "crash" = "serve"): Promise<string> {
   const server = join(dir, "engine.js");
@@ -28,43 +32,64 @@ async function engine(mode: "serve" | "crash" = "serve"): Promise<string> {
     path,
     `#!${SH}\n` +
       `env > ${join(dir, "engine-env")}\n` +
+      `pwd > ${join(dir, "engine-cwd")}\n` +
+      `ls -l /proc/$$/fd > ${join(dir, "engine-fds")}\n` +
       `echo started >> ${join(dir, "engine-starts")}\n` +
       (mode === "crash"
         ? `echo "failed to start daemon: no iptables" >&2\nexit 1\n`
-        : `sleep 0.3\nexec ${process.execPath} ${server} "$@"\n`),
+        : `sleep 0.3\nexec ${BUN} ${server} "$@"\n`),
   );
   await chmod(path, 0o755);
   return path;
 }
 
-/** A stand-in Docker CLI: `version` answers once the socket exists; everything else is recorded. */
+/**
+ * A stand-in Docker CLI: `version` answers when an engine listens on the
+ * socket it names; every other command is recorded.
+ */
 async function cli(): Promise<string> {
-  const path = join(dir, "docker-cli");
+  const program = join(dir, "cli.js");
   await writeFile(
-    path,
-    `#!${SH}\n` +
-      `if [ "$1" = version ]; then [ -S ${join(runDir, "docker.sock")} ]; exit $?; fi\n` +
-      `echo "$*" >> ${join(dir, "cli-calls")}\n`,
+    program,
+    `const args = process.argv.slice(2);\n` +
+      `if (args.includes("version")) {\n` +
+      `  const host = args[args.indexOf("--host") + 1] ?? "";\n` +
+      `  try {\n` +
+      `    const socket = await Bun.connect({ unix: host.replace("unix://", ""), socket: { data() {} } });\n` +
+      `    socket.end();\n` +
+      `    process.exit(0);\n` +
+      `  } catch { process.exit(1); }\n` +
+      `}\n` +
+      `const { appendFileSync } = require("node:fs");\n` +
+      `appendFileSync(${JSON.stringify(join(dir, "cli-calls"))}, args.join(" ") + "\\n");\n`,
   );
+  const path = join(dir, "docker-cli");
+  await writeFile(path, `#!${SH}\nexec ${BUN} ${program} "$@"\n`);
   await chmod(path, 0o755);
   return path;
+}
+
+function environment(dockerd: string, cliPath: string, env: Record<string, string> = {}) {
+  return {
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: dir,
+    OPENGENI_DOCKER_CLI: cliPath,
+    OPENGENI_DOCKERD: dockerd,
+    OPENGENI_DOCKER_RUN_DIR: runDir,
+    OPENGENI_DOCKERD_LOG: join(dir, "dockerd.log"),
+    OPENGENI_DOCKERD_WAIT_SECONDS: "10",
+    ...env,
+  };
 }
 
 async function docker(
   args: string[],
   dockerd: string,
   env: Record<string, string> = {},
+  prefix: string[] = [],
 ): Promise<{ code: number; stderr: string }> {
-  const child = Bun.spawn([SH, WRAPPER, ...args], {
-    env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
-      OPENGENI_DOCKER_CLI: await cli(),
-      OPENGENI_DOCKERD: dockerd,
-      OPENGENI_DOCKER_RUN_DIR: runDir,
-      OPENGENI_DOCKERD_LOG: join(dir, "dockerd.log"),
-      OPENGENI_DOCKERD_WAIT_SECONDS: "10",
-      ...env,
-    },
+  const child = Bun.spawn([...prefix, SH, WRAPPER, ...args], {
+    env: environment(dockerd, await cli(), env),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -81,41 +106,58 @@ async function enginePid(): Promise<number> {
   return Number((await readFile(join(runDir, "opengeni-dockerd.pid"), "utf8")).trim());
 }
 
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "opengeni-docker-"));
   runDir = join(dir, "run");
-  await Bun.$`mkdir -p ${runDir}`;
+  await mkdir(runDir);
+  handStarted = [];
 });
 
 afterEach(async () => {
   const pid = await enginePid().catch(() => 0);
-  if (pid > 0) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
+  if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+  for (const child of handStarted) child.kill("SIGKILL");
   await rm(dir, { recursive: true, force: true });
 });
 
 describe("docker on the headless sandbox image", () => {
-  test("the first command starts the engine with a clean environment, later ones reuse it", async () => {
+  test("the first command starts the engine apart from its caller, later ones reuse it", async () => {
     const dockerd = await engine();
-    const first = await docker(["ps"], dockerd, {
-      OPENGENI_TASK_SECRET: "do-not-leak",
-      HTTPS_PROXY: "http://proxy.internal:3128",
+    // The caller holds an extra descriptor (a pipe its own reader waits on).
+    const child = Bun.spawn([SH, "-c", `exec 3>&1; exec ${SH} ${WRAPPER} ps`], {
+      cwd: dir,
+      env: environment(dockerd, await cli(), {
+        OPENGENI_TASK_SECRET: "do-not-leak",
+        HTTPS_PROXY: "http://proxy.internal:3128",
+      }),
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    expect(first).toEqual({ code: 0, stderr: "" });
+    // Returns once the command ends: the engine keeps no descriptor of it open.
+    const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    expect({ code, stdout }).toEqual({ code: 0, stdout: "" });
     expect(await docker(["run", "--rm", "postgres"], dockerd)).toEqual({ code: 0, stderr: "" });
 
     expect(await lines("engine-starts")).toEqual(["started"]);
     expect(await lines("cli-calls")).toEqual(["ps", "run --rm postgres"]);
     // The engine outlives the command that started it.
-    const pid = await enginePid();
-    expect(() => process.kill(pid, 0)).not.toThrow();
-    const environment = await lines("engine-env");
-    expect(environment).toContain("HTTPS_PROXY=http://proxy.internal:3128");
-    expect(environment.some((line) => line.includes("do-not-leak"))).toBe(false);
-    expect(environment.some((line) => line.startsWith("OPENGENI_"))).toBe(false);
+    expect(alive(await enginePid())).toBe(true);
+    const env = await lines("engine-env");
+    expect(env).toContain("HTTPS_PROXY=http://proxy.internal:3128");
+    expect(env.some((line) => line.includes("do-not-leak"))).toBe(false);
+    expect(env.some((line) => line.startsWith("OPENGENI_"))).toBe(false);
+    expect(await lines("engine-cwd")).toEqual(["/"]);
+    // The caller's pipes stay with the caller.
+    expect((await lines("engine-fds")).filter((line) => line.includes("pipe:"))).toEqual([]);
   });
 
   test("commands at the same time start one engine", async () => {
@@ -139,6 +181,35 @@ describe("docker on the headless sandbox image", () => {
     expect(await lines("engine-starts")).toEqual(["started", "started"]);
   });
 
+  test("a recorded engine whose pid now belongs to another process is started again", async () => {
+    const dockerd = await engine();
+    await writeFile(join(runDir, "opengeni-dockerd.pid"), `${process.pid}\n`);
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    expect(await lines("engine-starts")).toEqual(["started"]);
+    expect(await enginePid()).not.toBe(process.pid);
+  });
+
+  test("an engine started by hand after ours stopped keeps its socket", async () => {
+    const dockerd = await engine();
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    process.kill(await enginePid(), "SIGKILL");
+    await Bun.sleep(100);
+    await rm(join(runDir, "docker.sock"), { force: true });
+    handStarted.push(
+      Bun.spawn([dockerd, "--host", `unix://${join(runDir, "docker.sock")}`], {
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
+    );
+    await Bun.sleep(600);
+
+    expect(await docker(["ps"], dockerd)).toEqual({ code: 0, stderr: "" });
+    // Ours once, by hand once; the command used the hand-started engine.
+    expect(await lines("engine-starts")).toEqual(["started", "started"]);
+    expect(await lines("cli-calls")).toEqual(["ps", "ps"]);
+    expect(alive(handStarted[0]!.pid)).toBe(true);
+  });
+
   test("an engine that cannot start fails the command with its own log", async () => {
     const result = await docker(["run", "postgres"], await engine("crash"));
     expect(result.code).not.toBe(0);
@@ -147,19 +218,51 @@ describe("docker on the headless sandbox image", () => {
     expect(await lines("cli-calls")).toEqual([]);
   });
 
-  test("version, help, another engine or no rights to start one leave the engine alone", async () => {
+  test("version, help or another engine named any way leave the local engine alone", async () => {
     const dockerd = await engine();
-    for (const args of [["--version"], ["-v"], ["--help"], []]) {
-      expect((await docker(args, dockerd)).code).toBe(0);
+    for (const args of [
+      ["--version"],
+      ["-v"],
+      ["--help"],
+      [],
+      ["-H", "tcp://10.0.0.5:2375", "ps"],
+      ["--host=ssh://box", "ps"],
+      ["--context", "remote", "ps"],
+      ["-c", "remote", "ps"],
+      ["--log-level", "debug", "--context=remote", "ps"],
+    ]) {
+      expect((await docker(args, dockerd)).code, args.join(" ")).toBe(0);
     }
     expect((await docker(["ps"], dockerd, { DOCKER_HOST: "tcp://10.0.0.5:2375" })).code).toBe(0);
     expect((await docker(["ps"], dockerd, { DOCKER_CONTEXT: "remote" })).code).toBe(0);
-    await chmod(runDir, 0o555);
-    try {
-      if (process.getuid?.() !== 0) expect((await docker(["ps"], dockerd)).code).toBe(0);
-    } finally {
-      await chmod(runDir, 0o755);
+    await mkdir(join(dir, ".docker"));
+    await writeFile(join(dir, ".docker", "config.json"), `{"currentContext": "remote"}`);
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    expect(await lines("engine-starts")).toEqual([]);
+    // The default context is the local engine.
+    await writeFile(join(dir, ".docker", "config.json"), `{"currentContext": "default"}`);
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    expect(await lines("engine-starts")).toEqual(["started"]);
+  });
+
+  test("a caller that cannot start the engine runs the CLI as it is", async () => {
+    const dockerd = await engine();
+    if (process.getuid?.() === 0) {
+      // As an unprivileged user, as compute's agent is not but others are.
+      await chmod(dir, 0o755);
+      await writeFile(join(dir, "cli-calls"), "");
+      await chmod(join(dir, "cli-calls"), 0o666);
+      const nobody = ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"];
+      expect((await docker(["ps"], dockerd, {}, nobody)).code).toBe(0);
+    } else {
+      await chmod(runDir, 0o555);
+      try {
+        expect((await docker(["ps"], dockerd)).code).toBe(0);
+      } finally {
+        await chmod(runDir, 0o755);
+      }
     }
+    expect(await lines("cli-calls")).toEqual(["ps"]);
     expect(await lines("engine-starts")).toEqual([]);
   });
 });

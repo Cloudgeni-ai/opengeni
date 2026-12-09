@@ -4,16 +4,18 @@
 #
 # A sandbox has no service manager, so nothing starts the Docker Engine at
 # boot, and a daemon an agent starts with `dockerd &` ends with that command's
-# shell. The first docker command that needs the engine starts it here, in a
-# session of its own so it outlives the command, and every later one finds it
-# running. A box that never runs docker never pays for the engine.
+# shell. The first docker command that needs the local engine starts it here,
+# in a session of its own so it outlives the command, and every later one
+# finds it running. A box that never runs docker never pays for the engine.
 #
 # The engine starts with a clean environment (PATH and any proxy settings
-# only), so per-command secrets in the caller's environment never reach the
-# long-lived daemon. Nothing is started when the caller names another engine
-# (DOCKER_HOST or DOCKER_CONTEXT), when the CLI only prints its own version or
-# help, or when the caller cannot write the engine's run directory (dockerd
-# needs root); the CLI then runs as it would without this file.
+# only), from /, with no descriptor of the caller's beyond its log, so
+# per-command secrets never reach the long-lived daemon and a caller reading
+# a pipe is never held open by it. Nothing is started when the command names
+# another engine (DOCKER_HOST, DOCKER_CONTEXT, -H/--host, -c/--context, or a
+# current context other than the default), when the CLI only prints its own
+# version or help, or when the caller cannot write the engine's run directory
+# (dockerd needs root); the CLI then runs as it would without this file.
 #
 # Where the engine cannot run (an unprivileged container, a kernel without
 # the features it needs), the command fails at once with the engine's own
@@ -28,6 +30,8 @@ wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
 socket="$run_dir/docker.sock"
 pidfile="$run_dir/opengeni-dockerd.pid"
 lock="$run_dir/opengeni-dockerd.lock"
+# The log is started afresh past this length, keeping the one before.
+log_limit=1048576
 
 run_cli() {
   exec "$cli" "$@"
@@ -44,9 +48,41 @@ esac
 if [ -n "${DOCKER_HOST:-}" ] || [ -n "${DOCKER_CONTEXT:-}" ] || [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
   run_cli "$@"
 fi
+# Global options come before the command; a target named there is not ours.
+names_other_engine() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -H* | --host | --host=* | -c* | --context | --context=*) return 0 ;;
+      # Global options whose value is the next argument.
+      --config | -l | --log-level | --tlscacert | --tlscert | --tlskey) shift ;;
+      -*) ;;
+      *) return 1 ;;
+    esac
+    [ "$#" -gt 0 ] && shift
+  done
+  return 1
+}
+if names_other_engine "$@"; then
+  run_cli "$@"
+fi
+config="${DOCKER_CONFIG:-${HOME:-/root}/.docker}/config.json"
+if [ -f "$config" ] && grep -Eq '"currentContext"[[:space:]]*:[[:space:]]*"[^"]' "$config" &&
+  ! grep -Eq '"currentContext"[[:space:]]*:[[:space:]]*"default"' "$config"; then
+  run_cli "$@"
+fi
 
+# The engine this file started runs: its recorded process is alive and is
+# still that engine (a pid the system gave to another process is not).
 engine_alive() {
-  [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null
+  [ -s "$pidfile" ] || return 1
+  pid="$(cat "$pidfile" 2>/dev/null)" || return 1
+  case "$pid" in "" | *[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "--host unix://$socket"
+}
+
+engine_answers() {
+  [ -S "$socket" ] && "$cli" --host "unix://$socket" version >/dev/null 2>&1
 }
 
 # The steady state: the engine this file started is running, or another one
@@ -56,17 +92,21 @@ if engine_alive || { [ -S "$socket" ] && [ ! -e "$pidfile" ]; }; then
 fi
 
 start_engine() {
-  # Another docker command may be starting it right now.
+  # Another docker command may have started it meanwhile.
   if engine_alive; then
     return 0
   fi
-  # The engine this file started has stopped: its socket is stale.
-  if [ -e "$pidfile" ]; then
-    rm -f "$pidfile" "$socket"
+  # The engine this file started has stopped. An engine started by hand
+  # since may own the socket now; otherwise the socket is stale.
+  rm -f "$pidfile"
+  if engine_answers; then
+    return 0
+  fi
+  rm -f "$socket"
+  if [ -f "$log" ] && [ "$(wc -c <"$log")" -gt "$log_limit" ]; then
+    mv -f "$log" "$log.1"
   fi
   : >>"$log" 2>/dev/null || log=/dev/null
-  # The lock's descriptor is closed for the engine, or the engine would hold
-  # the lock for as long as it runs.
   env -i \
     PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \
@@ -75,11 +115,25 @@ start_engine() {
     ${http_proxy:+http_proxy="$http_proxy"} \
     ${https_proxy:+https_proxy="$https_proxy"} \
     ${no_proxy:+no_proxy="$no_proxy"} \
-    setsid sh -c 'echo $$ >"$1"; exec "$2" --host "unix://$3"' opengeni-dockerd \
-    "$pidfile" "$dockerd" "$socket" </dev/null >>"$log" 2>&1 9>&- &
+    setsid bash -c '
+      cd /
+      # Every descriptor the caller had beyond the three standard ones,
+      # which already point at the log, closes: an open pipe would keep the
+      # caller waiting for as long as the engine runs.
+      for fd in $(ls /proc/$$/fd 2>/dev/null); do
+        [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
+      done
+      # Not the caller'"'"'s limits: as many open files as the system allows
+      # and an ordinary out-of-memory score.
+      ulimit -n "$(cat /proc/sys/fs/nr_open 2>/dev/null || echo 1048576)" 2>/dev/null ||
+        ulimit -n "$(ulimit -Hn)" 2>/dev/null
+      echo 0 >/proc/self/oom_score_adj 2>/dev/null
+      echo $$ >"$1"
+      exec "$2" --host "unix://$3" --log-level warn
+    ' opengeni-dockerd "$pidfile" "$dockerd" "$socket" </dev/null >>"$log" 2>&1 9>&- &
   waited=0
   while :; do
-    if [ -S "$socket" ] && "$cli" version >/dev/null 2>&1; then
+    if engine_answers; then
       return 0
     fi
     if [ -s "$pidfile" ] && ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
