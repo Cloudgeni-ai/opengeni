@@ -6853,7 +6853,7 @@ export const files = pgTable(
     objectKey: text("object_key").notNull(),
     /** An app-shot's capture (AppShotCapture); written with the upload, never changed. */
     appShot: jsonb("app_shot"),
-    /** Migration 1931. A pasted text's line count; written with the upload, never changed. */
+    /** Migration 1940. A pasted text's line count; written with the upload, never changed. */
     pastedTextLines: integer("pasted_text_lines"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
