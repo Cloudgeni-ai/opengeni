@@ -4133,10 +4133,27 @@ export const ConnectedModelListPricing = /* @__PURE__ */ defineSchema(() => {
 export type ConnectedModelListPricing = z.infer<typeof ConnectedModelListPricing>;
 
 /**
+ * How an Azure OpenAI deployment priced like a catalogue model is deployed,
+ * which sets its price: Global Standard is the catalogue rate, a Data Zone
+ * Standard deployment (US or EU zone) costs more, and Regional Standard has
+ * no verified rate for most models. Azure only; absent means Global Standard.
+ */
+export const CONNECTED_MODEL_AZURE_DEPLOYMENTS = [
+  "global",
+  "data_zone_us",
+  "data_zone_eu",
+  "regional",
+] as const;
+export const ConnectedModelAzureDeployment = /* @__PURE__ */ defineSchema(() =>
+  z.enum(CONNECTED_MODEL_AZURE_DEPLOYMENTS),
+);
+export type ConnectedModelAzureDeployment = z.infer<typeof ConnectedModelAzureDeployment>;
+
+/**
  * What a connected model's usage costs, for usage estimates, spend limits
  * and Insights (never a charge): the catalogue model whose list rate it
- * shares, such as an Azure deployment's base model, or the administrator's
- * own rate.
+ * shares, such as an Azure deployment's base model (at the rate of the
+ * deployment's type), or the administrator's own rate.
  */
 export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("basis", [
@@ -4147,6 +4164,8 @@ export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
           .min(1)
           .max(256)
           .regex(/^[!-~]+$/),
+        /** Azure OpenAI deployments only; absent means Global Standard. */
+        azureDeployment: ConnectedModelAzureDeployment.optional(),
       })
       .strict(),
     z.object({ basis: z.literal("custom"), pricing: ConnectedModelListPricing }).strict(),

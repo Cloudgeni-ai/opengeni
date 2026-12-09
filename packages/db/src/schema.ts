@@ -2097,6 +2097,12 @@ export const connections = pgTable(
     // unknown. Never part of `version`, so the model's id is unaffected.
     priceBasisModelId: text("price_basis_model_id"),
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    // A workspace Azure OpenAI model key priced from `priceBasisModelId` only:
+    // how the deployment is deployed, which sets its rate (migration 1949).
+    // Null means Global Standard.
+    priceBasisAzureDeployment: text(
+      "price_basis_azure_deployment",
+    ).$type<ConnectedModelAzureDeployment>(),
     // OAuth connections only: the client their refresh authenticates with
     // (connection-oauth-client.ts). Written only by the server's own connect
     // flows and the backfill; null on rows saved before it existed.
@@ -2202,6 +2208,10 @@ export const connections = pgTable(
     listPriceValid: check(
       "connections_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or (${table.subjectId} is null and ${table.kind} = 'api_key' and ${table.metadata} ? 'directModelProvider')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
+    azureDeploymentValid: check(
+      "connections_azure_deployment_chk",
+      sql`${table.priceBasisAzureDeployment} is null or (${table.subjectId} is null and ${table.kind} = 'api_key' and ${table.metadata} ? 'directModelProvider' and ${table.priceBasisAzureDeployment} in ('global', 'data_zone_us', 'data_zone_eu', 'regional'))`,
     ),
     authority: foreignKey({
       name: "connections_authority_fk",
@@ -16331,6 +16341,13 @@ export const organizationModelProviderCustomModels = pgTable(
     /** The administrator's own list rate for the model, in USD micros per 1M tokens. */
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
     /**
+     * Azure OpenAI deployments priced from `priceBasisModelId` only: how the
+     * deployment is deployed, which sets its rate. Null means Global Standard.
+     */
+    priceBasisAzureDeployment: text(
+      "price_basis_azure_deployment",
+    ).$type<ConnectedModelAzureDeployment>(),
+    /**
      * `chat` for a model agents and chat completions use; `embedding`
      * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
      */
@@ -16411,6 +16428,10 @@ export const organizationModelProviderCustomModels = pgTable(
       "organization_model_provider_custom_models_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or ${table.providerKind} in ('openai', 'azure_openai', 'openai_compatible')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
     ),
+    azureDeploymentCheck: check(
+      "organization_model_provider_custom_models_azure_deployment_chk",
+      sql`${table.priceBasisAzureDeployment} is null or (${table.providerKind} = 'azure_openai' and ${table.priceBasisAzureDeployment} in ('global', 'data_zone_us', 'data_zone_eu', 'regional'))`,
+    ),
     kindCheck: check(
       "organization_model_provider_custom_models_kind_chk",
       sql`${table.kind} in ('chat', 'embedding') and (${table.kind} = 'chat' or ${table.providerKind} in ('openai', 'azure_openai'))`,
@@ -16425,6 +16446,9 @@ export type ConnectedModelListPricing = {
   cacheWriteMicrosPerMillionTokens?: number | undefined;
   outputMicrosPerMillionTokens: number;
 };
+
+/** How an Azure OpenAI deployment priced like a catalogue model is deployed. */
+export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 
 export * from "./workspace-instruction-policies-schema";
 export * from "./company-profile-schema";
