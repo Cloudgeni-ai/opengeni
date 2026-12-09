@@ -1810,12 +1810,16 @@ export function ApprovalStrip({
                   prefix: (
                     <View style={{ gap: 6, paddingBottom: 1 }}>
                       {facts.shown.slice(0, -1).map((field) => (
-                        <View key={field.path} style={{ gap: 1 }}>
-                          <Text style={fieldLabelStyle}>{field.label}</Text>
+                        <View
+                          key={field.path}
+                          style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}
+                        >
+                          <Text style={[fieldLabelStyle, { flexShrink: 1 }]}>{field.label}</Text>
                           <Text
-                            style={
-                              field.protected ? { ...body, color: c["fg-muted"] } : fieldValueStyle
-                            }
+                            style={[
+                              field.protected ? { ...body, color: c["fg-muted"] } : fieldValueStyle,
+                              { flexShrink: 1, minWidth: 0 },
+                            ]}
                             numberOfLines={1}
                             ellipsizeMode="tail"
                           >

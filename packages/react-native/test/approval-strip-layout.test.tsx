@@ -43,6 +43,7 @@ type HostProps = {
   numberOfLines?: number;
   ellipsizeMode?: string;
   accessibilityElementsHidden?: boolean;
+  onPress?: () => void;
   maxFontSizeMultiplier?: number;
   testID?: string;
   onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
@@ -72,6 +73,7 @@ function host(kind: "view" | "text" | "button") {
         "data-max-scale": props.maxFontSizeMultiplier,
         "aria-label": props.accessibilityLabel,
         "data-testid": props.testID,
+        onClick: props.onPress,
       },
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
     );
@@ -591,10 +593,14 @@ describe("approval strip layout", () => {
     );
     const details = root.querySelector('[aria-label="Details"] [data-kind="text"]');
     expect(preview().getAttribute("data-ellipsize")).toBe("tail");
-    expect(preview().getAttribute("data-lines")).toBe("2");
+    expect(preview().getAttribute("data-lines")).toBe("3");
     expect(value.bottom).toBeLessThanOrEqual(space.bottom + 1);
     expect(layout.box(details).left).toBe(layout.box(subject).left);
     expectPinned(screen);
+    await actRun(() => (details?.parentElement as HTMLElement).click());
+    expect(root.querySelector('[aria-label="Back to review"]')).not.toBeNull();
+    expect(preview().getAttribute("data-lines")).toBe("6");
+    expect(root.textContent).toContain("someone@example.test");
   });
 
   test("a tall phone gives a long review the room the small one lacks", async () => {
