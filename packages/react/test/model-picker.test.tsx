@@ -298,4 +298,17 @@ describe("ChatComposer model picker", () => {
     // The models list names it; without a row it would show the raw id.
     expect(trigger(container)!.getAttribute("aria-description")).toBe("GLM 5.2");
   });
+
+  test("no models and no catalog rows: no picker, as the select did", async () => {
+    function Host() {
+      const controller = Composer.useChatComposerController({ delivery: makeComposer() });
+      return (
+        <Composer.Root controller={controller}>
+          <Composer.ModelPicker models={[]} rows={[]} />
+        </Composer.Root>
+      );
+    }
+    const container = await mount(<Host />);
+    expect(trigger(container)).toBeNull();
+  });
 });

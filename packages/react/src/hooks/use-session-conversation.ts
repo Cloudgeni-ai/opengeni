@@ -112,17 +112,17 @@ export function useSessionConversation(
   // As in the web app: a private chat's attachments are its owner's alone.
   // A paste still uploading when the host switches chats comes back with its chat.
   const uploadScope = uploadScopeForSession(detail.session);
+  // A long paste becomes a file, and a kept one uploads again, only once this
+  // visit has read who can see the chat, so a private chat's paste is never
+  // stored for the whole workspace.
+  const uploadScopeCurrent = sessionUploadScopeCurrent(sessionId, detail, feed.events);
   const files = useFileAttachments({
     ...scope,
     scope: uploadScope,
     draftKey: sessionId ?? undefined,
+    pasteUploadsReady: uploadScopeCurrent,
   });
-  // A long paste becomes a file only once this visit has read who can see the
-  // chat, so a private chat's paste is never stored for the whole workspace.
-  const composerFiles = usePasteChips(
-    files,
-    sessionUploadScopeCurrent(sessionId, detail, feed.events),
-  );
+  const composerFiles = usePasteChips(files, uploadScopeCurrent);
   const clearFiles = files.clear;
   const attachmentSession = useRef(sessionId);
   useLayoutEffect(() => {

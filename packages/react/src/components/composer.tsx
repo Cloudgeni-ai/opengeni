@@ -1864,6 +1864,8 @@ export function ModelPicker({
   const controller = useComposerController();
   // Empty catalog rows (still loading) fall back to `models`, as the select did.
   const catalogRows = rows?.length ? rows : undefined;
+  // Nothing to choose yet: no control, as the select did.
+  if (!catalogRows && !models?.length) return null;
   return (
     <ModelPolicyPicker
       models={models}

@@ -451,10 +451,6 @@ function SessionsIndexRouteContent({
   const draftVaultRows = draftVaults.vaults
     ? draftSecretsRows(draftVaults.vaults, draftVaultPolicy)
     : null;
-  const attachments = useDraftAttachments(
-    workspaceId,
-    draft.visibility === "private" ? "personal" : "workspace",
-  );
   const fixedResourceCatalogEnabled = draft.compute.kind === "sandbox";
   const canUseRigs = hasWorkspacePermission(context.accessContext, workspaceId, "rigs:use");
   const rigs = useWorkspaceRigs({
@@ -467,13 +463,16 @@ function SessionsIndexRouteContent({
     defaultVisibility?: "private" | "workspace" | undefined;
   } | null>(null);
   const tenancyCapabilityGeneration = useRef(0);
+  const uploadScopeKnown = newChatUploadScopeKnown(tenancyCapabilities);
+  const attachments = useDraftAttachments(
+    workspaceId,
+    draft.visibility === "private" ? "personal" : "workspace",
+    uploadScopeKnown,
+  );
   // A long paste becomes a file only once this workspace's default for who can
   // see a new chat has loaded, so an Only me chat's paste is never stored for
   // the whole workspace.
-  const composerAttachments = usePasteChips(
-    attachments,
-    newChatUploadScopeKnown(tenancyCapabilities),
-  );
+  const composerAttachments = usePasteChips(attachments, uploadScopeKnown);
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);

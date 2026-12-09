@@ -3129,6 +3129,8 @@ function SessionChatPane(props: {
     scope: uploadScopeForSession(props.session),
     // A paste still uploading when the person opens another chat comes back here.
     draftKey: props.session.id,
+    // It uploads again only once this visit has confirmed who can see the chat.
+    pasteUploadsReady: props.pasteScopeCurrent,
   });
   const composerAttachments = usePasteChips(attachments, props.pasteScopeCurrent);
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);

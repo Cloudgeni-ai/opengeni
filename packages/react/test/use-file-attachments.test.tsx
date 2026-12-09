@@ -438,6 +438,91 @@ describe("useFileAttachments", () => {
     await hook.unmount();
   });
 
+  test("a kept paste waits to upload again until the chat's audience is confirmed, then goes to the more private scope", async () => {
+    const scopes: unknown[] = [];
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    type Props = {
+      draftKey: string;
+      scope: "workspace" | "personal" | undefined;
+      ready: boolean;
+    };
+    const hook = await renderHook(
+      ({ draftKey, scope, ready }: Props) =>
+        useFileAttachments({
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftKey,
+          scope,
+          pasteUploadsReady: ready,
+        }),
+      { draftKey: "chat-a", scope: "workspace", ready: true } as Props,
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    // Away, and back while the chat (made Only me meanwhile) is read again: the
+    // stale shared scope must not upload, though the chip is back at once.
+    await hook.rerender({ draftKey: "chat-b", scope: undefined, ready: false });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", scope: "workspace", ready: false });
+    await flush();
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(hook.result.current.attachments[0]).toMatchObject({
+      status: "uploading",
+      pastedText: { lines: 31 },
+    });
+    expect(scopes).toEqual(["workspace"]);
+    // This visit's read confirms the chat is now Only me.
+    await hook.rerender({ draftKey: "chat-a", scope: "personal", ready: true });
+    await flush();
+    expect(scopes).toEqual(["workspace", "personal"]);
+    // Confirmed once: no second upload on later renders.
+    await hook.rerender({ draftKey: "chat-a", scope: "personal", ready: true });
+    await flush();
+    expect(scopes).toEqual(["workspace", "personal"]);
+    await hook.unmount();
+  });
+
+  test("a waiting kept paste removed before confirmation never uploads", async () => {
+    let uploads = 0;
+    const client = fakeClient({
+      uploadFile: () => {
+        uploads += 1;
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    type Props = { draftKey: string; ready: boolean };
+    const hook = await renderHook(
+      ({ draftKey, ready }: Props) =>
+        useFileAttachments({
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftKey,
+          pasteUploadsReady: ready,
+        }),
+      { draftKey: "chat-a", ready: true } as Props,
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await hook.rerender({ draftKey: "chat-b", ready: false });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", ready: false });
+    await flush();
+    const [chip] = hook.result.current.attachments;
+    await flushing(() => hook.result.current.remove(chip!.id));
+    await hook.rerender({ draftKey: "chat-a", ready: true });
+    await flush();
+    expect(uploads).toBe(1);
+    expect(hook.result.current.attachments).toEqual([]);
+    await hook.unmount();
+  });
+
   test("remove(id) revokes the attachment's object-URL", async () => {
     const client = fakeClient({ uploadFile: async () => fakeAsset() });
     const hook = await renderHook(
