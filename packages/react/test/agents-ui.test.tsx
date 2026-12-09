@@ -1791,6 +1791,69 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
+test("a ready-made agent that needs a repository says why it has none to choose, and the one action", async () => {
+  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
+  const client = fakeAgentsClient([scanner], {
+    eventSources: [GITHUB_SOURCE],
+    templates: [{ ...TRIAGE_TEMPLATE, key: "cve-scanner", setup: { repository: "required" } }],
+  });
+  const grants = (permissions: string[]) => ({
+    subjectId: "user-me",
+    subjectLabel: "Maja",
+    workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
+    accountGrants: [],
+  });
+  const section = async (status: string, permissions: string[]) => {
+    if (mounted) {
+      await act(async () => mounted!.unmount());
+      mounted = null;
+    }
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(client, {
+          githubStatus: { status },
+          githubCatalogReady: true,
+          githubRepos: [],
+          accessContext: grants(permissions),
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    const found = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+    // Never an empty list to pick from.
+    expect(found.querySelector("[aria-label='Add a repository']")).toBeNull();
+    return found;
+  };
+  // GitHub isn't connected: Connect GitHub, for someone who can connect it.
+  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Connect GitHub to choose one.",
+  );
+  expect(shown.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
+    "Connect GitHub",
+  );
+  // Someone who uses GitHub here but can't connect it is told who can.
+  shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Ask an admin to connect GitHub.",
+  );
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // A server without the GitHub App says so, with nothing to press.
+  shown = await section("disabled", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain("This server isn't set up for GitHub.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // Connected, but GitHub shares none: no Connect button.
+  shown = await section("bound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain("GitHub doesn't share any with Opengeni yet.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // Without GitHub access here the catalog is empty for them: say so instead.
+  shown = await section("unbound", ["scheduled_tasks:manage"]);
+  expect(shown.textContent).toContain("You need GitHub access in this workspace to choose one.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+});
+
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
   const agent = makeAgent({
     name: "Triage",
@@ -1852,8 +1915,19 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
-  // Set up opens the light dialog at the suggestion; the full form stays one link away.
-  await act(async () => button(container, "Set up").click());
+  // One flat list on the page: no box, no "Suggested" label or tag, the
+  // ready-made one after the agent's own, in the same rows with a switch.
+  const whenItWorks = container.querySelector<HTMLElement>("[data-agent-when-it-works]")!;
+  expect(whenItWorks.getAttribute("data-variant")).toBe("open");
+  expect(whenItWorks.textContent).not.toContain("Suggested");
+  const rows = [
+    ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
+  ];
+  expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
+  expect(suggested[0]!.textContent).not.toContain("Set up");
+  // Switching it on opens the light dialog at the suggestion, because it
+  // needs a choice first. The full form stays one link away.
+  await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
   expect(dialog.textContent).toContain("When a Linear issue is created");
@@ -1982,7 +2056,7 @@ async function openAgentTrigger(
     const row = [...container.querySelectorAll<HTMLElement>("[data-agent-suggested-trigger]")].find(
       (entry) => entry.textContent?.includes(options.suggestion!),
     )!;
-    await act(async () => button(row, "Set up").click());
+    await act(async () => row.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   } else {
     await act(async () => button(container, "Add automation").click());
   }
@@ -3142,8 +3216,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   };
   const mine = { ...base, id: "task-mine", name: "Mine", ownerSubjectId: "user-me" };
   const adas = { ...base, id: "task-ada", name: "Ada's", ownerSubjectId: "user-ada" };
+  // A paused one listed first still shows after the ones that are on.
+  const paused = { ...base, id: "task-paused", status: "paused", ownerSubjectId: "user-me" };
   const client = fakeAgentsClient([agent], {
-    tasks: [mine, adas],
+    tasks: [paused, mine, adas],
     eventSources: [GITHUB_SOURCE],
     members: [{ subjectId: "user-ada", subjectLabel: "Ada Berg" }],
     lastRuns: { "task-mine": "2026-11-25T09:00:00.000Z" },
@@ -3153,8 +3229,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
-  expect(rows).toHaveLength(2);
+  const all = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(all).toHaveLength(3);
+  expect(all[2]!.querySelector("[role='switch']")?.getAttribute("aria-checked")).toBe("false");
+  const rows = all.slice(0, 2);
   for (const row of rows) {
     expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
       "When a pull request opens",
