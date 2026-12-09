@@ -19,6 +19,7 @@ import {
   agentTriggerOnError,
   agentTriggerWithSources,
   agentTriggerRepositoryEvents,
+  agentTriggerStartRepositoryEvents,
   addAgentSuggestedTrigger,
   agentTriggerOffers,
   agentUsesGitHub,
@@ -236,6 +237,16 @@ test("a pasted webhook waiting for its secret can be picked, and a short secret 
     "Paste the signing secret Linear shows.",
   );
   expect(agentTriggerSecretIssue("lin_wh_0123456789", setup)).toBeUndefined();
+  // An app that can't sign shows no secret: the person pastes the one they added to the URL.
+  // The server keeps such a secret only from 24 characters, so the form asks for that too.
+  const own = { app: "Azure Monitor", secretName: "secret", ownSecret: true as const };
+  const ownIssue = "Paste the secret you added to the URL, at least 24 letters and digits.";
+  expect(agentTriggerSecretIssue("short", own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue("a".repeat(23), own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue(` ${"a".repeat(23)} `, own)).toBe(ownIssue);
+  expect(agentTriggerSecretIssue("a".repeat(24), own)).toBeUndefined();
+  // A secret the app shows keeps the shorter check.
+  expect(agentTriggerSecretIssue("a".repeat(8), setup)).toBeUndefined();
 });
 
 test("the picker offers a schedule, the person's sources and every kind they can still add", () => {
@@ -260,6 +271,7 @@ test("the picker offers a schedule, the person's sources and every kind they can
   expect(setupOf("new:linear")).toBe("create_pasted");
   expect(setupOf("new:sentry")).toBe("create_pasted");
   expect(setupOf("new:tailscale")).toBe("create_pasted");
+  expect(setupOf("new:azure-monitor")).toBe("create_pasted");
   expect(setupOf("new:mcp")).toBe("add_source");
   expect(setupOf("new:gmail")).toBe("add_source");
   expect(options.find((option) => option.key === "new:webhook")?.label).toBe("Create a webhook");
@@ -524,6 +536,84 @@ test("chosen repositories narrow only GitHub triggers; none chosen covers every 
   expect(several.triggers[0]!.conditions.map(eventConditionFromDraft)).toEqual([
     { field: "data.repository.full_name", op: "in", value: ["acme/api", "acme/web"] },
   ]);
+});
+
+test("the full form's GitHub triggers start narrowed when they come onto a GitHub source", () => {
+  const github = { ...newEventTriggerDraft("github-source"), eventTypes: ["pull_request.opened"] };
+  const unpicked = newEventTriggerDraft("");
+  const events = { triggers: [github, unpicked], once: false, maxRunsPerHour: 20 };
+  const onGitHub = (trigger: { sourceId: string }) => trigger.sourceId.startsWith("github-");
+  const repositoryOf = (trigger: { conditions: Parameters<typeof eventConditionFromDraft>[0][] }) =>
+    trigger.conditions.map(eventConditionFromDraft);
+  const narrowed = [
+    { field: "data.repository.full_name", op: "equals" as const, value: "acme/api" },
+  ];
+  const none = new Map<string, string>();
+  const start = (
+    from: Parameters<typeof agentTriggerStartRepositoryEvents>[0],
+    seeded: ReadonlyMap<string, string>,
+    known: Parameters<typeof agentTriggerStartRepositoryEvents>[1] = onGitHub,
+  ) => agentTriggerStartRepositoryEvents(from, known, ["acme/api"], seeded);
+
+  // None chosen: nothing to narrow, and nothing is marked seen.
+  const unchosen = agentTriggerStartRepositoryEvents(events, onGitHub, [], none);
+  expect(unchosen.events).toBe(events);
+  expect(unchosen.seeded).toBe(none);
+
+  const first = start(events, none);
+  expect([...first.seeded]).toEqual([[github.key, "github-source"]]);
+  expect(repositoryOf(first.events.triggers[0]!)).toEqual(narrowed);
+  expect(first.events.triggers[1]!.conditions).toEqual([]);
+
+  // The person removes the condition: it stays removed.
+  const again = start(events, first.seeded);
+  expect(again.events).toBe(events);
+  expect(again.seeded).toBe(first.seeded);
+
+  // A trigger whose GitHub source is picked later is narrowed then.
+  const picked = { ...events, triggers: [github, { ...unpicked, sourceId: "github-source" }] };
+  const later = start(picked, first.seeded);
+  expect([...later.seeded.keys()]).toEqual([github.key, unpicked.key]);
+  expect(later.events.triggers[0]!.conditions).toEqual([]);
+  expect(repositoryOf(later.events.triggers[1]!)).toEqual(narrowed);
+
+  // Another kind of source and back: the change cleared the conditions, so it is narrowed again.
+  const away = { ...events, triggers: [{ ...github, sourceId: "slack-source" }, unpicked] };
+  const left = start(away, first.seeded);
+  expect(left.events).toBe(away);
+  expect(left.seeded.size).toBe(0);
+  expect(repositoryOf(start(events, left.seeded).events.triggers[0]!)).toEqual(narrowed);
+
+  // Another GitHub source clears the conditions too, so it is narrowed there as well.
+  const other = { ...events, triggers: [{ ...github, sourceId: "github-other" }, unpicked] };
+  const moved = start(other, first.seeded);
+  expect(repositoryOf(moved.events.triggers[0]!)).toEqual(narrowed);
+  expect(moved.seeded.get(github.key)).toBe("github-other");
+
+  // A template's trigger seen before it had a source is the same trigger once it gets one.
+  const template = {
+    ...newEventTriggerDraft(""),
+    templateSource: { kind: "github" as const },
+  };
+  const fromTemplate = { ...events, triggers: [template] };
+  const templated = start(fromTemplate, none, () => true);
+  expect(repositoryOf(templated.events.triggers[0]!)).toEqual(narrowed);
+  const given = { ...events, triggers: [{ ...template, sourceId: "github-source" }] };
+  const resolved = start(given, templated.seeded, () => true);
+  expect(resolved.events).toBe(given);
+  expect(resolved.seeded.get(template.key)).toBe("github-source");
+
+  // While its source isn't known yet, what was seen is kept and nothing new is narrowed.
+  const unknown = start(events, first.seeded, () => null);
+  expect(unknown.events).toBe(events);
+  expect(unknown.seeded).toBe(first.seeded);
+  expect(start(events, none, () => null).seeded).toBe(none);
+
+  // A trigger that already names repositories keeps its own condition.
+  const own = agentTriggerRepositoryEvents(events, onGitHub, ["acme/web"]);
+  const kept = start(own, none);
+  expect([...kept.seeded.keys()]).toEqual([github.key]);
+  expect(kept.events).toBe(own);
 });
 
 test("common triggers need GitHub unless its connection is off or the agent blocks it", () => {

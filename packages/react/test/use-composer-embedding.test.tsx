@@ -5,7 +5,7 @@ import { startTransition, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { useComposer } from "../src/hooks/use-composer";
-import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
+import { fakeClient, fakeTurn, SESSION_ID, WORKSPACE_ID } from "./fake-client";
 import { SERVICE_UPDATING_CALM_WINDOW_MS } from "../src/lib/transient-retry";
 import {
   actRun,
@@ -459,6 +459,61 @@ describe("useComposer embedding policy", () => {
     );
     expect(await actRun(() => hook.result.current.send())).toBe(false);
     await hook.unmount();
+  });
+
+  test("a local draft steers without remote draft state or a picked policy", async () => {
+    const steerCalls: SendMessageInput[] = [];
+    const client = fakeClient({
+      steerMessage: async (_workspaceId, _sessionId, input) => {
+        if (typeof input === "string") throw new Error("Expected a structured input");
+        steerCalls.push(input);
+        const turn = fakeTurn();
+        return {
+          accepted: {
+            id: crypto.randomUUID(),
+            workspaceId: WORKSPACE_ID,
+            sessionId: SESSION_ID,
+            sequence: 1,
+            type: "user.message",
+            payload: { text: input.text },
+            occurredAt: new Date().toISOString(),
+            clientEventId: input.clientEventId ?? null,
+          },
+          turn,
+          receipt: {
+            id: crypto.randomUUID(),
+            action: "session.steer",
+            operationKey: input.clientEventId!,
+            targetSessionId: SESSION_ID,
+            targetTurnId: turn.id,
+            appliedControlRevision: null,
+            appliedQueueVersion: null,
+            appliedTurnVersion: null,
+            appliedDraftRevision: null,
+            createdAt: new Date().toISOString(),
+          },
+          routing: "accepted_for_steering",
+          interruptionCount: 0,
+          replay: false,
+        };
+      },
+    });
+    const hook = await renderHook(
+      () =>
+        useComposer(SESSION_ID, { client, workspaceId: WORKSPACE_ID, draftPersistence: "local" }),
+      undefined,
+    );
+    try {
+      await actRun(() => hook.result.current.setValue("Change direction"));
+      expect(await actRun(() => hook.result.current.steer())).toBe(true);
+      expect(steerCalls).toHaveLength(1);
+      expect(steerCalls[0]).toMatchObject({ text: "Change direction" });
+      expect(steerCalls[0]).not.toHaveProperty("expectedDraftRevision");
+      expect(steerCalls[0]).not.toHaveProperty("model");
+      expect(hook.result.current.value).toBe("");
+    } finally {
+      await hook.unmount();
+    }
   });
 
   test("disabled draft persistence never reads or writes the remote draft", async () => {
