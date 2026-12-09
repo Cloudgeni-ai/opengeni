@@ -434,13 +434,14 @@ agent (delegation) still inherits its calling turn's model and level, as
 before.
 
 The agent's Settings page has a **Model** section: its title, "For its
-chats and automations, unless one chooses another." under it and the model
-choice beside it (no "Model" row repeating the title), then a Reasoning row.
-The model choice lists "Workspace default" first. Reasoning lists the levels of the agent's model,
-or of the workspace default model when it has none, with that model's or the
-workspace's own level first; it is hidden only when that model offers no
-choice and the agent has no level. A saved level the model doesn't offer
-stays listed and the row says which level is used. The new-chat composer shows the
+chats and automations, unless one chooses another." under it and the
+composer's model picker beside it (no "Model" row repeating the title).
+The picker lists "Workspace default" first, even when no model can be
+chosen, so a pinned model can always go back to the default. Its Thinking
+choices start with **Default**, which clears only the agent's own level and
+keeps its model; the others pin a level of the agent's model, or of the
+workspace default model when it has none. A saved level the model doesn't
+offer says which level is used. The new-chat composer shows the
 agent's model and level when a chat starts with it, until the person chooses
 another, and returns to the workspace default when they go back to Opengeni.
 An automation that follows the default shows its agent's model and level in
