@@ -19,6 +19,7 @@ import {
   SUBSCRIPTION_PLAN_RUNTIME_ROUTINES,
   BILLING_SUBSCRIPTION_OPERATION_ROUTINES,
   MAINTENANCE_PROBE_OWNER_ROUTINES,
+  RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE,
 } from "./runtime-posture";
 import {
   classifyRoleRelationships,
@@ -2320,6 +2321,21 @@ BEGIN
         EXECUTE format('REVOKE EXECUTE ON FUNCTION opengeni_private.%s FROM PUBLIC, %I',
           routine_signature, ${literal(role)});
       END IF;
+    END LOOP;
+    -- A trigger fires its function whatever the writing role holds; EXECUTE
+    -- would only let the runtime role attach it to a table of its own
+    -- (migration 1946). Older readiness still requires the pending ones.
+    FOR routine_signature IN
+      SELECT p.oid::pg_catalog.regprocedure::text
+      FROM pg_catalog.pg_proc p
+      WHERE p.pronamespace = 'opengeni_private'::pg_catalog.regnamespace
+        AND p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
+          'pg_catalog.event_trigger'::pg_catalog.regtype)
+        AND NOT (p.proname || '()' = ANY (ARRAY[${RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map(literal).join(",")} ]::text[])
+          AND p.pronargs = 0)
+    LOOP
+      EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
+        routine_signature, ${literal(role)});
     END LOOP;
     -- Deferred definers stay withheld until the previous release knows them
     -- (DEFERRED_RUNTIME_PRIVATE_ROUTINES; empty when none is withheld).

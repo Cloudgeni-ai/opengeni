@@ -559,6 +559,149 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   "validate_sandbox_checkpoint_artifact_refs()",
 ];
 
+/**
+ * Private trigger functions the runtime role still holds EXECUTE on, only
+ * because readiness in releases before 1946 requires the grant (a trigger
+ * fires its function whatever the writing role holds). Role provisioning
+ * revokes EXECUTE on every other private trigger function. Each SECURITY
+ * DEFINER one refuses temporary relations (1946). Revoke these too, and drop
+ * this list, once the runtime posture baseline includes 1946; never add to it.
+ */
+export const RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE: readonly string[] = [
+  "advance_session_execution_context()",
+  "apply_document_authority()",
+  "apply_document_chunk_authority()",
+  "assign_managed_self_organization_owner()",
+  "attached_browser_devices_update_guard()",
+  "bind_connection_authority()",
+  "bound_workspace_control_event()",
+  "browser_identities_update_guard()",
+  "browser_state_artifacts_update_guard()",
+  "browser_state_uploads_update_guard()",
+  "capture_accepted_turn_connection_authorities()",
+  "capture_host_export_root_session()",
+  "capture_scheduled_turn_connection_authorities()",
+  "clear_command_containment_reason()",
+  "clear_context_compaction_pending_attempt()",
+  "clear_context_compaction_pending_turn()",
+  "clear_deadline_forced_admissions()",
+  "clear_subscription_settings_locked_overrides()",
+  "clear_unobservable_command_drain()",
+  "clear_untracked_writer_since()",
+  "codex_cooldown_revision_guard()",
+  "enforce_automatic_session_title_policy_v1()",
+  "enforce_model_connection_access_update()",
+  "enforce_organization_codex_runtime_update()",
+  "enforce_rig_platform_base_only_v1()",
+  "enforce_sandbox_checkpoint_artifact_immutability()",
+  "enforce_sandbox_recovery_protocol_v2()",
+  "enforce_session_inference_claim()",
+  "enqueue_host_session_event_export()",
+  "enqueue_host_usage_event_export()",
+  "enqueue_native_push_for_session_event_v1()",
+  "enqueue_organization_webhook_deliveries_v1()",
+  "enqueue_session_archive_object_deletion()",
+  "enqueue_workspace_webhook_deliveries_v1()",
+  "fence_inbox_execution_context()",
+  "fence_legacy_lossless_content_update()",
+  "fence_new_session_draft_project_provenance_v1()",
+  "fence_session_execution_context()",
+  "fence_slack_bot_post_claim_mode()",
+  "grant_verified_signup_trial_credit()",
+  "guard_activated_tenancy_writer()",
+  "guard_connect_attempt_origin()",
+  "guard_editable_artifact_mutable_state()",
+  "guard_editable_artifact_transaction_child_insert()",
+  "guard_editable_artifact_update()",
+  "guard_external_identity_link_lifecycle()",
+  "guard_external_link_work_snapshot()",
+  "guard_host_mcp_binding_update()",
+  "guard_host_mcp_child_turn_authority()",
+  "guard_host_mcp_delegation()",
+  "guard_host_mcp_inherited_turn_authority()",
+  "guard_host_mcp_resolver_write()",
+  "guard_host_mcp_scheduled_turn_authority()",
+  "guard_host_mcp_task_authority()",
+  "guard_host_mcp_turn_authority()",
+  "guard_memory_slack_publication_identity()",
+  "guard_pending_tool_event_output_delete()",
+  "guard_scheduled_admission_diagnostic()",
+  "guard_scheduled_admission_refusal()",
+  "guard_scheduled_run_owner()",
+  "guard_scheduled_task_owner()",
+  "guard_subscription_binding_provider()",
+  "guard_subscription_connection_reference()",
+  "guard_subscription_connection_scope()",
+  "guard_subscription_designation_disconnect()",
+  "guard_subscription_disconnect_admission()",
+  "guard_subscription_disconnect_history()",
+  "guard_subscription_operation_lease_reference()",
+  "guard_subscription_provider_connection_kind()",
+  "guard_subscription_provider_registry()",
+  "guard_subscription_request_history()",
+  "guard_subscription_settings_identity()",
+  "guard_subscription_settings_locked_overrides()",
+  "guard_subscription_turn_session_reference()",
+  "guard_unresolved_provider_create()",
+  "guard_workspace_session_activity_revision()",
+  "immutable_memory_lifecycle_event()",
+  "initialize_workspace_session_activity_revision()",
+  "invalidate_stale_verified_install()",
+  "knowledge_memory_relationship_guard()",
+  "knowledge_memory_row_guard()",
+  "lock_nested_agent_workspace_policy_update()",
+  "mark_session_activity_pending()",
+  "normalize_api_key_credential_kind()",
+  "normalize_legacy_member_connection_read_0516()",
+  "organization_membership_history_immutable()",
+  "preserve_credit_grant_scope()",
+  "prevent_connection_account_intent_mutation()",
+  "prevent_connector_action_request_identity_mutation()",
+  "prevent_personal_connection_authority_mutation()",
+  "prevent_scheduled_task_creator_mutation()",
+  "prevent_session_creator_mutation()",
+  "prevent_session_turn_initiator_mutation()",
+  "prevent_workspace_control_revision_rollback()",
+  "project_context_compaction_event()",
+  "project_inbox_for_session_event_v1()",
+  "queue_detached_retained_screenshot()",
+  "reclaim_finished_subscription_runtime_capabilities()",
+  "refresh_concurrent_capture_takeover()",
+  "reject_document_migration_receipt_mutation()",
+  "reject_editable_artifact_history_mutation()",
+  "reject_memory_slack_immutable_mutation()",
+  "reject_session_turn_prompt_routing_mutation()",
+  "reject_session_turn_surface_mutation()",
+  "reject_skill_config_receipt_mutation()",
+  "reject_unfinalized_session_activity()",
+  "require_session_tenancy_fence()",
+  "reset_subscription_binding_cache_clock()",
+  "session_create_idempotency_guard_insert()",
+  "session_depth_policy_defaults()",
+  "session_depth_snapshot_immutable()",
+  "session_spawn_denials_append_only()",
+  "settle_background_command_from_retained_process()",
+  "stamp_document_index_completion()",
+  "stamp_sandbox_drain_teardown_fence()",
+  "stamp_sandbox_lease_holders_changed()",
+  "stamp_session_workflow_control_revision()",
+  "supervised_command_blocker_guard()",
+  "supervised_command_capture_guard()",
+  "supervised_command_guard()",
+  "supervised_provider_loss_commit_guard()",
+  "sync_external_membership_lifecycle()",
+  "sync_slack_action_handle_tenancy()",
+  "sync_slack_installation_binding()",
+  "validate_editable_artifact_projection()",
+  "validate_editable_artifact_transaction_commit()",
+  "validate_editable_artifact_version_projection()",
+  "validate_sandbox_pty_process_v2()",
+  "validate_sandbox_retained_process_v2()",
+  "validate_session_parent_turn()",
+  "validate_usage_event_execution_context()",
+  "validate_user_resource_grant_action()",
+];
+
 const MODEL_FACT_CAPABILITY_ROUTINES = [
   [
     "insights_scoped_usage_rows(uuid, uuid, timestamp with time zone, timestamp with time zone, text, uuid[], boolean)",
@@ -3613,12 +3756,19 @@ const DEFERRED_PRIVATE_ROUTINE_NAMES = new Set<string>(DEFERRED_RUNTIME_PRIVATE_
 
 /**
  * Whether this binary requires runtime EXECUTE on a private routine: every
- * declared one except owner-internal, retired and deferred routines. A retired
- * routine still present is reported once, as retired (it is never granted
- * again, so its missing EXECUTE is not a second finding).
+ * declared one except owner-internal, retired and deferred routines, and
+ * trigger functions. A trigger fires its function whatever the writing role
+ * holds; EXECUTE would only let the runtime role attach it to a table of its
+ * own (1946 revokes it). A retired routine still present is reported once, as
+ * retired (it is never granted again, so its missing EXECUTE is not a second
+ * finding).
  */
-function runtimeRequiresPrivateRoutineExecute(name: string): boolean {
+function runtimeRequiresPrivateRoutineExecute({
+  name,
+  triggerCallable,
+}: Pick<RuntimeRoutinePosture, "name" | "triggerCallable">): boolean {
   return (
+    triggerCallable !== true &&
     DECLARED_PRIVATE_ROUTINES.has(name) &&
     !OWNER_INTERNAL_PRIVATE_ROUTINES.has(name) &&
     !RETIRED_PRIVATE_ROUTINES.has(name) &&
@@ -7389,7 +7539,7 @@ export function evaluateRuntimeDatabasePosture(
         `runtime or PUBLIC has forbidden EXECUTE on Skill cascade guard ${routine.name}`,
       );
     }
-    if (!routine.execute && runtimeRequiresPrivateRoutineExecute(routine.name)) {
+    if (!routine.execute && runtimeRequiresPrivateRoutineExecute(routine)) {
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
@@ -7530,7 +7680,7 @@ function withRequiredRuntimeExecuteGranted(
   const granted = {
     ...posture,
     privateRoutines: posture.privateRoutines.map((routine) =>
-      grant(routine, runtimeRequiresPrivateRoutineExecute(routine.name)),
+      grant(routine, runtimeRequiresPrivateRoutineExecute(routine)),
     ),
     targetRoutines: posture.targetRoutines.map((routine) =>
       grant(routine, targetCapabilities.has(routine.name)),
