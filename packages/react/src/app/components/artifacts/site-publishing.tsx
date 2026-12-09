@@ -901,9 +901,7 @@ function SiteAgentModelField({
         error={catalog.error}
         messages={{ label: "Agent model" }}
         triggerStyle="field"
-        triggerMeta={
-          selected ? (model === null ? selected.label : payerShortLabel(selected)) : null
-        }
+        triggerMeta={model !== null && selected ? payerShortLabel(selected) : null}
         inheritOption={{
           label: "Workspace default",
           model: fallback || null,

@@ -510,7 +510,6 @@ test("Model: the composer's picker, following the workspace default until the ag
   await flush();
   const row = () => container.querySelector<HTMLElement>("[data-agent-model]")!;
   expect(row().textContent).toContain("Workspace default");
-  expect(row().textContent).toContain("GPT Luna");
   // "Model" is said once: the section's title, with no row repeating it, and
   // no separate Reasoning select: the level is chosen in the picker.
   const section = row().closest("section")!;

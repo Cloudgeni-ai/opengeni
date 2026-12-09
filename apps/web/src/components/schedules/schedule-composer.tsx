@@ -444,7 +444,8 @@ export function ComposerField({
   const followed = draft.modelFollowsDefault ? defaultModelSelection : null;
   const selectedRow = modelRows.find((row) => row.id === (followed?.model ?? draft.model));
   const payer = selectedRow ? modelPayerHint(selectedRow) : null;
-  const modelMeta = draft.modelFollowsDefault ? (selectedRow?.label ?? null) : payer;
+  // Following the default, the trigger says so; the menu names its model.
+  const modelMeta = draft.modelFollowsDefault ? null : payer;
 
   const showRigChip =
     !inheritsChatSettings && canUseRigs && (rigOptions.length > 0 || rigs.loading);
