@@ -936,6 +936,20 @@ export interface ApprovalStripProps {
   allowApproveAll?: boolean | undefined;
 }
 
+function ReviewBody({
+  children,
+  compact,
+}: {
+  children: ReactNode;
+  compact?: Parameters<typeof CompactReview>[0] | undefined;
+}) {
+  return compact ? (
+    <CompactReview key={compact.value} {...compact} />
+  ) : (
+    <ReviewScrollBody>{children}</ReviewScrollBody>
+  );
+}
+
 /**
  * The scrolling part of an approval card. It is as tall as the review and
  * gives up height only when the card would not fit the room it is given (the
@@ -943,7 +957,15 @@ export interface ApprovalStripProps {
  * scrolls. The cue belongs to the scroll frame, not its content: on a short
  * screen, even a field's "Show all" link can be below the fold.
  */
-function ReviewBody({ children }: { children: ReactNode }) {
+function ReviewScrollBody({
+  children,
+  preferredHeight,
+  onAvailableHeight,
+}: {
+  children: ReactNode;
+  preferredHeight?: number | undefined;
+  onAvailableHeight?: ((height: number) => void) | undefined;
+}) {
   const { colors } = useNativeTimelineTheme();
   const ios = Platform.OS === "ios";
   // Android's persistentScrollbar stays visible. UIKit's indicator fades,
@@ -958,7 +980,12 @@ function ReviewBody({ children }: { children: ReactNode }) {
     ? (frame - thumbHeight) * Math.min(1, Math.max(0, offset / overflow))
     : 0;
   return (
-    <View style={SHRINK}>
+    <View
+      style={[SHRINK, preferredHeight === undefined ? null : { flexBasis: preferredHeight }]}
+      onLayout={
+        onAvailableHeight && (({ nativeEvent }) => onAvailableHeight(nativeEvent.layout.height))
+      }
+    >
       <ScrollView
         style={SHRINK}
         contentContainerStyle={{ gap: 12 }}
@@ -1007,6 +1034,64 @@ function ReviewBody({ children }: { children: ReactNode }) {
         </View>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * In a short, field-only review, fit the last value to whole native text lines.
+ * Keep the full preview's size as the *preferred* height of the flex item, so
+ * shortening the text does not also shorten the budget used to choose its cap.
+ * If there isn't room for even one line, keep the ordinary scrolling review.
+ * Details opens the full readable review as well as the original arguments.
+ */
+function CompactReview({
+  prefix,
+  value,
+  style,
+}: {
+  prefix: ReactNode;
+  value: string;
+  style: TextStyle;
+}) {
+  const [space, setSpace] = useState(0);
+  const [prefixHeight, setPrefixHeight] = useState(0);
+  const [lineBottoms, setLineBottoms] = useState<readonly number[]>([]);
+  const fullHeight = lineBottoms.at(-1);
+  const preferredHeight = fullHeight === undefined ? undefined : prefixHeight + fullHeight;
+  const wholeLines = lineBottoms.filter((bottom) => prefixHeight + bottom <= space).length;
+  return (
+    <ReviewScrollBody preferredHeight={preferredHeight} onAvailableHeight={setSpace}>
+      <View>
+        <View onLayout={({ nativeEvent }) => setPrefixHeight(nativeEvent.layout.height)}>
+          {prefix}
+        </View>
+        <View>
+          <Text
+            style={[style, { position: "absolute", top: 0, left: 0, right: 0, opacity: 0 }]}
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            aria-hidden
+            pointerEvents="none"
+            onTextLayout={({ nativeEvent }) => {
+              const bottoms = nativeEvent.lines
+                .slice(0, REVIEW_CLAMP_LINES)
+                .map(({ y, height }) => Math.ceil(y + height));
+              setLineBottoms((previous) =>
+                previous.length === bottoms.length &&
+                previous.every((bottom, i) => bottom === bottoms[i])
+                  ? previous
+                  : bottoms,
+              );
+            }}
+          >
+            {value}
+          </Text>
+          <Text style={style} numberOfLines={wholeLines || REVIEW_CLAMP_LINES} ellipsizeMode="tail">
+            {value}
+          </Text>
+        </View>
+      </View>
+    </ReviewScrollBody>
   );
 }
 
@@ -1592,6 +1677,30 @@ export function ApprovalStrip({
       showLess={t("toolActionReview.showLess")}
     />
   );
+  // Structured, longer and expanded reviews keep the regular scrolling body.
+  // Only use the compact preview when Details can restore every shown value.
+  const lastField = facts.shown.at(-1);
+  const compactReview =
+    lastField &&
+    !lastField.protected &&
+    facts.shown.length <= 2 &&
+    facts.shown.slice(0, -1).every((field) => field.protected || !field.truncated) &&
+    !facts.hiddenFields &&
+    !facts.samples.length &&
+    !facts.effects.length &&
+    !consequence &&
+    canApprove &&
+    review.approvedBy !== "you" &&
+    review.detailsAvailable &&
+    !showDetails &&
+    !answering &&
+    !loading &&
+    !headerScrolls &&
+    read.status !== "failed"
+      ? lastField
+      : undefined;
+  const fieldLabelStyle = { ...small, color: c["fg-muted"] };
+  const fieldValueStyle = { ...body, color: c.fg };
   const header = (
     <View
       // A drag inside the scrolling review scrolls it; only a pinned
@@ -1689,12 +1798,40 @@ export function ApprovalStrip({
   ) : null;
   const card = (
     <DecisionCard key={approval.id} accessibilityLabel={review.title} style={SHRINK}>
-      <View style={{ padding: 16, paddingTop: 12, gap: 12, ...SHRINK }}>
+      <View style={{ padding: 16, paddingTop: 12, gap: compactReview ? 6 : 12, ...SHRINK }}>
         {headerScrolls ? null : header}
         {/* The title and the buttons stay pinned; a long review scrolls
             between them so the buttons are never pushed off screen. At
             accessibility sizes the title scrolls too. */}
-        <ReviewBody>
+        <ReviewBody
+          compact={
+            compactReview
+              ? {
+                  prefix: (
+                    <View style={{ gap: 6, paddingBottom: 1 }}>
+                      {facts.shown.slice(0, -1).map((field) => (
+                        <View key={field.path} style={{ gap: 1 }}>
+                          <Text style={fieldLabelStyle}>{field.label}</Text>
+                          <Text
+                            style={
+                              field.protected ? { ...body, color: c["fg-muted"] } : fieldValueStyle
+                            }
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                          >
+                            {field.protected ? t("toolActionReview.hidden") : field.preview}
+                          </Text>
+                        </View>
+                      ))}
+                      <Text style={fieldLabelStyle}>{compactReview.label}</Text>
+                    </View>
+                  ),
+                  value: compactReview.preview,
+                  style: fieldValueStyle,
+                }
+              : undefined
+          }
+        >
           {headerScrolls ? header : null}
           {answering ? (
             <>
@@ -1828,14 +1965,14 @@ export function ApprovalStrip({
             <View style={{ gap: 12 }}>
               {facts.shown.map((field) => (
                 <View key={field.path} style={{ gap: 1 }}>
-                  <Text style={{ ...small, color: c["fg-muted"] }}>{field.label}</Text>
+                  <Text style={fieldLabelStyle}>{field.label}</Text>
                   {/* A long value shows six lines, the rest one tap away. */}
                   {field.protected ? (
                     <Text style={{ ...body, color: c["fg-muted"] }}>
                       {t("toolActionReview.hidden")}
                     </Text>
                   ) : (
-                    clamp(field.preview, { ...body, color: c.fg })
+                    clamp(field.preview, fieldValueStyle)
                   )}
                 </View>
               ))}
@@ -1905,7 +2042,7 @@ export function ApprovalStrip({
         ) : null}
         <DecisionActions
           pair
-          style={{ marginTop: 4 }}
+          style={{ marginTop: compactReview ? 0 : 4 }}
           primary={
             canApprove || answering ? (
               <DecisionButton
@@ -1955,6 +2092,7 @@ export function ApprovalStrip({
               </View>
             ) : review.detailsAvailable ? (
               <DecisionLink
+                flush
                 label={
                   showDetails ? t("approvalSurface.backToReview") : t("toolActionReview.details")
                 }

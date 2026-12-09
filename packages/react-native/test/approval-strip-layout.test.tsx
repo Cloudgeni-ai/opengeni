@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { createElement, useLayoutEffect, type ReactNode } from "react";
+import { createElement, useLayoutEffect, useRef, type ReactNode } from "react";
 import Yoga, {
   Align,
   Edge,
@@ -41,20 +41,34 @@ type HostProps = {
   contentContainerStyle?: StyleInput;
   accessibilityLabel?: string;
   numberOfLines?: number;
+  ellipsizeMode?: string;
+  accessibilityElementsHidden?: boolean;
   maxFontSizeMultiplier?: number;
   testID?: string;
   onLayout?: (event: { nativeEvent: { layout: { height: number } } }) => void;
+  onTextLayout?: (event: { nativeEvent: { lines: { y: number; height: number }[] } }) => void;
   onContentSizeChange?: (width: number, height: number) => void;
   onScroll?: (event: { nativeEvent: { contentOffset: { y: number } } }) => void;
 };
+const nativeLayout = new WeakMap<Element, NonNullable<HostProps["onLayout"]>>();
+const nativeTextLayout = new WeakMap<Element, NonNullable<HostProps["onTextLayout"]>>();
 function host(kind: "view" | "text" | "button") {
   return function Host(props: HostProps) {
+    const element = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+      if (element.current && props.onLayout) nativeLayout.set(element.current, props.onLayout);
+      if (element.current && props.onTextLayout)
+        nativeTextLayout.set(element.current, props.onTextLayout);
+    });
     return createElement(
       kind === "text" ? "span" : "div",
       {
+        ref: element,
         "data-kind": kind,
         "data-style": JSON.stringify(flatten(props.style)),
         "data-lines": props.numberOfLines,
+        "data-ellipsize": props.ellipsizeMode,
+        "aria-hidden": props.accessibilityElementsHidden || undefined,
         "data-max-scale": props.maxFontSizeMultiplier,
         "aria-label": props.accessibilityLabel,
         "data-testid": props.testID,
@@ -286,7 +300,7 @@ function build(element: Element, laid: Laid[], parent = -1): YogaNode {
   return node;
 }
 
-type Box = { top: number; bottom: number; height: number };
+type Box = { top: number; bottom: number; height: number; left: number };
 class Layout {
   private readonly boxes = new Map<Element, Box>();
   constructor(root: Element, width: number, height: number) {
@@ -295,11 +309,14 @@ class Layout {
     yogaRoot.calculateLayout(width, height);
     // Parents come before their children, so their offsets are known.
     const offsets: number[] = [];
+    const horizontalOffsets: number[] = [];
     for (const { node, element, parent } of laid) {
       const top = (parent >= 0 ? offsets[parent]! : 0) + node.getComputedTop();
       offsets.push(top);
+      const left = (parent >= 0 ? horizontalOffsets[parent]! : 0) + node.getComputedLeft();
+      horizontalOffsets.push(left);
       const nodeHeight = node.getComputedHeight();
-      this.boxes.set(element, { top, bottom: top + nodeHeight, height: nodeHeight });
+      this.boxes.set(element, { top, bottom: top + nodeHeight, height: nodeHeight, left });
     }
     yogaRoot.freeRecursive();
   }
@@ -535,6 +552,49 @@ describe("approval strip layout", () => {
     expect(top()).toBeGreaterThan(0);
     await resize(screen.bodyContent.height, screen.bodyContent.height);
     expect(indicator()).toBeNull();
+  });
+
+  test("a compact review shows whole lines with an ellipsis and a leading-aligned Details action", async () => {
+    const message =
+      "The checkout tests now cover both currencies and preserve the correct rounding. ".repeat(6);
+    reviews.set("call-1", {
+      ...review("call-1", 2),
+      consequence: undefined,
+      detailsAvailable: true,
+      fields: [
+        { path: "/subject", label: "Subject", preview: "Checkout tests", truncated: false },
+        { path: "/message", label: "Message", preview: message, truncated: false },
+      ],
+    });
+    const screen = await layOut(screens.small, [approval("call-1")], 150);
+    const preview = () =>
+      [...screen.container.querySelectorAll('[data-kind="text"]:not([aria-hidden])')].find(
+        (entry) => entry.textContent === message,
+      )!;
+    const root = screen.container.firstElementChild!;
+    await actRun(() => {
+      // The finite native layout delivers the height allocated to each view.
+      for (const element of root.querySelectorAll("*")) {
+        nativeLayout.get(element)?.({
+          nativeEvent: { layout: { height: screen.layout.box(element).height } },
+        });
+        nativeTextLayout.get(element)?.({
+          nativeEvent: { lines: Array.from({ length: 10 }, (_, i) => ({ y: i * 20, height: 20 })) },
+        });
+      }
+    });
+    const layout = new Layout(root, screens.small.width, screens.small.height);
+    const space = layout.box(screen.bodyElement);
+    const value = layout.box(preview());
+    const subject = [...root.querySelectorAll('[data-kind="text"]')].find(
+      (entry) => entry.textContent === "Subject",
+    );
+    const details = root.querySelector('[aria-label="Details"] [data-kind="text"]');
+    expect(preview().getAttribute("data-ellipsize")).toBe("tail");
+    expect(preview().getAttribute("data-lines")).toBe("2");
+    expect(value.bottom).toBeLessThanOrEqual(space.bottom + 1);
+    expect(layout.box(details).left).toBe(layout.box(subject).left);
+    expectPinned(screen);
   });
 
   test("a tall phone gives a long review the room the small one lacks", async () => {

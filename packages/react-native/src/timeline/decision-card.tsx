@@ -340,10 +340,12 @@ export function DecisionLink({
   label,
   onPress,
   disabled = false,
+  flush = false,
 }: {
   label: string;
   onPress: () => void;
   disabled?: boolean | undefined;
+  flush?: boolean | undefined;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
@@ -357,8 +359,10 @@ export function DecisionLink({
       hitSlop={8}
       style={({ pressed }) => ({
         minHeight: 36,
-        justifyContent: "center",
-        paddingHorizontal: 4,
+        // In a dedicated lead row, start at the text edge. The remainder of
+        // the 36-point target is below the label, not between it and the review.
+        justifyContent: flush ? "flex-start" : "center",
+        paddingHorizontal: flush ? 0 : 4,
         opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
       })}
     >
