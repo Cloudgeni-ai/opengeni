@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   CALL_ACTION,
   chatHeaderShowsReturnToCall,
@@ -22,4 +24,12 @@ test("the title gets the room the call button frees, and gives it back on a call
   expect(chatHeaderTitleInset(true)).toBe(116);
   // At 390pt a centred title then gets 246pt instead of 158pt.
   expect(390 - 2 * chatHeaderTitleInset(false)).toBe(246);
+});
+
+test("the chat header shows no run status under the title", () => {
+  const screen = readFileSync(join(import.meta.dir, "../app/session/[id].tsx"), "utf8");
+  const title = screen.slice(screen.indexOf("<SessionHeaderTitle"));
+  const props = title.slice(0, title.indexOf("/>"));
+  expect(props).toContain("status={null}");
+  expect(props).not.toContain("statusLabel");
 });

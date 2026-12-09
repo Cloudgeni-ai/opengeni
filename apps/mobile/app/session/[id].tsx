@@ -380,11 +380,6 @@ function LiveSession(props: {
     if (controller.initialHistoryReady)
       forgetPendingPrompt(props.client, props.workspaceId, props.sessionId);
   }, [controller.initialHistoryReady, props.client, props.workspaceId, props.sessionId]);
-  // A session the runtime could not start reads as stuck, never "Waiting on you".
-  const status = controller.displayStatus;
-  // Archiving stops (and so pauses) a chat's work: it reads as archived, not paused.
-  const paused = !controller.archived && controller.queue.effectiveControl?.state === "paused";
-  // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
   // A sub-agent chat says which chat it belongs to and leads back there, as
@@ -462,8 +457,9 @@ function LiveSession(props: {
       <AppThemeProvider>
         <SessionHeaderTitle
           title={title}
-          status={paused ? "queued" : status}
-          statusLabel={paused ? "Paused" : undefined}
+          // No run status in the header, as on the web: the chat list, the
+          // conversation and the composer already show whether it's working.
+          status={null}
           fullAccess={fullAccessOn}
           avatar={identity.avatar}
           agentName={identity.agentName}
@@ -474,7 +470,7 @@ function LiveSession(props: {
         />
       </AppThemeProvider>
     ),
-    [fullAccessOn, identity, onCall, paused, status, title],
+    [fullAccessOn, identity, onCall, title],
   );
   const headerRight = useCallback(
     () =>

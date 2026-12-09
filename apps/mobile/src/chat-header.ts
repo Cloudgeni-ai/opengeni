@@ -1,5 +1,5 @@
 /*
- * A chat's header: the title and its run state, then the ⋯ menu. The empty
+ * A chat's header: the title (no run state), then the ⋯ menu. The empty
  * composer's call button starts a call, and Call leads the ⋯ menu, so the
  * header shows a call button only while this chat is on a call: a green
  * "Return to call". The title takes the room that frees.
