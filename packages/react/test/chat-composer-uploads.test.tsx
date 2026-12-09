@@ -872,12 +872,14 @@ describe("ChatComposer attachments", () => {
     });
 
     test("a failed upload puts it back on its own, so the paste is never stuck", async () => {
-      const { values, removed } = await setup("failed");
+      const { values, removed, container } = await setup("failed");
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 50));
       });
       expect(removed).toEqual(["pasted-1"]);
       expect(values.at(-1)).toBe(`Why? ${log}`);
+      // On its own, it doesn't open a phone's keyboard.
+      expect(document.activeElement).not.toBe(container.querySelector("textarea"));
     });
 
     test("a chip whose text this page no longer holds (a restored draft) is plain", async () => {

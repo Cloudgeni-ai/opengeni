@@ -1730,15 +1730,15 @@ describe("pasted text", () => {
     }
   });
 
-  test("a paste that fits the model's context inlines in full, past the old 512 KiB", async () => {
-    const long = "x".repeat(700 * 1024);
+  test("a paste that fits the model's input inlines in full, past the old 512 KiB", async () => {
+    const long = "x".repeat(600 * 1024);
     const longBytes = new TextEncoder().encode(long);
     const big = { ...pasted, sizeBytes: longBytes.length, sha256: sha256(longBytes) };
     const projected = await createModelHistoryAttachmentProjector(
-      // A 200k-token model shows up to 800,000 bytes of pasted text.
+      // A turn with 1M input tokens shows up to 1,500,000 bytes of pasted text.
       modelAttachmentInputPolicyForTurn(
         { provider: { api: "anthropic-messages" }, configured: {} },
-        200_000,
+        1_000_000,
       ),
       async () => longBytes,
       async () => [big],
@@ -1746,19 +1746,37 @@ describe("pasted text", () => {
     expect(texts(projected)[1]).toContain(`${long}\n[End of pasted text]`);
   });
 
-  test("the budget follows the model's context window, never past the API ceiling", () => {
-    expect(pastedTextBudgetBytes(200_000)).toBe(800_000);
-    expect(pastedTextBudgetBytes(1_000_000)).toBe(4_000_000);
+  test("the budget is half the turn's input at three bytes a token, never past the API ceiling", () => {
+    expect(pastedTextBudgetBytes(200_000)).toBe(300_000);
+    expect(pastedTextBudgetBytes(1_000_000)).toBe(1_500_000);
     expect(pastedTextBudgetBytes(100_000_000)).toBe(MAX_INLINE_PASTED_TEXT_BYTES);
     expect(MAX_INLINE_PASTED_TEXT_BYTES).toBe(32 * 1024 * 1024);
-    expect(pastedTextBudgetBytes(undefined)).toBe(4_000_000);
+    expect(pastedTextBudgetBytes(undefined)).toBe(1_500_000);
+  });
+
+  test("a 700 KB log on a 200,000-token model stays a file instead of overflowing it", async () => {
+    let reads = 0;
+    const log = { ...pasted, sizeBytes: 700_000 };
+    const projected = await createModelHistoryAttachmentProjector(
+      modelAttachmentInputPolicyForTurn(
+        { provider: { api: "anthropic-messages" }, configured: {} },
+        200_000,
+      ),
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [log],
+    )([message]);
+    expect(texts(projected)[1]).toContain("too long to show here in full");
+    expect(reads).toBe(0);
   });
 
   test("a paste too long for the model stays a file the agent can read, without being read", async () => {
     let reads = 0;
-    const huge = { ...pasted, sizeBytes: 800_001 };
+    const huge = { ...pasted, sizeBytes: 300_001 };
     const projected = await createModelHistoryAttachmentProjector(
-      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: 800_000 },
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: 300_000 },
       async () => {
         reads++;
         return bytes;

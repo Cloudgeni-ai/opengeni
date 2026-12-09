@@ -26,6 +26,7 @@ import {
 } from "@opengeni/runtime";
 import {
   codeSearchDeploymentPolicy,
+  contextInputBudgetTokens,
   modelSpendsCredits,
   policyChargesCreditsForModel,
   settingsWithResolvedModelContext,
@@ -482,9 +483,28 @@ export async function prepareGovernanceAndModel(
         )
       : null;
   const lazyToolTransport = lazyToolTransportForTurn(resolvedModel);
+  // Bind the provider/model catalog's context policy to every model-facing
+  // path for this turn. In particular, Codex subscription turns must not
+  // inherit the deployment's OpenAI/Azure mode or 1.05M context defaults:
+  // raw window, effective ceiling, and auto-compact limit are distinct live
+  // catalog values and must reach pre-turn compaction, history guards, and
+  // every model call together.
+  const turnContextSettings = resolvedModel
+    ? settingsWithResolvedModelContext(
+        runSettings,
+        resolvedModel.configured,
+        workspace.settings,
+        organizationModelDefaults,
+      )
+    : runSettings;
+  const turnInputBudgetTokens =
+    contextInputBudgetTokens(turnContextSettings) || turnContextSettings.contextWindowTokens;
   const modelInputPolicy = modelAttachmentInputPolicyForTurn(
     resolvedModel,
-    resolvedModel?.configured.contextWindowTokens ?? runSettings.contextWindowTokens,
+    Math.min(
+      turnContextSettings.contextAutoCompactThresholdTokens ?? turnInputBudgetTokens,
+      turnInputBudgetTokens,
+    ),
   );
   // The shared input policy combines model modality with the supported wire
   // transport, including typed image projection for vision-capable Chat models.
@@ -545,20 +565,7 @@ export async function prepareGovernanceAndModel(
         searchRecords,
       ),
     );
-  // Bind the provider/model catalog's context policy to every model-facing
-  // path for this turn. In particular, Codex subscription turns must not
-  // inherit the deployment's OpenAI/Azure mode or 1.05M context defaults:
-  // raw window, effective ceiling, and auto-compact limit are distinct live
-  // catalog values and must reach pre-turn compaction, history guards, and
-  // every model call together.
-  eventing.modelRunSettings = resolvedModel
-    ? settingsWithResolvedModelContext(
-        runSettings,
-        resolvedModel.configured,
-        workspace.settings,
-        organizationModelDefaults,
-      )
-    : runSettings;
+  eventing.modelRunSettings = turnContextSettings;
   // EU-ONLY INFERENCE — the attempt's settings were narrowed right after the
   // claim (settingsWithTurnInferenceResidency), so resolution above already
   // refused a non-EU route; refuse an unresolved one too, before any model call.

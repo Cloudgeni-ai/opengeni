@@ -319,11 +319,12 @@ export function modelAttachmentInputPolicyForTurn(
       };
     };
   } | null,
-  contextWindowTokens?: number,
+  /** Tokens the turn's input may use before compaction; see {@link pastedTextBudgetBytes}. */
+  inputTokens?: number,
 ): ModelAttachmentInputPolicy {
   return {
     supportsImageInput: modelSupportsImageInputForTurn(resolvedModel),
     inputFileMediaTypes: [],
-    pastedTextBudgetBytes: pastedTextBudgetBytes(contextWindowTokens),
+    pastedTextBudgetBytes: pastedTextBudgetBytes(inputTokens),
   };
 }

@@ -914,7 +914,7 @@ export function useChatComposerController({
   // A pasted-text chip goes back into the box as text: on request (to edit
   // it), or on its own when its upload fails, so a paste is never stuck.
   const editPastedText = useCallback(
-    async (attachmentId: string) => {
+    async (attachmentId: string, { focus = true }: { focus?: boolean } = {}) => {
       const file = attachments?.pastedTextFile?.(attachmentId);
       if (!file) return;
       const text = await file.text();
@@ -926,9 +926,11 @@ export function useChatComposerController({
       const start = caret ? textarea.selectionStart : current.length;
       const end = caret ? textarea.selectionEnd : current.length;
       setComposerValue(current.slice(0, start) + text + current.slice(end));
-      if (textarea) {
+      // A failed upload restores on its own; it must not open a phone's
+      // keyboard the person didn't ask for.
+      if (textarea && (focus || textarea.ownerDocument.activeElement === textarea)) {
         requestAnimationFrame(() => {
-          textarea.focus();
+          if (focus) textarea.focus();
           textarea.setSelectionRange(start + text.length, start + text.length);
         });
       }
@@ -944,7 +946,7 @@ export function useChatComposerController({
         !restoredFailedPastes.current.has(attachment.id)
       ) {
         restoredFailedPastes.current.add(attachment.id);
-        void editPastedText(attachment.id);
+        void editPastedText(attachment.id, { focus: false });
       }
     }
   }, [attachments?.attachments, editPastedText]);

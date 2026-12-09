@@ -282,29 +282,36 @@ export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /**
  * A text the person pasted into the composer (sent as a "Pasted text" file) is
  * shown to the model in full inside their message, as the same text typed into
- * the box would be, as long as it can fit in the model's context window: about
- * four bytes a token, never more than the longest message the box can send as
- * text (the API's request ceiling). A paste that could not fit stays a file the
- * agent reads with its tools, where typed text that long would fail the turn.
+ * the box would be, as long as it fits comfortably in what the turn can send
+ * the model: half its input before compaction, at about three bytes a token,
+ * never more than the longest message the box can send as text (the API's
+ * request ceiling). A longer paste stays a file the agent reads with its tools,
+ * where typed text that long would overflow the model.
  * The pastes of a conversation share this budget, oldest first, so a later
  * paste never changes how an earlier one renders.
  */
 export const MAX_INLINE_PASTED_TEXT_BYTES = API_MAX_REQUEST_BODY_BYTES;
-const PASTED_TEXT_BYTES_PER_CONTEXT_TOKEN = 4;
-// Used only when neither the model nor the run settings name a context window.
-const FALLBACK_CONTEXT_WINDOW_TOKENS = 1_000_000;
+// Logs, code, JSON and non-English text run nearer 3 bytes a token than 4.
+const PASTED_TEXT_BYTES_PER_TOKEN = 3;
+// Pastes may use half of what the turn's input can hold before compaction,
+// leaving the rest for instructions, tools, history and the person's words.
+const PASTED_TEXT_SHARE_OF_INPUT = 0.5;
+// Used only when neither the model nor the run settings name a context budget.
+const FALLBACK_INPUT_TOKENS = 1_000_000;
 
-/** How many bytes of pasted text a turn on a model with this context window shows in full. */
-export function pastedTextBudgetBytes(contextWindowTokens: number | undefined): number {
+/**
+ * How many bytes of pasted text a turn shows in full, given the tokens its
+ * input may use before compaction (the auto-compact threshold, else the
+ * effective input window).
+ */
+export function pastedTextBudgetBytes(inputTokens: number | undefined): number {
   const tokens =
-    contextWindowTokens !== undefined &&
-    Number.isFinite(contextWindowTokens) &&
-    contextWindowTokens > 0
-      ? contextWindowTokens
-      : FALLBACK_CONTEXT_WINDOW_TOKENS;
+    inputTokens !== undefined && Number.isFinite(inputTokens) && inputTokens > 0
+      ? inputTokens
+      : FALLBACK_INPUT_TOKENS;
   return Math.min(
     MAX_INLINE_PASTED_TEXT_BYTES,
-    Math.floor(tokens * PASTED_TEXT_BYTES_PER_CONTEXT_TOKEN),
+    Math.floor(tokens * PASTED_TEXT_SHARE_OF_INPUT) * PASTED_TEXT_BYTES_PER_TOKEN,
   );
 }
 
