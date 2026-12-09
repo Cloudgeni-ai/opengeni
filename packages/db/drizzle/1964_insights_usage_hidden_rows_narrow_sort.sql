@@ -12,7 +12,7 @@
 -- row before the measures are expanded, so the sort carries only those
 -- narrow values. The groups, their sums, names and flags are unchanged.
 --
--- Patched in place at an exact anchor (as 1906 and 1953 do), so the
+-- Patched in place at an exact anchor (as 1906 and 1963 do), so the
 -- signature, owner, grants, SECURITY DEFINER and SET options are unchanged;
 -- a definition that no longer matches fails the migration. Rolling: one
 -- routine body, same results, no table lock.

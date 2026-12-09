@@ -25,7 +25,7 @@ import {
 } from "../src";
 
 // Spend's charged amounts for complete hours come from hourly charge rollups
-// (1952). Writers only append to two queues (debits, and call keys whose call
+// (1962). Writers only append to two queues (debits, and call keys whose call
 // changed); the worker folds them into the rollups and backfills scopes that
 // are not ready. These pin that the rollups plus the unfolded queue rows
 // always equal the debits' hourly groups, in one snapshot, through every
@@ -34,7 +34,7 @@ import {
 // another writer or for the fold; that Spend reads the same amounts whether a
 // scope is ready, not ready, partly backfilled or not folded yet; and that
 // recent calls filtered on call columns list exactly the calls the filter
-// accepts (1953).
+// accepts (1963).
 //
 // The strictest posture (docs/deployment.md's non-superuser owner without
 // BYPASSRLS, dedicated schema): the maintenance definer, the triggers and the

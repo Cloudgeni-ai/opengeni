@@ -14077,7 +14077,7 @@ export const modelCallFacts = pgTable(
       table.sessionId,
       table.occurredAt,
     ),
-    // Recent calls filtered on a payer the workspace's calls rarely have (1955).
+    // Recent calls filtered on a payer the workspace's calls rarely have (1965).
     workspaceBillingOccurred: index("model_call_facts_workspace_billing_occurred_idx").on(
       table.workspaceId,
       table.billingPath,
@@ -14459,7 +14459,7 @@ export const creditLedgerEntries = pgTable(
       ),
     // One workspace's model debits in time order (or the account's debits
     // without one), so the charge rollup backfill finds a scope's next range
-    // by index probes, however few its debits in a busy account (1956).
+    // by index probes, however few its debits in a busy account (1966).
     modelDebitWorkspace: index("credit_ledger_entries_model_debit_workspace_idx")
       .on(table.accountId, table.workspaceId, table.occurredAt)
       .where(

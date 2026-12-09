@@ -11,10 +11,10 @@ import { bootstrapWorkspace, createDb, type DbClient } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1952 gives every account and workspace a charge rollup scope row, whose
+// 1962 gives every account and workspace a charge rollup scope row, whose
 // foreign keys lock each account and workspace row. Sessions lock a
 // workspace row for update (a workspace deletion, a setting change) and may
-// then write to the tables 1952 locks; 1952 waits such a session out with its
+// then write to the tables 1962 locks; 1962 waits such a session out with its
 // retried, bounded lock attempts instead of failing the release.
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -37,12 +37,12 @@ async function linkThrough(last: number) {
 }
 
 beforeAll(async () => {
-  owned = await acquireOwnerMigratedTestDatabase("migration-1952-row-locks");
+  owned = await acquireOwnerMigratedTestDatabase("migration-1962-row-locks");
   if (!owned) {
     if (requireRealDatabase) throw new Error("PostgreSQL fixture is unavailable");
     return;
   }
-  directory = await mkdtemp(join(tmpdir(), "og-migration-1952-"));
+  directory = await mkdtemp(join(tmpdir(), "og-migration-1962-"));
   shippedFiles = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
   ours = shippedFiles.findIndex((file) => file.endsWith("_insights_usage_charge_rollups.sql"));
   if (ours < 0) throw new Error("the charge rollups migration is missing");
@@ -61,7 +61,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 }, 120_000);
 
-test("1952 waits out sessions holding a workspace row for update", async () => {
+test("1962 waits out sessions holding a workspace row for update", async () => {
   if (!owned || !client) return;
   const workspaces = [];
   for (const label of ["held", "deleting"]) {
@@ -110,7 +110,7 @@ test("1952 waits out sessions holding a workspace row for update", async () => {
   await linkThrough(ours);
   const started = performance.now();
   const migrated = migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
-  // Past several of 1952's 300 ms lock attempts: it has to wait them out.
+  // Past several of 1962's 300 ms lock attempts: it has to wait them out.
   await Bun.sleep(1_500);
   release();
   await holder;
