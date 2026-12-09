@@ -52,6 +52,11 @@ export function canChooseRunsAsWorkspace(input: {
 export const RUNS_AS_UNSUPPORTED_MESSAGE =
   "This server can't make an automation run as the workspace yet, so nothing was saved. Try again in a few minutes.";
 
+/** It was made as the workspace but couldn't be turned on. */
+export function runsAsNotStartedMessage(name: string): string {
+  return `"${name}" runs as the workspace but couldn't be turned on, so it's paused. Turn it on from Automations.`;
+}
+
 /** The older server's schedule couldn't be removed again. */
 export function runsAsLeftoverMessage(name: string, paused: boolean): string {
   return paused
@@ -82,6 +87,37 @@ export async function confirmCreatedRunsAs(
     () => false,
   );
   throw new Error(runsAsLeftoverMessage(created.name, paused));
+}
+
+type CreateScheduledTaskRequestOf = Parameters<OpenGeniClient["createScheduledTask"]>[1];
+
+/**
+ * Creates a schedule, and one that runs as the workspace safely: it is made
+ * paused, so nothing runs until the server's answer shows nobody owns it (an
+ * older server would have made the person the owner, and an event could
+ * otherwise start a run as them first), and only then turned on.
+ */
+export async function createScheduledTaskRunningAs(
+  client: Pick<
+    OpenGeniClient,
+    "createScheduledTask" | "deleteScheduledTask" | "pauseScheduledTask" | "resumeScheduledTask"
+  >,
+  workspaceId: string,
+  request: CreateScheduledTaskRequestOf,
+  runAs: ScheduledTaskRunAs | undefined,
+): Promise<ScheduledTask> {
+  if (runAs !== "workspace") return await client.createScheduledTask(workspaceId, request);
+  const turnOn = (request.status ?? "active") === "active";
+  const created = await confirmCreatedRunsAs(
+    client,
+    workspaceId,
+    await client.createScheduledTask(workspaceId, { ...request, status: "paused" }),
+    runAs,
+  );
+  if (!turnOn) return created;
+  return await client.resumeScheduledTask(workspaceId, created.id).catch((error: unknown) => {
+    throw new Error(runsAsNotStartedMessage(created.name), { cause: error });
+  });
 }
 
 /** The one control, with its line when The workspace is chosen. */

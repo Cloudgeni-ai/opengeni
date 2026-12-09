@@ -56,7 +56,7 @@ import { Notice } from "@opengeni/react/ui/notice";
 import { SegmentedControl, type SegmentedControlProps } from "@opengeni/react/ui/segmented-control";
 import {
   canChooseRunsAsWorkspace,
-  confirmCreatedRunsAs,
+  createScheduledTaskRunningAs,
   RunsAsField,
 } from "@opengeni/react/app/lib/scheduled-task-run-as";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
@@ -1036,7 +1036,10 @@ function AgentScheduleForm({
           !audienceChosenRef.current
         )
           setDraft((current) =>
-            current.visibility === "private" ? current : { ...current, visibility: "private" },
+            // Runs as: The workspace (from Add trigger) is shared by choice.
+            current.visibility === "private" || current.runAs === "workspace"
+              ? current
+              : { ...current, visibility: "private" },
           );
       })
       .catch(() => {
@@ -1536,15 +1539,15 @@ function AgentScheduleForm({
     }
     const created = await withFriendlyError(
       "Couldn't create the automation.",
-      client
-        .createScheduledTask(
-          workspaceId,
-          createRequestFromDraft(submitted, {
-            now: submitNow,
-            learningScope: scheduledLearningScope(submitted, sessions),
-          }),
-        )
-        .then((saved) => confirmCreatedRunsAs(client, workspaceId, saved, submitted.runAs)),
+      createScheduledTaskRunningAs(
+        client,
+        workspaceId,
+        createRequestFromDraft(submitted, {
+          now: submitNow,
+          learningScope: scheduledLearningScope(submitted, sessions),
+        }),
+        submitted.runAs,
+      ),
     );
     const first = nextRunOf(created, new Date());
     toast.success("Automation created", {

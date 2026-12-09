@@ -27,11 +27,21 @@ const createScheduledTask = mock(
     ({ ...task, id: "created-task", ownerSubjectId: createdOwner }) as ScheduledTask,
 );
 const deleteScheduledTask = mock(async (_workspace: string, _id: string) => {});
+const resumeScheduledTask = mock(
+  async (_workspace: string, id: string) =>
+    ({ ...task, id, ownerSubjectId: createdOwner, status: "active" }) as ScheduledTask,
+);
+const pauseScheduledTask = mock(
+  async (_workspace: string, id: string) =>
+    ({ ...task, id, ownerSubjectId: createdOwner, status: "paused" }) as ScheduledTask,
+);
 const client = {
   getScheduledTask: async () => task,
   updateScheduledTask,
   createScheduledTask,
   deleteScheduledTask,
+  resumeScheduledTask,
+  pauseScheduledTask,
   triggerScheduledTask: async () => ({}),
   getSession: async (_workspace: string, id: string) => chats.find((chat) => chat.id === id)!,
   listSessions: async () => chats,
@@ -239,6 +249,8 @@ beforeEach(() => {
   updateScheduledTask.mockClear();
   createScheduledTask.mockClear();
   deleteScheduledTask.mockClear();
+  resumeScheduledTask.mockClear();
+  pauseScheduledTask.mockClear();
   createdOwner = null;
   submitError = undefined;
   context.clientConfig = { mcpServers: [], defaultSandboxBackend: "none" };
@@ -658,6 +670,10 @@ test("a person can make a new automation run as the workspace; it can't be Only 
   expect(request.runAs).toBe("workspace");
   expect(request.visibility).toBeUndefined();
   expect(request.pinnedAccounts).toBeUndefined();
+  // Made paused, and turned on only once the server shows nobody owns it.
+  expect(request.status).toBe("paused");
+  expect(resumeScheduledTask).toHaveBeenCalledTimes(1);
+  expect(resumeScheduledTask).toHaveBeenCalledWith(workspaceId, "created-task");
   expect(deleteScheduledTask).not.toHaveBeenCalled();
   await act(async () => root.unmount());
 });
@@ -705,6 +721,9 @@ test("an automation an older server made owned is removed again instead of runni
   });
   expect(createScheduledTask).toHaveBeenCalledTimes(1);
   expect(deleteScheduledTask).toHaveBeenCalledWith(workspaceId, "created-task");
+  // It never ran as the person: it was made paused and never turned on.
+  expect((createScheduledTask.mock.calls[0]![1] as Record<string, unknown>).status).toBe("paused");
+  expect(resumeScheduledTask).not.toHaveBeenCalled();
   expect(String(submitError)).toContain("can't make an automation run as the workspace yet");
   await act(async () => root.unmount());
 });

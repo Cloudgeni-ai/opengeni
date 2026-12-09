@@ -81,7 +81,15 @@ export function AgentTriggerChatField({
               label: session.title?.trim() || "Untitled chat",
             }))}
             value={value.sessionId || null}
-            onValueChange={(sessionId) => onChange({ mode: "existing_session", sessionId })}
+            onValueChange={(sessionId) =>
+              onChange({
+                mode: "existing_session",
+                sessionId,
+                onlyMe:
+                  chats?.find((session) => session.sessionId === sessionId)?.visibility ===
+                  "private",
+              })
+            }
             placeholder="Choose a chat"
             searchPlaceholder="Search chats"
             loading={read.result.status === "loading"}

@@ -67,7 +67,7 @@ import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
 import {
   canChooseRunsAsWorkspace,
-  confirmCreatedRunsAs,
+  createScheduledTaskRunningAs,
   RunsAsField,
   type ScheduledTaskRunAs,
 } from "../../lib/scheduled-task-run-as";
@@ -490,7 +490,8 @@ function AgentTriggerDialogBody({
           ),
         ),
       };
-      const created = await client.createScheduledTask(
+      const created = await createScheduledTaskRunningAs(
+        client,
         workspaceId,
         agentTriggerCreateRequest(t, {
           agent,
@@ -514,8 +515,9 @@ function AgentTriggerDialogBody({
           chat,
           runAs: chosenRunAs,
         }),
+        chosenRunAs,
       );
-      onCreated(await confirmCreatedRunsAs(client, workspaceId, created, chosenRunAs));
+      onCreated(created);
       return true;
     } catch (caught) {
       setError(agentTriggerSaveError(caught, visibility, chosenRunAs));
@@ -570,7 +572,9 @@ function AgentTriggerDialogBody({
       formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
   )
     ? "It listens to a source only you can see."
-    : null;
+    : chat.mode === "existing_session" && chat.onlyMe
+      ? "It continues a chat only you can see."
+      : null;
   useEffect(() => {
     if (runsAsYouReason) setRunAs("creator");
   }, [runsAsYouReason]);

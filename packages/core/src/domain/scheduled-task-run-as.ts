@@ -249,6 +249,25 @@ export async function assertOwnerlessEditWithinEditorPermissions(
     });
 }
 
+/**
+ * A run posted into an existing chat uses that chat's Opengeni permissions,
+ * so a schedule made as the workspace may post only into a chat whose
+ * permissions stay within the schedule's own (`ceiling`; null is the
+ * defaults). Otherwise the chat would lift its runs past the person.
+ */
+export function assertWorkspaceRunTargetWithinCeiling(
+  target: { firstPartyMcpPermissions?: readonly Permission[] | null } | null | undefined,
+  ceiling: readonly Permission[] | null,
+): void {
+  if (!target) return;
+  const allowed = new Set(ceiling ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS);
+  const chat = target.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+  if (chat.some((permission) => !allowed.has(permission)))
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} can't post into this chat: it can do things you don't have permission to do. Choose another chat or a new chat each run.`,
+    });
+}
+
 /** Who set a workspace-run schedule up, audited in the same transaction. */
 export async function recordScheduledTaskWorkspaceRunCreated(
   tx: Database,

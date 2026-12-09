@@ -401,6 +401,76 @@ describe("Runs as: The workspace", () => {
     expect(rows[0]!.count).toBe(0);
   }, 60_000);
 
+  test("its runs never get more than the person: chosen tools and existing chats stay within", async () => {
+    if (!available) return;
+    const workspace = await workspaceFixture();
+    const authorization = signedIn(workspace, workspace.person);
+    const held = DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+      MEMBER_PERMISSIONS.includes(permission),
+    );
+
+    // Choosing tools without permissions still keeps the person's ceiling.
+    const toolsOnly = await create(
+      authorization,
+      request({}, { firstPartyMcpTools: ["knowledge_search"] }),
+    );
+    const policy = await getScheduledTaskCreatorPolicy(
+      client.db,
+      workspace.workspaceId,
+      toolsOnly.id,
+    );
+    expect(policy?.firstPartyMcpTools).toEqual(["knowledge_search"]);
+    expect(policy?.firstPartyMcpPermissions).toEqual(held);
+
+    // A run in an existing chat uses that chat's permissions, so a chat that
+    // can do more than the person is refused; one within them is fine.
+    const chat = async (firstPartyMcpPermissions: Permission[]) =>
+      await createSession(client.db, {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        initialMessage: "Team chat",
+        resources: [],
+        tools: [],
+        metadata: {},
+        model: settings().openaiModel,
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        firstPartyMcpPermissions,
+        createdBy: { kind: "subject", subjectId: workspace.person, label: "Ada Berg" },
+        createdByContext: {},
+      });
+    const broad = await chat([...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS]);
+    await expectHttpError(
+      create(authorization, request({ runMode: "existing_session", targetSessionId: broad.id })),
+      422,
+      "can't post into this chat",
+    );
+    const narrow = await chat(held);
+    const posted = await create(
+      authorization,
+      request({ runMode: "existing_session", targetSessionId: narrow.id }),
+    );
+    expect(posted.ownerSubjectId).toBeNull();
+    expect(posted.targetSessionId).toBe(narrow.id);
+
+    // Moving it to the broader chat later is refused the same way.
+    await expectHttpError(
+      validatedScheduledTaskUpdate({
+        settings: settings(),
+        db: client.db,
+        objectStorage: null,
+        grant: authorization.grant,
+        authorization,
+        existing: posted,
+        toolsProvided: false,
+        payload: UpdateScheduledTaskRequest.parse({ targetSessionId: broad.id }),
+      }),
+      422,
+      "can't post into this chat",
+    );
+  }, 60_000);
+
   test("anyone who manages automations may change it; it can't gain personal options later", async () => {
     if (!available) return;
     const workspace = await workspaceFixture();

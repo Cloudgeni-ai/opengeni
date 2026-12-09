@@ -65,6 +65,7 @@ import {
   getNestedAgentDepthDeploymentPolicy,
   getRig,
   getScheduledTask,
+  getScheduledTaskCreatorPolicy,
   getScheduledTaskIncludingDeletedForUpdate,
   getScheduledTaskXaiProviderAccountAuthoritySnapshot,
   getSandbox,
@@ -171,6 +172,7 @@ import {
   assertScheduledTaskFitsWorkspaceRun,
   assertWorkspaceRunAllowedHere,
   assertWorkspaceRunResourceScope,
+  assertWorkspaceRunTargetWithinCeiling,
   recordScheduledTaskWorkspaceRunCreated,
   requireScheduledTaskWorkspaceRunAuthor,
   scheduledTaskWorkspaceRunSubjectId,
@@ -576,12 +578,14 @@ export async function createValidatedScheduledTask(input: {
         message: `This task saves Knowledge in the ${destination} scope. Set its Agent learning override for that scope.`,
       });
   }
-  if (workspaceRun)
+  if (workspaceRun) {
     assertScheduledTaskFitsWorkspaceRun({
       agentConfig: target?.memoryScope === "user" ? { memoryScope: "user" } : {},
       visibility: "visibility" in input.payload ? input.payload.visibility : undefined,
       privateChat: await scheduledTargetIsOnlyMe(input.db, input.grant.workspaceId, target),
     });
+    assertWorkspaceRunTargetWithinCeiling(target, workspaceRunCreatorPermissions(input.grant));
+  }
   await validateScheduledTaskMachineTarget({
     settings: input.settings,
     db: input.db,
@@ -944,18 +948,29 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
       }
     }
     // Omitted permissions keep what this credential would delegate anyway.
+    // A schedule that runs as the workspace keeps no more than its person
+    // holds, whether or not tools were chosen.
     const firstPartyMcpPermissions =
       requestedPermissions ??
-      (input.grant.permissionMode === "explicit"
-        ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
-            hasPermission(input.grant.permissions, permission, "explicit"),
-          )
-        : null);
+      (input.workspaceRun
+        ? workspaceRunCreatorPermissions(input.grant)
+        : input.grant.permissionMode === "explicit"
+          ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+              hasPermission(input.grant.permissions, permission, "explicit"),
+            )
+          : null);
     if (firstPartyMcpPermissions?.length === 0) {
       throw new HTTPException(403, {
-        message:
-          "the organization key holds no first-party MCP permission it could delegate to scheduled runs",
+        message: input.workspaceRun
+          ? "You hold no Opengeni permission a schedule that runs as the workspace could use."
+          : "the organization key holds no first-party MCP permission it could delegate to scheduled runs",
       });
+    }
+    if (input.workspaceRun && input.goal && !requestedPermissions) {
+      if (firstPartyMcpPermissions && !firstPartyMcpPermissions.includes("goals:manage"))
+        throw new HTTPException(422, {
+          message: "A schedule with a goal needs permission to manage goals.",
+        });
     }
     return {
       firstPartyMcpTools,
@@ -2635,6 +2650,20 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
         agentConfig: target?.memoryScope === "user" ? { memoryScope: "user" } : {},
         privateChat: await scheduledTargetIsOnlyMe(input.db, input.grant.workspaceId, target),
       });
+      if (
+        input.existing.createdBy?.subjectId ===
+        scheduledTaskWorkspaceRunSubjectId(input.existing.id)
+      )
+        assertWorkspaceRunTargetWithinCeiling(
+          target,
+          (
+            await getScheduledTaskCreatorPolicy(
+              input.db,
+              input.grant.workspaceId,
+              input.existing.id,
+            )
+          )?.firstPartyMcpPermissions ?? null,
+        );
     }
     if (input.payload.rigId && input.payload.rigId !== input.existing.rigId) {
       const rig = await getRig(

@@ -4,8 +4,10 @@ import type { AccessContext, ClientConfig, ScheduledTask } from "@opengeni/sdk";
 import {
   canChooseRunsAsWorkspace,
   confirmCreatedRunsAs,
+  createScheduledTaskRunningAs,
   RUNS_AS_UNSUPPORTED_MESSAGE,
   runsAsLeftoverMessage,
+  runsAsNotStartedMessage,
 } from "../src/app/lib/scheduled-task-run-as";
 
 const WORKSPACE = "00000000-0000-4000-8000-0000000000aa";
@@ -124,4 +126,66 @@ test("one that can't be removed again is paused, and the message names it", asyn
   await expect(confirmCreatedRunsAs(stuck, WORKSPACE, owned, "workspace")).rejects.toThrow(
     "couldn't remove or pause it",
   );
+});
+
+test("one that runs as the workspace is made paused and turned on only once nobody owns it", async () => {
+  const calls: string[] = [];
+  const requests: Record<string, unknown>[] = [];
+  let owner: string | null = null;
+  let resumeFails = false;
+  const client = {
+    createScheduledTask: async (_workspaceId: string, request: Record<string, unknown>) => {
+      calls.push("create");
+      requests.push(request);
+      return {
+        id: "task-1",
+        name: "AWS Dev Watch",
+        ownerSubjectId: owner,
+        status: request.status,
+      } as unknown as ScheduledTask;
+    },
+    deleteScheduledTask: async () => {
+      calls.push("delete");
+    },
+    pauseScheduledTask: async () => {
+      calls.push("pause");
+      return {} as ScheduledTask;
+    },
+    resumeScheduledTask: async () => {
+      calls.push("resume");
+      if (resumeFails) throw new Error("network");
+      return { id: "task-1", ownerSubjectId: null, status: "active" } as unknown as ScheduledTask;
+    },
+  } as unknown as Parameters<typeof createScheduledTaskRunningAs>[0];
+  const request = { name: "AWS Dev Watch" } as unknown as Parameters<
+    typeof createScheduledTaskRunningAs
+  >[2];
+
+  const running = await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace");
+  expect(running.status).toBe("active");
+  expect(requests[0]!.status).toBe("paused");
+  expect(calls).toEqual(["create", "resume"]);
+
+  // An older server made it owned: it never ran, and it is removed again.
+  calls.length = 0;
+  owner = "user:me";
+  await expect(
+    createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace"),
+  ).rejects.toThrow(RUNS_AS_UNSUPPORTED_MESSAGE);
+  expect(calls).toEqual(["create", "delete"]);
+
+  // Turning it on failed: it stays paused and the message names it.
+  calls.length = 0;
+  owner = null;
+  resumeFails = true;
+  await expect(
+    createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace"),
+  ).rejects.toThrow(runsAsNotStartedMessage("AWS Dev Watch"));
+
+  // You: created as asked, in one call.
+  calls.length = 0;
+  requests.length = 0;
+  await createScheduledTaskRunningAs(client, WORKSPACE, request, "creator");
+  expect(calls).toEqual(["create"]);
+  expect(requests[0]!.status).toBeUndefined();
 });

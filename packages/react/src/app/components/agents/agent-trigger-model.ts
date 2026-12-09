@@ -695,7 +695,12 @@ export function agentTriggerName(
 export type AgentTriggerChat =
   | { mode: "new_session_per_run" }
   | { mode: "reusable_session" }
-  | { mode: "existing_session"; sessionId: string };
+  | {
+      mode: "existing_session";
+      sessionId: string;
+      /** Only me: it can't run as the workspace. */
+      onlyMe?: boolean | undefined;
+    };
 
 export const AGENT_TRIGGER_NEW_CHAT: AgentTriggerChat = {
   mode: "new_session_per_run",

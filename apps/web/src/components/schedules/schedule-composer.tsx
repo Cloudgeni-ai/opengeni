@@ -5,7 +5,7 @@
  * turn on or off) and the model with who pays for it. The textarea takes the
  * enclosing Field's label, hint and error.
  */
-import { useId, useMemo, type ReactNode } from "react";
+import { useEffect, useId, useMemo, type ReactNode } from "react";
 import {
   BookOpenIcon,
   ChevronDownIcon,
@@ -373,6 +373,14 @@ export function ComposerField({
   const liveRigs = rigs.rigs.filter(
     (rig) => rig.status === "active" && !(workspaceRun && rig.scope === "user"),
   );
+  // A personal Sandbox Environment can't come along to The workspace.
+  const personalRigSelected =
+    workspaceRun === true &&
+    Boolean(draft.rigId) &&
+    rigs.rigs.some((rig) => rig.id === draft.rigId && rig.scope === "user");
+  useEffect(() => {
+    if (personalRigSelected) update({ rigId: null });
+  }, [personalRigSelected, update]);
   const selectedRigKnown = liveRigs.some((rig) => rig.id === draft.rigId);
   const rigOptions: SelectOption[] = [
     ...liveRigs.map((rig) => ({

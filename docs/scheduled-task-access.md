@@ -197,7 +197,12 @@ knowledge, Your GitHub) can resolve that person's own resources. An
 `audit_events` row (`scheduled_task.created_as_workspace`) records who set it
 up. Its runs never get more Opengeni permissions than that person held: when
 they lack some of the defaults, the held ones are frozen as the task's creator
-policy (`firstPartyMcpPermissions`).
+policy (`firstPartyMcpPermissions`), also when only tools were chosen. A run
+in an existing chat uses that chat's permissions, so such a schedule may post
+only into a chat whose permissions stay within its own (422 otherwise, at
+creation and when an edit moves it). The web app creates it paused and turns
+it on only after the response shows nobody owns it, so an older server that
+ignored the choice never starts a run as the person.
 
 An edit by anyone who manages it, a person or their agent, keeps it under
 that service subject: the editor is never recorded as the revision's
