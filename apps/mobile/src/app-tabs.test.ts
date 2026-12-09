@@ -66,6 +66,8 @@ test("the bar fades out as the keyboard rises over it and is gone by half its he
   expect(tabBarOpacity(bar / 4, bar)).toBeCloseTo(0.5);
   expect(tabBarOpacity(bar / 2, bar)).toBe(0);
   expect(tabBarOpacity(336, bar)).toBe(0);
+  // An iPad hardware keyboard's shortcuts strip (about 55pt) hides it fully.
+  expect(tabBarOpacity(55, bar)).toBe(0);
   // A negative height mid-animation leaves the bar as it was.
   expect(tabBarOpacity(-4, bar)).toBe(1);
 });
@@ -77,7 +79,6 @@ test("the bar stops taking taps exactly when it has faded out", () => {
     expect(tabBarOpacity(stepAside, bar)).toBe(0);
     expect(tabBarOpacity(stepAside - 1, bar)).toBeGreaterThan(0);
   }
-  // Half the bar: a hardware keyboard's short suggestion strip stays below it.
   expect(tabBarStepAsideHeight(34)).toBe(tabBarHeight(34) / 2);
 });
 

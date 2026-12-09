@@ -96,8 +96,8 @@ export function tabBarHeight(bottomInset: number): number {
 
 /**
  * How tall a keyboard must be for the bar to step aside: half the bar. A
- * shorter one (a hardware keyboard's suggestion strip) leaves it in place and
- * tappable.
+ * shorter strip leaves it in place and tappable; a taller one, such as an
+ * iPad hardware keyboard's shortcuts strip, hides it like any keyboard.
  */
 export function tabBarStepAsideHeight(bottomInset: number): number {
   return tabBarHeight(bottomInset) / 2;
