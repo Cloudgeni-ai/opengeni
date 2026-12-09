@@ -4121,6 +4121,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
         <TurnSummary
           items={activityItems}
           outcome={group.outcome}
+          stopped={group.stopped === true}
           failureText={insideTurn ? undefined : group.failureText}
           failureDetail={insideTurn ? undefined : group.failureDetail}
           durationMs={durationMs}

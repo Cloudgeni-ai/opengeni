@@ -6813,6 +6813,8 @@ export const englishMessages = {
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
   "timeline.turnSummary.interruptedAlone": "Interrupted",
+  "timeline.turnSummary.stopped": "· stopped",
+  "timeline.turnSummary.stoppedAlone": "Stopped",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",

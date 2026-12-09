@@ -2291,11 +2291,16 @@ export function buildTimeline(
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
-        // Stop (the button or Escape) always says so, calmly, where it happened.
+        // Stop (the button or Escape) says so calmly, where it happened.
         const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
         finalizeOpen(turnId, "cancelled", event.occurredAt);
-        items.push(turnEndItem(event, "cancelled", null));
-        if (!hadActivity || stopped) {
+        items.push({
+          ...turnEndItem(event, "cancelled", null),
+          ...(stopped ? { stopped: true as const } : {}),
+        });
+        // A stopped turn says so in its own header; only a turn stopped
+        // before it did anything needs a line of its own.
+        if (!hadActivity) {
           items.push({
             kind: "notice",
             id: event.id,
@@ -4380,6 +4385,7 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
     kind: "turn",
     id: `turn-${turnEnd.turnId ?? turnEnd.id}`,
     outcome: turnEnd.outcome,
+    ...(turnEnd.stopped ? { stopped: true as const } : {}),
     startedAt: firstOccurredAt,
     endedAt: turnEnd.occurredAt,
     groups: body,
