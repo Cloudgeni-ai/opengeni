@@ -2,7 +2,7 @@
  * One agent as a job card (docs/agents.md), in one column: what it does in
  * one line, what it still needs (only when something is missing), When it works (each trigger as a sentence, with whose access it
  * runs and when it last ran) and its recent work. Its setup (Instructions,
- * Can use, Learns, who can use and edit it, Skills) is on its Settings page,
+ * Can use, Memory, who can use and edit it, Skills) is on its Settings page,
  * one click away. The host renders the Slack rows (`renderSlack`), which need
  * the Slack integration's pieces.
  */
@@ -288,17 +288,17 @@ function MemoryRow({
   const enabled = pending ?? agent.memory.enabled;
   return (
     <SettingRow
-      label="Remember across chats"
+      label="Learn from chats"
       description={
         enabled
           ? agent.memory.reviewFirst
-            ? "Its chats save what they learn to its Memory. New Memory waits for review first."
-            : "Its chats save what they learn to its Memory and read it in later chats."
+            ? "It keeps what it learns, after someone approves it."
+            : "It keeps what it learns and uses it in later chats."
           : "Each chat starts fresh."
       }
       control={
         <Switch
-          aria-label="Remember across chats"
+          aria-label="Learn from chats"
           checked={enabled}
           pending={pending !== null}
           disabled={!agent.viewer.canEdit}
@@ -565,7 +565,7 @@ export function AgentPage({
 }
 
 /**
- * An agent's Settings: Instructions, Can use, Learns, who can use and edit
+ * An agent's Settings: Instructions, Can use, Memory, who can use and edit
  * it (with Slack), Skills, export and delete. Each part saves on its own;
  * Edit opens the form for its name, description and Instructions.
  */
@@ -632,7 +632,7 @@ export function AgentSettingsPage({
         </DetailSection>
         <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        <DetailSection title="Learns">
+        <DetailSection title="Memory">
           <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
           <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
         </DetailSection>
