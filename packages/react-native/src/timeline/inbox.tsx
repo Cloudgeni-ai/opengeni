@@ -40,7 +40,6 @@ import {
 export {
   isNeedsYouKind,
   nativeInboxAttentionCount,
-  nativeInboxHasUpdates,
   useNativeInbox,
   type NativeInboxClient,
 } from "./inbox-state";
