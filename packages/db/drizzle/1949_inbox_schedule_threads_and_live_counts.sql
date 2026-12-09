@@ -800,8 +800,11 @@ BEGIN
             || item.recipient_subject_id || ':'
             || coalesce(item.thread_key, 'schedule:' || legacy_run.task_id::text)
         FROM opengeni_private.inbox_items item
+        -- Only a note from before 1946 looks up its chat's schedule runs;
+        -- the withdrawal closes it, so it is looked up once.
         LEFT JOIN scheduled_task_runs legacy_run
           ON item.thread_key IS NULL
+            AND item.thread_aware IS NULL AND item.posted_turn_id IS NULL
             AND legacy_run.workspace_id = item.workspace_id
             AND legacy_run.session_id = item.session_id
             AND legacy_run.trigger_type IN ('scheduled', 'manual', 'initial')
