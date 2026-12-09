@@ -669,6 +669,95 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "dense parked timers across three control processes cost about one claim per timer",
+    async () => {
+      // 300 durable timers 10 ms apart and three control processes. Before
+      // coalescing, every process claimed at every due time and again when
+      // each loop ended (four claims a timer); now a process's wake claims
+      // are 50-75 ms apart and back off while another process takes the rows.
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const firstAt = Date.now() + 6_000;
+      const deadlines = new Map<string, number>();
+      const expiries = new Map<string, number>();
+      const claims: number[] = [];
+      const dialect = (
+        database.db as unknown as { dialect: { sqlToQuery(query: unknown): { sql: string } } }
+      ).dialect;
+      const counting = new Proxy(database.db, {
+        get(target, property, receiver) {
+          const value = Reflect.get(target, property, receiver);
+          if (property !== "execute") return value;
+          return (query: never) => {
+            if (dialect.sqlToQuery(query).sql.includes("next_due as (")) claims.push(Date.now());
+            return (value as (query: never) => unknown).call(target, query);
+          };
+        },
+      });
+      const { observability, stages } = recordingObservability();
+      const activities = {
+        peekSessionWork: async (input: { sessionId: string }) =>
+          expiries.has(input.sessionId)
+            ? { kind: "idle" }
+            : {
+                kind: "approval-wait",
+                humanInputRequestId: "request-1",
+                expiresAt: new Date(deadlines.get(input.sessionId)!).toISOString(),
+              },
+        markSessionIdle: async () => undefined,
+        failSessionAttempt: async () => undefined,
+        expireSessionHumanInput: async (input: { sessionId: string }) => {
+          if (!expiries.has(input.sessionId)) expiries.set(input.sessionId, Date.now());
+          return { action: "expired" };
+        },
+      };
+      const workers = [0, 1, 2].map(() =>
+        postgresTestWorker(database, taskQueue, activities, {
+          parkAfterMs: 500,
+          claimPollMs: 1_000,
+          db: counting,
+          roles: ["control"],
+          observability,
+        }),
+      );
+      const runs = workers.map((worker) => worker.run());
+      try {
+        const client = postgresSessionClient(database.db);
+        const handles = [];
+        for (let i = 0; i < 300; i += 1) {
+          const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+          deadlines.set(s.sessionId, firstAt + i * 10);
+          handles.push(
+            await client.workflow.start("sessionWorkflow", {
+              taskQueue,
+              workflowId: s.workflowId,
+              args: [s],
+            }),
+          );
+        }
+        expect(Date.now()).toBeLessThan(firstAt - 1_000);
+        await Promise.all(handles.map((handle) => handle.result()));
+        const lastAt = firstAt + 299 * 10;
+        const inWindow = claims.filter((at) => at >= firstAt - 20 && at <= lastAt + 300).length;
+        const timers = stages
+          .filter((entry) => entry.stage === "timer_lateness")
+          .map((entry) => Math.round(entry.seconds * 1000))
+          .sort((a, b) => a - b);
+        const p95 = timers[Math.ceil(0.95 * timers.length) - 1]!;
+        console.log(
+          `dense timers: ${inWindow} claims for ${deadlines.size} timers (${(inWindow / deadlines.size).toFixed(2)} a timer); timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}`,
+        );
+        expect(expiries.size).toBe(deadlines.size);
+        expect(inWindow / deadlines.size).toBeLessThan(1);
+        expect(p95).toBeLessThan(200);
+      } finally {
+        for (const worker of workers) worker.shutdown();
+        await Promise.all(runs);
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "an approval wait with no deadline parks until the signal, then resumes",
     async () => {
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;

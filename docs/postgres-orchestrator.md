@@ -158,8 +158,15 @@ Temporal workflow file is unchanged in behaviour.
   and its peek re-derives the same wait. Each claim statement also returns
   the earliest unleased `next_wake_at` of its queue within the next two
   polls (from the same due index), and the coordinator keeps one local timer
-  that claims again at that moment, so a durable timer fires within a few
-  milliseconds instead of at the next 1 s poll. A loop that only waits for its
+  that claims again at that moment (a process that parks a loop arms it
+  itself), so a durable timer fires within tens of milliseconds instead of
+  at the next 1 s poll. Wake claims of one process are at least 50 ms apart
+  plus a per-process jitter of up to 25 ms, and the gap doubles (up to
+  400 ms) while they find nothing, so timers falling due close together share
+  claims: 300 timers 10 ms apart across three control processes cost about
+  0.45 claims a timer, against 4 when every process claimed at every
+  deadline. A loop that ends claims again only when a claim was skipped for
+  lack of a free slot. A loop that only waits for its
   running turn parks after 2 s with a safety-net timer (heartbeat timeout
   plus three turn leases, 5 minutes by default): the turn's settlement bumps
   `dispatch_settled_seq` and makes the session due. The next claim

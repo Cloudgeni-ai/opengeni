@@ -160,6 +160,15 @@ function defaultParkedTurnRecheckMs(turnLeaseMs: number): number {
   return TURN_HEARTBEAT_TIMEOUT_MS + 3 * turnLeaseMs;
 }
 
+/**
+ * A process's wake claims (a parked timer fell due) are at least this far
+ * apart, plus its own jitter of up to half that, so timers falling due
+ * close together share one claim and processes do not claim at once.
+ */
+const WAKE_CLAIM_GAP_MS = 50;
+/** The gap doubles up to this while its wake claims find nothing (another process took the rows). */
+const WAKE_CLAIM_GAP_MAX_MS = 400;
+
 /** Idle rows the retention pass checks per page, and pages per pass. */
 const RETENTION_PAGE_SIZE = 100;
 const RETENTION_PAGES_PER_PASS = 10;
@@ -255,11 +264,20 @@ export class PostgresSessionCoordinator {
   private unsubscribe: (() => void) | undefined;
   private claiming: Promise<void> | null = null;
   private claimAgain = false;
+  /** A claim or hint was skipped for lack of free loop slots: claim when one frees. */
+  private claimSkippedAtCapacity = false;
   /** A hint-triggered claim waiting out its random delay. */
   private hintClaimTimer: ReturnType<typeof setTimeout> | undefined;
   /** The one local timer for the earliest parked wake-up before the next poll. */
   private wakeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** When it fires (monotonic clock). */
   private wakeAtMs = Number.POSITIVE_INFINITY;
+  /** When the last claim statement started (monotonic clock). */
+  private lastClaimAtMs = Number.NEGATIVE_INFINITY;
+  /** The current gap between wake claims (WAKE_CLAIM_GAP_MS, doubled while they find nothing). */
+  private wakeClaimGapMs = WAKE_CLAIM_GAP_MS;
+  /** This process's offset on every wake claim. */
+  private readonly wakeClaimJitterMs = (Math.random() * WAKE_CLAIM_GAP_MS) / 2;
   /**
    * The current bound of that delay: doubled (up to four times the base)
    * while hint-triggered claims find nothing (another worker won), reset when
@@ -517,7 +535,10 @@ export class PostgresSessionCoordinator {
       this.kickClaim();
       return;
     }
-    if (this.loops.size >= this.options.maxConcurrentLoops) return;
+    if (this.loops.size >= this.options.maxConcurrentLoops) {
+      this.claimSkippedAtCapacity = true;
+      return;
+    }
     const load = this.loops.size / this.options.maxConcurrentLoops;
     const bound = Math.max(jitter, this.hintClaimDelayMs);
     this.hintClaimTimer = setTimeout(
@@ -542,7 +563,12 @@ export class PostgresSessionCoordinator {
    * LISTEN connection) also takes over leases a crashed owner left, a read
    * that visits every live loop of the queue.
    */
-  kickClaim(options?: { expired?: boolean; now?: boolean; fromHint?: boolean }): void {
+  kickClaim(options?: {
+    expired?: boolean;
+    now?: boolean;
+    fromHint?: boolean;
+    fromWake?: boolean;
+  }): void {
     if (this.stopping || !this.started) return;
     if (options?.expired) this.expiredScanDue = true;
     if (options?.now) this.lastExpiredScanAtMs = 0;
@@ -555,10 +581,12 @@ export class PostgresSessionCoordinator {
       // before this promise is stored and leave the single-flight flag set.
       await Promise.resolve();
       let fromHint = options?.fromHint === true;
+      let fromWake = options?.fromWake === true;
       try {
         do {
           this.claimAgain = false;
           const free = this.options.maxConcurrentLoops - this.loops.size;
+          this.claimSkippedAtCapacity = free <= 0;
           if (free <= 0) break;
           const limit = Math.min(free, 64);
           // Expired leases are looked for on the claim poll and after a LISTEN
@@ -575,6 +603,7 @@ export class PostgresSessionCoordinator {
           }
           // Local lease deadlines use the monotonic clock.
           const requestedAtMs = performance.now();
+          this.lastClaimAtMs = requestedAtMs;
           const { rows, nextDueInMs } = await claimDueOrchestratorSessionsAndNext(this.db, {
             taskQueue: this.taskQueue,
             owner: this.owner,
@@ -585,6 +614,13 @@ export class PostgresSessionCoordinator {
             lookaheadMs: 2 * this.options.claimPollMs,
           });
           this.dbHealthy();
+          if (fromWake) {
+            this.wakeClaimGapMs =
+              rows.length > 0
+                ? WAKE_CLAIM_GAP_MS
+                : Math.min(WAKE_CLAIM_GAP_MAX_MS, 2 * this.wakeClaimGapMs);
+            fromWake = false;
+          }
           if (nextDueInMs !== null) this.armWake(nextDueInMs);
           if (fromHint) {
             this.hintClaimFound(rows.length > 0);
@@ -605,19 +641,24 @@ export class PostgresSessionCoordinator {
    * Claim again when the earliest parked wake-up falls due, instead of at
    * the next claim poll (up to 1.2 s later). One timer per process: an
    * earlier deadline replaces it, a later one waits for the claim it kicks.
+   * Coalesced: at least the wake-claim gap after the last claim, plus this
+   * process's jitter, so dense timers cost about one claim each across
+   * processes rather than one in every process.
    */
   private armWake(inMs: number): void {
     if (this.stopping) return;
-    const atMs = Date.now() + inMs;
+    const nowMs = performance.now();
+    // +1 ms: next_wake_at <= now() must hold when the claim runs.
+    const atMs =
+      Math.max(nowMs + inMs + 1, this.lastClaimAtMs + this.wakeClaimGapMs) + this.wakeClaimJitterMs;
     if (this.wakeTimer !== undefined && atMs >= this.wakeAtMs) return;
     clearTimeout(this.wakeTimer);
     this.wakeAtMs = atMs;
-    // +1 ms: next_wake_at <= now() must hold when the claim runs.
     this.wakeTimer = setTimeout(() => {
       this.wakeTimer = undefined;
       this.wakeAtMs = Number.POSITIVE_INFINITY;
-      this.kickClaim();
-    }, inMs + 1);
+      this.kickClaim({ fromWake: true });
+    }, atMs - nowMs);
     this.wakeTimer.unref?.();
   }
 
@@ -801,7 +842,9 @@ export class PostgresSessionCoordinator {
       this.recordError("Postgres orchestrator lease release failed", error);
     } finally {
       if (this.loops.get(state.sessionId) === state) this.loops.delete(state.sessionId);
-      this.kickClaim();
+      // A freed slot matters only to a claim skipped for lack of one; due
+      // sessions otherwise come with their hint, wake-up or the poll.
+      if (this.claimSkippedAtCapacity) this.kickClaim();
     }
   }
 
@@ -1372,6 +1415,10 @@ export class PostgresSessionCoordinator {
           holdUntilMs: options.park.holdUntilMs ?? null,
         });
         if (released) {
+          // Arm this process's wake-up from its own park (no read needed);
+          // the claim lookahead covers deadlines past the next poll.
+          if (timeoutMs !== undefined && timeoutMs <= 2 * this.options.claimPollMs)
+            this.armWake(timeoutMs);
           this.stopLoop(state, "parked");
           throw new SessionLoopParked();
         }
