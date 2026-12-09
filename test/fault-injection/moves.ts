@@ -22,6 +22,11 @@ export type WorkspaceEngineRow = {
 export class OperatorWorkspaceMover implements WorkspaceMover {
   moves = 0;
   failures = 0;
+  /**
+   * Moves the operator script refused by design: a process ran Postgres as
+   * the global primary (a cutover flip) within its look-back window.
+   */
+  refused = 0;
 
   constructor(
     private readonly sql: postgres.Sql,
@@ -89,7 +94,9 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
+    const refused = code !== 0 && `${stdout}${stderr}`.includes("ignores per-workspace moves");
     if (code === 0) this.moves += 1;
+    else if (refused) this.refused += 1;
     else this.failures += 1;
     this.timeline.record("fault.workspace_move.request", {
       id,
@@ -97,10 +104,11 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
       from: before ? `${before.engine}/${before.state}` : "unlisted",
       to: engine,
       code,
+      refused,
       ms: Date.now() - started,
       output: (code === 0 ? stdout : `${stdout}${stderr}`).trim().slice(0, 600),
     });
-    if (code !== 0)
+    if (code !== 0 && !refused)
       throw new Error(`workspace move exited ${code}: ${stderr.trim().slice(0, 300)}`);
   }
 }

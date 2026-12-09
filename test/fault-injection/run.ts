@@ -502,6 +502,7 @@ async function main(): Promise<number> {
               movable: client.workspaces.slice(1),
               moves: mover.moves,
               moveFailures: mover.failures,
+              movesRefusedWhilePostgresPrimary: mover.refused,
               listedAtEnd: await mover.listed().catch(() => []),
             },
           }

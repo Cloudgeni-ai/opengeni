@@ -146,6 +146,13 @@ Short (CI, about 10 minutes; the integration suites' compose services):
 bun test/fault-injection/run.ts --profile short --services compose
 ```
 
+CI runs exactly this, seeded with the run id, as a blocking job in both
+lanes: `orchestrator-fault-injection` in Batch CI (`ci.yml`, required by
+the `test` and `release-image-validation` aggregates) and `fault-injection`
+in PR CI (`pr-ci.yml`, required by the `PR CI` aggregate whenever the PR
+has impacted real-service tests). On failure the run directory is uploaded
+as an artifact.
+
 Long, against services you run (the dev VM uses `fault-pg` on PG17,
 `fault-nats` and `fault-temporal`):
 
