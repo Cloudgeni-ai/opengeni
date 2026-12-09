@@ -1,3 +1,4 @@
+// TEMPORARY PR CI shard-timing trial; reverted in the next commit.
 import { assertMcpCredentialContentFlowAllowed } from "./mcp-credential-content-flow";
 import { authorizeTeamsConversationAdmission } from "../application/teams-private-session";
 import type {

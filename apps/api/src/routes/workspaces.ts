@@ -1,3 +1,4 @@
+// TEMPORARY PR CI shard-timing trial; reverted in the next commit.
 import { AZURE_LIVE_MODEL_ID } from "../azure-live";
 import { billingOriginForAccessGrant } from "../access-grant-rls";
 import { elevenLabsKeyAvailable, realtimeVoiceOptions } from "../realtime-websocket";
