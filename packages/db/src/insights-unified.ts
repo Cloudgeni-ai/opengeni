@@ -308,6 +308,9 @@ export async function readInsightsUsage(
   const personal =
     input.workspaceId === null ? await personalAutomationWorkspaceId(db, input) : null;
   const group = grouping(query.groupBy);
+  // Each series point joins its bucket's group amounts, summed once per
+  // bucket, instead of rescanning every row for every point.
+  const seriesGroups = query.seriesGroups === true;
   const queryJson = JSON.stringify(query);
   // The capability already masks hidden identities. Do not call a SQL function
   // once per fact when the request has no identity/dimension predicates.
@@ -394,6 +397,7 @@ export async function readInsightsUsage(
         (measures->>'chargedMicros')::bigint+(measures->>'listMicros')::bigint desc,(measures->>'calls')::bigint desc,key limit 6),
       mini_rows as (select bucket,case when key in(select key from top_series) then key else 'other' end as key,
         ${mini()} as measures from categorized group by bucket,case when key in(select key from top_series) then key else 'other' end),
+      mini_groups as (select bucket,jsonb_object_agg(key,measures) as groups from mini_rows group by bucket),
       buckets as (select bucket,${measures()} as measures from categorized group by bucket),
       points as (select generate_series(${bucketStart(window.bucket, sql`${window.since.toISOString()}::timestamptz`)},
         ${window.until.toISOString()}::timestamptz-interval '1 microsecond',
@@ -414,9 +418,11 @@ export async function readInsightsUsage(
           'you',case when ${query.groupBy}='person' or kind='personal' then you end))
           order by (measures->>'chargedMicros')::bigint+(measures->>'listMicros')::bigint desc,key) from selected_groups),'[]'::jsonb),
         'series',coalesce((select jsonb_agg(jsonb_build_object('start',points.start,'measures',coalesce(buckets.measures,zero.measures))
-          ||case when ${query.seriesGroups === true} then jsonb_build_object('groups',coalesce((select jsonb_object_agg(key,measures)
-            from mini_rows where mini_rows.bucket=points.start),'{}'::jsonb)) else '{}'::jsonb end order by points.start)
-          from points left join buckets on buckets.bucket=points.start cross join zero),'[]'::jsonb),
+          ||${seriesGroups ? sql`jsonb_build_object('groups',coalesce(mini_groups.groups,'{}'::jsonb))` : sql`'{}'::jsonb`}
+          order by points.start)
+          from points left join buckets on buckets.bucket=points.start
+          ${seriesGroups ? sql`left join mini_groups on mini_groups.bucket=points.start` : sql``}
+          cross join zero),'[]'::jsonb),
         'facets',jsonb_build_object(
           'workspaces',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name,'personal',personal) order by name,id)
             from(select payload->>'workspaceId' as id,max(payload->>'workspaceName') as name,bool_or(coalesce((payload->>'personal')::boolean,false)) as personal from visible group by payload->>'workspaceId') v),'[]'::jsonb),

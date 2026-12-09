@@ -14077,6 +14077,12 @@ export const modelCallFacts = pgTable(
       table.sessionId,
       table.occurredAt,
     ),
+    // Recent calls filtered on a payer the workspace's calls rarely have (1955).
+    workspaceBillingOccurred: index("model_call_facts_workspace_billing_occurred_idx").on(
+      table.workspaceId,
+      table.billingPath,
+      table.occurredAt,
+    ),
     subscriptionConnectionOccurred: index("model_call_facts_connection_occurred_idx")
       .on(table.accountId, table.connectionId, table.occurredAt)
       .where(sql`${table.connectionId} is not null`),
