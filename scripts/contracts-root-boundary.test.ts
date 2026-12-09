@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, extname, join, relative } from "node:path";
 
 // Metro (the native app's bundler) does not tree-shake: every module a file imports is
@@ -28,15 +28,41 @@ const transpilers = {
   ".tsx": new Bun.Transpiler({ loader: "tsx" }),
 } as const;
 
-function resolveImport(specifier: string, importer: string): string | null {
+/** Metro's platform extensions: an iOS build loads `x.ios.tsx` in place of `x.tsx`. */
+const PLATFORM_SUFFIXES = [".ios", ".android", ".native"];
+
+function resolveSpecifier(specifier: string, importer: string): string | null {
   if (specifier.startsWith("@/") && importer.startsWith(`${mobileRoot}/`)) {
-    return Bun.resolveSync(join(mobileRoot, "src", specifier.slice(2)), dirname(importer));
+    return join(mobileRoot, "src", specifier.slice(2));
   }
   if (specifier.startsWith(".") || specifier.startsWith("@opengeni/")) {
-    return realpathSync(Bun.resolveSync(specifier, dirname(importer)));
+    return specifier;
   }
   // Third-party packages cannot reach workspace sources.
   return null;
+}
+
+/** Every file an import can load across native platforms. */
+function resolveImport(specifier: string, importer: string): string[] {
+  const target = resolveSpecifier(specifier, importer);
+  if (!target) return [];
+  const files: string[] = [];
+  try {
+    files.push(realpathSync(Bun.resolveSync(target, dirname(importer))));
+  } catch {
+    // Only platform files may exist (`x.ios.tsx` without `x.tsx`); they are added below.
+  }
+  const base = target.startsWith(".") ? join(dirname(importer), target) : target;
+  for (const candidate of [base, ...files.map((file) => file.replace(/\.tsx?$/, ""))]) {
+    for (const suffix of PLATFORM_SUFFIXES) {
+      for (const extension of [".ts", ".tsx"]) {
+        const file = `${candidate}${suffix}${extension}`;
+        if (existsSync(file)) files.push(realpathSync(file));
+      }
+    }
+  }
+  if (files.length === 0) throw new Error(`Cannot resolve ${specifier} from ${importer}`);
+  return files;
 }
 
 /** Every workspace source file the entries load at runtime, with who imported it. */
@@ -49,10 +75,11 @@ function runtimeGraph(entries: string[]): Map<string, string | null> {
     if (!transpiler) continue;
     // Type-only imports are erased and never load at runtime.
     for (const { path: specifier } of transpiler.scanImports(readFileSync(file, "utf8"))) {
-      const resolved = resolveImport(specifier, file);
-      if (!resolved || importedBy.has(resolved)) continue;
-      importedBy.set(resolved, file);
-      pending.push(resolved);
+      for (const resolved of resolveImport(specifier, file)) {
+        if (importedBy.has(resolved)) continue;
+        importedBy.set(resolved, file);
+        pending.push(resolved);
+      }
     }
   }
   return importedBy;
@@ -95,6 +122,7 @@ describe("@opengeni/contracts root boundary", () => {
     // expo-router bundles every route under app/.
     const graph = runtimeGraph(sourceFiles(join(mobileRoot, "app")));
     expect(graph.size).toBeGreaterThan(100);
+    expect([...graph.keys()].some((file) => file.endsWith(".ios.tsx"))).toBe(true);
     expect(graph.has(contractsIndex) ? importChain(graph, contractsIndex) : null).toBeNull();
   });
 });

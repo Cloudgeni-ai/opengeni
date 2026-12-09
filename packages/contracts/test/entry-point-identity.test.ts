@@ -101,6 +101,34 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
+/** Source files whose values the root module re-exports with `export * from "./…"`. */
+function rootStarReexports(): Set<string> {
+  const file = path.join(sourceRoot, "index.ts");
+  const program = parseSync(file, readFileSync(file, "utf8"), {
+    sourceType: "module",
+    lang: "ts",
+  }).program as {
+    body: Array<{
+      type: string;
+      exported?: unknown;
+      exportKind?: string;
+      source?: { value: string };
+    }>;
+  };
+  return new Set(
+    program.body
+      .filter(
+        (statement) =>
+          statement.type === "ExportAllDeclaration" &&
+          !statement.exported &&
+          statement.exportKind !== "type",
+      )
+      .map((statement) => statement.source?.value ?? "")
+      .filter((source) => source.startsWith("./"))
+      .map((source) => path.join(sourceRoot, `${source.slice(2)}.ts`)),
+  );
+}
+
 describe("contracts entry points", () => {
   test("each exported value and type is declared in exactly one module", () => {
     const valueOwners = new Map<string, string[]>();
@@ -122,19 +150,27 @@ describe("contracts entry points", () => {
   });
 
   test("every subpath shares the root module's bindings", async () => {
+    const reexported = rootStarReexports();
     const diverged: string[] = [];
+    const missing: string[] = [];
     for (const [subpath, target] of subpaths) {
       const module = (await import(path.join(packageRoot, target.default))) as Record<
         string,
         unknown
       >;
+      // `export *` silently drops a name two re-exported modules both export.
+      const inRoot = reexported.has(path.join(packageRoot, target.default));
       for (const [name, value] of Object.entries(module)) {
-        if (name in root && (root as Record<string, unknown>)[name] !== value) {
+        if (!(name in root)) {
+          if (inRoot) missing.push(`${subpath}: ${name}`);
+        } else if ((root as Record<string, unknown>)[name] !== value) {
           diverged.push(`${subpath}: ${name}`);
         }
       }
     }
     expect(diverged).toEqual([]);
+    expect(missing).toEqual([]);
+    expect(reexported.size).toBeGreaterThan(100);
   });
 
   test("every subpath is built for the published package", () => {
