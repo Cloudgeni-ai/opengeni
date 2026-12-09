@@ -587,7 +587,7 @@ function AgentTriggerDialogBody({
         agentName: agent.name,
         sentence: `${words}${scheduleRepository ? `, on ${scheduleRepository}` : ""}`,
         outcome: "schedule",
-        runAs,
+        runAs: chosenRunAs,
       });
     }
     if (!outcomeSuggestion || !outcome || outcome === "other" || outcome === "schedule") {
@@ -615,7 +615,7 @@ function AgentTriggerDialogBody({
         githubMention: context.githubStatus?.mentionHandle,
       }),
       outcome,
-      runAs,
+      runAs: chosenRunAs,
     });
   })();
   const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
