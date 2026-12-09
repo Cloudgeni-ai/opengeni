@@ -1,0 +1,64 @@
+import { expect, test } from "bun:test";
+import { createOpenGeniText } from "@opengeni/react/messages";
+import type { InboxItem } from "@opengeni/sdk";
+
+import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "../src/timeline/inbox-row-text";
+
+const t = createOpenGeniText();
+const now = Date.parse("2026-12-09T12:00:00.000Z");
+
+function item(overrides: Partial<InboxItem> = {}): InboxItem {
+  return {
+    id: "i1",
+    workspaceId: "w1",
+    sessionId: "s1",
+    sessionTitle: "Fix the deploy",
+    kind: "question",
+    sourceKey: "q1",
+    title: "Which region?",
+    subtitle: "",
+    body: "",
+    facts: [],
+    link: null,
+    eventSequence: null,
+    choices: [],
+    serverQuestion: null,
+    urgency: "normal",
+    status: "open",
+    unread: true,
+    snoozedUntil: null,
+    createdAt: "2026-12-09T11:51:00.000Z",
+    updatedAt: "2026-12-09T11:51:00.000Z",
+    resolvedAt: null,
+    ...overrides,
+  };
+}
+
+test("the row's time beside the title is short, like Mail", () => {
+  expect(inboxRowWhen(t, item(), { short: true, now })).toBe("9m");
+  expect(inboxRowWhen(t, item(), { now })).not.toBe("9m");
+});
+
+test("the meta line drops the type words the icon and section already show", () => {
+  for (const kind of ["question", "reply", "approval"] as const) {
+    const meta = inboxRowMeta(t, item({ kind }));
+    expect(meta).toBe("Fix the deploy");
+    expect(meta).not.toContain(t(`native.timeline.inbox.${kind}`));
+  }
+  // An approval's body says where it acts.
+  expect(inboxRowMeta(t, item({ kind: "approval", body: "Gmail" }))).toBe("Gmail · Fix the deploy");
+});
+
+test("a reply titled like its chat doesn't say the title twice", () => {
+  expect(inboxRowMeta(t, item({ kind: "reply", title: "Fix the deploy" }))).toBe("");
+  expect(inboxRowMeta(t, item({ kind: "reply", title: "Fix the deploy" }), "Ops")).toBe("Ops");
+});
+
+test("VoiceOver still hears the kind of item", () => {
+  const question = item();
+  expect(
+    inboxRowSpokenLabel(t, question, inboxRowMeta(t, question), inboxRowWhen(t, question, { now })),
+  ).toBe(`Which region?, Question, Fix the deploy, ${inboxRowWhen(t, question, { now })}`);
+  const reply = item({ kind: "reply", title: "Fix the deploy" });
+  expect(inboxRowSpokenLabel(t, reply, inboxRowMeta(t, reply), "")).toBe("Fix the deploy, Reply");
+});
