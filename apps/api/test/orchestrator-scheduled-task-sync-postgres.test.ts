@@ -46,7 +46,7 @@ import {
 } from "../src/temporal-schedule-cleanup";
 
 // The API's schedule synchronizer with the Postgres orchestrator as the only
-// engine, on PostgreSQL with real pg-boss jobs (docs/postgres-orchestrator.md §2.4).
+// engine, on PostgreSQL with real DBOS jobs (docs/postgres-orchestrator.md §2.4).
 
 const SCHEMA = "og_sync";
 const QUEUE = ORCHESTRATOR_JOB_QUEUES.control;
