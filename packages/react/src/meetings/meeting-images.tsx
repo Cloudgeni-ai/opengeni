@@ -7,10 +7,7 @@
 import { ImageIcon, ImagePlusIcon, LoaderCircleIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import {
-  type RecordingImage,
-  type RecordingImageSource,
-} from "@opengeni/contracts";
+import { type RecordingImage, type RecordingImageSource } from "@opengeni/contracts";
 import { prepareMeetingImage } from "./meeting-image-file";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { Button } from "../ui/button";

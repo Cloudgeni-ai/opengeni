@@ -127,7 +127,13 @@ describe("addRecordingImage", () => {
         reserved = request;
         return {
           image: image(request.imageId),
-          upload: { uploaded: true, url: null, method: "PUT" as const, headers: {}, expiresAt: null },
+          upload: {
+            uploaded: true,
+            url: null,
+            method: "PUT" as const,
+            headers: {},
+            expiresAt: null,
+          },
         };
       },
       async completeRecordingImage(_w: string, _r: string, imageId: string) {
