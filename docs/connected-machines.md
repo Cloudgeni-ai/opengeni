@@ -344,8 +344,11 @@ agent reaches NATS through its host's link to the API's agent gateway.
 See [compute backend](compute-backend.md).
 
 The model that follows from this: a machine-bound session has **no phantom Modal
-"home box"**, **no Opengeni Git token is distributed to the machine** (it uses
-its own SSH / `gh` / credential helper), repos are **not cloned onto it**, and
+"home box"**, **no Opengeni Git token is stored on the machine** (it uses
+its own SSH / `gh` / credential helper; only a chat's repositories attached as
+the person get that person's short-lived Git broker values in each command's
+environment, see [personal-github.md](personal-github.md#git-on-connected-machines)),
+repos are **not cloned onto it**, and
 the agent runs under a **per-session working directory** (making its own
 worktrees under that path as it needs them). The authoritative runner Hello
 already reports its absolute launch root; Opengeni persists it and resolves an
