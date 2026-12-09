@@ -37,10 +37,10 @@
 -- parse it as a change of no session and do nothing.
 --
 -- Bodies are the latest definitions (inbox projection 1553, list 1113) plus
--- the 1938 hunks; same signatures, so owners and grants stay. Rolling: the
--- columns come from 1936 and the previous release never reads them; it
+-- the 1947 hunks; same signatures, so owners and grants stay. Rolling: the
+-- columns come from 1945 and the previous release never reads them; it
 -- ignores the new list element and hint. Superseding finds the thread's open
--- notes through the recipient's open-items index; 1937's thread index, built
+-- notes through the recipient's open-items index; 1946's thread index, built
 -- before this migration, serves the list's earlier notes.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -53,7 +53,7 @@ CREATE SEQUENCE opengeni_private.native_push_thread_order_seq AS bigint CACHE 1;
 REVOKE ALL ON SEQUENCE opengeni_private.native_push_thread_order_seq FROM PUBLIC;
 
 -- Rows written from here on are thread-aware; rows the previous writer added
--- after 1936 stay null with older ones, so the catch-up below still sees them.
+-- after 1945 stay null with older ones, so the catch-up below still sees them.
 ALTER TABLE opengeni_private.inbox_items
   ALTER COLUMN thread_aware SET DEFAULT true;
 
@@ -452,7 +452,7 @@ BEGIN
         v_sender_label := left(coalesce(nullif(btrim(NEW.payload #>> '{sender,label}'), ''),
           'A teammate'), 200);
       END IF;
-      -- 1938: a note the person's own schedule posts belongs to the
+      -- 1947: a note the person's own schedule posts belongs to the
       -- schedule's thread: the posting turn's timed, manual or first run,
       -- else the run the scheduler started this chat for, while it is the
       -- schedule's latest. Event runs never thread (each event is its own
@@ -535,10 +535,10 @@ BEGIN
       RETURNING item.id, item.status, item.title, item.body,
         prior.superseded_by_item_id IS NOT NULL AS reopened
         INTO v_item;
-      -- 1938: the thread's current note replaces its open notes from other
+      -- 1947: the thread's current note replaces its open notes from other
       -- turns (a run's own notes stay side by side). They are resolved, not
       -- removed: each stays in its chat and is listed on this note. Notes
-      -- from before 1936 have no thread; those in chats this schedule
+      -- from before 1945 have no thread; those in chats this schedule
       -- started for one of its timed, manual or first runs are replaced too.
       -- The thread lock taken above keeps concurrent runs from both staying
       -- open.
@@ -552,7 +552,7 @@ BEGIN
         -- A note from an older run posted after a newer run's note (runs may
         -- overlap) is history under the newer note: it replaces nothing and
         -- alerts no phone. A time-sensitive one still replaces it and alerts.
-        -- A note from before 1936 has no run time: its chat's run gives it.
+        -- A note from before 1945 has no run time: its chat's run gives it.
         SELECT candidate.id, candidate.run_at INTO v_newer, v_newer_run_at
         FROM (
           SELECT item.id, item.thread_run_at AS run_at, item.created_at
@@ -601,7 +601,7 @@ BEGIN
         WHERE item.id = v_item.id
         RETURNING coalesce(item.thread_earlier_count, 0) INTO v_replaced;
         -- A reopened note was counted when it was first replaced.
-        -- A newer note from before 1936 joins the thread, with its run time.
+        -- A newer note from before 1945 joins the thread, with its run time.
         UPDATE opengeni_private.inbox_items item
         SET thread_earlier_count = CASE WHEN v_item.reopened THEN item.thread_earlier_count
             ELSE coalesce(item.thread_earlier_count, 0) + 1 + v_replaced END,
@@ -695,7 +695,7 @@ BEGIN
         END IF;
       END IF;
       -- An update in place is silent; only a new notification alerts the phone.
-      -- 1938: so is a thread's note that only repeats an unread one it
+      -- 1947: so is a thread's note that only repeats an unread one it
       -- replaced (unless time-sensitive) or keeps a replaced note's snooze;
       -- another replaces the thread's earlier notification on the phone.
       v_push := v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL;

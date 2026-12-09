@@ -87,7 +87,7 @@ test("a batch with nothing to retry reports no due time", async () => {
   expect(result.retryAts).toEqual([]);
 });
 
-test("each send gets a deadline before its claim's lease ends (1938)", async () => {
+test("each send gets a deadline before its claim's lease ends (1947)", async () => {
   spies.push(
     spyOn(db, "claimNativePushDeliveries").mockResolvedValue([delivery(1, 0)]),
     spyOn(db, "settleNativePushDelivery").mockResolvedValue(undefined as never),

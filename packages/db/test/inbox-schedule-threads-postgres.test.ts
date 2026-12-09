@@ -25,13 +25,13 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1936-1938: a schedule's repeated notes collapse to one current note per
+// 1945-1947: a schedule's repeated notes collapse to one current note per
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no
 // phone, and every inbox change hints its recipient's open apps.
 
-const COLUMNS = "1936_inbox_schedule_thread_columns.sql";
-const INDEX = "1937_inbox_items_thread_idx.sql";
-const MIGRATION = "1938_inbox_schedule_threads_and_live_counts.sql";
+const COLUMNS = "1945_inbox_schedule_thread_columns.sql";
+const INDEX = "1946_inbox_items_thread_idx.sql";
+const MIGRATION = "1947_inbox_schedule_threads_and_live_counts.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -265,13 +265,13 @@ async function settle(claimId: string, deliveryId: string, outcome: "delivered" 
     ${claimId}::uuid, ${deliveryId}::uuid, ${outcome}, ${outcome === "retry" ? "timeout" : null}, 3600)`;
 }
 
-describe("1936-1938 a schedule's notes collapse to one current note", () => {
+describe("1945-1947 a schedule's notes collapse to one current note", () => {
   test("adds columns, then the thread index concurrently, then reads it, all rolling", async () => {
     if (!client) return;
     const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
     expect(columns).toStartWith("-- deployment-mode: rolling");
     expect(columns).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER)|INDEX|\bDO\b/i);
-    // Existing rows, and rows the previous writer adds before 1938, keep a
+    // Existing rows, and rows the previous writer adds before 1947, keep a
     // null `thread_aware`: the default comes with the new writer.
     expect(columns).not.toMatch(/ADD COLUMN thread_aware boolean DEFAULT/i);
     expect(columns).not.toMatch(/thread_aware SET DEFAULT/i);
@@ -568,7 +568,7 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const newer = await run(owner, task.id, "newer");
     await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
     const [legacy] = await openNotes(owner);
-    // The newer run posted before 1938 was live: no thread or run time recorded.
+    // The newer run posted before 1947 was live: no thread or run time recorded.
     await owned!.admin`
       update opengeni_private.inbox_items
       set thread_key = null, posted_turn_id = null, thread_aware = null,

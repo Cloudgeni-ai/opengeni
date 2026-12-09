@@ -291,7 +291,7 @@ describe("native push presentation", () => {
     expect(notice.data.opengeniCall).toBeUndefined();
   });
 
-  test("one schedule's notes replace each other on the phone across its chats (1938)", () => {
+  test("one schedule's notes replace each other on the phone across its chats (1947)", () => {
     const base = delivery().payload;
     const schedule = { ...base, rule: "agent" as const, collapseKey: "schedule:task-1" };
     // iOS: one group and one replaced alert per schedule, whichever chat posted.
@@ -417,7 +417,7 @@ describe("FCM sender", () => {
     ).toBe("failed");
   });
 
-  test("a send never starts after its lease, even when the token exchange ran long (1938)", async () => {
+  test("a send never starts after its lease, even when the token exchange ran long (1947)", async () => {
     const { calls, fetcher } = fakeFetch(200);
     // Out of time before anything starts: nothing is sent.
     const late = createFcmSender({ serviceAccountJson, fetch: fetcher });
