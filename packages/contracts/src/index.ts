@@ -8009,6 +8009,25 @@ export function findSessionRemovedRepository(
   return removed.find((entry) => repositoryMembershipKey(entry.resource.uri) === key);
 }
 
+/** The fields that carry a repository's GitHub id, in either connection's shape. */
+export type GitHubRepositoryIdentity = {
+  provider?: string | undefined;
+  githubRepositoryId?: unknown;
+  repositoryId?: unknown;
+};
+
+/**
+ * A repository's stable GitHub id, whichever connection attached it: the
+ * GitHub App's `githubRepositoryId`, or Your GitHub's `repositoryId` (provider
+ * "github"). GitHub numbers repositories once for both, so the two compare.
+ * Null for other providers and for repositories named only by URL.
+ */
+export function githubRepositoryIdOf(resource: GitHubRepositoryIdentity): number | null {
+  const appId = positiveGitProviderInteger(resource.githubRepositoryId);
+  if (appId !== null) return appId;
+  return resource.provider === "github" ? positiveGitProviderInteger(resource.repositoryId) : null;
+}
+
 /**
  * Whether a removal record is of this repository: the same GitHub repository
  * id when both have one (a renamed repository keeps its id; another
@@ -8016,11 +8035,11 @@ export function findSessionRemovedRepository(
  */
 export function sessionRemovedRepositoryMatches(
   entry: SessionRemovedRepository,
-  resource: { uri: string; githubRepositoryId?: number | undefined },
+  resource: GitHubRepositoryIdentity & { uri: string },
 ): boolean {
-  const id = resource.githubRepositoryId;
-  const removedId = entry.resource.githubRepositoryId;
-  if (typeof id === "number" && typeof removedId === "number") return id === removedId;
+  const id = githubRepositoryIdOf(resource);
+  const removedId = githubRepositoryIdOf(entry.resource);
+  if (id !== null && removedId !== null) return id === removedId;
   const key = repositoryMembershipKey(resource.uri);
   return key !== null && repositoryMembershipKey(entry.resource.uri) === key;
 }
@@ -8028,7 +8047,7 @@ export function sessionRemovedRepositoryMatches(
 /** The removal record of this repository (`sessionRemovedRepositoryMatches`), if any. */
 export function findSessionRemovedRepositoryResource(
   removed: readonly SessionRemovedRepository[],
-  resource: { uri: string; githubRepositoryId?: number | undefined },
+  resource: GitHubRepositoryIdentity & { uri: string },
 ): SessionRemovedRepository | undefined {
   return removed.find((entry) => sessionRemovedRepositoryMatches(entry, resource));
 }

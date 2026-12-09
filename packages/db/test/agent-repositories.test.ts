@@ -144,6 +144,58 @@ describe("an agent's repositories in its chats", () => {
     ] as unknown as SessionRemovedRepository[];
     expect(withAgentRepositoryResources([], [reused], allowedReused, byName)).toEqual([]);
   });
+
+  test("a repository attached through Your GitHub is matched by its GitHub id too", () => {
+    // Your GitHub keeps GitHub's id in `repositoryId` (a string), the GitHub App in `githubRepositoryId`.
+    const personal = (uri: string, repositoryId: string) =>
+      ({
+        kind: "repository",
+        uri,
+        ref: "main",
+        provider: "github",
+        connectionType: "github_personal",
+        credentialBindingId: "binding-1",
+        repositoryId,
+        access: "write",
+      }) as ResourceRef;
+    // Removed under Your GitHub with its older name, before a rename.
+    const removed = [
+      { resource: personal("https://github.com/acme/api-old.git", "11") },
+    ] as unknown as SessionRemovedRepository[];
+    expect(withAgentRepositoryResources([], [api, web], allowed, removed)).toEqual([
+      agentRepositoryResource(web),
+    ]);
+    expect(() =>
+      admitRequestedRepositories({
+        removedRepositories: removed,
+        requested: [agentRepositoryResource(api)],
+        requester: "agent",
+      }),
+    ).toThrow();
+    // A person re-attaching it under the new name, through either connection, clears it.
+    for (const requested of [
+      agentRepositoryResource(api),
+      personal("https://github.com/acme/api.git", "11"),
+    ]) {
+      expect(
+        admitRequestedRepositories({
+          removedRepositories: removed,
+          requested: [requested],
+          requester: "person",
+        }),
+      ).toEqual({ removedRepositories: [], changed: true });
+    }
+    // The chat holding it through Your GitHub under the older name: not added twice.
+    const held = personal("https://github.com/acme/api-old.git", "11");
+    expect(withAgentRepositoryResources([held], [api], allowed, [])).toEqual([held]);
+    // Another provider's repository id is not a GitHub id.
+    const gitlab = {
+      resource: { ...personal("https://gitlab.com/acme/api.git", "11"), provider: "gitlab" },
+    } as unknown as SessionRemovedRepository;
+    expect(withAgentRepositoryResources([], [api], allowed, [gitlab])).toEqual([
+      agentRepositoryResource(api),
+    ]);
+  });
 });
 
 describe("which repositories an agent's GitHub trigger starts in", () => {

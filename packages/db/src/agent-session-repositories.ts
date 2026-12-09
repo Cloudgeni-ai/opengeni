@@ -15,6 +15,7 @@ import {
   agentRepositoriesFrom,
   defaultRepositoryMountPath,
   findSessionRemovedRepositoryResource,
+  githubRepositoryIdOf,
   resourceMountPath,
   resourceMountPathCollisionKey,
   resourcesIncludeRepository,
@@ -69,7 +70,8 @@ export function resourcesIncludeGitHubRepositoryId(
       Boolean(resource) &&
       typeof resource === "object" &&
       (resource as Partial<RepositoryResourceRef>).kind === "repository" &&
-      (resource as Partial<RepositoryResourceRef>).githubRepositoryId === githubRepositoryId,
+      // Either connection's shape: the GitHub App's or Your GitHub's.
+      githubRepositoryIdOf(resource as Partial<RepositoryResourceRef>) === githubRepositoryId,
   );
 }
 

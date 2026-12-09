@@ -1784,16 +1784,26 @@ test("a ready-made agent that needs a repository says why it has none to choose,
     expect(found.querySelector("[aria-label='Add a repository']")).toBeNull();
     return found;
   };
-  // GitHub isn't connected: Connect GitHub.
-  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
+  // GitHub isn't connected: Connect GitHub, for someone who can connect it.
+  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
   expect(shown.textContent).toContain(
     "It needs a repository to work on. Connect GitHub to choose one.",
   );
   expect(shown.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
     "Connect GitHub",
   );
+  // Someone who uses GitHub here but can't connect it is told who can.
+  shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Ask an admin to connect GitHub.",
+  );
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // A server without the GitHub App says so, with nothing to press.
+  shown = await section("disabled", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain("This server isn't set up for GitHub.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
   // Connected, but GitHub shares none: no Connect button.
-  shown = await section("bound", ["scheduled_tasks:manage", "github:use"]);
+  shown = await section("bound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
   expect(shown.textContent).toContain("GitHub doesn't share any with Opengeni yet.");
   expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
   // Without GitHub access here the catalog is empty for them: say so instead.

@@ -148,15 +148,28 @@ export function AgentRepositories({
   // GitHub has been read and shares no repository with Opengeni here.
   const noneShared = githubCatalogReady !== false && (githubRepos ?? []).length === 0;
   // Why there is nothing to choose, and the one action when there is one.
+  // Unknown access counts as allowed; the server still checks.
   const canUseGitHub = !lacksWorkspacePermission(accessContext, workspaceId, "github:use");
+  const canConnectGitHub = !lacksWorkspacePermission(accessContext, workspaceId, "github:manage");
   const githubConnected = githubConnectedOf(githubStatus?.status);
   const offerConnect =
-    canEdit && noneShared && repositories.length === 0 && canUseGitHub && githubConnected === false;
-  const noneSharedWords = !canUseGitHub
-    ? "It needs a repository to work on. You need GitHub access in this workspace to choose one."
-    : offerConnect
-      ? "It needs a repository to work on. Connect GitHub to choose one."
-      : "It needs a repository to work on. GitHub doesn't share any with Opengeni yet.";
+    canEdit &&
+    noneShared &&
+    repositories.length === 0 &&
+    canUseGitHub &&
+    canConnectGitHub &&
+    githubConnected === false;
+  const noneSharedWords = `It needs a repository to work on. ${
+    !canUseGitHub
+      ? "You need GitHub access in this workspace to choose one."
+      : githubStatus?.status === "disabled"
+        ? "This server isn't set up for GitHub."
+        : githubConnected === false && !canConnectGitHub
+          ? "Ask an admin to connect GitHub."
+          : offerConnect
+            ? "Connect GitHub to choose one."
+            : "GitHub doesn't share any with Opengeni yet."
+  }`;
   const save = async (next: AgentRepository[]) => {
     setSaving(true);
     try {

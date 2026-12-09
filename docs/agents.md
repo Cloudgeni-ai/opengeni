@@ -555,10 +555,15 @@ Capabilities rather than Enable), the section reads "Choose at least one: it
 needs a repository to work on."; Enable itself won't finish without one.
 When there is no repository to choose, editors of such an agent still see
 the section, saying why: GitHub isn't connected ("Connect GitHub to choose
-one.", with **Connect GitHub**, which opens the GitHub connection), it is
+one.", with **Connect GitHub**, which opens the GitHub connection, for people
+with `github:manage`; others read "Ask an admin to connect GitHub."), this
+server has no GitHub App ("This server isn't set up for GitHub."), it is
 connected but shares none ("GitHub doesn't share any with Opengeni yet."), or
 they lack `github:use` here. A person who re-attaches a removed repository
-clears every removal record of it, under its GitHub id or its URI. The
+clears every removal record of it, under its GitHub id or its URI. The GitHub
+id is read from either connection: the GitHub App's `githubRepositoryId` or
+Your GitHub's `repositoryId`, so a repository removed through one is still
+known when the agent attaches it through the other. The
 agent form has the same picker (before Starts when), and Enable has a
 **Repositories** row.
 
