@@ -57,8 +57,12 @@ export type FileAttachment = {
   file?: FileAsset | undefined;
   /** Object-URL for an inline preview; minted for `image/*` files only. */
   previewUrl?: string | undefined;
-  /** Stable SDK failure code for UI behavior that must not parse error copy. */
-  errorCode?: "secure_context_required" | undefined;
+  /**
+   * Stable failure code for UI behavior that must not parse error copy. Both
+   * codes mark failures that Retry can't fix: `audience_unconfirmed` is a kept
+   * paste whose chat audience couldn't be confirmed.
+   */
+  errorCode?: "secure_context_required" | "audience_unconfirmed" | undefined;
   error?: string | undefined;
   /** Original diagnostic failure; presentation copy is kept separately in `error`. */
   errorCause?: unknown;
@@ -512,7 +516,12 @@ export function useFileAttachments(
       setAttachments((current) =>
         current.map((attachment) =>
           failed.has(attachment.id)
-            ? { ...attachment, status: "failed", error: t("composerMessages.uploadFailed") }
+            ? {
+                ...attachment,
+                status: "failed",
+                errorCode: "audience_unconfirmed",
+                error: t("composerMessages.uploadFailed"),
+              }
             : attachment,
         ),
       );

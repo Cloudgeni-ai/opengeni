@@ -572,6 +572,7 @@ describe("useFileAttachments", () => {
       "failed",
     ]);
     const [first] = hook.result.current.attachments;
+    expect(first).toMatchObject({ errorCode: "audience_unconfirmed" });
     expect(hook.result.current.pastedTextFile?.(first!.id)).toBeInstanceOf(File);
     // Not retryable while unconfirmed: retry does nothing.
     await flushing(() => hook.result.current.retry(first!.id));

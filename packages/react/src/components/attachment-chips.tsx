@@ -238,6 +238,8 @@ export function AttachmentChips({
       {attachments.map((attachment) => {
         const failed = attachment.status === "failed";
         const secureContextRequired = attachment.errorCode === "secure_context_required";
+        // A failure with a code is one Retry can't fix.
+        const retryable = failed && attachment.errorCode === undefined;
         const previewFailed = previewErrorId === attachment.id;
         const previewLoading = previewLoadingId === attachment.id;
         const local = localPreview(attachment);
@@ -468,7 +470,7 @@ export function AttachmentChips({
             {attachment.status === "uploading" ? (
               <LoaderCircleIcon className="size-3.5 shrink-0 animate-og-spin" />
             ) : null}
-            {failed && !secureContextRequired && onRetry ? (
+            {retryable && onRetry ? (
               <ComposerTip tip={messages.retryUpload}>
                 <button
                   type="button"
