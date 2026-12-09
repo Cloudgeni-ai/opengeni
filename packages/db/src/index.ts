@@ -43863,11 +43863,13 @@ function sessionEventExcludeTypesFilter(
 }
 
 /**
- * The step types session_events_conversation_page_idx leaves out (migration
- * 1944), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
+ * The step types session_events_conversation_page_v2_idx leaves out (migration
+ * 1947), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
  * predicate spells these literals and so does the query that uses it:
  * PostgreSQL proves a partial index only from literals, never from the bind
- * parameters of a generic plan.
+ * parameters of a generic plan. Both compare `type` under COLLATE "C", so a
+ * read of one specific type never proves the predicate and keeps its type
+ * index.
  */
 export const SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES = [
   "agent.toolCall.created",
@@ -43913,7 +43915,7 @@ function isConversationCandidateRead(
  * calls it skipped, not the rows it returned. Instead, each branch below is
  * an ordered, limited index scan, and the outer query merges them:
  *
- * - conversation rows from session_events_conversation_page_idx, which holds
+ * - conversation rows from session_events_conversation_page_v2_idx, which holds
  *   no step rows, and each step type the reader still wants, by type;
  * - presented calls by name: the session's distinct tool names are walked in
  *   session_events_tool_name_page_idx (one probe each, a handful per session)
@@ -43944,7 +43946,7 @@ function conversationCandidateRows(input: {
       where ${scope} and ${where} order by ${event.sequence} ${order} limit ${limit})`;
   const branches: SQL[] = [
     branch(
-      sql`${event.type} not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
+      sql`(${event.type} collate "C") not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
         and ${notInArray(event.type, [...input.excludeTypes])}`,
     ),
   ];
