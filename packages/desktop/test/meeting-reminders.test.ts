@@ -964,7 +964,10 @@ describe("when the reminder shows", () => {
     const stopped = timed(from);
     try {
       await stopped.advance(90_000);
+      // The run and the card's own timer.
+      expect(jest.getTimerCount()).toBe(2);
       stopped.subject.stop();
+      expect(jest.getTimerCount()).toBe(0);
       await stopped.advance(MINUTE);
       expect(stopped.shown).toHaveLength(0);
     } finally {
@@ -973,8 +976,11 @@ describe("when the reminder shows", () => {
     const off = timed(from);
     try {
       await off.advance(90_000);
+      expect(jest.getTimerCount()).toBe(2);
       off.setEnabled(false);
       off.subject.tick();
+      // Only the run is left.
+      expect(jest.getTimerCount()).toBe(1);
       await off.advance(MINUTE);
       expect(off.shown).toHaveLength(0);
     } finally {
