@@ -122,6 +122,11 @@ Known behaviours are reported under `knownFindings` without failing the run
   attempt's "side-effect outcome is unknown", or a failed write whose
   commit landed), so it answered instead of waiting. The wait belongs to the
   logical turn and still fires, and the session wakes for one more turn.
+- `wait_timeout_after_recovered_wait`: the same, but the call succeeded:
+  the attempt was interrupted after the wait was armed and before the turn
+  ended, and the recovered attempt ran the model again from the committed
+  history (which shows the wait as started) instead of ending the turn, so
+  the model answered, and the wait still fired.
 - `once_due_before_saved`: a run-once scheduled task whose `runAt` was no
   more than 2 s after the task was saved (a slow create under faults) never
   runs: Temporal discards a time before its scheduler starts, the Postgres

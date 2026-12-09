@@ -320,8 +320,8 @@ export class InvariantChecker {
       );
     });
     if (!rerun && replyTurns.size === 2) {
-      const wake = await this.failedWaitWake(ordered[ordered.length - 1]!.turn_id);
-      if (wake) {
+      const wake = await this.armedWaitWake(ordered[ordered.length - 1]!.turn_id);
+      if (wake?.failed) {
         this.report({
           invariant: "no_double_execution",
           kind: "wait_timeout_after_failed_wait",
@@ -333,6 +333,21 @@ export class InvariantChecker {
           to,
           evidence: { replies: ordered, wake },
           known: "a wait whose tool call failed for the model still fires",
+        });
+        return;
+      }
+      if (wake) {
+        this.report({
+          invariant: "no_double_execution",
+          kind: "wait_timeout_after_recovered_wait",
+          key,
+          sessionId,
+          turnId: wake.wakeTurnId,
+          detail: `message ${key} was answered by turn ${ordered[0]!.turn_id} and again by turn ${wake.wakeTurnId}, which the wait_for_input timeout of turn ${wake.waitTurnId} woke; that turn's wait call succeeded, the attempt was then interrupted before the turn ended, and the recovered attempt ran the model again from the committed wait (${wake.output.slice(0, 120)}) and answered, while the wait stayed set and fired`,
+          from,
+          to,
+          evidence: { replies: ordered, wake },
+          known: "a turn recovered after its wait was armed answers, and the wait still fires",
         });
         return;
       }
@@ -361,26 +376,39 @@ export class InvariantChecker {
 
   /**
    * The turn was woken by an agent wait's timeout, and the turn that armed
-   * that wait saw its wait_for_input call fail (an interrupted attempt's
-   * "side-effect outcome is unknown", or a failed write whose commit landed).
+   * that wait either saw its wait_for_input call fail (`failed`: an
+   * interrupted attempt's "side-effect outcome is unknown", or a failed write
+   * whose commit landed), or saw it succeed and was then recovered (its
+   * attempt was interrupted after the call and the next attempt re-ran the
+   * model from the committed history instead of ending the turn).
    * The wait stays armed by design (it belongs to the logical turn), so the
    * session wakes once more after the turn already answered.
    */
-  private async failedWaitWake(
+  private async armedWaitWake(
     turnId: string,
-  ): Promise<{ wakeTurnId: string; waitTurnId: string; output: string } | null> {
-    const rows = await this.sql<Array<{ wait_turn_id: string; output: string }>>`
-      select u.source_id::text as wait_turn_id, (o.payload->'output')::text as output
+  ): Promise<{ wakeTurnId: string; waitTurnId: string; output: string; failed: boolean } | null> {
+    const rows = await this.sql<Array<{ wait_turn_id: string; output: string; failed: boolean }>>`
+      select u.source_id::text as wait_turn_id, (o.payload->'output')::text as output,
+        coalesce(o.payload->'output'->>'isError' = 'true', false) as failed
       from session_system_updates u
       join session_events o on o.turn_id::text = u.source_id::text
-        and o.type = 'agent.toolCall.output' and o.payload->'output'->>'isError' = 'true'
+        and o.type = 'agent.toolCall.output'
       join session_events c on c.turn_id = o.turn_id and c.type = 'agent.toolCall.created'
         and c.payload->>'id' = o.payload->>'id' and c.payload->'raw'->>'name' like '%wait_for_input'
       where u.delivered_turn_id = ${turnId}::uuid and u.kind = 'session_wait_timeout'
+        and (o.payload->'output'->>'isError' = 'true' or exists (
+          select 1 from session_events r where r.turn_id = o.turn_id
+            and r.type = 'turn.recovery.requested' and r.sequence > o.sequence))
+      order by failed desc
       limit 1`;
     const row = rows[0];
     return row
-      ? { wakeTurnId: turnId, waitTurnId: row.wait_turn_id, output: String(row.output ?? "") }
+      ? {
+          wakeTurnId: turnId,
+          waitTurnId: row.wait_turn_id,
+          output: String(row.output ?? ""),
+          failed: row.failed,
+        }
       : null;
   }
 
