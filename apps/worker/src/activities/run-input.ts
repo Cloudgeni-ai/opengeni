@@ -792,6 +792,10 @@ export function createModelHistoryAttachmentProjector(
     MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
     pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
   );
+  // Pastes the history budget left out this turn. A part of that history
+  // (compaction measuring one message, a prefix or the kept tail) leaves them
+  // out too, without reading them.
+  const pastedLeftOut = new Set<string>();
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -836,10 +840,9 @@ export function createModelHistoryAttachmentProjector(
       (heifFileIds.has(file.id) && (item === undefined || convertsHeifAttachments(item)));
 
     // Each message's pastes share the budget in order, like that much typed
-    // text; one that doesn't fit stays a file. The split depends only on the
-    // message itself, so a paste renders the same on every later turn and an
-    // older paste never hides a new one. History as a whole is measured with
-    // the text inlined, so compaction still sees what is sent.
+    // text; one that doesn't fit stays a file, the same on every later turn.
+    // History as a whole is measured with the text inlined, so compaction
+    // still sees what is sent.
     const pastedTooLong = new Set<string>();
     const occurrence = (index: number, refIndex: number) => `${index}:${refIndex}`;
     const pastedFits: Array<{ key: string; file: FileAsset }> = [];
@@ -857,23 +860,24 @@ export function createModelHistoryAttachmentProjector(
         pastedFits.push({ key: occurrence(index, refIndex), file });
       });
     }
-    // Across the history, newest first, the texts held stay within
-    // `pastedHistoryBudget`; older pastes past it keep their file receipt.
-    // The newest message's pastes always fit, as one message budget is less.
+    // Across the history, newest first, the text shown stays within
+    // `pastedHistoryBudget`, each repeat counted; older pastes past it keep
+    // their file receipt, so newer pastes can push older ones out. The newest
+    // message's pastes always fit, as one message budget is less.
     const pastedToShow = new Map<string, FileAsset>();
     let historyBytes = 0;
     for (const { key, file } of [...pastedFits].reverse()) {
-      if (pastedToShow.has(file.id)) continue;
+      if (pastedLeftOut.has(file.id) && !pastedTextById.has(file.id)) {
+        pastedTooLong.add(key);
+        continue;
+      }
       if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
         pastedTooLong.add(key);
+        pastedLeftOut.add(file.id);
         continue;
       }
       historyBytes += file.sizeBytes;
       pastedToShow.set(file.id, file);
-    }
-    // Texts this projection no longer shows are not held for the turn.
-    for (const id of pastedTextById.keys()) {
-      if (!pastedToShow.has(id)) pastedTextById.delete(id);
     }
 
     if (readFileBytes) {
@@ -945,6 +949,18 @@ export function createModelHistoryAttachmentProjector(
       // A pasted text reaches every model as text in its message, like typed
       // text, whatever the model's image or file support.
       const pasted = [...pastedToShow.values()].filter((file) => !pastedTextById.has(file.id));
+      // Texts held for the turn stay within two history budgets: past that,
+      // ones this projection doesn't show are let go before reading more.
+      const heldBytes = (ids: Iterable<string>) =>
+        [...ids].reduce((sum, id) => sum + (fileById.get(id)?.sizeBytes ?? 0), 0);
+      if (
+        heldBytes(pastedTextById.keys()) + heldBytes(pasted.map((file) => file.id)) >
+        pastedHistoryBudget * 2
+      ) {
+        for (const id of pastedTextById.keys()) {
+          if (!pastedToShow.has(id)) pastedTextById.delete(id);
+        }
+      }
       const pastedTexts = await mapConcurrently(
         pasted,
         PASTED_TEXT_READ_CONCURRENCY,

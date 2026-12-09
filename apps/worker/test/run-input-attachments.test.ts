@@ -1855,6 +1855,65 @@ describe("pasted text", () => {
     expect(mostAtOnce).toBe(4);
   });
 
+  test("a paste repeated across the history counts each time it is shown, and is read once", async () => {
+    const history = Array.from({ length: 6 }, (_, at) => ({
+      ...user(`Again ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    }));
+    let reads = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async () => {
+        reads += 1;
+        return bytes;
+      },
+      async () => [pasted],
+    )(history);
+    const last = projected.map((item) => partTexts(item).at(-1) ?? "");
+    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+      true,
+    );
+    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {
+    const pastes = Array.from({ length: 6 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000006${String(at).padStart(2, "0")}`,
+    }));
+    const history = pastes.map((asset, at) => ({
+      ...user(`Paste ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+    }));
+    const reads: string[] = [];
+    const projector = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async (asset) => {
+        reads.push(asset.id);
+        // The two oldest can't be read: left out, they must never be tried.
+        if (asset.id === pastes[0]!.id || asset.id === pastes[1]!.id) {
+          throw new Error("storage unavailable");
+        }
+        return bytes;
+      },
+      async () => pastes,
+    );
+    const full = await projector(history);
+    expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
+    reads.length = 0;
+    // Per-message estimates, then the kept tail, as compaction measures them.
+    for (const [at, item] of history.entries()) {
+      const alone = await projector([item]);
+      expect(JSON.stringify(alone[0])).toBe(JSON.stringify(full[at]));
+    }
+    const tail = await projector(history.slice(3));
+    expect(tail.map((item) => JSON.stringify(item))).toEqual(
+      full.slice(3).map((item) => JSON.stringify(item)),
+    );
+    expect(reads).toEqual([]);
+  });
+
   test("a message's pastes share its budget in order, each repeat counted", async () => {
     let reads = 0;
     const twice = {
