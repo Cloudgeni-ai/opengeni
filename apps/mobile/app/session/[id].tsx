@@ -469,10 +469,8 @@ function LiveSession(props: {
           agentName={identity.agentName}
           // One trailing button (the menu) leaves the title the room a back
           // button takes; on a call the green call button joins it.
+          // react-native-screens re-lays out the bar when this width changes.
           sideInset={chatHeaderTitleInset(onCall)}
-          // iOS sizes the title view once: it keeps the off-call width and
-          // the title narrows inside it on a call.
-          frameInset={chatHeaderTitleInset(false)}
         />
       </AppThemeProvider>
     ),
