@@ -621,9 +621,12 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
           {
             state: optionalEnum(args.state, "state", ["open", "closed", "all"]) ?? "open",
             ...optionalQuery("sort", optionalEnum(args.sort, "sort", ["created", "updated"])),
+            // GitHub sorts by `updated` oldest first unless told otherwise;
+            // keep the documented newest-first default for every sort.
             ...optionalQuery(
               "direction",
-              optionalEnum(args.direction, "direction", ["desc", "asc"]),
+              optionalEnum(args.direction, "direction", ["desc", "asc"]) ??
+                (args.sort === undefined || args.sort === null ? undefined : "desc"),
             ),
           },
         );
@@ -2034,6 +2037,8 @@ function projectWorkflowRun(value: unknown) {
     conclusion: optionalOutputString(row.conclusion, 64),
     headBranch: optionalOutputString(row.head_branch, 512),
     headSha: optionalOutputString(row.head_sha, 40),
+    // The date written into the head commit, which its author can set freely;
+    // createdAt and runStartedAt are GitHub's own times for the run.
     headCommitAt: optionalOutputString(objectRecord(row.head_commit).timestamp, 64),
     runNumber: outputInteger(row.run_number),
     runAttempt: outputInteger(row.run_attempt),

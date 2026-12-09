@@ -516,6 +516,25 @@ test("a paused sync runs when someone runs it now, and its schedule stays off", 
   expect(settled).toMatchObject({ status: "succeeded", triggerType: "manual" });
   expect((await getScheduledTask(f.deps.db, f.workspace.id, syncId))?.status).toBe("paused");
 
+  // Before it is turned on, only its owner can run it: another manager can't
+  // run it on the owner's connection, and nothing is recorded.
+  const notOwner = await runAppSyncNow(
+    f.deps,
+    f.teammate.grant,
+    f.siteId,
+    syncId,
+    fake.callTool,
+  ).catch((error: unknown) => error);
+  expect(notOwner).toBeInstanceOf(SiteDataError);
+  expect(notOwner).toMatchObject({
+    code: "conflict",
+    details: { reason: "paused_sync_owner_only" },
+  });
+  const viaApi = await f.request(f.teammate, "POST", `/${f.siteId}/syncs/${syncId}/run`, {});
+  expect(viaApi.status, JSON.stringify(viaApi.json)).toBe(409);
+  expect(fake.calls).toHaveLength(1);
+  expect(await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId)).toHaveLength(1);
+
   // An installed sync arrives paused and can be tried the same way.
   const [definition] = await listAppSyncDefinitions(f.deps, f.owner.grant, f.siteId);
   const installed = await createAppSyncFromDefinition(f.deps, f.owner.grant, f.siteId, {

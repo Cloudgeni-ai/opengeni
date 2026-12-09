@@ -554,12 +554,22 @@ describe("GitHub read tools", () => {
     expect(defaults.searchParams.has("sort")).toBe(false);
     expect(defaults.searchParams.has("direction")).toBe(false);
 
+    // GitHub's own default for `updated` is oldest first; the tool asks for newest first.
+    const updated = await server.callToolResult("pull_requests_list", {
+      repository: repository.fullName,
+      sort: "updated",
+    });
+    expect(updated.isError).toBeUndefined();
+    const byUpdate = new URL(urls[2]!);
+    expect(byUpdate.searchParams.get("sort")).toBe("updated");
+    expect(byUpdate.searchParams.get("direction")).toBe("desc");
+
     const invalid = await server.callToolResult("pull_requests_list", {
       repository: repository.fullName,
       sort: "popularity",
     });
     expect(invalid.isError).toBe(true);
-    expect(urls).toHaveLength(2);
+    expect(urls).toHaveLength(3);
   });
 
   test("lists workflow runs with their head commit time", async () => {
