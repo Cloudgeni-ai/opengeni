@@ -8,7 +8,7 @@ import type {
   SessionEventSliceOptions,
   SessionEventSlicePage,
 } from "@opengeni/db/session-event-slices";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 export const SESSION_EVENT_VIEW_MAX_BYTES = 16 * 1024;
 /**
@@ -266,7 +266,7 @@ export function resolveSessionEventView(input: SessionEventViewInput) {
   // Named outputs read one exact result per call, so the page size is the
   // number of calls and is clamped rather than refused; effectiveLimit and
   // nextCursor report the clamp.
-  selection.limit = z
+  const limit = z
     .number()
     .int()
     .min(1)
@@ -274,7 +274,11 @@ export function resolveSessionEventView(input: SessionEventViewInput) {
     .transform((value) =>
       namedOutputs ? Math.min(value, SESSION_EVENT_NAMED_OUTPUT_MAX_CALLS) : value,
     )
-    .parse(input.limit ?? selection.limit ?? (namedOutputs ? 1 : 10));
+    .safeParse(input.limit ?? selection.limit ?? (namedOutputs ? 1 : 10));
+  // The caller's limit is out of range: refuse it with the same text the
+  // parse error would have carried.
+  if (!limit.success) throw new ToolArgumentError(limit.error.message);
+  selection.limit = limit.data;
   if (namedOutputs && continuation && continuation.sequence !== null)
     throw new ToolArgumentError("Invalid session_events cursor position");
   if (
