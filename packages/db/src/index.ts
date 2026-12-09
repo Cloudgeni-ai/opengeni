@@ -888,6 +888,7 @@ export {
   type SubscriptionCoreAccess,
 } from "./subscription-core/access";
 import { createHash, randomUUID } from "node:crypto";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import {
   SCHEDULED_HUMAN_WAIT_TIMEOUT_CLIENT_EVENT_PREFIX,
   scheduledRunHumanWaitsInRlsContext,
@@ -19885,25 +19886,43 @@ export async function setConnectionStatus(
   });
 }
 
+/** How stale a connection's recorded last use may get before a use writes it again. */
+export const CONNECTION_LAST_USE_RESOLUTION_MS = 60_000;
+
+/**
+ * Record that a credential resolve used this connection. Last use is
+ * telemetry, not an authorization fence, so it is kept to one write per
+ * connection per minute and never waits for the row. When every use wrote
+ * the row, parallel tool calls on one connection queued their UPDATEs on each
+ * other, and each accepted-use resolve, which reads the connection FOR SHARE
+ * while it holds its session row FOR SHARE, waited behind them; the session's
+ * event appends, which lock that session row, waited in turn. A use that
+ * finds the row fresh or locked by another transaction writes nothing.
+ */
 export async function recordConnectionUsed(
   db: Database,
   workspaceId: string,
   connectionId: string,
   subjectId?: string | null,
 ): Promise<void> {
+  const now = new Date();
+  const staleBefore = new Date(now.getTime() - CONNECTION_LAST_USE_RESOLUTION_MS);
   await withConnectionSubjectRls(db, workspaceId, subjectId, async (scopedDb) => {
     await scopedDb
       .update(schema.connections)
-      .set({
-        lastUsedAt: new Date(),
-        updatedAt: new Date(),
-      })
+      .set({ lastUsedAt: now, updatedAt: now })
       .where(
-        and(
-          eq(schema.connections.workspaceId, workspaceId),
-          eq(schema.connections.id, connectionId),
-          connectionExactSubject(subjectId),
-        ),
+        sql`${schema.connections.id} = (
+          select ${schema.connections.id} from ${schema.connections}
+          where ${and(
+            eq(schema.connections.workspaceId, workspaceId),
+            eq(schema.connections.id, connectionId),
+            connectionExactSubject(subjectId),
+          )}
+            and (${schema.connections.lastUsedAt} is null
+              or ${schema.connections.lastUsedAt} < ${staleBefore.toISOString()}::timestamptz)
+          for no key update skip locked
+        )`,
       );
   });
 }
@@ -48867,7 +48886,7 @@ async function ensureSessionContextSnapshots(
                 .limit(1);
               position = tail ? Math.floor(tail.position) + 1 : 0;
             }
-            historyId = crypto.randomUUID();
+            historyId = timeOrderedUuid();
             await tx.insert(schema.sessionHistoryItems).values(
               withLosslessContentWriteVersion(
                 {
@@ -103447,7 +103466,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 }
               }
               const values = inputs.map((input) => {
-                const id = crypto.randomUUID();
+                const id = timeOrderedUuid();
                 if (!fence.allowed) {
                   return {
                     id,
