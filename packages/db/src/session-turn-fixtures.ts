@@ -17,14 +17,23 @@ import type {
   XaiProviderAccountAuthoritySnapshotV1,
 } from "@opengeni/contracts";
 import { and, eq } from "drizzle-orm";
-import { setSubjectRlsContext, withSessionActivityRlsContext, type Database } from "./database";
+import {
+  setRlsContext,
+  setSubjectRlsContext,
+  withSessionActivityRlsContext,
+  type Database,
+} from "./database";
 import { sharedPoolSubscriptionAuthoritySnapshotsInTransaction } from "./accepted-subscription-authority";
-import { mapSessionTurn } from "./index";
+import { mapSessionTurn } from "./session-turn-mapping";
 import { parseAcceptedMcpAccountBindings } from "./mcp-account-bindings";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import * as schema from "./schema";
 import { evaluateSessionControl } from "./session-control";
-import { insertSessionTurn } from "./session-turn-creation";
+import {
+  insertSessionTurn,
+  type SessionTurnRow,
+  type SessionTurnRowValues,
+} from "./session-turn-creation";
 import {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   subscriptionAuthorityV2OrEmpty,
@@ -198,4 +207,60 @@ export async function enqueueSessionTurnForTest(
         return mapSessionTurn(row);
       }),
   );
+}
+
+/**
+ * Test fixture for hand-built rows: create one turn in the caller's own
+ * transaction (for example a running turn whose attempt the test inserts
+ * next, with guards the test turned off) through `insertSessionTurn`,
+ * so it carries production's origin and accepted authority: the workspace's
+ * shared provider pool and the initiating human's subscription acceptance, or
+ * the empty value for service work. It sets the turn's tenant RLS scope for
+ * the rest of the transaction. No session or queue bookkeeping.
+ */
+export async function insertSessionTurnRowForTest(
+  db: Database,
+  input: {
+    turn: SessionTurnRowValues;
+    source?: SessionTurnSource;
+    initiator: TurnInitiator;
+    initiatorContext?: TurnInitiatorContext;
+    /** Defaults to the subject initiator; null for pure service work. */
+    initiatingHumanSubjectId?: string | null;
+    scheduledTaskRunId?: string | null;
+  },
+): Promise<SessionTurnRow> {
+  const { turn } = input;
+  const initiatingHumanSubjectId =
+    input.initiatingHumanSubjectId !== undefined
+      ? input.initiatingHumanSubjectId
+      : input.initiator.kind === "subject"
+        ? input.initiator.subjectId
+        : null;
+  // The turn's tenant scope, as every production caller holds it.
+  await setRlsContext(db, { accountId: turn.accountId, workspaceId: turn.workspaceId });
+  const pool = await sharedPoolSubscriptionAuthoritySnapshotsInTransaction(db, turn.workspaceId);
+  return await insertSessionTurn(db, {
+    turn,
+    origin: { source: input.source ?? "user", surface: null, billingOrigin: null },
+    authority: {
+      initiator: { initiator: input.initiator, context: input.initiatorContext ?? {} },
+      initiatingHumanSubjectId,
+      personalConnectionDelegations: [],
+      mcpAccountBindings: null,
+      connectionAccountIntent: null,
+      xaiProviderAccountAuthoritySnapshot: pool.xai,
+      claudeProviderAccountAuthoritySnapshot: pool.claude,
+      subscriptionAuthority: subscriptionAuthorityV2OrEmpty(
+        await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
+          accountId: turn.accountId,
+          workspaceId: turn.workspaceId,
+          sessionId: turn.sessionId,
+          acceptingSubjectId: initiatingHumanSubjectId,
+        }),
+      ),
+      executionContextTurnId: null,
+      scheduledTaskRunId: input.scheduledTaskRunId ?? null,
+    },
+  });
 }
