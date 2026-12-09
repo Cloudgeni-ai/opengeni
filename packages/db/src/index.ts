@@ -35075,7 +35075,9 @@ async function createSessionInTransaction(
         latencyMode: input.latencyMode,
         sandboxBackend: input.sandboxBackend,
         sandboxOs: input.sandboxOs ?? "linux",
-        sandboxSize: input.sandboxSize === "large" ? "large" : null,
+        // Only a large session names the column, so a standard session's
+        // values (and the agent-child creation seam's allow-list) are as before.
+        ...(input.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
         sandboxGroupId: input.sandboxGroupId ?? id,
         rigId: input.rigId ?? null,
         rigVersionId: input.rigVersionId ?? null,
