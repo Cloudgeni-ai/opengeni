@@ -4471,8 +4471,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
-      "workspace_content_garbage_candidates_v1(integer)",
-      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

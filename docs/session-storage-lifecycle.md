@@ -131,10 +131,13 @@ a reference as a NULL value:
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
-2. Once that release is the previous production release, the next one grants
-   the collector and stores new tool catalog entries as references. Existing
-   inline rows stay valid and leave with their sessions' archives, so no
-   backfill rewrites them.
+2. Once that release is the previous production release, the next one (1953)
+   grants the collector and stores new tool catalog entries as references:
+   `persistAttemptToolCatalog` writes through
+   `writeWorkspaceSharedContentBlobs`, which sends only the values the
+   workspace does not hold yet. Existing inline rows stay valid and leave with
+   their sessions' archives, so no backfill rewrites them. Snapshot fields and
+   request body chunks stay per session.
 
 ### Legacy compaction
 

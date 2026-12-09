@@ -299,6 +299,8 @@ the pinned previous release and production already contain 1599.
 1359 created the session content collector and its inventory withheld and
 1697 grants them; both the pinned previous release and production already
 contain 1359.
+1951 created the workspace content collector and its inventory withheld and
+1953 grants them; 1953 ships in the release after the one that contains 1951.
 1711 created the Slack open-thread check and 1714 the idle pumps' due-time
 reader withheld, and 1715 grants both; both the pinned previous release and
 production already contain 1711 and 1714.

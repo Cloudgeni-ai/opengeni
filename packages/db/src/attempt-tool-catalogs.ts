@@ -7,7 +7,7 @@ import * as schema from "./schema";
 import {
   encodeAttemptToolCatalogContent,
   hydrateStoredAttemptToolCatalog,
-  writeSessionContentBlobs,
+  writeWorkspaceSharedContentBlobs,
 } from "./session-content-blobs";
 
 export class AttemptToolCatalogAuthorityError extends Error {
@@ -65,7 +65,9 @@ export async function persistAttemptToolCatalog(
         }
 
         const encoded = encodeAttemptToolCatalogContent(catalog);
-        await writeSessionContentBlobs(
+        // A workspace's sessions carry nearly the same catalog, so its entries
+        // are stored once per workspace and each session names them.
+        await writeWorkspaceSharedContentBlobs(
           tx,
           {
             accountId: catalog.accountId,
