@@ -39,10 +39,15 @@ impl Host {
     /// A host that books its disk, keeping a template of [`SHAPE`] if
     /// `warm`, and has read plenty free.
     async fn start(warm: bool) -> Self {
+        Self::start_with_image(warm, b"an image").await
+    }
+
+    /// As [`Self::start`], with an image only the store has of `bytes`.
+    async fn start_with_image(warm: bool, bytes: &[u8]) -> Self {
         let root = Lab::root();
         let store = Directory::new(root.join("store"));
         let file = root.join("image.ext4");
-        std::fs::write(&file, b"an image").unwrap();
+        std::fs::write(&file, bytes).unwrap();
         let image = store.put_rootfs(&file).await.unwrap();
         let policy = HostPolicy {
             disk: Some(DiskPolicy {
@@ -209,6 +214,70 @@ async fn a_create_short_only_by_an_unused_image_has_it_removed() {
     assert!(!waiting.is_finished(), "it waits for a reading");
     host.read(first).await;
     waiting.await.unwrap().unwrap();
+}
+
+/// A running sandbox's disk growth (ADR 49) short of disk by no more than
+/// a cached image nothing uses has it removed, and goes on once a reading
+/// shows the room, rather than being refused as busy while nothing frees
+/// room for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_growth_short_only_by_an_unused_image_has_it_removed_and_goes_on() {
+    const MIB: u64 = 1 << 20;
+    const STEP: u64 = 8 * MIB;
+    let host = Host::start_with_image(false, &vec![0xab; 32 << 20]).await;
+    host.create(id(1), 1, Some(host.image))
+        .await
+        .unwrap()
+        .unwrap();
+    host.read(PLENTY).await;
+    let sandbox = id(3);
+    host.create(sandbox, 1, None).await.unwrap().unwrap();
+    host.read(PLENTY).await;
+    host.wait_until("the cached image to count as relief", |status| {
+        status.disk.is_some_and(|disk| disk.reclaimable >= 2 * STEP)
+    })
+    .await;
+    let cached = host
+        .root
+        .join("state/rootfs")
+        .join(format!("{}.ext4", host.image));
+    assert!(cached.exists(), "{}", cached.display());
+    let disk = host
+        .root
+        .join("state/vm/firecracker")
+        .join(sandbox.to_string())
+        .join("root/disk.ext4");
+    let length = std::fs::metadata(&disk).unwrap().len();
+    let disk_mib = u32::try_from(length.div_ceil(MIB) + STEP / MIB).unwrap();
+
+    // Half the step is free, the cached image frees the rest.
+    let booked = host.disk().await.booked;
+    host.gauge.give(DiskSpace {
+        bytes: booked + STEP / 2,
+        inodes: PLENTY,
+    });
+    host.wait_until("a reading with half the step free", |status| {
+        status
+            .disk
+            .is_some_and(|disk| disk.free < STEP && disk.free + disk.reclaimable >= STEP)
+    })
+    .await;
+    let handle = host.handle.clone();
+    let waiting = tokio::spawn(async move { handle.grow_disk(sandbox, disk_mib).await });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cached.exists() {
+        assert!(
+            !waiting.is_finished(),
+            "the growth ended before relief: {:?}",
+            waiting.await
+        );
+        assert!(Instant::now() < deadline, "the image was never removed");
+        sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!waiting.is_finished(), "it waits for a reading");
+    host.read(PLENTY).await;
+    waiting.await.unwrap().unwrap();
+    assert!(std::fs::metadata(&disk).unwrap().len() >= length + STEP);
 }
 
 /// A create one inode short has the template nothing uses retired and

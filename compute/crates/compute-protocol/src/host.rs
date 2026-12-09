@@ -789,6 +789,29 @@ pub enum Request {
         /// Its id.
         id: Id,
     },
+    /// Make a sandbox's disk at least `disk_mib` MiB long where it is,
+    /// without moving it or ending anything in it
+    /// ([ADR 49](../../docs/adr/0049-a-disk-grows-where-its-sandbox-runs.md)):
+    /// the host books the longer disk in its disk book, lengthens the
+    /// disk's file (its new end a hole that takes no disk until written),
+    /// records the length and tells the sandbox's VM, if it has one, that
+    /// its drive grew, so its guest grows its file system as it runs. A
+    /// sandbox with no VM is told at its next wake, and one kept only in
+    /// the store gets the length at its next fetch. A disk already that
+    /// long stays as it is, and its VM is told its length again. Answered
+    /// once all that is done. Refused with [`ErrorCode::Busy`] while the
+    /// sandbox is being created, removed or handed off, or a step holds
+    /// its disk (ask again shortly), with [`ErrorCode::HostFull`] when the
+    /// host's disk cannot book the longer disk, with
+    /// [`ErrorCode::Broken`] for a broken sandbox, and by a host from
+    /// before this request with [`ErrorCode::Invalid`].
+    GrowDisk {
+        /// Its id.
+        id: Id,
+        /// The least length its disk is to have, in MiB, at most
+        /// [`MAX_DISK_MIB`].
+        disk_mib: u32,
+    },
     /// Report every sandbox and host counters.
     Status,
     /// Build a sandbox image (ADR 19) from the OCI image `image` with this
@@ -1563,6 +1586,22 @@ mod tests {
         let parsed: SleepConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, kept);
         assert!(parsed.rules().keep_memory);
+    }
+
+    /// Growing a disk where it is reads and writes as `grow_disk`, with
+    /// the least length it asks for.
+    #[test]
+    fn a_disk_growth_round_trips() {
+        let json = r#"{"op":"grow_disk","id":"0193f3c27a1b7cde8f00112233445566","disk_mib":16384}"#;
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert!(matches!(
+            request,
+            Request::GrowDisk {
+                disk_mib: 16384,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&request).unwrap(), json);
     }
 
     #[test]

@@ -462,6 +462,7 @@ does not ship Docker.
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | Headless and desktop image refs (control service default when unset) |
 | `OPENGENI_COMPUTE_VCPUS`, `OPENGENI_COMPUTE_MEMORY_MIB` | Shape; optional `..._MEMORY_REQUEST_MIB` (all of the memory when unset) and `..._CPU_REQUEST_MILLIS` (a tenth of each vCPU when unset), what each sandbox is guaranteed while awake |
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
+| `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
@@ -504,9 +505,28 @@ every request of a transactional upload too: each one, the begin included, is
 checked against the admission it is sent with. See "Run as another
 local user" in `docs/connected-machines.md`.
 
-## Not yet supported
+## Disks grow on demand
 
-- A disk size in the create request.
+A new sandbox starts with the disk above. When its agent's heartbeat
+reports less than 2 GiB free on the workspace file system, the API asks
+compute for a disk 8 GiB longer than that file system
+(`POST /v1/sandboxes/{id}/grow-disk`, compute ADR 49), up to
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`. ext4 reports a few percent less
+than its disk, so the first step adds a little under 8 GiB of disk; the
+API remembers the length compute gave and adds 8 GiB to it after that.
+The sandbox's host books and lengthens the disk where it runs and the
+guest grows its file system live; nothing is moved or restarted. The ask
+never delays heartbeat ingestion. Heartbeats are spread across API
+replicas, and each replica keeps its own waits and remembered lengths
+(asks are idempotent, so replicas asking alike only repeat each other): a
+replica asks for a sandbox at most once at a time, then leaves it alone
+for 1 minute after a growth, 15 seconds after `busy`, 5 minutes after
+`no_capacity` or `unavailable`, 2 minutes while its file system has not
+yet grown to the length compute gave it (`unchanged`), and 30 minutes at
+the cap or for an unknown sandbox. Every outcome is logged and counted in
+`opengeni_compute_disk_growth_total{outcome}`. A grown disk keeps its
+length for the sandbox's life; the host books it while the sandbox is
+awake and its archive holds only what was written.
 
 Canonical code: `packages/runtime/src/sandbox/compute/`,
 `packages/runtime/src/sandbox/providers/compute.ts`,

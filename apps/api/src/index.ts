@@ -22,6 +22,7 @@ import type {
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
+  computeSandboxOfEnrollment,
   createDb,
   databasePasswordFileOptions,
   databasePoolOptions,
@@ -81,6 +82,7 @@ import { observabilityEventBusOptions } from "./observability";
 import { startAuthCalloutResponder } from "./sandbox/auth-callout";
 import { startHelloIngestion, startMetricsIngestion } from "./sandbox/metrics-ingestion";
 import { createAutomaticAgentUpdater } from "./sandbox/agent-update";
+import { createComputeDiskGrowth } from "./sandbox/compute-disk-growth";
 import { startTeamsBotPump } from "./integrations/teams-bot";
 import { startSlackInteractionPump } from "./integrations/slack-interactions";
 import { startSlackAgentUpdatePump } from "./integrations/slack-agent-updates";
@@ -982,6 +984,14 @@ export async function startApi(options: StartApiOptions = {}) {
         settings,
         observability,
       }),
+      diskGrowth: computeGateway
+        ? createComputeDiskGrowth({
+            control: computeGateway.control,
+            sandboxOf: (agent, bound) => computeSandboxOfEnrollment(dbClient.db, agent, bound),
+            maxMib: settings.computeDiskGrowthMaxMib,
+            observability,
+          })
+        : null,
     });
     stopHelloIngestion = startHelloIngestion({
       db: dbClient.db,

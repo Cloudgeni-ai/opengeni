@@ -1158,8 +1158,12 @@ impl Engine for Firecracker {
             .map_err(|error| EngineError::io("held_frozen", error))
     }
 
-    async fn resize_drives(&self, vm: &FirecrackerVm, spec: &VmSpec) -> Result<(), EngineError> {
-        drives::resize(vm, spec).await
+    fn resize_drives(
+        &self,
+        vm: &FirecrackerVm,
+        spec: &VmSpec,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
+        drives::resize(vm, spec)
     }
 
     fn cpu_time(&self, vm: &FirecrackerVm) -> Result<Duration, EngineError> {
