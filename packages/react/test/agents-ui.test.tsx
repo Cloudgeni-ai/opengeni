@@ -726,6 +726,87 @@ test("Who can edit: its creator changes it; an editor who can't manage sees it r
   expect(other.textContent).not.toContain("Delete agent");
 });
 
+test("Settings: name and description change in place; Cancel drops it, Save keeps it, a failed save keeps the text", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  // One way to edit: no separate form behind a top pencil; Export stays.
+  expect(container.querySelector("[data-agent-edit]")).toBeNull();
+  expect(button(container, "Export")).toBeTruthy();
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  const nameInput = () =>
+    identity().querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  expect(identity().textContent).toContain("Release manager");
+  expect(identity().textContent).toContain("Plans and checks our weekly releases");
+
+  // Cancel drops what was typed.
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () => setValue(nameInput(), "Release desk"));
+  await act(async () => button(identity(), "Cancel").click());
+  expect(identity().querySelector("input")).toBeNull();
+  expect(identity().textContent).toContain("Release manager");
+  await act(async () => button(identity(), "Edit name and description").click());
+  expect(nameInput().value).toBe("Release manager");
+
+  // A failed save keeps the text and stays open.
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = async () => {
+    throw new Error("Network down");
+  };
+  await act(async () => setValue(nameInput(), "Release desk"));
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(nameInput().value).toBe("Release desk");
+
+  // Save keeps it and goes back to reading.
+  client.updateAgent = update;
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, name: "Release desk" },
+  ]);
+  expect(identity().querySelector("input")).toBeNull();
+  expect(identity().querySelector("h2")?.textContent).toBe("Release desk");
+});
+
+test("Settings: Instructions Cancel drops the text; Who can use it is chosen in place", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const area = () =>
+    container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!;
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => setValue(area(), "Something else"));
+  await act(async () => button(container, "Cancel").click());
+  expect(area()).toBeNull();
+  expect(container.textContent).toContain("Check the open pull requests.");
+  await act(async () => button(container, "Edit instructions").click());
+  expect(area().value).toBe("Check the open pull requests.");
+  await act(async () => button(container, "Cancel").click());
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+
+  const choice = container.querySelector<HTMLElement>("[data-agent-visibility]")!;
+  await act(async () => button(choice, "Only me").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, visibility: "private" },
+  ]);
+});
+
 test("an Only me agent has no Who can edit", async () => {
   const agent = makeAgent({ visibility: "private", ownerSubjectId: "user-kari" });
   const container = await render(

@@ -6,13 +6,19 @@
  * one click away. The host renders the Slack rows (`renderSlack`), which need
  * the Slack integration's pieces.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DownloadIcon, MessageSquareIcon, PencilIcon, SettingsIcon } from "lucide-react";
 import {
+  AGENT_DESCRIPTION_MAX_LENGTH,
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_NAME_MAX_LENGTH,
+  slackAgentOpenDisclosure,
   slackAgentCallText,
   type Agent,
   type AgentChat,
   type AgentChatsFilter,
+  type AgentVisibility,
+  type UpdateAgentRequest,
 } from "@opengeni/contracts";
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
@@ -22,6 +28,7 @@ import { Section } from "../../../ui/section";
 import { StatusBadge } from "../../../ui/status-badge";
 import { DetailSection, DetailSkeleton } from "../../../ui/detail-sheet";
 import { ErrorMessage } from "../../../ui/error-message";
+import { Field, FieldStack, TextArea, TextInput } from "../../../ui/field";
 import { IconButton } from "../../../ui/icon-button";
 import { inAppClick } from "../../../ui/in-app-click";
 import { ListRow, ListRowSkeleton, RowList } from "../../../ui/list-row";
@@ -39,8 +46,17 @@ import { useNavigate } from "../../lib/navigation";
 import { orgName } from "../../lib/org";
 import { forgetSessionAgent } from "../../lib/session-agent";
 import { toast } from "../../lib/toast";
+import { canAdministerOrganization } from "../../lib/workspaces";
 import { slackLogo } from "../new-session-starter-logos";
-import { SessionAvatar } from "../session/session-avatar";
+import { SessionAvatar, sessionAvatarFallbackHue } from "../session/session-avatar";
+import {
+  SessionAvatarPickerButton,
+  sessionAvatarDraft,
+  sessionAvatarDraftErrors,
+  sessionAvatarFromDraft,
+  sessionAvatarSeedHue,
+  type SessionAvatarDraft,
+} from "../session/session-avatar-picker";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { AgentModel } from "./agent-model";
 import { agentRepositoriesShown } from "./agent-repositories";
@@ -100,6 +116,136 @@ export const AGENT_EDIT_ACCESS_OPTIONS = [
 /** Who may change who can use or edit it, and delete it; older servers said `canEdit`. */
 export function agentViewerCanManage(agent: Pick<Agent, "viewer">): boolean {
   return agent.viewer.canManage ?? agent.viewer.canEdit;
+}
+
+/** Who can use it stays with whoever made the agent and admins. */
+export const SHARING_MANAGERS_ONLY = "Only whoever made it, or a workspace admin, can change this.";
+export const ONLY_ME_UNAVAILABLE = "Only me chats aren't available here.";
+export const ORGANIZATION_ACCESS_ADMIN_ONLY = "Only an organization admin can choose this.";
+
+/** The count beside a field once it is near its limit. */
+export function lengthCount(value: string, max: number): string | undefined {
+  // The same measure as lengthError: what is saved, without outer spaces.
+  const length = value.trim().length;
+  return length >= max * 0.9
+    ? `${length.toLocaleString("en-US")} / ${max.toLocaleString("en-US")}`
+    : undefined;
+}
+
+/** Why a field is too long, in words; undefined when it fits. */
+export function lengthError(value: string, max: number): string | undefined {
+  const length = value.trim().length;
+  return length > max
+    ? `Shorten it to ${max.toLocaleString("en-US")} characters. It has ${length.toLocaleString("en-US")}.`
+    : undefined;
+}
+
+/** What a refusal means here, in words; null for errors the form shows as they come. */
+export function agentSaveErrorText(error: unknown): string | null {
+  switch (agentErrorCode(error)) {
+    case "agent_version_conflict":
+      return AGENT_VERSION_CONFLICT;
+    case "agent_limit_reached":
+      return "This workspace has as many agents as it can keep. Delete one, then try again.";
+    default:
+      return null;
+  }
+}
+
+/** Its name is how people ask it in Slack: a refusal of the name, said at the name. */
+export function slackNameError(error: unknown): string | null {
+  const code = agentErrorCode(error);
+  return code === "agent_slack_name_taken" || code === "agent_slack_name_invalid"
+    ? userErrorText(error)
+    : null;
+}
+
+/** Whether this workspace can start Only me chats; undefined until known. */
+export function usePrivateChatsAvailable(workspaceId: string): boolean | undefined {
+  const { client } = useAppContext();
+  const [available, setAvailable] = useState<boolean | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    client.getSessionTenancyCreateCapabilities(workspaceId).then(
+      (capabilities) => {
+        if (live) setAvailable(capabilities.canCreatePrivate);
+      },
+      // Unknown: the server says so if it refuses.
+      () => {
+        if (live) setAvailable(undefined);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId]);
+  return available;
+}
+
+/** What Who can use it offers in an agent's workspace, for the form and Settings. */
+export function useAgentSharing(workspaceId: string) {
+  const context = useAppContext();
+  const { workspaces, accessContext } = context;
+  const privateChats = usePrivateChatsAvailable(workspaceId);
+  const workspace = workspaces.find((row) => row.id === workspaceId);
+  return {
+    privateChats,
+    workspaceName: workspace?.name ?? null,
+    // Only shared agents of an organization's workspaces reach its people.
+    organizationOption: workspace !== undefined && workspace.kind !== "personal",
+    organizationName: workspace ? orgName(workspace.accountId, accessContext.accountGrants) : null,
+    // The organization's owner or one of its admins, as the API decides it.
+    organizationAdmin:
+      workspace !== undefined &&
+      canAdministerOrganization({
+        accessContext,
+        clientConfig: context.clientConfig,
+        accountId: workspace.accountId,
+      }),
+  };
+}
+
+/** Who can use it: its choices, each disabled with the reason when it isn't open. */
+export function agentVisibilityOptions(input: {
+  visibility: AgentVisibility;
+  /** Someone who may edit the agent but not manage it keeps who can use it. */
+  locked: boolean;
+  privateChats: boolean | undefined;
+  organizationOption: boolean;
+  organizationAdmin: boolean;
+  workspaceName: string | null;
+  organizationName: string | null;
+}) {
+  const { visibility } = input;
+  const lockedOut = (value: AgentVisibility) => input.locked && value !== visibility;
+  return [
+    {
+      value: "private",
+      label: "Only me",
+      disabled: lockedOut("private") || (visibility !== "private" && input.privateChats === false),
+      disabledReason: lockedOut("private") ? SHARING_MANAGERS_ONLY : ONLY_ME_UNAVAILABLE,
+    },
+    {
+      value: "workspace",
+      label: workspacePeopleLabel(input.workspaceName),
+      disabled: lockedOut("workspace"),
+      disabledReason: SHARING_MANAGERS_ONLY,
+    },
+    ...(input.organizationOption || visibility === "organization"
+      ? [
+          {
+            value: "organization",
+            label: organizationPeopleLabel(input.organizationName),
+            disabled:
+              lockedOut("organization") ||
+              (visibility !== "organization" && !input.organizationAdmin),
+            disabledReason: lockedOut("organization")
+              ? SHARING_MANAGERS_ONLY
+              : ORGANIZATION_ACCESS_ADMIN_ONLY,
+          },
+        ]
+      : []),
+  ];
 }
 
 /** "Who can edit" a shared agent: its creator and admins, or everyone in the workspace. */
@@ -179,6 +325,389 @@ function Prose({ text, empty }: { text: string; empty: string }) {
     </p>
   ) : (
     <p className="m-0 text-sm text-fg-muted">{empty}</p>
+  );
+}
+
+/**
+ * Instructions, read and changed in one place: Edit turns the text into a
+ * field with Save and Cancel, so nobody leaves Settings to change them.
+ */
+function InstructionsSection({
+  agent,
+  workspaceId,
+  onSaved,
+}: {
+  agent: Agent;
+  workspaceId: string;
+  onSaved: (agent: Agent) => void;
+}) {
+  const { client } = useAppContext();
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const editing = draft !== null;
+  const save = () => {
+    if (draft === null) return;
+    setSaving(true);
+    client
+      .updateAgent(workspaceId, agent.id, {
+        expectedVersion: agent.version,
+        instructions: draft.trim(),
+      })
+      .then(
+        (saved) => {
+          onSaved(saved);
+          setDraft(null);
+        },
+        (error: unknown) =>
+          toast.error("Couldn't save Instructions", {
+            description:
+              agentErrorCode(error) === "agent_version_conflict"
+                ? AGENT_VERSION_CONFLICT
+                : userErrorText(error),
+          }),
+      )
+      .finally(() => setSaving(false));
+  };
+  return (
+    <DetailSection
+      title="Instructions"
+      action={
+        agent.viewer.canEdit && !editing ? (
+          <IconButton
+            label="Edit instructions"
+            data-agent-instructions-edit=""
+            onClick={() => setDraft(agent.instructions)}
+          >
+            <PencilIcon />
+          </IconButton>
+        ) : undefined
+      }
+    >
+      {editing ? (
+        <div className="flex flex-col gap-3" data-agent-instructions-editor="">
+          <TextArea
+            aria-label="Instructions"
+            rows={8}
+            autoFocus
+            value={draft}
+            maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
+            placeholder="What it does and how. Applies in every chat."
+            onChange={(event) => setDraft(event.target.value)}
+          />
+          <InlineEditActions
+            saving={saving}
+            unchanged={draft.trim() === agent.instructions}
+            onCancel={() => setDraft(null)}
+            onSave={save}
+          />
+        </div>
+      ) : (
+        <Prose text={agent.instructions} empty="None. It works like an ordinary chat." />
+      )}
+    </DetailSection>
+  );
+}
+
+/** Cancel and Save under a part of Settings edited where it is shown. */
+function InlineEditActions({
+  saving,
+  unchanged,
+  onCancel,
+  onSave,
+}: {
+  saving: boolean;
+  unchanged: boolean;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-end gap-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="pointer-coarse:h-11"
+        disabled={saving}
+        onClick={onCancel}
+      >
+        Cancel
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        className="pointer-coarse:h-11"
+        disabled={saving || unchanged}
+        onClick={onSave}
+      >
+        {saving ? "Saving…" : "Save"}
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * Its icon as the picker edits it: an image it has stays until another is
+ * picked, and an agent without one shows its initials, as everywhere else.
+ */
+function agentIconDraft(agent: Agent): SessionAvatarDraft {
+  return sessionAvatarDraft(
+    agent.avatar,
+    sessionAvatarSeedHue(sessionAvatarFallbackHue(agent.id)),
+    "letters",
+  );
+}
+
+/**
+ * The top of Settings: its icon, name and description, each changed where it
+ * is shown. The icon saves when its picker closes; the pencil turns name and
+ * description into fields with Cancel and Save, like Instructions.
+ */
+function AgentIdentitySection({
+  agent,
+  workspaceId,
+  onSaved,
+}: {
+  agent: Agent;
+  workspaceId: string;
+  onSaved: (agent: Agent) => void;
+}) {
+  const { client } = useAppContext();
+  const canEdit = agent.viewer.canEdit;
+  const [draft, setDraft] = useState<{ name: string; description: string } | null>(null);
+  const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
+  const [saving, setSaving] = useState(false);
+  const image = agent.avatar?.kind === "image" ? agent.avatar : null;
+  const [icon, setIcon] = useState(() => agentIconDraft(agent));
+  const [iconErrors, setIconErrors] = useState<{ emoji?: string; letters?: string }>({});
+  const [iconOpen, setIconOpen] = useState(false);
+  // What the picker showed when it opened: closing it unchanged saves nothing.
+  const iconAtOpen = useRef(icon);
+  const editing = draft !== null;
+
+  const update = (change: Omit<UpdateAgentRequest, "expectedVersion">) =>
+    client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change });
+  const failed = (title: string, error: unknown) =>
+    toast.error(title, { description: agentSaveErrorText(error) ?? userErrorText(error) });
+
+  const save = () => {
+    if (!draft) return;
+    const name = draft.name.trim();
+    const description = draft.description.trim();
+    const nameError = name ? lengthError(name, AGENT_NAME_MAX_LENGTH) : "Give it a name.";
+    const descriptionError = lengthError(description, AGENT_DESCRIPTION_MAX_LENGTH);
+    setErrors({
+      ...(nameError ? { name: nameError } : {}),
+      ...(descriptionError ? { description: descriptionError } : {}),
+    });
+    if (nameError || descriptionError) return;
+    const change: Omit<UpdateAgentRequest, "expectedVersion"> = {
+      ...(name !== agent.name ? { name } : {}),
+      ...(description !== agent.description ? { description } : {}),
+    };
+    setSaving(true);
+    update(change)
+      .then(
+        (saved) => {
+          onSaved(saved);
+          setDraft(null);
+        },
+        (error: unknown) => {
+          // The text stays, so nothing typed is lost.
+          const atName = slackNameError(error);
+          if (atName) setErrors({ name: atName });
+          else failed("Couldn't save its name", error);
+        },
+      )
+      .finally(() => setSaving(false));
+  };
+
+  const closeIcon = () => {
+    const problems = sessionAvatarDraftErrors(icon, agent.name, image);
+    setIconErrors(problems);
+    // Stays open on what to fix, as the form's picker does.
+    if (problems.emoji || problems.letters) return;
+    setIconOpen(false);
+    const avatar = sessionAvatarFromDraft(icon, agent.name, image);
+    const before = sessionAvatarFromDraft(iconAtOpen.current, agent.name, image);
+    if (JSON.stringify(avatar) === JSON.stringify(before)) return;
+    update({ avatar }).then(onSaved, (error: unknown) => {
+      setIcon(agentIconDraft(agent));
+      failed("Couldn't change its icon", error);
+    });
+  };
+
+  return (
+    <div className="flex min-w-0 items-start gap-4 py-8" data-agent-identity="">
+      {canEdit ? (
+        <SessionAvatarPickerButton
+          label="Icon"
+          draft={icon}
+          onChange={(next) => {
+            setIcon(next);
+            setIconErrors({});
+          }}
+          name={agent.name}
+          image={image}
+          errors={iconErrors}
+          workspaceId={workspaceId}
+          seed={agent.id}
+          open={iconOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              const current = agentIconDraft(agent);
+              iconAtOpen.current = current;
+              setIcon(current);
+              setIconOpen(true);
+            } else {
+              closeIcon();
+            }
+          }}
+        />
+      ) : (
+        <SessionAvatar
+          avatar={agentAvatar(agent)}
+          name={agent.name}
+          workspaceId={workspaceId}
+          seed={agent.id}
+          size="lg"
+        />
+      )}
+      <DetailSection
+        className="flex-1 py-0"
+        title={editing ? undefined : agent.name}
+        description={editing ? undefined : agent.description || undefined}
+        action={
+          canEdit && !editing ? (
+            <IconButton
+              label="Edit name and description"
+              data-agent-identity-edit=""
+              onClick={() => {
+                setErrors({});
+                setDraft({ name: agent.name, description: agent.description });
+              }}
+            >
+              <PencilIcon />
+            </IconButton>
+          ) : undefined
+        }
+      >
+        {draft ? (
+          <div className="flex flex-col gap-3" data-agent-identity-editor="">
+            <FieldStack>
+              <Field
+                label="Name"
+                error={errors.name}
+                aside={lengthCount(draft.name, AGENT_NAME_MAX_LENGTH)}
+              >
+                <TextInput
+                  value={draft.name}
+                  autoFocus
+                  autoComplete="off"
+                  placeholder="Release manager"
+                  onChange={(event) => {
+                    setDraft({ ...draft, name: event.target.value });
+                    setErrors(({ name: _drop, ...rest }) => rest);
+                  }}
+                />
+              </Field>
+              <Field
+                label="What it helps with"
+                optional
+                error={errors.description}
+                aside={lengthCount(draft.description, AGENT_DESCRIPTION_MAX_LENGTH)}
+              >
+                <TextInput
+                  value={draft.description}
+                  autoComplete="off"
+                  placeholder="Plans and checks our weekly releases"
+                  onChange={(event) => {
+                    setDraft({ ...draft, description: event.target.value });
+                    setErrors(({ description: _drop, ...rest }) => rest);
+                  }}
+                />
+              </Field>
+            </FieldStack>
+            <InlineEditActions
+              saving={saving}
+              unchanged={
+                draft.name.trim() === agent.name && draft.description.trim() === agent.description
+              }
+              onCancel={() => {
+                setDraft(null);
+                setErrors({});
+              }}
+              onSave={save}
+            />
+          </div>
+        ) : null}
+      </DetailSection>
+    </div>
+  );
+}
+
+/** Who can use it, chosen in place; Only me asks first when it is in Slack. */
+function AgentAudienceChoice({
+  agent,
+  workspaceId,
+  onSaved,
+}: {
+  agent: Agent;
+  workspaceId: string;
+  onSaved: (agent: Agent) => void;
+}) {
+  const { client } = useAppContext();
+  const sharing = useAgentSharing(agent.workspaceId);
+  const [pending, setPending] = useState<AgentVisibility | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const visibility = pending ?? agent.visibility;
+  const change = (next: AgentVisibility) => {
+    setPending(next);
+    client
+      .updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, visibility: next })
+      .then(onSaved, (error: unknown) =>
+        toast.error("Couldn't change who can use it", {
+          description: agentSaveErrorText(error) ?? userErrorText(error),
+        }),
+      )
+      .finally(() => setPending(null));
+  };
+  return (
+    <>
+      <SegmentedControl
+        size="sm"
+        aria-label="Who can use it"
+        data-agent-visibility=""
+        options={agentVisibilityOptions({
+          visibility: agent.visibility,
+          locked: !agentViewerCanManage(agent),
+          ...sharing,
+        })}
+        value={visibility}
+        onValueChange={(next) => {
+          const chosen = next as AgentVisibility;
+          if (chosen === agent.visibility || pending) return;
+          if (chosen === "private" && agent.slack.length > 0) setConfirming(true);
+          else change(chosen);
+        }}
+      />
+      {agent.visibility === "organization" ? (
+        <p className="m-0 text-xs text-fg-muted">
+          {slackAgentOpenDisclosure(agent.name, sharing.workspaceName ?? "")}
+        </p>
+      ) : null}
+      <DestructiveConfirm
+        open={confirming}
+        onOpenChange={setConfirming}
+        title="Make it Only me?"
+        consequences={["Only me agents stay in the app, so it stops answering in Slack."]}
+        confirmLabel="Make it Only me"
+        pendingLabel="Saving…"
+        onConfirm={async () => {
+          change("private");
+          return true;
+        }}
+      />
+    </>
   );
 }
 
@@ -566,9 +1095,9 @@ export function AgentPage({
 }
 
 /**
- * An agent's Settings: Instructions, Can use, Memory, who can use and edit
- * it (with Slack), Skills, export and delete. Each part saves on its own;
- * Edit opens the form for its name, description and Instructions.
+ * An agent's Settings: its icon, name and description, Instructions, Can use,
+ * Memory, who can use and edit it (with Slack), Skills, export and delete.
+ * Each part is changed where it is shown and saves on its own.
  */
 export function AgentSettingsPage({
   workspaceId,
@@ -604,34 +1133,20 @@ export function AgentSettingsPage({
     state.set(next);
     forgetSessionAgent(workspaceId, next.id);
   };
-  const edit = () =>
-    void navigate({
-      to: "/workspaces/$workspaceId/agents/$agentId/edit",
-      params: { workspaceId, agentId: agent.id },
-    });
   return (
     <DetailPage back={{ ...back, label: agent.name }}>
       <DetailPageHeader
         inlineActions
         title="Settings"
-        meta={[agent.name]}
         actions={
-          <>
-            <IconButton label="Export" onClick={() => downloadAgentFile(agent)}>
-              <DownloadIcon />
-            </IconButton>
-            {agent.viewer.canEdit ? (
-              <IconButton label="Edit agent" onClick={edit} data-agent-edit="">
-                <PencilIcon />
-              </IconButton>
-            ) : null}
-          </>
+          <IconButton label="Export" onClick={() => downloadAgentFile(agent)}>
+            <DownloadIcon />
+          </IconButton>
         }
       />
       <DetailPageBody>
-        <DetailSection title="Instructions">
-          <Prose text={agent.instructions} empty="None. It works like an ordinary chat." />
-        </DetailSection>
+        <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <DetailSection title="Memory">
@@ -639,12 +1154,16 @@ export function AgentSettingsPage({
           <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
         </DetailSection>
         <DetailSection title="Who can use it">
-          <p className="m-0 text-sm text-fg">
-            {agentAudienceLabel(agent.visibility, {
-              workspaceName,
-              organizationName,
-            })}
-          </p>
+          {agent.viewer.canEdit ? (
+            <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          ) : (
+            <p className="m-0 text-sm text-fg">
+              {agentAudienceLabel(agent.visibility, {
+                workspaceName,
+                organizationName,
+              })}
+            </p>
+          )}
           {agent.visibility !== "private" ? (
             <EditAccessRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
           ) : null}
