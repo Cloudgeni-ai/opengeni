@@ -485,14 +485,18 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
 ```
 
-`status` prints the row, the processes a waiting move to Postgres is still
+`status` starts with the deployment's primary engine (Postgres when a
+process ran with `OPENGENI_ORCHESTRATOR=postgres` in the last 2 minutes) and
+whether the cutover marker exists, e.g. `primary: temporal · cutover marker:
+present`. It then prints the row, the processes a waiting move to Postgres is still
 waiting for, and what is left on the engine the workspace moves away from:
 Temporal sessions handing over and Temporal schedules (target `postgres`), or
 Postgres sessions, unprocessed turns, schedules and unfinished jobs (target
 `temporal`), with why a `moving` row has not settled. `move` refuses an id
 not found in the workspaces table and any move under a global Postgres
 primary; moving an unlisted workspace to Temporal changes nothing. Ids are
-case-insensitive. Usage errors exit 2, refusals and failures exit 1 with one
+case-insensitive. Usage errors exit 2 (a malformed id prints one line naming
+it, other mistakes the usage), refusals and failures exit 1 with one
 line on stderr; the script uses `OPENGENI_DB_SCHEMA` like the services.
 `status` always ends with the live processes by role (how many run the
 engine, how many run with `DRAIN=false`), their releases, and one line per

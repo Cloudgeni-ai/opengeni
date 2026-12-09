@@ -76,6 +76,7 @@ describe("orchestrator-workspace-engine", () => {
     const print = (line: string) => void lines.push(line);
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
     expect(lines).toEqual([
+      "primary: temporal · cutover marker: absent",
       "No workspace is listed: every workspace runs on the deployment's primary engine.",
       "processes (seen in the last 90 s): none registered",
     ]);
@@ -128,6 +129,7 @@ describe("orchestrator-workspace-engine", () => {
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
     expect(lines).toEqual([
+      "primary: temporal · cutover marker: absent",
       expect.stringContaining(`${workspaceId} engine=postgres state=moving effective=waiting`),
       "  waiting for 2 of 2 live processes to run the Postgres engine and read the move:",
       `    api ${api.processId} release=test drain=auto engine=running list never read`,
@@ -147,7 +149,7 @@ describe("orchestrator-workspace-engine", () => {
     }
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
-    expect(lines[1]).toBe(
+    expect(lines[2]).toBe(
       "  every live process has read the move; it takes effect at the next routing refresh (within 5 s)",
     );
     await deregisterOrchestratorProcess(db, dormant);
@@ -162,16 +164,27 @@ describe("orchestrator-workspace-engine", () => {
     ]);
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId.toUpperCase()], print);
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(4);
     // Under a deployment-wide Postgres primary the list is ignored: refuse.
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status"], print);
+    expect(lines[0]).toBe("primary: postgres · cutover marker: present");
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print),
     ).rejects.toThrow("This deployment runs Postgres as its primary engine");
     await shared!.admin.unsafe(
       `update ${shared!.schema}.orchestrator_cutover_marker set postgres_primary_seen_at = null`,
     );
+    // After a rollback the marker stays until `marker clear`.
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status"], print);
+    expect(lines[0]).toBe("primary: temporal · cutover marker: present");
+    // A malformed id is named in one line, not the whole usage.
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["status", "not-a-uuid"]),
+    ).rejects.toThrow(new UsageError("`not-a-uuid` is not a workspace id"));
     for (const argv of [
       [],
       ["move", "not-a-uuid", "postgres"],
@@ -206,10 +219,13 @@ describe("orchestrator-workspace-engine", () => {
     const help = run(["--help"]);
     expect(help.code).toBe(0);
     expect(help.stdout).toStartWith("usage:");
-    const usage = run(["move", "nope"]);
+    const usage = run(["move"]);
     expect(usage.code).toBe(2);
     expect(usage.stderr.trim()).toStartWith("usage:");
     expect(usage.stderr).not.toContain("    at ");
+    const malformed = run(["move", "nope", "postgres"]);
+    expect(malformed.code).toBe(2);
+    expect(malformed.stderr).toBe("`nope` is not a workspace id\n");
     const missing = run(["status"], "og_ws_script_missing");
     expect(missing.code).toBe(1);
     expect(missing.stderr.trim()).toBe(

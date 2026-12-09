@@ -50,10 +50,10 @@ const USAGE = `usage: orchestrator-workspace-engine.ts <command>
   marker clear                            remove the cutover marker after a rollback to Temporal`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** Wrong arguments: the usage, exit 2. */
+/** Wrong arguments: the usage, or one line naming the bad argument; exit 2. */
 export class UsageError extends Error {
-  constructor() {
-    super(USAGE);
+  constructor(message = USAGE) {
+    super(message);
   }
 }
 
@@ -72,7 +72,9 @@ export async function runWorkspaceEngineCommand(
     await clearMarker(db, print);
     return;
   }
-  if (workspaceId !== undefined && !UUID.test(workspaceId)) throw new UsageError();
+  if (workspaceId !== undefined && !UUID.test(workspaceId)) {
+    throw new UsageError(`\`${argument}\` is not a workspace id`);
+  }
   if (command === "move") {
     if (!workspaceId || (engine !== "postgres" && engine !== "temporal") || argv.length !== 3) {
       throw new UsageError();
@@ -81,7 +83,9 @@ export async function runWorkspaceEngineCommand(
     return;
   }
   if (command === "status" && argv.length <= 2) {
-    const { rows } = await listOrchestratorWorkspaceEngines(db);
+    const { rows, marker } = await listOrchestratorWorkspaceEngines(db);
+    const primary = (await orchestratorPostgresPrimarySeen(db, 120_000)) ? "postgres" : "temporal";
+    print(`primary: ${primary} · cutover marker: ${marker ? "present" : "absent"}`);
     const selected = workspaceId ? rows.filter((row) => row.workspaceId === workspaceId) : rows;
     if (selected.length === 0) {
       print(
@@ -320,7 +324,7 @@ if (import.meta.main) {
     await runWorkspaceEngineCommand(client.db, argv);
   } catch (error) {
     if (error instanceof UsageError) {
-      console.error(USAGE);
+      console.error(error.message);
       process.exitCode = 2;
     } else {
       const missing = /relation "([^"]+)" does not exist/.exec(rootMessage(error))?.[1];
