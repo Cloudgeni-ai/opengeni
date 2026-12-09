@@ -145,6 +145,39 @@ describe("Escape stops a running chat", () => {
     expect(spy.stops).toBe(1);
   });
 
+  test("a closed drawer left mounted and hidden does not block Escape", async () => {
+    const spy = { stops: 0, pauses: 0 };
+    mounted = await renderComponent(
+      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+    );
+    // The phone sidebar stays mounted as a hidden modal dialog.
+    const drawer = document.createElement("div");
+    drawer.setAttribute("hidden", "");
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    drawer.append(dialog);
+    document.body.append(drawer);
+    extraNodes.push(drawer);
+    await escape(textarea());
+    expect(spy.stops).toBe(1);
+  });
+
+  test("a chat shown inside a dialog still stops with Escape", async () => {
+    const spy = { stops: 0, pauses: 0 };
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    extraNodes.push(dialog);
+    mounted = await renderComponent(
+      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+    );
+    dialog.append(mounted.container);
+    await escape(textarea());
+    expect(spy.stops).toBe(1);
+  });
+
   test("Escape something else already handled does not stop", async () => {
     const spy = { stops: 0, pauses: 0 };
     mounted = await renderComponent(
