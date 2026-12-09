@@ -19,6 +19,7 @@ describe("turn runner lease cadence", () => {
       expect(
         () =>
           new PostgresTurnRunner({
+            turn: { workflowType: "sessionWorkflow", activityType: "runAgentTurn" },
             db: {} as never,
             taskQueue: "lease-cadence",
             activities: { runAgentTurn: async () => undefined },
