@@ -93,6 +93,8 @@ export type AgentRecord = {
   toolPermissions: unknown[];
   /** Skills listed on its page, as stored (1517). */
   skills: unknown[];
+  /** Its repositories as stored (1949); read them through the contract's schema. */
+  repositories: unknown[];
   /** The ready-made agent it was added from. */
   templateKey: string | null;
   currentRevision: number;
@@ -153,6 +155,7 @@ type AgentRow = {
   reasoning_effort?: string | null;
   tool_permissions?: unknown;
   skills?: unknown;
+  repositories?: unknown;
   template_key?: string | null;
   current_revision: number;
   origin: string;
@@ -196,6 +199,7 @@ function mapAgent(row: AgentRow, withContent: boolean): AgentRecord {
     reasoningEffort: row.reasoning_effort || null,
     toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
     skills: Array.isArray(row.skills) ? row.skills : [],
+    repositories: Array.isArray(row.repositories) ? row.repositories : [],
     templateKey: row.template_key ?? null,
     currentRevision: Number(row.current_revision),
     origin: row.origin as AgentOriginValue,
@@ -246,7 +250,7 @@ const AGENT_COLUMNS = sql.raw(`a.id::text as id, a.account_id::text as account_i
   a.workspace_id::text as workspace_id, a.visibility, a.owner_subject_id, a.name, a.description,
   a.avatar, a.memory_enabled, a.memory_collection_id::text as memory_collection_id,
   a.organization_access, a.edit_access, a.model, a.reasoning_effort, a.tool_permissions, a.skills,
-  a.template_key,
+  a.repositories, a.template_key,
   a.current_revision, a.origin, a.source_session_id::text as source_session_id,
   a.created_by_subject_id, a.version, a.created_at, a.updated_at`);
 
@@ -451,6 +455,8 @@ export type CreateAgentInput = {
   toolPermissions?: readonly unknown[];
   /** Skills listed on its page, already validated. */
   skills?: readonly unknown[];
+  /** Its repositories, already validated. */
+  repositories?: readonly unknown[];
   /** The ready-made agent it is added from. */
   templateKey?: string | null;
   origin: AgentOriginValue;
@@ -493,7 +499,7 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
     tx,
     sql`insert into agents (${sql.raw(input.id ? "id, " : "")}account_id, workspace_id, visibility,
         owner_subject_id, name, name_key, description, avatar, memory_enabled, organization_access,
-        edit_access, model, reasoning_effort, tool_permissions, skills, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
         current_revision, origin, source_session_id, created_by_subject_id)
       values (${input.id ? sql`${input.id}::uuid, ` : sql``}${home.accountId}::uuid,
         ${home.workspaceId}::uuid, ${input.visibility}, ${input.ownerSubjectId}, ${input.name},
@@ -504,13 +510,14 @@ async function insertAgentRows(tx: Database, home: AgentHome, input: CreateAgent
         ${input.editAccess ?? "creator_and_admins"},
         ${input.model ?? null}, ${input.reasoningEffort ?? null},
         ${JSON.stringify(input.toolPermissions ?? [])}::jsonb, ${JSON.stringify(input.skills ?? [])}::jsonb,
+        ${JSON.stringify(input.repositories ?? [])}::jsonb,
         ${input.templateKey ?? null}, 1,
         ${input.origin}, ${input.sourceSessionId}::uuid,
         ${input.createdBySubjectId})
       returning ${sql.raw(`id::text as id, account_id::text as account_id,
         workspace_id::text as workspace_id, visibility, owner_subject_id, name, description, avatar,
         memory_enabled, memory_collection_id::text as memory_collection_id, organization_access,
-        edit_access, model, reasoning_effort, tool_permissions, skills, template_key,
+        edit_access, model, reasoning_effort, tool_permissions, skills, repositories, template_key,
         current_revision, origin, source_session_id::text as source_session_id, created_by_subject_id, version,
         created_at, updated_at`)}`,
   );
@@ -587,6 +594,8 @@ export type AgentPatch = {
   toolPermissions?: readonly unknown[];
   /** Replaces the Skills list, already validated. */
   skills?: readonly unknown[];
+  /** Replaces its repositories, already validated. */
+  repositories?: readonly unknown[];
   /**
    * Anyone in the organization can use it. Written to the agent and, for the
    * previous release during the rollout, as `open` on every Slack
@@ -719,6 +728,7 @@ export async function updateAgent(
           reasoning_effort = ${reasoningEffort},
           tool_permissions = ${JSON.stringify(patch.toolPermissions ?? current.toolPermissions)}::jsonb,
           skills = ${JSON.stringify(patch.skills ?? current.skills)}::jsonb,
+          repositories = ${JSON.stringify(patch.repositories ?? current.repositories)}::jsonb,
           current_revision = ${nextRevision}::integer,
           version = version + 1,
           updated_at = now()

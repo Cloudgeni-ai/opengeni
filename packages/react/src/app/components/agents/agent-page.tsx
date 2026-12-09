@@ -50,9 +50,11 @@ import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog"
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { useAgentCostText } from "./agent-cost";
 import { AgentModel, agentModelSummary } from "./agent-model";
+import { agentRepositoriesShown } from "./agent-repositories";
 import {
   AgentCanUse,
   AgentMemoryEntries,
+  AgentRepositories,
   AgentSkills,
   AgentWhenItWorks,
   useAgentTriggerTasks,
@@ -435,26 +437,47 @@ export function AgentReadinessSection({
   );
 }
 
-/** The one ready-made agent this one works well with, by name; display only. */
-function useWorksWellWith(workspaceId: string, templateKey: string | null): string | null {
+/**
+ * What its ready-made template says about it: the one agent it works well
+ * with, by name (display only), and whether it works on repositories.
+ * Undefined while the templates are read.
+ */
+const NO_TEMPLATE_FACTS = { worksWellWith: null, repository: null } as const;
+
+function useTemplateFacts(
+  workspaceId: string,
+  templateKey: string | null,
+): { worksWellWith: string | null; repository: "required" | "optional" | null } | undefined {
   const { client } = useAppContext();
-  const [name, setName] = useState<string | null>(null);
+  const [facts, setFacts] = useState<{
+    key: string;
+    worksWellWith: string | null;
+    repository: "required" | "optional" | null;
+  } | null>(null);
   useEffect(() => {
-    setName(null);
     if (!templateKey) return;
     let live = true;
     client.listAgentTemplates(workspaceId).then(
       (list) => {
-        const partner = list.find((entry) => entry.key === templateKey)?.setup?.worksWellWith;
-        if (live && partner) setName(list.find((entry) => entry.key === partner)?.name ?? null);
+        const template = list.find((entry) => entry.key === templateKey);
+        const partner = template?.setup?.worksWellWith;
+        if (live)
+          setFacts({
+            key: templateKey,
+            worksWellWith: partner
+              ? (list.find((entry) => entry.key === partner)?.name ?? null)
+              : null,
+            repository: template?.setup?.repository ?? null,
+          });
       },
-      () => undefined,
+      () => live && setFacts({ key: templateKey, ...NO_TEMPLATE_FACTS }),
     );
     return () => {
       live = false;
     };
   }, [client, templateKey, workspaceId]);
-  return name;
+  if (!templateKey) return NO_TEMPLATE_FACTS;
+  return facts?.key === templateKey ? facts : undefined;
 }
 
 export function AgentPage({
@@ -476,24 +499,33 @@ export function AgentPage({
   /** Opens its setup page (Enable) to finish what is missing. */
   onFinishSetup?: ((agent: Agent) => void) | undefined;
 }) {
-  const { workspaces, accessContext } = useAppContext();
+  const { workspaces, accessContext, githubRepos } = useAppContext();
   const navigate = useNavigate();
   const toList = () =>
     void navigate({ to: "/workspaces/$workspaceId/agents", params: { workspaceId } });
-  const { agent, back, fallback } = useAgentOrFallback(workspaceId, agentId, "Agents", toList);
+  const { state, agent, back, fallback } = useAgentOrFallback(
+    workspaceId,
+    agentId,
+    "Agents",
+    toList,
+  );
   // What it cost, for people who may see Usage; read before the agent loads.
   const costText = useAgentCostText({ id: agentId }, workspaceId);
   const triggers = useAgentTriggerTasks(workspaceId, agentId);
   // The server's readiness check, unless the host passed its own.
   const checked = useAgentsReadiness(workspaceId, agent ? [agent] : undefined).get(agentId);
   const activity = useAgentsActivity(workspaceId, [agentId]).get(agentId);
-  const partner = useWorksWellWith(workspaceId, agent?.templateKey ?? null);
+  const templateFacts = useTemplateFacts(workspaceId, agent?.templateKey ?? null);
   // Only an agent with its own model needs the catalog, to name that model.
   const modelCatalog = useWorkspaceModelCatalog(agent?.model ? workspaceId : null);
   if (!agent) return <>{fallback}</>;
   const summary = readiness ?? (checked ? agentReadinessSummary(checked) : null);
   const items = readinessItems ?? (checked ? agentReadinessItems(checked) : undefined);
-  const partnerName = worksWellWith ?? partner;
+  const partnerName = worksWellWith ?? templateFacts?.worksWellWith ?? null;
+  const saved = (next: Agent) => {
+    state.set(next);
+    forgetSessionAgent(workspaceId, next.id);
+  };
   const workspace = workspaces.find((row) => row.id === agent.workspaceId);
   const organizationName = workspace
     ? orgName(workspace.accountId, accessContext.accountGrants)
@@ -605,6 +637,13 @@ export function AgentPage({
           tasks={triggers.tasks}
           setTasks={triggers.setTasks}
         />
+        {agentRepositoriesShown({
+          agent,
+          catalogSize: githubRepos?.length ?? 0,
+          templateRepository: templateFacts?.repository,
+        }) ? (
+          <AgentRepositories agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        ) : null}
         <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
       </DetailPageBody>
     </DetailPage>

@@ -67,6 +67,11 @@ export const agents = pgTable(
     toolPermissions: jsonb("tool_permissions").$type<unknown[]>().notNull().default([]),
     /** Skills listed on the agent page (1517): [{name}]. Display only. */
     skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+    /**
+     * The GitHub repositories every chat and run of it opens (1949):
+     * [{fullName, githubRepositoryId, githubInstallationId, defaultBranch}].
+     */
+    repositories: jsonb("repositories").$type<unknown[]>().notNull().default([]),
     /** The ready-made agent it was added from (1517). */
     templateKey: text("template_key"),
     currentRevision: integer("current_revision").notNull().default(1),

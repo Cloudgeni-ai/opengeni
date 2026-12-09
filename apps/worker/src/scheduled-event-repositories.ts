@@ -282,12 +282,14 @@ export async function attachScheduledEventRepositories(
 /**
  * Whether a recovered run's chat has its task's repositories plus only
  * repositories its events were about, as `scheduledEventRepositoryResources`
- * attaches them.
+ * attaches them, or its agent's own (docs/agents.md, "Repositories"), which
+ * every chat of the agent opens.
  */
 export function sessionResourcesMatchEventRun(input: {
   sessionResources: readonly unknown[];
   taskResources: readonly unknown[];
   eventRepositoryIds: ReadonlySet<number>;
+  agentRepositoryIds?: ReadonlySet<number>;
 }): boolean {
   const taskCount = input.taskResources.length;
   if (stableJson(input.sessionResources.slice(0, taskCount)) !== stableJson(input.taskResources)) {
@@ -300,7 +302,8 @@ export function sessionResourcesMatchEventRun(input: {
       ref.kind === "repository" &&
       ref.provider === "github" &&
       typeof ref.githubRepositoryId === "number" &&
-      input.eventRepositoryIds.has(ref.githubRepositoryId)
+      (input.eventRepositoryIds.has(ref.githubRepositoryId) ||
+        input.agentRepositoryIds?.has(ref.githubRepositoryId) === true)
     );
   });
 }

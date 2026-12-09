@@ -81,6 +81,8 @@ export type {
   AgentSlackIntroResponse,
   AgentSummary,
   AgentSkillRef,
+  AgentRepository,
+  AgentRepositoryInput,
   AgentTemplate,
   AgentTemplateTrigger,
   AgentToolPermission,

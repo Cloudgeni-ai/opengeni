@@ -552,7 +552,7 @@ function ReadyMadeAgents({
                 needs.length > 0
                   ? [
                       `Needs ${needs
-                        .map((need) => (need.key === "repository" ? "a repository" : need.label))
+                        .map((need) => (need.key === "repository" ? "repositories" : need.label))
                         .join(" and ")}`,
                     ]
                   : undefined

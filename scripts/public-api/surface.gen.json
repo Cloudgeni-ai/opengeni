@@ -12885,6 +12885,8 @@
         "$.origin": "ref(AgentOrigin)!",
         "$.ownerSubjectId": "string! null",
         "$.reasoningEffort": "ref(ReasoningEffort)! null",
+        "$.repositories": "array!",
+        "$.repositories[]": "ref(AgentRepository)",
         "$.revision": "integer!",
         "$.revisionCreatedAt": "string!",
         "$.revisionCreatedBySubjectId": "string! null",
@@ -13233,6 +13235,30 @@
         "$": "enum=[\"\\\"markdown\\\"\",\"\\\"opengeni\\\"\"]"
       }
     },
+    "AgentRepository": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.defaultBranch": "string!",
+        "$.fullName": "string!",
+        "$.githubInstallationId": "integer!",
+        "$.githubRepositoryId": "integer!"
+      }
+    },
+    "AgentRepositoryInput": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.defaultBranch": "string?",
+        "$.fullName": "string?",
+        "$.githubInstallationId": "integer!",
+        "$.githubRepositoryId": "integer!"
+      }
+    },
     "AgentResponse": {
       "io": [
         "output"
@@ -13378,6 +13404,8 @@
         "$.origin": "ref(AgentOrigin)!",
         "$.ownerSubjectId": "string! null",
         "$.reasoningEffort": "ref(ReasoningEffort)! null",
+        "$.repositories": "array!",
+        "$.repositories[]": "ref(AgentRepository)",
         "$.revision": "integer!",
         "$.skills": "array!",
         "$.skills[]": "ref(AgentSkillRef)",
@@ -18906,6 +18934,8 @@
         "$": "object",
         "$.editAccess": "ref(AgentEditAccess)?",
         "$.name": "string?",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.visibility": "ref(AgentVisibility)?"
       }
     },
@@ -18924,6 +18954,8 @@
         "$.model": "string? null",
         "$.name": "string!",
         "$.reasoningEffort": "ref(ReasoningEffort)? null",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.skills": "array?",
         "$.skills[]": "ref(AgentSkillRef)",
         "$.sourceSessionId": "string? null",
@@ -36633,6 +36665,8 @@
         "$.model": "string? null",
         "$.name": "string?",
         "$.reasoningEffort": "ref(ReasoningEffort)? null",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.skills": "array?",
         "$.skills[]": "ref(AgentSkillRef)",
         "$.toolPermissions": "array?",
@@ -40442,6 +40476,8 @@
       "AgentPromptModuleId": "type",
       "AgentReadinessListResponse": "type",
       "AgentRenderer": "type",
+      "AgentRepository": "type",
+      "AgentRepositoryInput": "type",
       "AgentResponse": "type",
       "AgentRevision": "type",
       "AgentSkillRef": "type",

@@ -15,6 +15,7 @@ import { scheduledTaskSessionTitle } from "./scheduled-task-title";
 export { scheduledTaskSessionTitle } from "./scheduled-task-title";
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
+  agentRepositoriesFrom,
   AUTOMATIC_SESSION_TITLE_FALLBACK,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
@@ -3316,6 +3317,20 @@ async function recoverBoundScheduledTaskDispatch(input: {
         ).map((repository) => repository.id)
       : [],
   );
+  // Every chat of an agent also opens the agent's own repositories.
+  const recoveredAgentRepositoryIds = new Set<number>(
+    task.agentConfig.agentId
+      ? agentRepositoriesFrom(
+          (
+            await getAgent(
+              input.db,
+              { accountId: task.accountId, workspaceId: task.workspaceId },
+              task.agentConfig.agentId,
+            )
+          )?.repositories ?? [],
+        ).map((repository) => repository.githubRepositoryId)
+      : [],
+  );
   let session: Awaited<ReturnType<typeof createSession>>;
   if (input.run.sessionId) {
     session = await requireSession(input.db, task.workspaceId, input.run.sessionId);
@@ -3612,6 +3627,7 @@ async function recoverBoundScheduledTaskDispatch(input: {
         sessionResources: session.resources,
         taskResources: task.agentConfig.resources,
         eventRepositoryIds: recoveredEventRepositoryIds,
+        agentRepositoryIds: recoveredAgentRepositoryIds,
       }) ||
       stableJson(session.tools) !== stableJson(input.acceptedExecution.resolvedTools) ||
       stableJson(session.firstPartyMcpTools) !==

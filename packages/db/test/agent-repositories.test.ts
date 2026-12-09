@@ -1,0 +1,104 @@
+import { describe, expect, test } from "bun:test";
+import type { ResourceRef, SessionRemovedRepository } from "@opengeni/contracts";
+import {
+  agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
+  agentRepositoryResource,
+  withAgentRepositoryResources,
+} from "../src/agent-session-repositories";
+import { agentTriggerRepositoryIds, eventInRepositories } from "../src/agent-trigger-repositories";
+
+const api = {
+  fullName: "acme/api",
+  githubRepositoryId: 11,
+  githubInstallationId: 7,
+  defaultBranch: "main",
+};
+const web = { ...api, fullName: "acme/web", githubRepositoryId: 12, defaultBranch: "trunk" };
+const allowed = new Set([agentRepositoryAllowKey(api), agentRepositoryAllowKey(web)]);
+
+describe("an agent's repositories in its chats", () => {
+  test("each binds like the repository picker: default branch and folder, best effort", () => {
+    expect(agentRepositoryResource(web)).toEqual({
+      kind: "repository",
+      uri: "https://github.com/acme/web.git",
+      ref: "trunk",
+      provider: "github",
+      mountPath: "repos/github.com/acme/web",
+      githubRepositoryId: 12,
+      githubInstallationId: 7,
+      optional: true,
+    });
+  });
+
+  test("stored entries this release can't read are skipped", () => {
+    expect(agentRepositoriesToAttach([api, { fullName: "x" }, null, "acme/web", api, web])).toEqual(
+      [api, web],
+    );
+  });
+
+  test("they come after the chat's own resources, all of them", () => {
+    const file: ResourceRef = { kind: "file", fileId: "f-1" } as ResourceRef;
+    expect(withAgentRepositoryResources([file], [api, web], allowed, [])).toEqual([
+      file,
+      agentRepositoryResource(api),
+      agentRepositoryResource(web),
+    ]);
+  });
+
+  test("one GitHub no longer shares, one the chat has, one removed and a taken folder are skipped", () => {
+    const own = { ...agentRepositoryResource(web), ref: "feature" };
+    const removed = [
+      { resource: { uri: "https://github.com/acme/api.git" } },
+    ] as unknown as SessionRemovedRepository[];
+    expect(withAgentRepositoryResources([own], [api, web], allowed, removed)).toEqual([own]);
+    expect(withAgentRepositoryResources([], [api, web], new Set(), [])).toEqual([]);
+    // Another installation's grant is not this one's.
+    expect(withAgentRepositoryResources([], [api], new Set(["8:11"]), [])).toEqual([]);
+    const folder: ResourceRef = {
+      ...agentRepositoryResource(web),
+      uri: "https://github.com/other/web.git",
+      mountPath: "repos/github.com/acme/web",
+    } as ResourceRef;
+    expect(withAgentRepositoryResources([folder], [web], allowed, [])).toEqual([folder]);
+  });
+});
+
+describe("which repositories an agent's GitHub trigger starts in", () => {
+  const repositoryEvent = (id: unknown) => ({ repository: { id, full_name: "acme/x" } });
+
+  test("an agent with repositories: only events about them, or about no repository", () => {
+    const ids = agentTriggerRepositoryIds("github", [api, web], []);
+    expect(ids && [...ids]).toEqual([11, 12]);
+    expect(eventInRepositories(repositoryEvent(11), ids!)).toBe(true);
+    expect(eventInRepositories(repositoryEvent(13), ids!)).toBe(false);
+    expect(eventInRepositories({}, ids!)).toBe(true);
+    expect(eventInRepositories({ repository: "acme/api" }, ids!)).toBe(true);
+  });
+
+  test("a trigger that names its own repositories keeps them; leaving some out still follows the agent", () => {
+    for (const op of ["equals", "in", "contains"] as const) {
+      expect(
+        agentTriggerRepositoryIds(
+          "github",
+          [api],
+          [{ field: "data.repository.full_name", op, value: "acme/web" }],
+        ),
+      ).toBeNull();
+    }
+    expect(
+      agentTriggerRepositoryIds(
+        "github",
+        [api],
+        [{ field: "data.repository.full_name", op: "not_in", value: ["acme/web"] }],
+      ),
+    ).not.toBeNull();
+  });
+
+  test("no repositories, another source or an agentless automation: unchanged", () => {
+    expect(agentTriggerRepositoryIds("github", [], [])).toBeNull();
+    expect(agentTriggerRepositoryIds("github", null, [])).toBeNull();
+    expect(agentTriggerRepositoryIds("slack", [api], [])).toBeNull();
+    expect(agentTriggerRepositoryIds("github", [{ fullName: "broken" }], [])).toBeNull();
+  });
+});

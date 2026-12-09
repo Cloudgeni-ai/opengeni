@@ -1,8 +1,10 @@
 /**
  * "Add trigger" on an agent's page (docs/agents.md, When it works): outcomes
  * first (an issue gets a label, a pull request opens, on a schedule, someone
- * mentions it), each saved like a suggested trigger; a schedule can open a
- * repository on each run. "Other events" opens the source picker, which comes from the source
+ * mentions it), each saved like a suggested trigger. Every run opens the
+ * agent's repositories (its Repositories), so a schedule asks for none; a
+ * GitHub trigger fires for them, or can be narrowed to some. "Other events"
+ * opens the source picker, which comes from the source
  * catalog (`agentTriggerOptions`): a schedule, the person's sources and every
  * kind they can still add. A kind not added yet shows its setup step right
  * here: Opengeni adds GitHub, Slack or This workspace in place, a webhook is
@@ -225,8 +227,6 @@ function AgentTriggerDialogBody({
     suggestion ? null : eventTriggers ? null : "schedule",
   );
   const [label, setLabel] = useState(AGENT_TRIGGER_DEFAULT_LABEL);
-  // The repository a scheduled run opens, `owner/name`; none opens none.
-  const [scheduleRepository, setScheduleRepository] = useState<string | null>(null);
   const outcomeSuggestion =
     outcome && outcome !== "schedule" && outcome !== "other"
       ? (agentTriggerOutcomeSuggestion(outcome, { agentName: agent.name, label }) ?? undefined)
@@ -350,7 +350,14 @@ function AgentTriggerDialogBody({
     (!trigger.sourceId && trigger.templateSource?.kind === "github");
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
-  // Chosen `owner/name`s; none covers every repository.
+  // The agent's own repositories: a GitHub trigger fires for these unless
+  // narrowed, and every run opens them. Without any, it fires for every one.
+  const agentRepositories = agent.repositories ?? [];
+  const narrowable =
+    agentRepositories.length > 0
+      ? agentRepositories.map((repo) => ({ id: repo.githubRepositoryId, fullName: repo.fullName }))
+      : repositories;
+  // Chosen `owner/name`s; none covers the agent's repositories, or every one.
   const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
     ...(startRepositories ?? []),
   ]);
@@ -473,19 +480,15 @@ function AgentTriggerDialogBody({
           agent,
           suggestion: activeSuggestion,
           draft: saved,
-          // A new chat per run opens the repository its event is about; a
-          // continued chat keeps the chosen ones open instead.
+          // Every new chat of the agent opens its repositories, and an event
+          // run also the one its event is about; a continued chat keeps the
+          // chosen ones open instead.
           resources:
             listensOnGitHub && chat.mode !== "new_session_per_run"
               ? repositories
                   .filter((repo) => chosenRepositories.includes(repo.fullName))
                   .map((repo) => gitHubRepositoryResource(repo, ""))
-              : // A schedule has no event to say which repository: each run opens the chosen one.
-                isSchedule && scheduleRepository
-                ? repositories
-                    .filter((repo) => repo.fullName === scheduleRepository)
-                    .map((repo) => gitHubRepositoryResource(repo, ""))
-                : [],
+              : [],
           sources: formSources ?? [],
           now,
           chat,
@@ -550,7 +553,7 @@ function AgentTriggerDialogBody({
         .replace(/\.$/u, "");
       return agentTriggerConfirmation({
         agentName: agent.name,
-        sentence: `${words}${scheduleRepository ? `, on ${scheduleRepository}` : ""}`,
+        sentence: words,
         outcome: "schedule",
       });
     }
@@ -582,7 +585,7 @@ function AgentTriggerDialogBody({
     });
   })();
   const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
-  // An outcome shows only what it needs (a repository for GitHub and a schedule);
+  // An outcome shows only what it needs (repositories for GitHub);
   // the note and chat choice stay on Other events and the full form.
   const advanced = outcome === null || outcome === "other";
 
@@ -763,26 +766,10 @@ function AgentTriggerDialogBody({
             />
           </Field>
         ) : null}
-        {picked && ready && isSchedule && repositories.length > 0 ? (
-          <Field label="Repository" optional hint="Each run opens it.">
-            <div data-agent-trigger-schedule-repository="" className="min-w-0">
-              <SelectMenu
-                options={[
-                  { value: "", label: "None" },
-                  ...repositories.map((repo) => ({ value: repo.fullName, label: repo.fullName })),
-                ]}
-                value={scheduleRepository ?? ""}
-                onValueChange={(next) => setScheduleRepository(next || null)}
-                variant={repositories.length > 8 ? "combobox" : "menu"}
-                searchPlaceholder="Search repositories"
-                className="max-w-full"
-              />
-            </div>
-          </Field>
-        ) : null}
-        {picked && ready && listensOnGitHub && repositories.length > 0 ? (
+        {picked && ready && listensOnGitHub && narrowable.length > 0 ? (
           <AgentTriggerRepositories
-            repositories={repositories}
+            repositories={narrowable}
+            ofAgent={agentRepositories.length > 0}
             value={chosenRepositories}
             onChange={setChosenRepositories}
             newChatPerRun={chat.mode === "new_session_per_run"}

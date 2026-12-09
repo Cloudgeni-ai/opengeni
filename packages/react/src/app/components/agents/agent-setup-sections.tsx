@@ -26,6 +26,7 @@ import { hasWorkspacePermission } from "../../lib/permissions";
 import { toast } from "../../lib/toast";
 import { usePersonName } from "../../lib/use-person-name";
 import { AgentCanUse as AgentCanUseSection } from "./agent-can-use";
+import { AgentRepositories as AgentRepositoriesSection } from "./agent-repositories";
 import { AgentSkills as AgentSkillsSection } from "./agent-skills";
 import {
   AgentTriggerDialog,
@@ -46,13 +47,10 @@ import {
 import {
   agentTriggerAccess,
   agentTriggerDetails,
-  agentTriggerGitHubShapeAnywhere,
   agentTriggerRunsAs,
   agentTriggerSentence,
   agentTriggerShapeOfTask,
-  agentTriggerShortWords,
 } from "./agent-trigger-words";
-import { AgentRepositories, type AgentRepositoriesTrigger } from "./agent-repositories";
 
 const VERSION_CONFLICT =
   "Someone else changed this agent. Reload to see their change, then try again.";
@@ -171,11 +169,7 @@ export function AgentWhenItWorks({
   const [sources, setSources] = useState<{ id: string; name: string; kind: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   // The light Add trigger dialog, blank or at one offer.
-  const [adding, setAdding] = useState<{
-    offer?: AgentTriggerOffer;
-    /** Start a GitHub trigger narrowed to this repository (`owner/name`). */
-    repository?: string;
-  } | null>(null);
+  const [adding, setAdding] = useState<{ offer?: AgentTriggerOffer } | null>(null);
   const viewer = {
     subjectId: accessContext.subjectId,
     canManage: hasWorkspacePermission(accessContext, workspaceId, "scheduled_tasks:manage"),
@@ -314,35 +308,6 @@ export function AgentWhenItWorks({
   // A shared agent already starts when someone asks it in Slack.
   const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
   const now = new Date();
-  // Its GitHub triggers in words, without the repositories each covers:
-  // every GitHub event of a trigger, or only the ones that reach one repository.
-  const repositoryTriggers: AgentRepositoriesTrigger[] = (tasks ?? []).flatMap((task) => {
-    const shape = agentTriggerShapeOfTask(task, sources);
-    if (!agentTriggerGitHubShapeAnywhere(shape)) return [];
-    const access = agentTriggerAccess(task, viewer);
-    return [
-      {
-        task,
-        short: (fullName) => {
-          const events = agentTriggerGitHubShapeAnywhere(shape, fullName);
-          return events ? agentTriggerShortWords(events) : "";
-        },
-        sentence: (fullName) => {
-          const events = agentTriggerGitHubShapeAnywhere(shape, fullName);
-          return events
-            ? agentTriggerSentence(t, events, {
-                agentName: agent.name,
-                now,
-                eventDescription,
-                githubMention,
-              })
-            : "";
-        },
-        // Whoever may remove a trigger may change where it works.
-        access: { canToggle: access.canToggle, canChange: access.canRemove, reason: access.reason },
-      },
-    ];
-  });
   return (
     <>
       <Section
@@ -471,7 +436,6 @@ export function AgentWhenItWorks({
             agent={agent}
             workspaceId={workspaceId}
             suggestion={adding?.offer?.suggestion}
-            repositories={adding?.repository ? [adding.repository] : undefined}
             open={adding !== null}
             onOpenChange={(open) => {
               if (!open) setAdding(null);
@@ -486,17 +450,6 @@ export function AgentWhenItWorks({
           />
         ) : null}
       </Section>
-      <AgentRepositories
-        workspaceId={workspaceId}
-        triggers={repositoryTriggers}
-        busy={busy}
-        canAdd={canAdd}
-        onSetOn={(task, on) => void setOn(task, on)}
-        onChanged={(task) =>
-          setTasks((list) => list?.map((row) => (row.id === task.id ? task : row)) ?? null)
-        }
-        onAddFor={(repository) => setAdding({ repository })}
-      />
     </>
   );
 }
@@ -748,6 +701,23 @@ export function AgentSkills(props: {
     <AgentSkillsSection
       {...props}
       onError={(error) => saveError("Couldn't change its Skills", error)}
+    />
+  );
+}
+
+/* ----------------------------------------------------------------------------
+   Repositories (agent-repositories.tsx).
+   -------------------------------------------------------------------------- */
+
+export function AgentRepositories(props: {
+  agent: Agent;
+  workspaceId: string;
+  onSaved: (agent: Agent) => void;
+}) {
+  return (
+    <AgentRepositoriesSection
+      {...props}
+      onError={(error) => saveError("Couldn't change its repositories", error)}
     />
   );
 }

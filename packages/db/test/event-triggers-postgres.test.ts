@@ -15,6 +15,7 @@ import {
   bootstrapWorkspace,
   bindGitHubInstallationRepositories,
   claimEventTriggerDispatch,
+  createAgent,
   createDb,
   createEventSource,
   createRecording,
@@ -776,6 +777,72 @@ describe("deliveries and matching", () => {
     await updateScheduledTask(client.db, space.workspaceId, oldest.id, { status: "paused" });
     const third = await deliver(space, source.id, [event("comment.created")]);
     expect(third.matchedTaskIds).toContain(newer.id);
+  });
+
+  test("an agent's GitHub trigger starts in the agent's repositories unless it names its own", async () => {
+    const space = await workspace();
+    const { source } = await createEventSource(client.db, {
+      accountId: space.accountId,
+      workspaceId: space.workspaceId,
+      createdBySubjectId: space.subjectId,
+      kind: "github",
+      name: "GitHub",
+      ownerSubjectId: null,
+      visibility: "workspace",
+      externalKey: `installation:${crypto.randomUUID()}`,
+    });
+    const agent = async (name: string, repositories: unknown[]) =>
+      (
+        await createAgent(client.db, space, {
+          visibility: "workspace",
+          ownerSubjectId: null,
+          name,
+          description: "",
+          avatar: null,
+          instructions: "",
+          firstMessage: "",
+          memoryEnabled: false,
+          origin: "app",
+          sourceSessionId: null,
+          createdBySubjectId: space.subjectId,
+          maxPerWorkspace: 500,
+          repositories,
+        })
+      ).agent;
+    const api = {
+      fullName: "acme/api",
+      githubRepositoryId: 11,
+      githubInstallationId: 7,
+      defaultBranch: "main",
+    };
+    const scanner = await task(space, { agentId: (await agent("Scanner", [api])).id });
+    // Narrowed to a repository of its own, saved before agents had any.
+    const narrowed = await task(space, { agentId: (await agent("Narrowed", [api])).id });
+    const anywhere = await task(space, { agentId: (await agent("Anywhere", [])).id });
+    for (const [automation, conditions] of [
+      [scanner, []],
+      [
+        narrowed,
+        [{ field: "data.repository.full_name", op: "equals" as const, value: "acme/web" }],
+      ],
+      [anywhere, []],
+    ] as const) {
+      await setScheduledTaskEvents(client.db, {
+        ...space,
+        taskId: automation.id,
+        triggers: [{ sourceId: source.id, ...everything, conditions: [...conditions] }],
+      });
+    }
+    const about = (id: number, fullName: string) =>
+      event("pull_request.opened", { data: { repository: { id, full_name: fullName } } });
+    // The test matcher ignores conditions, so only the agent's repositories hold one back.
+    const inWeb = await deliver(space, source.id, [about(12, "acme/web")]);
+    expect([...inWeb.matchedTaskIds].sort()).toEqual([narrowed.id, anywhere.id].sort());
+    const inApi = await deliver(space, source.id, [about(11, "acme/api")]);
+    expect([...inApi.matchedTaskIds].sort()).toEqual([scanner.id, narrowed.id, anywhere.id].sort());
+    // An event about no repository is never held back.
+    const general = await deliver(space, source.id, [event("installation.created")]);
+    expect(general.matchedTaskIds).toContain(scanner.id);
   });
 
   test("the run-per-agent rule is per event and per owner, and passes over a held-back automation", async () => {

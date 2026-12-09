@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   Agent,
+  AgentRepository,
   AgentSummary,
   AgentTemplate,
   AppTemplate,
@@ -25,6 +26,10 @@ import {
   agentTriggerRunsAs,
   agentTriggerSaveError,
 } from "@opengeni/react/app/components/agents/agent-trigger-dialog";
+import {
+  AgentRepositoryPicker,
+  agentRepositoriesRequest,
+} from "@opengeni/react/app/components/agents/agent-repositories";
 import {
   chosenAppPackage,
   type ChosenAppPackage,
@@ -235,6 +240,8 @@ function AgentEnable({
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [justOn, setJustOn] = useState(false);
   const [firstSessionId, setFirstSessionId] = useState<string | null>(null);
+  // The repositories chosen here; until then, the added agent's own.
+  const [chosenRepositories, setChosenRepositories] = useState<AgentRepository[] | null>(null);
 
   const { templateKey, triggerName: setupTriggerName } = subject;
   useEffect(() => {
@@ -317,6 +324,9 @@ function AgentEnable({
     template?.suggestedTriggers.find((entry) => entry.name === triggerName) ?? null;
   const agent = data?.agent ?? null;
   const on = justOn || data?.trigger.kind === "on";
+  const repositoryNeed = template?.setup?.repository ?? null;
+  const repositories = chosenRepositories ?? agent?.repositories ?? [];
+  const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
   const triggersUnknown = data?.trigger.kind === "unknown";
   const blocker =
@@ -332,6 +342,11 @@ function AgentEnable({
             added: agent !== null,
             triggerFound: suggestion !== null,
             subjectName: name,
+            // A trigger set up before agents had repositories is resumed as it was.
+            repositoriesMissing:
+              repositoryNeed === "required" &&
+              repositories.length === 0 &&
+              data?.trigger.kind !== "paused",
           });
 
   const openAgent = (id: string) =>
@@ -344,13 +359,25 @@ function AgentEnable({
       to: "/workspaces/$workspaceId/sessions/$sessionId",
       params: { workspaceId, sessionId },
     });
+  /** The agent, added with the repositories chosen here, or saved with them. */
   const ensureAgent = async (): Promise<Agent> => {
-    if (agent) return agent;
-    const created = await client.createAgentFromTemplate(workspaceId, subject.templateKey, {
-      editAccess: "everyone",
-    });
-    setData((current) => (current ? { ...current, agent: created } : current));
-    return created;
+    const ids = (list: readonly AgentRepository[]) =>
+      list.map((repo) => repo.githubRepositoryId).join(",");
+    if (agent && ids(repositories) === ids(agent.repositories ?? [])) return agent;
+    const saved = agent
+      ? await client.updateAgent(workspaceId, agent.id, {
+          expectedVersion: agent.version,
+          repositories: agentRepositoriesRequest(repositories),
+        })
+      : await client.createAgentFromTemplate(workspaceId, subject.templateKey, {
+          editAccess: "everyone",
+          ...(repositories.length > 0
+            ? { repositories: agentRepositoriesRequest(repositories) }
+            : {}),
+        });
+    setData((current) => (current ? { ...current, agent: saved } : current));
+    setChosenRepositories(null);
+    return saved;
   };
   // After a new trigger is on: it says hello on its own, in an ordinary chat.
   // Turning a paused one back on doesn't repeat the hello.
@@ -388,7 +415,7 @@ function AgentEnable({
         workspaceId,
         agent: target,
         suggestion,
-        githubConnected: githubConnectedOf(context.githubStatus?.status),
+        githubConnected,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: new Date(),
       });
@@ -484,7 +511,22 @@ function AgentEnable({
               : null)
         }
         onRetry={reload}
-        repository={template?.setup?.repository ?? null}
+        repository={repositoryNeed}
+        repositories={{
+          picker:
+            githubConnected && (context.githubRepos?.length ?? 0) + repositories.length > 0 ? (
+              <AgentRepositoryPicker
+                value={repositories}
+                onChange={setChosenRepositories}
+                disabled={busy || agent?.viewer.canEdit === false}
+              />
+            ) : null,
+          note: !githubConnected
+            ? "Connect GitHub to choose them."
+            : (context.githubRepos?.length ?? 0) + repositories.length === 0
+              ? "GitHub shares no repositories with Opengeni yet."
+              : "Every chat and run opens them.",
+        }}
         facts={facts}
         wontDoWithoutAsking={template?.setup?.wontDoWithoutAsking ?? []}
         worksWellWith={

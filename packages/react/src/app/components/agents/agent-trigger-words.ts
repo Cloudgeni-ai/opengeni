@@ -136,7 +136,7 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
   const types = [...listen.eventTypes].sort();
   const has = (type: string) => types.includes(type);
   const repositories = conditionValue(listen.conditions, AGENT_TRIGGER_REPOSITORY_FIELD);
-  // The repositories it leaves out (the agent page's Repositories turns it off there).
+  // The repositories it leaves out (saved before agents had repositories of their own).
   const leftOut = listen.conditions
     .filter(
       (condition) =>
@@ -274,77 +274,6 @@ export function repositoryConditionValues(condition: Condition): string[] {
   return (Array.isArray(raw) ? raw : [raw]).filter(
     (entry): entry is string => typeof entry === "string",
   );
-}
-
-/**
- * Whether a condition lets an event from this repository (`owner/name`)
- * through, with the server's meaning of every operator (`eventConditionHolds`
- * in core's event-triggers/matching.ts): a GitHub event always names its
- * repository, values are compared exactly as saved, and `contains` ignores
- * case.
- */
-export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
-  if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
-  const named = repositoryConditionValues(condition).includes(fullName);
-  switch (condition.op) {
-    case "exists":
-      return true;
-    case "not_exists":
-      return false;
-    case "equals":
-    case "in":
-      return named;
-    case "not_equals":
-    case "not_in":
-      return !named;
-    case "contains":
-      return (
-        typeof condition.value === "string" &&
-        fullName.toLowerCase().includes(condition.value.toLowerCase())
-      );
-    default:
-      return true;
-  }
-}
-
-/**
- * A trigger's GitHub events without their repository conditions: what starts
- * it, wherever. Only the events that get through for `fullName`, when given.
- * Null when it listens to nothing on GitHub (there).
- */
-export function agentTriggerGitHubShapeAnywhere(
-  shape: AgentTriggerShape,
-  fullName?: string,
-): AgentTriggerShape | null {
-  const listens = shape.listens
-    .filter(
-      (listen) =>
-        listen.sourceKind === "github" &&
-        (fullName === undefined ||
-          listen.conditions.every((condition) => repositoryConditionHolds(condition, fullName))),
-    )
-    .map((listen) => ({
-      ...listen,
-      conditions: listen.conditions.filter(
-        (condition) => condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD,
-      ),
-    }));
-  return listens.length > 0 ? { schedule: null, listens, repositories: [] } : null;
-}
-
-/** A trigger's GitHub events in a word or two, for a repository's row: "mentions", "pull requests". */
-export function agentTriggerShortWords(shape: AgentTriggerShape): string {
-  const labels = shape.listens
-    .filter((listen) => listen.sourceKind === "github")
-    .map((listen) => {
-      const types = listen.eventTypes;
-      if (waitsForGitHubMention(listen.conditions)) return "mentions";
-      if (types.every((type) => type.startsWith("pull_request."))) return "pull requests";
-      if (types.every((type) => type === "issues.labeled")) return "labelled issues";
-      if (types.every((type) => type.startsWith("issues."))) return "issues";
-      return "other events";
-    });
-  return [...new Set(labels)].join(", ");
 }
 
 /* ----------------------------------------------------------------------------

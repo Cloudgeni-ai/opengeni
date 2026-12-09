@@ -470,6 +470,60 @@ while the chat is its owner's Only me chat: shared chats with it (including
 chats of an agent later made Only me) continue as plain chats. An Only me
 agent needs Only me chats enabled in the organization to be used.
 
+### Repositories
+
+An agent can have GitHub repositories of its own (`agents.repositories`,
+migration 1949, a jsonb list defaulting to empty, so the column add is
+rolling-safe and old agents have none). They are chosen once on the agent,
+and every chat of the agent opens all of them: chats people start with it,
+scheduled and event runs of its triggers, Slack chats and delegated chats. A
+job that spans several repositories needs one trigger, not one per
+repository.
+
+- API: `repositories` on create, template add and `PATCH /agents/:id` (which
+  replaces the list) takes `{ githubRepositoryId, githubInstallationId }`
+  items, at most 10 (`AGENT_REPOSITORIES_MAX`; each one is cloned when a chat
+  starts, so the list stays small enough for a quick start). Agents return
+  them as `{ fullName, githubRepositoryId, githubInstallationId,
+  defaultBranch }`. A new one must be in the workspace's GitHub connection
+  (`listWorkspaceGitHubRepositories`) and is stored with GitHub's own name,
+  ids and default branch; a client's name or branch is ignored. One the agent
+  already has is kept as stored even when the connection no longer lists it,
+  so an unrelated change never fails on it. Otherwise the save is refused
+  (422) naming the missing ones (`apps/api/src/agent-repositories.ts`).
+- Chats: when a chat is created bound to the agent, the agent's repositories
+  are added after the chat's own resources in the same transaction
+  (`agent-session-repositories.ts`), each as the repository picker binds one
+  (default branch, default folder, `optional`, so one that can no longer
+  clone leaves the chat going). Only those the workspace's GitHub allowlist
+  offers now through the installation saved with them are added, with the
+  same installation authority check the attach uses. One the chat already has
+  (any ref), one a parent chat removed, and one whose folder another resource
+  uses are skipped. Someone can still remove one from a chat.
+- GitHub triggers: a GitHub trigger of an agent with repositories that names
+  no repositories itself (no `equals`, `in` or `contains` condition on
+  `data.repository.full_name`) starts only for events about one of them, by
+  GitHub repository id (`agent-trigger-repositories.ts`, in
+  `queueMatchingEvents`); an event about no repository is never held back. A
+  trigger that names its own keeps them, and an agent without repositories
+  starts in every repository, as before. The event's own repository is still
+  checked out as above.
+- Schedules ask for no repository; the run's chat opens the agent's. The
+  worker's recovery check accepts a run chat that also holds the agent's
+  repositories (`sessionResourcesMatchEventRun`).
+- Older data: nothing is migrated. A schedule saved with a repository keeps
+  opening it (plus the agent's), and a trigger narrowed with `equals`, `in`
+  or `not_in` keeps its condition; an agent without repositories behaves
+  exactly as before.
+
+In the app, the agent page's **Repositories** section (`agent-repositories.tsx`,
+after Starts when) lists them, one row each with a remove button, and an add
+picker over the repositories the workspace's GitHub shares; each change saves
+at once. It shows when the agent has repositories, or when the viewer may edit
+it, GitHub shares some and it is either made from scratch or a ready-made one
+whose template sets `setup.repository`. The agent form has the same picker
+(before Starts when), and Enable has a **Repositories** row.
+
 ### Memory
 
 One switch, "Remember across chats" (`memoryEnabled`). On: the agent has its
@@ -636,20 +690,23 @@ whole.
   workspace makes **Connect GitHub** the one action (Connected tools), and
   any other kind (Gmail's mailbox to connect or pick, an MCP server to pick)
   makes **Add <source>** the one action (the Add a source page). A GitHub
-  trigger's **Repositories** (`agent-trigger-repositories.tsx`) are all the
-  GitHub connection reaches (the default) or the ones chosen, saved as a
-  `data.repository.full_name` condition (`equals` or `in`, at most 50) on
-  each GitHub trigger; an automation with a new chat per run keeps no
-  repository, and one that continues a chat keeps the chosen ones. The condition
+  trigger's **Repositories** (`agent-trigger-repositories.tsx`) are the
+  agent's own [repositories](#repositories) (the default; for an agent without
+  any, all the GitHub connection reaches) or some of them, chosen to narrow it,
+  saved as a `data.repository.full_name` condition (`equals` or `in`, at most
+  50) on each GitHub trigger; an automation with a new chat per run keeps no
+  repository, and one that continues a chat keeps the chosen ones. A trigger
+  on a schedule asks for no repository: its runs open the agent's. The condition
   names the repository, so it stops matching once the repository is renamed
   or transferred (choose it again then). Each new-chat run of an agent's trigger
-  checks out the repositories its GitHub events are about (at most 5): the
+  also checks out the repositories its GitHub events are about (at most 5): the
   worker attaches each, after the chat is admitted and before its first turn,
   only when one of the workspace's own GitHub App installations offers it in
   the allowlist, through the ordinary attach (`attachSessionRepositoryResource`),
   which checks the allowlist again. Other automations keep only the
   repositories they were saved with, and so does an agent's trigger that has
-  a repository of its own. The worker asks GitHub, through the allowlisted
+  a repository of its own (a schedule saved with one before agents had
+  repositories keeps opening it). The worker asks GitHub, through the allowlisted
   installation, to resolve the event's `owner/name` and attaches it only when
   GitHub's id is the allowlisted one, with GitHub's name and default branch
   (event data can come from a test event), as the scheduler, so a repository
@@ -803,62 +860,16 @@ it: `GET /github/app` returns it as `mentionHandle` (`@<slug>`, also in
 platform deployments, where `appSlug` stays null), and a mention trigger reads
 "When someone mentions @opengeni-ai on a pull request", with "and says
 “<agent name>”" when the trigger also needs the name. Without it (an older
-server) the wording names the agent or the product, as before. Once an agent
-has a GitHub trigger, its page's **Repositories** section
-(`agent-repositories.tsx`, model in `agent-repository-setup.ts`) lists each
-repository the workspace's GitHub App installations share (the catalog the
-trigger dialog chooses from) under an **All repositories** row. A repository
-the App wasn't given isn't listed, because its events never reach the
-workspace; **Change repositories** opens the GitHub connection on Connected
-tools. A _shared_ trigger is a GitHub trigger not narrowed to chosen
-repositories: it covers them all. Each row's cog opens its setup in place.
-All repositories: each shared trigger with its on/off switch (the same pause
-and resume as When it works) and **Reset every repository to default**. One
-repository: each shared trigger with a switch, where off leaves that
-repository out of it, saved on the trigger as a
-`data.repository.full_name` `not_in` condition on each of its GitHub events
-(at most 50 names; a repository counts as left out only when every GitHub
-event of the trigger excludes it); then the triggers narrowed to chosen
-repositories that include this one, each with **Open**; **Reset to default**,
-which puts the repository back into every shared trigger the viewer may
-change, including one that excludes it from only some of its events; and
-**Add trigger**, which opens the Add trigger dialog with this repository
-already chosen. The dialog's **Open full form** carries the chosen
-repositories in history state (`agentTriggerFullFormState`, beside the note
-and chat choice, never in the address), and the form narrows each GitHub
-trigger to them when it comes onto GitHub
-(`agentTriggerStartRepositoryEvents`): the condition shows on the trigger, one
-removed there stays removed, and a trigger that already names repositories
-keeps its own. Changing a trigger's source clears its conditions, so one
-switched away from GitHub and back, or moved to another GitHub source, is
-narrowed again. A change touches one repository only: it is added to or
-removed from the exclusion list that holds it, in place, so each GitHub event
-keeps the other repositories it excludes and no list outgrows 50 names
-(`agentTriggerEventsWith`; a full list gets a second one beside it). Saved
-values are matched exactly, as the server compares them, and the ones a change
-doesn't name are kept as they are (`repositoryConditionValues`): tidying a
-saved name with a stray space would start excluding a repository it never
-excluded. The trigger's sentence names only saved values that can be a
-repository's name, so it never says "except in" a repository the server
-still fires in. The
-change is applied to the trigger as freshly read from the server, not as the
-page loaded it, so a change made meanwhile in another tab to a different
-repository is kept. A trigger that was narrowed to chosen repositories
-meanwhile is no longer shared, so it is not changed: leaving a repository out
-of it could exclude the only one it covers. The row shows it as it is now and
-the person is asked to try again. Reset passes over such a trigger, and over
-one whose save fails, and still puts the repository back into the rest; a
-failure is reported once the others are done. The update itself is still a whole-trigger replacement
-with no revision check, so two saves in the same instant can still lose one.
-The save sends the triggers alone, never the run policy, because the server
-keeps an absent field and sending `once` again would re-arm a run-once
-trigger that already ran. Reset is offered only when the viewer may change a
-trigger it would touch. Nothing is stored beyond the triggers: whoever may remove a trigger may
-change where it works. A repository that is left out
-somewhere or has a trigger of its own shows a dot and what starts it there
-("Mentions only", "Off", or "Some events off" when only part of a trigger
-leaves it out); one that follows All repositories shows nothing.
-The trigger's own sentence says "except in acme/infra". Ready-made agents
+server) the wording names the agent or the product, as before. A ready-made
+agent whose template sets `setup.repository` works on code: it is set up with
+its [repositories](#repositories) (`required` means at least one), and its
+page shows the **Repositories** section. An older release's page had a
+per-repository matrix that left a repository out of each shared GitHub
+trigger with a `data.repository.full_name` `not_in` condition; it is gone,
+because a job now names the agent's repositories once instead of excluding
+them trigger by trigger. A trigger saved that way keeps its condition, the
+server still honours it, its sentence still says "except in acme/infra", and
+the full automation form edits it. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 
@@ -913,8 +924,13 @@ a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>
    created it with runtime EXECUTE withheld for one release and 1679 grants
    it. The route answers `unavailable`, and the page copies the link
    instead, only when there is nobody it may ask (no admin, or another
-   scope). A repository row shows
-   when its trigger needs one; it is picked when the trigger is turned on.
+   scope). A **Repositories** row shows when the template sets
+   `setup.repository`, marked Required or Optional: a multi-select of the
+   repositories the workspace's GitHub shares, saved on the agent when it is
+   added (or changed on it later). Turn on is blocked with "Choose at least
+   one repository." while a required one has none (after the permission
+   reasons); resuming a paused trigger an older setup added is never blocked
+   by it.
    A Get started setup can require a connection its agent template doesn't
    (the Linear setup requires Linear); that is client-side only
    (`withRequiredProviders` in `apps/web/src/components/enable/enable-subject.ts`),
@@ -984,7 +1000,8 @@ either; it is logged and counted (`opengeni_agent_setup_readiness_unchecked_tota
 ### Keep setup simple
 
 An item's required steps are only its own connections, and a repository
-where it truly needs one. Another agent or setup is never a required step;
+where it truly needs one (at least one of the agent's repositories). Another
+agent or setup is never a required step;
 `setup.worksWellWith` names at most one, for display. A hand-off in an
 agent's Instructions works without the other agent ("If there is a PR
 reviewer agent here, it may review; if there isn't, just open the pull
@@ -1089,7 +1106,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
 - Agent page: **Chat** (`/sessions?agent=<id>`), **Export** (an `.agent.json`
   file with its name, icon, description, Instructions and Memory switch; no
   ids, chats, Memory contents or Slack; an older file's First message joins
-  the Instructions on import), then **Instructions**, **Starts when**, **Can
+  the Instructions on import), then **Instructions**, **Starts when**, **Repositories**, **Can
   use**, **Learns**, **Who can use it** and **Skills** (see above), and its
   chats (Yours / Everyone's). Who can use it ends with one row per linked
   Slack workspace with no switch: "Ask in Slack: `@Opengeni <Name>`" and
@@ -1109,7 +1126,9 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   older server or on an error it shows nothing. Insights > Usage also groups
   and filters by **Agent** (see insights-raw-usage-api.md).
 - Form: icon, name, what it helps with, Instructions, **Remember across
-  chats** (a switch, on for a new agent), **Starts when** (new agents only:
+  chats** (a switch, on for a new agent), **Repositories** (shown when the
+  workspace's GitHub shares any; see [Repositories](#repositories)), **Starts
+  when** (new agents only:
   the common triggers as switches, all off; those switched on are added after
   the agent is created, and any that need setup are named in the success
   message) and who can use it: Only me, people
@@ -1133,7 +1152,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
 - Agent chats show the agent's icon and name beside the title and a source
   line such as "Started in Slack by Kari". **Make this an agent** in the chat
   header's ⋯ menu opens a new agent prefilled from the chat's name, icon,
-  description and instructions.
+  description, instructions and its GitHub repositories.
 
 ## Release plan
 

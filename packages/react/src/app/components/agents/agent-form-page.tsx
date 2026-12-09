@@ -9,12 +9,15 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_SOFT_LIMIT,
   AGENT_NAME_MAX_LENGTH,
+  AGENT_REPOSITORIES_MAX,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
   slackAgentOpenDisclosure,
   type Agent,
+  type AgentRepository,
   type AgentVisibility,
   type CommonAgentTrigger,
+  type ResourceRef,
   type UpdateAgentRequest,
 } from "@opengeni/contracts";
 import type { SessionAvatar as SessionAvatarValue } from "@opengeni/sdk";
@@ -58,6 +61,8 @@ import {
   availableCommonTriggers,
   mentionHint,
 } from "./agent-trigger-model";
+import { AgentRepositoriesField, agentRepositoriesRequest } from "./agent-repositories";
+import { repositoryNameOf } from "./agent-trigger-words";
 
 /** Who can use it stays with whoever made the agent and admins. */
 const SHARING_MANAGERS_ONLY = "Only whoever made it, or a workspace admin, can change this.";
@@ -76,6 +81,8 @@ export type AgentFormValues = {
   instructions: string;
   memoryEnabled: boolean;
   visibility: AgentVisibility;
+  /** The repositories every chat and run of it opens. */
+  repositories: AgentRepository[];
 };
 
 const EMPTY: AgentFormValues = {
@@ -86,6 +93,7 @@ const EMPTY: AgentFormValues = {
   // New agents remember by default; an existing agent keeps its own setting.
   memoryEnabled: true,
   visibility: "workspace",
+  repositories: [],
 };
 
 /** A blank new agent starts from short working rules instead of an empty box. */
@@ -148,7 +156,33 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
   )
     change.memoryEnabled = values.memoryEnabled;
   if (values.visibility !== agent.visibility) change.visibility = values.visibility;
+  const repositoryIds = (list: readonly AgentRepository[]) =>
+    list.map((repo) => repo.githubRepositoryId).join(",");
+  if (repositoryIds(values.repositories) !== repositoryIds(agent.repositories ?? []))
+    change.repositories = agentRepositoriesRequest(values.repositories);
   return change;
+}
+
+/** A chat's GitHub repositories, as a new agent made from it keeps them. */
+export function agentRepositoriesOfResources(resources: readonly ResourceRef[]): AgentRepository[] {
+  const out: AgentRepository[] = [];
+  for (const resource of resources) {
+    if (
+      resource.kind !== "repository" ||
+      resource.githubRepositoryId === undefined ||
+      resource.githubInstallationId === undefined ||
+      out.some((repo) => repo.githubRepositoryId === resource.githubRepositoryId)
+    ) {
+      continue;
+    }
+    out.push({
+      fullName: repositoryNameOf(resource),
+      githubRepositoryId: resource.githubRepositoryId,
+      githubInstallationId: resource.githubInstallationId,
+      defaultBranch: resource.ref,
+    });
+  }
+  return out.slice(0, AGENT_REPOSITORIES_MAX);
 }
 
 function optionalError<K extends keyof FormErrors>(
@@ -210,6 +244,9 @@ function AgentForm({
   const [instructions, setInstructions] = useState(initial.instructions);
   const [memoryEnabled, setMemoryEnabled] = useState(initial.memoryEnabled);
   const [visibility, setVisibility] = useState<AgentVisibility>(initial.visibility);
+  const [repositories, setRepositories] = useState<AgentRepository[]>(initial.repositories);
+  // Offered when GitHub shares repositories with Opengeni, or it already has some.
+  const showRepositories = (context.githubRepos?.length ?? 0) > 0 || repositories.length > 0;
   // New agents: the common triggers it can use, each off until picked.
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const commonTriggers = agent
@@ -264,6 +301,7 @@ function AgentForm({
     instructions,
     memoryEnabled,
     visibility,
+    repositories,
   });
 
   function validate(): boolean {
@@ -303,6 +341,7 @@ function AgentForm({
         memoryEnabled: current.memoryEnabled,
         sourceSessionId: sourceSessionId ?? null,
         toolPermissions: [...NEW_AGENT_DEFAULT_TOOL_PERMISSIONS],
+        repositories: agentRepositoriesRequest(current.repositories),
       });
       onSaved(created, await addPickedTriggers(created));
       return true;
@@ -470,6 +509,9 @@ function AgentForm({
             />
           }
         />
+        {showRepositories ? (
+          <AgentRepositoriesField value={repositories} onChange={setRepositories} />
+        ) : null}
         {commonTriggers.length > 0 ? (
           <Field label="Starts when" group>
             <div data-agent-form-triggers="">
@@ -590,6 +632,8 @@ export function NewAgentPage({
           instructions: session.instructions?.trim() ?? "",
           // Shared like the chat, so an Only me chat makes an Only me agent.
           visibility: session.tenancy?.visibility === "private" ? "private" : "workspace",
+          // The GitHub repositories the chat has open.
+          repositories: agentRepositoriesOfResources(session.resources ?? []),
         });
       },
       // The chat may be gone; start from an empty form rather than block.
@@ -689,6 +733,7 @@ export function EditAgentPage({ workspaceId, agentId }: { workspaceId: string; a
         instructions: agent.instructions,
         memoryEnabled: agent.memory.enabled,
         visibility: agent.visibility,
+        repositories: [...(agent.repositories ?? [])],
       }}
       onClose={close}
       onSaved={(saved) => {

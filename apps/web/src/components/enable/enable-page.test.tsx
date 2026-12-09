@@ -88,7 +88,9 @@ const client = {
   getAgent: mock(async () => agent),
   listScheduledTasks: mock(async () => tasks),
   resumeScheduledTask: mock(async () => ({})),
-  createAgentFromTemplate: mock(async () => agent),
+  createAgentFromTemplate: mock(
+    async (_workspaceId: string, _key: string, _request: Record<string, unknown>) => agent,
+  ),
   createSession: mock(async () => ({ id: "session-1" })),
   getGitHubApp: mock(async () => ({ status: "unbound", configured: true, linkUrl: null })),
   requestSetupConnection: mock(async () => ({ status: "requested", adminsAsked: 2 })),
@@ -153,7 +155,16 @@ afterAll(() => {
   );
 });
 
+const repo = (id: number, fullName: string) => ({
+  id,
+  installationId: 9,
+  fullName,
+  cloneUrl: `https://github.com/${fullName}.git`,
+  defaultBranch: "main",
+});
+
 beforeEach(() => {
+  context.githubRepos = [repo(1, "acme/api"), repo(2, "acme/web"), repo(3, "acme/docs")];
   readiness = readinessOf([]);
   agents = [];
   tasks = [];
@@ -192,6 +203,24 @@ function turnOnButton(container: HTMLElement): HTMLButtonElement {
   const button = container.querySelector<HTMLButtonElement>("[data-enable-turn-on]");
   if (!button) throw new Error("no Turn on");
   return button;
+}
+
+/** Chooses repositories in Enable's Repositories row. */
+async function chooseRepositories(container: HTMLElement, names: string[]) {
+  for (const name of names) {
+    const add = container.querySelector<HTMLElement>(
+      "[data-enable-repository] [aria-label='Add a repository']",
+    );
+    if (!add) throw new Error("no repository picker");
+    await act(async () => add.click());
+    await settle();
+    const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((entry) =>
+      entry.textContent?.includes(name),
+    );
+    if (!option) throw new Error(`no option ${name}`);
+    await act(async () => option.click());
+    await settle();
+  }
 }
 
 function row(container: HTMLElement, provider: string): HTMLElement {
@@ -360,6 +389,7 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   readiness = readinessOf([connection({ connected: true })]);
   const { container, root } = await render();
   expect(container.textContent).toContain("1 of 1 required connected");
+  await chooseRepositories(container, ["acme/web", "acme/api"]);
   expect(turnOnButton(container).disabled).toBe(false);
   await act(async () => {
     turnOnButton(container).click();
@@ -367,6 +397,10 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   await settle();
   expect(client.createAgentFromTemplate).toHaveBeenCalledWith("workspace-a", "dependency-updater", {
     editAccess: "everyone",
+    repositories: [
+      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web" },
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" },
+    ],
   });
   expect(addTrigger).toHaveBeenCalledTimes(1);
   expect(client.createSession).toHaveBeenCalledWith("workspace-a", {
@@ -385,6 +419,20 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
     initialMessage: "Open this week's upgrade pull request now.",
   });
   expect(navigations.at(-1)).toMatchObject({ params: { sessionId: "session-1" } });
+  root.unmount();
+});
+
+test("a required Repositories row: Turn on waits for at least one, and says why", async () => {
+  readiness = readinessOf([connection({ connected: true })]);
+  const { container, root } = await render();
+  const repositories = container.querySelector<HTMLElement>("[data-enable-repository]")!;
+  expect(repositories.textContent).toContain("Repositories");
+  expect(repositories.textContent).toContain("Required");
+  expect(turnOnButton(container).disabled).toBe(true);
+  expect(container.textContent).toContain("Choose at least one repository.");
+  await chooseRepositories(container, ["acme/docs"]);
+  expect(turnOnButton(container).disabled).toBe(false);
+  expect(container.textContent).not.toContain("Choose at least one repository.");
   root.unmount();
 });
 
