@@ -145,6 +145,7 @@ export * from "./domain/native-mcp-connection-admission";
 export * from "./domain/skill-imports";
 export * from "./domain/skill-search";
 export * from "./domain/github-skill-source";
+export * from "./domain/public-skill-sources";
 export * from "./domain/encryption-key";
 export * from "./domain/vaults";
 export * from "./domain/credential-profiles";

@@ -363,6 +363,37 @@ export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN",
 ];
 
+/** Operator switches for outbound requests to hosts the operator did not
+ * configure (both default on in @opengeni/config): public Skill search and
+ * import (skills.sh, api.github.com), read by the API and the workers, and the
+ * API's image fetches for the console (image proxy, sidebar link icons, custom
+ * MCP server icons). valueEnv passthroughs emitted only when set, so an unset
+ * deploy env leaves the defaults. See docs/deployment.md "Outbound lookups". */
+export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+  "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+];
+
+/** Profiles without Terraform deploy reviewed Helm values files and never
+ * render runtime.env, so they forward a set outbound-fetch switch as a Helm
+ * `config.` value instead. The value is normalized to `true`/`false` (the
+ * spellings @opengeni/config accepts) so the generated command stays a plain
+ * literal; anything else stops the plan instead of reaching the boot check. */
+function outboundFetchHelmValueArgs(env: Record<string, string | undefined>): string {
+  let args = "";
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === "") continue;
+    const normalized = raw.trim().toLowerCase();
+    let value: "true" | "false";
+    if (["true", "1", "yes", "y", "on"].includes(normalized)) value = "true";
+    else if (["false", "0", "no", "n", "off"].includes(normalized)) value = "false";
+    else throw new Error(`${key} must be true or false, got ${JSON.stringify(raw)}`);
+    args += ` --set-string config.${key}=${value}`;
+  }
+  return args;
+}
+
 /** A Bedrock-only deployment needs no OpenAI key; one that sets it still passes it. */
 function openAiKeyRequired(env: Record<string, string | undefined>): boolean {
   if (env.OPENGENI_OPENAI_API_KEY || !env.OPENGENI_BEDROCK_REGION) return true;
@@ -2074,6 +2105,7 @@ function deployCommands(
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const drainUpgradeCommand =
       `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values} ` +
       `${HELM_APPLICATION_DRAIN_ARGS} --wait --timeout 10m`;
@@ -2090,7 +2122,7 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   if (contract.profile === "local-kubernetes") {
@@ -2101,6 +2133,7 @@ function deployCommands(
     const sandboxValueArgs = opensandbox
       ? " --set-string config.OPENGENI_SANDBOX_BACKEND=opensandbox --set-string config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local"
       : "";
+    const outboundValueArgs = outboundFetchHelmValueArgs(env);
     const namespace = contract.runtime.namespace ?? "opengeni-local";
     const release = contract.runtime.releaseName;
     const values = helmValuesFile ?? "deploy/helm/opengeni/values.local-kubernetes.example.yaml";
@@ -2125,7 +2158,7 @@ function deployCommands(
         drainUpgradeCommand,
         env,
       }),
-      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs} --wait --timeout 15m`,
+      `helm upgrade --install ${release} deploy/helm/opengeni --namespace ${namespace} --values ${values}${sandboxValueArgs}${outboundValueArgs} --wait --timeout 15m`,
     ];
   }
   const commands: string[] = [
@@ -3129,6 +3162,9 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of BEDROCK_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
 

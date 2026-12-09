@@ -2684,6 +2684,19 @@ const SettingsSchema = z.object({
    * it are still refused for any repository that isn't public.
    */
   skillImportGithubToken: z.string().min(1).optional(),
+  // Whether people and agents may search and import public Skills: the
+  // skills.sh search, and Skill preview, install and repository sync, which
+  // read skills.sh and api.github.com. Off, the API and worker never contact
+  // either host and those requests are refused; Skills uploaded directly and
+  // the built-in library are unaffected.
+  publicSkillSourcesEnabled: EnvBoolean.default(true),
+  // Whether the API may fetch images from hosts outside the deployment for the
+  // console: the image proxy (pictures a chat links to, logos, site icons),
+  // the icon of a link in the sidebar, and the icon a custom MCP server
+  // advertises. Off, the API never makes those requests and the console shows
+  // its own fallback; the browser still loads images only from the origins
+  // its Content-Security-Policy lists.
+  remoteImageFetchEnabled: EnvBoolean.default(true),
   signupChallengeEnabled: EnvBoolean.default(false),
   /**
    * Email sign-in also requires the signup challenge (credential stuffing).
@@ -7570,6 +7583,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
     skillImportGithubToken: optional("OPENGENI_SKILL_IMPORT_GITHUB_TOKEN"),
+    publicSkillSourcesEnabled: optional("OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED"),
+    remoteImageFetchEnabled: optional("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED"),
     signupChallengeEnabled: optional("OPENGENI_SIGNUP_CHALLENGE_ENABLED"),
     signInChallengeEnabled: optional("OPENGENI_SIGN_IN_CHALLENGE_ENABLED"),
     signupChallengeSiteKey: optional("OPENGENI_SIGNUP_CHALLENGE_SITE_KEY"),

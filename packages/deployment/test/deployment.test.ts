@@ -17,6 +17,7 @@ import {
   preflightChecksFor,
   requiredRuntimeEnvVars,
   SANDBOX_REQUIRED_ENV,
+  OUTBOUND_FETCH_PASSTHROUGH_ENV,
   SANDBOX_LIFECYCLE_PASSTHROUGH_ENV,
   SANDBOX_SURFACING_PASSTHROUGH_ENV,
   WORKSPACE_CONTROL_PASSTHROUGH_ENV,
@@ -1907,6 +1908,57 @@ describe("deployment contract", () => {
     expect(absent.runtimeEnv).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED=");
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED");
+  });
+
+  test("renders the public Skill source and remote image switches only when configured", () => {
+    expect(OUTBOUND_FETCH_PASSTHROUGH_ENV).toEqual([
+      "OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED",
+      "OPENGENI_REMOTE_IMAGE_FETCH_ENABLED",
+    ]);
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "false",
+      OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "false",
+    });
+    expect(configured.runtimeEnv).toContain("OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false");
+    expect(configured.runtimeEnv).toContain("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
+  });
+
+  test("forwards the public Skill source and remote image switches in the non-Terraform Kubernetes plans", () => {
+    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
+      const contract = deploymentProfiles[profileId];
+      const finalHelm = (env: Record<string, string | undefined>) => {
+        const commands = stackPlanFor(contract, "none", env).deployCommands.filter((command) =>
+          command.startsWith("helm upgrade --install"),
+        );
+        return commands[commands.length - 1] ?? "";
+      };
+      const configured = finalHelm({
+        OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "false",
+        OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "Off",
+      });
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false",
+      );
+      expect(configured).toContain("--set-string config.OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false");
+      const absent = finalHelm({});
+      for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+        expect(absent).not.toContain(`config.${key}`);
+      }
+      expect(() =>
+        stackPlanFor(contract, "none", { OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "maybe; rm -rf /" }),
+      ).toThrow("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED must be true or false");
+    }
   });
 
   test("renders the session usage limits producer flag only when configured", () => {

@@ -488,6 +488,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     rigVerificationLeaseOwnershipEnabled: false,
     sandboxLazyProvisionEnabled: false,
     sandboxSelfhostedEnabled: false,
+    publicSkillSourcesEnabled: true,
+    remoteImageFetchEnabled: true,
     delegatedSignInAppActionChangesEnabled: false,
     // Mirror production: command duration is unbounded; control probes remain short.
     sandboxSelfhostedExecTimeoutMs: 0,

@@ -210,6 +210,16 @@ config:
   OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED: "false"
   # See docs/deployment.md.
   OPENGENI_BILLING_MODE: disabled
+  # OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED (default "true", unset here): set
+  # "false" so the API and workers never contact skills.sh or api.github.com
+  # for public Skill search, preview, import or repository sync. Skills
+  # uploaded directly and the built-in library still work.
+  # OPENGENI_REMOTE_IMAGE_FETCH_ENABLED (default "true", unset here): set
+  # "false" so the API never fetches an image from another host for the
+  # console (the image proxy, sidebar link icons, custom MCP server icons).
+  # The console shows its own fallback; the browser still loads images only
+  # from the origins its Content-Security-Policy lists.
+  # See docs/deployment.md "Outbound lookups".
   # OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING (default "true", unset here): with
   # credit billing active, hosted web search and OpenAI hosted image generation
   # cost credit on turns whose model Opengeni pays for. Set "false" to restore

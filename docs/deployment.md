@@ -2683,6 +2683,9 @@ token, which an `<img>` cannot send, so it fetches a short-lived signed ticket
 from `GET /v1/image-proxy/ticket` and appends it to proxy URLs; tickets are
 signed with a key derived from the Better Auth secret (or the delegation or
 integration state secret), and without one the ticket route answers 404.
+A deployment that allows no requests to hosts it did not configure turns the
+proxy off with `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false`; see
+[Outbound lookups](#outbound-lookups).
 
 Stock chat visualizations make no third-party browser request: their
 stylesheet and helper libraries (Floating UI and Lucide, at versions pinned in
@@ -4927,6 +4930,81 @@ machine for themselves; a machine for the whole workspace needs
 Client SDKs surface the machine dashboard and enrollment flow through the
 `@opengeni/react/machines` subpath, and target a session at a specific machine
 with `CreateSessionRequest.targetSandboxId` (plus an optional `workingDir`).
+
+## Outbound lookups
+
+Apart from the services you configure (model providers, connectors, the
+sandbox backend, object storage, email, billing, analytics), the API and the
+workers make these requests to hosts you did not configure by default. Each
+has a switch, so a deployment with a closed egress list can turn them off
+instead of leaving them to fail:
+
+| Lookup | Host | When | Turn off with |
+| --- | --- | --- | --- |
+| Public Skill search | `skills.sh` | A person browses or searches Skills in Capabilities, an agent calls `skill_search` with scope `all` or `catalog`, or a client calls `GET /v1/workspaces/:workspaceId/skills/search` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
+| Public Skill preview, import and repository sync | `api.github.com`, `skills.sh` | A person previews or installs a Skill from a URL, a Plugin with a Skill component is previewed or installed, an agent calls `skill_install` with a URL, or an outside agent calls `skills_sync` with `direction: "repository"` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
+| Images for the console | Any public HTTPS host | The console shows an image from outside its allowed origins through `GET /v1/image-proxy` (a picture a chat links to, a model or Plugin logo, a connector's site icon), shows the icon of a link someone added to the sidebar, or stores the icon a custom MCP server advertises when it is connected | `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` |
+
+Both switches default to `true`, are validated at boot, and need no migration
+or restart order: set them in the chart's `config:` map (or the deploy
+environment, which every generated stack plan passes through: the Terraform
+profiles into `runtime.env`, `local-kubernetes` and `single-node-kubernetes` as
+Helm `config.` values) and roll the API and the workers.
+
+With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
+`api.github.com` is contacted for Skills, by the API or by a worker:
+
+- The search, preview and install routes answer `404` with "Public Skill
+  search and import are turned off on this deployment", as does previewing or
+  installing a Plugin that has a Skill component.
+- `/v1/config/client` reports `publicSkillSources: false`, and the web app
+  hides the skills.sh catalog, the "From a URL" import and the Skill choice
+  in the import dialog.
+- The agent tool `skill_search` still searches installed Skills and says that
+  public search is off (with scope `catalog`, which skips installed Skills, it
+  says no search ran and points to scope `installed`); `skill_install` refuses a URL and still installs a
+  built-in library entry (`library:<id>`); `skills_sync` refuses
+  `direction: "repository"` and still uploads and pulls.
+- Skills written or uploaded directly, the built-in library, and Skills already
+  installed keep working. An installed Skill that came from a public source
+  stays installed; updating it from its source is refused, and the web app
+  does not offer that update.
+- `OPENGENI_SKILL_IMPORT_GITHUB_TOKEN` is then unused.
+
+With `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` the API fetches no image from
+another host:
+
+- `GET /v1/image-proxy` answers `404` without fetching, and so does the
+  sidebar link icon route. `/v1/config/client` reports `remoteImageFetch:
+  false`, and the web app then does not ask for those images at all.
+- The console's Content-Security-Policy is unchanged, so the browser does not
+  load those images from their own hosts either: nobody contacts the image's
+  host. A picture a chat links to shows as its alternative text, a logo falls
+  back to the monogram, and a sidebar link keeps its default icon. Images from
+  object storage, uploaded files, generated images and the catalog's stored
+  logos are served by the deployment itself and are unaffected.
+- A console page served without the web server's content-hosting settings
+  (the Vite dev server, a static host) has no image proxy and no such policy,
+  so the web app enforces it itself: it loads only same-origin, inline
+  (`data:`/`blob:`) and API-origin images and shows the same fallbacks for the
+  rest.
+- A custom MCP server's icon is stored only when the server sent it inline (a
+  `data:` URI); an icon it names by URL is not requested.
+
+The proxy exists so the console can keep a strict image policy (exact origins
+only) and still show such images: the API fetches them with no cookies or
+referrer, refuses private addresses, and serves them inert. Turning it off
+removes the images, not the protection.
+
+Other requests to fixed public hosts are described where their feature is:
+the [breached-password check](#breached-password-check)
+(`api.pwnedpasswords.com`, `OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK`),
+[desktop app distribution](#desktop-app-distribution) (the newest desktop
+release on the `OPENGENI_AGENT_RELEASES_BASE_URL` host, unless
+`OPENGENI_DESKTOP_STABLE_VERSION` pins one), the Connected Machine agent
+release check on the same host, and the catalog import job's logo downloads
+(off by default, `catalogImport.skipLogos`). A Plugin manifest, a custom MCP
+server and an API integration are fetched from the address the person enters.
 
 ## Security Boundary
 

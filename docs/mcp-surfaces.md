@@ -235,7 +235,9 @@ connection's access setting; none adds authority.
   limit (about 60 an hour) is per server address and shared by everyone on
   it, so folders past that are listed as skipped (sync a folder URL, or
   upload). Private repositories are synced with `upload` from a local
-  checkout; self-hosted servers need outbound access to `api.github.com`.
+  checkout; self-hosted servers need outbound access to `api.github.com`,
+  and one that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` refuses
+  `direction: "repository"` and says to upload instead.
 - **Rate limits.** Each connection (or personal key) may make 120 calls in a
   burst refilling at 2 per second, and 20 `delegate` calls refilling at one
   per 30 seconds (chats started through the generic action tools count only

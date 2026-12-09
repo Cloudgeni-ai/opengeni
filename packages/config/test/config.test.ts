@@ -116,6 +116,32 @@ describe("API use of connected subscriptions", () => {
   });
 });
 
+describe("public Skill sources and remote image settings", () => {
+  const NAMES = {
+    OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "publicSkillSourcesEnabled",
+    OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "remoteImageFetchEnabled",
+  } as const;
+
+  test("both stay on unless the operator turns them off", () => {
+    const defaults = withEnv({}, () => getSettings());
+    for (const key of Object.values(NAMES)) expect(defaults[key]).toBe(true);
+    for (const [name, key] of Object.entries(NAMES) as Array<
+      [keyof typeof NAMES, (typeof NAMES)[keyof typeof NAMES]]
+    >) {
+      const off = withEnv({ [name]: "false" }, () => getSettings());
+      expect(off[key]).toBe(false);
+      // Each switch is independent of the other.
+      for (const other of Object.values(NAMES)) if (other !== key) expect(off[other]).toBe(true);
+    }
+  });
+
+  test("a value that is not a boolean stops the boot", () => {
+    for (const name of Object.keys(NAMES)) {
+      expect(() => withEnv({ [name]: "sometimes" }, () => getSettings())).toThrow();
+    }
+  });
+});
+
 describe("recording transcription settings", () => {
   const endpoint = "https://speech.example.cognitiveservices.azure.com";
 

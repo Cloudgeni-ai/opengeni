@@ -3687,6 +3687,11 @@ Workspace-authorized `GET /v1/workspaces/:workspaceId/skills/search?q=...` uses 
 unauthenticated skills.sh adapter: no Vercel account, linking or key required.
 The undocumented upstream compatibility endpoint's failures remain visible and
 retryable, never empty results.
+A deployment that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` never
+contacts skills.sh or GitHub for Skills: the gate is in the two source clients
+(`packages/core/src/domain/public-skill-sources.ts`), so the routes, Plugin
+Skill components, the agent Skill tools and `skills_sync` all refuse with the
+same reason. See [Outbound lookups](deployment.md#outbound-lookups).
 
 Embeds use `OpenGeniClient.searchPublicSkills`, `SkillDiscovery` from
 `@opengeni/react/connect`, and `@opengeni/react/connect.css`. Hosts supply queries

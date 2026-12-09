@@ -25098,6 +25098,15 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     browserExtension: z
       .object({ name: primitives.string, installUrl: z.string().url() })
       .optional(),
+    // Whether this deployment offers public Skill search and import
+    // (skills.sh and GitHub). False when the operator turned it off; absent
+    // on older servers: clients then treat it as available.
+    publicSkillSources: primitives.optionalBoolean,
+    // Whether the API fetches images from other hosts for the console (the
+    // image proxy and sidebar link icons). False when the operator turned it
+    // off: clients show their own fallback instead of asking. Absent on older
+    // servers: clients then treat it as available.
+    remoteImageFetch: primitives.optionalBoolean,
     defaultModel: primitives.string,
     // Legacy parsers require a nonempty list. If models is empty, this contains
     // only the explicitly unavailable legacyModelFallback hint, not admission.
