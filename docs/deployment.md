@@ -4422,6 +4422,48 @@ without Opengeni metadata (another product sharing the Stripe account) and
 Opengeni sessions for an account this deployment does not hold (another
 Opengeni deployment sharing the account) are acknowledged and ignored.
 
+### Sandbox backend and the Modal box image
+
+Two chart defaults name services outside your cluster. Set both deliberately:
+
+- `config.OPENGENI_SANDBOX_BACKEND` defaults to `modal`, a hosted sandbox
+  provider. It needs `OPENGENI_MODAL_TOKEN_ID` and
+  `OPENGENI_MODAL_TOKEN_SECRET`, and agent sandboxes then run in that Modal
+  account, outside the cluster. For sandboxes inside the cluster set
+  `opensandbox` and install the
+  [OpenSandbox provider](#optional-opensandbox-kubernetes-provider), or use
+  [Opengeni compute](compute-backend.md) on hosts that can run microVMs. `none`
+  runs no sandbox (several example values files and deployment profiles use it
+  for smoke tests), and `selfhosted` makes
+  [Connected Machines](#connected-machines) the compute.
+- `desktop.imageRef` defaults to a public, digest-pinned image built from
+  `docker/desktop.Dockerfile`, in a registry the Opengeni project runs (the
+  chart's `values.yaml` has the exact reference). The chart only copies the
+  value into
+  `OPENGENI_MODAL_IMAGE_REF`. No pod in the cluster runs or pulls this image.
+  Modal pulls it, for every Modal sandbox it creates, whether or not
+  `OPENGENI_SANDBOX_DESKTOP_ENABLED` is on. With any other sandbox backend the
+  value is unused.
+
+To pull the Modal box from your own registry, copy the image by digest and pin
+the copy:
+
+```bash
+SOURCE="<desktop.imageRef from the chart's values.yaml>"   # registry/opengeni-desktop@sha256:...
+MIRROR="registry.example.com/opengeni-desktop"
+
+skopeo copy --all --preserve-digests "docker://$SOURCE" "docker://$MIRROR:pinned"
+skopeo inspect --format '{{.Digest}}' "docker://$MIRROR:pinned"   # the same sha256
+```
+
+Any tool that copies by digest works. Then set `desktop.imageRef` to
+`registry.example.com/opengeni-desktop@sha256:<digest>`.
+For a private registry, also set `OPENGENI_MODAL_IMAGE_REGISTRY_SECRET` to the
+name of a Modal Secret holding `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`.
+Repeat the copy when you upgrade the chart: each chart version pins the box
+built from its own source, and a new pin applies to newly created sandboxes
+only.
+
 ### Optional OpenSandbox Kubernetes provider
 
 OpenSandbox is an additive provisioned backend; production Modal behavior and
@@ -4694,6 +4736,92 @@ Then select it per session with an explicit tool reference such as
 Enterprise token or other provider credential into this server; it is a
 registry-docs endpoint only.
 
+## Document embeddings
+
+Knowledge indexing, semantic Knowledge search and tool-search ranking send text
+to one embeddings endpoint. Knowledge-drop curation
+(`OPENGENI_DOCUMENT_CURATION_*`) sends the start of a dropped document to a chat
+model at the same address with the same credential, unless it has its own.
+
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER` defaults to `openai`, which means any
+OpenAI-compatible embeddings API. Requests are not sent without a configured
+credential, but Opengeni does not verify that a key belongs to the selected
+endpoint before sending text. The first matching rule selects both:
+
+1. `OPENGENI_DOCUMENT_EMBEDDING_AUTH=deployment_identity`: the Azure OpenAI
+   resource in `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`, signed in to as the
+   deployment's own Microsoft Entra identity. Without that identity or the
+   base URL, embeddings are unavailable and no other key is tried.
+2. `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` or
+   `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL` is set. The key is the embedding key,
+   else the OpenAI key (`OPENGENI_OPENAI_API_KEY` or `OPENAI_API_KEY`), else the
+   Azure OpenAI key. The address is the embedding base URL, else the OpenAI
+   base URL (`OPENGENI_OPENAI_BASE_URL` or `OPENAI_BASE_URL`), else
+   `OPENGENI_AZURE_OPENAI_BASE_URL`, else OpenAI's public API.
+3. `OPENGENI_OPENAI_PROVIDER=azure`: the Azure OpenAI resource configured for
+   chat (`OPENGENI_AZURE_OPENAI_BASE_URL`, or the endpoint and chat deployment),
+   with its API key or static token. A keyless chat sign-in
+   (`OPENGENI_AZURE_OPENAI_AUTH_MODE` set to `managed_identity`,
+   `workload_identity` or `deployment_identity`) does not sign embedding
+   requests, so with neither a key nor a static token embeddings are
+   unavailable and nothing is sent; use rule 1 to embed as the deployment's
+   identity.
+4. Otherwise the OpenAI key and base URL; OpenAI's public API when there is no
+   base URL.
+
+A key without a base URL means OpenAI's public API
+(`https://api.openai.com/v1`). That includes `OPENGENI_DOCUMENT_EMBEDDING_API_KEY`
+set on its own beside an Azure OpenAI chat resource configured by endpoint and
+deployment. For Azure OpenAI or a gateway, always set
+`OPENGENI_DOCUMENT_EMBEDDING_BASE_URL` together with the key. An `OPENAI_API_KEY`
+in the API or worker environment counts as an OpenAI credential.
+
+What three common self-hosted setups do:
+
+| Setup | Where text goes | What you see |
+| --- | --- | --- |
+| No embedding key, no OpenAI key, and Azure OpenAI is not the built-in provider (models come from console connections, subscriptions or another provider) | Nowhere. The request is refused before a client exists. | The control worker logs once after start: `Knowledge indexing is idle: no document embedding credential is configured`, with the settings to set. Index jobs stay queued. Knowledge search answers with `searchMode: "keyword"` and `fallbackReason: "provider_unavailable"`; tool search ranks by keywords. |
+| Azure OpenAI is the built-in chat provider (`OPENGENI_OPENAI_PROVIDER=azure`), signed in with a key or static token, and there are no embedding settings | Your Azure OpenAI resource, at the chat address. It can work only when that address is the `/openai/v1` URL and the resource has a deployment named like `OPENGENI_DOCUMENT_EMBEDDING_MODEL`. Otherwise Azure refuses the request, because the chat deployment does not embed. With a keyless chat sign-in (`OPENGENI_AZURE_OPENAI_AUTH_MODE`) nothing is sent, as in the first row. | The control worker logs the endpoint once (`Knowledge text is embedded by a remote provider`). A refusal shows as repeated `knowledge_index_embedding_failed` warnings with the HTTP status, and search falls back to keywords. |
+| A private OpenAI-compatible gateway | The gateway, when it is `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL` (with `OPENGENI_DOCUMENT_EMBEDDING_API_KEY`), or when it is the deployment's OpenAI base URL and key. It must serve `POST /embeddings` for the configured model and accept the `dimensions` parameter. | The same endpoint log line. |
+
+The endpoint log line carries the address without credentials or a query
+string. Neither state appears in `/readyz` or the console: a deployment without
+embeddings is healthy and Knowledge keeps working by keyword.
+
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` computes placeholder
+vectors in process and sends nothing. It is for tests and offline development
+and does not rank by meaning.
+
+### Azure OpenAI embeddings
+
+Create an embedding deployment (for example `text-embedding-3-large`) on the
+Azure OpenAI resource and set, on the API and both workers:
+
+```dotenv
+OPENGENI_DOCUMENT_EMBEDDING_BASE_URL=https://RESOURCE.openai.azure.com/openai/v1
+OPENGENI_DOCUMENT_EMBEDDING_MODEL=YOUR_EMBEDDING_DEPLOYMENT_NAME
+OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS=3072
+```
+
+The model is the Azure **deployment name**. The dimensions must be a size the
+deployed model returns (3072 is the default and the size of
+`text-embedding-3-large`).
+
+Then choose one sign-in:
+
+- **Key.** Put `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` in the runtime Secret.
+- **The deployment's own identity**, for a resource with key sign-in turned
+  off. Set `OPENGENI_DOCUMENT_EMBEDDING_AUTH=deployment_identity` and give the
+  pods the standard Azure identity variables: `AZURE_TENANT_ID` and
+  `AZURE_CLIENT_ID` with `AZURE_FEDERATED_TOKEN_FILE` (AKS workload identity
+  sets all three) or `AZURE_CLIENT_SECRET` (an app registration). The identity
+  needs the **Cognitive Services OpenAI User** role on the resource. Requests
+  carry a cached Entra token and no key. Curation inherits the token only when
+  it uses the same base URL. The keyless Azure OpenAI notes in
+  [model providers](model-providers.md) cover mounting the projected token. The
+  chat provider's `OPENGENI_AZURE_OPENAI_AUTH_MODE` is a separate setting and
+  does not sign embedding requests.
+
 ## Connected Machines
 
 A Connected Machine is a user-owned computer (a laptop, workstation, or server,
@@ -4933,9 +5061,14 @@ install script and the per-deploy agent binary at auth-exempt paths
 matches the running control plane (the per-SHA binary baked into the API image),
 and the served script defaults enrollment to that same public origin. A configured
 `OPENGENI_API_URL` still overrides it, so this works with no dependency on an
-external CDN. A public release archive is the fallback for other OS/arch assets
+external CDN. See [the deployment's own address](#the-deployments-own-address)
+for which origin that is. A public release archive is the fallback for other OS/arch assets
 and the self-update channel. Route these paths (and an optional `get.<domain>`
-host) to the `api` service in the ingress.
+host) to the `api` service in the ingress. Without `OPENGENI_PUBLIC_BASE_URL`, a
+script fetched from `get.<domain>` also enrolls the machine there, so that host
+must route the whole API (enrollment included), not only the install and
+`/agent/*` paths; otherwise set `OPENGENI_PUBLIC_BASE_URL` to the API origin
+machines can reach.
 
 `/agent/latest/<asset>` is a compatibility route backed by the immutable
 versioned release selected by `OPENGENI_AGENT_STABLE_VERSION`. Unset, it is the
@@ -5044,6 +5177,43 @@ only a fallback) and cached for ten minutes; set
 `OPENGENI_DESKTOP_STABLE_VERSION` to pin a version, which a release host other
 than GitHub requires. The API needs outbound HTTPS to `github.com`. Route
 `/desktop` to the `api` service in the ingress.
+
+### The deployment's own address
+
+A deployment never hands out an install command, an install script or an
+enrollment link that points at the hosted Opengeni service. Which address it
+uses instead depends on who builds the command:
+
+- **Install scripts** (`/install.sh`, `/install.ps1`). With
+  `OPENGENI_PUBLIC_BASE_URL` set, the served scripts default to it. Without it
+  they default to the address the request itself reached: the request's host,
+  or `X-Forwarded-Host` and `X-Forwarded-Proto` from a TLS-terminating proxy.
+  That address then serves both the agent download and enrollment, so a
+  download-only host (one that routes only the install and `/agent/*` paths)
+  needs `OPENGENI_PUBLIC_BASE_URL`.
+  A script addressed that way is sent with `Cache-Control: no-store`. A host
+  that is not a plain `hostname[:port]` is refused with `400` and a message
+  naming the setting. Only the copies of the scripts in the repository
+  (`agent/install/`), run on their own, default to the hosted service.
+- **The console.** The Connected Machine card builds its command from the API
+  address the console itself is using.
+- **Agent and MCP tools** (`connected_machine_enroll_token`,
+  `sandbox_provision` with `kind=selfhosted` outside a chat). Their request
+  arrives on a worker or sandbox route, often an in-cluster name, so there is
+  no usable address to derive. Without `OPENGENI_PUBLIC_BASE_URL` they refuse
+  with a message naming the setting, and no enrollment token is minted.
+- **Device-flow start and the machine update action** use the request's origin
+  when `OPENGENI_PUBLIC_BASE_URL` is unset. Behind a TLS-terminating proxy that
+  origin carries the internal `http` scheme, so set the public base URL there.
+  Automatic agent updates stay off without it.
+
+Set `OPENGENI_PUBLIC_BASE_URL` on every deployment that enables Connected
+Machines. Managed access mode already requires it at startup.
+
+Assets the image did not bake (macOS and Windows agents, pinned versions and
+update manifests) redirect to `OPENGENI_AGENT_RELEASES_BASE_URL`, by default the
+project's public GitHub Releases. Point it at a mirror for a deployment that
+cannot reach GitHub.
 
 ### Enrolling a machine
 

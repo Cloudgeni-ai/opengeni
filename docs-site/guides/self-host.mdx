@@ -170,6 +170,29 @@ When Opengeni runs in a container, `localhost` in a model URL still reaches your
 
 The single-machine profile does this with `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS: "true"` under `config`. Other deployments accept only public HTTPS model URLs, as hosted Opengeni does; set it to `true` on the API and worker processes to use a model server on your network there. Only model endpoints can then use `http` and private, LAN and localhost addresses (link-local and cloud metadata addresses stay blocked). Anyone who can add a model connection can then point Opengeni's servers at those addresses, including services inside your cluster, so turn it on only where you trust them, and set it to `"false"` in the single-machine profile if you don't. To have a localhost model URL reach a specific address, set `OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` to a hostname or IP.
 
+## Defaults that reach outside your deployment
+
+A few defaults name a service you may not have chosen. Set each one on purpose:
+
+| Setting                                               | Default                                                              | What to do                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENGENI_PUBLIC_BASE_URL`                            | Unset outside managed access mode                                    | Set it to the address people and machines use. A deployment never points a Connected Machine at the hosted Opengeni service: without this setting the install scripts it serves use the address they were fetched from, and agents that build an install command get an error naming the setting.                                                                                                                                            |
+| Document embeddings (`OPENGENI_DOCUMENT_EMBEDDING_*`) | OpenAI-compatible, at OpenAI's public API when a key has no base URL | Knowledge and tool search send no text without a configured credential, including when Azure OpenAI chat signs in without a key (search then matches keywords, and the control worker logs that indexing is idle). Opengeni does not check that a key belongs to the endpoint before sending text: a key without a base URL sends it to OpenAI's public API, so for Azure OpenAI or a gateway always set the base URL together with the key. |
+| `OPENGENI_SANDBOX_BACKEND` (Helm)                     | `modal`, a hosted provider                                           | Set `opensandbox` to keep sandboxes in your cluster, `selfhosted` to run on Connected Machines, or `none` for no sandbox.                                                                                                                                                                                                                                                                                                                    |
+| `desktop.imageRef` (Helm)                             | A public image in a registry the Opengeni project runs               | No pod in your cluster pulls it. The chart passes it to Modal, which pulls it for every sandbox it creates; it is unused with other backends. Copy it by digest to your own registry if Modal must pull from there.                                                                                                                                                                                                                          |
+
+For Azure OpenAI embeddings, create an embedding deployment and set, on the API and both workers:
+
+```yaml
+config:
+  OPENGENI_DOCUMENT_EMBEDDING_BASE_URL: https://RESOURCE.openai.azure.com/openai/v1
+  OPENGENI_DOCUMENT_EMBEDDING_MODEL: YOUR_EMBEDDING_DEPLOYMENT_NAME
+```
+
+Sign in with `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` in the runtime Secret, or without a key by setting `OPENGENI_DOCUMENT_EMBEDDING_AUTH: deployment_identity`. Opengeni then requests a Microsoft Entra token as the deployment's own identity (`AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with `AZURE_FEDERATED_TOKEN_FILE`, as AKS workload identity sets them, or `AZURE_CLIENT_SECRET`), which needs the Cognitive Services OpenAI User role on the resource.
+
+The deployment guide has the details: [the deployment's own address](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#the-deployments-own-address), [document embeddings](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#document-embeddings), and [the sandbox backend and the Modal box image](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#sandbox-backend-and-the-modal-box-image).
+
 ## Before you expose it
 
 Put the deployment behind a gateway with:

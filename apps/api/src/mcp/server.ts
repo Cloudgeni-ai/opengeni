@@ -577,6 +577,7 @@ import {
   fleetAgentNotice,
   listFleet,
   provisionSandbox,
+  connectedMachineCommandBaseUrl,
   runOnSandbox,
   createRunOnSecretResolver,
   createSessionCredentialEnvironment,
@@ -5789,13 +5790,15 @@ function registerConnectedMachineTools(
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       }
 
+      // Before a token is minted: without an address there is no command to
+      // return it in, and a token nobody received would only wait to expire.
+      const base = connectedMachineCommandBaseUrl(deps.settings);
       const minted = await mintEnrollToken(deps, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
         allowScreenControl: allowScreenControl ?? false,
       });
       if (!minted) throw new Error("enrollment credential plane is not configured");
-      const base = (deps.settings.publicBaseUrl ?? "https://app.opengeni.ai").replace(/\/+$/, "");
       const unixQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       const windowsQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
       return json({
