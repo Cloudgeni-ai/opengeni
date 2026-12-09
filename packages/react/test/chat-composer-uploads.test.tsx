@@ -905,6 +905,36 @@ describe("ChatComposer attachments", () => {
       expect(document.activeElement).not.toBe(container.querySelector("textarea"));
     });
 
+    test("a failed paste the host can't read yet comes back once it can", async () => {
+      const values: string[] = [];
+      const removed: string[] = [];
+      const render = (readable: boolean) => (
+        <ChatComposer
+          composer={makeComposer({ value: "Why? ", setValue: (next) => values.push(next) })}
+          attachments={makeAttachments({
+            attachments: [pastedChip("failed")],
+            remove: (id) => removed.push(id),
+            ...(readable
+              ? {
+                  pastedTextFile: () => new File([log], "Pasted text.txt", { type: "text/plain" }),
+                }
+              : {}),
+          })}
+        />
+      );
+      await mount(render(false));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(values).toEqual([]);
+      await act(async () => {
+        mounted!.root.render(render(true));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(removed).toEqual(["pasted-1"]);
+      expect(values.at(-1)).toBe(`Why? ${log}`);
+    });
+
     test("a failed upload never replaces words the person has selected", async () => {
       const values: string[] = [];
       let release = () => {};

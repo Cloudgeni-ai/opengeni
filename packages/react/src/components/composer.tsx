@@ -1036,7 +1036,11 @@ export function useChatComposerController({
     [attachments, setComposerValue, settleRestoredCaret],
   );
   const restoredFailedPastes = useRef(new Set<string>());
+  const canReadPastes = Boolean(attachments?.pastedTextFile);
   useEffect(() => {
+    // Until the pasted text can be read (a host may withhold it briefly), wait
+    // rather than mark the chip as handled.
+    if (!canReadPastes) return;
     for (const attachment of attachments?.attachments ?? []) {
       if (
         attachment.pastedText &&
@@ -1047,7 +1051,7 @@ export function useChatComposerController({
         void editPastedText(attachment.id, { focus: false });
       }
     }
-  }, [attachments?.attachments, editPastedText]);
+  }, [attachments?.attachments, canReadPastes, editPastedText]);
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       if (!disabled && event.target.files) attachments?.addFiles(event.target.files);
