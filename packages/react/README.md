@@ -202,8 +202,11 @@ voice model (for example hosted GPT Live with credits): the user talks, the
 voice model answers and hands work to the agent in the same chat, and the
 transcript lands in the timeline. It stays hidden when no model is available
 or when you pass `realtimeVoice={false}`. The voice code loads lazily on first display.
-The voice button never names the voice model (the model menu does, when
-shown), and neither does the React Native call screen. To name the action
+To let users change the voice language (when supported) and manage calls
+without showing model or provider names, pass
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
+out of the voice button's accessibility text, error messages, and menu
+diagnostics. `modelMenu: "none"` removes the menu entirely. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and

@@ -258,7 +258,11 @@ panels and decision presentation without replacing their action handlers.
 connection action, and an `emptyState`; history, navigation and annotations
 stay stock.
 `realtimeVoiceProps` provides optional connected-account state and voice
-autostart handoff; live voice remains opt-in as before.
+autostart handoff; live voice remains opt-in. Set
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}` when you want to keep
+language selection and call actions without showing model or provider names,
+including in status and error messages. Language selection is available when
+the selected voice supports it and applies when the user starts a call.
 
 ## A new conversation in your own layout
 
