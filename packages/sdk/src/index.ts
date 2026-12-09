@@ -1704,6 +1704,7 @@ export type {
   ScheduledTaskRun,
   ScheduledTaskRunAccessFailure,
   ScheduledTaskRunMode,
+  ScheduledTaskRunAs,
   ScheduledTaskRunStatus,
   ScheduledTaskAction,
   KnowledgeSourceSyncLimits,

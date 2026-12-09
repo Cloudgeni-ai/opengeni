@@ -177,6 +177,10 @@ export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
 export * from "./domain/scheduled-task-clock";
+export {
+  scheduledTaskWorkspaceRunSubjectId,
+  workspaceRunTargetExceedsCeiling,
+} from "./domain/scheduled-task-run-as";
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";

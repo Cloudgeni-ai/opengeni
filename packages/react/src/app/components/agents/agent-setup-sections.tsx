@@ -476,10 +476,25 @@ export function AgentWhenItWorks({
             onOpenChange={(open) => {
               if (!open) setAdding(null);
             }}
-            onCreated={(task) => {
-              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
+            onCreated={(task, options) => {
               setAdding(null);
-              toast.success("Trigger added", { description: task.name });
+              // Whether it's on is unknown: show what the server has for this one
+              // trigger, merged in so changes made meanwhile to others are kept.
+              if (options?.unconfirmed) {
+                void client.getScheduledTask(workspaceId, task.id).then(
+                  (confirmed) =>
+                    setTasks((list) => [
+                      ...(list ?? []).filter((row) => row.id !== confirmed.id),
+                      confirmed,
+                    ]),
+                  () => undefined,
+                );
+                return;
+              }
+              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
+              // One that couldn't be turned on was already reported as paused.
+              if (task.status === "active")
+                toast.success("Trigger added", { description: task.name });
             }}
             onOpenFullForm={(start) => openFullForm(adding?.offer, start)}
             onAddSource={addSource}

@@ -398,7 +398,9 @@ export function agentTriggerAccess(
     canRemove,
     reason: canToggle
       ? null
-      : "Only whoever added it, or a workspace admin, can turn it off and on.",
+      : task.ownerSubjectId == null
+        ? "Only people who can manage automations can turn it off and on."
+        : "Only whoever added it, or a workspace admin, can turn it off and on.",
   };
 }
 
@@ -494,6 +496,8 @@ export function agentTriggerConfirmation(input: {
   /** The trigger's sentence, "When a pull request opens in acme/api". */
   sentence: string;
   outcome: AgentTriggerOutcome | "other";
+  /** "workspace": nobody owns it; its runs use only workspace connections. */
+  runAs?: "creator" | "workspace" | undefined;
 }): { headline: string; detail: string } {
   const starts = `${input.agentName} starts ${lowerFirst(input.sentence)}.`;
   const who: Record<AgentTriggerOutcome | "other", string> = {
@@ -504,8 +508,12 @@ export function agentTriggerConfirmation(input: {
     other: "Anything that sends these events can start it.",
   };
   const access =
-    input.outcome === "schedule" || input.outcome === "other"
-      ? "It runs as you and uses your access."
-      : "It runs as you and uses your GitHub access.";
+    input.runAs === "workspace"
+      ? input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as the workspace."
+        : "It runs as the workspace and uses the workspace's GitHub app."
+      : input.outcome === "schedule" || input.outcome === "other"
+        ? "It runs as you and uses your access."
+        : "It runs as you and uses your GitHub access.";
   return { headline: starts, detail: `${who[input.outcome]} ${access}` };
 }
