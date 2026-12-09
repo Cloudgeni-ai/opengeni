@@ -2,6 +2,7 @@ package dev.opengeni.textselection
 
 import android.app.Activity
 import android.os.Build
+import android.os.Bundle
 import android.text.Selection
 import android.text.Spannable
 import android.view.ActionMode
@@ -11,10 +12,14 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
+import androidx.core.view.doOnPreDraw
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.text.BreakIterator
 
 /**
  * Add note on selected timeline text. Android's selectable text already
@@ -52,9 +57,9 @@ class OpenGeniTextSelectionModule : Module() {
       QuoteAnchors.measure(appContext.currentActivity, sourceKey, queries)
     }.runOnQueue(Queues.MAIN)
 
-    AsyncFunction("selectMessageText") { targetId: String, x: Double, y: Double ->
+    AsyncFunction("selectMessageText") { targetId: String, x: Double, y: Double, promise: Promise ->
       val content = appContext.currentActivity?.findViewById<View>(android.R.id.content)
-      val message = content?.findViewWithTag<View>(targetId) ?: return@AsyncFunction false
+      val message = content?.findViewWithTag<View>(targetId) ?: return@AsyncFunction promise.resolve(false)
       val origin = IntArray(2).also(content::getLocationInWindow)
       val density = message.resources.displayMetrics.density
       val pressX = (origin[0] + x * density).toFloat()
@@ -64,9 +69,9 @@ class OpenGeniTextSelectionModule : Module() {
       val paragraph = paragraphs.filter { !it.text.isNullOrBlank() }.minByOrNull { view ->
         val at = IntArray(2).also(view::getLocationInWindow)
         kotlin.math.abs(at[1] + view.height / 2f - pressY)
-      } ?: return@AsyncFunction false
+      } ?: return@AsyncFunction promise.resolve(false)
       val at = IntArray(2).also(paragraph::getLocationInWindow)
-      enterMessageSelection(paragraph, pressX - at[0], pressY - at[1])
+      enterMessageSelection(paragraph, pressX - at[0], pressY - at[1], promise)
     }.runOnQueue(Queues.MAIN)
   }
 
@@ -83,11 +88,11 @@ class OpenGeniTextSelectionModule : Module() {
 }
 
 /** Use the system EditText action mode and handles for a paragraph selected from the menu. */
-private fun enterMessageSelection(view: TextView, x: Float, y: Float): Boolean {
+private fun enterMessageSelection(view: TextView, x: Float, y: Float, promise: Promise) {
   val restore = !view.isTextSelectable
+  val previous = view.customSelectionActionModeCallback
   if (restore) {
     view.setTextIsSelectable(true)
-    val previous = view.customSelectionActionModeCallback
     view.customSelectionActionModeCallback = object : ActionMode.Callback {
       override fun onCreateActionMode(mode: ActionMode, menu: Menu) =
         previous?.onCreateActionMode(mode, menu) ?: true
@@ -104,12 +109,33 @@ private fun enterMessageSelection(view: TextView, x: Float, y: Float): Boolean {
       }
     }
   }
-  val handled = view.performLongClick(x.coerceIn(0f, view.width.toFloat()), y.coerceIn(0f, view.height.toFloat()))
-  if (!handled && restore) {
-    view.customSelectionActionModeCallback = null
-    view.setTextIsSelectable(false)
+  // Changing the selectable buffer invalidates TextView's layout. Editor
+  // cannot create selection handles until the new buffer has been laid out.
+  view.doOnPreDraw {
+    val handled = selectWordAt(view, x, y)
+    if (!handled && restore) {
+      view.customSelectionActionModeCallback = previous
+      view.setTextIsSelectable(false)
+    }
+    promise.resolve(handled)
   }
-  return handled
+  view.invalidate()
+}
+
+private fun selectWordAt(view: TextView, x: Float, y: Float): Boolean {
+  val text = view.text.toString()
+  if (text.isEmpty()) return false
+  val hit = view.getOffsetForPosition(x, y).coerceIn(0, text.lastIndex)
+  val words = BreakIterator.getWordInstance(view.textLocale).apply { setText(text) }
+  val start = if (words.isBoundary(hit)) hit else words.preceding(hit)
+  val end = words.following(hit)
+  if (start == BreakIterator.DONE || end == BreakIterator.DONE) return false
+  // TextView's built-in selection action starts the floating toolbar and handles,
+  // without replaying a native touch gesture over the React pressable.
+  return view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start)
+    putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
+  })
 }
 
 internal object TextSelectionState {

@@ -1,4 +1,4 @@
-import { DropdownMenu, DropdownMenuItem, Host } from "@expo/ui/jetpack-compose";
+import { DropdownMenu, DropdownMenuItem, Host, Text } from "@expo/ui/jetpack-compose";
 import { useRef, useState } from "react";
 import { Pressable, View, type GestureResponderEvent } from "react-native";
 import type { MessageMenuAction, MessageMenuSurfaceProps } from "./message-menu-surface";
@@ -57,7 +57,9 @@ export function MessageMenuSurface(props: MessageMenuSurfaceProps) {
             <DropdownMenu.Items>
               {(["copy", "select", "share"] as const).map((name) => (
                 <DropdownMenuItem key={name} onClick={() => action(name)}>
-                  <DropdownMenuItem.Text>{props.labels[name]}</DropdownMenuItem.Text>
+                  <DropdownMenuItem.Text>
+                    <Text>{props.labels[name]}</Text>
+                  </DropdownMenuItem.Text>
                 </DropdownMenuItem>
               ))}
             </DropdownMenu.Items>
