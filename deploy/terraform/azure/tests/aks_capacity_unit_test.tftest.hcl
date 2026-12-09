@@ -57,6 +57,15 @@ mock_provider "azurerm" {
       os_disk_size_gb      = 128
       os_disk_type         = "Managed"
       vm_size              = "Standard_D4ds_v4"
+      vnet_subnet_id       = ""
+    }
+  }
+
+  # A live cluster in the AKS-managed network with a public API server, which
+  # is what this module builds without private networking.
+  mock_data "azurerm_kubernetes_cluster" {
+    defaults = {
+      private_cluster_enabled = false
     }
   }
 
@@ -122,6 +131,15 @@ mock_provider "azurerm" {
       os_disk_size_gb      = 128
       os_disk_type         = "Managed"
       vm_size              = "Standard_D4ds_v4"
+      vnet_subnet_id       = ""
+    }
+  }
+
+  # A live cluster in the AKS-managed network with a public API server, which
+  # is what this module builds without private networking.
+  mock_data "azurerm_kubernetes_cluster" {
+    defaults = {
+      private_cluster_enabled = false
     }
   }
 }
@@ -171,6 +189,15 @@ mock_provider "azurerm" {
       os_disk_size_gb      = 128
       os_disk_type         = "Managed"
       vm_size              = "Standard_D4ds_v4"
+      vnet_subnet_id       = ""
+    }
+  }
+
+  # A live cluster in the AKS-managed network with a public API server, which
+  # is what this module builds without private networking.
+  mock_data "azurerm_kubernetes_cluster" {
+    defaults = {
+      private_cluster_enabled = false
     }
   }
 

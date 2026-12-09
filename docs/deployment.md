@@ -5407,6 +5407,38 @@ It supports:
 - Existing Temporal endpoint when `temporal.mode = "external"`.
 - Managed Azure Blob storage when `object_storage.mode = "managed"` and `object_storage.api = "azure-blob"`.
 - Existing Azure Blob or S3-compatible object storage through runtime secrets.
+- Optional private networking (`private_networking`, off by default): a created
+  or existing virtual network, AKS nodes in it, a private AKS API server, and
+  private endpoints with private DNS zones for managed PostgreSQL, the storage
+  account, Key Vault, and the registry.
+
+With `private_networking` on, each service keeps its public endpoint until its
+`public_network_access_enabled` is set to `false`. PostgreSQL uses a private
+endpoint, not a delegated subnet, so an existing managed server moves to
+private access in place. An existing AKS cluster cannot move to another
+network or to a private API server without being replaced; add the private
+endpoints only (`aks.nodes_in_virtual_network = false`) or migrate to a new
+cluster. A public endpoint can only be closed when the cluster reaches the
+private endpoints: nodes in the virtual network, or an existing network the
+operator confirms with `aks.cluster_reaches_existing_network = true`. With the
+nodes in the network it must also resolve the service's private zone: a zone
+the module links, or an existing zone the operator confirms with
+`private_dns_zones.resolution_confirmed = true`. A link on an existing network
+counts only when that network uses Azure-provided DNS and the cluster is new;
+with custom DNS servers, or on an existing cluster whose running nodes may
+still use earlier DNS settings, the operator confirms resolution the same way
+(custom DNS servers must forward each service's public zone, such as
+`postgres.database.azure.com`, to an Azure resolver that sees the private
+zone).
+Closing the storage public endpoint breaks every client of signed Blob URLs
+outside the network: browsers, Modal and other remote sandbox backends that
+download file resources and workspace archives, and Connected Machines. It is
+safe only with OpenSandbox in the same cluster (or another sandbox backend
+inside the network). Egress still leaves through the cluster's public load
+balancer; routing it through Azure Firewall is not modelled. The mode is
+tested against a mocked provider and has not been applied to a real
+subscription from this repository. See
+"Private networking" in `deploy/terraform/azure/README.md`.
 
 Set `object_storage.cors_allowed_origins` to `["*"]` so browser SDK hosts can
 upload files to signed Blob URLs without per-application registration.
