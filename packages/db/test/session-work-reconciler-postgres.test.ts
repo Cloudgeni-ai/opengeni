@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
+  acceptSessionApprovalDecision,
+  applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
@@ -11,14 +13,17 @@ import {
   markSessionAttemptQuiesced,
   mutateWorkspaceControlInTransaction,
   peekSessionWork,
-  QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS,
-  QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS,
+  SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
+  SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS,
   reconcileSessionAttemptQuiescence,
   recoverSessionDispatch,
-  repairMissingQuiescenceReceiptWakes,
+  reconcileSessionWork,
   requestSessionTurnRecovery,
+  saveRunState,
   mutateSessionControlInTransaction,
+  sessionHasWork,
   stopExpiredWorkerLoss,
+  stopStrandedBeforeCutover,
   WORKER_LOST_STOPPED_ERROR,
   workerLossResumeWindowMs,
   withWorkspaceSessionActivityRls,
@@ -26,15 +31,15 @@ import {
 } from "../src/index";
 import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import {
-  classifyQuiescenceReceiptWakeRepairFailure,
-  repairMissingQuiescenceReceiptWakesWith,
-} from "../src/quiescence-receipt-wake-repair";
+  classifySessionWorkReconcileFailure,
+  reconcileSessionWorkWith,
+} from "../src/session-work-reconciler";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 
 beforeAll(async () => {
-  const acquired = await acquireSharedTestDatabase("quiescence-receipt-wake-repair");
+  const acquired = await acquireSharedTestDatabase("session-work-reconciler");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
   client = createDb(shared.appUrl);
@@ -155,7 +160,7 @@ async function wakeOf(sessionId: string) {
 async function repairAll() {
   let cursor = null;
   do {
-    const lap = await repairMissingQuiescenceReceiptWakes(client.db, 100, cursor);
+    const lap = await reconcileSessionWork(client.db, 100, cursor);
     expect(lap.failed).toBe(0);
     cursor = lap.cursor;
   } while (cursor);
@@ -175,6 +180,11 @@ async function discovered(sessionId: string) {
     const last = rows.at(-1)!;
     after = { workspaceId: last.workspace_id, sessionId: last.session_id };
   }
+}
+
+/** What the one definition says this session has to do, or null. */
+async function workOf(target: { workspaceId: string; sessionId: string }) {
+  return await sessionHasWork(client.db, target.workspaceId, target.sessionId);
 }
 
 async function ageDeliveredWake(sessionId: string) {
@@ -229,7 +239,7 @@ async function statusOf(sessionId: string) {
   return row;
 }
 
-describe("missing quiescence-receipt wake repair", () => {
+describe("session-work reconciler", () => {
   test("a failed row reports its error class and SQLSTATE, without its message", async () => {
     const failing = await strandedRecovery({
       closedSecondsAgo: 300,
@@ -242,7 +252,7 @@ describe("missing quiescence-receipt wake repair", () => {
       quiesce: true,
     });
     const secret = `customer text ${failing.sessionId}`;
-    const peek = async (db: Parameters<typeof peekSessionWork>[0], ws: string, id: string) => {
+    const hasWork = async (db: Parameters<typeof sessionHasWork>[0], ws: string, id: string) => {
       if (id === failing.sessionId) {
         const driver = Object.assign(new Error(secret), { name: "PostgresError", code: "40P01" });
         throw Object.assign(new Error(secret, { cause: driver }), { name: "DrizzleQueryError" });
@@ -250,12 +260,12 @@ describe("missing quiescence-receipt wake repair", () => {
       if (id === busy.sessionId) {
         throw Object.assign(new Error(secret), { name: "PostgresError", code: "55P03" });
       }
-      return await peekSessionWork(db, ws, id);
+      return await sessionHasWork(db, ws, id);
     };
     const failures = [];
     let cursor = null;
     do {
-      const lap = await repairMissingQuiescenceReceiptWakesWith(peek, client.db, 100, cursor);
+      const lap = await reconcileSessionWorkWith(hasWork, client.db, 100, cursor);
       expect(lap.failed).toBe(lap.failures.length);
       failures.push(...lap.failures);
       cursor = lap.cursor;
@@ -270,14 +280,14 @@ describe("missing quiescence-receipt wake repair", () => {
   });
 
   test("failure classification keeps only safe names and SQLSTATEs", () => {
-    expect(classifyQuiescenceReceiptWakeRepairFailure(new TypeError("row 42 value"))).toEqual({
+    expect(classifySessionWorkReconcileFailure(new TypeError("row 42 value"))).toEqual({
       errorName: "TypeError",
       sqlState: null,
       sqlStateClass: null,
     });
     const named = Object.assign(new Error("x"), { name: "name with data@example.com" });
-    expect(classifyQuiescenceReceiptWakeRepairFailure(named).errorName).toBe("Error");
-    expect(classifyQuiescenceReceiptWakeRepairFailure({ code: "23505" })).toEqual({
+    expect(classifySessionWorkReconcileFailure(named).errorName).toBe("Error");
+    expect(classifySessionWorkReconcileFailure({ code: "23505" })).toEqual({
       errorName: "NonError",
       sqlState: "23505",
       sqlStateClass: "23",
@@ -285,13 +295,12 @@ describe("missing quiescence-receipt wake repair", () => {
     // Node transport codes are not SQLSTATEs, even five-character ones.
     for (const code of ["ECONNRESET", "EPIPE"]) {
       expect(
-        classifyQuiescenceReceiptWakeRepairFailure(Object.assign(new Error("x"), { code }))
-          .sqlState,
+        classifySessionWorkReconcileFailure(Object.assign(new Error("x"), { code })).sqlState,
       ).toBeNull();
     }
     const cyclic: { cause?: unknown } = {};
     cyclic.cause = cyclic;
-    expect(classifyQuiescenceReceiptWakeRepairFailure(cyclic).sqlState).toBeNull();
+    expect(classifySessionWorkReconcileFailure(cyclic).sqlState).toBeNull();
   });
 
   test("a stranded interrupted attempt gets one wake, then is paced", async () => {
@@ -304,7 +313,7 @@ describe("missing quiescence-receipt wake repair", () => {
     await repairAll();
     expect(await wakeOf(stranded.sessionId)).toEqual({
       pending: true,
-      reason: "attempt_quiescence_repair",
+      reason: "session_work_reconcile:control_settlement",
     });
 
     // Delivered just now: the next lap does not wake it again.
@@ -319,18 +328,80 @@ describe("missing quiescence-receipt wake repair", () => {
     // Still stranded one quiet window later: wake again.
     await shared.admin`
       update session_workflow_wake_outbox
-      set updated_at = now() - make_interval(secs => ${QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS + 5})
+      set updated_at = now() - make_interval(secs => ${SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS + 5})
       where session_id = ${stranded.sessionId}
     `;
     await repairAll();
     expect((await wakeOf(stranded.sessionId)).pending).toBe(true);
   });
 
+  // The unlocked precheck still takes the shared workspace-control lock. A
+  // Pause or Resume holding it exclusively must cost that one session a lap,
+  // not stall the deployment-wide reconciler behind it.
+  test("a busy workspace-control lock skips its session instead of stalling the lap", async () => {
+    const busy = await strandedRecovery({ closedSecondsAgo: 300, wakeDeliveredSecondsAgo: 1_200 });
+    const other = await strandedRecovery({ closedSecondsAgo: 300, wakeDeliveredSecondsAgo: 1_200 });
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked!: () => void;
+    const holding = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`workspace-control:${busy.workspaceId}`}, 0))`;
+      locked();
+      await released;
+    });
+    try {
+      await holding;
+      const started = Date.now();
+      await repairAll();
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect((await wakeOf(busy.sessionId)).pending).toBe(false);
+      expect((await wakeOf(other.sessionId)).pending).toBe(true);
+    } finally {
+      release();
+      await holder;
+    }
+    await repairAll();
+    expect((await wakeOf(busy.sessionId)).pending).toBe(true);
+  });
+
+  // A page probes candidates in cursor order and stops at its limit. Before,
+  // every page probed every remaining discovered session and only then kept
+  // the first ones, so a sweep of a large backlog probed it once per page.
+  test("an inventory page probes only up to its limit", async () => {
+    for (let index = 0; index < 40; index += 1) {
+      await strandedRecovery({ closedSecondsAgo: 300, wakeDeliveredSecondsAgo: 1_200 });
+    }
+    const buffers = async (limit: number) => {
+      // The fewest of three calls: the first one on a connection also plans.
+      let fewest = Number.POSITIVE_INFINITY;
+      for (let call = 0; call < 3; call += 1) {
+        const [row] = await shared.admin.unsafe<
+          {
+            "QUERY PLAN": { Plan: { "Shared Hit Blocks": number; "Shared Read Blocks": number } }[];
+          }[]
+        >(`explain (analyze, buffers, timing off, format json)
+          select count(*) from opengeni_private.list_quiescence_receipt_wake_repairs_v1(${limit}, null, null)`);
+        const plan = row!["QUERY PLAN"][0]!.Plan;
+        fewest = Math.min(fewest, plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]);
+      }
+      return fewest;
+    };
+    const one = await buffers(1);
+    const forty = await buffers(40);
+    // Locally 27 and 300 buffers; before, a one-row page read 300 as well.
+    expect({ one, forty, bounded: one * 2 < forty }).toEqual({ one, forty, bounded: true });
+  }, 120_000);
+
   test("inventory and scoped recheck share the exported close grace and quiet window", async () => {
     // apps/worker's recovery-repair alert test bounds these constants against
     // OpenGeniSessionRecoveryBacklogStale; the SQL must honor exactly them.
-    const grace = QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS;
-    const quiet = QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS;
+    const grace = SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS;
+    const quiet = SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS;
     for (const quiesce of [false, true]) {
       const due = await strandedRecovery({
         closedSecondsAgo: grace + 5,
@@ -353,7 +424,9 @@ describe("missing quiescence-receipt wake repair", () => {
       await repairAll();
       expect(await wakeOf(due.sessionId)).toEqual({
         pending: true,
-        reason: quiesce ? "turn_recovery_repair" : "attempt_quiescence_repair",
+        reason: quiesce
+          ? "session_work_reconcile:active_turn"
+          : "session_work_reconcile:control_settlement",
       });
       expect((await wakeOf(closedTooRecently.sessionId)).pending).toBe(false);
       expect((await wakeOf(wokenTooRecently.sessionId)).pending).toBe(false);
@@ -385,7 +458,7 @@ describe("missing quiescence-receipt wake repair", () => {
     await repairAll();
     expect(await wakeOf(quiesced.sessionId)).toEqual({
       pending: true,
-      reason: "turn_recovery_repair",
+      reason: "session_work_reconcile:active_turn",
     });
     expect((await wakeOf(recentlyWoken.sessionId)).pending).toBe(false);
   });
@@ -408,7 +481,7 @@ describe("missing quiescence-receipt wake repair", () => {
     await repairAll();
     expect(await wakeOf(paused.sessionId)).toEqual({
       pending: true,
-      reason: "turn_recovery_repair",
+      reason: "session_work_reconcile:control_settlement",
     });
     const peek = await peekSessionWork(client.db, paused.workspaceId, paused.sessionId);
     expect(peek).toEqual({ kind: "cancellation-wait", attemptId: paused.attemptId });
@@ -461,7 +534,7 @@ describe("missing quiescence-receipt wake repair", () => {
     await repairAll();
     expect(await wakeOf(died.sessionId)).toEqual({
       pending: true,
-      reason: "attempt_quiescence_repair",
+      reason: "session_work_reconcile:control_settlement",
     });
     expect(await peekSessionWork(client.db, died.workspaceId, died.sessionId)).toEqual({
       kind: "cancellation-wait",
@@ -537,13 +610,13 @@ describe("missing quiescence-receipt wake repair", () => {
 
   /** One full repair pass with worker-loss expiry, as the maintenance worker runs it. */
   async function repairAllExpiring(
-    peek: Parameters<typeof repairMissingQuiescenceReceiptWakesWith>[0] = peekSessionWork,
+    hasWork: Parameters<typeof reconcileSessionWorkWith>[0] = sessionHasWork,
     processExitDeadlineMs = EXIT_DEADLINE_MS,
   ) {
     let cursor = null;
     let stopped = 0;
     do {
-      const lap = await repairMissingQuiescenceReceiptWakesWith(peek, client.db, 100, cursor, {
+      const lap = await reconcileSessionWorkWith(hasWork, client.db, 100, cursor, {
         processExitDeadlineMs,
         stop: stopExpiredWorkerLoss,
       });
@@ -637,7 +710,9 @@ describe("missing quiescence-receipt wake repair", () => {
     expect((await wakeOf(died.sessionId)).pending).toBe(false);
     expect(await attemptCount(died.sessionId)).toBe(1);
     await stoppedAsWorkerLost(died.sessionId);
-    expect(await discovered(died.sessionId)).toBe(false);
+    // The stopped turn is no longer work; the person's message is, so a lost
+    // wake for it would be repaired too.
+    expect(await workOf(died)).toBe("prompt");
 
     // The person's message then runs as a new turn.
     const next = await claimNext(died);
@@ -670,7 +745,7 @@ describe("missing quiescence-receipt wake repair", () => {
       wakeDeliveredSecondsAgo: 1_200,
       workerDeath: true,
     });
-    expect(await repairAllExpiring(peekSessionWork, 3_600_000)).toBe(0);
+    expect(await repairAllExpiring(sessionHasWork, 3_600_000)).toBe(0);
     expect((await wakeOf(died.sessionId)).pending).toBe(true);
     expect((await claimNext(died)).action).toBe("claimed");
   });
@@ -682,7 +757,7 @@ describe("missing quiescence-receipt wake repair", () => {
       workerDeath: true,
     });
     // Its dead worker's requests still need the woken reconciliation.
-    const reconciling = async () => ({ kind: "cancellation-wait" });
+    const reconciling = async () => "control_settlement" as const;
     expect(await repairAllExpiring(reconciling)).toBe(0);
     expect((await wakeOf(died.sessionId)).pending).toBe(true);
     expect(await claimNext(died)).toEqual({ action: "unclaimed", reason: "no-work" });
@@ -707,29 +782,551 @@ describe("missing quiescence-receipt wake repair", () => {
       wakeDeliveredSecondsAgo: 1_200,
       workerDeath: true,
     });
-    const waiting = async () => ({ kind: "sandbox-lifecycle-wait" });
+    const waiting = async () => null;
     expect(await discovered(died.sessionId)).toBe(true);
     let cursor = null;
     do {
-      const lap = await repairMissingQuiescenceReceiptWakesWith(waiting, client.db, 100, cursor);
+      const lap = await reconcileSessionWorkWith(waiting, client.db, 100, cursor);
       expect(lap.failed).toBe(0);
       cursor = lap.cursor;
     } while (cursor);
     expect((await wakeOf(died.sessionId)).pending).toBe(false);
+  });
 
-    // An interrupted attempt's missing receipt is still reconciled whatever
-    // the peek says.
+  /** Move a session's whole history to before the session-work cutover (the
+   * time the reconciler's migration ran): created, last attempt, every wake
+   * and every pending input weeks earlier, as work stranded before the
+   * release that ships the reconciler. */
+  async function strandBeforeCutover(sessionId: string) {
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set created_at = opengeni_private.session_work_cutover_v1() - interval '30 days'
+        where id = ${sessionId}`;
+      await tx`update session_turn_attempts
+        set started_at = opengeni_private.session_work_cutover_v1() - interval '30 days',
+          closed_at = opengeni_private.session_work_cutover_v1() - interval '29 days',
+          updated_at = opengeni_private.session_work_cutover_v1() - interval '29 days'
+        where session_id = ${sessionId}`;
+      await tx`update session_workflow_wake_outbox set delivered_revision = wake_revision,
+          updated_at = opengeni_private.session_work_cutover_v1() - interval '29 days'
+        where session_id = ${sessionId}`;
+      await tx`update session_system_updates
+        set created_at = created_at - (now() - opengeni_private.session_work_cutover_v1())
+          - interval '29 days'
+        where session_id = ${sessionId}`;
+      await tx`update session_turns
+        set created_at = created_at - (now() - opengeni_private.session_work_cutover_v1())
+          - interval '29 days'
+        where session_id = ${sessionId}`;
+    });
+  }
+
+  /** A quiesced interrupted turn parked with an idle projection, as the
+   * workflow leaves it: the shape stranded sessions have in production. */
+  async function idleRecovery() {
+    const stranded = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      quiesce: true,
+    });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set status = 'idle' where id = ${stranded.sessionId}`;
+    });
+    return stranded;
+  }
+
+  test("a recovery stranded before the cutover is stopped, not resumed; after it, one is woken", async () => {
+    const before = await idleRecovery();
+    const after = await idleRecovery();
+    // A message the person sent while it showed recovering, weeks ago.
+    await sendMessage(before);
+    await strandBeforeCutover(before.sessionId);
+    expect(await workOf(before)).toBe("active_turn");
+    expect(await workOf(after)).toBe("active_turn");
+    // Only this release's settlement selector returns it: the inventory the
+    // previous release's repair calls never does, so it cannot resume it.
+    expect(await discovered(before.sessionId)).toBe(false);
+    expect(await selectedForSettlement(before.sessionId)).toBe(true);
+
+    await repairAll();
+    // Stopped without a wake or an attempt: nothing of it runs on its own.
+    expect((await wakeOf(before.sessionId)).pending).toBe(false);
+    expect(await attemptCount(before.sessionId)).toBe(1);
+    await stoppedAsWorkerLost(before.sessionId);
+    // The person's message stays queued, visible and recallable, and is not
+    // dispatched: the session is out of discovery until it is woken anew.
+    expect(await workOf(before)).toBe("prompt");
+    expect(await discovered(before.sessionId)).toBe(false);
+    const [queued] = await shared.admin<{ status: string }[]>`
+      select status from session_turns where session_id = ${before.sessionId} and prompt = 'keep going'`;
+    expect(queued?.status).toBe("queued");
+    await repairAll();
+    expect((await wakeOf(before.sessionId)).pending).toBe(false);
+
+    // The same stranding after the cutover is woken as before.
+    expect(await wakeOf(after.sessionId)).toEqual({
+      pending: true,
+      reason: "session_work_reconcile:active_turn",
+    });
+
+    // A new message is new work: the session is ordinary again, so even a
+    // lost wake for it is repaired, and it runs its older message first.
+    await sendMessage(before);
+    expect(await discovered(before.sessionId)).toBe(true);
+    await repairAll();
+    expect(await wakeOf(before.sessionId)).toEqual({
+      pending: true,
+      reason: "session_work_reconcile:prompt",
+    });
+    const next = await claimNext(before);
+    expect(next.action).toBe("claimed");
+    if (next.action === "claimed") expect(next.turn.prompt).toBe("keep going");
+  });
+
+  /** A turn requiring approval, optionally answered, as the reconciler
+   * finds it once its wake was lost. */
+  async function approvalTurn(answered: boolean, pausedAgain = false) {
+    const suffix = crypto.randomUUID();
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "test",
+      accountExternalId: `account-${suffix}`,
+      accountName: "Cutover approval",
+      workspaceExternalSource: "test",
+      workspaceExternalId: `workspace-${suffix}`,
+      workspaceName: "Cutover approval",
+      subjectId: `subject-${suffix}`,
+    });
+    const grant = access.workspaceGrants[0]!;
+    const workspaceId = grant.workspaceId!;
+    const session = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium" as const,
+      latencyMode: "standard" as const,
+      sandboxBackend: "none" as const,
+      initialMessage: "deploy it",
+    });
+    await initializeSessionStartAtomically(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: session.id,
+      reasoningEffortFallback: "low",
+      createdEventPayload: {},
+    });
+    const attemptId = crypto.randomUUID();
+    const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId,
+      dispatchId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+    if (claimed.action !== "claimed") throw new Error("fixture session not claimed");
+    expect(
+      await saveRunState(client.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId: session.id,
+        turnId: claimed.turn.id,
+        expectedExecutionGeneration: claimed.turn.executionGeneration,
+        expectedAttemptId: attemptId,
+        serializedRunState: JSON.stringify({ history: [], fixture: "stale-approval" }),
+        pendingApprovals: [{ id: "stale-approval" }],
+      }),
+    ).toBe(true);
+    await applySessionTurnSettlement(client.db, workspaceId, {
+      sessionId: session.id,
+      turnId: claimed.turn.id,
+      triggerEventId: claimed.turn.triggerEventId,
+      attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: claimed.turn.id,
+      events: [{ type: "session.requiresAction", payload: { approvalId: "stale-approval" } }],
+    });
+    if (!answered) return { workspaceId, sessionId: session.id };
+    const decision = await acceptSessionApprovalDecision(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      payload: { approvalId: "stale-approval", decision: "approve" },
+      clientEventId: `approval-${crypto.randomUUID()}`,
+    });
+    expect(decision.action).toBe("accepted");
+    if (pausedAgain) {
+      // The answer resumed the turn, and it paused again for a second
+      // approval nobody has answered yet.
+      if (decision.action !== "accepted") throw new Error("approval not accepted");
+      const againAttemptId = crypto.randomUUID();
+      const again = await claimSessionWorkForAttempt(client.db, workspaceId, {
+        sessionId: session.id,
+        workflowId: `session-${session.id}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId: againAttemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "approval", triggerEventId: decision.event.id },
+      });
+      if (again.action !== "claimed")
+        throw new Error(`answered approval not claimed: ${JSON.stringify(again)}`);
+      await applySessionTurnSettlement(client.db, workspaceId, {
+        sessionId: session.id,
+        turnId: again.turn.id,
+        triggerEventId: again.turn.triggerEventId,
+        attemptId: againAttemptId,
+        turnStatus: "requires_action",
+        sessionStatus: "requires_action",
+        activeTurnId: again.turn.id,
+        events: [{ type: "session.requiresAction", payload: { approvalId: "second-approval" } }],
+      });
+    }
+    return { workspaceId, sessionId: session.id };
+  }
+
+  test("an approval answered before the cutover is stopped, not run", async () => {
+    const { workspaceId, sessionId } = await approvalTurn(true);
+    const session = { id: sessionId };
+    // Answered weeks before the cutover; its wake never reached a workflow.
+    await strandBeforeCutover(session.id);
+    expect(await workOf({ workspaceId, sessionId: session.id })).toBe("approval");
+    expect(await selectedForSettlement(session.id)).toBe(true);
+
+    await repairAll();
+    expect((await wakeOf(session.id)).pending).toBe(false);
+    expect(await attemptCount(session.id)).toBe(1);
+    await stoppedAsWorkerLost(session.id);
+    expect(await workOf({ workspaceId, sessionId: session.id })).toBeNull();
+    expect(await selectedForSettlement(session.id)).toBe(false);
+  });
+
+  // Nothing would run it, so the cutover has nothing to settle: it is never
+  // selected, rather than rechecked under the session locks on every lap.
+  test("an approval still unanswered at the cutover is not selected, and keeps waiting", async () => {
+    const { workspaceId, sessionId } = await approvalTurn(false);
+    await strandBeforeCutover(sessionId);
+    expect(await workOf({ workspaceId, sessionId })).toBeNull();
+    expect(await selectedForSettlement(sessionId)).toBe(false);
+    await repairAll();
+    expect((await wakeOf(sessionId)).pending).toBe(false);
+    expect(await statusOf(sessionId)).toEqual({
+      session_status: "requires_action",
+      turn_status: "requires_action",
+    });
+    expect(await expiryMarker(sessionId)).toBeNull();
+  });
+
+  test("a second approval still unanswered at the cutover is not cancelled by the first one's answer", async () => {
+    const { workspaceId, sessionId } = await approvalTurn(true, true);
+    await strandBeforeCutover(sessionId);
+    expect(await workOf({ workspaceId, sessionId })).toBeNull();
+    expect(await selectedForSettlement(sessionId)).toBe(false);
+    await repairAll();
+    expect(await statusOf(sessionId)).toEqual({
+      session_status: "requires_action",
+      turn_status: "requires_action",
+    });
+    expect(await expiryMarker(sessionId)).toBeNull();
+  });
+
+  test("a stranded turn whose stop is declined still leaves the settlement selection", async () => {
+    const declined = await idleRecovery();
+    await strandBeforeCutover(declined.sessionId);
+    expect(await selectedForSettlement(declined.sessionId)).toBe(true);
+    // The stop's own recheck declines it (as for a subscription capacity
+    // waiter): the marker still ends the settlement.
+    const lap = await reconcileSessionWorkWith(
+      sessionHasWork,
+      client.db,
+      100,
+      null,
+      undefined,
+      async () => false,
+    );
+    expect(lap.failed).toBe(0);
+    const marked = await expiryMarker(declined.sessionId);
+    expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
+    expect(await selectedForSettlement(declined.sessionId)).toBe(false);
+    expect((await wakeOf(declined.sessionId)).pending).toBe(false);
+  });
+
+  test("a directly paused recovery with an old schedule fire keeps its turn for Resume", async () => {
+    const paused = await parkedUnderPause();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into session_system_updates
+          (account_id, workspace_id, session_id, kind, source_id, dedupe_key, summary, payload)
+        values (${paused.accountId}, ${paused.workspaceId}, ${paused.sessionId},
+          'scheduled_occurrence', 'old-schedule', ${`old-fire-${crypto.randomUUID()}`},
+          'Re-check the deployment', '{"type":"scheduled_occurrence"}'::jsonb)`;
+    });
+    await strandBeforeCutover(paused.sessionId);
+    expect(await selectedForSettlement(paused.sessionId)).toBe(true);
+    await repairAll();
+    const [fire] = await shared.admin<{ state: string }[]>`
+      select state from session_system_updates
+      where session_id = ${paused.sessionId} and kind = 'scheduled_occurrence'`;
+    expect(fire?.state).toBe("superseded");
+    // Its Pause is the person's own: Resume continues the turn as before.
+    expect(await expiryMarker(paused.sessionId)).toBeNull();
+    expect(await selectedForSettlement(paused.sessionId)).toBe(false);
+  });
+
+  test("a stranded recovery held by a workspace Pause is marked once, and the claim after Resume stops it", async () => {
+    const held = await idleRecovery();
+    async function workspaceControl(action: "pause" | "resume") {
+      await withWorkspaceSessionActivityRls(client.db, held.workspaceId, (db) =>
+        db.transaction((tx) =>
+          mutateWorkspaceControlInTransaction(tx as unknown as typeof db, {
+            accountId: held.accountId,
+            workspaceId: held.workspaceId,
+            actor: { type: "human", subjectId: held.subjectId },
+            operationKey: crypto.randomUUID(),
+            action,
+          }),
+        ),
+      );
+    }
+    await workspaceControl("pause");
+    await strandBeforeCutover(held.sessionId);
+    expect(await workOf(held)).toBeNull();
+    expect(await selectedForSettlement(held.sessionId)).toBe(true);
+    await repairAll();
+    // Nothing runs under the Pause, and the marker ends the settlement.
+    expect((await wakeOf(held.sessionId)).pending).toBe(false);
+    const marked = await expiryMarker(held.sessionId);
+    expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
+    expect(await selectedForSettlement(held.sessionId)).toBe(false);
+    await repairAll();
+    expect(await expiryMarker(held.sessionId)).toEqual(marked);
+    // Resume is the person's decision, but it does not run weeks-old work:
+    // the claim stops the turn, and the person continues it themselves.
+    await workspaceControl("resume");
+    expect(await claimNext(held)).toEqual({ action: "unclaimed", reason: "no-work" });
+    expect(await attemptCount(held.sessionId)).toBe(1);
+    await stoppedAsWorkerLost(held.sessionId);
+  });
+
+  test("a stranded parent is stopped before its stranded child", async () => {
+    const suffix = crypto.randomUUID();
+    const access = await bootstrapWorkspace(client.db, {
+      accountExternalSource: "test",
+      accountExternalId: `account-${suffix}`,
+      accountName: "Cutover family",
+      workspaceExternalSource: "test",
+      workspaceExternalId: `workspace-${suffix}`,
+      workspaceName: "Cutover family",
+      subjectId: `subject-${suffix}`,
+    });
+    const grant = access.workspaceGrants[0]!;
+    const workspaceId = grant.workspaceId!;
+    const base = {
+      accountId: grant.accountId,
+      workspaceId,
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium" as const,
+      latencyMode: "standard" as const,
+      sandboxBackend: "none" as const,
+    };
+    async function startAndClaim(sessionId: string) {
+      await initializeSessionStartAtomically(client.db, {
+        accountId: grant.accountId,
+        workspaceId,
+        sessionId,
+        reasoningEffortFallback: "low",
+        createdEventPayload: {},
+      });
+      const attemptId = crypto.randomUUID();
+      const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
+        sessionId,
+        workflowId: `session-${sessionId}`,
+        workflowRunId: crypto.randomUUID(),
+        attemptId,
+        dispatchId: crypto.randomUUID(),
+        trigger: { kind: "next" },
+      });
+      if (claimed.action !== "claimed") throw new Error("fixture session not claimed");
+      return { attemptId, turn: claimed.turn };
+    }
+    async function interrupt(
+      sessionId: string,
+      claimed: Awaited<ReturnType<typeof startAndClaim>>,
+    ) {
+      const recovery = await requestSessionTurnRecovery(client.db, workspaceId, {
+        sessionId,
+        turnId: claimed.turn.id,
+        triggerEventId: claimed.turn.triggerEventId,
+        attemptId: claimed.attemptId,
+        reason: "worker_shutdown",
+      });
+      expect(recovery.action).toBe("recovering");
+      await markSessionAttemptQuiesced(client.db, {
+        workspaceId,
+        sessionId,
+        attemptId: claimed.attemptId,
+        temporalWorkflowId: `session-${sessionId}`,
+      });
+      await shared.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update sessions set status = 'idle' where id = ${sessionId}`;
+      });
+      await strandBeforeCutover(sessionId);
+    }
+    // The settlement selector goes in session order: make the child come
+    // first, so the lap meets it before its parent.
+    let parent = await createSession(client.db, { ...base, initialMessage: "parent" });
+    while (parent.id < "8") {
+      parent = await createSession(client.db, { ...base, initialMessage: "parent" });
+    }
+    const parentClaim = await startAndClaim(parent.id);
+    const createChild = () =>
+      createSession(client.db, {
+        ...base,
+        initialMessage: "child",
+        parentSessionId: parent.id,
+        createdByActor: {
+          type: "agent_attempt" as const,
+          sessionId: parent.id,
+          turnId: parentClaim.turn.id,
+          attemptId: parentClaim.attemptId,
+          executionGeneration: parentClaim.turn.executionGeneration,
+        },
+      });
+    let child = await createChild();
+    for (let tries = 0; child.id > parent.id && tries < 40; tries += 1) child = await createChild();
+    expect(child.id < parent.id).toBe(true);
+    const childClaim = await startAndClaim(child.id);
+    await interrupt(child.id, childClaim);
+    await interrupt(parent.id, parentClaim);
+    expect(await workOf({ workspaceId, sessionId: parent.id })).toBe("active_turn");
+    expect(await workOf({ workspaceId, sessionId: child.id })).toBe("active_turn");
+
+    const stops: string[] = [];
+    let cursor: { workspaceId: string; sessionId: string } | null = null;
+    do {
+      const lap = await reconcileSessionWorkWith(
+        sessionHasWork,
+        client.db,
+        100,
+        cursor,
+        undefined,
+        async (db, stranded) => {
+          stops.push(stranded.sessionId);
+          return await stopStrandedBeforeCutover(db, stranded);
+        },
+      );
+      expect(lap.failed).toBe(0);
+      cursor = lap.cursor;
+    } while (cursor);
+    expect(stops.filter((id) => id === parent.id || id === child.id)).toEqual([
+      parent.id,
+      child.id,
+    ]);
+    await stoppedAsWorkerLost(parent.id);
+    await stoppedAsWorkerLost(child.id);
+    expect((await wakeOf(parent.id)).pending).toBe(false);
+    expect((await wakeOf(child.id)).pending).toBe(false);
+  });
+
+  /** Whether the inventory's cutover settlement mode currently returns this session. */
+  async function selectedForSettlement(sessionId: string) {
+    const rows = await shared.admin.begin(async (tx) => {
+      await tx`select set_config('opengeni.session_work_cutover_settlement', 'on', true)`;
+      return await tx<{ session_id: string }[]>`
+        select session_id::text
+        from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100, null, null)`;
+    });
+    return rows.some((row) => row.session_id === sessionId);
+  }
+
+  async function expiryMarker(sessionId: string) {
+    const [turn] = await shared.admin<{ marker: unknown; generation: number }[]>`
+      select turn.metadata -> 'workerLossResumeExpired' as marker,
+        turn.execution_generation::int as generation
+      from sessions session join session_turns turn on turn.id = session.active_turn_id
+      where session.id = ${sessionId}`;
+    return turn!.marker === null ? null : turn!;
+  }
+
+  test("a paused recovery stranded before the cutover is woken only to settle its missing receipt", async () => {
+    const paused = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+    });
+    await sessionControl(paused, "pause");
+    await strandBeforeCutover(paused.sessionId);
+    expect(await workOf(paused)).toBe("control_settlement");
+    // A wake under Pause settles and runs nothing, in either release.
+    expect(await discovered(paused.sessionId)).toBe(true);
+    await repairAll();
+    expect(await wakeOf(paused.sessionId)).toEqual({
+      pending: true,
+      reason: "session_work_reconcile:control_settlement",
+    });
+    // Resume stays the person's decision: the turn is not marked to stop.
+    expect(await expiryMarker(paused.sessionId)).toBeNull();
+  });
+
+  test("a stranded recovery that still owes its receipt is woken to settle it, and its claim stops it", async () => {
+    const owed = await strandedRecovery({ closedSecondsAgo: 300, wakeDeliveredSecondsAgo: 1_200 });
+    await strandBeforeCutover(owed.sessionId);
+    expect(await workOf(owed)).toBe("control_settlement");
+    expect(await discovered(owed.sessionId)).toBe(false);
+    expect(await selectedForSettlement(owed.sessionId)).toBe(true);
+    await repairAll();
+    expect(await wakeOf(owed.sessionId)).toEqual({
+      pending: true,
+      reason: "session_work_reconcile:control_settlement",
+    });
+    const marked = await expiryMarker(owed.sessionId);
+    expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
+    // Marked once: the selector no longer returns it.
+    expect(await selectedForSettlement(owed.sessionId)).toBe(false);
+    // The woken workflow settles the receipt; its claim then stops the turn.
+    await markSessionAttemptQuiesced(client.db, {
+      workspaceId: owed.workspaceId,
+      sessionId: owed.sessionId,
+      attemptId: owed.attemptId,
+      temporalWorkflowId: `session-${owed.sessionId}`,
+    });
+    expect(await claimNext(owed)).toEqual({ action: "unclaimed", reason: "no-work" });
+    expect(await attemptCount(owed.sessionId)).toBe(1);
+    await stoppedAsWorkerLost(owed.sessionId);
+  });
+
+  test("a stranded recovery owing its receipt with a queued message is marked, not woken", async () => {
+    const owed = await strandedRecovery({ closedSecondsAgo: 300, wakeDeliveredSecondsAgo: 1_200 });
+    await sendMessage(owed);
+    await strandBeforeCutover(owed.sessionId);
+    await repairAll();
+    // A wake would let the claim loop run the weeks-old message right after
+    // the stop; the marker waits for the session's next wake instead.
+    expect((await wakeOf(owed.sessionId)).pending).toBe(false);
+    const marked = await expiryMarker(owed.sessionId);
+    expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
+  });
+
+  test("an interrupted attempt's missing receipt is settlement work, even under Pause", async () => {
     const interrupted = await strandedRecovery({
       closedSecondsAgo: 300,
       wakeDeliveredSecondsAgo: 1_200,
     });
-    cursor = null;
-    do {
-      const lap = await repairMissingQuiescenceReceiptWakesWith(waiting, client.db, 100, cursor);
-      expect(lap.failed).toBe(0);
-      cursor = lap.cursor;
-    } while (cursor);
-    expect((await wakeOf(interrupted.sessionId)).pending).toBe(true);
+    await sessionControl(interrupted, "pause");
+    await ageDeliveredWake(interrupted.sessionId);
+    expect(await sessionHasWork(client.db, interrupted.workspaceId, interrupted.sessionId)).toBe(
+      "control_settlement",
+    );
+    await repairAll();
+    expect(await wakeOf(interrupted.sessionId)).toEqual({
+      pending: true,
+      reason: "session_work_reconcile:control_settlement",
+    });
   });
 
   test("Pause-parked turns leave discovery and return after Resume", async () => {
@@ -754,11 +1351,11 @@ describe("missing quiescence-receipt wake repair", () => {
     await repairAll();
     expect(await wakeOf(parked.sessionId)).toEqual({
       pending: true,
-      reason: "turn_recovery_repair",
+      reason: "session_work_reconcile:active_turn",
     });
   });
 
-  test("ancestor and workspace Pause park descendants with the override algebra", async () => {
+  test("ancestor and workspace Pause hold descendants with the override algebra", async () => {
     const child = await parkedUnderPause();
     // Selected Resume on the child advances its subtree override.
     await sessionControl(child, "resume");
@@ -779,14 +1376,16 @@ describe("missing quiescence-receipt wake repair", () => {
       await tx`update sessions set parent_session_id = ${parent.id}, root_session_id = ${parent.id}
         where id = ${child.sessionId}`;
     });
-    expect(await discovered(child.sessionId)).toBe(true);
+    expect(await workOf(child)).toBe("active_turn");
     // A newer ancestor Pause is not defeated by the child's older override.
     await sessionControl({ ...child, sessionId: parent.id }, "pause");
     await ageDeliveredWake(child.sessionId);
-    expect(await discovered(child.sessionId)).toBe(false);
+    expect(await workOf(child)).toBeNull();
+    await repairAll();
+    expect((await wakeOf(child.sessionId)).pending).toBe(false);
     await sessionControl({ ...child, sessionId: parent.id }, "resume");
     await ageDeliveredWake(child.sessionId);
-    expect(await discovered(child.sessionId)).toBe(true);
+    expect(await workOf(child)).toBe("active_turn");
 
     await withWorkspaceSessionActivityRls(client.db, child.workspaceId, (db) =>
       db.transaction((tx) =>
@@ -800,7 +1399,9 @@ describe("missing quiescence-receipt wake repair", () => {
       ),
     );
     await ageDeliveredWake(child.sessionId);
-    expect(await discovered(child.sessionId)).toBe(false);
+    expect(await workOf(child)).toBeNull();
+    await repairAll();
+    expect((await wakeOf(child.sessionId)).pending).toBe(false);
   });
 
   test("admission blocks and sandbox setup markers are durable waits, not lost wakes", async () => {
@@ -828,7 +1429,7 @@ describe("missing quiescence-receipt wake repair", () => {
     expect((await peekSessionWork(client.db, died.workspaceId, died.sessionId)).kind).toBe(
       "admission-blocked",
     );
-    expect(await discovered(died.sessionId)).toBe(false);
+    expect(await workOf(died)).toBeNull();
 
     const blocked = await strandedRecovery({
       closedSecondsAgo: 300,
@@ -847,7 +1448,10 @@ describe("missing quiescence-receipt wake repair", () => {
         previousStatus: "recovering",
       })} where id = ${blocked.sessionId}`;
     });
-    expect(await discovered(blocked.sessionId)).toBe(false);
+    expect(await workOf(blocked)).toBeNull();
+    await repairAll();
+    expect((await wakeOf(died.sessionId)).pending).toBe(false);
+    expect((await wakeOf(blocked.sessionId)).pending).toBe(false);
 
     const markers = {
       sandboxSetupOutcomeUnknown: (turnId: string, attemptId: string) => ({
@@ -884,8 +1488,8 @@ describe("missing quiescence-receipt wake repair", () => {
       expect((await peekSessionWork(client.db, waiting.workspaceId, waiting.sessionId)).kind).toBe(
         "admission-blocked",
       );
-      expect(await discovered(waiting.sessionId)).toBe(false);
-      // A malformed marker does not block admission, so it stays discoverable.
+      expect(await workOf(waiting)).toBeNull();
+      // A malformed marker does not block admission, so it is work.
       await shared.admin.begin(async (tx) => {
         await tx`set local session_replication_role = replica`;
         await tx`update session_turns set metadata = jsonb_set(metadata, ${[key, "attemptId"]}::text[], '""')
@@ -894,7 +1498,7 @@ describe("missing quiescence-receipt wake repair", () => {
       expect((await peekSessionWork(client.db, waiting.workspaceId, waiting.sessionId)).kind).toBe(
         "runnable",
       );
-      expect(await discovered(waiting.sessionId)).toBe(true);
+      expect(await workOf(waiting)).toBe("active_turn");
     }
   });
 
@@ -912,106 +1516,7 @@ describe("missing quiescence-receipt wake repair", () => {
     expect(posture).toEqual({ same_owner: true, definer: true, public_execute: false });
   });
 
-  test("latest-attempt inventory uses the existing exact ownership key", async () => {
-    const waiting = await strandedRecovery({
-      closedSecondsAgo: 300,
-      wakeDeliveredSecondsAgo: 1_200,
-      quiesce: true,
-    });
-    const [definition] = await shared.admin<{ body: string; owner: string }[]>`
-      select p.prosrc as body, r.rolname as owner
-      from pg_proc p join pg_roles r on r.oid=p.proowner
-      where p.oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
-    const match = definition!.body.match(/RETURN QUERY\s+([\s\S]*?LIMIT p_limit);/);
-    if (!match) throw new Error("Unexpected inventory definition");
-    const candidate = match[1]!
-      .replace(/\bp_limit\b/g, "$1")
-      .replace(/\bp_after_workspace_id\b/g, "$2")
-      .replace(/\bp_after_session_id\b/g, "$3");
-    const predicate = "latest.account_id = session.account_id AND ";
-    expect(candidate.split(predicate)).toHaveLength(2);
-    const baseline = candidate.replace(predicate, "");
-
-    // Valid historical identities, inserted administratively to keep fixture
-    // setup bounded rather than executing thousands of unrelated agent turns.
-    await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role=replica`;
-      await tx`
-        with historical_turns as (
-          insert into session_turns
-          select (jsonb_populate_record(null::session_turns, to_jsonb(seed_turn) ||
-            jsonb_build_object('id',gen_random_uuid(),'position',n,
-              'status','completed','active_attempt_id',null,'finished_at',now()))).*
-          from session_turns seed_turn cross join generate_series(1,1000) n
-          where seed_turn.id=(select active_turn_id from sessions where id=${waiting.sessionId})
-          returning id
-        )
-        insert into session_turn_attempts
-        select (jsonb_populate_record(null::session_turn_attempts, to_jsonb(seed_attempt) ||
-          jsonb_build_object('id',gen_random_uuid(),'turn_id',historical_turns.id,
-            'execution_generation',generation,'temporal_workflow_run_id',gen_random_uuid()::text,
-            'temporal_activity_id',gen_random_uuid()::text))).*
-        from session_turn_attempts seed_attempt cross join historical_turns cross join generate_series(1,10) generation
-        where seed_attempt.id=${waiting.attemptId}`;
-    });
-    await shared.admin`analyze session_turn_attempts`;
-    await shared.admin`analyze session_turns`;
-    await shared.admin`analyze sessions`;
-
-    const measurements: unknown[] = [];
-    await shared.admin.begin(async (tx) => {
-      await tx.unsafe(`set local role "${definition!.owner.replaceAll('"', '""')}"`);
-      await tx.unsafe(`prepare repair_old(integer,uuid,uuid) as ${baseline}`);
-      await tx.unsafe(`prepare repair_new(integer,uuid,uuid) as ${candidate}`);
-      for (const mode of ["force_custom_plan", "force_generic_plan"]) {
-        await tx.unsafe(`set local plan_cache_mode=${mode}`);
-        const before = await tx.unsafe("execute repair_old(100,null,null)");
-        const after = await tx.unsafe("execute repair_new(100,null,null)");
-        expect(Array.from(after)).toEqual(Array.from(before));
-        expect(after.some((row) => row.candidate_session_id === waiting.sessionId)).toBe(true);
-        const plans = [];
-        for (const side of ["old", "new"]) {
-          const [row] = await tx.unsafe(
-            `explain (analyze,buffers,format json) execute repair_${side}(100,null,null)`,
-          );
-          plans.push(row!["QUERY PLAN"][0]);
-        }
-        type PlanNode = {
-          Plans?: PlanNode[];
-          "Relation Name"?: string;
-          "Index Name"?: string;
-          "Index Cond"?: string;
-          "Shared Hit Blocks": number;
-          "Shared Read Blocks": number;
-        };
-        const nodes = (plan: PlanNode): PlanNode[] => [plan, ...(plan.Plans ?? []).flatMap(nodes)];
-        const oldScan = nodes(plans[0].Plan).find(
-          (node) => node["Relation Name"] === "session_turn_attempts",
-        )!;
-        const newScan = nodes(plans[1].Plan).find(
-          (node) => node["Relation Name"] === "session_turn_attempts",
-        )!;
-        expect(newScan["Index Name"]).toBe("session_turn_attempts_human_input_owner_uq");
-        expect(newScan["Index Cond"]).toContain("account_id = session.account_id");
-        expect(newScan["Index Cond"]).toContain("turn_id = turn.id");
-        expect(newScan["Shared Hit Blocks"] + newScan["Shared Read Blocks"]).toBeLessThan(
-          (oldScan["Shared Hit Blocks"] + oldScan["Shared Read Blocks"]) / 2,
-        );
-        measurements.push({
-          mode,
-          oldScan,
-          newScan,
-          oldMs: plans[0]["Execution Time"],
-          newMs: plans[1]["Execution Time"],
-        });
-      }
-      await tx.unsafe("deallocate repair_old");
-      await tx.unsafe("deallocate repair_new");
-    });
-    if (process.env.OPENGENI_BENCH_RECOVERY_PLAN === "1") console.log(JSON.stringify(measurements));
-  }, 60_000);
-
-  test("owner-key, quiet-window, wake-claim and worker-death migrations change only their part and preserve routine authority on replay", async () => {
+  test("each inventory migration changes only its part and preserves routine authority on replay", async () => {
     const QUIET_WINDOW_1014 = "wake.updated_at < now() - interval '10 minutes'";
     // 1724 adds only worker-death closures: to the recoverable outcomes, and
     // to the pause and blocker filters a quiesced turn already passes.
@@ -1088,7 +1593,7 @@ describe("missing quiescence-receipt wake repair", () => {
       expect(body).toMatch(CLAIM_NEEDED_1693);
       return body.replace(CLAIM_NEEDED_1693, "");
     };
-    expect(QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS).toBe(120);
+    expect(SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS).toBe(120);
     const baseline = await readFile(
       new URL("../drizzle/0977_baseline_01.sql", import.meta.url),
       "utf8",
@@ -1143,6 +1648,13 @@ describe("missing quiescence-receipt wake repair", () => {
       }
       return body;
     };
+    // The session-work reconciler's inventory then replaces the whole body.
+    const drizzle = new URL("../drizzle/", import.meta.url);
+    const inventoryFile = (await readdir(drizzle)).filter((name) =>
+      name.endsWith("_session_work_inventory.sql"),
+    );
+    expect(inventoryFile).toHaveLength(1);
+    const sessionWorkMigration = await readFile(new URL(inventoryFile[0]!, drizzle), "utf8");
     await shared.admin.begin(async (tx) => {
       const [scope] = await tx<{ schema: string }[]>`select current_schema() as schema`;
       const schema = `"${scope!.schema.replaceAll('"', '""')}"`;
@@ -1166,15 +1678,32 @@ describe("missing quiescence-receipt wake repair", () => {
         ...row,
         proconfig: ["search_path=pg_catalog"],
       }));
-      const latest = await tx<{ body: string }[]>`
+      const [sessionWork] = await tx<{ body: string }[]>`
         select prosrc as body from pg_proc
         where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
-      // The body each earlier migration's replay is compared with.
-      const installed = [{ body: withoutWorkerDeath(withoutQualifiedTypes(latest[0]!.body)) }];
       const originalSql = original
         .replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION")
         .replaceAll('"{{schema}}"', schema)
         .replaceAll("{{schema}}", scope!.schema);
+      // The body the earlier history ends with, rebuilt by replaying it once;
+      // each step is then checked against it below.
+      for (const step of [
+        originalSql,
+        migration,
+        quietWindowMigration,
+        wakeClaimMigration,
+        claimGuardMigration,
+        workerDeathMigration,
+        qualifiedTypesMigration,
+      ]) {
+        await tx.unsafe(step);
+      }
+      const latest = await tx<{ body: string }[]>`
+        select prosrc as body from pg_proc
+        where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+      expect(latest[0]!.body).not.toBe(sessionWork!.body);
+      // The body each earlier migration's replay is compared with.
+      const installed = [{ body: withoutWorkerDeath(withoutQualifiedTypes(latest[0]!.body)) }];
       await tx.unsafe(originalSql);
       const [old] = await tx<{ body: string }[]>`
         select prosrc as body from pg_proc
@@ -1288,6 +1817,18 @@ describe("missing quiescence-receipt wake repair", () => {
           select prosrc as body from pg_proc
           where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
         expect(current!.body).toBe(latest[0]!.body);
+      }
+
+      // The session-work inventory then replaces the body, idempotently,
+      // keeping the owner, grants, signature and search path.
+      for (let replay = 0; replay < 2; replay++) {
+        await tx.unsafe(sessionWorkMigration);
+        expect(await readPosture()).toEqual(initialPosture);
+        const [current] = await tx<{ body: string }[]>`
+          select prosrc as body from pg_proc
+          where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+        expect(current!.body).toBe(sessionWork!.body);
+        await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`;
       }
     });
   });

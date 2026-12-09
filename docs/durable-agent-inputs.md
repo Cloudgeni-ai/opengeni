@@ -144,14 +144,15 @@ acknowledged instead of re-signalling a workflow that has nothing to claim,
 and a new input after the failure wakes the session and carries the held
 backlog. See [`context-compaction.md`](context-compaction.md).
 
-The workflow-wake reaper also inventories authentic pending child terminal
-results for idle parents with no goal and a fully acknowledged old wake. A
-bounded keyset scan returns identities only; scoped repair rechecks effective
-control, the child-parent producer ledger, ownership and both writer gates,
-then reserves the pending batch and registers one wake atomically. A result
-held by a compaction failure is not repaired until newer input arrives. It never
-replays child/provider work or fabricates output. Completed/paused goals remain
-settled; paused or busy candidates cannot starve later inventory pages.
+A pending machine input whose wake was lost is repaired by the session-work
+reconciler (`docs/run-lifecycle.md`), with the same wake policy its producer
+applied (`systemUpdateMayWakeSession`): a held input stays held, a child result
+wakes a parent with no goal, an active goal or a held wait, and a result held
+by a compaction failure is not repaired until newer input arrives. The
+reconciler only registers a wake; the claim that follows delivers the pending
+batch. It never replays child/provider work or fabricates output.
+Completed/paused goals remain settled; paused or busy candidates cannot starve
+later inventory pages.
 
 Public session reads expose `inputWait` only for an idle, active-control session
 whose newest finished turn that can decide the wait is the declaring turn.

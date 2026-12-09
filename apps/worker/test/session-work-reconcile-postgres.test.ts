@@ -11,12 +11,14 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
+  enqueueSessionTurn,
   getOrCreateSessionSystemUpdateOutbox,
   initializeSessionStartAtomically,
   listSessionSystemUpdatesForTurn,
   markSessionSystemUpdateOutboxDeliveredInTransaction,
   markSessionWorkflowWakeDelivered,
   mutateSessionControlInTransaction,
+  requestSessionCompaction,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import type { EventBus } from "@opengeni/events";
@@ -30,7 +32,7 @@ import {
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {
-  const acquired = await acquireSharedTestDatabase("child-terminal-wake-repair");
+  const acquired = await acquireSharedTestDatabase("session-work-reconcile");
   if (!acquired) throw new Error("PostgreSQL test database unavailable");
   shared = acquired;
   client = createDb(shared.appUrl);
@@ -40,15 +42,15 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-async function fixture(options: { ancestor?: boolean; unrelatedChild?: boolean } = {}) {
+async function fixture(options: { ancestor?: boolean } = {}) {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
-    accountExternalSource: "child-terminal-wake-repair",
+    accountExternalSource: "session-work-reconcile",
     accountExternalId: suffix,
-    accountName: "Child result repair",
-    workspaceExternalSource: "child-terminal-wake-repair",
+    accountName: "Session work reconcile",
+    workspaceExternalSource: "session-work-reconcile",
     workspaceExternalId: suffix,
-    workspaceName: "Child result repair",
+    workspaceName: "Session work reconcile",
     subjectId: `subject-${suffix}`,
   });
   const grant = access.workspaceGrants[0]!;
@@ -125,18 +127,14 @@ async function fixture(options: { ancestor?: boolean; unrelatedChild?: boolean }
   const child = await createSession(client.db, {
     ...input,
     initialMessage: "child task",
-    ...(options.unrelatedChild
-      ? {}
-      : {
-          parentSessionId: parent.id,
-          createdByActor: {
-            type: "agent_attempt" as const,
-            sessionId: parent.id,
-            turnId: claimed.turn.id,
-            attemptId,
-            executionGeneration: claimed.turn.executionGeneration,
-          },
-        }),
+    parentSessionId: parent.id,
+    createdByActor: {
+      type: "agent_attempt" as const,
+      sessionId: parent.id,
+      turnId: claimed.turn.id,
+      attemptId,
+      executionGeneration: claimed.turn.executionGeneration,
+    },
   });
   await finishSession(parent.id, started);
   if (ancestor && ancestorStarted) await finishSession(ancestor.id, ancestorStarted);
@@ -145,11 +143,7 @@ async function fixture(options: { ancestor?: boolean; unrelatedChild?: boolean }
   return { grant, parent, child, ancestor };
 }
 
-async function pendingResult(
-  ctx: Awaited<ReturnType<typeof fixture>>,
-  suffix = "terminal",
-  changedAuthority = false,
-) {
+async function pendingResult(ctx: Awaited<ReturnType<typeof fixture>>, suffix = "terminal") {
   const input = {
     accountId: ctx.grant.accountId,
     workspaceId: ctx.grant.workspaceId!,
@@ -177,20 +171,27 @@ async function pendingResult(
     {
       ...input,
       sessionId: ctx.parent.id,
-      // Both are valid immutable snapshots; this negative input deliberately
-      // differs from its original producer receipt at insertion, not UPDATE.
-      mcpAccountBindings: changedAuthority ? [] : input.mcpAccountBindings,
     },
     (tx) => markSessionSystemUpdateOutboxDeliveredInTransaction(tx, outbox),
   );
   if (result.reason !== "added") throw new Error("result not added");
-  // Historical shape: the accepted result is pending, but the old wake ledger
-  // is fully acknowledged and no goal or input hold remains. This setup also
-  // remains valid when the coordinator's new producer is composed with repair.
-  await shared.admin`update session_workflow_wake_outbox
-    set delivered_revision = wake_revision where session_id = ${ctx.parent.id}`;
+  // The accepted result is pending, but its wake was lost: the wake ledger is
+  // fully acknowledged and no goal or input hold remains.
   await shared.admin`update sessions set status = 'idle' where id = ${ctx.parent.id}`;
+  await loseWake(ctx.parent.id);
   return result.update.id;
+}
+
+/** The session's wakes were all delivered to a workflow run that has since
+ * closed without acting on them, longer ago than the reconciler's quiet
+ * window, and its latest attempt closed before the close grace. */
+async function loseWake(sessionId: string) {
+  await shared.admin`update session_workflow_wake_outbox
+    set delivered_revision = wake_revision, updated_at = now() - interval '20 minutes'
+    where session_id = ${sessionId}`;
+  await shared.admin`update session_turn_attempts
+    set closed_at = closed_at - interval '10 minutes', updated_at = updated_at - interval '10 minutes'
+    where session_id = ${sessionId}`;
 }
 
 /** Mark the parent's newest finished turn as a terminal compaction failure,
@@ -262,7 +263,7 @@ async function pauseTarget(ctx: Awaited<ReturnType<typeof fixture>>, sessionId: 
     where workspace_id = ${ctx.grant.workspaceId!}`;
 }
 
-test("reaper discovers an authentic no-goal child result behind a fully ACKed ended-wait wake", async () => {
+test("a no-goal child result behind a fully ACKed ended-wait wake is repaired", async () => {
   const ctx = await fixture();
   const updateId = await pendingResult(ctx);
   const before = await wakeRow(ctx.parent.id);
@@ -310,7 +311,7 @@ test("reaper discovers an authentic no-goal child result behind a fully ACKed en
   expect(batch.map((update) => update.id)).toContain(updateId);
 });
 
-test("coalesces multiple already-pending child results into one repair revision", async () => {
+test("multiple already-pending child results coalesce into one repair revision", async () => {
   const ctx = await fixture();
   await pendingResult(ctx, "one");
   await pendingResult(ctx, "two");
@@ -322,28 +323,25 @@ test("coalesces multiple already-pending child results into one repair revision"
   expect((await wakeRow(ctx.parent.id)).wake_revision).toBe(before.wake_revision + 1);
 });
 
+// A pending input's authenticity (its delegation link, lineage, authority
+// snapshot and tenant) is decided by its producer and by the claim that
+// delivers it, not by wake repair: an accepted pending input is delivered by
+// the next claim whatever woke it. Repair only decides whether the session has
+// work, by the producers' own wake policy.
 for (const scenario of [
   "paused",
   "ancestor_paused",
   "failed",
   "cancelled",
   "superseded",
-  "forged_link",
-  "forged_lineage",
-  "changed_authority",
-  "cross_tenant",
   "nonterminal",
-  "unquiesced",
   "completed_goal",
   "paused_goal",
   "compaction_failure_hold",
 ] as const) {
   test(`repair preserves ${scenario} exclusion`, async () => {
-    const ctx = await fixture({
-      ancestor: scenario === "ancestor_paused",
-      unrelatedChild: scenario === "forged_link",
-    });
-    const updateId = await pendingResult(ctx, "terminal", scenario === "changed_authority");
+    const ctx = await fixture({ ancestor: scenario === "ancestor_paused" });
+    const updateId = await pendingResult(ctx);
     if (scenario === "paused") {
       await pauseTarget(ctx, ctx.parent.id);
     } else if (scenario === "ancestor_paused") {
@@ -353,25 +351,6 @@ for (const scenario of [
       await shared.admin`update sessions set status = ${scenario} where id = ${ctx.parent.id}`;
     } else if (scenario === "superseded") {
       await shared.admin`update session_system_updates set state = 'superseded' where id = ${updateId}`;
-    } else if (scenario === "forged_link") {
-      // The authentic source ledger names a real session which was never this
-      // parent's child. Discovery must not invent the missing delegation.
-      expect(ctx.child.parentSessionId).toBeNull();
-    } else if (scenario === "forged_lineage") {
-      await shared.admin`update session_system_updates
-        set lineage = jsonb_set(lineage, '{parentSessionId}', to_jsonb(${ctx.child.id}::text))
-        where id = ${updateId}`;
-    } else if (scenario === "changed_authority") {
-      // The producer retained NULL; the input accepted a valid empty binding
-      // snapshot. Exact receipt matching must reject their inequivalence.
-      const [input] = await shared.admin`select mcp_account_bindings
-        from session_system_updates where id = ${updateId}`;
-      expect(input!.mcp_account_bindings).toEqual([]);
-    } else if (scenario === "cross_tenant") {
-      const other = await fixture();
-      await shared.admin`update session_system_updates set source_id = ${other.child.id},
-        payload = jsonb_set(payload, '{childSessionId}', to_jsonb(${other.child.id}::text))
-        where id = ${updateId}`;
     } else if (scenario === "nonterminal") {
       await shared.admin`update session_system_updates set kind = 'child_progress',
         payload = jsonb_set(payload, '{type}', '"child_progress"'::jsonb) where id = ${updateId}`;
@@ -380,14 +359,13 @@ for (const scenario of [
       // was already pending: the result is held until newer truth arrives, so
       // a repaired wake would only re-signal a workflow with nothing to claim.
       await appendCompactionFailure(ctx.parent.id);
-    } else if (scenario === "unquiesced") {
-      await shared.admin`update session_turn_attempts set quiesced_at = null, outcome = 'interrupted_recoverable'
-        where session_id = ${ctx.parent.id}`;
     } else {
       await shared.admin`insert into session_goals (account_id, workspace_id, session_id, text, status)
         values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'settled goal',
           ${scenario === "completed_goal" ? "completed" : "paused"})`;
     }
+    // Whatever wake the scenario's own transaction committed was lost too.
+    await loseWake(ctx.parent.id);
     const before = await wakeRow(ctx.parent.id);
     const signals: Array<{ sessionId: string; wakeRevision: number }> = [];
     await repairMissedSessionWorkflowWakes(services(signals));
@@ -426,17 +404,164 @@ test("a child result newer than a compaction failure still repairs the parent wa
   expect(batch.map((update) => update.id)).toContain(updateId);
 });
 
+/** One maintenance pass: reconcile, then deliver what it registered. */
+async function reconcileOnce(sessionId: string) {
+  const before = await wakeRow(sessionId);
+  const signals: Array<{ sessionId: string; wakeRevision: number }> = [];
+  await repairMissedSessionWorkflowWakes(services(signals));
+  await reconcilePendingSessionWorkflowWakes(services(signals), 1000);
+  return {
+    signalled: signals.filter((wake) => wake.sessionId === sessionId).length,
+    revisions: (await wakeRow(sessionId)).wake_revision - before.wake_revision,
+  };
+}
+
+async function claimNext(ctx: Awaited<ReturnType<typeof fixture>>) {
+  return await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
+    sessionId: ctx.parent.id,
+    workflowId: `session-${ctx.parent.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+}
+
+// Lost wakes for work no special-case scanner covered: each is repaired by the
+// one reconciler because the session has work by the one definition.
+test("a queued prompt whose wake was lost is woken and runs", async () => {
+  const ctx = await fixture();
+  await enqueueSessionTurn(client.db, {
+    accountId: ctx.grant.accountId,
+    workspaceId: ctx.grant.workspaceId!,
+    sessionId: ctx.parent.id,
+    triggerEventId: crypto.randomUUID(),
+    temporalWorkflowId: `session-${ctx.parent.id}`,
+    source: "user",
+    prompt: "next message",
+    resources: [],
+    tools: [],
+    model: "scripted-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+    metadata: {},
+    initiator: { kind: "subject", subjectId: ctx.grant.subjectId },
+  });
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+  // Once woken, it is paced: no second wake while the first is recent.
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 0, revisions: 0 });
+  const claimed = await claimNext(ctx);
+  if (claimed.action !== "claimed") throw new Error("repaired prompt was not claimed");
+  expect(claimed.turn.prompt).toBe("next message");
+});
+
+test("a requested compaction whose wake was lost is woken", async () => {
+  const ctx = await fixture();
+  await requestSessionCompaction(client.db, ctx.grant.workspaceId!, ctx.parent.id);
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+});
+
+test("a wait_for_input whose deadline passed is woken once its timer's wake is lost", async () => {
+  const ctx = await fixture();
+  await declareInputWait(ctx.parent.id, "-5 minutes");
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+});
+
+test("a held wait_for_input is a durable wait, not lost work", async () => {
+  const ctx = await fixture();
+  await declareInputWait(ctx.parent.id, "1 hour");
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 0, revisions: 0 });
+});
+
+// A pending input the wake policy holds (here a child result behind a
+// completed goal) makes the peek say runnable; the expired wait is still work
+// of its own and must not be hidden behind that input.
+test("a wait_for_input whose deadline passed is woken behind a held machine input", async () => {
+  const ctx = await fixture();
+  await shared.admin`insert into session_goals (account_id, workspace_id, session_id, text, status)
+    values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'settled goal', 'completed')`;
+  await pendingResult(ctx);
+  await declareInputWait(ctx.parent.id, "-5 minutes");
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+  const [wake] = await shared.admin<Array<{ reason: string }>>`
+    select reason from session_workflow_wake_outbox where session_id = ${ctx.parent.id}`;
+  expect(wake!.reason).toBe("session_work_reconcile:input_wait");
+});
+
+// The old child-result scanner also required every attempt to be quiesced,
+// which admission never required: a closed attempt without its receipt does
+// not hold a child result the claim admits, so the result is still work.
+test("a closed unquiesced attempt does not hold a child result admission accepts", async () => {
+  const ctx = await fixture();
+  const updateId = await pendingResult(ctx);
+  await shared.admin`update session_turn_attempts set quiesced_at = null, outcome = 'interrupted_recoverable'
+    where session_id = ${ctx.parent.id}`;
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+  const [wake] = await shared.admin<Array<{ reason: string }>>`
+    select reason from session_workflow_wake_outbox where session_id = ${ctx.parent.id}`;
+  expect(wake!.reason).toBe("session_work_reconcile:machine_input");
+  const claimed = await claimNext(ctx);
+  if (claimed.action !== "claimed") throw new Error("repaired result was not claimed");
+  const batch = await listSessionSystemUpdatesForTurn(
+    client.db,
+    ctx.grant.workspaceId!,
+    ctx.parent.id,
+    claimed.turn.id,
+  );
+  expect(batch.map((update) => update.id)).toContain(updateId);
+});
+
+/** The session's last finished turn declared `wait_for_input` until now + `offset`. */
+async function declareInputWait(sessionId: string, offset: string) {
+  await shared.admin`update sessions set
+    input_wait_turn_id = (select turn.id from session_turns turn where turn.session_id = sessions.id
+      and turn.finished_at is not null order by turn.finished_at desc limit 1),
+    input_wait_until = now() + ${offset}::interval,
+    input_wait_reason = 'waiting for a build',
+    input_wait_set_at = now() - interval '10 minutes'
+    where id = ${sessionId}`;
+}
+
+test("a child result for a parent with an active goal is repaired", async () => {
+  const ctx = await fixture();
+  await shared.admin`insert into session_goals (account_id, workspace_id, session_id, text, status)
+    values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'open goal', 'active')`;
+  const updateId = await pendingResult(ctx);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+  const claimed = await claimNext(ctx);
+  if (claimed.action !== "claimed") throw new Error("repaired result was not claimed");
+  const batch = await listSessionSystemUpdatesForTurn(
+    client.db,
+    ctx.grant.workspaceId!,
+    ctx.parent.id,
+    claimed.turn.id,
+  );
+  expect(batch.map((update) => update.id)).toContain(updateId);
+});
+
+test("an idle session without work is never woken", async () => {
+  const ctx = await fixture();
+  await loseWake(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 0, revisions: 0 });
+});
+
 test("content-free discovery inherits only the existing wake dispatcher owner and runtime ACL", async () => {
   const [posture] = await shared.admin`
     select repair.proowner = wake.proowner as same_owner, repair.prosecdef as definer,
-      -- 1671 adds plan reuse settings; search_path stays pinned.
-      repair.proconfig = array['search_path=pg_catalog, pg_temp', 'plan_cache_mode=force_generic_plan',
-        'join_collapse_limit=1']::text[] as safe_path,
+      repair.proconfig = array['search_path=pg_catalog, pg_temp', 'plan_cache_mode=force_generic_plan']::text[]
+        as safe_path,
       has_function_privilege('opengeni_app', repair.oid, 'EXECUTE') as app_execute,
       exists (select 1 from aclexplode(coalesce(repair.proacl, acldefault('f', repair.proowner))) acl
         where acl.grantee = 0 and acl.privilege_type = 'EXECUTE') as public_execute
     from pg_proc repair, pg_proc wake
-    where repair.oid = 'opengeni_private.list_pending_child_terminal_wake_repairs_v1(integer,uuid,uuid)'::regprocedure
+    where repair.oid = 'opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure
       and wake.oid = 'opengeni_private.claim_session_workflow_wakes(integer)'::regprocedure`;
   expect(posture).toEqual({
     same_owner: true,

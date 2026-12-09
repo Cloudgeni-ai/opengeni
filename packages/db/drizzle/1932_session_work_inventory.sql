@@ -1,0 +1,402 @@
+-- deployment-mode: rolling
+-- One inventory for the session-work reconciler (PEL-4126).
+--
+-- A session moves only when a workflow wake arrives. Lost wakes were repaired
+-- by two special-case scanners, each with its own inventory: recovering turns
+-- still owed a quiescence receipt or stranded by a worker death
+-- (list_quiescence_receipt_wake_repairs_v1), and a pending child result on an
+-- idle parent with no goal (list_pending_child_terminal_wake_repairs_v1).
+-- Every other kind of stranded work (a queued prompt, an answered approval, a
+-- requested compaction, any other machine input, an input wait that timed
+-- out) had no repair at all.
+--
+-- The application now defines "this session has work" once
+-- (`sessionHasWork`: the admission peek plus the producers' machine-input
+-- wake policy) and one reconciler wakes every session that has work but no
+-- wake. This inventory is its discovery: a superset of the sessions that can
+-- have work, from the indexed places work lives, of sessions with no wake
+-- pending or delivered in the last two minutes, no live attempt and no
+-- attempt closed in the last two minutes. Discovery is not admission: the
+-- reconciler rechecks `sessionHasWork` under the session locks.
+--
+-- Sources, each through a partial index:
+--   * the current turn waiting to run again (recovering, waiting for
+--     capacity), or requiring action with an answer recorded for it;
+--   * a queued prompt;
+--   * a pending machine input that may wake by itself: not a deferred child
+--     notice, and a background command result only with an open input wait;
+--   * an interruption not yet settled, or whose attempt is not quiesced;
+--   * a requested compaction or an open input wait (1931's partial index;
+--     both are rare at any moment, so it stays small).
+-- A session's own direct Pause excludes it, except for DB-only settlement
+-- work (a recovering projection or an open interruption): a direct pause is
+-- never defeated by a descendant override. Ancestor and workspace pauses are
+-- left to `sessionHasWork`.
+--
+-- Cutover. Work stranded before this migration is not woken: a turn
+-- resuming weeks later, or an approval answered long ago finally running its
+-- action, would act on stale context nobody expects any more. This migration
+-- records its own time as the cutover (opengeni_private.session_work_cutover_v1(),
+-- a constant the application reads too). A session is stranded before the
+-- cutover while it was created before it and has since had no wake
+-- registered or delivered, no attempt started, no prompt queued and no input
+-- added other than a child's notice (`strandedBeforeCutoverSql` is the
+-- application's copy of this predicate). The inventory leaves such a
+-- session out unless it is directly paused: a wake under Pause only settles
+-- (a missing quiescence receipt, a recovering projection parked idle) and
+-- runs nothing, in this release and the previous one alike. The rest is
+-- settled once, without running anything, through a settlement mode of the
+-- inventory that only this release selects (by setting
+-- opengeni.session_work_cutover_settlement for its transaction), so the
+-- previous release's repair, which calls the inventory without it, can never
+-- resume it. It selects quiet sessions only, and only what the reconciler
+-- settles, so it empties:
+--   * a current turn stranded before the cutover that would run again
+--     (recovering, waiting for capacity, or requiring action with an answer
+--     since its current pause; an unanswered one waits for its person and is
+--     not selected), with no direct Pause and no worker-loss expiry marker
+--     for its execution. Under no Pause it gets the marker and is stopped
+--     with the existing worker-loss outcome (the marker also ends the
+--     selection when the stop's own recheck declines); while
+--     its attempt still owes its quiescence receipt, or while an ancestor's
+--     or the workspace's Pause holds it, it gets the expiry marker instead
+--     (both releases' claims stop a marked recovering turn instead of running
+--     it, also after Resume), and a recovering one owing its receipt is
+--     woken for it only when nothing else is pending;
+--   * a pending schedule fire from before the cutover, stranded or not,
+--     paused or not: it is superseded (the schedule's next fire runs
+--     normally). A later settlement-only wake or a new message does not
+--     make a weeks-old fire current, and every claim of this release drops
+--     one before admission. A directly paused session selected for its fire
+--     keeps its turn unmarked for the person's Resume.
+-- Queued prompts and other pending inputs stay where they are, visible and
+-- recallable; the session's next wake (a new message, Resume, an unblocking
+-- transaction) runs them as
+-- before. Work stranded after the cutover is woken normally.
+--
+-- The routine keeps its historical name so its grant and every caller keep
+-- working; a rename is a later contract step with the deferred-grant
+-- protocol, together with dropping list_pending_child_terminal_wake_repairs_v1.
+--
+-- Rolling: CREATE OR REPLACE keeps owner, ACL and signature. The previous
+-- release calls the same signature; its scoped repair rechecks its own
+-- narrower predicate under the session locks, so the new candidates are
+-- skipped there. Its child-result scanner keeps its unchanged inventory. Each
+-- attempt waits at most 300 ms for a lock and retries a busy catalog after a
+-- short random pause. The cutover function is new and invoker-rights; only
+-- the application roles may execute it. No new SECURITY DEFINER routine is
+-- added: the previous release's runtime posture rejects an unknown callable
+-- definer, so the settlement selection is a mode of the existing inventory.
+-- The cutover's value is the migration's transaction time, inlined into the
+-- inventory as the same literal; a replay keeps the recorded cutover.
+DO $migration$
+DECLARE
+  data_schema constant text := current_schema();
+  cutover timestamptz;
+  application_role text;
+  stranded_sql text;
+  settlement_sql text;
+  attempt integer;
+BEGIN
+  FOR attempt IN 1..30 LOOP
+    BEGIN
+      PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
+
+      IF pg_catalog.to_regprocedure('opengeni_private.session_work_cutover_v1()') IS NULL THEN
+        cutover := pg_catalog.transaction_timestamp();
+        EXECUTE pg_catalog.format($cutover$
+CREATE FUNCTION opengeni_private.session_work_cutover_v1() RETURNS timestamp with time zone
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog'
+    AS $body$ SELECT %1$L::pg_catalog.timestamptz $body$;
+        $cutover$, cutover);
+      ELSE
+        EXECUTE 'SELECT opengeni_private.session_work_cutover_v1()' INTO cutover;
+      END IF;
+      REVOKE ALL ON FUNCTION opengeni_private.session_work_cutover_v1() FROM PUBLIC;
+      FOR application_role IN
+        SELECT r.rolname
+        FROM pg_catalog.jsonb_array_elements_text(
+          coalesce(nullif(pg_catalog.current_setting('opengeni.migration_application_roles', true), ''), '[]')::jsonb
+        ) configured(value)
+        JOIN pg_catalog.pg_roles r ON r.rolname = configured.value
+        UNION SELECT 'opengeni_app' WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'opengeni_app')
+      LOOP
+        EXECUTE pg_catalog.format(
+          'GRANT EXECUTE ON FUNCTION opengeni_private.session_work_cutover_v1() TO %I', application_role);
+      END LOOP;
+
+      -- Stranded before the cutover, over the session, wake and latest-attempt
+      -- rows (`strandedBeforeCutoverSql` is the application's copy).
+      stranded_sql := pg_catalog.format($stranded$(session.created_at < %2$L::pg_catalog.timestamptz
+      AND (wake.session_id IS NULL OR wake.updated_at < %2$L::pg_catalog.timestamptz)
+      AND (latest.started_at IS NULL OR latest.started_at < %2$L::pg_catalog.timestamptz)
+      AND NOT EXISTS (
+        SELECT 1 FROM %1$I.session_turns queued
+        WHERE queued.workspace_id = session.workspace_id AND queued.session_id = session.id
+          AND queued.status = 'queued' AND queued.created_at >= %2$L::pg_catalog.timestamptz)
+      AND NOT EXISTS (
+        SELECT 1 FROM %1$I.session_system_updates input
+        WHERE input.workspace_id = session.workspace_id AND input.session_id = session.id
+          AND input.state = 'pending' AND input.created_at >= %2$L::pg_catalog.timestamptz
+          AND input.kind NOT IN ('child_terminal_result', 'child_requires_action',
+            'child_requires_action_resolved', 'child_paused', 'child_waiting_capacity',
+            'child_progress')))$stranded$, data_schema, cutover);
+
+      -- The current release's one-time settlement selection, over quiet
+      -- sessions: those stranded before the cutover whose current turn would
+      -- run again (recovering, waiting for capacity, or requiring action with
+      -- an answer; no direct Pause; no worker-loss expiry marker for its
+      -- execution yet), and any with a schedule fire from before the
+      -- cutover, stranded or not, paused or not. The
+      -- inventory returns it instead of its ordinary candidates only when its
+      -- caller set opengeni.session_work_cutover_settlement for the
+      -- transaction, which only this release does: the previous release's
+      -- repair never sees these sessions. It is a mode of the inventory, not a
+      -- routine of its own, because a new SECURITY DEFINER routine cannot be
+      -- granted to the runtime in the release that adds it (the previous
+      -- release's runtime posture rejects an unknown callable definer).
+      settlement_sql := pg_catalog.format($settle$
+        WITH source AS MATERIALIZED (
+          SELECT turn.workspace_id AS source_workspace_id, turn.session_id AS source_session_id
+          FROM %1$I.session_turns turn
+          WHERE turn.status IN ('recovering', 'waiting_capacity', 'requires_action')
+            AND turn.created_at < %2$L::pg_catalog.timestamptz
+            AND (p_after_workspace_id IS NULL OR
+              (turn.workspace_id, turn.session_id) > (p_after_workspace_id, p_after_session_id))
+          UNION
+          SELECT fire.workspace_id, fire.session_id
+          FROM %1$I.session_system_updates fire
+          WHERE fire.state = 'pending' AND fire.kind = 'scheduled_occurrence'
+            AND fire.created_at < %2$L::pg_catalog.timestamptz
+            AND (p_after_workspace_id IS NULL OR
+              (fire.workspace_id, fire.session_id) > (p_after_workspace_id, p_after_session_id))
+        )
+        SELECT session.account_id, session.workspace_id, session.id
+        FROM (
+          SELECT ordered.source_workspace_id, ordered.source_session_id
+          FROM source ordered
+          ORDER BY ordered.source_workspace_id, ordered.source_session_id
+        ) source
+        CROSS JOIN LATERAL (
+          SELECT candidate.account_id, candidate.workspace_id, candidate.id,
+            candidate.direct_control_state, candidate.content_archive_state,
+            candidate.imported_archive_import_id, candidate.created_at, candidate.active_turn_id
+          FROM %1$I.sessions candidate
+          WHERE candidate.workspace_id = source.source_workspace_id
+            AND candidate.id = source.source_session_id
+          LIMIT 1
+        ) session
+        LEFT JOIN LATERAL (
+          SELECT outbox.session_id, outbox.wake_revision, outbox.delivered_revision, outbox.updated_at
+          FROM %1$I.session_workflow_wake_outbox outbox
+          WHERE outbox.workspace_id = session.workspace_id AND outbox.session_id = session.id
+          LIMIT 1
+        ) wake ON true
+        LEFT JOIN LATERAL (
+          SELECT true AS running
+          FROM %1$I.session_turn_attempts live
+          WHERE live.workspace_id = session.workspace_id AND live.session_id = session.id
+            AND live.state IN ('claimed', 'running')
+          LIMIT 1
+        ) live ON true
+        LEFT JOIN LATERAL (
+          SELECT latest.started_at, coalesce(latest.closed_at, latest.updated_at) AS closed_at
+          FROM %1$I.session_turn_attempts latest
+          WHERE latest.workspace_id = session.workspace_id AND latest.session_id = session.id
+          ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1
+        ) latest ON true
+        WHERE session.content_archive_state IS NULL AND session.imported_archive_import_id IS NULL
+          -- Quiet, as the reconciler's locked recheck requires: a session
+          -- still being woken or run is left to its own workflow.
+          AND (wake.session_id IS NULL OR (wake.wake_revision = wake.delivered_revision
+            AND wake.updated_at < now() - interval '2 minutes'))
+          AND live.running IS NULL
+          AND (latest.closed_at IS NULL OR latest.closed_at < now() - interval '2 minutes')
+          -- A schedule fire from before the cutover on a quiet session is
+          -- stale whatever else happened since (a settlement-only wake under
+          -- Pause, from either release, a new message): it is dropped.
+          AND (EXISTS (
+              SELECT 1 FROM %1$I.session_system_updates fire
+              WHERE fire.workspace_id = session.workspace_id AND fire.session_id = session.id
+                AND fire.state = 'pending' AND fire.kind = 'scheduled_occurrence'
+                AND fire.created_at < %2$L::pg_catalog.timestamptz)
+            -- A current turn stranded before the cutover that would run
+            -- again, not yet settled by it (no expiry marker for this
+            -- execution). The reconciler settles every one it selects, so
+            -- the selection empties.
+            OR (%3$s AND session.direct_control_state IS DISTINCT FROM 'paused' AND EXISTS (
+              SELECT 1 FROM %1$I.session_turns current_turn
+              WHERE current_turn.workspace_id = session.workspace_id
+                AND current_turn.id = session.active_turn_id
+                AND (current_turn.status IN ('recovering', 'waiting_capacity')
+                  -- Answered since its current pause; an answer to an
+                  -- earlier pause of the same turn does not count.
+                  OR (current_turn.status = 'requires_action' AND EXISTS (
+                    SELECT 1 FROM %1$I.session_events answer
+                    WHERE answer.workspace_id = current_turn.workspace_id
+                      AND answer.turn_id = current_turn.id
+                      AND answer.type IN ('user.approvalDecision', 'user.humanInputResponse')
+                      AND answer.sequence > (
+                        SELECT paused.sequence FROM %1$I.session_events paused
+                        WHERE paused.workspace_id = current_turn.workspace_id
+                          AND paused.session_id = current_turn.session_id
+                          AND paused.id = current_turn.trigger_event_id))))
+                AND (current_turn.metadata -> 'workerLossResumeExpired' ->> 'executionGeneration')
+                  IS DISTINCT FROM current_turn.execution_generation::text)))
+        ORDER BY source.source_workspace_id, source.source_session_id LIMIT p_limit
+      $settle$, data_schema, cutover, stranded_sql);
+
+      EXECUTE pg_catalog.format($create$
+CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs_v1(p_limit integer, p_after_workspace_id uuid, p_after_session_id uuid) RETURNS TABLE(account_id uuid, workspace_id uuid, session_id uuid)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog'
+    SET plan_cache_mode TO 'force_generic_plan'
+    AS $body$
+    #variable_conflict use_column
+    DECLARE capability_id pg_catalog.uuid := gen_random_uuid();
+      claim_needed constant boolean :=
+        row_security_active('%1$I.sessions'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_turns'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_turn_attempts'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_workflow_wake_outbox'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_attempt_interruptions'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_system_updates'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_events'::pg_catalog.regclass);
+    BEGIN
+      IF p_limit < 1 OR p_limit > 100 THEN RAISE EXCEPTION 'invalid session work batch'; END IF;
+      IF (p_after_workspace_id IS NULL) <> (p_after_session_id IS NULL) THEN
+        RAISE EXCEPTION 'incomplete session work cursor';
+      END IF;
+      IF claim_needed THEN
+        INSERT INTO opengeni_private.maintenance_claim_capabilities VALUES
+          (capability_id, pg_backend_pid(), pg_current_xact_id(), 'wakes');
+      END IF;
+      IF pg_catalog.current_setting('opengeni.session_work_cutover_settlement', true) = 'on' THEN
+        RETURN QUERY
+%4$s;
+      ELSE
+      RETURN QUERY
+        WITH source AS MATERIALIZED (
+          SELECT turn.workspace_id AS source_workspace_id, turn.session_id AS source_session_id
+          FROM %1$I.session_turns turn
+          WHERE turn.status IN ('recovering', 'waiting_capacity')
+            AND (p_after_workspace_id IS NULL OR
+              (turn.workspace_id, turn.session_id) > (p_after_workspace_id, p_after_session_id))
+          UNION
+          -- A turn requiring action has work only once an answer is recorded
+          -- for it (`pauseResponseTrigger` decides which one resumes it).
+          SELECT turn.workspace_id, turn.session_id
+          FROM %1$I.session_turns turn
+          WHERE turn.status = 'requires_action'
+            AND (p_after_workspace_id IS NULL OR
+              (turn.workspace_id, turn.session_id) > (p_after_workspace_id, p_after_session_id))
+            AND EXISTS (
+              SELECT 1 FROM %1$I.session_events answer
+              WHERE answer.workspace_id = turn.workspace_id AND answer.turn_id = turn.id
+                AND answer.type IN ('user.approvalDecision', 'user.humanInputResponse'))
+          UNION
+          SELECT turn.workspace_id, turn.session_id
+          FROM %1$I.session_turns turn
+          WHERE turn.status = 'queued'
+            AND (p_after_workspace_id IS NULL OR
+              (turn.workspace_id, turn.session_id) > (p_after_workspace_id, p_after_session_id))
+          UNION
+          SELECT input.workspace_id, input.session_id
+          FROM %1$I.session_system_updates input
+          WHERE input.state = 'pending'
+            AND input.kind NOT IN ('child_requires_action_resolved', 'child_paused', 'child_progress')
+            AND (p_after_workspace_id IS NULL OR
+              (input.workspace_id, input.session_id) > (p_after_workspace_id, p_after_session_id))
+            AND (input.kind <> 'background_command_result' OR EXISTS (
+              SELECT 1 FROM %1$I.sessions waiting
+              WHERE waiting.workspace_id = input.workspace_id AND waiting.id = input.session_id
+                AND waiting.input_wait_turn_id IS NOT NULL))
+          UNION
+          SELECT interruption.workspace_id, interruption.session_id
+          FROM %1$I.session_attempt_interruptions interruption
+          WHERE (interruption.state IN ('pending', 'delivered', 'acknowledged')
+              OR NOT interruption.attempt_quiesced)
+            AND (p_after_workspace_id IS NULL OR
+              (interruption.workspace_id, interruption.session_id) > (p_after_workspace_id, p_after_session_id))
+          UNION
+          SELECT pending.workspace_id, pending.id
+          FROM %1$I.sessions pending
+          WHERE (pending.compact_requested OR pending.input_wait_turn_id IS NOT NULL)
+            AND (p_after_workspace_id IS NULL OR
+              (pending.workspace_id, pending.id) > (p_after_workspace_id, p_after_session_id))
+        )
+        -- Each candidate is looked up through its own keys (LIMIT keeps every
+        -- lateral a parameterized index probe, so the plan cannot turn into a
+        -- scan of sessions, attempts or wakes as their statistics change).
+        -- Candidates are probed in cursor order and the page stops at its
+        -- limit, so a sweep probes each discovered session once rather than
+        -- every remaining one on every page.
+        SELECT session.account_id, session.workspace_id, session.id
+        FROM (
+          SELECT ordered.source_workspace_id, ordered.source_session_id
+          FROM source ordered
+          ORDER BY ordered.source_workspace_id, ordered.source_session_id
+        ) source
+        CROSS JOIN LATERAL (
+          SELECT candidate.account_id, candidate.workspace_id, candidate.id,
+            candidate.status, candidate.direct_control_state,
+            candidate.content_archive_state, candidate.imported_archive_import_id,
+            candidate.created_at, candidate.active_turn_id
+          FROM %1$I.sessions candidate
+          WHERE candidate.workspace_id = source.source_workspace_id
+            AND candidate.id = source.source_session_id
+          LIMIT 1
+        ) session
+        LEFT JOIN LATERAL (
+          SELECT outbox.session_id, outbox.wake_revision, outbox.delivered_revision, outbox.updated_at
+          FROM %1$I.session_workflow_wake_outbox outbox
+          WHERE outbox.workspace_id = session.workspace_id AND outbox.session_id = session.id
+          LIMIT 1
+        ) wake ON true
+        LEFT JOIN LATERAL (
+          SELECT true AS running
+          FROM %1$I.session_turn_attempts live
+          WHERE live.workspace_id = session.workspace_id AND live.session_id = session.id
+            AND live.state IN ('claimed', 'running')
+          LIMIT 1
+        ) live ON true
+        LEFT JOIN LATERAL (
+          SELECT latest.started_at, coalesce(latest.closed_at, latest.updated_at) AS closed_at
+          FROM %1$I.session_turn_attempts latest
+          WHERE latest.workspace_id = session.workspace_id AND latest.session_id = session.id
+          ORDER BY latest.started_at DESC, latest.id DESC LIMIT 1
+        ) latest ON true
+        WHERE session.content_archive_state IS NULL AND session.imported_archive_import_id IS NULL
+          AND (wake.session_id IS NULL OR (wake.wake_revision = wake.delivered_revision
+            AND wake.updated_at < now() - interval '2 minutes'))
+          AND live.running IS NULL
+          AND (latest.closed_at IS NULL OR latest.closed_at < now() - interval '2 minutes')
+          AND (session.direct_control_state IS DISTINCT FROM 'paused'
+            OR session.status = 'recovering'
+            OR EXISTS (
+              SELECT 1 FROM %1$I.session_attempt_interruptions open_interruption
+              WHERE open_interruption.workspace_id = session.workspace_id
+                AND open_interruption.session_id = session.id
+                AND (open_interruption.state IN ('pending', 'delivered', 'acknowledged')
+                  OR NOT open_interruption.attempt_quiesced)))
+          -- Stranded before the cutover: woken only under a direct Pause, for
+          -- settlement that runs nothing. The current release settles the
+          -- rest once through the settlement mode above.
+          AND (session.direct_control_state = 'paused' OR NOT %3$s)
+        ORDER BY source.source_workspace_id, source.source_session_id LIMIT p_limit;
+      END IF;
+      IF claim_needed THEN
+        DELETE FROM opengeni_private.maintenance_claim_capabilities claim WHERE claim.id = capability_id;
+      END IF;
+    END $body$;
+      $create$, data_schema, cutover, stranded_sql, settlement_sql);
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      -- Nothing is held after the rollback to this block; wait and retry.
+      IF attempt = 30 THEN RAISE; END IF;
+      PERFORM pg_catalog.pg_sleep(pg_catalog.random() * least(0.05 * attempt, 0.4));
+    END;
+  END LOOP;
+END
+$migration$;

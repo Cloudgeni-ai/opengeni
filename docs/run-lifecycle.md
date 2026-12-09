@@ -296,7 +296,7 @@ way the settlement enqueues a session workflow wake
 (`exited_worker_admissions_settled`), so the workflow run that is about to
 close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
-the quiescence-receipt wake repair wakes a recovering session whose attempt
+the session-work reconciler wakes a recovering session whose attempt
 closed more than two minutes ago and that had no wake for two minutes,
 including a worker death (migration 1724).
 
@@ -1778,7 +1778,99 @@ paused, already quiesced session is excluded until Resume. The critical
 more than 10 minutes past due (overdue > 5 min held for 5 min), so sustained
 429s that always keep some session in backoff do not page. Never alert on the
 backlog count alone.
-The workflow-wake reaper also repairs `quiescence_missing` sessions: when the
+### Session-work reconciliation (lost wakes)
+
+A session moves only when a workflow wake arrives. Every producer commits its
+wake in the transaction that creates the work, and the dispatcher delivers
+committed wakes, but a delivered wake can still be lost: a closing activity can
+die before its receipt and wake, a workflow can accept a signal and close
+without reclaiming, a worker can die. One definition says whether a session
+has work: `sessionHasWork` is the admission peek (`peekSessionWork`) plus the
+machine-input wake policy every producer applies
+(`systemUpdateMayWakeSession`), returning why (`control_settlement`,
+`approval`, `input_wait`, `active_turn`, `prompt`, `compaction`,
+`machine_input`) or null while the session waits on something whose own
+transaction or timer wakes it (a live attempt, Pause, an admission block, a
+capacity or held input wait, a held machine input, a cancelled, archived or
+idle session). One reconciler, `reconcileSessionWork`, run by the wake
+maintenance cadence, wakes every session that has work and no wake pending or
+delivered within `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS`, no live attempt
+and no attempt closed within `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS`. Its
+inventory (`list_quiescence_receipt_wake_repairs_v1`, which keeps its historical
+name) is a superset discovered from the indexed places work lives; the
+reconciler rechecks quietness and `sessionHasWork` under the session locks and
+registers one ordinary queue wake. It replaced two special-case scanners, the
+quiescence-receipt repair described below and the child-result repair, which
+covered only those two kinds: a queued prompt, an answered approval, a
+requested compaction, a timed-out input wait or any other machine input with a
+lost wake had no repair. Enforcing a pending wake in every transaction that
+leaves work was rejected: most stranding becomes actionable only through
+elapsed time (a lease expiry, a process-exit deadline, the close grace), and a
+delivered wake the workflow did not act on cannot be seen at commit.
+
+The reconciler never wakes work that was already stranded when it shipped.
+Migration `*_session_work_inventory.sql` records its own commit time once as
+`opengeni_private.session_work_cutover_v1()` (replay keeps the recorded value).
+A session is stranded before the cutover when it was created before it, its
+wake is missing or was last updated before it, its latest attempt started
+before it, and it has no queued turn and no pending non-child machine input
+created since. Resuming such a turn, running an approval answered weeks ago or
+firing a late schedule would act on stale context with possible external side
+effects, so the ordinary inventory leaves these sessions out unless they are
+directly paused (a wake under Pause only settles a missing quiescence receipt
+or a recovering projection parked idle, and runs nothing, in both releases).
+The rest are settled once. Each reconciler lap starts with the inventory's
+settlement mode, selected by setting `opengeni.session_work_cutover_settlement`
+for the listing transaction; the previous release's repair never sets it, so
+during a rolling deploy it never sees (and cannot resume) these sessions. A new
+routine was not used because the previous release's runtime posture rejects an
+unknown callable SECURITY DEFINER routine. The settlement mode lists only
+quiet sessions (no wake pending or delivered in the last two minutes, no live
+attempt, none closed in the last two minutes) and only work the reconciler
+settles, so it empties after the first laps. The settlement:
+
+- supersedes every pending schedule fire from before the cutover, on a stranded
+  session or not, paused or not, and skips its run with
+  `scheduled_update_superseded`; the schedule's next fire happens normally. A
+  settlement-only wake under Pause after the cutover (from either release) or
+  a new message does not make a weeks-old fire current. Every claim of this
+  release also drops them before admission
+  (`supersedeScheduledFiresBeforeCutover`), so a fresh wake that reaches the
+  session before the settlement lap does not deliver one. A fire that was
+  pending at the cutover only because a turn was still running is dropped the
+  same way (one run of that schedule is skipped); during the rolling window a
+  claim of the previous release delivers such a fire as before;
+- stops an active turn that is recovering or waiting for capacity, or one in
+  `requires_action` whose approval or human input was answered since its
+  current pause (an answer to an earlier pause of the same turn does not
+  count), with the existing worker-loss outcome (`stopStrandedBeforeCutover`,
+  ancestors first so a stopped parent is not woken by its child's result),
+  under no Pause, so the person sees it ended and can resume it. The
+  worker-loss expiry marker is set before the stop is handed over, so a stop
+  whose own recheck declines (a subscription capacity waiter keeps its durable
+  wait) still leaves the settlement selection. An approval still unanswered
+  waits for its person and is not selected;
+- when such a turn cannot be stopped yet, because its attempt still owes its
+  quiescence receipt or an ancestor's or the workspace's Pause holds it, sets
+  the existing worker-loss expiry marker (`workerLossResumeExpired` for its
+  execution generation) instead. Both releases' claims stop a marked
+  recovering turn instead of running it, also after a Resume. A recovering
+  turn owing its receipt also gets a settlement wake, only when no queued
+  turn or pending input would otherwise run with it. A directly paused
+  session, selected only for its old fire, keeps its turn unmarked for the
+  person's Resume.
+
+Queued prompts and agent messages are kept, visible and recallable, but are
+not dispatched on their own. Only marked, not settled further: a
+`waiting_capacity` or answered `requires_action` turn that still owes its
+receipt or is held by an ancestor's or the workspace's Pause (the claim honours
+the marker only for recovering turns, as before; nothing wakes them on their
+own). New work created after the cutover makes such a session ordinary again,
+and the reconciler wakes it like any
+other. Remove the settlement mode, its application code and the cutover
+function once the release has run everywhere.
+
+The reconciler also repairs `quiescence_missing` sessions: when the
 closing activity died before its receipt (or the workflow saw a still-leased
 activity and closed), nothing else revisits the session. A bounded,
 identity-only inventory (`list_quiescence_receipt_wake_repairs_v1`, migration
@@ -1786,8 +1878,8 @@ identity-only inventory (`list_quiescence_receipt_wake_repairs_v1`, migration
 heartbeat lease, after which the workflow can prove the activity gone) with no
 undelivered wake and no wake in the last two minutes (migration 1260; it was
 ten, which coincided with the alert below so a normal self-repair paged).
-Both windows are `QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS` and
-`QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS`, so a stranded recovery is re-woken
+Both windows are `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS` and
+`SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS`, so a stranded recovery is re-woken
 about four minutes after its close, and
 `apps/worker/test/session-recovery-repair-alert.test.ts` keeps that clear of
 `OpenGeniSessionRecoveryBacklogStale`. The scoped repair rechecks them under
@@ -1795,11 +1887,10 @@ the session locks and registers one ordinary queue wake. It writes no receipt:
 the woken workflow still proves through Temporal that the exact activity is
 gone and rechecks both writer gates before `reconcileSessionAttemptQuiescence`
 commits. A paused session then parks idle for Resume as usual.
-This inventory and the child-result one
-(`list_pending_child_terminal_wake_repairs_v1`) read every tenant's sessions,
+This inventory reads every tenant's sessions,
 so each call opens the wake dispatcher's `wakes` maintenance claim for its own
 transaction (migrations 1672-1677). Under an owner without `BYPASSRLS` (the
-posture in `docs/deployment.md`), they previously saw no rows and repaired nothing.
+posture in `docs/deployment.md`), it previously saw no rows and repaired nothing.
 Migration 0764 extends that same inventory to quiesced recovering logical turns,
 regardless of a stale idle/queued session projection. Its scoped repair uses
 `peekSessionWork` before waking a quiesced turn, preserving Pause, admission,

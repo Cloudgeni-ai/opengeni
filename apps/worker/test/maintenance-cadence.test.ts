@@ -455,24 +455,26 @@ describe("internal maintenance jobs", () => {
     const blocked = deferred<never[]>();
     const queries: string[] = [];
     const signals: unknown[] = [];
-    const db = {
+    const db: Record<string, unknown> = {
+      // The reconciler lists its cutover settlement inside a transaction.
+      transaction: async (run: (tx: unknown) => Promise<unknown>) => await run(db),
       execute: async (query: Parameters<PgDialect["sqlToQuery"]>[0]) => {
         const text = new PgDialect().sqlToQuery(query).sql;
         queries.push(text);
-        if (text.includes("list_pending_child_terminal_wake_repairs_v1")) {
+        if (text.includes("list_quiescence_receipt_wake_repairs_v1")) {
           return await blocked.promise;
         }
         if (text.includes("session_workflow_wakes_due_v1")) return [{ due: true }];
         return [];
       },
-    } as never;
+    };
     const obs = observability();
     const cadences = startMaintenanceCadences({
       autoStart: false,
       observability: obs,
       cadences: await internalMaintenanceCadences({
         settings,
-        db,
+        db: db as never,
         observability: obs,
         jobs: ["session-workflow-wake-dispatcher", "session-workflow-wake-maintenance"],
         workflow: {
@@ -487,9 +489,7 @@ describe("internal maintenance jobs", () => {
     try {
       expect(await cadences.tick("session-workflow-wake-dispatcher")).toBe("started");
       expect(signals).toHaveLength(1);
-      expect(queries.some((q) => q.includes("list_pending_child_terminal_wake_repairs_v1"))).toBe(
-        true,
-      );
+      expect(queries.some((q) => q.includes("list_quiescence_receipt_wake_repairs_v1"))).toBe(true);
       expect(await cadences.tick("session-workflow-wake-maintenance")).toBe("busy");
     } finally {
       blocked.resolve([]);
