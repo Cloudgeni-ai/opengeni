@@ -489,7 +489,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "Filesystem space and booking headroom",
-      "description": "Available state-filesystem space before reservations, versus headroom for additional worst-case sandbox writes after reservations. Both are shares of the state filesystem. Missing filesystem readings from older hosts are unknown, not zero. Total size is sampled at host-agent startup: restart the agent after a filesystem resize. This does not measure a separate backing filesystem.",
+      "description": "Available state-filesystem space before reservations; that plus what the host frees on its own (idle copies, unused templates and images), which OpenGeniComputeHostDiskLow judges; and headroom for additional worst-case sandbox writes after reservations. All are shares of the state filesystem. Missing filesystem readings from older hosts are unknown, not zero. Total size is sampled at host-agent startup: restart the agent after a filesystem resize. This does not measure a separate backing filesystem.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -528,6 +528,13 @@
           "refId": "B",
           "expr": "max by (host_name) (compute_fleet_host_disk_booking_headroom_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
           "legendFormat": "{{host_name}} · booking headroom",
+          "editorMode": "code",
+          "range": true
+        },
+        {
+          "refId": "C",
+          "expr": "(max by (host_name) (compute_fleet_host_disk_available_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) + (max by (host_name) (compute_fleet_host_disk_reclaimable_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) or max by (host_name) (compute_fleet_host_disk_available_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) * 0)) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
+          "legendFormat": "{{host_name}} · available plus what it frees",
           "editorMode": "code",
           "range": true
         }
