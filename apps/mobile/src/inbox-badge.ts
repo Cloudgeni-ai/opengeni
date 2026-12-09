@@ -19,7 +19,16 @@ export type DeliveredNotification = {
   identifier: string;
   /** When the phone got it, in ms since the epoch (see `deliveredAtMs`). */
   date: number;
-  data: { sessionId?: string; subjectId?: string; rule?: string; thread?: string } | undefined;
+  data:
+    | {
+        sessionId?: string;
+        subjectId?: string;
+        rule?: string;
+        thread?: string;
+        /** Where it stands among its thread's alerts, as the server queued them. */
+        threadOrder?: number;
+      }
+    | undefined;
 };
 
 /**
@@ -99,9 +108,11 @@ export function deliveryGate(now: () => number = Date.now, maxWaitMs = 1_000) {
  * schedule's alert stays while its thread has an open note: a repeat that
  * replaced its note sends no push of its own, and goes once a newer alert of
  * its thread is shown (each Android alert has its own identifier, so the app
- * replaces them itself). Only a notification the phone got before the inbox
- * read was sent can be judged by it: a later one may be for a note the read
- * doesn't list yet, so it waits for the next read.
+ * replaces them itself). Newer is the server's order, not the delivery time,
+ * which pushes can reach the phone out of; an alert without an order (from an
+ * older server) is never replaced. Only a notification the phone got before
+ * the inbox read was sent can be judged by it: a later one may be for a note
+ * the read doesn't list yet, so it waits for the next read.
  */
 export function closedNotifications(
   delivered: readonly DeliveredNotification[],
@@ -115,14 +126,17 @@ export function closedNotifications(
     if (!data?.sessionId) continue;
     if (data.subjectId && activeSubjectId && data.subjectId !== activeSubjectId) continue;
     const thread = data.thread;
+    const order = data.threadOrder;
     const replaced =
       thread !== undefined &&
+      typeof order === "number" &&
       delivered.some(
         (other) =>
           other.identifier !== identifier &&
           other.data?.thread === thread &&
           other.data?.subjectId === data.subjectId &&
-          other.date > date,
+          typeof other.data.threadOrder === "number" &&
+          other.data.threadOrder > order,
       );
     if (replaced) {
       closed.push(identifier);

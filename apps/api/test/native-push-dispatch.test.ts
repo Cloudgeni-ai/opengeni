@@ -310,6 +310,10 @@ describe("native push presentation", () => {
     // The app learns the thread, so a silent repeat doesn't clear the alert.
     expect(nativePushData(schedule).thread).toBe("schedule:task-1");
     expect(JSON.parse(android.data.body!).thread).toBe("schedule:task-1");
+    // And which of the thread's alerts is newest, whatever order they arrive in.
+    expect(nativePushData({ ...schedule, threadOrder: 7 }).threadOrder).toBe(7);
+    expect(nativePushData(schedule).threadOrder).toBeUndefined();
+    expect(nativePushData({ ...base, threadOrder: 7 }).threadOrder).toBeUndefined();
     expect("thread" in nativePushData(base)).toBe(false);
     // Any other push keeps grouping by its chat, and a notice stays on its own.
     expect(nativeApnsGrouping({ ...base, rule: "agent" })).toEqual({

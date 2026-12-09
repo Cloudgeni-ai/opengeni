@@ -72,6 +72,8 @@ export interface PushData {
   sequence?: number;
   /** A schedule's note: the thread whose open note the alert stands for. */
   thread?: string;
+  /** Where the alert stands among its thread's alerts: a later one is newer. */
+  threadOrder?: number;
   /**
    * A notice about something other than a chat (such as a subscription
    * account that needs signing in again): the web address a tap opens.

@@ -249,6 +249,10 @@ export function nativePushData(payload: NativePushPayload) {
     rule: payload.rule,
     // A schedule's note (1949): the app keeps its alert while the thread is open.
     ...(payload.collapseKey ? { thread: payload.collapseKey } : {}),
+    // Which of the thread's alerts is newest, whatever order they reach the phone in.
+    ...(payload.collapseKey && typeof payload.threadOrder === "number"
+      ? { threadOrder: payload.threadOrder }
+      : {}),
     ...(payload.eventType ? { eventType: payload.eventType } : {}),
     ...(payload.sequence ? { sequence: payload.sequence } : {}),
     ...(payload.callId ? { callId: payload.callId } : {}),

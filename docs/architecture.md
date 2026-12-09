@@ -1757,8 +1757,10 @@ with `thread.earlierCount` kept on the note. One run's own notes, connection
 cards, notes to other members and notes posted without a turn never supersede
 each other. A note that repeats the title and message of an unread note it
 replaced alerts no phone unless it is time-sensitive; any other carries the thread as its push
-collapse key (and Android notification tag), so the phone keeps one
-notification per schedule; a push for the thread still waiting to be sent or
+collapse key and its place in the thread (`threadOrder`), so an iPhone keeps one
+notification per schedule, and on Android, where each alert keeps its own
+identifier so a dismissal names exactly one, the app clears a thread's older
+alerts on its next inbox read; a push for the thread still waiting to be sent or
 retried is dropped once a newer one for the same phone is queued (in the order
 they were queued under the thread lock, from a sequence), and only one of a
 thread's pushes to a phone is sent at a time (a send ends before its claim's

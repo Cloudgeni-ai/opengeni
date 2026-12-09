@@ -191,6 +191,11 @@ export type ClaimedNativePushDelivery = {
      * phone instead of piling up.
      */
     collapseKey?: string;
+    /**
+     * Where a thread's push stands among the thread's pushes (1949), in the
+     * order they were queued under the thread lock: a later one is newer.
+     */
+    threadOrder?: number;
   };
   attempts: number;
 };

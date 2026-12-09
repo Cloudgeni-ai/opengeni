@@ -211,28 +211,59 @@ test("an identifier the handler saw since the read began is left to the next rea
 
 test("a thread's older alert goes once a newer one of its thread is shown, each by its own identifier", () => {
   const open = { ...item("run-b", "notification"), thread: { key: "schedule:t" } } as InboxEntry;
-  const alert = (identifier: string, date: number, sessionId: string, subjectId = "user:a") => ({
+  const alert = (
+    identifier: string,
+    date: number,
+    sessionId: string,
+    threadOrder: number | undefined,
+    subjectId = "user:a",
+  ) => ({
     identifier,
     date,
-    data: { sessionId, subjectId, rule: "agent", thread: "schedule:t" },
+    data: {
+      sessionId,
+      subjectId,
+      rule: "agent",
+      thread: "schedule:t",
+      ...(threadOrder === undefined ? {} : { threadOrder }),
+    },
   });
   const delivered = [
-    alert("message-1", 1_000, "run-a"),
-    alert("message-2", 1_500, "run-b"),
+    alert("message-1", 1_000, "run-a", 1),
+    alert("message-2", 1_500, "run-b", 2),
     // Another signed-in account's alert of the same thread is its own.
-    alert("message-3", 500, "run-a", "user:b"),
+    alert("message-3", 500, "run-a", 0, "user:b"),
   ];
   // The thread is open, so only the older alert goes; the newest stands for it.
   expect(closedNotifications(delivered, [open], "user:a", 2_000)).toEqual(["message-1"]);
   // A newer alert the read can't judge yet still replaces the older one.
   expect(
     closedNotifications(
-      [alert("message-1", 1_000, "run-a"), alert("message-4", 2_500, "run-c")],
+      [alert("message-1", 1_000, "run-a", 1), alert("message-4", 2_500, "run-c", 4)],
       [open],
       "user:a",
       2_000,
     ),
   ).toEqual(["message-1"]);
+  // Pushes can reach the phone out of order: the server's order decides, so
+  // the newer note's alert stays even though it arrived first.
+  expect(
+    closedNotifications(
+      [alert("new-recovery", 1_000, "run-b", 2), alert("old-failure", 1_200, "run-a", 1)],
+      [open],
+      "user:a",
+      2_000,
+    ),
+  ).toEqual(["old-failure"]);
+  // Without an order (an older server's alert), neither replaces the other.
+  expect(
+    closedNotifications(
+      [alert("legacy", 1_000, "run-a", undefined), alert("message-2", 1_500, "run-b", 2)],
+      [open],
+      "user:a",
+      2_000,
+    ),
+  ).toEqual([]);
 });
 
 test("a second cleanup of an identifier leaves it to the dismissal in flight", async () => {
