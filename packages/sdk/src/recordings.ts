@@ -2333,6 +2333,8 @@ type TrackCapture = {
   silent?: true;
   /** Settles once the recorder stopped when its device went away has saved its last chunk. */
   stopped?: Promise<void>;
+  /** When its recorder last handed over audio, or started (performance.now()). */
+  lastDataAt?: number;
   /** What feeds the level meter and the live transcript from `stream`. */
   taps?: MediaStreamAudioSourceNode[];
   recorder: MediaRecorder;
@@ -2436,6 +2438,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
   let pausedAt: number | null = null;
   let pausedTotal = 0;
   let ticker: ReturnType<typeof setInterval> | null = null;
+  const timeslice = options.timesliceMilliseconds ?? DEFAULT_TIMESLICE_MILLISECONDS;
   const elapsed = () => Math.max(0, (pausedAt ?? performance.now()) - startedAt - pausedTotal);
   const onHidden = () => {
     if (globalThis.document?.visibilityState === "hidden") {
@@ -2686,16 +2689,54 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
   /** Save the capture's chunks in order, and notice when its device goes away. */
   const record = (capture: TrackCapture, recordingId: string) => {
-    capture.recorder.ondataavailable = (event) => {
+    const recorder = capture.recorder;
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) capture.lastDataAt = performance.now();
       // Chain writes so chunks of a track are stored in order.
       capture.writes = capture.writes
         .then(() => saveChunk(capture, event.data, recordingId))
         .catch((error: unknown) => fail("capture_failed", errorMessage(error)));
     };
+    // A recorder that fails stops for good while its device may still be
+    // there: the track is lost like one whose device went away.
+    recorder.addEventListener("error", () => {
+      if (capture.recorder !== recorder) return;
+      void lose(capture, recordingId, { letGo: capture.source === "microphone" });
+    });
     for (const track of capture.stream.getAudioTracks()) {
       track.addEventListener("ended", () => void lose(capture, recordingId), { once: true });
     }
-    capture.recorder.start(options.timesliceMilliseconds ?? 5_000);
+    capture.lastDataAt = performance.now();
+    recorder.start(timeslice);
+  };
+
+  /**
+   * A microphone recorder that hands over no audio for
+   * {@link STALLED_RECORDER_TIMESLICES} timeslices (of at least the default
+   * 5 seconds) has stopped capturing
+   * although nothing said so (no `ended`, no `error`). It is let go and opened
+   * again like a microphone that went away, and records on in the same track.
+   */
+  const watchRecorders = (recordingId: string) => {
+    // Without a timeslice a recorder hands over audio only when it stops.
+    if (snapshot.state !== "recording" || !(timeslice > 0)) return;
+    const now = performance.now();
+    // Short timeslices still get the default grace: a stall is long silence
+    // from the recorder, not one late chunk.
+    const stalledAfter =
+      Math.max(timeslice, DEFAULT_TIMESLICE_MILLISECONDS) * STALLED_RECORDER_TIMESLICES;
+    for (const capture of captures) {
+      if (
+        capture.source === "microphone" &&
+        capture.reopen &&
+        !capture.lost &&
+        capture.recorder.state === "recording" &&
+        capture.lastDataAt !== undefined &&
+        now - capture.lastDataAt > stalledAfter
+      ) {
+        void lose(capture, recordingId, { letGo: true });
+      }
+    }
   };
 
   /**
@@ -2716,10 +2757,27 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     emit({ tracks: trackList() });
     const recorder = capture.recorder;
     if (recorder.state !== "inactive") {
-      // Its last chunk is saved before it reports stopped.
+      // Its last chunk is saved before it reports stopped. A stalled recorder
+      // may never report it: after a bound it is given up on, and anything it
+      // hands over later is dropped rather than saved out of order.
       capture.stopped = new Promise<void>((done) => {
-        recorder.addEventListener("stop", () => done(), { once: true });
-        recorder.stop();
+        const timer = setTimeout(() => {
+          recorder.ondataavailable = null;
+          done();
+        }, RECORDER_STOP_WAIT_MILLISECONDS);
+        recorder.addEventListener(
+          "stop",
+          () => {
+            clearTimeout(timer);
+            done();
+          },
+          { once: true },
+        );
+        try {
+          recorder.stop();
+        } catch {
+          // Already stopped by its failure; the bound settles it.
+        }
       });
       await capture.stopped;
     }
@@ -2920,6 +2978,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       }
       ticker = setInterval(() => {
         watchMicrophones(recordingId);
+        watchRecorders(recordingId);
         emit({ elapsedMilliseconds: elapsed() });
       }, 250);
       emit({ state: "recording", recordingId, tracks: trackList() });
@@ -2946,8 +3005,12 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       for (const capture of captures)
         if (capture.recorder.state === "paused") capture.recorder.resume();
       for (const capture of captures) capture.live?.setPaused(false);
-      // Silence is timed afresh from here: a pause isn't the microphone's silence.
-      for (const capture of captures) delete capture.listeningSince;
+      // Silence and stalls are timed afresh from here: a pause is neither.
+      const now = performance.now();
+      for (const capture of captures) {
+        delete capture.listeningSince;
+        capture.lastDataAt = now;
+      }
       emit({ state: "recording", pauseReason: null });
     },
 
@@ -3073,6 +3136,13 @@ function analyserLevel(analyser: AnalyserNode): number {
 /** How soon a microphone that went away is looked for again, doubling up to the most. */
 const MICROPHONE_RETRY_FIRST_MILLISECONDS = 500;
 const MICROPHONE_RETRY_MAX_MILLISECONDS = 8_000;
+
+/** How often a recorder cuts a chunk unless told otherwise. */
+const DEFAULT_TIMESLICE_MILLISECONDS = 5_000;
+/** A microphone recorder that hands over no audio for this many timeslices has stalled. */
+const STALLED_RECORDER_TIMESLICES = 6;
+/** How long a recorder that is let go may take to report that it stopped. */
+const RECORDER_STOP_WAIT_MILLISECONDS = 5_000;
 
 /** Wait until the devices change (one was plugged in) or `milliseconds` pass. */
 function deviceChangeOr(milliseconds: number): Promise<void> {

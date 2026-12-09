@@ -81,8 +81,8 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
   },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
-    pattern: /^\/v1\/organizations\/:organizationId\/identity\//,
-    reason: "an organization's public auto-connect issuer documents, read by outside apps",
+    pattern: /^\/v1\/organizations\/:organizationId\/identity\/(jwks\.json|\.well-known\/)/,
+    reason: "an organization's public issuer documents, read by outside apps and clouds",
   },
   {
     pattern:

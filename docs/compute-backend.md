@@ -210,6 +210,39 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+- **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
+  Modal snapshot only through a credential whose workspace and environment
+  match the binding the checkpoint was made under; otherwise it refuses
+  (`ModalCheckpointBindingFencedError`), because another deployment's
+  credential may own the object. On the fifth such refusal in a row (any
+  other failure resets the count, `delete_fence_refusals`), the checkpoint
+  becomes `delete_fenced` (migration 1934): GC stops claiming
+  it, the refusal stays in `last_delete_error`, and the
+  `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
+  `delete_failed`, resolves; the info-level
+  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the
+  first ones appear or more become fenced. This happens after a credential
+  or environment move, such as staging's move off the shared Modal
+  environment `main`. Only the owner's routines move a fenced checkpoint;
+  re-registering its provider object is refused until then. The migration
+  owner lists them, with their binding key, object and workspace, through
+  `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
+  limit)` (paged by id; call it from a read-write session, since it opens a
+  maintenance claim), and resolves them with
+  `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
+  resolution, note, artifact_ids, reservation)`; only the owner can run either:
+  `'requeue'` hands them back to GC once this deployment's credential owns
+  the binding again. To delete the objects instead, with the credential that
+  owns them: `'reserve'` the named checkpoints first (state
+  `delete_reserved`, which nothing else moves and nothing hands back, so none
+  can become live again), delete the objects, then record `'deleted'` for
+  those ids so the ledger prunes them like other deleted checkpoints. Reserve
+  only what the job deletes; deleting an object that is already gone
+  succeeds, so a job that failed part way is finished by running its delete
+  again. Reserve and deleted require the ids and a reservation id the job
+  picks (a fresh uuid); deleted records only checkpoints reserved under it,
+  and repeating a call, even while the first still runs, succeeds without
+  changing anything again. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,

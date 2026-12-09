@@ -1125,6 +1125,11 @@ describe("missing quiescence-receipt wake repair", () => {
       new URL("../drizzle/1867_owner_definer_bodies_name_types_by_schema.sql", import.meta.url),
       "utf8",
     );
+    // 1931 then lists pg_temp last on its search path.
+    const pinMigration = await readFile(
+      new URL("../drizzle/1931_owner_routines_catalog_path_temp_last.sql", import.meta.url),
+      "utf8",
+    );
     const QUALIFIED_TYPES_1867 = [
       ...qualifiedTypesMigration.matchAll(
         /^ {4}\['opengeni_private\.list_quiescence_receipt_wake_repairs_v1\(integer,uuid,uuid\)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm,
@@ -1143,14 +1148,24 @@ describe("missing quiescence-receipt wake repair", () => {
       const schema = `"${scope!.schema.replaceAll('"', '""')}"`;
       // Replaying a historical CREATE OR REPLACE resets the routine's settings
       // to its search path, dropping 1671's plan reuse setting; authority is
-      // the search path among them.
-      const readPosture = () => tx`
+      // the search path among them. That path is exactly `pg_catalog` until
+      // 1931 lists pg_temp last on it.
+      const readPosture = async () => [
+        ...(await tx`
         select proowner, proacl::text, prosecdef, provolatile,
           array(select setting from unnest(proconfig) setting
             where setting like 'search_path=%') as proconfig,
           proargtypes::text, proallargtypes::text, proargmodes, proargnames, prorettype
-        from pg_proc where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+        from pg_proc where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`),
+      ];
       const initialPosture = await readPosture();
+      expect(initialPosture.map((row) => row.proconfig)).toEqual([
+        ["search_path=pg_catalog, pg_temp"],
+      ]);
+      const replayedPosture = initialPosture.map((row) => ({
+        ...row,
+        proconfig: ["search_path=pg_catalog"],
+      }));
       const latest = await tx<{ body: string }[]>`
         select prosrc as body from pg_proc
         where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
@@ -1170,16 +1185,16 @@ describe("missing quiescence-receipt wake repair", () => {
           .replace(QUIET_WINDOW_1239, QUIET_WINDOW_1014)
           .trim(),
       ).toBe(old!.body.trim());
-      expect(await readPosture()).toEqual(initialPosture);
+      expect(await readPosture()).toEqual(replayedPosture);
       const oldRows =
         await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`;
       await tx.unsafe(migration);
-      expect(await readPosture()).toEqual(initialPosture);
+      expect(await readPosture()).toEqual(replayedPosture);
       expect(
         await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`,
       ).toEqual(oldRows);
       await tx.unsafe(migration);
-      expect(await readPosture()).toEqual(initialPosture);
+      expect(await readPosture()).toEqual(replayedPosture);
       expect(
         await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`,
       ).toEqual(oldRows);
@@ -1204,7 +1219,7 @@ describe("missing quiescence-receipt wake repair", () => {
       expect(ownerKey!.body.split(QUIET_WINDOW_1014)).toHaveLength(2);
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(quietWindowMigration);
-        expect(await readPosture()).toEqual(initialPosture);
+        expect(await readPosture()).toEqual(replayedPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc
           where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
@@ -1218,7 +1233,7 @@ describe("missing quiescence-receipt wake repair", () => {
         await tx`select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100,null,null)`;
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(wakeClaimMigration);
-        expect(await readPosture()).toEqual(initialPosture);
+        expect(await readPosture()).toEqual(replayedPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc
           where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
@@ -1232,7 +1247,7 @@ describe("missing quiescence-receipt wake repair", () => {
       // owner, grants and signature.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(claimGuardMigration);
-        expect(await readPosture()).toEqual(initialPosture);
+        expect(await readPosture()).toEqual(replayedPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc
           where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
@@ -1246,7 +1261,7 @@ describe("missing quiescence-receipt wake repair", () => {
       // owner, grants and signature.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(workerDeathMigration);
-        expect(await readPosture()).toEqual(initialPosture);
+        expect(await readPosture()).toEqual(replayedPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc
           where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
@@ -1257,6 +1272,17 @@ describe("missing quiescence-receipt wake repair", () => {
       // grants, signature and search path.
       for (let replay = 0; replay < 2; replay++) {
         await tx.unsafe(qualifiedTypesMigration);
+        expect(await readPosture()).toEqual(replayedPosture);
+        const [current] = await tx<{ body: string }[]>`
+          select prosrc as body from pg_proc
+          where oid='opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)'::regprocedure`;
+        expect(current!.body).toBe(latest[0]!.body);
+      }
+
+      // 1931 then lists pg_temp last on its path, idempotently, and changes
+      // nothing else.
+      for (let replay = 0; replay < 2; replay++) {
+        await tx.unsafe(pinMigration);
         expect(await readPosture()).toEqual(initialPosture);
         const [current] = await tx<{ body: string }[]>`
           select prosrc as body from pg_proc

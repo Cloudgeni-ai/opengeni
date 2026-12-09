@@ -12,6 +12,7 @@ import type {
   CreateOrganizationWebhookResponse,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
+  GetWorkspaceCloudIdentitiesResponse,
   ListOrganizationWebhookDeliveriesResponse,
   ListOrganizationWebhooksResponse,
   OrganizationWebhook,
@@ -20,6 +21,12 @@ import type {
   PutOrganizationCredentialProviderResponse,
   PutWorkspaceAwsRoleRequest,
   PutWorkspaceAwsRoleResponse,
+  PutWorkspaceCloudIdentityAwsRequest,
+  PutWorkspaceCloudIdentityAzureRequest,
+  PutWorkspaceCloudIdentityGcpRequest,
+  VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   RotateWorkspaceCredentialProviderSecretResponse,
   RotateOrganizationCredentialProviderSecretResponse,
   RotateWorkspaceWebhookSecretResponse,
@@ -43,6 +50,7 @@ export type {
   CredentialProviderMcpMaterial,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
+  GetWorkspaceCloudIdentitiesResponse,
   GetWorkspaceCredentialProviderResponse,
   InitiatingHuman,
   IntegrationEndpointTestResult,
@@ -53,6 +61,12 @@ export type {
   ListWorkspaceWebhooksResponse,
   PutWorkspaceAwsRoleRequest,
   PutWorkspaceAwsRoleResponse,
+  PutWorkspaceCloudIdentityAwsRequest,
+  PutWorkspaceCloudIdentityAzureRequest,
+  PutWorkspaceCloudIdentityGcpRequest,
+  VerifyWorkspaceCloudIdentityResponse,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   PutWorkspaceCredentialProviderRequest,
   PutWorkspaceCredentialProviderResponse,
   PutOrganizationCredentialProviderRequest,
@@ -69,6 +83,9 @@ export type {
   UpdateOrganizationWebhookRequest,
   UpdateWorkspaceWebhookRequest,
   WorkspaceAwsRole,
+  WorkspaceCloudIdentityAws,
+  WorkspaceCloudIdentityAzure,
+  WorkspaceCloudIdentityGcp,
   WorkspaceCredentialProvider,
   WorkspaceInheritedIntegrationsResponse,
   WorkspaceTestWebhookEvent,
@@ -363,6 +380,93 @@ export async function deleteWorkspaceAwsRole(
     undefined,
     {},
     { responseType: "void" },
+  );
+}
+
+export type WorkspaceCloud = "aws" | "azure" | "gcp";
+
+/**
+ * The workspace's cloud identities (AWS role, Azure and GCP identities), and
+ * what each cloud must trust: Opengeni's issuer URL and the workspace's subject.
+ */
+export async function getWorkspaceCloudIdentities(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+): Promise<GetWorkspaceCloudIdentitiesResponse> {
+  return client.requestJson(
+    "GET",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities`,
+  );
+}
+
+/** Set one cloud's identity. The first save creates the organization's signing key. */
+export async function putWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  ...[cloud, request]:
+    | ["aws", PutWorkspaceCloudIdentityAwsRequest]
+    | ["azure", PutWorkspaceCloudIdentityAzureRequest]
+    | ["gcp", PutWorkspaceCloudIdentityGcpRequest]
+): Promise<GetWorkspaceCloudIdentitiesResponse> {
+  return client.requestJson(
+    "PUT",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
+    request,
+  );
+}
+
+export async function deleteWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  cloud: WorkspaceCloud,
+): Promise<void> {
+  await client.requestJson<void>(
+    "DELETE",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
+    undefined,
+    {},
+    { responseType: "void" },
+  );
+}
+
+/** Exchange the workspace's token with the cloud once and report what to fix. */
+export async function verifyWorkspaceCloudIdentity(
+  client: Pick<OpenGeniClient, "requestJson">,
+  workspaceId: string,
+  cloud: WorkspaceCloud,
+): Promise<VerifyWorkspaceCloudIdentityResponse> {
+  return client.requestJson(
+    "POST",
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}/verify`,
+    {},
+  );
+}
+
+/**
+ * Rotate the organization's identity signing key: the key published ahead
+ * starts signing, the old one stays published, and the documents are
+ * published again to the static location when one is configured.
+ */
+export async function rotateOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<RotateOrganizationIdentityIssuerResponse> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/rotate`,
+    {},
+  );
+}
+
+/** Write the organization's issuer documents to the static location again. */
+export async function publishOrganizationIdentityIssuer(
+  client: Pick<OpenGeniClient, "requestJson">,
+  organizationId: string,
+): Promise<OrganizationIdentityIssuerKeys> {
+  return client.requestJson(
+    "POST",
+    `/v1/organizations/${encodeURIComponent(organizationId)}/identity/publish`,
+    {},
   );
 }
 

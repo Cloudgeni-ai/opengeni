@@ -473,6 +473,7 @@ async fn create<S: Store>(
     let init = body.init.clone();
     let config = SandboxConfig {
         disk_mib: body.disk_mib,
+        scratch_disk: false,
         reach: Vec::new(),
         vcpus: body.vcpus,
         memory_mib: body.memory_mib,

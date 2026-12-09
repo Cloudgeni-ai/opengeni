@@ -6819,6 +6819,14 @@ export type RunCredentialFile = {
   path: string;
   content: string;
   mode?: "0400" | "0600";
+  /**
+   * Renewed in place: its path stays the same across renewals, so a
+   * long-running process that re-reads it gets the new content, and
+   * `${OPENGENI_RUN_CREDENTIAL_FILES}` in its content names the directory of
+   * the renewable files. Other files are pinned to their generation and
+   * written byte for byte.
+   */
+  renewable?: boolean;
 };
 
 export type RunCredentialAuthNeeded = {
@@ -25149,6 +25157,15 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     browserExtension: z
       .object({ name: primitives.string, installUrl: z.string().url() })
       .optional(),
+    // Whether this deployment offers public Skill search and import
+    // (skills.sh and GitHub). False when the operator turned it off; absent
+    // on older servers: clients then treat it as available.
+    publicSkillSources: primitives.optionalBoolean,
+    // Whether the API fetches images from other hosts for the console (the
+    // image proxy and sidebar link icons). False when the operator turned it
+    // off: clients show their own fallback instead of asking. Absent on older
+    // servers: clients then treat it as available.
+    remoteImageFetch: primitives.optionalBoolean,
     defaultModel: primitives.string,
     // Legacy parsers require a nonempty list. If models is empty, this contains
     // only the explicitly unavailable legacyModelFallback hint, not admission.
@@ -25479,6 +25496,9 @@ export * from "./personal-instructions";
 export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";
+export * from "./session-instructions-context";
+export * from "./skill-updates-context";
+export * from "./prompt-epoch";
 export * from "./repository-skills-context";
 export * from "./prompt-cache-diagnostics";
 export * from "./sandbox-recovery";

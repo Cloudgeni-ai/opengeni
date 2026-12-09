@@ -1,3 +1,4 @@
+import type { McpConnectorAccountNeedingReconnect } from "@opengeni/core";
 import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
@@ -608,20 +609,7 @@ export type UnavailableMcpConnector = {
   reason: UnavailableMcpConnectorReason;
 };
 
-/**
- * A connector's account that was connected but stopped working: its provider
- * rejected the saved sign-in, so nothing can use it until it is reconnected.
- */
-export type McpConnectorAccountNeedingReconnect = {
-  /** The connector it belongs to, as configured for this chat. */
-  connector: { id: string; name?: string | undefined };
-  account: string;
-  ownership: "personal" | "workspace";
-  /** The day it stopped working, YYYY-MM-DD. */
-  stoppedWorkingOn: string;
-  /** Added in this workspace, so a card in this chat can reconnect it. */
-  reconnectHere: boolean;
-};
+export type { McpConnectorAccountNeedingReconnect };
 
 /** Connectors listed by name in the notice; the rest are counted. */
 const UNAVAILABLE_MCP_NOTICE_MAX_LISTED = 8;
@@ -1442,6 +1430,7 @@ export function sandboxRouteTransitionCode(
   | "home_unavailable_this_turn"
   | "workspace_root_changed_this_turn"
   | "native_capabilities_changed_this_attempt"
+  | "provided_session_changed_this_attempt"
   | "home_backend_recovery_pending"
   | null {
   if (isPreDispatchHomeBackendRecoveryRequired(error)) {
@@ -1465,6 +1454,13 @@ export function sandboxRouteTransitionCode(
         record.code === "native_capabilities_changed_this_attempt"
       ) {
         return "native_capabilities_changed_this_attempt";
+      }
+      if (
+        (current instanceof ProvidedSandboxSessionChangedError ||
+          record.name === "ProvidedSandboxSessionChangedError") &&
+        record.code === "provided_session_changed_this_attempt"
+      ) {
+        return "provided_session_changed_this_attempt";
       }
       if (
         (current instanceof ActiveBackendUnresolvableError ||
@@ -1501,6 +1497,60 @@ export function sandboxRouteTransitionCode(
  * machine-to-home transition. */
 export function isHomeSandboxTurnTransitionError(error: unknown): boolean {
   return sandboxRouteTransitionCode(error) === "home_unavailable_this_turn";
+}
+
+/** The code our Agents SDK patch puts on its run-start refusals of a live
+ * provided session (root, users, groups, mounts, existing entries). */
+const PROVIDED_SESSION_MANIFEST_REFUSED = "provided_session_manifest_refused";
+
+/**
+ * The Agents SDK refused to start a run on the live provided session because
+ * the agent's manifest conflicts with that session's. Recognized by the code
+ * the patched SDK sets, through the same bounded structural links as route
+ * transitions; never from message text.
+ */
+export function isProvidedSessionManifestRefusal(error: unknown): boolean {
+  const pending: unknown[] = [error];
+  const seen = new WeakSet<object>();
+  let inspected = 0;
+  while (pending.length > 0 && inspected < 64) {
+    const current = pending.shift();
+    inspected += 1;
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    try {
+      const record = current as Record<string, unknown>;
+      if (current instanceof Error && record.code === PROVIDED_SESSION_MANIFEST_REFUSED)
+        return true;
+      for (const key of ["cause", "error"] as const) {
+        const nested = record[key];
+        if (nested && typeof nested === "object") pending.push(nested);
+      }
+      if (Array.isArray(record.errors)) pending.push(...record.errors.slice(0, 32));
+    } catch {
+      // An unreadable error is not a refusal.
+    }
+  }
+  return false;
+}
+
+/**
+ * A later SDK run of this attempt (after compaction, a final-reply nudge or a
+ * withdrawn handover) was refused by the live session's manifest check on a
+ * real backend other than the first box the attempt reached. The session moved
+ * under the attempt (a swap or a home rebound), so the same turn continues in
+ * a fresh attempt, which builds its agent for the committed route.
+ */
+export class ProvidedSandboxSessionChangedError extends Error {
+  readonly code = "provided_session_changed_this_attempt";
+  readonly retryable = true;
+
+  constructor(cause: unknown) {
+    super("The live sandbox session changed during this attempt; continue in a fresh attempt.", {
+      cause,
+    });
+    this.name = "ProvidedSandboxSessionChangedError";
+  }
 }
 
 /**

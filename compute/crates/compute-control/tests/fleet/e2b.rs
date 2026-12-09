@@ -484,8 +484,9 @@ async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
 /// A sandbox killed at its timeout runs until then and never sleeps, as on
 /// E2B: a sleeping sandbox wakes only from outside, so work it does on its
 /// own, like a CI runner's, would stop for good. It is never resumed, so it
-/// is not checkpointed either. One that pauses at its timeout sleeps and is
-/// checkpointed like any fleet sandbox.
+/// is not checkpointed either, and its disk is scratch (ADR 48). One that
+/// pauses at its timeout sleeps, is checkpointed like any fleet sandbox and
+/// keeps a disk whose flushes reach its host's.
 #[tokio::test]
 async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointed() {
     let fleet = Fleet::start_with(None, |settings| {
@@ -495,7 +496,7 @@ async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointe
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host_offering(&fleet, &seen, &[]).await;
     let door = Door::start(&fleet).await;
-    let sleep_of = |id: &Value| {
+    let config_of = |id: &Value| {
         let id: Id = id.as_str().unwrap().parse().unwrap();
         host.seen()
             .into_iter()
@@ -504,20 +505,28 @@ async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointe
                     id: created,
                     config,
                     ..
-                } if created == id => Some(config.sleep),
+                } if created == id => Some(config),
                 _ => None,
             })
             .expect("the host was asked to create it")
     };
-    let killed = sleep_of(&door.create(json!({"templateID": "base"})).await["sandboxID"]);
-    let paused = sleep_of(
+    let killed = config_of(&door.create(json!({"templateID": "base"})).await["sandboxID"]);
+    let paused = config_of(
         &door
             .create(json!({"templateID": "base", "autoPause": true}))
             .await["sandboxID"],
     );
-    assert_eq!(killed, SleepConfig::default(), "it never sleeps");
-    assert_eq!(paused.checkpoint_every_ms, Some(600_000));
-    assert!(paused.pause_after_ms.is_some(), "it sleeps the fleet's way");
+    assert_eq!(killed.sleep, SleepConfig::default(), "it never sleeps");
+    assert!(killed.scratch_disk, "nothing on its disk outlives its host");
+    assert_eq!(paused.sleep.checkpoint_every_ms, Some(600_000));
+    assert!(
+        paused.sleep.pause_after_ms.is_some(),
+        "it sleeps the fleet's way"
+    );
+    assert!(
+        !paused.scratch_disk,
+        "its disk passes its guest's flushes on"
+    );
 }
 
 #[tokio::test]

@@ -173,6 +173,7 @@ import {
   assertConsistentSandboxProviderIdentity,
   createSandboxClientForBackend,
   deleteModalCheckpointSnapshot,
+  ModalCheckpointBindingFencedError,
   deserializeSandboxSessionStateEnvelope,
   establishSandboxSessionFromEnvelope,
   inspectModalSandboxLifecycle,
@@ -2054,7 +2055,16 @@ export async function forgetColdSandboxesOfArchivedChats(
   return result;
 }
 
-async function gcSandboxCheckpointArtifacts(
+/**
+ * A deletion the credential fence refused (the checkpoint's Modal binding is
+ * not this deployment's) counts apart from other failures: the settle stops
+ * retrying it after a few refusals in a row (delete_fenced, migration 1934).
+ */
+export function checkpointDeleteFailureOutcome(error: unknown): "delete_refused" | "delete_failed" {
+  return error instanceof ModalCheckpointBindingFencedError ? "delete_refused" : "delete_failed";
+}
+
+export async function gcSandboxCheckpointArtifacts(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
@@ -2101,7 +2111,7 @@ async function gcSandboxCheckpointArtifacts(
       }
     } catch (error) {
       failed += 1;
-      recordSandboxCheckpointArtifactOutcome(observability, "delete_failed");
+      const outcome = checkpointDeleteFailureOutcome(error);
       const retryAfterMs = Math.min(
         6 * 60 * 60_000,
         5_000 * 2 ** Math.min(claim.deleteAttempts, 17),
@@ -2113,11 +2123,13 @@ async function gcSandboxCheckpointArtifacts(
         error: errorMessage(error),
         retryAfterMs,
       }).catch(() => false);
+      recordSandboxCheckpointArtifactOutcome(observability, outcome);
       observability.warn("sandbox reaper: checkpoint artifact delete failed", {
         artifactId: claim.id,
         providerBackend: claim.providerBackend,
         objectKind: claim.objectKind,
         attempt: claim.deleteAttempts,
+        refused: outcome === "delete_refused",
         error: errorMessage(error),
       });
     }

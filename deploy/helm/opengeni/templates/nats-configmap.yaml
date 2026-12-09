@@ -1,11 +1,14 @@
 {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
 {{- $permissions := .Files.Get "files/nats-permissions.json" | fromJson }}
 {{- $callout := .Values.nats.authCallout }}
-{{- $users := list
-  (dict "user" $callout.calloutUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD" "permissions" $permissions.callout)
+{{- $users := list (dict "user" $callout.calloutUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD" "permissions" $permissions.callout) }}
+{{- /* Component logins only once the runtime Secret holds them (opengeni.natsLeastPrivilegeMissingKeys). */}}
+{{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
+{{- $users = concat $users (list
   (dict "user" $callout.componentUsers.api "passwordEnv" "OPENGENI_NATS_API_PASSWORD" "permissions" $permissions.api)
   (dict "user" $callout.componentUsers.worker "passwordEnv" "OPENGENI_NATS_WORKER_PASSWORD" "permissions" $permissions.worker)
-  (dict "user" $callout.componentUsers.artifactOutbox "passwordEnv" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" "permissions" $permissions.artifactOutbox) }}
+  (dict "user" $callout.componentUsers.artifactOutbox "passwordEnv" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" "permissions" $permissions.artifactOutbox)) }}
+{{- end }}
 {{- if eq (include "opengeni.natsLegacyControlUser" .) "true" }}
 {{- $users = append $users (dict "user" $callout.controlUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD" "permissions" $permissions.legacyControl) }}
 {{- end }}
@@ -17,7 +20,6 @@
 {{- fail "nats.authCallout: the callout, component and control user names must be distinct" }}
 {{- end }}
 {{- $xkey := eq (include "opengeni.natsXkeyEnabled" .) "true" }}
-{{- include "opengeni.natsRuntimeSecretCheck" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -15,6 +15,11 @@ import {
   sessionSkillsColumn,
   storeSessionSkills,
 } from "./session-skill-sets";
+import {
+  readSessionPromptEpoch,
+  readSessionPromptEpochSkillVersions,
+  recordSessionPromptEpochSkillVersionsTx,
+} from "./session-prompt-epochs";
 export { continueSessionWaitingWork, getSessionMachineAccess } from "./session-machine-access";
 export { canonicalSecretPermissions } from "./canonical-secret-permissions";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
@@ -129,6 +134,7 @@ import {
   readOrganizationCodexUsage,
 } from "./organization-codex-usage";
 export * from "./organization-slack-bots";
+export * from "./slack-bot-direct-messages";
 export * from "./slack-agents";
 export * from "./agents";
 export * from "./organization-agent-runtime";
@@ -537,6 +543,24 @@ import {
   ModalRouterProviderCommand,
   readSkillCatalogContext,
   skillCatalogContextItem,
+  SKILL_CATALOG_UPDATE_CONTEXT_PREFIX,
+  applySkillCatalogUpdate,
+  readSkillCatalogUpdateContext,
+  sameSkillCatalog,
+  skillCatalogUpdate,
+  skillCatalogUpdateContextItem,
+  SESSION_INSTRUCTIONS_CONTEXT_PREFIX,
+  readSessionInstructionsContext,
+  sessionInstructionsContextItem,
+  sessionInstructionsContextText,
+  sessionInstructionsUnchangedContextText,
+  SKILL_UPDATES_CONTEXT_PREFIX,
+  parseSkillContentVersions,
+  readSkillUpdatesContext,
+  skillContentUpdate,
+  skillContentVersionsText,
+  skillUpdatesContextItem,
+  type SkillContentVersion,
   REPOSITORY_SKILLS_CONTEXT_PREFIX,
   readRepositorySkillsContext,
   repositorySkillsContextItem,
@@ -927,6 +951,7 @@ import {
   type ChildRequiresActionResolvedOutcome,
   type ChildRequiresActionRespondedByKind,
   ModelContextContributionSummaries,
+  ModelContextUsageSummary,
   ListWorkspaceMemberCandidatesResponse,
   OrganizationMember,
   WorkspaceMember as WorkspaceMemberContract,
@@ -1600,6 +1625,7 @@ export {
 } from "./integration-oauth-pending-states";
 export * from "./workspace-integrations";
 export * from "./workspace-aws-roles";
+export * from "./workspace-cloud-identities";
 export * from "./native-push";
 export * from "./agent-calls";
 export * from "./inbox";
@@ -7575,6 +7601,11 @@ export async function recordModelCallFact(
     cacheWriteTokens?: number | null;
     reasoningTokens?: number | null;
     totalTokens?: number | null;
+    /**
+     * Content-free summary of the call's request for the chat's Details panel.
+     * One that does not validate is stored as unknown; it never costs the fact.
+     */
+    contextSummary?: ModelContextUsageSummary | null;
     /** Worker-measured timing of the call; absent for calls it did not stream. */
     timing?: ModelCallTiming | null;
     /**
@@ -7632,6 +7663,9 @@ export async function recordModelCallFact(
     input.contextContributions == null
       ? null
       : ModelContextContributionSummaries.parse(input.contextContributions);
+  const parsedContextSummary =
+    input.contextSummary == null ? null : ModelContextUsageSummary.safeParse(input.contextSummary);
+  const contextSummary = parsedContextSummary?.success ? parsedContextSummary.data : null;
   const timing = modelCallTimingOrNull(input.timing);
   const classes = input.listByClassMicros;
   if (
@@ -7722,6 +7756,7 @@ export async function recordModelCallFact(
           listOutputCostMicros: classes?.output ?? null,
           listCostIsApprox: classes == null ? null : (input.listByClassApprox ?? false),
           contextContributions,
+          contextSummary,
           connectionId: input.connectionId ?? null,
           ...modelCallTimingColumns(timing),
           promptCacheDiagnostics,
@@ -7751,6 +7786,7 @@ export async function recordModelCallFact(
             listOutputCostMicros: sql`coalesce(${schema.modelCallFacts.listOutputCostMicros}, excluded.list_output_cost_micros)`,
             listCostIsApprox: sql`coalesce(${schema.modelCallFacts.listCostIsApprox}, excluded.list_cost_is_approx)`,
             contextContributions: sql`coalesce(${schema.modelCallFacts.contextContributions}, excluded.context_contributions)`,
+            contextSummary: sql`coalesce(${schema.modelCallFacts.contextSummary}, excluded.context_summary)`,
             connectionId: sql`coalesce(${schema.modelCallFacts.connectionId}, excluded.connection_id)`,
             preDispatchMs: sql`coalesce(${schema.modelCallFacts.preDispatchMs}, excluded.pre_dispatch_ms)`,
             timeToFirstTokenMs: sql`coalesce(${schema.modelCallFacts.timeToFirstTokenMs}, excluded.time_to_first_token_ms)`,
@@ -43753,18 +43789,16 @@ const APP_ACTION_CALL_NAME_PATTERNS = [SESSION_EVENT_APP_ACTION_CALL_LEAF].flatM
   return [literal, `%\\_\\_${literal}`];
 });
 
-function sessionEventExcludeTypesFilter(
-  excludeTypes: readonly SessionEventType[],
-  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls">,
-): SQL {
-  const excluded = notInArray(schema.sessionEvents.type, [...excludeTypes]);
-  if (!options.retainPresentedToolCalls || !excludeTypes.includes("agent.toolCall.created")) {
-    return excluded;
-  }
-  // The name check reads only created rows (never tool outputs) and uses the
-  // trigger-filled tool_name column (migration 0889), so it never detoasts a
-  // call's arguments. Rows written before 0889 keep a NULL column; only they
-  // fall back to the payload name, which classifies them exactly as before.
+/**
+ * The SQL pieces that classify a presented `agent.toolCall.created` row, as
+ * isPresentedSessionToolCall does: its name matches `namePatterns`, or it
+ * matches `appActionPatterns` and `actionIdPresented` holds.
+ */
+function presentedToolCallSql(): {
+  namePatterns: SQL;
+  appActionPatterns: SQL;
+  actionIdPresented: SQL;
+} {
   const patterns = sql.join(
     PRESENTED_TOOL_NAME_PATTERNS.map((pattern) => sql`${pattern}::text`),
     sql`, `,
@@ -43773,7 +43807,6 @@ function sessionEventExcludeTypesFilter(
     APP_ACTION_CALL_NAME_PATTERNS.map((pattern) => sql`${pattern}::text`),
     sql`, `,
   );
-  const toolName = sql`coalesce(${schema.sessionEvents.toolName}, ${schema.sessionEvents.payload} ->> 'name')`;
   // An app action call's arguments are an object or its JSON text; only their
   // top-level "id" counts, trimmed and matched exactly as presentedAppActionId does.
   // Text is read as json (not jsonb) and skipped if it escapes a NUL, which
@@ -43790,21 +43823,174 @@ function sessionEventExcludeTypesFilter(
     SESSION_EVENT_PRESENTED_APP_ACTION_NAMES.map((name) => sql`${name}::text`),
     sql`, `,
   );
+  return {
+    namePatterns: patterns,
+    appActionPatterns,
+    actionIdPresented: sql`${actionId} = any (array[${presentedActions}])`,
+  };
+}
+
+function sessionEventExcludeTypesFilter(
+  excludeTypes: readonly SessionEventType[],
+  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls">,
+): SQL {
+  const excluded = notInArray(schema.sessionEvents.type, [...excludeTypes]);
+  if (!options.retainPresentedToolCalls || !excludeTypes.includes("agent.toolCall.created")) {
+    return excluded;
+  }
+  // The name check reads only created rows (never tool outputs) and uses the
+  // trigger-filled tool_name column (migration 0889), so it never detoasts a
+  // call's arguments. Rows written before 0889 keep a NULL column; only they
+  // fall back to the payload name, which classifies them exactly as before.
+  const presented = presentedToolCallSql();
+  const toolName = sql`coalesce(${schema.sessionEvents.toolName}, ${schema.sessionEvents.payload} ->> 'name')`;
   return or(
     excluded,
     and(
       eq(schema.sessionEvents.type, "agent.toolCall.created"),
       or(
-        sql`${toolName} like any (array[${patterns}])`,
+        sql`${toolName} like any (array[${presented.namePatterns}])`,
         // Payment pages: only app action calls (whose payload is their short
         // arguments) are read past the name, for the action id.
         and(
-          sql`${toolName} like any (array[${appActionPatterns}])`,
-          sql`${actionId} = any (array[${presentedActions}])`,
+          sql`${toolName} like any (array[${presented.appActionPatterns}])`,
+          presented.actionIdPresented,
         ),
       ),
     ),
   )!;
+}
+
+/**
+ * The step types session_events_conversation_page_idx leaves out (migration
+ * 1944), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
+ * predicate spells these literals and so does the query that uses it:
+ * PostgreSQL proves a partial index only from literals, never from the bind
+ * parameters of a generic plan.
+ */
+export const SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES = [
+  "agent.toolCall.created",
+  "agent.toolCall.output",
+  "agent.reasoning.delta",
+  "sandbox.command.output.delta",
+  "terminal.pty.output.delta",
+  "agent.model.request",
+  "agent.model.usage",
+] as const satisfies readonly SessionEventType[];
+
+const CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS = sql.raw(
+  SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES.map((type) => `'${type}'`).join(", "),
+);
+
+/**
+ * Whether a page read is conversation-first: it keeps presented tool calls,
+ * excludes `agent.toolCall.created`, and selects no positive type. Such a
+ * read plans its candidates with conversationCandidateRows.
+ */
+function isConversationCandidateRead(
+  typeFilters: {
+    includeTypes: readonly SessionEventType[];
+    excludeTypes: readonly SessionEventType[];
+  },
+  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls" | "authoritativeLatest">,
+): boolean {
+  return (
+    options.retainPresentedToolCalls === true &&
+    options.authoritativeLatest !== true &&
+    typeFilters.includeTypes.length === 0 &&
+    typeFilters.excludeTypes.includes("agent.toolCall.created")
+  );
+}
+
+/**
+ * The ids and sequences of the first `limit` rows of a conversation-first
+ * read, in page order: exactly the rows `scope` and
+ * sessionEventExcludeTypesFilter keep, found by scans that only visit rows
+ * the page can return. One scan of (workspace_id, session_id, sequence) had
+ * to fetch the heap row of every skipped step to read its type and apply
+ * row-level security, so a page late in a long agent run cost the tool
+ * calls it skipped, not the rows it returned. Instead, each branch below is
+ * an ordered, limited index scan, and the outer query merges them:
+ *
+ * - conversation rows from session_events_conversation_page_idx, which holds
+ *   no step rows, and each step type the reader still wants, by type;
+ * - presented calls by name: the session's distinct tool names are walked in
+ *   session_events_tool_name_page_idx (one probe each, a handful per session)
+ *   and only the presented ones are scanned for this page's rows;
+ * - calls whose name is not in that index (NULL before migration 0889, or
+ *   over 2048 bytes) from their fallback index, classified on the payload as
+ *   sessionEventExcludeTypesFilter does.
+ *
+ * Every branch keeps the scope, cursor and row-level security filters. The
+ * type, name and byte predicates are literals so a generic plan can still
+ * use each partial index, and the name and cursor comparisons are leakproof
+ * so row-level security leaves them as index conditions.
+ */
+function conversationCandidateRows(input: {
+  workspaceId: string;
+  sessionId: string;
+  scope: readonly SQL[];
+  excludeTypes: readonly SessionEventType[];
+  descending: boolean;
+  limit: number;
+}): SQL {
+  const event = schema.sessionEvents;
+  const order = input.descending ? sql`desc` : sql`asc`;
+  const scope = and(...input.scope)!;
+  const limit = sql`${input.limit}::int`;
+  const branch = (where: SQL) =>
+    sql`(select ${event.id} as id, ${event.sequence} as sequence from ${event}
+      where ${scope} and ${where} order by ${event.sequence} ${order} limit ${limit})`;
+  const branches: SQL[] = [
+    branch(
+      sql`${event.type} not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
+        and ${notInArray(event.type, [...input.excludeTypes])}`,
+    ),
+  ];
+  for (const type of SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES) {
+    if (input.excludeTypes.includes(type)) continue;
+    branches.push(branch(sql`${event.type} = ${sql.raw(`'${type}'`)}`));
+  }
+  const indexedName = sql`${event.type} = 'agent.toolCall.created'
+    and ${event.toolName} is not null and octet_length(${event.toolName}) <= 2048`;
+  const presented = presentedToolCallSql();
+  const callsNamed = (names: SQL, extra: SQL) =>
+    sql`(select named.id, named.sequence from ${names} as wanted cross join lateral (
+      select ${event.id} as id, ${event.sequence} as sequence from ${event}
+      where ${scope} and ${indexedName} and ${event.toolName} = wanted.tool_name and ${extra}
+      order by ${event.sequence} ${order} limit ${limit}
+    ) as named)`;
+  branches.push(
+    callsNamed(sql`conversation_presented_names`, sql`true`),
+    callsNamed(sql`conversation_app_action_names`, presented.actionIdPresented),
+    branch(
+      sql`${event.type} = 'agent.toolCall.created'
+        and (${event.toolName} is null or octet_length(${event.toolName}) > 2048)
+        and ${sessionEventExcludeTypesFilter(["agent.toolCall.created"], { retainPresentedToolCalls: true })}`,
+    ),
+  );
+  const session = sql`${event.workspaceId} = ${input.workspaceId}
+    and ${event.sessionId} = ${input.sessionId} and ${indexedName}`;
+  return sql`with recursive conversation_tool_names(tool_name) as (
+      (select ${event.toolName} from ${event} where ${session}
+        order by ${event.toolName} limit 1)
+      union all
+      select (select ${event.toolName} from ${event}
+          where ${session} and ${event.toolName} > conversation_tool_names.tool_name
+          order by ${event.toolName} limit 1)
+        from conversation_tool_names where conversation_tool_names.tool_name is not null
+    ),
+    conversation_presented_names as materialized (
+      select tool_name from conversation_tool_names
+      where tool_name like any (array[${presented.namePatterns}])
+    ),
+    conversation_app_action_names as materialized (
+      select tool_name from conversation_tool_names
+      where tool_name like any (array[${presented.appActionPatterns}])
+        and not tool_name like any (array[${presented.namePatterns}])
+    )
+    select id, sequence from (${sql.join(branches, sql` union all `)}) as conversation_candidates
+    order by sequence ${order} limit ${limit}`;
 }
 
 export type ListSessionEventPageOptions = ListSessionEventsOptions & {
@@ -43967,6 +44153,8 @@ export async function listSessionEventPage(
     Math.min(256, normalizeEventLimit(options.batchSize, defaultBatchSize)),
   );
 
+  const conversationRead = isConversationCandidateRead(typeFilters, options);
+
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const events: SessionEvent[] = [];
     let bytes = 2; // []
@@ -44010,9 +44198,6 @@ export async function listSessionEventPage(
       if (typeFilters.includeTypes.length > 0) {
         filters.push(inArray(schema.sessionEvents.type, typeFilters.includeTypes));
       }
-      if (typeFilters.excludeTypes.length > 0) {
-        filters.push(sessionEventExcludeTypesFilter(typeFilters.excludeTypes, options));
-      }
       if (direction === "before") {
         if (cursor !== undefined && cursor <= POSTGRES_INT_MAX) {
           filters.push(lt(schema.sessionEvents.sequence, cursor));
@@ -44023,11 +44208,30 @@ export async function listSessionEventPage(
       if (direction === "after" && before !== undefined && before <= POSTGRES_INT_MAX) {
         filters.push(lt(schema.sessionEvents.sequence, before));
       }
+      // Everything but the type exclusion: a conversation read applies that
+      // per candidate branch instead of to one scan.
+      const scope = [...filters];
+      if (typeFilters.excludeTypes.length > 0) {
+        filters.push(sessionEventExcludeTypesFilter(typeFilters.excludeTypes, options));
+      }
 
       const ordering =
         options.authoritativeLatest || direction === "before"
           ? desc(schema.sessionEvents.sequence)
           : asc(schema.sessionEvents.sequence);
+      // The ids and sequences of the next `queryLimit` rows, in page order.
+      const candidateRows = conversationRead
+        ? conversationCandidateRows({
+            workspaceId,
+            sessionId,
+            scope,
+            excludeTypes: typeFilters.excludeTypes,
+            descending: direction === "before",
+            limit: queryLimit,
+          })
+        : sql`select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
+            from ${schema.sessionEvents}
+            where ${and(...filters)} order by ${ordering} limit ${queryLimit}`;
       let rows: SessionEventProjectionRow[];
       let sourceRowCount: number;
       let sourceRowsFullyConsumed = true;
@@ -44053,13 +44257,7 @@ export async function listSessionEventPage(
           // count/byte target is reached. IDs still provide exact continuation.
           const selection = sql`(
             with recursive
-            candidates as materialized (
-              select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
-              from ${schema.sessionEvents}
-              where ${and(...filters)}
-              order by ${ordering}
-              limit ${queryLimit}
-            ),
+            candidates as materialized (${candidateRows}),
             ordered as materialized (
               select id, row_number() over (order by ${candidateOrdering})::int as row_number
               from candidates
@@ -44119,11 +44317,7 @@ export async function listSessionEventPage(
             SessionEventProjectionMetadataRow & { sourceRowCount: number }
           >(
             scopedDb,
-            sql`with recursive candidates as materialized (
-                select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
-                from ${schema.sessionEvents}
-                where ${and(...filters)} order by ${ordering} limit ${queryLimit}
-              ), ordered as materialized (
+            sql`with recursive candidates as materialized (${candidateRows}), ordered as materialized (
                 select array_agg(id order by ${
                   options.authoritativeLatest || direction === "before"
                     ? sql`sequence desc`
@@ -44212,7 +44406,14 @@ export async function listSessionEventPage(
         rows = await scopedDb
           .select(sessionEventProjectionSelect(payloadMode))
           .from(schema.sessionEvents)
-          .where(and(...filters))
+          .where(
+            conversationRead
+              ? and(
+                  ...filters,
+                  sql`${schema.sessionEvents.id} in (select id from (${candidateRows}) as page_candidates)`,
+                )
+              : and(...filters),
+          )
           .orderBy(ordering)
           .limit(queryLimit);
         sourceRowCount = rows.length;
@@ -47563,6 +47764,19 @@ type SessionContextChannel = {
   item: (text: string) => Record<string, unknown>;
   /** Texts the model reads the same way; defaults to exact equality. */
   same?: (left: string, right: string) => boolean;
+  /**
+   * A channel whose changes can arrive as smaller update items: the model
+   * reads the newest full item with every later update applied. A change
+   * writes an update when `diff` gives one, otherwise a full item.
+   */
+  update?: {
+    contentPrefix: string;
+    read: (item: Record<string, unknown>) => string | null;
+    item: (update: string) => Record<string, unknown>;
+    /** The update from `previous` to `next`, or null when only a full item can say it. */
+    diff: (previous: string, next: string) => string | null;
+    apply: (text: string, update: string) => string | null;
+  };
 };
 
 const SKILL_CATALOG_CHANNEL: SessionContextChannel = {
@@ -47571,6 +47785,15 @@ const SKILL_CATALOG_CHANNEL: SessionContextChannel = {
   contentPrefix: SKILL_CATALOG_CONTEXT_PREFIX,
   read: readSkillCatalogContext,
   item: skillCatalogContextItem,
+  same: sameSkillCatalog,
+  // A Skill save appends only the changed entries, not another full index.
+  update: {
+    contentPrefix: SKILL_CATALOG_UPDATE_CONTEXT_PREFIX,
+    read: readSkillCatalogUpdateContext,
+    item: skillCatalogUpdateContextItem,
+    diff: skillCatalogUpdate,
+    apply: applySkillCatalogUpdate,
+  },
 };
 
 const REPOSITORY_SKILLS_CHANNEL: SessionContextChannel = {
@@ -47612,6 +47835,32 @@ const AGENT_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
   read: readAgentInstructionsContext,
   item: agentInstructionsContextItem,
   same: sameAgentInstructionsContext,
+};
+
+/**
+ * The session's own instructions (`sessions.instructions`), changed since its
+ * prompt epoch's system prompt was rendered (docs/prompt-epochs.md). Each
+ * item's text is a pure function of the epoch's and the current
+ * instructions, so equal text means nothing new.
+ */
+const SESSION_INSTRUCTIONS_CHANNEL: SessionContextChannel = {
+  label: "Session instructions",
+  metadataKey: "opengeniSessionInstructionsHistoryId",
+  contentPrefix: SESSION_INSTRUCTIONS_CONTEXT_PREFIX,
+  read: readSessionInstructionsContext,
+  item: sessionInstructionsContextItem,
+};
+
+/**
+ * Skills whose content version changed since the model was last told
+ * (docs/prompt-epochs.md). Each item names only the new updates.
+ */
+const SKILL_UPDATES_CHANNEL: SessionContextChannel = {
+  label: "Skill updates",
+  metadataKey: "opengeniSkillUpdatesHistoryId",
+  contentPrefix: SKILL_UPDATES_CONTEXT_PREFIX,
+  read: readSkillUpdatesContext,
+  item: skillUpdatesContextItem,
 };
 
 /** Persist the current catalog once per logical turn; retries reuse its exact snapshot. */
@@ -47784,6 +48033,25 @@ export async function ensureSessionTurnContextSnapshots(
     /** As `ensureSessionPersonalInstructions`'s `content`; omitted means none. */
     personalInstructions?: string | null;
     layout: string | null;
+    /**
+     * What this turn knows that the session's prompt epoch froze
+     * (docs/prompt-epochs.md), on the turn's model (`promptEpochModelKey`):
+     *
+     * - `sessionInstructions`, the session's current instructions. When the
+     *   epoch of the current live history on that model carries other ones,
+     *   the change arrives as one developer item before this turn.
+     * - `skills`, the content version of every Skill of the turn's Skill
+     *   set. A Skill the model was told about with another version is named
+     *   in one developer item before this turn.
+     *
+     * Without an epoch nothing is written: the epoch the next request starts
+     * renders and records the current state itself. Omitted: not tracked.
+     */
+    promptEpoch?: {
+      modelKey: string;
+      sessionInstructions: string | null;
+      skills?: readonly SkillContentVersion[];
+    };
   },
 ): Promise<{
   skillCatalog: string;
@@ -47791,8 +48059,19 @@ export async function ensureSessionTurnContextSnapshots(
   personalInstructions: string | null;
   layout: string | null;
 }> {
-  const { catalog, omitEmptyCatalog, governance, personalInstructions, layout, ...scope } = input;
+  const {
+    catalog,
+    omitEmptyCatalog,
+    governance,
+    personalInstructions,
+    layout,
+    promptEpoch,
+    ...scope
+  } = input;
   const personalBody = personalInstructionsContextBody(personalInstructions ?? null);
+  const promptEpochEntries = promptEpoch
+    ? await promptEpochSnapshotEntries(db, scope, promptEpoch)
+    : [];
   const [skillCatalog, visibleGovernance, visiblePersonal, visibleLayout] =
     await ensureSessionContextSnapshots(db, scope, [
       {
@@ -47814,6 +48093,7 @@ export async function ensureSessionTurnContextSnapshots(
         },
       },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
+      ...promptEpochEntries,
     ]);
   return {
     skillCatalog: skillCatalog ?? "",
@@ -47831,6 +48111,79 @@ export async function ensureSessionTurnContextSnapshots(
         : visiblePersonal,
     layout: visibleLayout ?? null,
   };
+}
+
+/**
+ * The entries of a turn snapshot that compare with the session's prompt
+ * epoch on the turn's model: the session's instructions against the ones its
+ * system prompt carries, and the Skills' content versions against the ones
+ * the live history last told the model about (shared by every model of the
+ * live history, since the notices are history items). Without an epoch the
+ * baselines are the current state, so nothing is written: the epoch the next
+ * request starts renders and records it itself. The turn is still frozen
+ * without an item, so a retry that finds the epoch its first attempt started
+ * never inserts an item before input an earlier request already sent.
+ */
+async function promptEpochSnapshotEntries(
+  db: Database,
+  scope: SessionContextScope,
+  input: {
+    modelKey: string;
+    sessionInstructions: string | null;
+    skills?: readonly SkillContentVersion[];
+  },
+): Promise<Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }>> {
+  const epoch = await readSessionPromptEpoch(db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    sessionId: scope.sessionId,
+    modelKey: input.modelKey,
+  });
+  const entries: Array<{ channel: SessionContextChannel; input: SessionContextSnapshotInput }> = [
+    {
+      channel: SESSION_INSTRUCTIONS_CHANNEL,
+      input: {
+        text: sessionInstructionsContextText(
+          epoch ? epoch.sessionInstructions : input.sessionInstructions,
+          input.sessionInstructions,
+        ),
+        baselineText: sessionInstructionsUnchangedContextText(),
+      },
+    },
+  ];
+  if (input.skills) {
+    // Any epoch of the live history knows its Skill versions; a model switch
+    // has none of its own until its first request.
+    const baseline = epoch
+      ? { generation: epoch.generation, skillVersions: epoch.skillVersions }
+      : await readSessionPromptEpochSkillVersions(db, scope);
+    if (!baseline) {
+      entries.push({ channel: SKILL_UPDATES_CHANNEL, input: { text: null, incremental: true } });
+      return entries;
+    }
+    const known = parseSkillContentVersions(baseline.skillVersions);
+    const update = skillContentUpdate(known, input.skills);
+    const advanced = skillContentVersionsText(update.known);
+    entries.push({
+      channel: SKILL_UPDATES_CHANNEL,
+      input: {
+        text: update.text,
+        incremental: true,
+        ...(advanced !== skillContentVersionsText(known)
+          ? {
+              onDecided: (tx: Database) =>
+                recordSessionPromptEpochSkillVersionsTx(tx, {
+                  workspaceId: scope.workspaceId,
+                  sessionId: scope.sessionId,
+                  generation: baseline.generation,
+                  skillVersions: advanced,
+                }),
+            }
+          : {}),
+      },
+    });
+  }
+  return entries;
 }
 
 /**
@@ -48260,6 +48613,13 @@ type SessionContextSnapshotInput = {
    * writes nothing, and the turn is frozen without an item.
    */
   baselineText?: string;
+  /**
+   * Each item says only what is new (`text`, null: nothing): it is written
+   * whenever there is text, never compared with earlier items.
+   */
+  incremental?: boolean;
+  /** Runs in the snapshot's transaction once this turn's item is decided (not on a retry's reuse). */
+  onDecided?: (tx: Database) => Promise<void>;
 };
 
 async function ensureSessionContextSnapshot(
@@ -48279,6 +48639,119 @@ async function ensureSessionContextSnapshot(
     },
   ]);
   return visible ?? null;
+}
+
+function sessionContextChannelItemSql(contentPrefix: string): SQL {
+  return sql`${schema.sessionHistoryItems.item}->>'type' = 'message'
+    and ${schema.sessionHistoryItems.item}->>'role' = 'developer'
+    and starts_with(${schema.sessionHistoryItems.item}->>'content', ${contentPrefix})`;
+}
+
+/**
+ * The newest item of a channel and the text the model reads from it: the
+ * newest active one, or the turn's frozen one (`frozenId`, active or not).
+ * For a channel with update items, the text is the newest full item at or
+ * before it with every later update up to it applied, and the item is the
+ * newest of either kind.
+ */
+async function readSessionContextChannel(
+  tx: Database,
+  scope: SQL | undefined,
+  channel: SessionContextChannel,
+  frozenId: string | undefined,
+): Promise<{ previous: { id: string } | undefined; previousText: string | null }> {
+  const columns = {
+    id: schema.sessionHistoryItems.id,
+    position: schema.sessionHistoryItems.position,
+    item: schema.sessionHistoryItems.item,
+    itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+  };
+  const decode = (row: { item: unknown; itemCodecVersion: unknown }) =>
+    fromPostgresLosslessJson(
+      row.item as Record<string, unknown>,
+      row.itemCodecVersion as never,
+    ) as Record<string, unknown>;
+  const update = channel.update;
+  if (!update) {
+    const [previous] = await tx
+      .select(columns)
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          scope,
+          frozenId !== undefined
+            ? eq(schema.sessionHistoryItems.id, frozenId)
+            : and(
+                eq(schema.sessionHistoryItems.active, true),
+                sessionContextChannelItemSql(channel.contentPrefix),
+              ),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(1);
+    return { previous, previousText: previous ? channel.read(decode(previous)) : null };
+  }
+  // The newest item of either kind (or the frozen one) bounds the fold.
+  const [last] = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        frozenId !== undefined
+          ? eq(schema.sessionHistoryItems.id, frozenId)
+          : and(
+              eq(schema.sessionHistoryItems.active, true),
+              or(
+                sessionContextChannelItemSql(channel.contentPrefix),
+                sessionContextChannelItemSql(update.contentPrefix),
+              ),
+            ),
+      ),
+    )
+    .orderBy(desc(schema.sessionHistoryItems.position))
+    .limit(1);
+  if (!last) return { previous: undefined, previousText: null };
+  const lastItem = decode(last);
+  const lastFull = channel.read(lastItem);
+  if (lastFull !== null) return { previous: last, previousText: lastFull };
+  if (update.read(lastItem) === null) return { previous: last, previousText: null };
+  // A frozen item may be inactive since a compaction; the items between it
+  // and its full item were live together, so read them whatever their flag.
+  const live = frozenId === undefined ? eq(schema.sessionHistoryItems.active, true) : undefined;
+  const [full] = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        live,
+        lt(schema.sessionHistoryItems.position, last.position),
+        sessionContextChannelItemSql(channel.contentPrefix),
+      ),
+    )
+    .orderBy(desc(schema.sessionHistoryItems.position))
+    .limit(1);
+  let text = full ? channel.read(decode(full)) : null;
+  if (!full || text === null) return { previous: undefined, previousText: null };
+  const updates = await tx
+    .select(columns)
+    .from(schema.sessionHistoryItems)
+    .where(
+      and(
+        scope,
+        live,
+        gt(schema.sessionHistoryItems.position, full.position),
+        lte(schema.sessionHistoryItems.position, last.position),
+        sessionContextChannelItemSql(update.contentPrefix),
+      ),
+    )
+    .orderBy(asc(schema.sessionHistoryItems.position));
+  for (const row of updates) {
+    const body = update.read(decode(row));
+    if (body !== null) text = update.apply(text, body) ?? text;
+  }
+  return { previous: last, previousText: text };
 }
 
 /**
@@ -48334,31 +48807,12 @@ async function ensureSessionContextSnapshots(
             results.push(null);
             continue;
           }
-          const [previous] = await tx
-            .select({
-              id: schema.sessionHistoryItems.id,
-              item: schema.sessionHistoryItems.item,
-              itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
-            })
-            .from(schema.sessionHistoryItems)
-            .where(
-              and(
-                scope,
-                typeof frozen === "string"
-                  ? eq(schema.sessionHistoryItems.id, frozen)
-                  : and(
-                      eq(schema.sessionHistoryItems.active, true),
-                      sql`${schema.sessionHistoryItems.item}->>'type' = 'message'`,
-                      sql`${schema.sessionHistoryItems.item}->>'role' = 'developer'`,
-                      sql`starts_with(${schema.sessionHistoryItems.item}->>'content', ${channel.contentPrefix})`,
-                    ),
-              ),
-            )
-            .orderBy(desc(schema.sessionHistoryItems.position))
-            .limit(1);
-          const previousText = previous
-            ? channel.read(fromPostgresLosslessJson(previous.item, previous.itemCodecVersion))
-            : null;
+          const { previous, previousText } = await readSessionContextChannel(
+            tx,
+            scope,
+            channel,
+            typeof frozen === "string" ? frozen : undefined,
+          );
           if (frozen !== undefined) {
             if (previousText === null) throw new Error(`Missing durable ${lower} snapshot`);
             results.push(previousText);
@@ -48366,7 +48820,14 @@ async function ensureSessionContextSnapshots(
           }
           const text = entry.text;
           let historyId = previous?.id;
+          if (entry.incremental && text === null) {
+            freeze(channel.metadataKey, false);
+            await entry.onDecided?.(tx);
+            results.push(null);
+            continue;
+          }
           if (
+            !entry.incremental &&
             !previous &&
             (text === null ||
               entry.omitWhenAbsent ||
@@ -48376,8 +48837,21 @@ async function ensureSessionContextSnapshots(
             results.push(null);
             continue;
           }
-          const written =
-            text !== null && (previousText === null || !same(previousText, text)) ? text : null;
+          const changed =
+            text !== null &&
+            (entry.incremental || previousText === null || !same(previousText, text))
+              ? text
+              : null;
+          // Against an index the model holds, a smaller update says the same.
+          const update =
+            changed !== null && previousText !== null && channel.update
+              ? channel.update.diff(previousText, changed)
+              : null;
+          const updated =
+            update !== null && previousText !== null
+              ? channel.update!.apply(previousText, update)
+              : null;
+          const written = updated !== null ? updated : changed;
           if (written !== null) {
             const [boundary] = await tx
               .select({ position: schema.sessionHistoryItems.position })
@@ -48425,7 +48899,10 @@ async function ensureSessionContextSnapshots(
                   sessionId: input.sessionId,
                   turnId: input.turnId,
                   position,
-                  item: channel.item(written),
+                  item:
+                    updated !== null && update !== null
+                      ? channel.update!.item(update)
+                      : channel.item(written),
                 },
                 "item",
                 "itemCodecVersion",
@@ -48434,6 +48911,7 @@ async function ensureSessionContextSnapshots(
           }
           if (!historyId) throw new Error(`Missing ${lower} history identity`);
           freeze(channel.metadataKey, historyId);
+          await entry.onDecided?.(tx);
           results.push(written ?? previousText);
         }
         if (metadataChanged)
@@ -71054,6 +71532,8 @@ export type SandboxCheckpointArtifactState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
+  | "delete_reserved"
   | "deleted";
 
 export type SandboxCheckpointArtifactRegistration = {
@@ -71253,6 +71733,19 @@ export async function registerSandboxCheckpointArtifact(
           }
           if (
             input.registrationIdentity === "provider_object" &&
+            (row.state === "delete_fenced" || row.state === "delete_reserved")
+          ) {
+            // A fenced or reserved checkpoint leaves that state only through
+            // the owner's resolve routine, so an object an operator is
+            // deleting can never be revived into a live checkpoint. The owner
+            // requeues a fenced one when this deployment owns the binding
+            // again.
+            throw new SandboxCheckpointArtifactRegistrationConflictError(
+              "Modal checkpoint object is fenced until its owner resolves it",
+            );
+          }
+          if (
+            input.registrationIdentity === "provider_object" &&
             (row.state === "delete_pending" || row.state === "delete_failed")
           ) {
             await scopedDb.execute(sql`
@@ -71261,6 +71754,7 @@ export async function registerSandboxCheckpointArtifact(
                 delete_after = null,
                 delete_claim_id = null,
                 delete_claimed_at = null,
+                delete_fence_refusals = 0,
                 last_delete_error = null,
                 updated_at = now()
               where id = ${row.id}
@@ -71430,6 +71924,8 @@ export const SANDBOX_CHECKPOINT_ARTIFACT_STATES = [
   "delete_pending",
   "deleting",
   "delete_failed",
+  "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const satisfies readonly SandboxCheckpointArtifactState[];
 
@@ -72534,7 +73030,8 @@ async function foldWorkspaceArchiveOntoLease(
     const published = await scopedDb.execute<{ id: string }>(sql`
       update sandbox_checkpoint_artifacts set
         state = 'current', published_at = coalesce(published_at, now()),
-        delete_after = null, last_delete_error = null, updated_at = now()
+        delete_after = null, delete_fence_refusals = 0, last_delete_error = null,
+        updated_at = now()
       where id = ${input.checkpointArtifactId}::uuid
         and state in ('candidate', 'delete_pending', 'delete_failed')
       returning id
@@ -105610,6 +106107,7 @@ export * from "./session-content-blobs";
 export * from "./session-content-compaction";
 export * from "./session-content-garbage";
 export { SessionSkillSetMissingError } from "./session-skill-sets";
+export * from "./session-prompt-epochs";
 export * from "./session-secret-redaction";
 export * from "./session-archive";
 export * from "./session-unattended";

@@ -2247,6 +2247,10 @@ It returns the same one-hour token and deployment-specific Unix/PowerShell insta
 commands. `allowScreenControl` defaults to false. No additional approval flow is
 introduced. The workspace/account come from the caller's grant, not tool input.
 The tool always mints workspace-shared tokens.
+The commands point at `OPENGENI_PUBLIC_BASE_URL`. Without that setting the tool
+refuses before minting a token, naming the setting, and never returns a command
+for another deployment or the hosted service (see
+[the deployment's own address](deployment.md#the-deployments-own-address)).
 Run the command on the intended machine through an already-authorized execution
 path, then verify readiness with `sandboxes_list`. A token cannot execute the
 installer on a machine for which no access path exists.

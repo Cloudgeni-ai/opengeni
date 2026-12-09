@@ -126,8 +126,8 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * by default; under `busySend: "queue"` Steer is always offered.
      */
     offerQueue?: boolean | undefined;
-    /** Disable remote composer-draft reads and writes for embedded hosts. */
-    draftPersistence?: "durable" | "disabled" | undefined;
+    /** `local` keeps the draft and pending sends in memory, without server or browser storage. Defaults to `durable`. */
+    draftPersistence?: "durable" | "local" | "disabled" | undefined;
     /** Required explicit authority when durable draft persistence is disabled. */
     initialPolicy?: ComposerPolicy | undefined;
     /**
@@ -718,7 +718,7 @@ export type ComposerState = {
   setReasoningEffort?: ((effort: ReasoningEffort) => void) | undefined;
   setLatencyMode?: ((mode: LatencyMode) => void) | undefined;
   /** Whether this controller owns a durable server-side draft. */
-  draftPersistence?: "durable" | "disabled" | undefined;
+  draftPersistence?: UseComposerOptions["draftPersistence"];
   /** Apply an atomic queue Edit checkout without a second read. */
   applyDraft: (draft: ComposerDraft) => void;
   reloadDraft: () => Promise<void>;
@@ -924,12 +924,16 @@ export function useComposer(
   const { client, workspaceId, registerSessionReconciler, workspaceDraftsEvent } =
     useEmbeddedSession(options);
   const formatError = useErrorMessage();
-  const durableDrafts = options.draftPersistence !== "disabled";
-  if (!durableDrafts && !options.initialPolicy) {
+  const persistence = options.draftPersistence ?? "durable";
+  const durableDrafts = persistence === "durable";
+  const localDraft = persistence === "local";
+  if (persistence === "disabled" && !options.initialPolicy) {
     throw new Error("useComposer requires initialPolicy when draft persistence is disabled");
   }
-  const targetKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${durableDrafts ? "durable" : "disabled"}`;
-  const pendingOperationKey = pendingComposerOperationKey(workspaceId, sessionId);
+  const targetKey = `${workspaceId}\u0000${sessionId ?? ""}\u0000${persistence}`;
+  const pendingOperationKey = localDraft
+    ? null
+    : pendingComposerOperationKey(workspaceId, sessionId);
   const initialPendingOperation = restorePendingComposerOperation(pendingOperationKey);
   const initialOptimisticSends = restoreOptimisticSendOperations(
     t,
@@ -1014,8 +1018,9 @@ export function useComposer(
   // adopts a draft that holds such a pick). Until then the composer follows
   // the chat's own settings: `policy` shows them, and saves and sends carry
   // none, so a change made elsewhere (for example by the agent) is what the
-  // next message uses. Without durable drafts the caller's policy is a pick.
-  const policyPickedRef = useRef(!durableDrafts || initialShadow?.policy !== undefined);
+  // next message uses. Only the caller-controlled `disabled` mode treats its
+  // initial policy as a pick. A local draft follows the session by default.
+  const policyPickedRef = useRef(persistence === "disabled" || initialShadow?.policy !== undefined);
   const [policyPicked, setPolicyPicked] = useState(policyPickedRef.current);
   const draftRef = useRef<ComposerDraft | null>(null);
   const restoredResourcesRef = useRef<ResourceRef[]>(initialShadow?.resources ?? []);
@@ -1151,7 +1156,7 @@ export function useComposer(
     valueRef.current = shadow?.text ?? "";
     annotationsRef.current = shadow?.annotations ?? [];
     policyRef.current = shadow?.policy ?? options.initialPolicy ?? null;
-    policyPickedRef.current = !durableDrafts || shadow?.policy !== undefined;
+    policyPickedRef.current = persistence === "disabled" || shadow?.policy !== undefined;
     setPolicyPicked(policyPickedRef.current);
     draftRef.current = null;
     sendBasisRef.current = null;
@@ -1198,10 +1203,20 @@ export function useComposer(
     options.initialPolicy,
     options.initialDraft,
     pendingOperationKey,
+    persistence,
     sessionId,
     targetKey,
     t,
   ]);
+  // The local draft follows the conversation's current model settings until
+  // the viewer picks an override. It need not read an owner's server draft.
+  useLayoutEffect(() => {
+    if (!localDraft || policyPickedRef.current) return;
+    const next = options.initialPolicy ?? null;
+    if (next ? samePolicy(policyRef.current, next) : policyRef.current === null) return;
+    policyRef.current = next;
+    setPolicy(next);
+  }, [localDraft, options.initialPolicy, targetKey]);
   useEffect(
     () => () => {
       saveLeftDraft(unsavedDraftRef, settledWritesRef.current, saveChain.current);
@@ -2916,7 +2931,7 @@ export function useComposer(
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
       const owner = { targetKey: ownedTargetKey, generation: ownedGeneration };
-      const operationKey = pendingComposerOperationKey(workspaceId, sessionId);
+      const operationKey = pendingOperationKey;
       const pending = pendingOperationRef.current ?? restorePendingComposerOperation(operationKey);
       if (pending && !pendingOperationRef.current) {
         pendingOperationRef.current = pending;
@@ -2940,7 +2955,7 @@ export function useComposer(
       if (
         (!pending && (!annotationsComplete || (!hasText && !hasResources && !hasAnnotations))) ||
         !sessionId ||
-        !currentPolicy ||
+        (!currentPolicy && !localDraft) ||
         sending ||
         sendBlockedRef.current?.() === true ||
         targetKeyRef.current !== ownedTargetKey
@@ -3545,6 +3560,8 @@ export function useComposer(
       onSubmitted,
       followAcceptedDraft,
       keepUndeliveredSendInDraft,
+      localDraft,
+      pendingOperationKey,
       replaceOptimisticSends,
       resolveSendDraftRevision,
       sending,
@@ -3574,7 +3591,7 @@ export function useComposer(
       const resources = mergeResources(restoredResourcesRef.current, extras.resources ?? []);
       if (
         !sessionId ||
-        !currentPolicy ||
+        (!currentPolicy && !localDraft) ||
         sending ||
         !annotationsComplete ||
         (!hasText && !hasAnnotations && resources.length === 0) ||
@@ -3644,6 +3661,7 @@ export function useComposer(
     [
       currentDraftPayload,
       dispatch,
+      localDraft,
       onSubmitted,
       processOptimisticSends,
       replaceOptimisticSends,
@@ -3752,7 +3770,7 @@ export function useComposer(
       if (steeringRef.current?.clientEventId === clientEventId) {
         pendingOperationRef.current = null;
         pendingClientEventId.current = null;
-        forgetPendingComposerOperation(pendingComposerOperationKey(workspaceId, sessionId));
+        forgetPendingComposerOperation(pendingOperationKey);
         setSteering(null);
         setError(null);
         return;
@@ -3767,7 +3785,7 @@ export function useComposer(
         void forgetRemovedSendDraft(removed.draftPayload);
       }
     },
-    [forgetRemovedSendDraft, replaceOptimisticSends, sessionId, workspaceId],
+    [forgetRemovedSendDraft, pendingOperationKey, replaceOptimisticSends],
   );
 
   // A send is possible with non-empty text OR with ≥1 attached resource (a
@@ -4317,7 +4335,7 @@ export function useComposer(
       Boolean(sessionId) &&
       !sending &&
       !draftLoading &&
-      policy !== null &&
+      (policy !== null || localDraft) &&
       sendBlockedRef.current?.() !== true &&
       annotationsComplete &&
       (hasPendingOperation ||
@@ -4346,7 +4364,7 @@ export function useComposer(
     setModel: updateModel,
     setReasoningEffort: updateReasoningEffort,
     setLatencyMode: updateLatencyMode,
-    draftPersistence: durableDrafts ? "durable" : "disabled",
+    draftPersistence: persistence,
     applyDraft,
     reloadDraft,
     resolveDraftConflict,

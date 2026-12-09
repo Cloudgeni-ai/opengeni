@@ -274,6 +274,7 @@ pub(crate) fn vm_spec(record: &Record, paths: &Paths, images: &Images) -> VmSpec
         // one is told in the restore notice.
         boot_args: format!("{} {SANDBOX_ARG}={}", images.boot_args, record.id),
         network: Images::link(record).map(|link| link.vm_network()),
+        scratch_disk: record.config.scratch_disk,
     }
     .spec()
 }
@@ -294,6 +295,8 @@ pub(crate) struct Machine<'a> {
     pub cpu_weight: u16,
     pub boot_args: String,
     pub network: Option<Network>,
+    /// Its disk is scratch; see [`Drive::scratch`].
+    pub scratch_disk: bool,
 }
 
 impl Machine<'_> {
@@ -316,6 +319,7 @@ impl Machine<'_> {
                 path: self.paths.disk.clone(),
                 root: true,
                 read_only: false,
+                scratch: self.scratch_disk,
             }],
             network: self.network,
             free_page_reporting: true,
@@ -835,6 +839,38 @@ fn copy_contents(mut source: &File, mut target: &File) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A sandbox's disk is scratch exactly when its config says so, at
+    /// every boot its record describes (ADR 48).
+    #[test]
+    fn a_sandboxs_drive_is_scratch_when_its_config_says_so() {
+        use crate::protocol::{SandboxConfig, SleepConfig};
+        let root = Path::new("/state");
+        let images = Images {
+            kernel: root.join("vmlinux"),
+            boot_args: String::new(),
+            first_uid: 1_000_000,
+            network: None,
+        };
+        let allocation = Allocation {
+            uid: 1_000_000,
+            gid: 1_000_000,
+            link: None,
+            disk_bytes: None,
+        };
+        let id: Id = "00000000-0000-4000-8000-0000000000a1".parse().unwrap();
+        let scratch = |scratch: bool| {
+            let config =
+                SandboxConfig::new(1, 256, SleepConfig::default()).with_scratch_disk(scratch);
+            let record = Record::new(id, 0, allocation, config);
+            let spec = vm_spec(&record, &Paths::of(root, &record), &images);
+            assert_eq!(spec.drives.len(), 1);
+            assert!(!spec.drives[0].read_only);
+            spec.drives[0].scratch
+        };
+        assert!(scratch(true));
+        assert!(!scratch(false));
+    }
 
     /// Every VM boots the guest's init by its path, whatever the host's own
     /// arguments say, with the guest network after it on a networked host.

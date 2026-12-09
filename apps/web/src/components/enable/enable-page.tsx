@@ -21,6 +21,7 @@ import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   addAgentSuggestedTrigger,
   AgentTriggerDialog,
+  agentTriggerFullFormState,
   agentTriggerRunsAs,
   agentTriggerSaveError,
 } from "@opengeni/react/app/components/agents/agent-trigger-dialog";
@@ -539,9 +540,7 @@ function AgentEnable({
                 ...(start.sourceId ? { source: start.sourceId } : {}),
                 returnTo: "agent",
               },
-              ...(start.note || start.chat
-                ? { state: { agentTriggerStart: { note: start.note, chat: start.chat } } }
-                : {}),
+              ...agentTriggerFullFormState(start),
             })
           }
           onAddSource={(kind) =>

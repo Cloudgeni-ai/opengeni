@@ -529,7 +529,11 @@ export const PutWorkspaceAwsRoleRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type PutWorkspaceAwsRoleRequest = z.input<typeof PutWorkspaceAwsRoleRequest>;
 
-/** `enabled` on the deployment: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED. */
+/**
+ * `deploymentEnabled`: OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED, which turns on
+ * roles with an external ID only. Web identity roles (`…/cloud-identities/aws`)
+ * work without it.
+ */
 export const GetWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
   z
     .object({ awsRole: WorkspaceAwsRole.nullable(), deploymentEnabled: primitives.boolean })
@@ -541,6 +545,222 @@ export const PutWorkspaceAwsRoleResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ awsRole: WorkspaceAwsRole }).strict(),
 );
 export type PutWorkspaceAwsRoleResponse = z.infer<typeof PutWorkspaceAwsRoleResponse>;
+
+/* ----------------------------------------------------------------------------
+   Workspace cloud identities (docs/credentials.md#cloud-identities). Opengeni
+   signs a short-lived token for the workspace (issuer `issuer`, subject
+   `subject`); each cloud trusts it and issues its own short-lived
+   credentials. The AWS entry is the workspace's AWS role (also served by
+   /aws-role).
+   -------------------------------------------------------------------------- */
+
+export const WorkspaceCloudIdentityAws = /* @__PURE__ */ defineSchema(() =>
+  WorkspaceAwsRole.extend({
+    /** `external_id`: the deployment's AWS identity calls AssumeRole; `web_identity`: AssumeRoleWithWebIdentity. */
+    federation: z.enum(["external_id", "web_identity"]),
+    /** The `aud` of Opengeni's token for `web_identity`. */
+    audience: primitives.string,
+  }).strict(),
+);
+export type WorkspaceCloudIdentityAws = z.infer<typeof WorkspaceCloudIdentityAws>;
+
+export const WorkspaceCloudIdentityAzure = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      tenantId: primitives.string,
+      clientId: primitives.string,
+      subscriptionId: primitives.string.nullable(),
+      enabled: primitives.boolean,
+      /** The `aud` of Opengeni's token: the federated credential's audience. */
+      audience: primitives.string,
+      createdAt: primitives.string,
+      updatedAt: primitives.string,
+    })
+    .strict(),
+);
+export type WorkspaceCloudIdentityAzure = z.infer<typeof WorkspaceCloudIdentityAzure>;
+
+export const WorkspaceCloudIdentityGcp = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      workloadIdentityProvider: primitives.string,
+      serviceAccountEmail: primitives.string.nullable(),
+      projectId: primitives.string.nullable(),
+      enabled: primitives.boolean,
+      /** The `aud` of Opengeni's token: the provider's default audience. */
+      audience: primitives.string,
+      createdAt: primitives.string,
+      updatedAt: primitives.string,
+    })
+    .strict(),
+);
+export type WorkspaceCloudIdentityGcp = z.infer<typeof WorkspaceCloudIdentityGcp>;
+
+export const GetWorkspaceCloudIdentitiesResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Opengeni's issuer URL for this organization; null without a public URL. */
+      issuer: primitives.string.nullable(),
+      /** The issuer's public key set, for clouds that take uploaded keys. */
+      jwksUri: primitives.string.nullable(),
+      /** The workspace's subject (`sub`) in Opengeni's token. */
+      subject: primitives.string,
+      /** The organization's signing key exists; the first save creates it. */
+      issuerReady: primitives.boolean,
+      /** OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: `external_id` AWS roles work here. */
+      awsExternalIdEnabled: primitives.boolean,
+      aws: WorkspaceCloudIdentityAws.nullable(),
+      azure: WorkspaceCloudIdentityAzure.nullable(),
+      gcp: WorkspaceCloudIdentityGcp.nullable(),
+    })
+    .strict(),
+);
+export type GetWorkspaceCloudIdentitiesResponse = z.infer<
+  typeof GetWorkspaceCloudIdentitiesResponse
+>;
+
+export const PutWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceAwsRoleRequest.extend({
+    /** Defaults to the role's current federation, `external_id` for a new role. */
+    federation: z.enum(["external_id", "web_identity"]).optional(),
+  }).strict(),
+);
+export type PutWorkspaceCloudIdentityAwsRequest = z.input<
+  typeof PutWorkspaceCloudIdentityAwsRequest
+>;
+
+const AZURE_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export const PutWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** The Entra tenant ID (a GUID) or a verified domain. */
+      tenantId: primitives.string
+        .trim()
+        .max(253)
+        .regex(
+          /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/iu,
+          {
+            message: "Use the Entra tenant ID, like 00000000-0000-0000-0000-000000000000",
+          },
+        ),
+      /** The app registration's application (client) ID, or a user-assigned managed identity's client ID. */
+      clientId: primitives.string.trim().regex(AZURE_GUID, {
+        message: "Use the application (client) ID, like 00000000-0000-0000-0000-000000000000",
+      }),
+      /** AZURE_SUBSCRIPTION_ID for agent commands. */
+      subscriptionId: primitives.string
+        .trim()
+        .regex(AZURE_GUID, {
+          message: "Use a subscription ID, like 00000000-0000-0000-0000-000000000000",
+        })
+        .nullable()
+        .optional(),
+      enabled: primitives.optionalBoolean,
+    })
+    .strict(),
+);
+export type PutWorkspaceCloudIdentityAzureRequest = z.input<
+  typeof PutWorkspaceCloudIdentityAzureRequest
+>;
+
+export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`. */
+      workloadIdentityProvider: primitives.string
+        .trim()
+        .regex(
+          /^projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/u,
+          {
+            message:
+              "Use the provider's full name, like projects/123456789012/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+          },
+        ),
+      /** The service account agent commands act as; omitted uses the federated principal directly. */
+      serviceAccountEmail: primitives.string
+        .trim()
+        .max(254)
+        .regex(/^[a-z0-9-]{6,30}@[a-z0-9.-]+\.iam\.gserviceaccount\.com$/u, {
+          message: "Use a service account email, like agent@my-project.iam.gserviceaccount.com",
+        })
+        .nullable()
+        .optional(),
+      /** GOOGLE_CLOUD_PROJECT for agent commands. */
+      projectId: primitives.string
+        .trim()
+        .regex(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/u, { message: "Use a project ID, like my-project" })
+        .nullable()
+        .optional(),
+      enabled: primitives.optionalBoolean,
+    })
+    .strict(),
+);
+export type PutWorkspaceCloudIdentityGcpRequest = z.input<
+  typeof PutWorkspaceCloudIdentityGcpRequest
+>;
+
+/** The body of `PUT …/cloud-identities/{cloud}`: the shape for that cloud. */
+export const PutWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z.union([
+    PutWorkspaceCloudIdentityAwsRequest,
+    PutWorkspaceCloudIdentityAzureRequest,
+    PutWorkspaceCloudIdentityGcpRequest,
+  ]),
+);
+export type PutWorkspaceCloudIdentityRequest = z.input<typeof PutWorkspaceCloudIdentityRequest>;
+
+/** One exchange with the cloud, as agent commands would make it. */
+export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      ok: primitives.boolean,
+      /** What went wrong and what to fix; null when it worked. */
+      message: primitives.string.nullable(),
+    })
+    .strict(),
+);
+export type VerifyWorkspaceCloudIdentityResponse = z.infer<
+  typeof VerifyWorkspaceCloudIdentityResponse
+>;
+
+/**
+ * The organization's identity issuer (docs/credentials.md#private-installs):
+ * its keys and whether its documents reached OPENGENI_IDENTITY_ISSUER_BUCKET.
+ */
+export const OrganizationIdentityIssuerKeys = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      issuer: primitives.string,
+      jwksUri: primitives.string,
+      /** The key that signs now. */
+      signingKeyId: primitives.string,
+      /** Published ahead of the next rotation, which makes it the signing key. */
+      nextKeyId: primitives.string.nullable(),
+      /** The key before the last rotation, still published. */
+      previousKeyId: primitives.string.nullable(),
+      rotatedAt: primitives.string.nullable(),
+      /** The documents were written to the static location just now. */
+      published: primitives.boolean,
+      /** Why they were not, and what to fix; null when published or not configured. */
+      message: primitives.string.nullable(),
+    })
+    .strict(),
+);
+export type OrganizationIdentityIssuerKeys = z.infer<typeof OrganizationIdentityIssuerKeys>;
+
+export const RotateOrganizationIdentityIssuerResponse = /* @__PURE__ */ defineSchema(() =>
+  OrganizationIdentityIssuerKeys.extend({
+    /**
+     * The next key now signs. False when the issuer had no next key yet
+     * (created before rotation existed): this rotation only published one.
+     */
+    promoted: primitives.boolean,
+  }).strict(),
+);
+export type RotateOrganizationIdentityIssuerResponse = z.infer<
+  typeof RotateOrganizationIdentityIssuerResponse
+>;
 
 export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
   WorkspaceCredentialProvider.omit({

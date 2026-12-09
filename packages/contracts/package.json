@@ -118,6 +118,10 @@
       "types": "./src/values.ts",
       "default": "./src/values.ts"
     },
+    "./connection-card-notice": {
+      "types": "./src/connection-card-notice.ts",
+      "default": "./src/connection-card-notice.ts"
+    },
     "./service-domains": {
       "types": "./src/service-domains.ts",
       "default": "./src/service-domains.ts"

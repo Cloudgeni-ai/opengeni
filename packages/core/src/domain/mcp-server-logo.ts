@@ -35,12 +35,20 @@ export async function storeMcpServerLogo(input: {
   endpointUrl: string;
   objectStorage: McpServerLogoStorage | null | undefined;
   fetch: McpServerLogoFetch;
+  /**
+   * False when the deployment turned server-side image fetching off
+   * (OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false): an icon the server names by
+   * URL is never requested, and one it sent inline (a `data:` URI) is still
+   * kept.
+   */
+  remoteFetchEnabled?: boolean;
 }): Promise<string | null> {
   if (!input.objectStorage) return null;
-  const candidates = rankMcpServerIcons(mcpServerIcons(input.serverInfo)).slice(
-    0,
-    MAX_MCP_ICON_ATTEMPTS,
-  );
+  const candidates = rankMcpServerIcons(mcpServerIcons(input.serverInfo))
+    .filter(
+      (icon) => input.remoteFetchEnabled !== false || icon.src.toLowerCase().startsWith("data:"),
+    )
+    .slice(0, MAX_MCP_ICON_ATTEMPTS);
   let host = "server";
   try {
     host = new URL(input.endpointUrl).hostname || host;
