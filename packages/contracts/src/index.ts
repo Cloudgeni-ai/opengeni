@@ -8233,6 +8233,12 @@ export const FileUploadStatus = /* @__PURE__ */ defineSchema(() =>
 );
 export type FileUploadStatus = z.infer<typeof FileUploadStatus>;
 
+/** A long text pasted into the composer and sent as a file: its line count. */
+export const PastedTextInfo = /* @__PURE__ */ defineSchema(() =>
+  z.object({ lines: primitives.positiveInteger.max(2_147_483_647) }),
+);
+export type PastedTextInfo = z.infer<typeof PastedTextInfo>;
+
 export const FileAsset = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** "personal" is Only me: only its owner can open it. */
@@ -8266,6 +8272,8 @@ export const FileAsset = /* @__PURE__ */ defineSchema(() =>
     access: FileAccess.optional(),
     /** A screenshot sent as an app-shot: the window it shows and what it said. */
     appShot: AppShotCapture.optional(),
+    /** A long text the person pasted, sent as a file: how many lines it had. */
+    pastedText: PastedTextInfo.optional(),
   }),
 );
 export type FileAsset = z.infer<typeof FileAsset>;
@@ -8313,6 +8321,12 @@ export const CreateFileUploadRequest = /* @__PURE__ */ defineSchema(() =>
      * images.
      */
     appShot: AppShotCapture.optional(),
+    /**
+     * The upload is a long text the person pasted, with its line count, so the
+     * message can read "Pasted text · 31 lines". Stored with the file once.
+     * Ignored for anything that isn't text.
+     */
+    pastedText: PastedTextInfo.optional(),
   }),
 );
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequest>;

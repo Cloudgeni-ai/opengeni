@@ -22,8 +22,12 @@ export type UseSessionOptions<Client extends ChatClient = OpenGeniClient> =
     SessionEventFeedOptions & {
       /** Re-fetch on an interval (ms). Off by default — pair with `useSessionEvents` for live status. */
       pollIntervalMs?: number | undefined;
-      /** Optional shared causal clock invoked when each network read starts. */
-      beginRead?: (() => number) | undefined;
+      /**
+       * Optional shared causal clock invoked when each network read starts.
+       * `startedAt` is the client's own shared-read stamp for that start, when
+       * it has one (a read started ahead of the open reports its real start).
+       */
+      beginRead?: ((startedAt?: number) => number) | undefined;
     };
 
 export type UseSessionResult<S extends Session = FullSession> = {
@@ -102,6 +106,9 @@ export function useSession(
   const [override, setOverride] = useState<Session | null>(null);
   const nextReadRevision = useRef(0);
   const nextReadGeneration = useRef(0);
+  // The conversation whose first read has started: only that read may take
+  // one started ahead of the open.
+  const openedSessionRef = useRef<string | null>(null);
   const beginRead = options.beginRead;
   const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
   const load = useCallback(
@@ -110,11 +117,14 @@ export function useSession(
         return null;
       }
       let readGeneration = 0;
+      const opening = openedSessionRef.current !== sessionId;
+      openedSessionRef.current = sessionId;
       // The live stream's head read joins this read (see session-detail-read).
       const fetched = await readFreshSessionDetail(client, workspaceId, sessionId, {
         signal,
-        onRequestStart: () => {
-          readGeneration = beginRead?.() ?? ++nextReadGeneration.current;
+        opening,
+        onRequestStart: (startedAt) => {
+          readGeneration = beginRead?.(startedAt) ?? ++nextReadGeneration.current;
         },
       });
       // A fresh server read supersedes any optimistic/event-driven override.

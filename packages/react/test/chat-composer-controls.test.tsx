@@ -4,6 +4,7 @@ import { act, useState } from "react";
 import { ChatComposer } from "../src/components/chat-composer";
 import * as Composer from "../src/composer";
 import type { ComposerState } from "../src/hooks/use-composer";
+import { promptSendDestination } from "../src/session-status-model";
 import type { EffectiveSessionControl } from "@opengeni/sdk";
 import { registerDom, renderComponent, type RenderedComponent } from "./render-hook";
 
@@ -846,27 +847,51 @@ describe("ChatComposer while the agent is idle", () => {
     expect(pauseButton()).not.toBeNull();
   });
 
-  test("the switch to idle does not blink between a turn and the message after it", async () => {
+  test("the switch to idle does not blink between a turn and the queued message after it", async () => {
+    const base = composer(spy());
+    // `working` as the chat page derives it: a queued prompt keeps it true,
+    // so it only falls once the queue has already emptied.
+    const render = (status: "running" | "idle", queued: number) => (
+      <ChatComposer
+        composer={{
+          ...base,
+          working:
+            promptSendDestination({ status, activeTurnId: null, queuedPrompts: queued }) ===
+            "queue",
+        }}
+        effectiveControl={active}
+        queuedAheadCount={queued}
+      />
+    );
+    mounted = await renderComponent(render("running", 1));
+    expect(pauseButton()).not.toBeNull();
+    // The turn ends with a message queued, which is then admitted: the queue
+    // empties before the next turn's running status arrives.
+    await mounted.rerender(render("idle", 1));
+    expect(pauseButton()).not.toBeNull();
+    await mounted.rerender(render("idle", 0));
+    expect(pauseButton()).not.toBeNull();
+    await wait(200);
+    await mounted.rerender(render("running", 0));
+    expect(pauseButton()).not.toBeNull();
+    await wait(1_100);
+    expect(pauseButton()).not.toBeNull();
+    // Done for real, with nothing queued: Pause leaves with the work.
+    await mounted.rerender(render("idle", 0));
+    expect(pauseButton()).toBeNull();
+    expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
+  });
+
+  test("a finished turn with nothing queued drops Pause at once, never beside Done", async () => {
     const base = composer(spy());
     const render = (working: boolean) => (
-      <ChatComposer composer={{ ...base, working }} effectiveControl={active} />
+      <ChatComposer composer={{ ...base, working }} effectiveControl={active} running={working} />
     );
     mounted = await renderComponent(render(true));
     expect(pauseButton()).not.toBeNull();
-    // The turn ends; the queued message starts a moment later.
+    // The header says Done in this same render: Pause must not linger.
     await mounted.rerender(render(false));
-    expect(pauseButton()).not.toBeNull();
-    await wait(200);
-    await mounted.rerender(render(true));
-    expect(pauseButton()).not.toBeNull();
-    await wait(1_100);
-    expect(pauseButton()).not.toBeNull();
-    // Done for real: the working controls leave soon after.
-    await mounted.rerender(render(false));
-    expect(pauseButton()).not.toBeNull();
-    await wait(1_100);
     expect(pauseButton()).toBeNull();
-    expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
   });
 
   test("Pause's room stays in the controls while it is hidden, so the row never changes width", async () => {
@@ -976,7 +1001,7 @@ describe("ChatComposer while the agent is idle", () => {
     expect(row()).toEqual(idle);
   });
 
-  test("at the turn's end Steer and Send's queue wording leave together; only Pause lingers", async () => {
+  test("at the turn's end Steer, Send's queue wording and Pause leave together", async () => {
     const base = composer(spy());
     const render = (working: boolean) => (
       <ChatComposer
@@ -998,7 +1023,8 @@ describe("ChatComposer while the agent is idle", () => {
     await mounted.rerender(render(false));
     expect(alternate()).toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
-    expect(pauseButton()).not.toBeNull();
+    // Nothing is queued, so Pause leaves with them.
+    expect(pauseButton()).toBeNull();
     // A host that reports a Steer choice while idle does not get it shown.
     await mounted.rerender(
       <ChatComposer

@@ -1499,6 +1499,7 @@ export type {
   CreateCheckoutResponse,
   CreateDocumentBaseRequest,
   AppShotCapture,
+  PastedTextInfo,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
   CreateGitHubAppManifestRequest,

@@ -6071,7 +6071,7 @@ export const OPENGENI_GATEWAY_MODELS = {
     workspaceProductId: `${WORKSPACE_GATEWAY_MODEL_ID_PREFIX}deepseek-v4-flash-0731`,
     upstreamModelId: "deepseek/deepseek-v4-flash-0731",
     label: "DeepSeek V4 Flash 0731",
-    shortLabel: "V4 Flash",
+    shortLabel: "DeepSeek V4 Flash",
     providers: ["baseten", "novita", "deepinfra"],
     implicitCaching: true,
   },
@@ -10426,8 +10426,11 @@ export function productLabelForModelId(modelId: string): string {
 }
 
 /**
- * Curated compact product labels for dense UI. Unknown model slugs return null
- * so callers fall back to the full `label`.
+ * Compact product labels without the model family ("6 Luna").
+ *
+ * @deprecated The catalog no longer derives short labels: a chip showing only
+ * "6 Luna" doesn't say which model it is, so model chips fall back to the
+ * full `label`. Kept for existing importers of the published package.
  */
 export function productShortLabelForModelId(modelId: string): string | null {
   const slug = modelId.startsWith(CODEX_MODEL_ID_PREFIX)
@@ -11667,9 +11670,6 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
           id: `${CODEX_MODEL_ID_PREFIX}${slug}`,
           upstreamModelId: slug,
           label: productLabelForModelId(slug),
-          ...(productShortLabelForModelId(slug)
-            ? { shortLabel: productShortLabelForModelId(slug)! }
-            : {}),
           reasoningEffort: true,
           // The ChatGPT/Codex Responses backend accepts the native web_search
           // hosted tool (unlike hosted apply_patch/computer transports). Declaring
@@ -11738,9 +11738,6 @@ export function withXaiSubscriptionCatalogProvider(settings: Settings): Settings
         id: `${XAI_SUBSCRIPTION_MODEL_ID_PREFIX}${slug}`,
         upstreamModelId: slug,
         label: productLabelForModelId(slug),
-        ...(productShortLabelForModelId(slug)
-          ? { shortLabel: productShortLabelForModelId(slug)! }
-          : {}),
         reasoningEffort: true,
         hostedWebSearch: true,
         capabilities,
@@ -12012,9 +12009,6 @@ export function configuredModels(
         id,
         aliases: [],
         label: productLabelForModelId(id),
-        ...(productShortLabelForModelId(id)
-          ? { shortLabel: productShortLabelForModelId(id)! }
-          : {}),
         providerId: builtinId,
         providerLabel: builtinLabel,
         api: "responses" as const,
@@ -12051,11 +12045,7 @@ export function configuredModels(
           aliases: [...(model.aliases ?? [])],
           label: model.label ?? productLabelForModelId(model.id),
           ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
-          ...(model.shortLabel
-            ? { shortLabel: model.shortLabel }
-            : productShortLabelForModelId(model.id)
-              ? { shortLabel: productShortLabelForModelId(model.id)! }
-              : {}),
+          ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
           providerId: provider.id,
           providerLabel,
           api: provider.api,
