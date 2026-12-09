@@ -15,7 +15,6 @@ import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
 import { IconButton } from "../../../ui/icon-button";
-import { RowButton } from "../../../ui/page-actions";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { Textarea } from "../../../ui/textarea";
@@ -400,6 +399,17 @@ export function AgentWhenItWorks({
             />
           );
         })}
+        {/* Suggestions sit under one quiet label. Each keeps its switch:
+            switching one on adds it, or opens its setup when it needs a
+            choice first, and it stays off until that is done. */}
+        {canAdd && offers.length > 0 ? (
+          <p
+            className="m-0 pt-5 pb-1 text-xs font-medium text-fg-muted"
+            data-agent-suggested-heading=""
+          >
+            Suggested
+          </p>
+        ) : null}
         {canAdd
           ? offers.map((offer) => (
               <SettingRow
@@ -409,22 +419,20 @@ export function AgentWhenItWorks({
                 label={offer.suggestion.name}
                 description={
                   // A ready-made agent's own mention trigger gets the hint too.
-                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? "Suggested"
+                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? undefined
                 }
                 control={
-                  offer.suggestion.oneClick ? (
-                    <Switch
-                      aria-label={`${offer.suggestion.name} on`}
-                      checked={false}
-                      pending={busy === offer.key}
-                      disabled={busy !== null && busy !== offer.key}
-                      onCheckedChange={(on) => {
-                        if (on) void addNow(offer);
-                      }}
-                    />
-                  ) : (
-                    <RowButton onClick={() => setAdding({ offer })}>Set up</RowButton>
-                  )
+                  <Switch
+                    aria-label={`${offer.suggestion.name} on`}
+                    checked={false}
+                    pending={busy === offer.key}
+                    disabled={busy !== null && busy !== offer.key}
+                    onCheckedChange={(on) => {
+                      if (!on) return;
+                      if (offer.suggestion.oneClick) void addNow(offer);
+                      else setAdding({ offer });
+                    }}
+                  />
                 }
               />
             ))

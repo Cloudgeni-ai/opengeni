@@ -1801,8 +1801,11 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
-  // Set up opens the light dialog at the suggestion; the full form stays one link away.
-  await act(async () => button(container, "Set up").click());
+  // Under one Suggested label; switching it on opens the light dialog at the
+  // suggestion, because it needs a choice first. The full form stays one link away.
+  expect(container.querySelector("[data-agent-suggested-heading]")?.textContent).toBe("Suggested");
+  expect(suggested[0]!.textContent).not.toContain("Set up");
+  await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
   expect(dialog.textContent).toContain("When a Linear issue is created");
@@ -1931,7 +1934,7 @@ async function openAgentTrigger(
     const row = [...container.querySelectorAll<HTMLElement>("[data-agent-suggested-trigger]")].find(
       (entry) => entry.textContent?.includes(options.suggestion!),
     )!;
-    await act(async () => button(row, "Set up").click());
+    await act(async () => row.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   } else {
     await act(async () => button(container, "Add trigger").click());
   }
