@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { UNLOADED_OPTIONAL_EXTERNALS } from "./build-runtime-processes";
 import { COMMAND_ENTRIES_MANIFEST } from "./check-image-commands";
 import { copyRuntimeDependencies } from "./copy-runtime-dependencies";
 
@@ -311,6 +312,7 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
         chunk: "packages/db/src/runtime-[hash].js",
       },
       splitting: true,
+      external: UNLOADED_OPTIONAL_EXTERNALS,
       target: "bun",
       format: "esm",
       minify: { syntax: true, whitespace: true, identifiers: false },
@@ -339,7 +341,7 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
       outdir: destination,
       naming: { entry: "[dir]/[name].ts", chunk: "apps/api/src/command-runtime-[hash].js" },
       splitting: true,
-      external: API_PROCESS_COMMAND_EXTERNALS,
+      external: [...API_PROCESS_COMMAND_EXTERNALS, ...UNLOADED_OPTIONAL_EXTERNALS],
       target: "bun",
       format: "esm",
       minify: { syntax: true, whitespace: true, identifiers: false },

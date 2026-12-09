@@ -89,6 +89,13 @@ export const PACKAGE_ASSET_RUNTIME_EXTERNALS = [
   "@keeper-security/secrets-manager-core",
 ];
 
+// DBOS Transact (the Postgres orchestrator's job engine) requires Winston and
+// its transport base only when OTLP export is enabled (`telemetry/logs.js`,
+// lazily, inside the logger constructor). Opengeni never enables OTLP and does
+// not install either package, so bundles leave those requires unresolved
+// instead of failing to build; they are never evaluated at runtime.
+export const UNLOADED_OPTIONAL_EXTERNALS = ["winston", "winston-transport"];
+
 async function buildApi(): Promise<void> {
   const outdir = join(repositoryRoot, "apps/api/dist/process");
   await rm(outdir, { recursive: true, force: true });
@@ -104,6 +111,7 @@ async function buildApi(): Promise<void> {
     external: [
       ...nativeRuntimeExternals,
       ...PACKAGE_ASSET_RUNTIME_EXTERNALS,
+      ...UNLOADED_OPTIONAL_EXTERNALS,
       "better-auth",
       "better-auth/*",
       "@better-auth/*",
@@ -130,7 +138,12 @@ async function buildWorker(): Promise<void> {
     ...sharedBuild,
     entrypoints: [join(repositoryRoot, "apps/worker/src/index.ts")],
     outdir,
-    external: [...nativeRuntimeExternals, ...PACKAGE_ASSET_RUNTIME_EXTERNALS, "@temporalio/*"],
+    external: [
+      ...nativeRuntimeExternals,
+      ...PACKAGE_ASSET_RUNTIME_EXTERNALS,
+      ...UNLOADED_OPTIONAL_EXTERNALS,
+      "@temporalio/*",
+    ],
   });
 
   // Generate with the worker package's own Temporal dependency, then colocate
