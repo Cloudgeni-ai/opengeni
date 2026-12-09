@@ -400,6 +400,8 @@ export function NativeInboxList({
   const c = theme.colors;
   const openLink = useOpenNativeLink();
   const [busy, setBusy] = useState<Record<string, string>>({});
+  // The row whose actions button has keyboard focus (Android keyboard or D-pad).
+  const [keyboardMenu, setKeyboardMenu] = useState<string | null>(null);
   const now = Date.now();
   const items = useMemo(() => inbox.data?.items ?? [], [inbox.data]);
   const awake = items.filter((item) => !snoozedNow(item, now));
@@ -857,6 +859,35 @@ export function NativeInboxList({
                 </View>
               ) : null}
             </View>
+            {Platform.OS === "android" ? (
+              // A keyboard or D-pad can't long-press or swipe, and TalkBack has the
+              // row's actions: this button shows only while it has keyboard focus.
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("native.timeline.inbox.moreActionsForTitle", {
+                  title: item.title,
+                })}
+                importantForAccessibility="no"
+                focusable
+                onFocus={() => setKeyboardMenu(item.id)}
+                onBlur={() => setKeyboardMenu((id) => (id === item.id ? null : id))}
+                onPress={() => openMenu(item)}
+                style={{
+                  position: "absolute",
+                  top: 8,
+                  right: 0,
+                  width: 32,
+                  height: 32,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: 10,
+                  backgroundColor: c["surface-3"],
+                  opacity: keyboardMenu === item.id ? 1 : 0,
+                }}
+              >
+                <Icon name="ellipsis" size={16} color={c.fg} />
+              </Pressable>
+            ) : null}
           </Pressable>
         </SwipeRow>
       </View>

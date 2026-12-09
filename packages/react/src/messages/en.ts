@@ -4137,6 +4137,7 @@ export const englishMessages = {
   "native.timeline.inbox.fromYourAgents": "From your agents",
   "native.timeline.inbox.goalPaused": "Goal paused",
   "native.timeline.inbox.loadingYourInbox": "Loading your inbox",
+  "native.timeline.inbox.moreActionsForTitle": "More actions for {title}",
   "native.timeline.inbox.needsYou": "Needs you",
   "native.timeline.inbox.nothingIsWaitingOnYou": "Nothing is waiting on you",
   "native.timeline.inbox.nothingNeedsYouRightNow":
