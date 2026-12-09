@@ -43863,7 +43863,7 @@ function sessionEventExcludeTypesFilter(
 
 /**
  * The step types session_events_conversation_page_v2_idx leaves out (migration
- * 1945), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
+ * 1947), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
  * predicate spells these literals and so does the query that uses it:
  * PostgreSQL proves a partial index only from literals, never from the bind
  * parameters of a generic plan. Both compare `type` under COLLATE "C", so a
