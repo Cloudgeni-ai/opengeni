@@ -56,6 +56,11 @@ if [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
 fi
 case "${DOCKER_HOST:-}" in
   "" | "unix://$socket") ;;
+  # The same socket by another path (/run is /var/run on these images).
+  unix://*)
+    [ "$(readlink -f -- "${DOCKER_HOST#unix://}" 2>/dev/null)" = "$(readlink -f -- "$socket" 2>/dev/null)" ] ||
+      run_cli "$@"
+    ;;
   *) run_cli "$@" ;;
 esac
 case "${DOCKER_CONTEXT:-}" in
@@ -163,10 +168,12 @@ start_engine() {
       for fd in $(ls /proc/$$/fd 2>/dev/null); do
         [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
       done
-      # Not the caller'"'"'s limits: as many open files as the system allows
-      # and the out-of-memory score Debian'"'"'s docker.service gives it.
-      ulimit -n "$(cat /proc/sys/fs/nr_open 2>/dev/null || echo 1048576)" 2>/dev/null ||
-        ulimit -n "$(ulimit -Hn)" 2>/dev/null
+      # Not the caller'"'"'s limits: the open-files limits systemd gives
+      # Docker 25 and later (dockerd raises its own to the hard limit, and
+      # containers start at 1024) and the out-of-memory score Debian'"'"'s
+      # docker.service gives it.
+      ulimit -Hn 524288 2>/dev/null
+      ulimit -Sn 1024 2>/dev/null
       echo -500 >/proc/self/oom_score_adj 2>/dev/null
       echo $$ >"$1"
       exec "$2" --host "unix://$3" --log-level warn

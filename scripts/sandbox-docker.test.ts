@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -54,10 +54,17 @@ async function cli(): Promise<string> {
   await writeFile(
     program,
     `const args = process.argv.slice(2);\n` +
-      `const local = ${JSON.stringify(`unix://${join(runDir, "docker.sock")}`)};\n` +
+      `const { realpathSync } = require("node:fs");\n` +
+      `const { basename, dirname, join } = require("node:path");\n` +
+      `const canonical = (host) => {\n` +
+      `  if (!host || !host.startsWith("unix://")) return host;\n` +
+      `  const path = host.slice("unix://".length);\n` +
+      `  try { return "unix://" + join(realpathSync(dirname(path)), basename(path)); } catch { return host; }\n` +
+      `};\n` +
+      `const local = canonical(${JSON.stringify(`unix://${join(runDir, "docker.sock")}`)});\n` +
       `const flag = args.findIndex((arg) => /^(-H|--host|-c|--context)/.test(arg));\n` +
-      `const host = args[args.indexOf("--host") + 1];\n` +
-      `const remote = (flag >= 0 && host !== local) || (process.env.DOCKER_HOST && process.env.DOCKER_HOST !== local) || process.env.DOCKER_CONTEXT;\n` +
+      `const host = canonical(args[args.indexOf("--host") + 1]);\n` +
+      `const remote = (flag >= 0 && host !== local) || (process.env.DOCKER_HOST && canonical(process.env.DOCKER_HOST) !== local) || process.env.DOCKER_CONTEXT;\n` +
       `if (!args.includes("version")) {\n` +
       `  require("node:fs").appendFileSync(${JSON.stringify(join(dir, "cli-calls"))}, args.join(" ") + "\\n");\n` +
       `}\n` +
@@ -282,6 +289,13 @@ describe("docker on the headless sandbox image", () => {
     const local = { DOCKER_HOST: `unix://${join(runDir, "docker.sock")}` };
     expect(await docker(["ps"], dockerd, local)).toEqual({ code: 0, stderr: "" });
     expect(await lines("engine-starts")).toEqual(["started"]);
+    // The same socket through a link to its directory, as /run is /var/run.
+    process.kill(await enginePid(), "SIGKILL");
+    await Bun.sleep(100);
+    await symlink(runDir, join(dir, "run-link"));
+    const linked = { DOCKER_HOST: `unix://${join(dir, "run-link", "docker.sock")}` };
+    expect(await docker(["ps"], dockerd, linked)).toEqual({ code: 0, stderr: "" });
+    expect(await lines("engine-starts")).toEqual(["started", "started"]);
   });
 
   test("a caller that cannot start the engine runs the CLI as it is", async () => {
