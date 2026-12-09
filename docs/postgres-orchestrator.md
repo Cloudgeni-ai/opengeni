@@ -56,10 +56,13 @@ target.
   and Postgres owns nothing (§3.1). A failed start is retried at the next
   check, and a failed check is logged with its cause (one expected SQLSTATE
   42501 right after migration 1895, before role provisioning grants the
-  table). Without grants on the process registry or the workspace list
-  (42501), the check reads the rest with a warning; an unreadable marker
-  always fails the check, since a process must never settle on Temporal only
-  while a marker may exist.
+  table), and the first check that succeeds again logs one info line. When
+  the one statement fails with 42501 or 42P01, the check runs one statement
+  per table and names only a table whose own statement failed: without
+  grants on the process registry or the workspace list it reads the rest
+  with a warning; an unreadable marker always fails the check (after the
+  registration), since a process must never settle on Temporal only while a
+  marker may exist.
 - **`DRAIN=false` with Temporal primary** never runs the Postgres engine. It
   checks every 30 s whether Postgres still owns open work (the Postgres-owned
   drain check, §3); while it does it logs an error and a worker fails

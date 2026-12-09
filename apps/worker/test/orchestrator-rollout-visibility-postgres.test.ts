@@ -326,8 +326,18 @@ describe("Postgres orchestrator rollout visibility", () => {
       expect(failures[1]!.message).toContain("2 in a row");
       // Readiness stays as it was (Temporal only, healthy).
       await runtime!.check();
-      // Granted again: the checks recover quietly.
+      // Granted again: one info line once a check completes, then quiet. (A
+      // check in flight at the grant may still report its failure first.)
       await admin.unsafe(`grant select on ${SCHEMA}.orchestrator_cutover_marker to "${role}"`);
+      await waitFor(
+        () => seen.lines.some((line) => line.message.includes("checks succeed again after")),
+        { timeoutMs: 10_000 },
+      );
+      expect(
+        seen.lines
+          .filter((line) => line.message.includes("cannot read"))
+          .map((line) => line.message),
+      ).toEqual([]);
       const count = seen.lines.length;
       await Bun.sleep(500);
       expect(seen.lines.slice(count).filter((line) => line.level !== "info")).toEqual([]);

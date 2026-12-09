@@ -127,6 +127,15 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     if (consecutiveFailures === 1) observability?.info?.(message, attributes);
     else observability?.warn?.(message, attributes);
   };
+  const reportSuccess = () => {
+    if (consecutiveFailures > 0) {
+      observability?.info?.(
+        `Postgres orchestrator checks succeed again after ${consecutiveFailures} ${consecutiveFailures === 1 ? "failure" : "failures"}`,
+        attributes,
+      );
+    }
+    consecutiveFailures = 0;
+  };
 
   const activate = (by: "marker" | "workspaces") =>
     guarded(async () => {
@@ -137,7 +146,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           return;
         }
         active = runtime;
-        consecutiveFailures = 0;
+        reportSuccess();
         observability?.warn?.(
           `${by === "marker" ? "Postgres orchestrator cutover marker appeared" : "Workspaces are listed to run on the Postgres orchestrator"}: started it in ${where}`,
           attributes,
@@ -158,7 +167,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     guarded(async () => {
       try {
         const activation = await orchestratorEngineActivation(db, { warn });
-        consecutiveFailures = 0;
+        reportSuccess();
         checkedAtMs = performance.now();
         listed = new Set(activation.workspaceIds);
         markerSeen = activation.marker;
@@ -219,7 +228,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
           );
         }
       }
-      consecutiveFailures = 0;
+      reportSuccess();
     } catch (error) {
       reportFailure(
         input.mode === "marker" ? "cutover marker check" : "Postgres-owned work check",
@@ -253,6 +262,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     (rereading ??= orchestratorEngineActivation(db, { warn })
       .then(
         (activation) => {
+          reportSuccess();
           listed = new Set(activation.workspaceIds);
           markerSeen = activation.marker;
           checkedAtMs = performance.now();

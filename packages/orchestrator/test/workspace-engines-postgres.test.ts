@@ -279,6 +279,48 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
+  test("the activation check names only a table it cannot read, and registers whenever the registry is readable", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const schema = shared!.schema;
+    const warnings: string[] = [];
+    const warn = (message: string) => void warnings.push(message);
+    const registered = async (process: OrchestratorProcess) =>
+      (await listLiveOrchestratorProcesses(db)).some((row) => row.processId === process.processId);
+    try {
+      // The marker is the unreadable table: the check fails with its cause,
+      // blames neither the registry nor the list, and still registers.
+      await shared!.admin.unsafe(`revoke all on ${schema}.orchestrator_cutover_marker from opengeni_app`);
+      const first = proc("control");
+      await expect(orchestratorEngineActivation(db, { process: first, warn })).rejects.toThrow(
+        "orchestrator_cutover_marker",
+      );
+      expect(warnings).toEqual([]);
+      expect(await registered(first)).toBe(true);
+      await shared!.admin.unsafe(
+        `grant select, insert, update on ${schema}.orchestrator_cutover_marker to opengeni_app`,
+      );
+      // Only the list is unreadable: it alone is named, and the process registers.
+      await shared!.admin.unsafe(`revoke all on ${schema}.orchestrator_workspace_engines from opengeni_app`);
+      const second = proc("control");
+      expect(await orchestratorEngineActivation(db, { process: second, warn })).toEqual({
+        marker: false,
+        workspaceIds: [],
+      });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("cannot read the workspace list (migration 1898)");
+      expect(await registered(second)).toBe(true);
+    } finally {
+      await shared!.admin.unsafe(
+        `grant select, delete on ${schema}.orchestrator_workspace_engines to opengeni_app;
+         grant update (state, effective_at, settled_at, updated_at)
+           on ${schema}.orchestrator_workspace_engines to opengeni_app;
+         grant select, insert, update on ${schema}.orchestrator_cutover_marker to opengeni_app`,
+      );
+    }
+  });
+
   test("a check slower than the recheck interval starts the engine once", async () => {
     if (!client) return;
     await clear();

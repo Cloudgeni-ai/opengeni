@@ -357,18 +357,19 @@ export type OrchestratorEngineActivationState = {
  * registers (engine not running) and reads whether the cutover marker exists
  * and which workspaces are listed. Before migrations 1898 and 1899 are
  * applied, or while the runtime role lacks their grants (42501, between a
- * migration and role provisioning), it falls back to what it can read and
- * says why through `warn`.
- * The marker itself must be readable (see orchestratorCutoverMarkerExists).
+ * migration and role provisioning), it falls back to one statement per table
+ * and says through `warn` which one it cannot read: a table is named only
+ * after its own statement failed. The marker itself must be readable (see
+ * orchestratorCutoverMarkerExists): otherwise the check fails with its cause.
  */
 export async function orchestratorEngineActivation(
   db: Database,
   input: { process?: OrchestratorProcess; warn?: (message: string) => void } = {},
 ): Promise<OrchestratorEngineActivationState> {
   type Row = { marker: boolean; workspace_ids: string | null };
+  const list = sql`(select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)`;
   const both = sql`select exists (select 1 from orchestrator_cutover_marker) as marker,
-      (select string_agg(workspace_id::text, ',') from orchestrator_workspace_engines)
-        as workspace_ids`;
+      ${list} as workspace_ids`;
   const state = (row: Row | undefined): OrchestratorEngineActivationState => ({
     marker: row?.marker === true,
     workspaceIds: row?.workspace_ids ? row.workspace_ids.split(",") : [],
@@ -376,36 +377,48 @@ export async function orchestratorEngineActivation(
   // Reported only once the check succeeds: when the marker itself is
   // unreadable the check fails with that cause instead.
   const unreadable: string[] = [];
-  const fallBack = (error: unknown, what: string) => {
+  const missingOrDenied = (error: unknown) => {
     const code = nestedPostgresSqlState(error);
     if (code !== "42P01" && code !== "42501") throw error;
-    if (code === "42501") {
+    return code;
+  };
+  const fallBack = (error: unknown, what: string) => {
+    if (missingOrDenied(error) === "42501") {
       unreadable.push(
         `Postgres orchestrator cannot read ${what} (permission denied: role provisioning has not granted it yet): ${describeOrchestratorError(error)}`,
       );
     }
   };
   const read = async (): Promise<OrchestratorEngineActivationState> => {
+    const register = (process: OrchestratorProcess) =>
+      sql`with registered as (${registration(process, { engineRunning: false, listReadAtMs: null })}),
+        forgotten as (${forgetStale(process)})`;
+    try {
+      const [row] = await rawRows<Row>(
+        db,
+        input.process ? sql`${register(input.process)} ${both}` : both,
+      );
+      return state(row);
+    } catch (error) {
+      missingOrDenied(error);
+    }
+    // One statement per table from here.
     if (input.process) {
       try {
-        const [row] = await rawRows<Row>(
-          db,
-          sql`with registered as (${registration(input.process, { engineRunning: false, listReadAtMs: null })}),
-            forgotten as (${forgetStale(input.process)})
-            ${both}`,
-        );
-        return state(row);
+        await db.execute(sql`${register(input.process)} select 1`);
       } catch (error) {
         fallBack(error, "the process registry (migration 1899)");
       }
     }
+    // Throws when the marker is the table it cannot read.
+    const marker = await orchestratorCutoverMarkerExists(db);
     try {
-      const [row] = await rawRows<Row>(db, both);
-      return state(row);
+      const [row] = await rawRows<Row>(db, sql`select ${list} as workspace_ids`);
+      return state({ marker, workspace_ids: row?.workspace_ids ?? null });
     } catch (error) {
       fallBack(error, "the workspace list (migration 1898)");
+      return { marker, workspaceIds: [] };
     }
-    return { marker: await orchestratorCutoverMarkerExists(db), workspaceIds: [] };
   };
   const result = await read();
   for (const message of unreadable) input.warn?.(message);
