@@ -564,8 +564,19 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
  * check that refuses to run for a table whose owner lacks the function
  * owner's rights (the owner itself, a member of it, or a superuser has them).
  */
-export const OWNER_TRIGGER_GUARD_PREFIX =
-  "BEGIN\n  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.\n";
+export const OWNER_TRIGGER_GUARD_PREFIX = [
+  "BEGIN",
+  "  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.",
+  "  IF NOT EXISTS (",
+  "    SELECT 1 FROM pg_catalog.pg_class relation",
+  "    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID",
+  "      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')",
+  "  ) THEN",
+  "    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME",
+  "      USING ERRCODE = '42501';",
+  "  END IF;",
+  "",
+].join("\n");
 
 /**
  * Private trigger functions the runtime role still holds EXECUTE on, only
@@ -6025,7 +6036,9 @@ export function evaluateRuntimeDatabasePosture(
           `automatic session title policy trigger ${routine.name} owner ${routine.owner} does not match table owner ${automaticTitleFanoutOutbox.owner}`,
         );
       }
-      if (!routine.execute) {
+      // A trigger fires whatever the writing role holds (1946); older
+      // readiness alone needs the grant.
+      if (!routine.execute && routine.triggerCallable !== true) {
         violations.push(
           `runtime role lacks rolling-compatible automatic session title policy trigger ${routine.name}`,
         );
@@ -7460,7 +7473,7 @@ export function evaluateRuntimeDatabasePosture(
       const [, tableName, definer] = integrationContract;
       if (
         routine.publicExecute ||
-        !routine.execute ||
+        (!routine.execute && routine.triggerCallable !== true) ||
         routine.securityDefiner !== definer ||
         routine.owner !== tableByName.get(tableName)?.owner ||
         !routine.configuration?.some((value) => integrationSearchPaths.includes(value))

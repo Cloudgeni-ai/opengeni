@@ -6,7 +6,10 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { createDb } from "../src/database";
 import {
+  evaluateRuntimeDatabasePosture,
+  inspectRuntimeDatabasePosture,
   OWNER_TRIGGER_GUARD_PREFIX as GUARD_PREFIX,
   RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE,
 } from "../src/runtime-posture";
@@ -33,12 +36,15 @@ const MIGRATION = readFileSync(
 const sorted = (values: readonly string[]) => [...values].sort();
 const PENDING = RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map((name) => `opengeni_private.${name}`);
 
-test("1946 puts the guard prefix first in what it wraps", () => {
-  expect(MIGRATION).toContain(
-    GUARD_PREFIX.replaceAll("'", "''")
-      .replace("BEGIN\n", "E'BEGIN\\n'\n    '")
-      .replace(/\n$/, "\\n'"),
-  );
+test("1946 wraps with exactly the guard role provisioning and this test look for", () => {
+  // The migration's `guard` literal: E'…' plus continuation lines, one per line.
+  const literal = MIGRATION.split("guard constant text :=")[1]!.split(";\n")[0]!;
+  const decoded = [...literal.matchAll(/'((?:[^']|'')*)'/g)]
+    .map((match) => match[1]!)
+    .join("")
+    .replaceAll("''", "'")
+    .replaceAll("\\n", "\n");
+  expect(decoded).toBe(GUARD_PREFIX);
 });
 
 test("1946 keeps exactly the pending trigger grants role provisioning keeps", () => {
@@ -311,6 +317,47 @@ for (const schema of ["og_data", "public"]) {
         });
       expect(fired).toBe((await database!.admin`select current_user::text as name`)[0]!.name);
     });
+
+    realTest(
+      "this binary's strict readiness stays clean once the pending grants are revoked",
+      async () => {
+        // The follow-up release revokes the pending trigger grants and the
+        // activity revision seed's; this binary is then its previous release.
+        const signatures = (
+          await database!.admin<{ signature: string }[]>`
+            select p.oid::regprocedure::text as signature from pg_proc p
+            join pg_namespace n on n.oid = p.pronamespace
+            where n.nspname = 'opengeni_private'
+              and (format('%s()', p.proname) = any(${RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE as string[]})
+                or p.proname = 'ensure_workspace_session_activity_revision')`
+        ).map((row) => row.signature);
+        expect(signatures).toHaveLength(RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.length + 1);
+        const grant = (verb: "grant" | "revoke") =>
+          database!.admin.unsafe(
+            signatures
+              .map(
+                (signature) =>
+                  `${verb} execute on function ${signature} ${verb === "grant" ? "to" : "from"} "${runtimeRole}"`,
+              )
+              .join(";\n"),
+          );
+        const options = { rlsStrategy: "force" as const, targetSchema: schema };
+        const client = createDb(database!.appUrl, { searchPath: schema, max: 1 });
+        await grant("revoke");
+        try {
+          expect(
+            evaluateRuntimeDatabasePosture(
+              await inspectRuntimeDatabasePosture(client.db, options),
+              options,
+            ),
+          ).toEqual([]);
+        } finally {
+          await grant("grant");
+          await client.close();
+        }
+      },
+      120_000,
+    );
 
     realTest("rerunning 1946 changes nothing", async () => {
       const state = () => database!.admin`
