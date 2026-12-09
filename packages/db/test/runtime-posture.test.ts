@@ -3731,6 +3731,43 @@ describe("runtime database posture evaluator", () => {
     );
   });
 
+  test("requires no runtime EXECUTE on a private trigger function or the activity revision seed", () => {
+    // A trigger fires whatever the writing role holds (1946), and only the
+    // activity revision trigger calls the seed, as the owner.
+    const trigger = runtimePosture.RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE[0]!;
+    const seed = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
+    for (const routine of [
+      { name: trigger, securityDefiner: false, triggerCallable: true },
+      { name: seed, securityDefiner: true },
+    ]) {
+      const posture = safePosture();
+      posture.privateRoutines = posture.privateRoutines.filter(
+        (existing) => existing.name !== routine.name,
+      );
+      posture.privateRoutines.push({
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        ...routine,
+      });
+      expect(evaluateRuntimeDatabasePosture(posture, options)).not.toContain(
+        `runtime role lacks EXECUTE on private routine ${routine.name}`,
+      );
+    }
+    // The same routine, not trigger-callable, still needs the grant.
+    const posture = safePosture();
+    posture.privateRoutines.push({
+      name: trigger,
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+    });
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
+      `runtime role lacks EXECUTE on private routine ${trigger}`,
+    );
+  });
+
   test("retired target signatures stay known and retain their retirement violation", () => {
     const posture = safePosture();
     const name = runtimePosture.SUBSCRIPTION_RETIRED_ROUTINES.find(

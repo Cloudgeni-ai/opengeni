@@ -560,12 +560,21 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
 ];
 
 /**
+ * How every owner SECURITY DEFINER trigger function begins after 1946: a
+ * check that refuses to run for a table whose owner lacks the function
+ * owner's rights (the owner itself, a member of it, or a superuser has them).
+ */
+export const OWNER_TRIGGER_GUARD_PREFIX =
+  "BEGIN\n  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.\n";
+
+/**
  * Private trigger functions the runtime role still holds EXECUTE on, only
  * because readiness in releases before 1946 requires the grant (a trigger
  * fires its function whatever the writing role holds). Role provisioning
  * revokes EXECUTE on every other private trigger function. Each SECURITY
- * DEFINER one refuses temporary relations (1946). Revoke these too, and drop
- * this list, once the runtime posture baseline includes 1946; never add to it.
+ * DEFINER one first refuses a table whose owner lacks its rights (1946). Revoke
+ * these too, and drop this list, once the runtime posture baseline includes
+ * 1946; never add to it.
  */
 export const RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE: readonly string[] = [
   "advance_session_execution_context()",
@@ -822,6 +831,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "plan_period_usage(plan_credit_periods, timestamp with time zone)",
   "plan_general_balance(uuid)",
   "expire_refunded_plan_credit()",
+  // Migration 1946: only the activity revision trigger calls it, as the owner.
+  // Older readiness still requires the runtime grant; a later release revokes it.
+  "ensure_workspace_session_activity_revision(text, uuid, uuid)",
   "enforce_organization_plan_seats()",
   // Migration 0598's Claude pool activation receipt. Readiness no longer
   // requires it (the retirement migration 0751 dropped the pool routines);

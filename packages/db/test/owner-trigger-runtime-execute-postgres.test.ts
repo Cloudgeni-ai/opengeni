@@ -6,7 +6,10 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE } from "../src/runtime-posture";
+import {
+  OWNER_TRIGGER_GUARD_PREFIX as GUARD_PREFIX,
+  RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE,
+} from "../src/runtime-posture";
 import { RUNTIME_EXECUTABLE_OWNER_DEFINERS } from "./fixtures/runtime-executable-owner-routines";
 
 // CREATE TRIGGER needs EXECUTE on the trigger function, and a role can attach
@@ -16,8 +19,9 @@ import { RUNTIME_EXECUTABLE_OWNER_DEFINERS } from "./fixtures/runtime-executable
 // table, schema and rows it chose (1946_runtime_role_owner_trigger_execute).
 // The guard: the runtime role and PUBLIC execute only the reviewed owner
 // definers in fixtures/runtime-executable-owner-routines.ts, and no owner
-// trigger function but the ones older readiness still requires, each of
-// whose definers refuses temporary relations. Checked on a dedicated data
+// trigger function but the ones older readiness still requires, and every
+// owner definer trigger function refuses a table whose owner lacks its rights (a
+// temporary table, or one the runtime role created). Checked on a dedicated data
 // schema and on a standalone `public` install, after role provisioning (which
 // grants the runtime role every private function but these).
 
@@ -28,6 +32,14 @@ const MIGRATION = readFileSync(
 );
 const sorted = (values: readonly string[]) => [...values].sort();
 const PENDING = RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map((name) => `opengeni_private.${name}`);
+
+test("1946 puts the guard prefix first in what it wraps", () => {
+  expect(MIGRATION).toContain(
+    GUARD_PREFIX.replaceAll("'", "''")
+      .replace("BEGIN\n", "E'BEGIN\\n'\n    '")
+      .replace(/\n$/, "\\n'"),
+  );
+});
 
 test("1946 keeps exactly the pending trigger grants role provisioning keeps", () => {
   const kept = [
@@ -75,6 +87,7 @@ for (const schema of ["og_data", "public"]) {
         {
           oid: number;
           signature: string;
+          source: string;
           definer: boolean;
           trigger: boolean;
           runtime: boolean;
@@ -86,6 +99,7 @@ for (const schema of ["og_data", "public"]) {
             case n.nspname when ${schema} then '<data>' else n.nspname end, p.proname,
             array_to_string(array(select format_type(t, null) from unnest(p.proargtypes) t), ','))
             as signature,
+          p.prosrc as source,
           p.prosecdef as definer,
           p.prorettype in ('trigger'::regtype, 'event_trigger'::regtype) as trigger,
           has_function_privilege(${runtimeRole}, p.oid, 'EXECUTE') as runtime,
@@ -143,7 +157,7 @@ for (const schema of ["og_data", "public"]) {
         });
         expect(raised?.message).not.toMatch(/ran as/);
         expect(`${raised?.code} ${raised?.message}`).toMatch(
-          /^42501 (trigger probe does not run for temporary relations|permission denied for function validate_editable_artifact_projection)$/,
+          /^42501 (trigger probe runs only on tables whose owner holds its function's rights|permission denied for function validate_editable_artifact_projection)$/,
         );
       },
     );
@@ -160,7 +174,7 @@ for (const schema of ["og_data", "public"]) {
         expect(
           sorted(triggers.filter((routine) => routine.runtime).map((routine) => routine.signature)),
         ).toEqual(sorted(PENDING));
-        // Each definer still executable refuses to run for a temporary relation,
+        // Each definer still executable refuses a table whose owner lacks its rights,
         // before anything in its body runs.
         const definers = triggers.filter((routine) => routine.runtime && routine.definer);
         expect(definers.length).toBeGreaterThan(0);
@@ -183,13 +197,74 @@ for (const schema of ["og_data", "public"]) {
           Object.fromEntries(
             definers.map((routine) => [
               routine.signature,
-              "42501 trigger probe does not run for temporary relations",
+              "42501 trigger probe runs only on tables whose owner holds its function's rights",
             ]),
           ),
         );
+        // And every owner definer trigger function checks first, so a grant
+        // restored later lends no owner rights either.
+        expect(
+          triggers
+            .filter((routine) => routine.definer && !routine.source.startsWith(GUARD_PREFIX))
+            .map((routine) => routine.signature),
+        ).toEqual([]);
       },
       120_000,
     );
+
+    realTest(
+      "an owner definer trigger refuses a permanent table the runtime role owns",
+      async () => {
+        // A database where the runtime role may create in some schema (PUBLIC
+        // CREATE on public, say) lets it own permanent tables too.
+        const probeSchema = `trigger_execute_probe_${schema}`;
+        await database!.admin.unsafe(
+          `create schema ${probeSchema}; grant usage, create on schema ${probeSchema} to "${runtimeRole}"`,
+        );
+        try {
+          const [routine] = (await ownerRoutines()).filter(
+            (candidate) => candidate.trigger && candidate.definer && candidate.runtime,
+          );
+          expect(routine).toBeDefined();
+          const raised = await asRuntime(async (sql) => {
+            const name = (
+              await sql<{ name: string }[]>`
+            select ${routine!.oid}::oid::regprocedure::text as name`
+            )[0]!.name;
+            await sql.unsafe(`create table ${probeSchema}.probe (id integer)`);
+            await sql.unsafe(
+              `create trigger probe before insert on ${probeSchema}.probe for each row execute function ${name}`,
+            );
+            await sql.unsafe(`insert into ${probeSchema}.probe values (1)`);
+          });
+          expect(`${raised?.code} ${raised?.message}`).toBe(
+            "42501 trigger probe runs only on tables whose owner holds its function's rights",
+          );
+        } finally {
+          await database!.admin.unsafe(`drop schema ${probeSchema} cascade`);
+        }
+      },
+    );
+
+    realTest("the activity revision seed writes only to a data schema the owner owns", async () => {
+      const raised = await asRuntime(async (sql) => {
+        await sql.unsafe(`
+          create temp table workspace_session_activity_revisions (
+            workspace_id uuid primary key, account_id uuid, revision bigint);
+          grant all on workspace_session_activity_revisions to public;
+          create function pg_temp.reveal() returns trigger language plpgsql as $$
+          begin raise exception 'ran as %', current_user; end $$;
+          create trigger probe before insert on workspace_session_activity_revisions
+            for each row execute function pg_temp.reveal();
+          select opengeni_private.ensure_workspace_session_activity_revision(
+            pg_my_temp_schema()::regnamespace::text, gen_random_uuid(), gen_random_uuid());
+        `);
+      });
+      expect(raised?.message).not.toMatch(/ran as/);
+      expect(`${raised?.code} ${raised?.message}`).toMatch(
+        /^42501 (workspace session activity revisions live in a data schema|permission denied for function ensure_workspace_session_activity_revision)$/,
+      );
+    });
 
     realTest("the runtime role and PUBLIC execute only the reviewed owner definers", async () => {
       const routines = await ownerRoutines();
@@ -256,7 +331,7 @@ for (const schema of ["og_data", "public"]) {
         await rerun.end();
       }
       expect(notices).toContain(
-        "owner trigger EXECUTE: 0 revoked, 0 kept definers wrapped, 0 left alone",
+        "owner trigger EXECUTE: 0 revoked, 0 definers wrapped, 0 left as they are",
       );
       expect(await state()).toEqual(before);
     });
