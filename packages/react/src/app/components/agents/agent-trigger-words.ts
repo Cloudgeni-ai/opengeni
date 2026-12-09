@@ -136,7 +136,20 @@ function listenWords(listen: AgentTriggerListen, context: AgentTriggerSentenceCo
   const types = [...listen.eventTypes].sort();
   const has = (type: string) => types.includes(type);
   const repositories = conditionValue(listen.conditions, AGENT_TRIGGER_REPOSITORY_FIELD);
-  const where = repositories.length > 0 ? ` in ${listWords(repositories)}` : "";
+  // The repositories it leaves out (the agent page's Repositories turns it off there).
+  const leftOut = listen.conditions
+    .filter(
+      (condition) =>
+        condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD &&
+        (condition.op === "not_equals" || condition.op === "not_in"),
+    )
+    .flatMap(repositoryConditionNames);
+  const where =
+    repositories.length > 0
+      ? ` in ${listWords(repositories)}`
+      : leftOut.length > 0
+        ? ` except in ${listWords(leftOut)}`
+        : "";
   const mentionsApp = waitsForGitHubMention(listen.conditions);
   if (types.length === 1 && has("issues.labeled")) {
     const labels = conditionValue(listen.conditions, "data.label");
@@ -239,25 +252,40 @@ export function agentTriggerDetails(shape: AgentTriggerShape): string | null {
    Repositories: where its GitHub triggers start it.
    -------------------------------------------------------------------------- */
 
-/** The values a repository condition compares with, as saved (a list) or typed (comma-separated). */
-function repositoryConditionValues(condition: Condition): unknown[] {
-  const list = condition.op === "in" || condition.op === "not_in";
+/**
+ * The repositories (`owner/name`) a saved repository condition names, for the
+ * trigger's sentence. Only values that can be a repository's name, exactly as
+ * saved: one with a stray space matches no repository on the server, so
+ * "except in acme/api" would claim an exclusion that never happens.
+ */
+export function repositoryConditionNames(condition: Condition): string[] {
+  return repositoryConditionValues(condition).filter(
+    (name) => !/\s/u.test(name) && /^[^/]+\/[^/]+$/u.test(name),
+  );
+}
+
+/**
+ * The values a saved repository condition compares with, exactly as saved.
+ * The server compares them as they are (a trailing space matters), so this
+ * decides what a condition lets through and what a save keeps.
+ */
+export function repositoryConditionValues(condition: Condition): string[] {
   const raw = condition.value;
-  if (Array.isArray(raw)) return raw;
-  return typeof raw === "string" && list ? raw.split(",").map((entry) => entry.trim()) : [raw];
+  return (Array.isArray(raw) ? raw : [raw]).filter(
+    (entry): entry is string => typeof entry === "string",
+  );
 }
 
 /**
  * Whether a condition lets an event from this repository (`owner/name`)
  * through, with the server's meaning of every operator (`eventConditionHolds`
  * in core's event-triggers/matching.ts): a GitHub event always names its
- * repository, and `contains` ignores case.
+ * repository, values are compared exactly as saved, and `contains` ignores
+ * case.
  */
 export function repositoryConditionHolds(condition: Condition, fullName: string): boolean {
   if (condition.field.trim() !== AGENT_TRIGGER_REPOSITORY_FIELD) return true;
-  const named = repositoryConditionValues(condition).some(
-    (value) => (typeof value === "number" ? String(value) : value) === fullName,
-  );
+  const named = repositoryConditionValues(condition).includes(fullName);
   switch (condition.op) {
     case "exists":
       return true;
@@ -304,60 +332,19 @@ export function agentTriggerGitHubShapeAnywhere(
   return listens.length > 0 ? { schedule: null, listens, repositories: [] } : null;
 }
 
-export interface AgentRepositoryTrigger {
-  shape: AgentTriggerShape;
-  /** The trigger is switched on. */
-  on: boolean;
-  /**
-   * What starts it, in words, given only its GitHub events that get through
-   * for one repository: "someone mentions @opengeni-ai on a pull request".
-   */
-  words: (events: AgentTriggerShape) => string;
-}
-
-export interface AgentRepositoryCoverage {
-  /** `owner/name`. */
-  fullName: string;
-  /** What starts the agent for this repository, from its switched-on triggers. */
-  startedBy: string[];
-}
-
-/**
- * Where an agent's GitHub triggers work: each repository the GitHub
- * connection reaches, with what starts the agent there. Each switched-on
- * trigger says only its events whose repository conditions hold for that
- * repository, as the server matches them, so one trigger with differently
- * narrowed events never claims an event the server would drop. Null when the
- * agent has no GitHub trigger, so nothing on GitHub starts it anywhere.
- */
-export function agentRepositoryCoverage(
-  repositories: readonly { fullName: string }[],
-  triggers: readonly AgentRepositoryTrigger[],
-): AgentRepositoryCoverage[] | null {
-  const onGitHub = triggers.filter((trigger) =>
-    trigger.shape.listens.some((listen) => listen.sourceKind === "github"),
-  );
-  if (onGitHub.length === 0) return null;
-  return repositories.map((repository) => ({
-    fullName: repository.fullName,
-    startedBy: [
-      ...new Set(
-        onGitHub.flatMap((trigger) => {
-          const events = trigger.on
-            ? agentTriggerGitHubShapeAnywhere(trigger.shape, repository.fullName)
-            : null;
-          return events ? [trigger.words(events)] : [];
-        }),
-      ),
-    ],
-  }));
-}
-
-/** A repository's row: "Starts when a pull request opens, or someone mentions @opengeni-ai on a pull request". */
-export function agentRepositoryStartsWords(startedBy: readonly string[]): string {
-  return startedBy.length === 0
-    ? "Nothing starts it here"
-    : `Starts when ${startedBy.join(", or ")}`;
+/** A trigger's GitHub events in a word or two, for a repository's row: "mentions", "pull requests". */
+export function agentTriggerShortWords(shape: AgentTriggerShape): string {
+  const labels = shape.listens
+    .filter((listen) => listen.sourceKind === "github")
+    .map((listen) => {
+      const types = listen.eventTypes;
+      if (waitsForGitHubMention(listen.conditions)) return "mentions";
+      if (types.every((type) => type.startsWith("pull_request."))) return "pull requests";
+      if (types.every((type) => type === "issues.labeled")) return "labelled issues";
+      if (types.every((type) => type.startsWith("issues."))) return "issues";
+      return "other events";
+    });
+  return [...new Set(labels)].join(", ");
 }
 
 /* ----------------------------------------------------------------------------

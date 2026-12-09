@@ -1,0 +1,150 @@
+# Example: a new Opengeni deployment on Azure with private networking.
+#
+# Every name, ID, address, and secret below is a placeholder. Copy what you
+# need into your own terraform.tfvars and keep that file out of source
+# control. Read the "Private networking" section of README.md first, in
+# particular before enabling this on a deployment that already exists.
+
+name_prefix         = "opengeni-example"
+location            = "westeurope"
+resource_group_name = "rg-opengeni-example"
+deployment_phase    = "complete"
+
+postgres = {
+  mode = "managed"
+  # Supply the real value from a secret store or TF_VAR_postgres, not a file.
+  administrator_password = "replace-with-a-generated-secret"
+}
+
+temporal = {
+  mode       = "officialChart"
+  namespace  = "default"
+  task_queue = "opengeni-runs-ts"
+}
+
+object_storage = {
+  mode   = "managed"
+  api    = "azure-blob"
+  bucket = "opengeni-files"
+  # Browsers upload to signed Blob URLs, and remote sandboxes (Modal and
+  # others) and Connected Machines download through them. With the storage
+  # public endpoint disabled below, all of those need a private route and
+  # private DNS too: use OpenSandbox in the same cluster.
+  cors_allowed_origins = ["https://opengeni.example.com"]
+}
+
+# --- Variant A: the module creates the network -------------------------------
+
+private_networking = {
+  enabled = true
+
+  virtual_network = {
+    create        = true
+    address_space = ["10.60.0.0/16"]
+  }
+
+  subnets = {
+    # Azure CNI reserves (max_pods + 1) addresses per node in this subnet.
+    aks_nodes         = { address_prefix = "10.60.0.0/20" }
+    private_endpoints = { address_prefix = "10.60.16.0/24" }
+  }
+
+  aks = {
+    # Required choice. true is for a new cluster; on an existing cluster it
+    # replaces the cluster.
+    nodes_in_virtual_network = true
+    private_cluster_enabled  = true
+    # Choose a network policy engine when the cluster is created; installing
+    # one later reimages every node pool.
+    # Azure's default service range is 10.0.0.0/16. Pick a range that no
+    # connected network uses.
+    service_cidr   = "172.20.0.0/16"
+    dns_service_ip = "172.20.0.10"
+  }
+
+  # Each service gets a private endpoint by default. Its public endpoint stays
+  # open until public_network_access_enabled is false.
+  postgres       = { public_network_access_enabled = false }
+  object_storage = { public_network_access_enabled = false }
+  key_vault      = { public_network_access_enabled = false }
+  registry       = { public_network_access_enabled = false }
+}
+
+# Terraform reads storage account settings over the account's data endpoints.
+# Set this to false when Terraform runs outside the virtual network and the
+# storage public endpoint is disabled.
+storage_data_plane_available = false
+
+# --- Variant B: existing hub-and-spoke network and central DNS zones ---------
+#
+# Replace the private_networking block above with this one. The identity that
+# runs Terraform needs to join both subnets and to write records in the zones
+# (Private DNS Zone Contributor). The virtual network must be in `location`.
+#
+# private_networking = {
+#   enabled = true
+#
+#   virtual_network = {
+#     create      = false
+#     existing_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-network-example/providers/Microsoft.Network/virtualNetworks/vnet-spoke-example"
+#   }
+#
+#   subnets = {
+#     aks_nodes = {
+#       existing_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-network-example/providers/Microsoft.Network/virtualNetworks/vnet-spoke-example/subnets/snet-aks-nodes"
+#     }
+#     private_endpoints = {
+#       existing_id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-network-example/providers/Microsoft.Network/virtualNetworks/vnet-spoke-example/subnets/snet-private-endpoints"
+#     }
+#   }
+#
+#   private_dns_zones = {
+#     create = false
+#     # false when the hub resolves these zones for the spoke.
+#     link_existing_to_virtual_network = false
+#     # Your statement that the AKS nodes resolve these zones through the hub.
+#     # Closing a public endpoint below needs it, because the module does not
+#     # link the zones. A spoke with custom DNS servers, or an existing
+#     # cluster, needs it even when the module links them. Check from a pod
+#     # first.
+#     resolution_confirmed = true
+#     existing_ids = {
+#       postgres  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-dns-example/providers/Microsoft.Network/privateDnsZones/privatelink.postgres.database.azure.com"
+#       blob      = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-dns-example/providers/Microsoft.Network/privateDnsZones/privatelink.blob.core.windows.net"
+#       key_vault = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-dns-example/providers/Microsoft.Network/privateDnsZones/privatelink.vaultcore.azure.net"
+#       registry  = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-dns-example/providers/Microsoft.Network/privateDnsZones/privatelink.azurecr.io"
+#     }
+#   }
+#
+#   aks = {
+#     nodes_in_virtual_network = true
+#     private_cluster_enabled  = true
+#     # None: no AKS-managed zone; the public FQDN resolves to the private
+#     # address, so central DNS needs no extra zone.
+#     private_dns_zone    = "None"
+#     public_fqdn_enabled = true
+#     service_cidr        = "172.20.0.0/16"
+#     dns_service_ip      = "172.20.0.10"
+#   }
+#
+#   postgres       = { public_network_access_enabled = false }
+#   object_storage = { public_network_access_enabled = false }
+#   key_vault      = { public_network_access_enabled = false }
+#   registry       = { public_network_access_enabled = false }
+# }
+
+# --- Variant C: an existing deployment adds private endpoints only -----------
+#
+# The cluster stays in its current network and keeps its public API server;
+# nothing about it is replaced. Public endpoints stay open in this first step.
+# Making the endpoints reachable from the cluster's network is your job, see
+# README.md. Closing a public endpoint later needs an existing network that
+# the cluster already reaches, confirmed with cluster_reaches_existing_network;
+# the module refuses it for a network it creates.
+#
+# private_networking = {
+#   enabled = true
+#   aks = {
+#     nodes_in_virtual_network = false
+#   }
+# }

@@ -1946,6 +1946,7 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "Azure Key Vault",
       "Azure Blob container",
       "optional Azure Database for PostgreSQL",
+      "optional virtual network, private endpoints, and private DNS zones",
     );
   } else if (contract.runtime.cloud === "aws" && contract.profile === "aws-managed") {
     out.unshift(

@@ -342,6 +342,55 @@ describe("deployment contract", () => {
     expect(main).toContain('metric_name      = "cpu_percent"');
   });
 
+  test("Azure Terraform models opt-in private networking without replacing existing resources", () => {
+    const read = (name: string) =>
+      readFileSync(new URL(`../../../deploy/terraform/azure/${name}`, import.meta.url), "utf8");
+    const variables = read("variables.tf");
+    const main = read("main.tf");
+    const network = read("network.tf");
+    const outputs = read("outputs.tf");
+
+    expect(variables).toContain('variable "private_networking"');
+    // Off by default, and the cluster network choice is never implicit.
+    expect(variables).toMatch(/enabled\s*=\s*optional\(bool, false\)/);
+    expect(variables).toMatch(/nodes_in_virtual_network\s*=\s*optional\(bool\)/);
+    expect(variables).toContain("nodes_in_virtual_network must be set explicitly");
+
+    expect(network).toContain('resource "azurerm_virtual_network" "private"');
+    expect(network).toContain('resource "azurerm_private_endpoint" "private_link"');
+    expect(network).toContain('resource "azurerm_private_dns_zone" "private_link"');
+    for (const zone of [
+      "privatelink.postgres.database.azure.com",
+      "privatelink.blob.core.windows.net",
+      "privatelink.vaultcore.azure.net",
+      "privatelink.azurecr.io",
+    ]) {
+      expect(network).toContain(zone);
+    }
+
+    // PostgreSQL private access is a private endpoint. A delegated subnet can
+    // only be chosen at creation, so setting it would replace the server.
+    for (const source of [main, network]) {
+      expect(source).not.toMatch(/^\s*delegated_subnet_id\s*=/m);
+    }
+
+    // With the mode off each argument is null, i.e. absent, so existing
+    // resources plan unchanged.
+    expect(main).toContain(
+      "public_network_access_enabled = local.postgres_public_network_access_enabled ? null : false",
+    );
+    expect(main).toContain(
+      "private_cluster_enabled             = local.aks_private_cluster_enabled ? true : null",
+    );
+    expect(main).toContain("local.aks_existing_network_matches");
+    expect(outputs).toContain('output "private_networking"');
+
+    const plan = stackPlanFor(deploymentProfiles["azure-managed"]);
+    expect(plan.creates).toContain(
+      "optional virtual network, private endpoints, and private DNS zones",
+    );
+  });
+
   test("models AWS and GCP managed profiles with native object storage", () => {
     const aws = deploymentProfiles["aws-managed"];
     const gcp = deploymentProfiles["gcp-managed"];

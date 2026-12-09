@@ -5712,6 +5712,14 @@ export const sessions = pgTable(
     // NULL is a legacy chat (instructions already in `instructions`): never
     // add the agent layer to it.
     agentPromptRevision: integer("agent_prompt_revision"),
+    // Migration 1924: the automation this chat is a run of, derived by the
+    // sessions_scheduled_task_id trigger from metadata.scheduledTaskId when
+    // the scheduler started the chat (its creator provenance names the same
+    // automation), on every insert and on every update of those columns.
+    // Never written directly. A plain
+    // column so lookups by automation are leakproof index conditions under
+    // row-level security, which `metadata ->> ...` is not.
+    scheduledTaskId: text("scheduled_task_id"),
     // Migration 1505: the organization agent version this chat runs (with
     // agentId), the version whose Instructions are in its system prompt (NULL:
     // no agent layer, a worker without shared Instructions) and what the chat
@@ -5881,6 +5889,13 @@ export const sessions = pgTable(
     agent: index("sessions_agent_idx")
       .on(table.workspaceId, table.agentId, table.createdAt.desc())
       .where(sql`${table.agentId} is not null`),
+    // Migration 1928 (concurrent): runs of one automation, newest first, for
+    // folds in creation order and for reading one automation's runs. Folds in
+    // activity order walk runs on the event cursor row instead
+    // (session_event_cursors_scheduled_task_activity_idx).
+    scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
+      .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",
@@ -10299,6 +10314,10 @@ export const sessionEventCursors = pgTable(
     activityXid: customType<{ data: string; driverData: string }>({
       dataType: () => "xid8",
     })("activity_xid"),
+    // Migration 1924: sessions.scheduled_task_id of this session (the
+    // automation it is a run of), set when the cursor is created and copied
+    // by a sessions trigger on every change. Never written directly.
+    scheduledTaskId: text("scheduled_task_id"),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -10326,6 +10345,19 @@ export const sessionEventCursors = pgTable(
       table.activityAt.desc(),
       table.sessionId.desc(),
     ),
+    // Migration 1929 (concurrent): runs of one automation, newest activity
+    // first. A session list that folds runs in activity order walks each
+    // automation's runs here to its first matching run. Runs only, so an
+    // ordinary chat's activity write never touches it.
+    scheduledTaskActivity: index("session_event_cursors_scheduled_task_activity_idx")
+      .on(
+        table.workspaceId,
+        table.scheduledTaskId,
+        table.activityXid.desc(),
+        table.activityAt.desc(),
+        table.sessionId.desc(),
+      )
+      .where(sql`${table.scheduledTaskId} is not null`),
     sequenceValid: check("session_event_cursors_sequence_check", sql`${table.lastSequence} >= 0`),
     meaningfulSequenceValid: check(
       "session_event_cursors_meaningful_sequence_check",

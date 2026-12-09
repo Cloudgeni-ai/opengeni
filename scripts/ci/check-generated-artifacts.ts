@@ -85,6 +85,17 @@ export const GENERATED_ARTIFACT_CHECKS: readonly GeneratedArtifactCheck[] = [
     regenerate: "bun scripts/sync-client-skill.ts",
     batchEnforcedBy: "scripts/sync-client-skill.test.ts",
   },
+  {
+    name: "Visualization helpers",
+    artifacts: [
+      "packages/react/src/components/artifacts/visualization-assets.gen.ts",
+      "packages/react/src/components/artifacts/visualization-icons.gen.ts",
+      "packages/runtime/src/bundled_default_skills/visualize/assets",
+    ],
+    check: ["bun", "scripts/generate-visualization-assets.ts", "--check"],
+    regenerate: "bun scripts/generate-visualization-assets.ts",
+    batchEnforcedBy: "packages/react/test/inline-html-document.test.ts",
+  },
 ];
 
 export type RegeneratedArtifact = Pick<
@@ -173,8 +184,6 @@ export const GENERATED_ARTIFACTS_NOT_RECHECKED: Readonly<Record<string, string>>
     "one-off generator with no check mode; Batch does not check it",
   "packages/react-native/src/ui/web-tokens.gen.ts":
     "one-off generator with no check mode; Batch does not check it",
-  "packages/react/src/components/artifacts/visualization-assets.gen.ts":
-    "rewritten by the @opengeni/react build; Batch does not check it",
 };
 
 export type GeneratedArtifactResult = {

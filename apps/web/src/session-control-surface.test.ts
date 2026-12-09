@@ -437,7 +437,9 @@ describe("session control surface architecture", () => {
     expect(list).toMatch(
       /sessionGroupWindowNodes\(\s*nodes,\s*visibleCountForGroup\(key\),\s*activeSessionId,/,
     );
-    expect(list).toContain("visibleForestRows(visibleForest, expanded, activeSessionId)");
+    expect(list).toContain(
+      "visibleForestRows(visibleForest, expanded, activeSessionId, runsRevealed)",
+    );
     expect(list).toContain("visibleNodes={visibleNodesForGroup(");
     expect(list).toContain("Show ${revealCount} more");
   });

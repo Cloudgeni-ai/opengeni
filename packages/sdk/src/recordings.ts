@@ -20,6 +20,8 @@ import type {
   CompleteRecordingChunksRequest,
   CompleteRecordingChunksResponse,
   CreateRecordingLiveSessionRequest,
+  CreateRecordingImageRequest,
+  CreateRecordingImageResponse,
   CreateRecordingPersonRequest,
   CreateRecordingRequest,
   UpcomingMeetingsResponse,
@@ -30,6 +32,7 @@ import type {
   FinalizeRecordingRequest,
   FinalizeRecordingResponse,
   ImportRecordingTranscriptRequest,
+  ListRecordingImagesResponse,
   ListRecordingModelsResponse,
   ListRecordingLiveSegmentsResponse,
   ListRecordingNotesResponse,
@@ -44,6 +47,11 @@ import type {
   RecordingCapturePurpose,
   RecordingClientTimings,
   RecordingCaptureSource,
+  RecordingImage,
+  RecordingImageContext,
+  RecordingImageMimeType,
+  RecordingImageResponse,
+  RecordingImageSource,
   RecordingTrackAudio,
   RecordingTranscriptPage,
   RecordingTranscriptionRequest,
@@ -589,6 +597,134 @@ export class OpenGeniRecordingsClient {
       request,
     );
   }
+
+  // Images pinned to a moment of a meeting. Reserve one to get a presigned PUT
+  // URL, upload its bytes, then confirm; addRecordingImage below does all three.
+
+  /**
+   * Reserve an image of a meeting. Sending the same `imageId` again returns
+   * the same image (with `upload.uploaded` once its bytes are stored).
+   */
+  async createRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    request: CreateRecordingImageRequest,
+  ): Promise<CreateRecordingImageResponse> {
+    return await this.client.requestJson<CreateRecordingImageResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images`,
+      request,
+    );
+  }
+
+  /** The image's bytes were PUT: show it in the meeting. */
+  async completeRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    imageId: string,
+  ): Promise<RecordingImage> {
+    const response = await this.client.requestJson<RecordingImageResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images/${encodeURIComponent(imageId)}/complete`,
+    );
+    return response.image;
+  }
+
+  /** The meeting's images, in the order they appear in the recording, with short-lived links. */
+  async listRecordingImages(
+    workspaceId: string,
+    recordingId: string,
+  ): Promise<ListRecordingImagesResponse> {
+    return await this.client.requestJson<ListRecordingImagesResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images`,
+    );
+  }
+
+  /** Remove an image from its meeting. Only the person who recorded it can. */
+  async deleteRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    imageId: string,
+  ): Promise<void> {
+    await this.client.requestJson<void>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images/${encodeURIComponent(imageId)}`,
+      undefined,
+      {},
+      { responseType: "void" },
+    );
+  }
+}
+
+export type AddRecordingImageOptions = {
+  client: Pick<OpenGeniRecordingsClient, "createRecordingImage" | "completeRecordingImage">;
+  workspaceId: string;
+  recordingId: string;
+  /** A JPEG, PNG or WebP image. */
+  image: Blob;
+  /** Its type; the blob's own type by default. */
+  mimeType?: RecordingImageMimeType;
+  /** Where it belongs, in milliseconds of recorded time (paused time doesn't count). */
+  positionMilliseconds: number;
+  source: RecordingImageSource;
+  /** A new id by default. Keep it to retry the same image after a failure. */
+  imageId?: string;
+  capturedAt?: Date;
+  width?: number;
+  height?: number;
+  /** The window a screenshot shows: app, title, text and address. */
+  context?: RecordingImageContext;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+};
+
+/**
+ * Add an image to a meeting: reserve it, PUT its bytes straight to storage
+ * and confirm. Safe to call again with the same `imageId` after a failure.
+ */
+export async function addRecordingImage(
+  options: AddRecordingImageOptions,
+): Promise<RecordingImage> {
+  const mimeType = (options.mimeType ?? options.image.type) as RecordingImageMimeType;
+  const bytes = new Uint8Array(await options.image.arrayBuffer());
+  if (bytes.byteLength === 0) throw new TypeError("addRecordingImage needs an image.");
+  const imageId = options.imageId ?? crypto.randomUUID();
+  const reserved = await options.client.createRecordingImage(
+    options.workspaceId,
+    options.recordingId,
+    {
+      imageId,
+      positionMilliseconds: Math.max(0, Math.round(options.positionMilliseconds)),
+      capturedAt: (options.capturedAt ?? new Date()).toISOString(),
+      source: options.source,
+      mimeType,
+      byteLength: bytes.byteLength,
+      sha256: await sha256Hex(bytes),
+      ...(options.width ? { width: Math.round(options.width) } : {}),
+      ...(options.height ? { height: Math.round(options.height) } : {}),
+      ...(options.context ? { context: options.context } : {}),
+    },
+  );
+  if (!reserved.upload.uploaded && reserved.upload.url) {
+    const response = await (options.fetchImpl ?? fetch)(reserved.upload.url, {
+      method: "PUT",
+      headers: reserved.upload.headers,
+      body: bytes as unknown as BodyInit,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) {
+      throw new StorageUploadError(
+        `Storage refused an image upload (HTTP ${response.status}).`,
+        response.status,
+      );
+    }
+  }
+  return await options.client.completeRecordingImage(
+    options.workspaceId,
+    options.recordingId,
+    imageId,
+  );
 }
 
 /**

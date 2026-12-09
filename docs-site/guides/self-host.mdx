@@ -49,6 +49,8 @@ receipt; normal shutdown drains it and database failures retry without inference
 
 In production, use managed services or official charts for Postgres, Temporal, NATS, and object storage. The chart's built-in copies are for local and smoke testing.
 
+Before you plan a cluster install, read [Self-host requirements](/guides/self-host-requirements): what you provide, resource requests, every outbound connection and how to avoid it, inbound endpoints, and what stays off until you enable it.
+
 ## Install with Helm
 
 Charts are published as OCI artifacts under `ghcr.io/cloudgeni-ai`. Each release's BOM lists the chart reference and image digests. Pin the chart to the version you run and keep secrets in a Kubernetes Secret:
@@ -176,4 +178,4 @@ For link previews in Slack and other chat tools, set `OPENGENI_PUBLIC_BASE_URL` 
 
 ## Going deeper
 
-The [deployment guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md) covers Helm values, Terraform outputs, Connected Machine relay setup, observability, and cloud-specific notes.
+[Self-host requirements](/guides/self-host-requirements) lists what you provide and what the deployment connects to. The [deployment guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md) covers Helm values, Terraform outputs, Connected Machine relay setup, observability, and cloud-specific notes.
