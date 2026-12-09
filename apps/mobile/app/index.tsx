@@ -24,7 +24,7 @@ import {
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { Stack, router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -63,9 +63,13 @@ import { isAiConsentRequired } from "@/ai-consent-gate";
 import { AccountMenuButton, WorkspaceSwitcherTitle } from "@/workspace-switcher";
 import { openOnWeb, webPaths } from "@/web-links";
 import { rememberPendingPrompt } from "@/pending-prompt";
-import { TabScreen, useKeyboardShown } from "@/app-tab-bar";
+import { TabScreen, useTabBarSteppedAside } from "@/app-tab-bar";
 import { contentBottomOffset } from "@/app-tabs";
-import { homeListBottomPadding, homeWelcomeVisible } from "@/home-layout";
+import {
+  HOME_COMPOSER_BOTTOM_INSET,
+  homeListBottomPadding,
+  homeWelcomeVisible,
+} from "@/home-layout";
 import { openSessionsDrawer } from "@/sessions-drawer";
 
 export default function HomeScreen() {
@@ -133,7 +137,7 @@ function Home() {
   // sits right on it, swipe-to-dismiss included.
   const keyboardFrame = useNativeKeyboardFrame();
   const liftFrame = Platform.OS === "android" ? null : keyboardFrame;
-  const keyboardShown = useKeyboardShown();
+  const keyboardShown = useTabBarSteppedAside();
   // The tab bar under the column: covered by the keyboard on iOS, left out on
   // Android while the keyboard is up.
   const barOffset = contentBottomOffset({
@@ -141,10 +145,11 @@ function Home() {
     keyboardShown,
     bottomInset: insets.bottom,
   });
+  // The column and the composer must agree on the composer's resting room.
   const restingBottom = composerRestingBottom({
     floating: true,
     ios: Platform.OS === "ios",
-    bottomInset: 0,
+    bottomInset: HOME_COMPOSER_BOTTOM_INSET,
   });
   const [composerHeight, setComposerHeight] = useState(0);
   const {
@@ -174,6 +179,10 @@ function Home() {
   const [draft, setDraft] = useState("");
   const [creating, setCreating] = useState(false);
   const [listError, setListError] = useState<string | null>(null);
+  // The workspace on screen now, so a load that finishes after a switch
+  // never lands its list (or an empty welcome) in the next workspace.
+  const shownWorkspace = useRef(workspaceId);
+  shownWorkspace.current = workspaceId;
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
@@ -185,10 +194,12 @@ function Home() {
       const page = await client.listSessionPage(workspaceId, { limit: 24, parentSessionId: null });
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
+      if (shownWorkspace.current !== workspaceId) return;
       setLists(next);
       setListKnown(true);
       setListError(null);
     } catch (caught) {
+      if (shownWorkspace.current !== workspaceId) return;
       setListError(caught instanceof Error ? caught.message : String(caught));
     }
   }, [client, workspaceId]);
@@ -570,7 +581,7 @@ function Home() {
             // The column already clears the keyboard on iOS.
             liftWithKeyboard={!liftFrame}
             keyboardBottomOffset={barOffset}
-            bottomInset={0}
+            bottomInset={HOME_COMPOSER_BOTTOM_INSET}
             onHeightChange={(height) => setComposerHeight(Math.round(height))}
             value={draft}
             onChangeText={setDraft}

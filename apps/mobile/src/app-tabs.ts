@@ -95,10 +95,19 @@ export function tabBarHeight(bottomInset: number): number {
 }
 
 /**
+ * How tall a keyboard must be for the bar to step aside: half the bar. A
+ * shorter one (a hardware keyboard's suggestion strip) leaves it in place and
+ * tappable.
+ */
+export function tabBarStepAsideHeight(bottomInset: number): number {
+  return tabBarHeight(bottomInset) / 2;
+}
+
+/**
  * The bar's opacity while a keyboard rises over it (iOS, frame by frame): it
- * is gone once the keyboard covers half of it, so a short keyboard (a
- * hardware keyboard's suggestion strip) never leaves a faded bar peeking out
- * above it, and it comes back as a swipe drags the keyboard away.
+ * is gone once the keyboard covers half of it, when it also stops taking
+ * taps (`tabBarStepAsideHeight`), and it comes back as a swipe drags the
+ * keyboard away.
  */
 export function tabBarOpacity(keyboardHeight: number, barHeight: number): number {
   "worklet";

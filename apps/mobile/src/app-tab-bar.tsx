@@ -8,8 +8,8 @@ import {
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useMemo, type ReactNode } from "react";
+import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -22,12 +22,14 @@ import {
   tabBarHeight,
   tabBarInLayout,
   tabBarOpacity,
+  tabBarStepAsideHeight,
   tabBadge,
   tabNavigation,
   visibleAppTabs,
   type AppTab,
 } from "@/app-tabs";
 import { useAppInbox } from "@/inbox-store";
+import { useKeyboardShown } from "@/keyboard-frame";
 import { isCapturing, useMeetingRecorder } from "@/meetings";
 import { dismissToHome } from "@/navigation";
 import { drawerEdgeSwipe, openSessionsDrawer } from "@/sessions-drawer";
@@ -77,25 +79,12 @@ export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode 
 }
 
 /**
- * Whether the keyboard is up. iOS hears it as it starts to rise (Will), Android
- * once it is shown (Did, the only events it sends).
+ * Whether the bar has stepped aside for the keyboard: a keyboard tall enough
+ * to cover half of it is up. The bar and the screens above it (Home's
+ * composer) share this one rule, so they never disagree.
  */
-export function useKeyboardShown(): boolean {
-  const [shown, setShown] = useState(() => Keyboard.isVisible());
-  useEffect(() => {
-    const ios = Platform.OS === "ios";
-    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", () =>
-      setShown(true),
-    );
-    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
-      setShown(false),
-    );
-    return () => {
-      show.remove();
-      hide.remove();
-    };
-  }, []);
-  return shown;
+export function useTabBarSteppedAside(): boolean {
+  return useKeyboardShown(tabBarStepAsideHeight(useSafeAreaInsets().bottom));
 }
 
 /**
@@ -115,7 +104,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
   const c = theme.colors;
   const insets = useSafeAreaInsets();
   const keyboardFrame = useNativeKeyboardFrame();
-  const keyboardShown = useKeyboardShown();
+  const keyboardShown = useTabBarSteppedAside();
   const barHeight = tabBarHeight(insets.bottom);
   const stepAside = useAnimatedStyle(() => {
     if (!keyboardFrame) return { opacity: keyboardShown ? 0 : 1 };

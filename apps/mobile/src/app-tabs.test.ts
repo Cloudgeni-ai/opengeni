@@ -6,6 +6,7 @@ import {
   tabBarHeight,
   tabBarInLayout,
   tabBarOpacity,
+  tabBarStepAsideHeight,
   tabBadge,
   tabNavigation,
   visibleAppTabs,
@@ -65,10 +66,19 @@ test("the bar fades out as the keyboard rises over it and is gone by half its he
   expect(tabBarOpacity(bar / 4, bar)).toBeCloseTo(0.5);
   expect(tabBarOpacity(bar / 2, bar)).toBe(0);
   expect(tabBarOpacity(336, bar)).toBe(0);
-  // A hardware keyboard's short suggestion strip hides the bar entirely.
-  expect(tabBarOpacity(55, bar)).toBe(0);
   // A negative height mid-animation leaves the bar as it was.
   expect(tabBarOpacity(-4, bar)).toBe(1);
+});
+
+test("the bar stops taking taps exactly when it has faded out", () => {
+  for (const inset of [0, 24, 34]) {
+    const bar = tabBarHeight(inset);
+    const stepAside = tabBarStepAsideHeight(inset);
+    expect(tabBarOpacity(stepAside, bar)).toBe(0);
+    expect(tabBarOpacity(stepAside - 1, bar)).toBeGreaterThan(0);
+  }
+  // Half the bar: a hardware keyboard's short suggestion strip stays below it.
+  expect(tabBarStepAsideHeight(34)).toBe(tabBarHeight(34) / 2);
 });
 
 test("Android leaves the bar out while the keyboard is up; iOS keeps its room", () => {
