@@ -13,6 +13,8 @@ export interface NativeTimelineMessages {
   backToYourMessage: string;
   jumpToLatest: string;
   copyMessage: string;
+  /** Hint on a message whose copy, feedback and time show when it is tapped. */
+  showMessageActions?: string;
   showMore: string;
   showLess: string;
   loadingEarlier: string;
@@ -122,6 +124,7 @@ export const defaultNativeTimelineMessages = (t: OpenGeniText): NativeTimelineMe
   backToYourMessage: t("native.timeline.messages.backToYourMessage"),
   jumpToLatest: t("native.timeline.messages.jumpToLatest"),
   copyMessage: t("native.timeline.messages.copyMessage"),
+  showMessageActions: t("native.timeline.messages.showMessageActions"),
   showMore: t("native.timeline.messages.showMore"),
   showLess: t("native.timeline.messages.showLess"),
   loadingEarlier: t("native.timeline.messages.loadingEarlierMessages"),

@@ -22,6 +22,7 @@ import {
 import {
   ATTACHED_FILES_GUIDANCE,
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
+  MAX_INLINE_PASTED_TEXT_BYTES,
   RetainedAttachmentTransportLimitError,
   RetainedAttachmentUnavailableError,
   createModelHistoryAttachmentProjector,
@@ -1641,5 +1642,100 @@ describe("app-shots sent to the model", () => {
       async () => [plain],
     )([message]);
     expect(JSON.stringify(projected)).not.toContain("App-shot");
+  });
+});
+
+describe("pasted text", () => {
+  const text = Array.from({ length: 31 }, (_, line) => `log line ${line + 1}`).join("\n");
+  const bytes = new TextEncoder().encode(text);
+  const pasted: FileAsset = {
+    ...file("00000000-0000-4000-8000-000000000401", "text/plain", bytes.length, "Pasted text.txt"),
+    sha256: sha256(bytes),
+    pastedText: { lines: 31 },
+  };
+  const message = {
+    ...user("Why does this fail?"),
+    [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+  };
+  const texts = (items: Array<Record<string, unknown>>) =>
+    (items[0]!.content as Array<{ type: string; text?: string }>).map((part) => part.text ?? "");
+
+  test("every model reads it in full in the message, as typed text, once per turn", async () => {
+    for (const supportsImageInput of [true, false]) {
+      const reads: string[] = [];
+      const projector = createModelHistoryAttachmentProjector(
+        { supportsImageInput, inputFileMediaTypes: [] },
+        async (asset) => {
+          reads.push(asset.id);
+          return bytes;
+        },
+        async () => [pasted],
+      );
+      const first = await projector([message]);
+      const [typed, attachment] = texts(first);
+      expect(typed).toBe("Why does this fail?");
+      expect(attachment).toContain(`[Pasted text: fileId=${pasted.id};`);
+      expect(attachment).toContain(`${text}\n[End of pasted text]`);
+      expect(JSON.stringify(first)).not.toContain("files_get_download_url");
+      expect(JSON.stringify(first)).not.toContain(";base64,");
+      // Same-turn reprojection renders the same text without another read.
+      expect(await projector([message])).toEqual(first);
+      expect(reads).toEqual([pasted.id]);
+    }
+  });
+
+  test("an ordinary text file, a too-large paste and unreadable bytes keep the file receipt", async () => {
+    const { pastedText: _pastedText, ...ordinary } = pasted;
+    const large = { ...pasted, sizeBytes: MAX_INLINE_PASTED_TEXT_BYTES + 1 };
+    const tampered = { ...pasted, sha256: sha256(new TextEncoder().encode("other")) };
+    const notText = { ...pasted, contentType: "application/octet-stream" };
+    for (const asset of [ordinary, large, tampered, notText]) {
+      const projected = await createModelHistoryAttachmentProjector(
+        { supportsImageInput: true, inputFileMediaTypes: [] },
+        async () => bytes,
+        async () => [asset],
+      )([message]);
+      expect(texts(projected)[1]).toContain("files__files_get_download_url");
+      expect(JSON.stringify(projected)).not.toContain("log line 1");
+    }
+  });
+
+  test("a failed storage read keeps the receipt for the turn, and the next turn reads it", async () => {
+    let fail = true;
+    const read = async () => {
+      if (fail) throw new Error("storage unavailable");
+      return bytes;
+    };
+    const turn = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [] },
+      read,
+      async () => [pasted],
+    );
+    const failed = await turn([message]);
+    expect(texts(failed)[1]).toContain("files__files_get_download_url");
+    fail = false;
+    // Within the turn the projection stays the same; the next turn inlines it.
+    expect(await turn([message])).toEqual(failed);
+    const next = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [] },
+      read,
+      async () => [pasted],
+    )([message]);
+    expect(texts(next)[1]).toContain("log line 31\n[End of pasted text]");
+  });
+
+  test("a requester without access to the file never gets its text", async () => {
+    let reads = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [] },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [],
+    )([message]);
+    expect(JSON.stringify(projected)).not.toContain("log line");
+    expect(texts(projected)[1]).toContain("not available to the current requester");
+    expect(reads).toBe(0);
   });
 });

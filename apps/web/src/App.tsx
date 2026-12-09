@@ -172,7 +172,8 @@ import {
   workspaceNavigationPreferenceStorageId,
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
-import { installDesktopShell, warmDesktopPages } from "@opengeni/react/app/lib/desktop";
+import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
+import { warmAppPages } from "@opengeni/react/app/lib/warm-pages";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
@@ -1638,12 +1639,17 @@ configureAppLinks({
 });
 // The screens the person moved through go with their next feedback report.
 router.history.subscribe(({ location }) => recordFeedbackNavigation(location.pathname));
-warmDesktopPages([
+// The pages people move between open at once, without a loading flash.
+warmAppPages([
   LazySessionRoute,
   LazySessionsIndexRoute,
   LazyInboxRoute,
-  LazyCapabilitiesRoute,
+  LazyAgentsRoute,
+  LazyAppsRoute,
   LazyAutomationsRoute,
+  LazyWorkspaceStateRoute,
+  LazyMeetingsRoute,
+  LazyCapabilitiesRoute,
   LazyArtifactsRoute,
 ]);
 

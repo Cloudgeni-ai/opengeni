@@ -1,0 +1,125 @@
+import { afterEach, expect, test } from "bun:test";
+import type { SessionEvent } from "@opengeni/sdk";
+import { act } from "react";
+import { MessageTimeline } from "../src";
+import { flush, registerDom, renderComponent } from "./render-hook";
+
+registerDom();
+
+// Phones have no hover, so a message's actions row (copy, rating, time) would
+// sit under every message. On a touch screen only the latest reply keeps its
+// row; a tap shows another message's row and a second tap hides it. A mouse
+// still shows every row on hover, so nothing changes there.
+
+const realMatchMedia = window.matchMedia;
+afterEach(() => {
+  window.matchMedia = realMatchMedia;
+});
+
+function pointer(kind: "coarse" | "fine") {
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes(`pointer: ${kind}`),
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+}
+
+let sequence = 0;
+const START = Date.now() - 60_000;
+function event(type: string, payload: unknown, turnId: string | null): SessionEvent {
+  sequence += 1;
+  return {
+    id: `touch-evt-${sequence}`,
+    workspaceId: "ws-1",
+    sessionId: "session-1",
+    sequence,
+    type,
+    payload,
+    occurredAt: new Date(START + sequence * 5_000).toISOString(),
+    turnId,
+  };
+}
+
+function exchange(turn: string, question: string, answer: string): SessionEvent[] {
+  return [
+    event("user.message", { text: question }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { text: answer, messageId: `${turn}-answer` }, turn),
+    event("turn.completed", { output: answer }, turn),
+  ];
+}
+
+const EVENTS = (() => {
+  sequence = 0;
+  return [
+    ...exchange("turn-1", "First question", "First answer"),
+    ...exchange("turn-2", "Second question", "Latest answer"),
+    event("session.status.changed", { status: "idle" }, null),
+  ];
+})();
+
+/** The actions row under the message whose text is `text`. */
+function footerOf(container: HTMLElement, text: string): HTMLElement {
+  const body = [...container.querySelectorAll("p")].find((node) => node.textContent === text);
+  expect(body).toBeDefined();
+  const frame = body!.closest(".group\\/copy");
+  expect(frame).not.toBeNull();
+  return frame!.querySelector<HTMLElement>("[data-og-message-footer]")!;
+}
+
+const foldedOnTouch = (footer: HTMLElement) => footer.className.includes("pointer-coarse:hidden");
+
+test("on touch only the latest reply shows its actions; a tap shows another's, a second tap hides it", async () => {
+  pointer("coarse");
+  const view = await renderComponent(
+    <MessageTimeline events={EVENTS} renderMessageActions={() => <button>Rate</button>} />,
+  );
+  try {
+    await flush(50);
+    expect(foldedOnTouch(footerOf(view.container, "Latest answer"))).toBe(false);
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(true);
+    expect(foldedOnTouch(footerOf(view.container, "First question"))).toBe(true);
+    expect(foldedOnTouch(footerOf(view.container, "Second question"))).toBe(true);
+
+    const first = () =>
+      [...view.container.querySelectorAll("p")].find(
+        (node) => node.textContent === "First answer",
+      )!;
+    await act(async () => first().click());
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(false);
+    // Its rating is one tap away now.
+    expect(footerOf(view.container, "First answer").textContent).toContain("Rate");
+    await act(async () => first().click());
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(true);
+
+    // A tap on a control inside the message does its own thing only.
+    await act(async () =>
+      footerOf(view.container, "Latest answer").querySelector("button")!.click(),
+    );
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("with a mouse a click on a message changes nothing", async () => {
+  pointer("fine");
+  const view = await renderComponent(<MessageTimeline events={EVENTS} />);
+  try {
+    await flush(50);
+    const before = footerOf(view.container, "First answer").className;
+    await act(async () =>
+      [...view.container.querySelectorAll("p")]
+        .find((node) => node.textContent === "First answer")!
+        .click(),
+    );
+    expect(footerOf(view.container, "First answer").className).toBe(before);
+  } finally {
+    await view.unmount();
+  }
+});

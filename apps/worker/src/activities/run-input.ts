@@ -278,6 +278,13 @@ export { MAX_INLINE_MODEL_ATTACHMENT_BYTES };
 // Raw-byte allowance; base64 and request serialization add memory overhead.
 // This is transport admission, never an instruction to rewrite old messages.
 export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+/**
+ * A text the person pasted into the composer (sent as a "Pasted text" file)
+ * up to this size is shown to the model in full inside their message, as the
+ * same text typed into the box would be. A larger one stays a file the agent
+ * reads from its mount, so one paste cannot fill a model's whole context.
+ */
+export const MAX_INLINE_PASTED_TEXT_BYTES = 512 * 1024;
 
 export class RetainedAttachmentTransportLimitError extends Error {
   constructor() {
@@ -561,6 +568,56 @@ function attachmentRefsFromItem(item: Record<string, unknown>): FileResourceRef[
   return refs;
 }
 
+/** A pasted text the model reads in full inside the message it was sent with. */
+function inlinesPastedText(file: FileAsset): boolean {
+  const normalized = file.contentType.toLowerCase().split(";", 1)[0]?.trim() ?? "";
+  return (
+    file.pastedText !== undefined &&
+    normalized.startsWith("text/") &&
+    file.status === "ready" &&
+    file.sizeBytes <= MAX_INLINE_PASTED_TEXT_BYTES &&
+    /^[a-f0-9]{64}$/i.test(file.sha256?.trim() ?? "")
+  );
+}
+
+/**
+ * The pasted text's verified UTF-8 content, or null when it stays a file
+ * reference: bytes that don't match the file's checksum or aren't UTF-8 text,
+ * or a storage read that failed right now (the agent can still open the file
+ * from its mount, and the next turn reads it again).
+ */
+async function readPastedText(
+  file: FileAsset,
+  readFileBytes: (file: FileAsset) => Promise<Uint8Array>,
+): Promise<string | null> {
+  try {
+    const bytes = await readFileBytes(file);
+    if (
+      bytes.byteLength !== file.sizeBytes ||
+      createHash("sha256").update(bytes).digest("hex") !== file.sha256?.trim().toLowerCase()
+    ) {
+      console.error("pasted text bytes did not match finalized metadata", { fileId: file.id });
+      return null;
+    }
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch (error) {
+    console.error("pasted text could not be read; keeping its file reference", {
+      fileId: file.id,
+      errorType: safeErrorType(error),
+    });
+    return null;
+  }
+}
+
+function pastedTextForModel(ref: FileResourceRef, text: string): string {
+  // The text is the file's immutable bytes, so this renders the same every turn.
+  return (
+    `[Pasted text: fileId=${ref.fileId}; mountDirectory=${resourceMountPath(ref)}. ` +
+    `The person pasted this text into their message; it follows in full.]\n` +
+    `${text}\n[End of pasted text]`
+  );
+}
+
 function attachmentReceiptText(ref: FileResourceRef): string {
   // The durable reference is immutable; live metadata must not rewrite old
   // receipt text. Pixel delivery remains subject to current file authority.
@@ -673,6 +730,8 @@ export function createModelHistoryAttachmentProjector(
   const resolvedFileIds = new Set<string>();
   const retainedByteSizes = new Map<string, number>();
   const boundedById = new Map<string, BoundedAttachmentImage>();
+  // Each pasted text is read once per turn; null keeps its file reference.
+  const pastedTextById = new Map<string, string | null>();
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -782,6 +841,18 @@ export function createModelHistoryAttachmentProjector(
         throw new RetainedAttachmentUnavailableError(missing.map((file) => file.id));
       }
       for (const attachment of content) contentById.set(attachment.fileId, attachment);
+      // A pasted text reaches every model as text in its message, like typed
+      // text, whatever the model's image or file support.
+      const pasted = orderedFileIds
+        .map((id) => fileById.get(id))
+        .filter(
+          (file): file is FileAsset =>
+            file !== undefined && !pastedTextById.has(file.id) && inlinesPastedText(file),
+        );
+      const pastedTexts = await Promise.all(
+        pasted.map(async (file) => await readPastedText(file, readFileBytes)),
+      );
+      pasted.forEach((file, index) => pastedTextById.set(file.id, pastedTexts[index] ?? null));
     }
 
     for (const [index, refs] of refsByIndex) {
@@ -829,6 +900,10 @@ export function createModelHistoryAttachmentProjector(
         const appShot = currentFile?.appShot
           ? [{ type: "input_text", text: renderAppShotForModel(ref.fileId, currentFile.appShot) }]
           : [];
+        const pastedText = currentFile ? pastedTextById.get(ref.fileId) : undefined;
+        if (typeof pastedText === "string") {
+          return [{ type: "input_text", text: pastedTextForModel(ref, pastedText) }, ...appShot];
+        }
         if (
           !attachment ||
           attachment.kind !== "image" ||

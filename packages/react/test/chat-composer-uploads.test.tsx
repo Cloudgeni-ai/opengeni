@@ -783,6 +783,50 @@ describe("ChatComposer attachments", () => {
     expect(hostPaste).toBe(1);
   });
 
+  test("a long pasted text becomes one Pasted text chip; a short one goes into the box", async () => {
+    const added: Array<{ files: File[]; pastedText?: { lines: number } | undefined }> = [];
+    let pastedThroughHook = 0;
+    const attachments = makeAttachments({
+      addFiles: (files, addOptions) => {
+        added.push({ files: [...files], pastedText: addOptions?.pastedText });
+      },
+      addFromPaste: () => {
+        pastedThroughHook += 1;
+      },
+    });
+    const container = await mount(
+      <ChatComposer composer={makeComposer()} attachments={attachments} />,
+    );
+    const textarea = container.querySelector("textarea")!;
+    const paste = async (text: string) => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", text);
+      const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+      await act(async () => {
+        textarea.focus();
+        textarea.dispatchEvent(event);
+        await Promise.resolve();
+      });
+      return event.defaultPrevented;
+    };
+    const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
+    expect(await paste(`${log}\n`)).toBe(true);
+    expect(added).toHaveLength(1);
+    expect(added[0]!.pastedText).toEqual({ lines: 31 });
+    expect(added[0]!.files[0]!.name).toBe("Pasted text.txt");
+    expect(added[0]!.files[0]!.type).toBe("text/plain");
+    expect(await added[0]!.files[0]!.text()).toBe(`${log}\n`);
+    expect(pastedThroughHook).toBe(0);
+    // Twenty lines or 2,000 characters still go into the box as typed text.
+    const twenty = Array.from({ length: 20 }, () => "x").join("\n");
+    expect(await paste(twenty)).toBe(false);
+    expect(await paste("y".repeat(2_000))).toBe(false);
+    // One long line counts by its characters.
+    expect(await paste("z".repeat(2_001))).toBe(true);
+    expect(added.map((entry) => entry.pastedText)).toEqual([{ lines: 31 }, { lines: 1 }]);
+    expect(pastedThroughHook).toBe(2);
+  });
+
   test("dropping files onto the composer routes them through addFiles (the all-files picker path)", async () => {
     const added: File[][] = [];
     const attachments = makeAttachments({

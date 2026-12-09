@@ -6,15 +6,19 @@
 //   theme = dark | light
 //   desktop = macos | windows   (the desktop shell's platform attribute)
 //   skill = new | update | remove   (a pending Skill review after the last message)
+//   scenario = a lab scenario id for the idle timeline (default long), e.g. history
 // Screenshots and measurements for the composer-stack design review use this page.
 import {
   MessageTimeline,
   SessionChrome,
   timelineLivePause,
+  type AgentMessageItem,
   type ComposerState,
+  type UserMessageItem,
 } from "@opengeni/react";
+import MessageActions from "@opengeni/react/app/components/session/message-actions";
 import type { SessionEvent } from "@opengeni/sdk";
-import { labScenarios } from "@opengeni/react/testing";
+import { labScenarios, type LabScenarioId } from "@opengeni/react/testing";
 import { useMemo } from "react";
 
 import { galleryQueue, idleComposer } from "@/dev/composer-chrome-fixtures";
@@ -26,6 +30,7 @@ import {
   previewGoal,
   previewSession,
   previewState,
+  useInteractivePreview,
   usePreviewTheme,
 } from "./preview-fixtures";
 import { PreviewSkillReview, previewSkillReview } from "./skill-review-fixture";
@@ -40,13 +45,20 @@ export function ComposerStackPreviewRoute() {
   const running = session.status === "running";
   // As on the session route: Pause, Queue and Steer while the agent works,
   // and Pause also while a timed wait can wake the chat.
-  const composer = useMemo<ComposerState>(() => idleComposer({ working: running }), [running]);
-  const attachments = useMemo(() => previewAttachments(state === "all"), [state]);
+  const fixtureComposer = useMemo<ComposerState>(
+    () => idleComposer({ working: running }),
+    [running],
+  );
+  const fixtureAttachments = useMemo(() => previewAttachments(state === "all"), [state]);
+  const { composer, attachments } = useInteractivePreview(fixtureComposer, fixtureAttachments);
   const pendingWake = session.status === "idle" && session.inputWait != null;
   const paused = state === "paused";
   const events = useMemo(() => {
+    const requested = new URLSearchParams(window.location.search).get("scenario");
     const scenario = labScenarios().find(
-      (entry) => entry.id === (running || paused ? "working" : "long"),
+      (entry) =>
+        entry.id ===
+        (running || paused ? "working" : ((requested as LabScenarioId | null) ?? "long")),
     )!.events;
     return running || paused ? recentWork(scenario, paused) : scenario;
   }, [running, paused]);
@@ -63,6 +75,7 @@ export function ComposerStackPreviewRoute() {
           status={running ? "running" : "idle"}
           pause={timelineLivePause(session.effectiveControl)}
           turnSummary={{ rolling: true }}
+          renderMessageActions={renderPreviewMessageActions}
           trailingState={skillReview ? <PreviewSkillReview kind={skillReview} /> : undefined}
         />
       </div>
@@ -90,6 +103,23 @@ export function ComposerStackPreviewRoute() {
         </div>
       </div>
     </main>
+  );
+}
+
+/** The session route's host actions (rate, fork) with a stub client: nothing is sent. */
+function renderPreviewMessageActions(item: AgentMessageItem | UserMessageItem) {
+  return (
+    <MessageActions
+      item={item}
+      client={{} as never}
+      workspaceId="preview"
+      sessionId="preview"
+      mayRate
+      mayFork
+      savedSentiment={null}
+      onRated={() => undefined}
+      onFork={() => undefined}
+    />
   );
 }
 

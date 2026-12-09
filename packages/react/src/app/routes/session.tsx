@@ -222,7 +222,7 @@ import {
 import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
-import { useSessionOpening } from "../lib/session-opening";
+import { sessionViewReady, useSessionOpening } from "../lib/session-opening";
 import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
 import { keepSessionOpenReads } from "../lib/session-open-prefetch";
 import { activeTurnAfterEvents } from "../lib/session-active-turn";
@@ -809,7 +809,13 @@ export function SessionRoute({
   );
   const { opened, hasObservedHistory } = useSessionOpening(
     `${workspaceId}:${sessionId}`,
-    Boolean(session && (initialHistoryReady || pendingCreationHandoff)),
+    sessionViewReady({
+      hasSession: Boolean(session),
+      initialHistoryReady,
+      pendingCreationHandoff: Boolean(pendingCreationHandoff),
+      initialLoading,
+      eventCount: events.length,
+    }),
     events.length > 0,
   );
   const timeline = useMemo(() => {

@@ -2,6 +2,7 @@ import type { FileAsset } from "@opengeni/sdk";
 import {
   AppWindowIcon,
   FileIcon,
+  FileTextIcon,
   ImageIcon,
   LoaderCircleIcon,
   RotateCwIcon,
@@ -272,10 +273,16 @@ export function AttachmentChips({
                   ? t("composer.appShotSummary", { app: appShot.app })
                   : unavailable
                     ? t("composerMessages.unavailable")
-                    : messages.formatBytes(attachment.sizeBytes);
+                    : attachment.pastedText
+                      ? t("composer.pastedTextLines", { count: attachment.pastedText.lines })
+                      : messages.formatBytes(attachment.sizeBytes);
         // An app-shot reads as the window it shows: its title first, then the
         // app, with a wider thumbnail so the window is recognizable.
-        const displayName = appShot ? appShot.title.trim() || appShot.app : attachment.name;
+        const displayName = appShot
+          ? appShot.title.trim() || appShot.app
+          : attachment.pastedText
+            ? t("composer.pastedText")
+            : attachment.name;
         // A plain file reads on one line (thumbnail, name, size) so it costs the
         // conversation as little height as possible; states that need words
         // (failures, app-shots) keep their two-line layout.
@@ -371,6 +378,8 @@ export function AttachmentChips({
             <LoaderCircleIcon className="size-4 shrink-0 animate-og-spin text-og-fg-muted" />
           ) : attachment.contentType.startsWith("image/") ? (
             <ImageIcon className="size-4 shrink-0 text-og-fg-muted" />
+          ) : attachment.pastedText ? (
+            <FileTextIcon className="size-4 shrink-0 text-og-fg-muted" />
           ) : (
             <FileIcon className="size-4 shrink-0 text-og-fg-muted" />
           );

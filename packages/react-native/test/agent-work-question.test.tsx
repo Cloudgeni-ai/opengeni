@@ -988,3 +988,36 @@ test("a message sent with only attachments shows them, not the stand-in text", a
     await view.unmount();
   }
 });
+
+test("on a phone only the latest reply shows copy and time; a tap shows another's, a second tap hides it", async () => {
+  sequence = 0;
+  const exchange = (turn: string, question: string, answer: string) => [
+    event("user.message", { text: question }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { text: answer, messageId: `${turn}-answer` }, turn),
+    event("turn.completed", { output: answer }, turn),
+  ];
+  const events = [
+    ...exchange("turn-1", "First question", "First answer"),
+    ...exchange("turn-2", "Second question", "Latest answer"),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const copies = () => view.container.querySelectorAll('[aria-label="Copy message"]').length;
+    // The latest reply's row only.
+    expect(copies()).toBe(1);
+    const tapTarget = (text: string) =>
+      [...view.container.querySelectorAll("button")].find((button) => button.textContent === text)!;
+    expect(tapTarget("Latest answer").disabled).toBe(true);
+    await act(async () => tapTarget("First answer").click());
+    expect(copies()).toBe(2);
+    await act(async () => tapTarget("First question").click());
+    expect(copies()).toBe(3);
+    await act(async () => tapTarget("First answer").click());
+    await act(async () => tapTarget("First question").click());
+    expect(copies()).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});

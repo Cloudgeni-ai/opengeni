@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, useState } from "react";
 
 import { ChatComposer } from "../src/components/chat-composer";
+import { composerKeySubmitMode } from "../src/components/composer";
 import * as Composer from "../src/composer";
 import type { ComposerState } from "../src/hooks/use-composer";
 import { promptSendDestination } from "../src/session-status-model";
@@ -1050,5 +1051,74 @@ describe("ChatComposer while the agent is idle", () => {
     expect(pauseButton()).not.toBeNull();
     expect(mounted.container.querySelector("[data-og-composer-pause-slot]")).toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
+  });
+});
+
+describe("Return on a phone's screen keyboard", () => {
+  const realMatchMedia = window.matchMedia;
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+  // Touch only (a phone): no pointer is fine. A computer, or a tablet with a
+  // trackpad, has a fine pointer.
+  function pointers(primary: "coarse" | "fine", anyFine: boolean) {
+    window.matchMedia = ((query: string) => ({
+      matches:
+        query === "(pointer: coarse)"
+          ? primary === "coarse"
+          : query === "(any-pointer: fine)"
+            ? anyFine
+            : false,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+  }
+  async function enter(init: KeyboardEventInit): Promise<{ sends: string[]; prevented: boolean }> {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
+    mounted = await renderComponent(<ChatComposer composer={composer(spy)} />);
+    const textarea = mounted.container.querySelector("textarea")!;
+    const event = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    await act(async () => {
+      textarea.focus();
+      textarea.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    await mounted.unmount();
+    mounted = null;
+    return { sends: spy.sends, prevented: event.defaultPrevented };
+  }
+
+  test("adds a new line on a phone; the send button sends", async () => {
+    pointers("coarse", false);
+    expect(await enter({})).toEqual({ sends: [], prevented: false });
+    // A hardware keyboard's Cmd/Ctrl+Enter still sends (the other way).
+    expect((await enter({ metaKey: true })).sends).toEqual(["steer"]);
+  });
+
+  test("sends on a computer and on a tablet with a trackpad", async () => {
+    pointers("fine", true);
+    expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
+    pointers("coarse", true);
+    expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
+    // Shift+Enter is a new line everywhere.
+    pointers("fine", true);
+    expect(await enter({ shiftKey: true })).toEqual({ sends: [], prevented: false });
+  });
+
+  test("composerKeySubmitMode", () => {
+    expect(composerKeySubmitMode({ key: "Enter", shiftKey: false }, false)).toBe("queue");
+    expect(composerKeySubmitMode({ key: "Enter", shiftKey: false }, true)).toBeNull();
+    expect(composerKeySubmitMode({ key: "Enter", shiftKey: false, ctrlKey: true }, true)).toBe(
+      "steer",
+    );
+    expect(composerKeySubmitMode({ key: "a", shiftKey: false }, false)).toBeNull();
   });
 });

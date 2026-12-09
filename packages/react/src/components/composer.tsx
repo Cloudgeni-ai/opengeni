@@ -138,6 +138,51 @@ export type ComposerSubmitMode = "queue" | "steer";
  */
 const HELD_SEND_LIMIT_MS = 30_000;
 
+/** Pasted text longer than this becomes a "Pasted text" chip instead of filling the box. */
+const PASTED_TEXT_CHIP_MAX_LINES = 20;
+const PASTED_TEXT_CHIP_MAX_CHARS = 2_000;
+
+/**
+ * The line count when a plain-text paste is long enough to become a chip
+ * (over 20 lines or 2,000 characters), or `null` when it goes into the box as
+ * usual.
+ */
+export function pastedTextAttachmentLines(text: string): number | null {
+  if (!text.trim()) return null;
+  const lines = text.replace(/(\r?\n)+$/, "").split("\n").length;
+  return lines > PASTED_TEXT_CHIP_MAX_LINES || text.length > PASTED_TEXT_CHIP_MAX_CHARS
+    ? lines
+    : null;
+}
+
+/**
+ * True while the person types on a phone or tablet's screen keyboard: there
+ * Return adds a new line and the send button sends, as in the iOS app. A
+ * device with a mouse or trackpad (a computer, a tablet with a keyboard case)
+ * keeps Enter to send.
+ */
+export function returnAddsNewLine(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return (
+    window.matchMedia("(pointer: coarse)").matches &&
+    !window.matchMedia("(any-pointer: fine)").matches
+  );
+}
+
+/**
+ * The send a key press asks for, or null when it edits the text. Enter sends
+ * (Cmd/Ctrl+Enter the other way), except that plain Return adds a new line on
+ * a screen keyboard.
+ */
+export function composerKeySubmitMode(
+  event: Parameters<typeof shouldSubmitOnKey>[0],
+  screenKeyboard: boolean,
+): ComposerSubmitMode | null {
+  if (!shouldSubmitOnKey(event)) return null;
+  if (shouldSteerOnKey(event)) return "steer";
+  return screenKeyboard ? null : "queue";
+}
+
 export type ComposerSubmitBlocker =
   | "disabled"
   | "attachment"
@@ -784,9 +829,10 @@ export function useChatComposerController({
         void recallQueued();
         return;
       }
-      if (!shouldSubmitOnKey(event)) return;
+      const mode = composerKeySubmitMode(event, returnAddsNewLine());
+      if (!mode) return;
       event.preventDefault();
-      void submit(shouldSteerOnKey(event) ? "steer" : "queue");
+      void submit(mode);
     },
     [
       attachments,
@@ -805,6 +851,21 @@ export function useChatComposerController({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
       onPaste?.(event);
+      // A wall of pasted text (logs, an email, a document) becomes one chip, so
+      // the person's own words stay readable and the box keeps its size. The
+      // agent still reads it in full, inside the message.
+      const clipboard = event.clipboardData;
+      if (attachments && clipboard && !event.defaultPrevented && !clipboard.files?.length) {
+        const text = clipboard.getData("text/plain");
+        const lines = pastedTextAttachmentLines(text);
+        if (lines !== null) {
+          event.preventDefault();
+          attachments.addFiles([new File([text], "Pasted text.txt", { type: "text/plain" })], {
+            pastedText: { lines },
+          });
+          return;
+        }
+      }
       attachments?.addFromPaste(event);
     },
     [attachments, disabled, onPaste],

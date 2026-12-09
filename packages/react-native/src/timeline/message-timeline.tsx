@@ -288,6 +288,16 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
   const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
+  // The latest reply keeps its actions row (copy, feedback, time) once it has
+  // finished; every other message shows it when tapped, so the reading column
+  // stays quiet. The web timeline does the same on touch screens.
+  const latestReplyId = useMemo(() => {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index]!;
+      if (item.kind === "agent-message") return item.id;
+    }
+    return undefined;
+  }, [items]);
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
@@ -741,6 +751,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     onCopy: props.onCopy,
     reportLiveFold,
     onRevealAnnotation: revealSource,
+    latestReplyId,
   };
   return (
     <AnnotationSourcesContext.Provider value={annotationSourcesValue}>
@@ -968,6 +979,8 @@ type GroupContext = {
   /** A live work row reports its open state, so its progress notes above fold. */
   reportLiveFold?: ((workId: string, open: boolean) => void) | undefined;
   onRevealAnnotation?: AnnotationReveal | undefined;
+  /** The reply whose actions row always shows; other messages reveal theirs on tap. */
+  latestReplyId?: string | undefined;
 };
 
 /** A wait's one quiet secondary line under its work row. */
@@ -1602,6 +1615,8 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const sourceKey = item.annotationSource?.eventId;
   // A send with only attachments carries a stand-in for the agent; show none.
   const text = displayedUserMessageText(t, item);
+  // Copy and time appear on a tap; a failed send always says so below.
+  const [revealed, setRevealed] = useState(false);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
@@ -1609,7 +1624,9 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           ? context.renderUserAttachments?.(item)
           : null}
         {text || annotations.length > 0 ? (
-          <View
+          <Pressable
+            accessibilityHint={revealed ? undefined : m.showMessageActions}
+            onPress={() => setRevealed((open) => !open)}
             style={{
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
@@ -1659,15 +1676,17 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             {item.presentation ? (
               <UserMessageVoiceContext context={item.presentation.context} />
             ) : null}
-          </View>
+          </Pressable>
         ) : null}
-        <MessageFooter
-          text={text}
-          occurredAt={item.occurredAt}
-          align="end"
-          actions={context.renderMessageActions?.(item)}
-          onCopy={context.onCopy}
-        />
+        {revealed ? (
+          <MessageFooter
+            text={text}
+            occurredAt={item.occurredAt}
+            align="end"
+            actions={context.renderMessageActions?.(item)}
+            onCopy={context.onCopy}
+          />
+        ) : null}
         {failed ? (
           <View
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
@@ -1714,30 +1733,39 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
 
 function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: GroupContext }) {
   const theme = useNativeTimelineTheme();
+  const m = useNativeTimelineMessages();
+  const latest = item.id === context.latestReplyId;
+  const [revealed, setRevealed] = useState(false);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
-      <AnnotationSourceView
-        sourceKey={item.annotationSource?.eventId}
-        style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
+      <Pressable
+        disabled={latest}
+        accessibilityHint={latest || revealed ? undefined : m.showMessageActions}
+        onPress={() => setRevealed((open) => !open)}
       >
-        {context.renderMarkdown ? (
-          context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
-        ) : (
-          <Text
-            selectable
-            {...PROSE_LINE_BREAK}
-            style={{
-              ...fontStyle(theme),
-              fontSize: theme.size.md,
-              lineHeight: 28,
-              color: theme.colors.fg,
-            }}
-          >
-            {item.text}
-          </Text>
-        )}
-      </AnnotationSourceView>
-      {item.streaming ? null : (
+        <AnnotationSourceView
+          sourceKey={item.annotationSource?.eventId}
+          style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
+        >
+          {context.renderMarkdown ? (
+            context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
+          ) : (
+            <Text
+              selectable
+              {...PROSE_LINE_BREAK}
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.md,
+                lineHeight: 28,
+                color: theme.colors.fg,
+              }}
+            >
+              {item.text}
+            </Text>
+          )}
+        </AnnotationSourceView>
+      </Pressable>
+      {item.streaming || !(latest || revealed) ? null : (
         <MessageFooter
           text={item.text}
           occurredAt={item.occurredAt}
