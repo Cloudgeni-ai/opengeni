@@ -10558,7 +10558,7 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} not in ('agent.message.delta', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta')`,
       ),
-    // Conversation-first pages (migration 1931). A long agent run is almost
+    // Conversation-first pages (migration 1944). A long agent run is almost
     // all step rows, and the session's sequence index holds them too, so a
     // backward conversation page fetched the heap row of every step it
     // skipped. This index holds only the rows such a page returns (presented
