@@ -282,7 +282,11 @@ import {
   parseSessionRemovedRepositories,
   type SessionRemovedRepository,
 } from "@opengeni/contracts";
-import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
+import {
+  API_CREDITS_REQUIRED_MESSAGE,
+  isConnectionCardNoticeKey,
+  WORKSPACE_OWNER_PERMISSIONS,
+} from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
 import {
@@ -102241,6 +102245,36 @@ function sessionEventTypesAdvanceActivity(inputs: ReadonlyArray<{ type: string }
   return inputs.some((input) => !SESSION_EVENT_RAW_DELTA_TYPE_SET.has(input.type));
 }
 
+/**
+ * Whether inserting this event fires a session_events trigger that updates
+ * the sessions row: a turn's start (its execution context and the
+ * connection-card wait it clears) and the posting or withdrawal of a
+ * connection-card notice (sessions.awaiting_connection_*). An append of such
+ * an event must hold the session FOR NO KEY UPDATE before it takes the event
+ * cursor. Otherwise a state writer that holds the session and waits for the
+ * cursor and this trigger, waiting for the session, deadlock, and the
+ * trigger's own exception handler swallows the abort, committing the event
+ * without its session state. Kept in step with the triggers by
+ * session-event-append-pure-postgres.test.ts.
+ */
+export function sessionEventInsertWritesSession(input: {
+  type: string;
+  payload?: unknown;
+}): boolean {
+  if (input.type === "turn.started") return true;
+  if (
+    input.type !== "session.notification.posted" &&
+    input.type !== "session.notification.withdrawn"
+  ) {
+    return false;
+  }
+  const key =
+    input.payload !== null && typeof input.payload === "object"
+      ? (input.payload as { key?: unknown }).key
+      : undefined;
+  return typeof key === "string" && isConnectionCardNoticeKey(key);
+}
+
 function sessionMutationAdvancesActivity(update: {
   resources?: ResourceRef[];
   removedRepositories?: SessionRemovedRepository[];
@@ -102329,10 +102363,15 @@ export async function appendSessionEvents(
           rowProjection: "event",
           workspaceId,
           controlLock: "none",
-          // This append changes no session state, and since 1881 it no longer
-          // writes the sessions row: the cursor row is its ordering mutex, so
-          // the session needs only the FK-compatible identity hold.
-          sessionLock: sessionEventRawLaneEnabled() ? "key_share" : "no_key_update",
+          // An append whose events change no session state no longer writes
+          // the sessions row (1963): the cursor row is its ordering mutex, so
+          // the session needs only the FK-compatible identity hold. Events
+          // whose triggers update the session keep the write lock, taken
+          // ahead of the cursor like every session state writer.
+          sessionLock:
+            sessionEventRawLaneEnabled() && !inputs.some(sessionEventInsertWritesSession)
+              ? "key_share"
+              : "no_key_update",
           sessionIds: [sessionId],
           turnIds,
           attemptIds,
@@ -102372,7 +102411,7 @@ export async function appendSessionEvents(
           )
           .returning();
         // The cursor trigger advances the sequence and the session's activity;
-        // event appends never write the sessions row (1881).
+        // event appends never write the sessions row (1963).
         return inserted.map(mapEvent);
       });
     },
@@ -103999,7 +104038,7 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                 },
               );
               // The cursor trigger advanced the sequence and activity; event
-              // appends never write the sessions row (1881).
+              // appends never write the sessions row (1963).
               return {
                 events: inserted.map(mapEvent),
                 accepted: fence.allowed,
@@ -104261,7 +104300,7 @@ export async function appendSessionEventToSandboxGroup(
           )
           .returning();
         // The cursor trigger advances each session's sequence and activity;
-        // event appends never write the sessions row (1881).
+        // event appends never write the sessions row (1963).
         return inserted.map(mapEvent);
       }),
   );

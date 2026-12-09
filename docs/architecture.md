@@ -217,7 +217,7 @@ SQL rebases at the DB boundary; late raw events roll back/retry semantic admissi
 before rejected audit persistence.
 A session's activity (`activity_at`, `activity_xid`) lives on its cursor row
 (migration 1878). The cursor trigger stamps it in the same cursor update that
-advances the sequence, and since 1881 no event append writes the sessions row:
+advances the sequence, and since 1963 no event append writes the sessions row:
 `sessions.last_sequence` may lag the cursor and `sessions.updated_at` is the
 row's own last change. Real lifecycle mutations still update their own fields,
 and a sessions trigger mirrors their activity onto the cursor. Activity uses

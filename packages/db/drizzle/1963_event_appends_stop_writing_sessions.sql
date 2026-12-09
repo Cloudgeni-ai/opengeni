@@ -20,6 +20,10 @@
 --   activity or unread boundary moves. A session write that mirrors activity
 --   to the cursor raises an identical payload in the same transaction, which
 --   NOTIFY folds into one.
+-- * connected_machine_audience_inventory files each person's machine notice
+--   under the chat they used last. It ordered chats by sessions.updated_at,
+--   which an event no longer advances, so it now orders them by the cursor's
+--   activity_at like every other activity reader. Only that ORDER BY changes.
 --
 -- Rolling: the previous release reads activity and sequence from the cursor
 -- and treats sessions.last_sequence only as a value that may lag it. Rollback
@@ -134,7 +138,7 @@ BEGIN
         revision = revision + 1,
         updated_at = pg_catalog.now(),
         -- The session's activity (1878). sessions.updated_at and last_sequence
-        -- are no longer written by event appends (1881).
+        -- are no longer written by event appends (1963).
         activity_at = CASE WHEN inserted_group.advances_updated_at
           THEN greatest(coalesce(activity_at, '-infinity'::timestamptz), statement_timestamp())
           ELSE activity_at END,
@@ -240,3 +244,26 @@ BEGIN
   );
 END
 $pin$;
+
+DO $inventory$
+DECLARE
+  anchor constant text :=
+    'ORDER BY session.workspace_id = p_workspace_id DESC, session.updated_at DESC, session.id';
+  replacement constant text :=
+    'ORDER BY session.workspace_id = p_workspace_id DESC, (SELECT cursor.activity_at'
+    || ' FROM session_event_cursors cursor WHERE cursor.session_id = session.id'
+    || ' AND cursor.workspace_id = session.workspace_id) DESC NULLS LAST, session.id';
+  definition text;
+BEGIN
+  definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
+    '%I.%s', pg_catalog.current_schema(),
+    'connected_machine_audience_inventory(uuid, uuid, uuid, text, text, boolean)')::regprocedure);
+  IF strpos(definition, replacement) > 0 THEN
+    RETURN;
+  END IF;
+  IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
+    RAISE EXCEPTION 'connected machine audience inventory drift' USING ERRCODE = '55000';
+  END IF;
+  EXECUTE replace(definition, anchor, replacement);
+END
+$inventory$;

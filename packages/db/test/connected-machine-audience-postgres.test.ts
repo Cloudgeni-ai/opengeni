@@ -7,6 +7,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import {
   acceptOrganizationInvitation,
+  appendSessionEvents,
   changeMachineAudience,
   claimSessionWorkForAttempt,
   createDb,
@@ -743,6 +744,33 @@ describe("changing who can use a Connected Machine in place", () => {
       select count(*)::int as count from opengeni_private.inbox_items
       where account_id = ${org.accountId} and source_key like 'connected-machine-audience:%'`;
     expect(notices?.count).toBe(0);
+  }, 120_000);
+
+  test("a person's notice goes under the chat they were last active in", async () => {
+    const org = await organization();
+    const machine = await workspaceMachine(org);
+    const earlier = await chatOnMachine(org, machine, org.member, "workspace_shared", "Earlier");
+    const later = await chatOnMachine(org, machine, org.member, "workspace_shared", "Later");
+    // New activity in the earlier chat. An event advances the chat's event
+    // cursor, not its sessions row.
+    await Bun.sleep(20);
+    await appendSessionEvents(client.db, org.workspaceId, earlier.id, [
+      { type: "session.title_set", payload: { title: "Earlier, now active", source: "agent" } },
+    ]);
+    const listed = previewOf(await preview(org, machine, { target: "only_me" }));
+    expect(listed.summary).toMatchObject({ movedOffChats: 2, notifiedPeople: 1 });
+    const changed = await change(org, machine, {
+      target: "only_me",
+      expectedGeneration: listed.generation,
+    });
+    expect(changed.outcome).toBe("changed");
+    const notices = await shared.admin<Array<{ sessionId: string }>>`
+      select session_id::text as "sessionId" from opengeni_private.inbox_items
+      where account_id = ${org.accountId} and kind = 'notification'
+        and recipient_subject_id = ${org.member}
+        and source_key like 'connected-machine-audience:%'`;
+    expect(notices.map((notice) => notice.sessionId)).toEqual([earlier.id]);
+    expect(later.id).not.toBe(earlier.id);
   }, 120_000);
 
   test("an admin narrows the machine for another member", async () => {

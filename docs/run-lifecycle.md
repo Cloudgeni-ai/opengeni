@@ -5953,7 +5953,7 @@ A session's activity lives on its event cursor row (migration 1878):
 `session_event_cursors.activity_at` records semantic monitoring activity time,
 while `activity_xid` records the writing transaction's allocation order; raw
 stream volume advances neither. Event appends stamp them there and never write
-the sessions row (1881); session-row mutations mirror their `updated_at` and
+the sessions row (1963); session-row mutations mirror their `updated_at` and
 `activity_xid` onto the cursor. A batch containing only raw message, reasoning,
 sandbox-command-output, or PTY
 deltas advances `last_sequence` but does not advance `updated_at` or

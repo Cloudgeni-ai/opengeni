@@ -134,7 +134,7 @@ while restoring the pre-cutover wide session lock/update path for rollback.
 ### Phase D: contract
 
 Status: steps 1 and 2 shipped. Readers moved to the cursor in migration 1878
-(activity moved onto the cursor row too), and 1881 removed the event trigger's
+(activity moved onto the cursor row too), and 1963 removed the event trigger's
 projection write and the raw writers' TypeScript projection writes. Explicit
 session-state writers still set `last_sequence` beside their own fields, which
 the regression clamp holds to the cursor, so their `RETURNING` rows stay exact

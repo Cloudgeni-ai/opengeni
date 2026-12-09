@@ -82,7 +82,7 @@ describe("session activity carried by the event cursor", () => {
     await appendSessionEvents(client.db, scope.workspaceId, created.id, [
       { type: "session.title_set", payload: { title: "Event title", source: "agent" } },
     ]);
-    // 1881: the append advances the cursor's activity and leaves the session
+    // 1963: the append advances the cursor's activity and leaves the session
     // row's own last-change time alone.
     const appended = await activity(created.id);
     expect(appended.cursor_xid).not.toBe(initial.cursor_xid);
