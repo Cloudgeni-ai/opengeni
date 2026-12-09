@@ -145,7 +145,7 @@ chats there). Agents made in Opengeni's own apps and by agent tools start as
 agent's `POST /agent-templates/:key/agents`, `/bot-templates`) gets
 `creator_and_admins`, as before the setting, and agents made before it keep
 `creator_and_admins`, today's rule. It governs every edit of the agent: its
-name, icon, Instructions, Remember across chats, Can use and Skills, through
+name, icon, Instructions, Learn from chats, Can use and Skills, through
 `/agents`, `/bot-templates`, the SDK and agent tools; with `everyone`, that
 includes the Instructions and Can use its automations run with. What it
 remembers is Knowledge, governed by Knowledge's own permissions. Who can use it, Who can edit and
@@ -569,7 +569,7 @@ agent form has the same picker (before Starts when), and Enable has a
 
 ### Memory
 
-One switch, "Remember across chats" (`memoryEnabled`). On: the agent has its
+One switch, "Learn from chats" (`memoryEnabled`). On: the agent has its
 own Knowledge collection and its chats may read its other shared chats
 (`slack_agent_chats`). Off: neither. New agents start with it on in the app
 form, from a chat (`bot_template_save`) and from Slack; existing agents keep
@@ -671,7 +671,7 @@ stored; `first_message` stays, empty, until a later step drops it:
   endpoint deletes the agent: a shared agent can't leave only one linked
   Slack workspace.
 
-### Starts when, Can use, Learns and Skills
+### Starts when, Can use, Memory and Skills
 
 An agent is set up from its page; these fields are on the agent (migration
 1517: `tool_permissions`, `skills`, `template_key`) and in `Agent` /
@@ -828,7 +828,7 @@ whole.
   then Allow, Ask first or Block. Rules for connections not listed (another
   person's, or not set up yet) still show, named by their key, and can be
   changed or removed.
-- **Learns**: **Remember across chats** plus the entries of the agent's
+- **Memory**: **Learn from chats** plus the entries of the agent's
   Memory collection, each editable and removable (Knowledge entry save and
   archive).
 - **Skills**: a short list of the Skills it relies on, each shown by its
@@ -1155,7 +1155,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   file with its name, icon, description, Instructions and Memory switch; no
   ids, chats, Memory contents or Slack; an older file's First message joins
   the Instructions on import), then **Instructions**, **Starts when**, **Repositories**, **Can
-  use**, **Learns**, **Who can use it** and **Skills** (see above), and its
+  use**, **Memory**, **Who can use it** and **Skills** (see above), and its
   chats (Yours / Everyone's). Who can use it ends with one row per linked
   Slack workspace with no switch: "Ask in Slack: `@Opengeni <Name>`" and
   **Introduce in channels** at `/agents/:agentId/introduce/:connectionId`, or
@@ -1175,7 +1175,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   `ui/icon-button.tsx`). Add automation and Add rule are a plus, Export a
   download, Edit agent and editing a Memory entry a pencil, and removing a
   trigger, Memory entry or repository a trash can.
-- Form: icon, name, what it helps with, Instructions, **Remember across
+- Form: icon, name, what it helps with, Instructions, **Learn from
   chats** (a switch, on for a new agent), **Repositories** (shown when the
   workspace's GitHub shares any; see [Repositories](#repositories)), **Starts
   when** (new agents only:
