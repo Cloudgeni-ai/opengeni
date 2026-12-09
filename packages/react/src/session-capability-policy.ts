@@ -4,7 +4,7 @@ import type {
   ChatSession as Session,
   UpdateSessionToolPolicyRequest,
 } from "@opengeni/sdk";
-import type { ChatClient } from "@opengeni/sdk";
+import { OpenGeniApiError, type ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { ConnectCardMessage } from "./connect-card-message";
 import { type OpenGeniText } from "./messages/runtime";
@@ -255,3 +255,132 @@ export function continueAfterCapabilitySetup(
     .then(() => client.continueAfterCapabilitySetup(workspaceId, sessionId, { capabilityId }))
     .catch(() => undefined);
 }
+
+/**
+ * A card that finds its setup already done when it loads, while its chat
+ * still waits on a connection card, settles that wait: setup was finished
+ * somewhere the card didn't see (another window or device, or after the card
+ * was closed), so nothing reported it. The server checks the capability is
+ * usable here, that this chat still waits on this card and that the viewer is
+ * the person it asked; then it clears the wait and lets the agent continue,
+ * as finishing setup on the card would have. Never fails the card. Sent once
+ * per card and wait (`cardWait`: the card's identity and when the chat began
+ * waiting): every view and remount of the card shares it, while a later card
+ * or a later wait in the same chat is settled again. A request that failed in transit or on the server, found the
+ * capability not yet ready, or found the chat waiting on another card is
+ * asked again after a pause that doubles each time: by the next view, or by
+ * the card still on screen (`signal` ends that when the card goes away).
+ */
+export function settleFinishedCapabilityCard(
+  client: ChatClient<OpenGeniClient>,
+  workspaceId: string,
+  sessionId: string,
+  /** The capability the card asked for, or the account a reconnect card names. */
+  subject: { capabilityId: string } | { connectionId: string },
+  cardWait: string,
+  signal?: AbortSignal,
+): void {
+  if (signal?.aborted) return;
+  const named =
+    "connectionId" in subject ? `connection:${subject.connectionId}` : subject.capabilityId;
+  const key = `${workspaceId}\u0000${sessionId}\u0000${named}\u0000${cardWait}`;
+  const entry: SettleEntry = settledCards.get(key) ?? {
+    askAgainAt: 0,
+    tries: 0,
+    viewers: new Set(),
+    askAgain: (viewer) =>
+      settleFinishedCapabilityCard(client, workspaceId, sessionId, subject, cardWait, viewer),
+  };
+  settledCards.set(key, entry);
+  watch(entry, signal);
+  // A key holds until it may be asked again: forever once settled or
+  // refused, for a pause after an answer that may change. A card still on
+  // screen when the pause ends asks then.
+  if (Date.now() < entry.askAgainAt) {
+    scheduleAskAgain(entry);
+    return;
+  }
+  entry.askAgainAt = Number.POSITIVE_INFINITY;
+  entry.tries += 1;
+  const askAgainSoon = () => {
+    entry.askAgainAt =
+      Date.now() + Math.min(SETTLE_ASK_AGAIN_MS * 2 ** (entry.tries - 1), SETTLE_ASK_AGAIN_MAX_MS);
+    scheduleAskAgain(entry);
+  };
+  void Promise.resolve()
+    .then(() =>
+      client.continueAfterCapabilitySetup(workspaceId, sessionId, {
+        ...subject,
+        alreadyDone: true,
+      }),
+    )
+    .then(
+      (response) => {
+        // Not ready yet, or the chat waits on another card for now: either
+        // may change within the same wait, so it is asked again. Any other
+        // answer (settled, not waiting any more, someone else's) is final.
+        if (
+          response?.outcome === "not_needed" &&
+          (response.reason === "not_ready" || response.reason === "no_card")
+        )
+          askAgainSoon();
+        else entry.viewers.clear();
+      },
+      // One that failed in transit (status 0) or on the server is asked
+      // again; one the server refused (an older server) is not.
+      (error: unknown) => {
+        if (
+          !(error instanceof OpenGeniApiError) ||
+          error.retryable ||
+          error.status === 0 ||
+          error.status >= 500
+        )
+          askAgainSoon();
+        else entry.viewers.clear();
+      },
+    );
+}
+
+/** Remembers a view of the card until it goes away. */
+function watch(entry: SettleEntry, signal: AbortSignal | undefined): void {
+  if (!signal || signal.aborted || entry.viewers.has(signal)) return;
+  entry.viewers.add(signal);
+  signal.addEventListener(
+    "abort",
+    () => {
+      entry.viewers.delete(signal);
+      if (entry.viewers.size === 0 && entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+    },
+    { once: true },
+  );
+}
+
+/** Once the pause ends, asks again for a view still on screen; one timer per card. */
+function scheduleAskAgain(entry: SettleEntry): void {
+  if (entry.timer || entry.viewers.size === 0 || entry.askAgainAt === Number.POSITIVE_INFINITY)
+    return;
+  entry.timer = setTimeout(
+    () => {
+      entry.timer = undefined;
+      const viewer = [...entry.viewers].find((watching) => !watching.aborted);
+      if (viewer) entry.askAgain(viewer);
+    },
+    Math.max(0, entry.askAgainAt - Date.now()),
+  );
+}
+
+type SettleEntry = {
+  askAgainAt: number;
+  tries: number;
+  /** The views of the card still on screen. */
+  viewers: Set<AbortSignal>;
+  askAgain: (viewer: AbortSignal) => void;
+  timer?: ReturnType<typeof setTimeout> | undefined;
+};
+/** The first pause after an answer that may change; each later one doubles. */
+const SETTLE_ASK_AGAIN_MS = 30_000;
+const SETTLE_ASK_AGAIN_MAX_MS = 10 * 60_000;
+const settledCards = new Map<string, SettleEntry>();

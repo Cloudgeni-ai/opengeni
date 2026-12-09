@@ -1156,6 +1156,74 @@ describe("session realtime ledger", () => {
     ).toHaveLength(1);
   });
 
+  test("a rotation starts from and sends only updates no earlier connection delivered", async () => {
+    const value = await fixture();
+    const first = await claimInitial(value);
+    await complete(value, first.claimed.connection);
+    for (const text of ["update the voice delivered", "update the voice never got"]) {
+      const operationId = crypto.randomUUID();
+      const added = await addSessionSystemUpdate(client.db, {
+        accountId: value.grant.accountId,
+        workspaceId: value.grant.workspaceId!,
+        sessionId: value.session.id,
+        kind: "agent_message",
+        classification: "info",
+        sourceId: "another-session",
+        dedupeKey: `voice-update-${operationId}`,
+        summary: text,
+        payload: { type: "agent_message", text, operationId },
+      });
+      if (!("update" in added)) throw new Error("Realtime update was not accepted");
+    }
+
+    const firstSync = await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value),
+        connectionId: first.claimed.connection.id,
+        connectionEpoch: 1,
+      }),
+    );
+    const updates = firstSync.outbound.filter((entry) => entry.kind === "session_update");
+    const delivered = updates.find((entry) => entry.text === "update the voice delivered");
+    const undelivered = updates.find((entry) => entry.text === "update the voice never got");
+    if (!delivered || !undelivered) throw new Error("Expected both updates outbound");
+
+    // The browser reports receipt of both and delivery of only the first in
+    // one request; receipt is recorded first, so the delivery is accepted.
+    const recorded = await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value),
+        connectionId: first.claimed.connection.id,
+        connectionEpoch: 1,
+        clientAckThroughSequence: Math.max(delivered.sequence, undelivered.sequence),
+        providerAckSequences: [delivered.sequence],
+      }),
+    );
+    expect(recorded.outbound.map((entry) => entry.id)).not.toContain(delivered.id);
+    expect(recorded.outbound.map((entry) => entry.id)).toContain(undelivered.id);
+
+    const rotated = await transaction(value.owner.workspaceId, (tx) =>
+      claimSessionRealtimeConnectionInTransaction(tx, {
+        ...ownerProof(value),
+        operationId: crypto.randomUUID(),
+        expectedConnectionEpoch: 1,
+        rotate: true,
+      }),
+    );
+    expect(rotated.startupEntries.map((entry) => entry.id)).not.toContain(delivered.id);
+    expect(rotated.startupEntries.map((entry) => entry.id)).toContain(undelivered.id);
+    const active = await complete(value, rotated.connection, "v=0\r\na=answer:delivered\r\n");
+    const next = await transaction(value.owner.workspaceId, (tx) =>
+      syncSessionRealtimeLedgerInTransaction(tx, {
+        ...ownerProof(value, active.mode.version),
+        connectionId: rotated.connection.id,
+        connectionEpoch: 2,
+      }),
+    );
+    expect(next.outbound.map((entry) => entry.id)).not.toContain(delivered.id);
+    expect(next.outbound.map((entry) => entry.id)).toContain(undelivered.id);
+  });
+
   test("paginates more than 100 cross-session updates before filtering represented rows", async () => {
     const value = await fixture();
     const first = await claimInitial(value);

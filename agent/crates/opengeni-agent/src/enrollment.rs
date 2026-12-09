@@ -916,6 +916,9 @@ mod wire {
         /// `updatePublicKey`).
         #[serde(default, rename = "updatePublicKey")]
         pub update_pubkey: String,
+        /// Keys the agent requires control request signatures from.
+        #[serde(default)]
+        pub control_verification_keys: Vec<String>,
         #[serde(default)]
         pub consented_whole_machine: bool,
         #[serde(default)]
@@ -935,6 +938,7 @@ mod wire {
                 relay_url: self.relay_url,
                 relay_token: self.relay_token,
                 update_pubkey: self.update_pubkey,
+                control_verification_keys: self.control_verification_keys,
                 consented_whole_machine: self.consented_whole_machine,
                 consented_screen_control: self.consented_screen_control,
             }
@@ -1059,6 +1063,7 @@ mod tests {
                     relay_url: "https://relay.example".into(),
                     relay_token: "old-relay".into(),
                     update_pubkey: "update-key".into(),
+                    control_verification_keys: Vec::new(),
                     consented_whole_machine: true,
                     consented_screen_control: false,
                 },

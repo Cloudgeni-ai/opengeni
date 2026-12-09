@@ -166,6 +166,7 @@ impl ComputeConfig {
             relay_url: String::new(),
             relay_token: String::new(),
             update_pubkey: String::new(),
+            control_verification_keys: Vec::new(),
             consented_whole_machine: true,
             consented_screen_control: true,
             update_channel: "stable".to_string(),

@@ -14,7 +14,6 @@ const OWNER_ADMINISTERED_SURFACES = [
   ["routes/insights.tsx", "canManageWorkspaceSettings("],
   ["components/settings/settings-rail.tsx", "canManageWorkspaceSettings("],
   ["components/knowledge/knowledge-page.tsx", "canContributeWorkspaceContent("],
-  ["components/knowledge/knowledge-instructions.tsx", "canManageWorkspaceSettings("],
   ["components/settings/default-machine-row.tsx", "canManageWorkspaceSettings("],
 ] as const;
 

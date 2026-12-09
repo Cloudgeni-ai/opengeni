@@ -1916,6 +1916,30 @@ A host may also return its own `ToolActionReview` (a plain title and consequence
 for a tool whose arguments are only identifiers), or `null` to keep the standard
 card for that approval. The React Native `ApprovalStrip` and
 `NativeSessionScreen` take the same `loadReview`.
+
+The card reads top to bottom: a quiet status line, the action as its heading
+(`title`), up to three named records it acts on (`samples`, with "and N more"
+from `selectionCount`), one calm consequence line (`consequence`), then the
+details as label over value (`fields`). Decline and Approve sit side by side,
+Approve on the trailing side; long text shows six lines with "Show all". The
+records sit together in one quiet box, each led by a small icon tile. A
+host's own review may name the records itself (`samples` with
+`provenance: "host"`) and say which warning icon the consequence takes
+(`consequenceKind: "irreversible"` or `"external"`; without it the line takes
+a plain note icon). Each sample's icon follows `selectionKind` (mail for
+`messages`, a conversation for `threads`, a record otherwise).
+
+Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager
+in the status line, two card edges peeking out above it, and Decline all /
+Approve all under it. Approve all is left out while any waiting action has a
+`consequenceKind` (it can't be undone or it reaches outside), so each such
+action is approved on its own card. Pass `allowApproveAll={false}` to leave
+Approve all out of a stack always; it can only hide it, never bring it back.
+Decline all stays.
+While a review loads, the card shows what the call itself says and holds
+Approve; approving shows a spinner in the button, and a send that fails says
+so on the card with Try again.
+
 Keep
 `selectedApprovalId` and `onSelectedApprovalChange` in the host if a full-page
 detail route unmounts the surface, so returning cannot silently select a different

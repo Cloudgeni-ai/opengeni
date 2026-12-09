@@ -1,5 +1,64 @@
 # @opengeni/desktop
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/sdk@6.47.0
+  - @opengeni/agent-host@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/sdk@6.46.1
+  - @opengeni/agent-host@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- 6bd83aa: Dictation and meetings say when the microphone sends no sound. The browser recorder now watches each microphone for digital silence (exact zeros, which a working microphone never sends, even in a quiet room): after 2.5 seconds with nothing heard it opens the microphone again from scratch, once per recording, which usually brings back a Bluetooth headset whose microphone link didn't come up; if it is still silent, the track is marked `silent` in the recorder snapshot. `useVoiceInput` exposes `microphoneSilent` and `microphoneLabel`, and a dictation that comes back with no words now ends in an error (`no_sound` when the microphone sent nothing, `no_speech` otherwise) instead of silently inserting nothing. The composer shows the warning while recording and the error after; the desktop dictation pill shows the warning in place of its label and names the microphone in the failure. The meeting recorder panel reads the snapshot's `silent`. `SILENT_MICROPHONE_LEVEL`, `SILENT_MICROPHONE_AFTER_MS`, `SILENT_MICROPHONE_REOPENS`, `MicrophoneSilence` and `microphoneSilenceWatch` move to `@opengeni/sdk/recordings` and are still exported from `@opengeni/react`. Client timings take an optional `microphoneSilent`, logged as `recordingMicrophone`; the worker logs each completed transcript's segment and character counts (never its words) and counts empty ones in `opengeni_recording_empty_transcripts_total`, and audio refused for running past its declared length logs both lengths.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [03f8484]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/agent-host@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/sdk@6.45.1
+- @opengeni/agent-host@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [e2a6007]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/agent-host@6.45.0
+
 ## 6.44.0
 
 ### Patch Changes

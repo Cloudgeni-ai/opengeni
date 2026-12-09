@@ -147,6 +147,7 @@ const EXPECTED_CAPS = [
     7,
     "run",
   ],
+  ["release-candidate.yml", "candidate", "Plan main CI image reuse", 10, "run"],
   [
     "release-embedded.yml",
     "source-verification",
@@ -178,8 +179,8 @@ const EXPECTED_CAPS = [
     "run",
   ],
   ["ci.yml", "plan", "Install exact dependency tree", 11, "run"],
-  ["ci.yml", "sandbox-image", "Wait for exact artifact runtime inputs", 60, "run"],
-  ["ci.yml", "desktop-image", "Wait for exact artifact runtime inputs", 60, "run"],
+  ["ci.yml", "sandbox-image", "Wait for and download exact artifact runtime inputs", 60, "run"],
+  ["ci.yml", "desktop-image", "Wait for and download exact artifact runtime inputs", 60, "run"],
   ["ci.yml", "source-contracts", "Profile impacted TypeScript 7 projects", 11, "run"],
   ["ci.yml", "source-contracts", "Run exactly the explained source guards", 16, "run"],
   ["ci.yml", "unit-shards", "Unit test shard", 21, "run"],
@@ -228,7 +229,7 @@ const EXPECTED_CAPS = [
     "ci.yml",
     "browserd-real-e2e",
     "Verify managed recovery in an owned process namespace",
-    2,
+    4,
     "run",
   ],
   ["ci.yml", "browserd-real-e2e", "Run headless browserd end-to-end suite", 13, "run"],
@@ -262,7 +263,7 @@ const EXPECTED_JOB_BUDGETS = {
   "ci.yml:test-suite": { stepCaps: 25, needed: 26, jobCap: 30 },
   "ci-browser-acceptance.yml:browser-acceptance": { stepCaps: 72, needed: 73, jobCap: 73 },
   "ci.yml:package-contracts": { stepCaps: 45, needed: 46, jobCap: 55 },
-  "ci.yml:browserd-real-e2e": { stepCaps: 37, needed: 38, jobCap: 40 },
+  "ci.yml:browserd-real-e2e": { stepCaps: 39, needed: 40, jobCap: 42 },
   "desktop-e2e.yml:desktop-image": { stepCaps: 36, needed: 37, jobCap: 45 },
 } as const;
 
@@ -297,7 +298,7 @@ describe("workflow timeout contract", () => {
     expect(validJobCap("ci.yml", "automation-admission", { ...job, steps: [] })).toBe(false);
     expect(validJobCap("other.yml", "plan", job)).toBe(false);
   });
-  test("all jobs and the exact 52 run plus 5 action steps use static native caps", async () => {
+  test("all jobs and the exact 53 run plus 5 action steps use static native caps", async () => {
     const workflows = await loadWorkflows();
     const capped: Array<readonly [string, string, string, number, "run" | "action"]> = [];
     const budgets: Record<string, { stepCaps: number; needed: number; jobCap: number }> = {};
@@ -337,7 +338,7 @@ describe("workflow timeout contract", () => {
       right: readonly [string, string, string, number, "run" | "action"],
     ) => left.slice(0, 3).join("\0").localeCompare(right.slice(0, 3).join("\0"));
     expect(capped.toSorted(byIdentity)).toEqual(EXPECTED_CAPS.toSorted(byIdentity));
-    expect(capped.filter((row) => row[4] === "run")).toHaveLength(52);
+    expect(capped.filter((row) => row[4] === "run")).toHaveLength(53);
     expect(capped.filter((row) => row[4] === "action")).toHaveLength(5);
     for (const [job, expected] of Object.entries(EXPECTED_JOB_BUDGETS)) {
       expect(budgets[job], job).toEqual(expected);
@@ -493,6 +494,65 @@ describe("workflow timeout contract", () => {
     expect(moved.calls.some((call) => call.startsWith("sudo dpkg -i"))).toBe(false);
     expect(moved.calls.some((call) => call.startsWith("bun install-deps chromium"))).toBe(false);
 
+    // A list refresh during the cache install makes installed packages
+    // upgradable, so apt still lists them: they come from the cache too, and
+    // the network is never used for them.
+    const upgradable = await runPlaywrightInstall({
+      dryRun: ["libb", "libc libd", "-"],
+      debs: ["libb", "libc", "libd"],
+      apt: [0, 0],
+      install: [0],
+    });
+    expect(upgradable.exitCode).toBe(0);
+    expect(upgradable.calls).toEqual([
+      "sudo python3",
+      "bun install-deps --dry-run chromium",
+      "apt no-download libb",
+      "bun install-deps --dry-run chromium",
+      "apt no-download libc libd",
+      "bun install-deps --dry-run chromium",
+      expect.stringMatching(/^timeout \d+s bun install chromium$/u),
+    ]);
+    expect(upgradable.stdout).toContain("Still listed after the deb cache install: libc libd");
+    expect(upgradable.stdout).toContain(
+      "Installed the browser system packages from the deb cache.",
+    );
+
+    // Still listed after that second offline pass: on to the cache fill, as
+    // before, and never a third offline pass.
+    const stuck = await runPlaywrightInstall({
+      dryRun: ["libb", "libc", "libc", "libb libc", "-"],
+      debs: ["libb", "libc"],
+      apt: [0, 0, 0],
+      install: [0],
+    });
+    expect(stuck.exitCode).toBe(0);
+    expect(stuck.calls.filter((call) => call.startsWith("apt no-download"))).toEqual([
+      "apt no-download libb",
+      "apt no-download libc",
+      "apt no-download libb",
+    ]);
+    expect(stuck.calls).toContain("apt check libb libc");
+    expect(stuck.calls.some((call) => call.includes("bun install-deps chromium"))).toBe(false);
+
+    // The second offline pass finds other versions in the cache: it fails at
+    // once, without another list refresh, and the cache fill takes over.
+    const stale = await runPlaywrightInstall({
+      dryRun: ["libb", "libc", "libb libc", "-"],
+      debs: ["libb", "libc"],
+      apt: [0, 100, 0, 0, 0, 0],
+      install: [0],
+    });
+    expect(stale.exitCode).toBe(0);
+    expect(stale.calls.slice(2, 7)).toEqual([
+      "apt no-download libb",
+      "bun install-deps --dry-run chromium",
+      "apt no-download libc",
+      "bun install-deps --dry-run chromium chromium-headless-shell firefox webkit",
+      "apt check libb libc",
+    ]);
+    expect(stale.calls.some((call) => call.includes("bun install-deps chromium"))).toBe(false);
+
     // Cold cache: downloads every browser's debs once, then installs offline.
     const cold = await runPlaywrightInstall({
       dryRun: ["libb", "libb libc", "-"],
@@ -581,6 +641,27 @@ describe("workflow timeout contract", () => {
     expect(broken.exitCode).toBe(1);
     expect(broken.stdout).toContain("libb.so.1 => not found");
 
+    // A library a browser bundles in its own directory resolves, as it does
+    // when the browser runs; the same library missing everywhere still fails.
+    const bundled = await runPlaywrightInstall({
+      dryRun: ["fonts-a", "fonts-a libb"],
+      apt: [100, 100, 100, 100, 100, 100, 100, 100],
+      deps: [100, 100, 100, 100],
+      install: [0],
+      bundledLibrary: "present",
+    });
+    expect(bundled.exitCode).toBe(0);
+    expect(bundled.stdout).toContain("every library the browsers link resolves");
+    const unbundled = await runPlaywrightInstall({
+      dryRun: ["fonts-a", "fonts-a libb"],
+      apt: [100, 100, 100, 100, 100, 100, 100, 100],
+      deps: [100, 100, 100, 100],
+      install: [0],
+      bundledLibrary: "absent",
+    });
+    expect(unbundled.exitCode).toBe(1);
+    expect(unbundled.stdout).toContain("libbundled.so => not found");
+
     // Without a deb cache apt recovers after one failure.
     const recovered = await runPlaywrightInstall({
       dryRun: ["libb"],
@@ -652,6 +733,12 @@ async function runPlaywrightInstall(options: {
   apt?: number[];
   debs?: string[];
   ldd?: string;
+  /**
+   * The chromium build links libbundled.so. "present": it ships in the
+   * browser's own lib directory, which ldd finds only on LD_LIBRARY_PATH.
+   * "absent": no directory provides it.
+   */
+  bundledLibrary?: "present" | "absent";
   unresolvable?: string[];
   unreachable?: string[];
   save?: boolean;
@@ -680,6 +767,11 @@ async function runPlaywrightInstall(options: {
     await writeFile(join(dir, "ldd-output"), `${options.ldd ?? "\tlibc.so.6 => /lib/libc.so.6"}\n`);
     await mkdir(join(dir, "browsers", "chromium-1"), { recursive: true });
     await writeFile(join(dir, "browsers", "chromium-1", "chrome"), "", { mode: 0o755 });
+    const bundledDir = join(dir, "browsers", "chromium-1", "lib");
+    if (options.bundledLibrary === "present") {
+      await mkdir(bundledDir);
+      await writeFile(join(bundledDir, "libbundled.so"), "");
+    }
     await writeFile(
       join(aptRoot, "sources.list"),
       "deb https://dl.google.com/linux/chrome-stable/deb stable main\n",
@@ -745,7 +837,14 @@ async function runPlaywrightInstall(options: {
         'exec "$@"',
       ],
       dpkg: ['[ "$1" = --print-architecture ] && echo amd64'],
-      ldd: [`cat ${dir}/ldd-output`],
+      ldd: [
+        ...(options.bundledLibrary
+          ? [
+              `case ":\${LD_LIBRARY_PATH:-}:" in *":${bundledDir}:"*) ;; *) printf '\\tlibbundled.so => not found\\n' ;; esac`,
+            ]
+          : []),
+        `cat ${dir}/ldd-output`,
+      ],
       getent: [`grep -qxF "$2" ${dir}/unresolvable && exit 2; echo "127.0.0.1 $2"`],
       // A host that resolves but accepts no connections; never the network.
       curl: [

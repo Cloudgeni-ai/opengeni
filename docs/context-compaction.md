@@ -452,6 +452,26 @@ can summarize the history, so it never reads the warm cache.
 of one session must not be in the system prompt, because changing it rewrites
 the start of every later request:
 
+- Whatever is still rendered into the system prompt and tool descriptions is
+  fixed per prompt epoch ([prompt epochs](prompt-epochs.md)): the first
+  request of a live history on a model stores what it rendered, and every
+  later request of that history and model sends the stored bytes. A release
+  that rewords the prompt or a tool, or a setting a prompt clause follows,
+  reaches a session at its next compaction or model switch. Compaction starts
+  the next epoch, which renders afresh.
+- The session's own instructions are part of the epoch's system prompt. An
+  edit during the session appends one `<opengeni_session_instructions>`
+  developer item before the turn that first sees it, a line diff against the
+  epoch's instructions (or the full text when that is not larger). Compaction
+  drops these items, and the next epoch's system prompt carries the current
+  text.
+- A Skill whose files changed while its index entry did not is named in one
+  `<opengeni_skill_updates>` developer item before the turn that first sees
+  the new version (`opengeniSkillUpdatesHistoryId` freezes it for retries).
+  Compaction drops these items; the earlier reads go with the history.
+- A Skill save appends an `<opengeni_skill_catalog_update>` item with only the
+  entries added, changed or removed, not another full index. Compaction
+  re-adds one full index with the updates folded in.
 - Workspace governance (instruction policies, learning settings, organization
   profile) differs by who starts a turn and changes when an administrator edits
   a policy. It is a durable developer history item, written before the turn
@@ -510,9 +530,10 @@ Codex prompt-cache affinity is keyed by the session's scope subject, not by
 the human who started the turn, so turns started by different people in one
 session share one cache.
 
-Known remaining system-prompt changes are deliberate and rare: a machine swap
-or SDK filesystem manifest change (`workspace_root_changed_this_turn`) changes
-the system prompt or tools, and the next request is a full write.
+Known remaining prefix changes are deliberate and rare: inside an epoch, only
+a change of the tool set or of a tool's parameter shape (for example attaching
+or detaching compute, or a workspace turning agent questions off) changes the
+request's start, and the earlier tools keep their bytes and order.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item

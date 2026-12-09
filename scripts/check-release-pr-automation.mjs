@@ -64,6 +64,10 @@ export const RELEASE_AUTOMATION_CONTRACT = Object.freeze({
       "Deployment artifacts",
       "Workload image builds",
     ]),
+    // CI bakes images only on main and batch pushes, so a production push
+    // (a hotfix merge) skips "Workload image builds". The hotfix candidate
+    // build makes and verifies its own images.
+    hotfixRequiredSource: Object.freeze(["Typecheck and unit tests", "Deployment artifacts"]),
     // A tested-descendant release additionally binds the push run's landed
     // merge-tree audit and full-green publication jobs to the released tip.
     fullGreenJobs: Object.freeze(["Verify landed merge content", "Publish fully green main SHA"]),
@@ -1033,15 +1037,16 @@ async function assertSourceAncestorOfCurrentMain(
   currentMainSha,
   label = "current main",
   sourceLabel = "merged source",
+  hint = "",
 ) {
   if (sourceSha === currentMainSha) return;
   const comparison = await api.get(repositoryPath(`/compare/${sourceSha}...${currentMainSha}`));
-  invariant(comparison?.status === "ahead", `${label} is not ahead of the ${sourceLabel}`);
+  invariant(comparison?.status === "ahead", `${label} is not ahead of the ${sourceLabel}${hint}`);
   invariant(
     comparison?.base_commit?.sha === sourceSha && comparison?.merge_base_commit?.sha === sourceSha,
-    `${label} does not retain the ${sourceLabel} as its exact ancestor`,
+    `${label} does not retain the ${sourceLabel} as its exact ancestor${hint}`,
   );
-  invariant(comparison?.behind_by === 0, `${label} is behind the ${sourceLabel}`);
+  invariant(comparison?.behind_by === 0, `${label} is behind the ${sourceLabel}${hint}`);
   invariant(
     Number.isSafeInteger(comparison?.ahead_by) && comparison.ahead_by > 0,
     `${label} ancestry distance is invalid`,
@@ -1050,6 +1055,34 @@ async function assertSourceAncestorOfCurrentMain(
     comparison?.total_commits === comparison.ahead_by,
     `${label} ancestry comparison is incomplete`,
   );
+}
+
+// Operator guidance for a release dispatch whose controller cannot run it. The
+// controller is a retained main commit, and the workflow runs from its tag.
+// A lane=release controller must also contain source_sha; a hotfix source is a
+// production commit, so its controller only needs to be retained main code.
+function retainedControllerHint(controllerSha, hotfix = false) {
+  return (
+    `. Dispatch release workflows with --ref ${releaseHeadTagName(controllerSha)} and ` +
+    "controller_sha set to that same commit: " +
+    (hotfix ? "a main commit " : "a main commit that already contains source_sha, ") +
+    "retained by retain-release-controller.yml (run retain-release-controller.yml on main " +
+    "first to retain the current main tip)"
+  );
+}
+
+// The controller's immutable release is created only by retain-release-controller.yml;
+// a hand-pushed opengeni-release-head tag alone is not retention.
+async function readRetainedControllerRelease(api, controllerSha, hotfix = false) {
+  const tag = releaseHeadTagName(controllerSha);
+  const release = await api.getOptional(repositoryPath(`/releases/tags/${tag}`));
+  invariant(
+    release !== null,
+    `release controller ${controllerSha} has no immutable release for ${tag}, so ` +
+      "retain-release-controller.yml never retained it (a pushed tag alone is not retention)" +
+      retainedControllerHint(controllerSha, hotfix),
+  );
+  return release;
 }
 
 async function assertReleaseMainRef(api, value, sourceSha, label) {
@@ -1191,7 +1224,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
 
   const now = options.now ?? (() => new Date());
   const checkContext = { ...context, releaseHeadRelease };
-  await upsertCheckRun(
+  const recoveryStarted = await upsertCheckRun(
     api,
     checkContext,
     "source-admission-recovery",
@@ -1204,7 +1237,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
     },
     now,
   );
-  await upsertCheckRun(
+  const recoveryCompleted = await upsertCheckRun(
     api,
     checkContext,
     "source-admission-recovery",
@@ -1217,16 +1250,18 @@ export async function recoverReleaseHeadEvidence(options = {}) {
         `manifest ${historicalAdmission.manifestSha256}.`,
     },
     now,
+    recoveryStarted,
   );
   const sourceAdmissionIdentity = checkIdentity("source-admission-recovery", checkContext);
   const sourceAdmission = assertSuccessfulCheckRun(
-    await findCheckRun(api, checkContext, sourceAdmissionIdentity),
+    recoveryCompleted ?? (await findCheckRun(api, checkContext, sourceAdmissionIdentity)),
     RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
     context.headSha,
     sourceAdmissionIdentity.externalId,
   );
+  let retentionStarted;
   if (!existingRetention) {
-    await upsertCheckRun(
+    retentionStarted = await upsertCheckRun(
       api,
       checkContext,
       "release-head-retention",
@@ -1271,6 +1306,7 @@ export async function recoverReleaseHeadEvidence(options = {}) {
           `the accepted merge source is ${context.sourceSha}.`,
       },
       now,
+      retentionStarted,
     );
   }
   logger.log(
@@ -1552,9 +1588,15 @@ async function findCheckRun(api, context, identity) {
   return migrationMatches.length === 1 ? migrationMatches[0] : undefined;
 }
 
-async function upsertCheckRun(api, context, kind, state, now) {
+// `known` is a check this process already created or updated. GitHub's check-run
+// listing can lag its own create, so re-listing right after a POST can miss it
+// and POST a duplicate with the same idempotency identity.
+async function upsertCheckRun(api, context, kind, state, now, known) {
   const identity = checkIdentity(kind, context);
-  const existing = await findCheckRun(api, context, identity);
+  const existing =
+    Number.isSafeInteger(known?.id) && known.id > 0
+      ? known
+      : await findCheckRun(api, context, identity);
   const detailsUrl =
     `${RELEASE_AUTOMATION_CONTRACT.serverUrl}/${RELEASE_AUTOMATION_CONTRACT.repository}` +
     `/actions/runs/${context.workflowRunId}`;
@@ -1944,14 +1986,26 @@ async function verifyDurableSourceAdmission({
     `pr:${pullNumber}:head:${headSha}:run:`;
   const canonicalPattern = new RegExp(`^${canonicalPrefix}([1-9][0-9]*):attempt:([1-9][0-9]*)$`);
   const canonical = matching.filter((check) => canonicalPattern.test(check?.external_id ?? ""));
-  invariant(canonical.length <= 1, "canonical recovered source-admission check is not unique");
-  if (canonical.length === 1) {
+  // One recovery run (one run/attempt identity) may have projected its receipt
+  // twice when the provider's listing lagged its own create: an in_progress
+  // projection plus the completed one. That run's completed success stands.
+  // Different identities, or any non-success conclusion, stay ambiguous.
+  invariant(
+    new Set(canonical.map((check) => check?.external_id)).size <= 1 &&
+      (canonical.length <= 1 ||
+        canonical.every(
+          (check) => check?.status !== "completed" || check?.conclusion === "success",
+        )),
+    "canonical recovered source-admission check is not unique",
+  );
+  if (canonical.length >= 1) {
+    const settled = canonical.find((check) => check?.status === "completed") ?? canonical[0];
     const canonicalExternalId = assertString(
-      canonical[0]?.external_id,
+      settled?.external_id,
       "canonical recovered source-admission external ID",
     );
     return assertSuccessfulCheckRun(
-      canonical[0],
+      settled,
       RELEASE_AUTOMATION_CONTRACT.checks.sourceAdmission,
       headSha,
       canonicalExternalId,
@@ -2230,6 +2284,18 @@ async function classifyReleaseSourceComposition(api, source, base, head, pullIde
     canonicalReleaseLeafMap(sourceTree, source.treeSha, "moving-main release source tree"),
   );
   invariant(reviewedManifest.length > 0, "reviewed release tree delta is empty");
+  // A PR whose patch its target branch already contained (an earlier PR or a
+  // promotion landed the same change) merges as a no-op. Its reviewed delta
+  // never landed, so it is refused like any other mismatch; say why.
+  invariant(
+    landedManifest.length > 0,
+    "release source tree differs from the exact reviewed moving-main composition: source " +
+      `${source.sha} changed nothing on its first parent ${integrationBaseSha}, because that ` +
+      "branch already contained this reviewed patch (for example from an earlier PR or a " +
+      "promotion with the same change), so it has nothing new to release. Release the change " +
+      "through the source that first carried it: on production, the lane=release candidate " +
+      "of its Version source or the earlier hotfix merge",
+  );
   invariant(
     manifestsMatch(reviewedManifest, landedManifest),
     "release source tree differs from the exact reviewed moving-main composition",
@@ -2276,17 +2342,19 @@ function releaseApprovalContext(env, suppliedSourceSha, suppliedProvenanceSha) {
   invariant(env.GITHUB_EVENT_NAME === "workflow_dispatch", "unexpected workflow event");
   const sourceSha = assertSha(suppliedSourceSha ?? env.SOURCE_SHA, "release source SHA");
   const controllerSha = assertSha(env.RELEASE_CONTROLLER_SHA, "release controller SHA");
+  const dispatchedFrom = `; this run is ${env.GITHUB_REF} at ${env.GITHUB_SHA}`;
+  const controllerHint = retainedControllerHint(controllerSha, env.RELEASE_LANE === "hotfix");
   invariant(
     assertSha(env.GITHUB_SHA, "GITHUB_SHA") === controllerSha,
-    "dispatch ref differs from release controller SHA",
+    `dispatch ref differs from release controller SHA${dispatchedFrom}${controllerHint}`,
   );
   invariant(
     assertSha(env.GITHUB_WORKFLOW_SHA, "GITHUB_WORKFLOW_SHA") === controllerSha,
-    "workflow definition differs from release controller SHA",
+    `workflow definition differs from release controller SHA${dispatchedFrom}${controllerHint}`,
   );
   invariant(
     env.GITHUB_REF === `refs/tags/${releaseHeadTagName(controllerSha)}`,
-    "release workflow is not running from the retained controller ref",
+    `release workflow is not running from the retained controller ref${dispatchedFrom}${controllerHint}`,
   );
   invariant(controllerSha !== sourceSha, "release controller must differ from release source");
   // The Version provenance SHA is explicit and separate from the released
@@ -2331,7 +2399,7 @@ async function readRetainedReleaseController(api, context) {
     api.get(repositoryPath("/git/ref/heads/main")),
     api.get(repositoryPath(`/git/commits/${context.controllerSha}`)),
     api.get(repositoryPath(`/git/ref/tags/${controllerTag}`)),
-    api.get(repositoryPath(`/releases/tags/${controllerTag}`)),
+    readRetainedControllerRelease(api, context.controllerSha),
   ]);
   // The released source (the exact source or the tested descendant tip) must be
   // retained on protected main before any provenance is trusted.
@@ -2956,8 +3024,11 @@ function verifyReceiptBody(receipt, file, sha, runId, runAttempt) {
     "relay",
     "artifact-materializer",
     "artifact-outbox-dispatcher",
+    "app-runtime",
     "desktop",
   ]) {
+    // Main runs from before the app runtime was released carry no image for it.
+    if (role === "app-runtime" && receipt.images?.[role] === undefined) continue;
     const image = record(receipt.images?.[role], `canary ${role} image`);
     invariant(
       image.repository === `ghcr.io/cloudgeni-ai/opengeni-${role}` &&
@@ -3082,6 +3153,7 @@ async function verifyTestedDescendantRelease({ options, env, logger, context, ap
       context.controllerSha,
       "release controller",
       "release candidate",
+      retainedControllerHint(context.controllerSha),
     );
     await assertSourceAncestorOfCurrentMain(
       api,
@@ -3539,37 +3611,135 @@ async function verifyVersionHeadAutomationCi(api, { checks, pullNumber, headSha,
   };
 }
 
-async function assertNoPendingChangesets(api, tree) {
+// Top-level .changeset/*.md blobs other than README.md in one source tree.
+async function pendingChangesetEntries(api, tree, label = "Version-head") {
   const root = record(
     await api.get(repositoryPath(`/git/trees/${tree.treeSha}`)),
-    "Version-head release source tree",
+    `${label} release source tree`,
   );
   invariant(
     root.sha === tree.treeSha && root.truncated === false && Array.isArray(root.tree),
-    "Version-head release source tree listing is incomplete",
+    `${label} release source tree listing is incomplete`,
   );
   const changesetDirectories = root.tree.filter((entry) => entry?.path === ".changeset");
-  invariant(changesetDirectories.length <= 1, "Version-head release source tree is ambiguous");
-  if (changesetDirectories.length === 0) return;
+  invariant(changesetDirectories.length <= 1, `${label} release source tree is ambiguous`);
+  if (changesetDirectories.length === 0) return [];
   const directory = changesetDirectories[0];
-  invariant(directory.type === "tree", "Version-head .changeset entry is not a directory");
-  const directorySha = assertSha(directory.sha, "Version-head .changeset tree SHA");
+  invariant(directory.type === "tree", `${label} .changeset entry is not a directory`);
+  const directorySha = assertSha(directory.sha, `${label} .changeset tree SHA`);
   const listing = record(
     await api.get(repositoryPath(`/git/trees/${directorySha}`)),
-    "Version-head .changeset tree",
+    `${label} .changeset tree`,
   );
   invariant(
     listing.sha === directorySha && listing.truncated === false && Array.isArray(listing.tree),
-    "Version-head .changeset tree listing is incomplete",
+    `${label} .changeset tree listing is incomplete`,
   );
-  const pending = listing.tree.filter((entry) => {
-    const path = assertString(entry?.path, "Version-head .changeset entry path");
+  return listing.tree.filter((entry) => {
+    const path = assertString(entry?.path, `${label} .changeset entry path`);
     return entry.type === "blob" && path.endsWith(".md") && path !== "README.md";
   });
+}
+
+async function assertNoPendingChangesets(api, tree) {
+  const pending = await pendingChangesetEntries(api, tree);
   invariant(
     pending.length === 0,
     `Version-head release source still contains ${pending.length} pending changeset(s)`,
   );
+}
+
+// The candidate job re-checks two source preconditions with git right before
+// it builds: a lane=release source is in protected production ancestry and has
+// no pending changeset. Admission (verify-approved-merge) checks the same two
+// rules through the API so a misordered dispatch fails in seconds, before the
+// artifact-runtime build and the public-release environment approval, rather
+// than up to an hour later. The candidate job's own checks are unchanged.
+// Hotfix admission already proves its merge is in production ancestry, and a
+// hotfix may carry changesets.
+export async function verifyCandidateSourceReadiness(options = {}) {
+  const env = options.env ?? process.env;
+  const context = releaseApprovalContext(env, options.sourceSha, options.provenanceSha);
+  const api = githubClient(options.fetchImpl ?? globalThis.fetch, context.token);
+  return checkCandidateSourceReadiness({ context, api, logger: options.logger ?? console });
+}
+
+// versionPull names the admitted exact-source PR when the source is its true
+// merge, so a Version PR whose merge also brought in later changesets can be
+// released from its own head on the Version-head lane instead.
+async function checkCandidateSourceReadiness({ context, api, logger, versionPull = null }) {
+  invariant(!context.hotfix, "candidate source readiness applies only to lane=release");
+  const production = RELEASE_AUTOMATION_CONTRACT.productionBranch;
+  const sourceSha = context.sourceSha;
+  const [productionRef, sourceValue] = await Promise.all([
+    api.get(repositoryPath(`/git/ref/heads/${production}`)),
+    api.get(repositoryPath(`/git/commits/${sourceSha}`)),
+  ]);
+  const productionSha = directMainRefSha(productionRef, "production", production);
+  const source = assertCommit(sourceValue, sourceSha, "release source commit");
+  if (sourceSha !== productionSha) {
+    // Same rule as `git merge-base --is-ancestor source origin/production`.
+    const comparison = await api.get(
+      repositoryPath(`/compare/${sourceSha}...${productionSha}?per_page=1`),
+    );
+    invariant(
+      comparison?.status === "ahead" &&
+        comparison?.base_commit?.sha === sourceSha &&
+        comparison?.merge_base_commit?.sha === sourceSha &&
+        comparison?.behind_by === 0,
+      `release source ${sourceSha} is not in protected ${production} ancestry yet ` +
+        `(${production} is at ${productionSha}), and the candidate build refuses it. ` +
+        `Promote it first: merge its main-to-${production} promotion PR with a merge commit, ` +
+        "then dispatch the candidate again",
+    );
+  }
+  // `find .changeset -maxdepth 1 -type f`: symbolic links are not files.
+  const pending = (await pendingChangesetEntries(api, source, "Candidate")).filter(
+    (entry) => entry.mode !== "120000",
+  );
+  if (pending.length > 0) {
+    const paths = pending
+      .slice(0, 5)
+      .map((entry) => `.changeset/${entry.path}`)
+      .join(", ");
+    const more = pending.length > 5 ? `, and ${pending.length - 5} more` : "";
+    const next = versionPull
+      ? `If PR #${versionPull.number} is a Version PR whose merge also brought in changesets ` +
+        `merged to main after its Version base, dispatch source_sha=${versionPull.headSha} ` +
+        "(its exact head, the Version-head lane) instead; otherwise merge a fresh Version PR " +
+        "and release that Version source"
+      : "Merge a fresh Version PR and release that Version source";
+    invariant(
+      false,
+      `release source ${sourceSha} still has ${pending.length} pending changeset(s) ` +
+        `(${paths}${more}), and the candidate build refuses it. ${next}`,
+    );
+  }
+  logger.log(
+    `Release source ${sourceSha} is in protected ${production} ancestry (${productionSha}) ` +
+      "and has no pending changesets.",
+  );
+  return { sourceSha, productionSha, sourceTreeSha: source.treeSha };
+}
+
+// What the release-source admission step runs: the exact reviewed provenance,
+// then, for lane=release, the candidate build's own source refusals up front.
+export async function admitReleaseCandidateSource(options = {}) {
+  const env = options.env ?? process.env;
+  const context = releaseApprovalContext(env, options.sourceSha, options.provenanceSha);
+  const api = githubClient(options.fetchImpl ?? globalThis.fetch, context.token);
+  const logger = options.logger ?? console;
+  const provenance = await verifyApprovedMergeWith({ options, env, logger, context, api });
+  if (context.hotfix) return { provenance, readiness: null };
+  const sourceParents = provenance.sourceParents ?? [];
+  const versionPull =
+    provenance.admissionMode === undefined &&
+    sourceParents.length === 2 &&
+    sourceParents[1] === provenance.reviewedHeadSha
+      ? { number: provenance.pullRequestNumber, headSha: provenance.reviewedHeadSha }
+      : null;
+  const readiness = await checkCandidateSourceReadiness({ context, api, logger, versionPull });
+  return { provenance, readiness };
 }
 
 async function verifyVersionHeadRelease({
@@ -3667,6 +3837,7 @@ async function verifyVersionHeadRelease({
       context.controllerSha,
       "release controller",
       "admitted source",
+      retainedControllerHint(context.controllerSha),
     );
     await assertSourceAncestorOfCurrentMain(
       api,
@@ -3858,7 +4029,7 @@ async function verifyHotfixRelease({ options, logger, context, api }) {
       api.get(repositoryPath(`/git/ref/heads/${production}`)),
       api.get(repositoryPath(`/git/commits/${context.controllerSha}`)),
       api.get(repositoryPath(`/git/ref/tags/${controllerTag}`)),
-      api.get(repositoryPath(`/releases/tags/${controllerTag}`)),
+      readRetainedControllerRelease(api, context.controllerSha, true),
     ]);
   // The controller is retained main code; the source is retained production.
   const initialMainSha = directMainRefSha(initialMain, "initial release main");
@@ -3945,7 +4116,7 @@ async function verifyHotfixRelease({ options, logger, context, api }) {
   const requiredSourceChecks = await verifySuccessfulSourceChecks(
     api,
     sourceChecks,
-    RELEASE_AUTOMATION_CONTRACT.checks.requiredSource,
+    RELEASE_AUTOMATION_CONTRACT.checks.hotfixRequiredSource,
     mergeSha,
     production,
   );
@@ -4203,6 +4374,10 @@ export async function verifyApprovedMerge(options = {}) {
   const logger = options.logger ?? console;
   const context = releaseApprovalContext(env, options.sourceSha, options.provenanceSha);
   const api = githubClient(options.fetchImpl ?? globalThis.fetch, context.token);
+  return verifyApprovedMergeWith({ options, env, logger, context, api });
+}
+
+async function verifyApprovedMergeWith({ options, env, logger, context, api }) {
   if (context.hotfix) {
     return verifyHotfixRelease({ options, logger, context, api });
   }
@@ -4237,6 +4412,7 @@ export async function verifyApprovedMerge(options = {}) {
       context.controllerSha,
       "release controller",
       "admitted source",
+      retainedControllerHint(context.controllerSha),
     );
     await assertSourceAncestorOfCurrentMain(
       api,
@@ -4471,7 +4647,7 @@ async function runCommand(env = process.env) {
     return;
   }
   if (command === "verify-approved-merge") {
-    const result = await verifyApprovedMerge({ env });
+    const { provenance: result } = await admitReleaseCandidateSource({ env });
     writeOutputs(
       {
         approved_pr_number: result.pullRequestNumber,

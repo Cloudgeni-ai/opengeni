@@ -909,3 +909,196 @@ for (const [label, props] of [
       await panel.unmount();
     }
   });
+
+test("the first account's sign-up asks for the setup code and sends it", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const submits: Array<Record<string, unknown>> = [];
+  let refuse = true;
+  const setField = async (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector)!;
+    const propsKey = Object.keys(input).find((k) => k.startsWith("__reactProps$"))!;
+    await act(async () => {
+      (input as unknown as Record<string, { onChange: (e: unknown) => void }>)[propsKey]!.onChange({
+        target: { value },
+      });
+    });
+  };
+  const submit = () =>
+    act(async () =>
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+  const render = (setupCodeRequired: boolean) =>
+    act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          emailVerificationRequired={false}
+          setupCodeRequired={setupCodeRequired}
+          onSubmit={async (_mode, input) => {
+            submits.push(input);
+            if (refuse)
+              throw new AuthApiError(403, "SETUP_CODE_REQUIRED", null, "setup code required");
+          }}
+        />,
+      ),
+    );
+  try {
+    // Config that predates the install: the server's refusal shows the field.
+    await render(false);
+    expect(host.querySelector("#managed-auth-setup-code")).toBeNull();
+    await setField("#managed-auth-name", "Owner");
+    await setField("#managed-auth-email", "owner@example.test");
+    await setField('input[type="password"]', "long-enough-password");
+    await submit();
+    expect(submits).toHaveLength(1);
+    expect("setupCode" in submits[0]!).toBe(false);
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+    expect(host.textContent).toContain("Enter your install's setup code.");
+
+    // An empty code is caught before any request.
+    await submit();
+    expect(submits).toHaveLength(1);
+
+    await setField("#managed-auth-setup-code", " wrong ");
+    await submit();
+    expect(submits[1]!.setupCode).toBe("wrong");
+    expect(host.textContent).toContain("That setup code isn't right.");
+
+    refuse = false;
+    await setField("#managed-auth-setup-code", "0123456789abcdef01234567");
+    await submit();
+    expect(submits[2]!.setupCode).toBe("0123456789abcdef01234567");
+    expect(host.textContent).toContain("Account created.");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("a sign-up page loaded before the first account exists still signs up without a code", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const submits: Array<Record<string, unknown>> = [];
+  const setField = async (selector: string, value: string) => {
+    const input = host.querySelector<HTMLInputElement>(selector)!;
+    const propsKey = Object.keys(input).find((k) => k.startsWith("__reactProps$"))!;
+    await act(async () => {
+      (input as unknown as Record<string, { onChange: (e: unknown) => void }>)[propsKey]!.onChange({
+        target: { value },
+      });
+    });
+  };
+  try {
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          emailVerificationRequired={false}
+          setupCodeRequired
+          onSubmit={async (_mode, input) => {
+            submits.push(input);
+          }}
+        />,
+      ),
+    );
+    await setField("#managed-auth-name", "Colleague");
+    await setField("#managed-auth-email", "colleague@example.test");
+    await setField('input[type="password"]', "long-enough-password");
+    await act(async () =>
+      host
+        .querySelector("form")!
+        .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })),
+    );
+    expect(submits).toHaveLength(1);
+    expect("setupCode" in submits[0]!).toBe(false);
+    expect(host.textContent).toContain("Account created.");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("config shows the setup code field on sign-up, not on sign-in", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  let root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(<ManagedAuthPanel setupCodeRequired onSubmit={async () => undefined} />),
+    );
+    expect(host.querySelector("#managed-auth-setup-code")).toBeNull();
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <ManagedAuthPanel
+          initialMode="signup"
+          setupCodeRequired
+          onSubmit={async () => undefined}
+        />,
+      ),
+    );
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test("Microsoft-only sign-up offers just Microsoft; sign-in and the first account keep the form", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  let root = createRoot(host);
+  const socialStarts: string[] = [];
+  const panel = (setupCodeRequired: boolean, initialMode: "signin" | "signup" = "signup") => (
+    <ManagedAuthPanel
+      initialMode={initialMode}
+      signUpMicrosoftOnly
+      setupCodeRequired={setupCodeRequired}
+      passkeySignUp
+      socialProviders={["google", "microsoft"]}
+      onSocialSubmit={async (provider) => {
+        socialStarts.push(provider);
+      }}
+      onSubmit={async () => undefined}
+    />
+  );
+  try {
+    await act(async () => root.render(panel(false)));
+    expect(host.querySelector("#managed-auth-name")).toBeNull();
+    expect(host.querySelector("#managed-auth-email")).toBeNull();
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.querySelector('button[type="submit"]')).toBeNull();
+    expect(host.textContent).toContain("Microsoft");
+    expect(host.textContent).not.toContain("Google");
+    expect(host.textContent).not.toContain("passkey");
+    expect(host.textContent).toContain("New accounts here are created with Microsoft.");
+    const microsoft = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Microsoft"),
+    );
+    await act(async () => microsoft!.click());
+    expect(socialStarts).toEqual(["microsoft"]);
+
+    // Existing accounts sign in as before.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(panel(false, "signin")));
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
+    expect(host.textContent).toContain("Google");
+
+    // The installer's first account still uses email and the setup code.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(panel(true)));
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

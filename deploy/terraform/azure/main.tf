@@ -102,9 +102,13 @@ resource "azurerm_container_registry" "this" {
   name                = local.acr_name
   resource_group_name = local.resource_group_name
   location            = var.location
-  sku                 = "Standard"
+  sku                 = local.registry_sku
   admin_enabled       = false
   tags                = local.tags
+
+  # null is the provider default (enabled), exactly what an absent argument
+  # means, so nothing changes for a deployment that does not opt out.
+  public_network_access_enabled = local.registry_public_network_access_enabled ? null : false
 }
 
 resource "azurerm_public_ip" "aks_egress" {
@@ -126,6 +130,17 @@ resource "azurerm_kubernetes_cluster" "this" {
   workload_identity_enabled = true
   tags                      = local.tags
 
+  # Private networking. With the mode off every argument here is null, which
+  # is the provider default: a public API server and nodes in the AKS-managed
+  # virtual network. Changing private_cluster_enabled, private_dns_zone_id, or
+  # the node subnet on an existing cluster replaces it. For an existing
+  # cluster (aks_existing_pool = true) private_dns_zone_id is left out: the
+  # live cluster lookup does not report it, and an absent value keeps the one
+  # in state, so this argument can never plan a replacement there.
+  private_cluster_enabled             = local.aks_private_cluster_enabled ? true : null
+  private_dns_zone_id                 = local.aks_private_cluster_enabled && !var.aks_existing_pool ? var.private_networking.aks.private_dns_zone : null
+  private_cluster_public_fqdn_enabled = local.aks_private_cluster_enabled && var.private_networking.aks.public_fqdn_enabled ? true : null
+
   default_node_pool {
     name                 = "system"
     auto_scaling_enabled = local.aks_auto_scaling_enabled
@@ -140,6 +155,7 @@ resource "azurerm_kubernetes_cluster" "this" {
     os_disk_type                = local.aks_os_disk_type
     temporary_name_for_rotation = local.aks_temporary_name_for_rotation
     vm_size                     = local.aks_vm_size
+    vnet_subnet_id              = local.aks_nodes_subnet_id
 
     upgrade_settings {
       drain_timeout_in_minutes      = var.aks.node_pool_upgrade_drain_timeout_minutes
@@ -182,6 +198,10 @@ resource "azurerm_kubernetes_cluster" "this" {
     network_plugin    = "azure"
     load_balancer_sku = "standard"
     outbound_type     = "loadBalancer"
+    # Unset keeps Azure's defaults (10.0.0.0/16 and 10.0.0.10). Both replace
+    # an existing cluster when changed.
+    service_cidr   = local.aks_requested_service_cidr
+    dns_service_ip = local.aks_requested_dns_service_ip
     # Unset leaves the policy engine alone: none on a cluster this module
     # created, and whatever an operator installed outside Terraform. Without
     # an engine AKS ignores every NetworkPolicy, including the one that keeps
@@ -278,6 +298,28 @@ resource "azurerm_kubernetes_cluster" "this" {
       )
       error_message = "AKS rotation requires a refreshed provider count within the requested bounds and enough regional vCPU quota for the temporary pool."
     }
+
+    precondition {
+      condition     = !var.aks_existing_pool || local.aks_existing_network_matches
+      error_message = "private_networking would move the existing AKS cluster to a different node subnet, change whether its API server is private, or change its service range or cluster DNS address, and each of those replaces the cluster. Turning private_networking off for a cluster built in a virtual network does the same. Keep private_networking.aks.nodes_in_virtual_network, the node subnet, private_cluster_enabled, service_cidr, and dns_service_ip equal to the live cluster (leave service_cidr and dns_service_ip unset to keep the live values), or build a new cluster and migrate to it."
+    }
+
+    precondition {
+      condition     = !local.private_link_dns_existing_cluster_unconfirmed
+      error_message = "Closing a public endpoint whose private DNS zone the module links to an existing network, on an existing AKS cluster: running nodes keep the DNS servers they had when they started until they restart, so the network's current DNS setting does not show whether they resolve the zone through that link. Check from a pod that each closed service resolves to a private address (restart or reimage the nodes first if the network's DNS servers changed since they started), then set private_networking.private_dns_zones.resolution_confirmed = true."
+    }
+
+    # The AKS private DNS zone mode is kept from state for an existing cluster
+    # (see private_dns_zone_id above). When state holds a mode, a request for
+    # the other one is refused rather than silently ignored.
+    postcondition {
+      condition = (
+        !(var.aks_existing_pool && local.aks_private_cluster_enabled) ||
+        !contains(["system", "none"], lower(coalesce(self.private_dns_zone_id, "-"))) ||
+        lower(self.private_dns_zone_id) == lower(var.private_networking.aks.private_dns_zone)
+      )
+      error_message = "private_networking.aks.private_dns_zone differs from the AKS private DNS zone mode of the existing cluster. Changing it replaces the cluster, so the module keeps the live mode. Set aks.private_dns_zone to the cluster's current mode, or build a new cluster and migrate to it."
+    }
   }
 }
 
@@ -300,6 +342,8 @@ resource "azurerm_kubernetes_cluster_node_pool" "sandbox" {
   os_disk_type                = var.sandbox_node_pool.os_disk_type
   zones                       = var.sandbox_node_pool.zones
   temporary_name_for_rotation = var.sandbox_node_pool.temporary_name_for_rotation
+  # Every pool of a cluster must be in the same virtual network.
+  vnet_subnet_id = local.aks_nodes_subnet_id
 
   node_labels = {
     "opengeni.ai/sandbox-pool" = "opensandbox"
@@ -357,6 +401,8 @@ resource "azurerm_key_vault" "this" {
   purge_protection_enabled   = var.key_vault.purge_protection_enabled
   soft_delete_retention_days = 7
   tags                       = local.tags
+
+  public_network_access_enabled = local.key_vault_public_network_access_enabled ? null : false
 }
 
 resource "azurerm_log_analytics_workspace" "observability" {
@@ -617,6 +663,14 @@ resource "azurerm_postgresql_flexible_server" "this" {
   auto_grow_enabled      = var.managed_postgres_capacity != null ? var.managed_postgres_capacity.auto_grow_enabled : null
   tags                   = local.tags
 
+  # The server always uses the public-access networking model, never a
+  # delegated subnet: delegated_subnet_id can only be chosen at creation, so
+  # adopting it would replace an existing server. Private access is a private
+  # endpoint (network.tf), which can be added to and removed from a running
+  # server, and the public endpoint is then switched off here in place. null
+  # is the provider default (enabled).
+  public_network_access_enabled = local.postgres_public_network_access_enabled ? null : false
+
   dynamic "high_availability" {
     for_each = local.postgres_high_availability == null ? [] : [local.postgres_high_availability]
 
@@ -667,15 +721,17 @@ resource "azurerm_postgresql_flexible_server_database" "opengeni" {
 }
 
 resource "azurerm_postgresql_flexible_server_firewall_rule" "azure_services" {
-  count            = var.postgres.mode == "managed" && var.postgres.allow_azure_services ? 1 : 0
+  count            = var.postgres.mode == "managed" && local.postgres_public_network_access_enabled && var.postgres.allow_azure_services ? 1 : 0
   name             = "allow-azure-services"
   server_id        = azurerm_postgresql_flexible_server.this[0].id
   start_ip_address = "0.0.0.0"
   end_ip_address   = "0.0.0.0"
 }
 
+# Firewall rules govern the public endpoint only, so none are kept once it is
+# disabled.
 resource "azurerm_postgresql_flexible_server_firewall_rule" "aks_egress" {
-  count            = var.postgres.mode == "managed" ? 1 : 0
+  count            = var.postgres.mode == "managed" && local.postgres_public_network_access_enabled ? 1 : 0
   name             = "allow-aks-egress"
   server_id        = azurerm_postgresql_flexible_server.this[0].id
   start_ip_address = azurerm_public_ip.aks_egress.ip_address
@@ -683,7 +739,7 @@ resource "azurerm_postgresql_flexible_server_firewall_rule" "aks_egress" {
 }
 
 resource "azurerm_postgresql_flexible_server_firewall_rule" "custom" {
-  for_each         = var.postgres.mode == "managed" ? var.postgres.firewall_rules : {}
+  for_each         = var.postgres.mode == "managed" && local.postgres_public_network_access_enabled ? var.postgres.firewall_rules : {}
   name             = each.key
   server_id        = azurerm_postgresql_flexible_server.this[0].id
   start_ip_address = each.value.start_ip_address
@@ -770,6 +826,7 @@ resource "azurerm_storage_account" "files" {
   account_replication_type        = var.object_storage.replication_type
   allow_nested_items_to_be_public = false
   min_tls_version                 = "TLS1_2"
+  public_network_access_enabled   = local.object_storage_public_network_access_enabled ? null : false
   tags                            = local.tags
 
   blob_properties {

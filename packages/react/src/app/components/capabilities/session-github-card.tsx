@@ -262,7 +262,8 @@ export function SessionGitHubCapabilityCard({
         chooser.statusLabel ??
         (personal ? "Connected to your Personal workspace" : "Connected to this workspace")
       }
-      actionLabel={busy ? "Opening GitHub…" : `Connect ${catalogItem?.name ?? recommendation.name}`}
+      actionLabel={busy ? "Opening GitHub…" : "Connect"}
+      actionAriaLabel={busy ? undefined : `Connect ${catalogItem?.name ?? recommendation.name}`}
       actionUnavailable={unavailable}
       opensDialog={false}
       note={

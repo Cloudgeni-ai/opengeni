@@ -226,10 +226,14 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   it, or an explicit choice, into the turn as consent restricted to that exact
   session and connection, so another sender never inherits it. A turn without
   a signed-in initiating person (scheduled and service turns) gets no such
-  consent. Live membership, resource generation and effective
+  consent. One service turn is its owner's own: an Only me meeting summary
+  (`docs/recordings.md`), whose chat the database proved belongs to the
+  owner of that Only me meeting, freezes that owner's own accounts as their
+  first message in the chat would. Live membership, resource generation and effective
   personal-account policy still apply. Verification:
   `packages/db/test/helpers/subscription-core-conformance.ts`,
-  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`.
+  `packages/db/test/subscription-shared-personal-choice-postgres.test.ts`,
+  `apps/worker/test/meeting-summary-postgres.test.ts`.
 - **SUB-ELIG-06** Unknown or stale quota stays unknown. Missing metadata never
   manufactures exhaustion: an account with unknown quota is eligible and
   counts as able to serve. Ordinary primary/spread ordering applies equally

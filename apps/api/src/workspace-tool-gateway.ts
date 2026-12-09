@@ -315,6 +315,8 @@ export async function prepareWorkspaceToolGateway(
     if (target && (!("identity" in target) || !allowed.some((item) => same(item, target.identity))))
       throw new HTTPException(403, { message: "site_tool_not_authorized" });
     await site.reauthorize();
+    // No organization authority here: a chat or schedule a Site creates gets
+    // no organization powers (none of its agent sets hold any).
     const prepared = await prepareWorkspaceToolGatewayForGrantInternal(
       routeDeps,
       grant,
@@ -339,6 +341,7 @@ export async function prepareWorkspaceToolGateway(
       options.allowedIdentities,
       undefined,
       options,
+      authorization,
     );
   }
   const external = externalActorContinuationForAuthorization(authorization);
@@ -388,6 +391,7 @@ export async function prepareWorkspaceToolGateway(
     options.allowedIdentities,
     reauthorizeCaller,
     options,
+    authorization,
   );
   try {
     await reauthorizeCaller();
@@ -922,6 +926,9 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
   allowedIdentities?: readonly { serverId: string; toolName: string }[],
   reauthorize?: () => Promise<void>,
   options: WorkspaceToolGatewayPreparationOptions = {},
+  // The caller's resolved authorization: first-party tools use it only to
+  // prove organization powers a chat or schedule they create gives its agent.
+  organizationAuthority?: AccessGrantAuthorization,
 ): Promise<PreparedWorkspaceToolGateway> {
   const catalogSourceSettings = routeDeps.catalogSourceSettings ?? routeDeps.settings;
   // Remote tools do not consume the model catalog. First-party handlers keep
@@ -1102,6 +1109,7 @@ async function prepareWorkspaceToolGatewayForGrantInternal(
               buildOpenGeniMcpServer(deps, grant, {
                 slackBotAvailable,
                 nangoReplacedSocialProviders: nangoReplacedSocialProviders(nangoBackends),
+                organizationAuthority,
               }),
             ),
           ),

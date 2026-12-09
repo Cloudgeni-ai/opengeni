@@ -41,6 +41,7 @@ import {
   type ObjectStorage,
   type WorkspaceArchiveSpool,
 } from "@opengeni/storage";
+import { withActivityLivenessHeartbeat, type ActivityLivenessOptions } from "./activity-liveness";
 import type { ControlActivityServices } from "./types";
 
 export { sessionArchiveObjectKeys, writeCompressedJsonLines };
@@ -213,6 +214,8 @@ export type SessionArchiveActivityOptions = {
     storage: ObjectStorage,
     object: SessionArchiveObject,
   ) => Promise<{ path: string; dispose: () => Promise<void> }>;
+  /** Liveness heartbeat of the idle archive pass (tests inject the activity context). */
+  liveness?: ActivityLivenessOptions;
 };
 
 /**
@@ -392,6 +395,20 @@ export function createSessionArchiveActivities(
   }
 
   async function archiveIdleSessions(): Promise<ArchiveIdleSessionsResult> {
+    let progress: ArchiveIdleSessionsResult | null = null;
+    return await withActivityLivenessHeartbeat(
+      () => ({ ...progress }),
+      async () =>
+        await archiveIdleSessionsPass((result) => {
+          progress = result;
+        }),
+      options.liveness,
+    );
+  }
+
+  async function archiveIdleSessionsPass(
+    started: (result: ArchiveIdleSessionsResult) => void,
+  ): Promise<ArchiveIdleSessionsResult> {
     const { db, objectStorage, observability, settings } = await services();
     const deadline = now() + timeBudgetMs;
     const result: ArchiveIdleSessionsResult = {
@@ -404,6 +421,7 @@ export function createSessionArchiveActivities(
       purgedRows: 0,
       objectsDeleted: 0,
     };
+    started(result);
     if (objectStorage) {
       for (const deletion of await claimSessionArchiveObjectDeletions(db, {
         claimTimeoutSeconds: 600,

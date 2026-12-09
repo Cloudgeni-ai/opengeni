@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
-import { sandboxFleetLimits, sandboxPlanLimits } from "@opengeni/config";
+import { admitSandboxCreate, sandboxComputePolicy } from "@opengeni/config";
 import type { Database, LeaseSnapshot } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import type { EstablishedSandboxSession } from "@opengeni/runtime";
@@ -136,10 +136,21 @@ function harness(options: HarnessOptions = {}) {
       acquiredGroups.push(input.sandboxGroupId);
       expect(input.image).toBe(settings.modalImageRef);
       expect(input.rigVersionId).toBe(VERSION_ID);
-      if (options.acquireResult) return { lease: snapshot(), ...options.acquireResult };
+      const createAdmission = admitSandboxCreate({
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sandboxGroupId: input.sandboxGroupId,
+        leaseId: "lease-1",
+        leaseEpoch: 1,
+        bounded: input.computePolicy !== "unbounded_test_fixture",
+      });
+      if (options.acquireResult) {
+        return { lease: snapshot(), createAdmission, ...options.acquireResult };
+      }
       return {
         role: options.acquireRole ?? "spawner",
         lease: snapshot(),
+        createAdmission,
       };
     },
     establish: async (establishWith, _envelope, establishOptions) => {
@@ -260,8 +271,7 @@ describe("rig verification compute bounds", () => {
   test("the verification box is admitted under the plan, standing and fleet bounds", async () => {
     const state = harness();
     await expect(state.run(async () => true)).resolves.toBe(true);
-    expect(state.acquireInputs[0]!.sandboxPlanLimits).toEqual(sandboxPlanLimits(settings));
-    expect(state.acquireInputs[0]!.sandboxFleetLimits).toEqual(sandboxFleetLimits(settings));
+    expect(state.acquireInputs[0]!.computePolicy).toEqual(sandboxComputePolicy(settings));
     // An organization of unknown or paid standing keeps the standard ceilings.
     expect(state.establishSettings[0]!.sandboxResourceClass).toBe(settings.sandboxResourceClass);
   });
@@ -338,10 +348,11 @@ describe("rig verification canonical lease ownership", () => {
     const state = harness();
     await expect(state.run(async () => true)).resolves.toBe(true);
     expect(state.establishInputs).toHaveLength(1);
-    expect(state.establishInputs[0]?.createIdentity).toEqual({
+    expect(state.establishInputs[0]?.admission).toMatchObject({
       accountId: ACCOUNT_ID,
       workspaceId: WORKSPACE_ID,
       sandboxGroupId: GROUP_ID,
+      bounded: true,
     });
   });
 

@@ -21,6 +21,11 @@
  *    `parent` origin, writes the HTML as its document, and posts `loaded`
  *    once that document has loaded.
  *
+ * The browser loads the frame host again in a new window whenever the
+ * embedder moves the iframe in its DOM; the embedder answers that new
+ * loader's `ready` too, but never a second `ready` from a window it already
+ * sent the HTML to (a page the HTML navigated to).
+ *
  * Keep this module dependency-free: the Sites gateway Worker, the web server
  * and the React components share it.
  */
@@ -167,5 +172,10 @@ const LOADER_SCRIPT = [
   `})();`,
 ].join("\n");
 
-/** The frame host page: an empty document whose only script is the loader. */
-export const HTML_FRAME_HOST_DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"></head><body><script>${LOADER_SCRIPT}</script></body></html>`;
+/**
+ * The frame host page: an empty document whose only script is the loader.
+ * It takes either color scheme, so until the HTML arrives the frame shows the
+ * embedder's own background (a frame whose document has another scheme than
+ * the iframe element is painted an opaque white or black instead).
+ */
+export const HTML_FRAME_HOST_DOCUMENT = `<!doctype html><html><head><meta charset="utf-8"><meta name="robots" content="noindex"><meta name="color-scheme" content="light dark"></head><body><script>${LOADER_SCRIPT}</script></body></html>`;

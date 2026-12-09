@@ -1,13 +1,15 @@
 import {
   dbSearchPath,
+  environmentsEncryptionKeyBytes,
   getSettings,
-  resolveNatsControlPlaneAuth,
+  resolveNatsComponentAuth,
   retryStartupDependency,
   startupRetryOptions,
   temporalConnectionOptions,
   type Settings,
 } from "@opengeni/config";
 import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
@@ -83,6 +85,7 @@ import {
   temporalReadyCheck,
   type WorkerLifecycleState,
 } from "./http";
+import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
   initializeWorkerOutcomeMetrics,
@@ -130,6 +133,14 @@ import {
 } from "./memory-pressure-guard";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
 import { createActivityMemoryTelemetry } from "./activity-memory-telemetry";
+import {
+  type SpeakerModelsProvisioner,
+  startSpeakerModelsProvisioner,
+} from "./speaker-models/provision";
+import {
+  startEditableArtifactPdfConverter,
+  type EditableArtifactPdfConverterHandle,
+} from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
 import {
   SANDBOX_IDLE_CHECKPOINT_SWEEP_WORKFLOW_ID,
@@ -236,6 +247,11 @@ export async function createDefaultWorkerActivities(
   }
   // Accounts on the billing terms from before the app/API split (CloudGeni).
   configureBillingLegacyAccounts((dependencies.settings ?? getSettings()).billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(
+    environmentsEncryptionKeyBytes(dependencies.settings ?? getSettings()),
+  );
   return role === "control"
     ? (await import("./activities-control")).createControlActivities(dependencies)
     : (await import("./activities-turn")).createTurnActivities(dependencies);
@@ -906,6 +922,8 @@ export async function createOpenGeniWorkerService(
   const schedules: Array<{ close: () => Promise<void> }> = [];
   let httpServer: ReturnType<typeof startWorkerHttpServer> | undefined;
   let memoryPressureGuard: TurnWorkerMemoryPressureGuard | undefined;
+  let speakerModels: SpeakerModelsProvisioner | null = null;
+  let pdfConverter: EditableArtifactPdfConverterHandle | null = null;
 
   try {
     const resolvedCatalog = await retryStartupDependency(
@@ -1012,6 +1030,16 @@ export async function createOpenGeniWorkerService(
         identity,
       });
     } else {
+      // Without a baked copy, fetch the speaker models in the background;
+      // recordings run without them until the copy is ready.
+      speakerModels = startSpeakerModelsProvisioner({
+        role: options.role,
+        settings,
+        observability,
+      });
+      // PDF export: converts the materializer's DOCX/PPTX with this image's
+      // LibreOffice. Off unless the deployment offers PDF export.
+      pdfConverter = startEditableArtifactPdfConverter({ settings, observability });
       sessionRecoveryMonitor = startSessionRecoveryMonitor({
         observability,
         read: async () => await summarizeSessionRecoveryBacklog(options.activityDependencies.db),
@@ -1077,6 +1105,8 @@ export async function createOpenGeniWorkerService(
       });
     }
   } catch (error) {
+    await speakerModels?.close();
+    await pdfConverter?.close();
     workerBundle?.activityTelemetry?.closeIfNeverRun();
     httpServer?.stop(true);
     await Promise.allSettled([
@@ -1129,6 +1159,9 @@ export async function createOpenGeniWorkerService(
     observability,
     closeOwnedResources: async () => {
       memoryPressureGuard?.close();
+      // Let an interrupted download remove its staging directory first.
+      await speakerModels?.close();
+      await pdfConverter?.close();
       closeWorkerHttpAfterActivityExecution(activeWorkerBundle.activityTelemetry, () =>
         httpServer?.stop(true),
       );
@@ -1327,7 +1360,7 @@ export async function startWorker() {
   } as const;
   // One reporter for startup and readiness, so a degraded posture logs once.
   const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "worker");
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   try {
     await retryStartupDependency(
@@ -1343,7 +1376,7 @@ export async function startWorker() {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
         ),
       { ...retryOptions, onRetry },
     );

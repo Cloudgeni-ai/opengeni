@@ -117,12 +117,18 @@ type AcceptanceOptions = {
   manualRestriction?: "developer_setup";
   creatorRestriction?: "developer_setup";
   spoofMetadata?: boolean;
+  admissionDenial?: Awaited<ReturnType<typeof admission.agentRunAdmissionDenial>>;
 };
 
 async function acceptanceFixture(
   options: AcceptanceOptions,
   verify: (fixture: {
     run: (input?: DispatchScheduledTaskRunInput) => Promise<void>;
+    dispatch: () => ReturnType<
+      ReturnType<typeof createScheduledTaskActivities>["dispatchScheduledTaskRun"]
+    >;
+    refusals: Array<Parameters<typeof db.recordScheduledTaskAdmissionRefusal>[1]>;
+    acceptedOrNull: () => ScheduledTaskRunAcceptedExecution | null;
     accepted: () => ScheduledTaskRunAcceptedExecution;
     sessionMetadata: () => Record<string, unknown>;
     recover: (input?: DispatchScheduledTaskRunInput) => Promise<void>;
@@ -184,6 +190,7 @@ async function acceptanceFixture(
     };
   let accepted: ScheduledTaskRunAcceptedExecution | null = null;
   let createdMetadata: Record<string, unknown> | null = null;
+  const refusals: Array<Parameters<typeof db.recordScheduledTaskAdmissionRefusal>[1]> = [];
   const stopAfterCapture = new Error("fixture stopped after worker acceptance capture");
   const runRow = {
     id: "55555555-5555-4555-8555-555555555555",
@@ -247,7 +254,20 @@ async function acceptanceFixture(
       personalConnectionDelegations: [],
       mcpAccountBindings: [],
     } as Awaited<ReturnType<typeof core.freezeConnectionAccounts>>),
-    spyOn(admission, "agentRunAdmissionDenial").mockResolvedValue(null),
+    spyOn(admission, "agentRunAdmissionDenial").mockResolvedValue(options.admissionDenial ?? null),
+    spyOn(db, "recordScheduledTaskAdmissionRefusal").mockImplementation((async (
+      _db: db.Database,
+      refusal: Parameters<typeof db.recordScheduledTaskAdmissionRefusal>[1],
+    ) => {
+      refusals.push(refusal);
+      return {
+        ...runRow,
+        status: refusal.retryable ? "skipped" : "failed",
+        error: refusal.reason,
+        admissionRefusal: { version: 1, reason: refusal.reason, retryable: refusal.retryable },
+        admissionDiagnostic: null,
+      };
+    }) as unknown as typeof db.recordScheduledTaskAdmissionRefusal),
     spyOn(db, "createScheduledTaskRun").mockImplementation(async (_db, input) => {
       accepted = ScheduledTaskRunAcceptedExecution.parse(input.acceptedExecutionSnapshot);
       if (options.runMode === "existing_session") throw stopAfterCapture;
@@ -277,6 +297,9 @@ async function acceptanceFixture(
   try {
     await verify({
       run,
+      dispatch: () => activities.dispatchScheduledTaskRun(input),
+      refusals,
+      acceptedOrNull: () => accepted,
       accepted: () => accepted!,
       sessionMetadata: () => createdMetadata!,
       recover: async (supplied = manualInput) => {
@@ -391,5 +414,33 @@ describe("worker scheduled occurrence credential restriction acceptance", () => 
     expect(() =>
       scheduledSessionExecutionPolicyMetadata({ credentialRestriction: "developer_setup" }),
     ).toThrow();
+  });
+
+  test("a denied organization's occurrence is skipped before any chat or turn starts", async () => {
+    await acceptanceFixture(
+      { admissionDenial: "account_denied" },
+      async ({ dispatch, refusals, acceptedOrNull }) => {
+        const result = await dispatch();
+        expect(result).toMatchObject({
+          action: "blocked",
+          reason: "account_denied",
+          refusal: { version: 1, reason: "account_denied", retryable: true },
+        });
+        // Skipped (retryable), never failed: the task keeps its status and
+        // runs again once the decision is reversed.
+        expect(refusals.map(({ reason, retryable }) => ({ reason, retryable }))).toEqual([
+          { reason: "account_denied", retryable: true },
+        ]);
+        expect(acceptedOrNull()).toBeNull();
+      },
+    );
+  });
+
+  test("an undenied organization's occurrence is accepted as before", async () => {
+    await acceptanceFixture({}, async ({ run, refusals, accepted }) => {
+      await run();
+      expect(refusals).toEqual([]);
+      expect(accepted().task).toBeDefined();
+    });
   });
 });

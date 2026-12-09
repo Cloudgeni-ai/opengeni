@@ -273,7 +273,11 @@ Products do not need to implement the capture contract by hand.
   can share it (Chromium on desktop), a tab's or the system's audio, each as
   its own track, with `MediaRecorder` chunks every 5 seconds, input levels for
   a meter, pause and resume, a screen wake lock on phones and an extra flush
-  when the page is hidden.
+  when the page is hidden. A microphone whose device goes away is opened
+  again and records on in the same track. So is one whose `MediaRecorder`
+  fails (`error`) or hands over no audio for six timeslices (30 seconds by
+  default) without any event saying so: its input is let go first, and a
+  recorder that does not report stopped within 5 seconds is given up on.
 
 `@opengeni/react/recordings` builds on it with hooks: `useRecorder` (capture
 plus background upload; recovers leftovers on mount), `useRecordings` (list
@@ -826,29 +830,62 @@ Otherwise, or when the request or `settings.recordings.diarizer` says
 ### Opengeni's speaker diarization
 
 `apps/worker/speakers` is a small Rust executable, `opengeni-speakers`, that
-runs two open ONNX models through ONNX Runtime: pyannote segmentation 3.0
-(MIT) finds who speaks when inside 10 second windows, and 3D-Speaker CAM++
-"common advanced" (Apache-2.0), trained on about 200,000 speakers, turns each
-window's speakers into voice vectors: a fingerprint of the voice itself,
-independent of what is said. Vectors are clustered with average linkage at
-a cosine distance of 0.55, small clusters are folded into the nearest large
-one, and every frame takes the speakers its window found. The worker image
-ships the executable
-in `/opt/opengeni/speakers` with both models and their licenses, pinned by
-checksum. Elsewhere, set `OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
+runs open ONNX models through ONNX Runtime. pyannote segmentation 3.0 (MIT)
+finds who speaks when inside 10 second windows. WeSpeaker ResNet34-LM
+(VoxCeleb, CC-BY-4.0) turns each window's speakers into voice vectors, and
+VBx (Landini et al., 2022) clusters them with the PLDA trained for that
+model by BUT Speech@FIT, the recipe pyannote community-1 uses (CC-BY-4.0):
+an average-linkage cut at a cosine distance of 0.7 starts the clusters,
+and a probabilistic model of voices drops the clusters that a neighbouring
+voice explains as well (Fa 0.1, Fb 0.8). Every frame takes the speakers
+its window found. Each final speaker then gets its voice vector, the one
+that recognises the person in later recordings, from 3D-Speaker CAM++
+"common advanced" (Apache-2.0, about 200,000 speakers) over up to two
+minutes of their speech alone: that model tells voices apart best on our
+phone and laptop meetings (below), and voiceprints stay in its space. The
+worker image ships the executable in `/opt/opengeni/speakers` with the
+models, the PLDA and their licenses, pinned by checksum. Without
+`diarization-embedding.onnx` and the PLDA (`xvec_transform.npz`,
+`plda.npz`) in the models directory, the executable clusters CAM++ vectors
+with an average-linkage cut at 0.55 as before. Elsewhere, set
+`OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
+
+The release workflows also publish the same pinned files as one OCI artifact,
+`ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<manifest digest>`
+(`OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`, defaulting to the pinned
+digest; the files are listed in `apps/worker/src/speaker-models/artifact.ts`).
+A control worker whose models directory lacks them fetches that digest in the
+background at startup, rejects any file whose sha256 or size differs from its
+pin, and moves the complete copy into
+`OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` in one rename. Until then, and
+while a failed fetch retries with growing, jittered delays, recordings run
+without our speaker models; the worker logs each failure and counts it in
+`opengeni_recording_speaker_models_fetches_total`, and
+`opengeni_recording_speaker_models_available` says whether the models are
+baked, fetched or missing. A baked copy always wins, and turn workers never
+fetch.
+
+Workers pull anonymously, so the ghcr package `opengeni-speaker-models` must
+be public (the publish job warns while it is not). For a cluster without
+internet access, copy the artifact into your own registry with
+`oras copy ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<digest> <registry>/<repository>`
+and point the setting at `<registry>/<repository>@sha256:<digest>`: the
+digest does not change, and the files are still checked against their pins.
+A copy found in the cache directory at startup is hashed again before use.
 
 It runs alongside transcription and only replaces the speakers on the words.
 If it fails, the transcript keeps the model's speakers and the worker logs a
 warning. The transcript version records `diarization: "ours"` when it was
 used.
 
-Measured on seven AMI meetings (headset mix, 2.5 hours, scored with no
-collar and overlapping speech included), the diarization error rate is
-about 18 percent, which is in the same range as pyannote 3.1. It uses about
-3 CPU minutes per hour of audio, so an hour of meeting takes about 30
-seconds on 8 cores.
+With the earlier CAM++ cut, measured on seven AMI meetings (headset mix,
+2.5 hours, scored with no collar and overlapping speech included), the
+diarization error rate was about 18 percent, in the same range as pyannote
+3.1, at about 3 CPU minutes per hour of audio. With VBx it takes about 7 CPU
+minutes per hour, so an hour of meeting takes about a minute on 8 cores;
+most of it is scanned while the meeting is still being recorded.
 
 The voice model was chosen on real Norwegian meetings recorded on a phone
 and a laptop, with ElevenLabs Scribe v2 and MAI-Transcribe-2 diarization as
@@ -872,6 +909,34 @@ longer gets a fourth. On AMI the two models score the same (16.4 percent
 either way over eight meetings), and voices across meetings stay as
 distinct (the same person 0.83 median, different people at most 0.46).
 NeMo TitaNet takes other features and is not supported.
+
+A fixed cosine cut decides how many voices a recording has, and where the
+right cut lies moved from meeting to meeting: on a four-hour in-room
+meeting with two people, a cut of 0.55 found four speakers (24 percent of
+words on the wrong one) and 0.6 found two (11 percent), while on another
+meeting 0.6 merged two people. VBx with the PLDA settles the number per
+recording instead. Scored on six tracks of four real meetings (one remote
+call, three in a room) against ElevenLabs Scribe v2's speakers, word by
+word and weighted by letters, with the same labelling the worker uses:
+
+| Track | Cut at 0.55 (CAM++) | VBx (ResNet34-LM + PLDA) |
+|---|---|---|
+| Remote call, microphone (1 person) | 1.0 % | 1.0 % |
+| Remote call, computer audio (3 people) | 9.8 % | 8.6 % |
+| In a room, 4 people (a) | 8.8 % | 6.8 % |
+| In a room, 4 people (b) | 19.7 % | 11.8 % |
+| In a room, 4 people (c) | 26.7 % | 21.4 % |
+| In a room, computer audio (1 person) | 0 % | 0 % |
+| Four hours in a room, 2 people (held out) | 23.7 % | 11.3 % |
+| Mean | 12.8 % | 8.7 % |
+
+The settings were chosen on the first six tracks and checked on the
+four-hour meeting. On the six, a start of 0.6 or 0.7 with Fa 0.1 scores
+best (8.3 percent); 0.8 merges people. With a start of 0.7, Fa 0.07 to 0.1
+keeps the long meeting at two speakers, while 0.12 splits one voice again
+(30 percent), so the margin there is narrow. The in-room meetings with
+four people now find three or four. The ResNet34 vectors cost about 1.8 times the CPU of
+CAM++, about 7 CPU minutes per hour of audio.
 
 It runs on 4 threads unless the worker sets `threads` (fewer on a smaller
 machine). More threads finish little sooner but cost much more: a
@@ -1160,13 +1225,34 @@ saves as people type, is not.
 
 Agents read a meeting with the `meeting_read` tool. Its details give each
 speaker's `label` (and `personId` for a person from the workspace's
-directory), the `notepad` and the `notes` with their `revision`. The
+directory), who recorded it (`recordedBy`, a person's or a product end user's
+name, and `recordedByYou`, true when it is the person the agent acts for), the
+`notepad` and the `notes` with their `revision`. The
 `meeting_notes_save` tool saves the `notes` through the same path as the
 `PUT` above, for the person the agent acts for, with `expectedRevision`; a
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+Both `meetings_search` and `meeting_read` name who recorded each meeting as
+`recordedBy`, the way the conversation's workspace names that person
+(`readWorkspacePeople`): the name on their account, or for a product's
+end user (`external_user:`) the `displayName` the product sent with them
+(`asUser(id, { displayName, email })`, see `docs/opengeni-console.md`), else
+their member name in that workspace, else that email. With none of these the
+name is left out. Next to it, `recordedById` is the recorder's stable person
+id (`workspacePersonId`): an account's user id, or for a product's end user
+the id the product knows them by (the `id` passed to `asUser`, prefixed with
+`<source>/` when the product registered a non-default source). Tools that take
+a person, such as `notify_user`'s `recipient` and `set_waiting_on`'s `person`,
+accept that same id, and their results return it as `recipientId` or
+`personId`. No tool shows the model a raw `user:` or `external_user:` subject.
+`personLabel` (notification and call labels) uses the same names.
+
 Every meeting `meetings_search` and `meeting_read` return carries
+`named` right after its `title`: true only when a person or a calendar event
+named the meeting, false while its title is a guess (the default
+"Recording <date> UTC", an app's title, or one the conversation's notes gave
+it; `recordingTitleSourceIsChosen`). It also carries
 `link: "meeting:<id>"`, and agents link a meeting for the person as
 `[its title](meeting:<id>)`. The link names no workspace: it opens in the
 conversation's workspace, whose meeting page shows the same meetings the
@@ -1186,8 +1272,13 @@ paths as `PATCH …/recordings/:recordingId` and `PATCH …/speakers`: a `title`
 `visibility` of `workspace` or `only_me`, and `speakers` named by their
 `meeting_read` labels with a plain `name` or a directory `personId`. Naming a
 suggested speaker with its suggested person (by id, or by the same name)
-confirms the suggestion. Anyone who can see the meeting may rename it and
-name its speakers; only its owner shares it or makes it Only me. `workspace`
+confirms the suggestion, and a plain `name` that matches exactly one person in
+the meeting workspace's people directory (ignoring case and spacing) links
+that person; with no match or several, it stays a plain name. Anyone who can
+see the meeting may rename it and name its speakers; only its owner passes
+`visibility`, even the one it already has (`not_owner`). A call is all or
+nothing. What is already so is not written again (who named a speaker and
+when stay as they were), and `updated` is `false` when everything was. `workspace`
 shares it with the conversation's workspace, the way the page's share menu
 there does: a meeting stored there is shared there; one stored in the owner's
 Personal workspace is shared with this team workspace; one another team
@@ -1264,6 +1355,21 @@ is imported, so nothing transcribes it: the import starts a small workflow,
 one per transcript version (`recording-imported-summary:<versionId>`), that
 starts this same summary under the same settings and conditions.
 
+The meeting page shows where the notes are while there are none. `GET
+…/recordings/{id}/notes` also returns `summary`: `automatic` (the workspace
+writes notes once a transcript is ready, `autoSummary` not off) and `chat`,
+the newest summary chat of this meeting the reader can see, with `sessionId`,
+`startedAt` and `state` (`writing` while its session is queued, running,
+recovering or waiting for capacity; `failed` when it failed or was
+cancelled; else `finished`, which may have saved nothing). While the
+transcript is on its way the Summary tab says notes are written once it's
+ready; while the chat writes, the tab shows a spinner and links the chat; a
+chat that failed or finished without notes says so beside Write notes. Every
+state ends: just after the transcript, before its chat shows, the notes read
+as being written for up to 90 seconds, then as not started. The field is for
+the page only; the agent meeting tools don't return it. "Ask about this
+meeting" shows once a transcript with speech is ready.
+
 - **Whose chat.** The meeting owner's: an Only me chat owned by them for an
   Only me meeting, or a workspace chat for a meeting shared with the
   workspace. Opengeni starts it ("Opengeni meeting notes"); the owner never
@@ -1283,16 +1389,19 @@ starts this same summary under the same settings and conditions.
 - **Who it runs for.** An Only me summary's turn runs for the meeting's
   owner, like their own Only me automation: it learns into their personal
   layer under their learning settings, and its use counts toward their
-  allowance. It never uses their personal subscription accounts or
-  connections (see below). A workspace summary runs for no one person and
-  learns into the workspace.
-- **How it is paid for.** Like any background chat, on the workspace's
-  shared Codex or Claude subscription accounts, never a person's own. It
-  uses the model a new chat would get when a subscription account serves
-  it, else the first model one serves. When no subscription account can
-  serve a model, it does not start, so it never spends Opengeni credits or
-  an API key. Its turns are placed like any other subscription turn
-  ([subscription accounts](subscription-accounts.md)).
+  allowance. A workspace summary runs for no one person and learns into the
+  workspace.
+- **How it is paid for.** On Codex or Claude subscription accounts only. A
+  workspace summary uses the workspace's shared accounts, never a person's
+  own. An Only me summary may also use its owner's own connected
+  accounts, exactly as the owner's own message in that chat could (their
+  Personal workspace, or where personal accounts serve their own turns), so
+  their notes do not wait when the shared accounts are used up; it never
+  uses anyone else's. It uses the model a new chat would get when a
+  subscription account serves it, else the first model one serves. When no
+  subscription account can serve a model, it does not start, so it never
+  spends Opengeni credits or an API key. Its turns are placed like any other
+  subscription turn ([subscription accounts](subscription-accounts.md)).
 - **Notes come first.** It writes nothing over saved notes: it does not start
   when the meeting has notes, even cleared ones, and its
   `meeting_notes_save` writes only the first notes or revises the notes
@@ -1314,6 +1423,52 @@ topic with nested bullets, `## Decisions`, then `## Action items` as a
 checklist with each owner and due date when one was said, in the names,
 terms and language people used, without small talk. Speakers and people are
 written as the mentions above, with the labels and ids `meeting_read` gives.
+
+## Images
+
+A meeting can hold pictures pinned to moments of its recording: a screenshot
+of what was on screen, a photo of a whiteboard, a file someone added. Each one
+shows in the transcript where it was taken, as a tick on the player, and in
+the meeting's Images list. The person who recorded the meeting adds and
+removes them; everyone who can read the meeting sees them.
+
+On the meeting's page they are added with the image button beside Pause and
+Stop while it records (at the recorded time), with **Add image** afterwards
+(at the playback position), or by pasting a screenshot anywhere outside a
+text field. In the desktop app, the app-shot shortcut adds the window in front
+to the meeting while this computer records one: the app's window stays where
+it is, a system notification says when in the meeting it landed, and clicking
+it moves the screenshot to a chat instead. A screenshot keeps its app, window
+title, window text and page address with it.
+
+Adding one is the same three steps as audio: reserve it, `PUT` its bytes to
+the presigned URL, confirm.
+
+```http
+POST   …/recordings/:recordingId/images                    { imageId, positionMilliseconds, capturedAt, source, mimeType, byteLength, sha256, width?, height?, context? }
+POST   …/recordings/:recordingId/images/:imageId/complete
+GET    …/recordings/:recordingId/images
+DELETE …/recordings/:recordingId/images/:imageId
+```
+
+- `imageId` is chosen by the device, so a retry after a lost connection
+  returns the same image.
+- `positionMilliseconds` is recorded time; paused time doesn't count.
+- `source` is `camera`, `screenshot` or `upload`.
+- Images are JPEG, PNG or WebP, at most 20 MB each and 500 a meeting.
+- `context` is `{ app?, title?, text?, textTruncated?, url? }`; `text` keeps
+  at most 32,000 characters.
+- Listing returns them in recording order with links that last a few
+  minutes; ask again for fresh ones.
+
+The SDK's `addRecordingImage({ client, workspaceId, recordingId, image,
+positionMilliseconds, source })` does all three steps. In React,
+`useRecordingImages(recordingId)` returns `images`, `add` and `remove`, and
+refreshes every open view of the meeting when one is added or removed.
+
+Each change is a `recording.images.updated` event with `imageId`,
+`imageChange` (`added` or `removed`) and `imageCount`. Deleting the meeting
+deletes its images.
 
 ## Recognizing people by voice
 
@@ -1376,9 +1531,10 @@ Recording events go out through the existing signed
 [workspace and organization webhooks](workspace-integrations.md#webhooks):
 `recording.started`, `recording.finished`, `recording.transcript.ready`,
 `recording.transcript.failed`, `recording.transcript.current_changed`,
-`recording.speakers.updated`, `recording.notes.updated` and
-`recording.deleted`. The payload carries ids and states (plus the product's
-own `externalRef`), never a title, audio, transcript or note text. A
+`recording.speakers.updated`, `recording.notes.updated`,
+`recording.images.updated` and `recording.deleted`. The payload carries ids
+and states (plus the product's own `externalRef`), never a title, audio,
+transcript, note text or image. A
 `recording.transcript.failed` whose `errorCode` is `superseded` is a version
 someone replaced on purpose, not a failure to retry:
 

@@ -14,6 +14,35 @@ export class OrganizationApiKeyWorkspaceScopeError extends Error {
   }
 }
 
+/** The key changed after the caller checked it; they should read it again. */
+export class OrganizationApiKeyChangedError extends Error {
+  constructor() {
+    super("This key was changed at the same time. Reload it and try again.");
+    this.name = "OrganizationApiKeyChangedError";
+  }
+}
+
+type OrganizationKeyAccessShape = {
+  permissions: readonly string[];
+  permissionMode?: "legacy" | "explicit" | undefined;
+  workspaceScope?: OrganizationWorkspaceScope | undefined;
+};
+
+/** Whether two reads of a key give it the same access: permissions, how they read, and where. */
+export function sameOrganizationKeyAccess(
+  a: OrganizationKeyAccessShape,
+  b: OrganizationKeyAccessShape,
+): boolean {
+  const sorted = (values: readonly string[]) => [...values].sort().join("\n");
+  const workspaces = (scope: OrganizationWorkspaceScope | undefined) =>
+    scope?.kind === "selected" ? `selected:${sorted(scope.workspaceIds)}` : "all";
+  return (
+    sorted(a.permissions) === sorted(b.permissions) &&
+    (a.permissionMode ?? "legacy") === (b.permissionMode ?? "legacy") &&
+    workspaces(a.workspaceScope) === workspaces(b.workspaceScope)
+  );
+}
+
 /** Caller already holds the organization key row lock through commit. */
 export function organizationApiKeyWorkspaceAllowedSql(
   accountId: string,

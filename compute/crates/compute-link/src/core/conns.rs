@@ -1,10 +1,11 @@
 //! What the host does for each guest connection and each operation its agent sends.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use compute_protocol::link::{
-    HostFrame, RELAY_SUBJECT, UNANSWERED_HEADER, has_header, may_publish, may_subscribe,
+    HostFrame, RELAY_SUBJECT, UNANSWERED_HEADER, connection_fits, has_header, may_publish,
+    may_subscribe, publish_fits, subscription_fits,
 };
 
 use super::{
@@ -43,7 +44,7 @@ impl Core {
                 verbose: false,
                 pending: Vec::new(),
                 pending_bytes: 0,
-                sids: HashMap::new(),
+                sids: BTreeMap::new(),
             },
         );
         if let Some(max_payload) = max_payload {
@@ -151,7 +152,7 @@ impl Core {
             .name
             .as_deref()
             .and_then(|name| name.strip_prefix(CONNECTION_NAME))
-            .filter(|instance| is_token(instance))
+            .filter(|instance| is_token(instance) && connection_fits(instance))
             .map(str::to_owned)
         else {
             self.close_conn(now, conn, Some("Authorization Violation"));
@@ -300,6 +301,16 @@ impl Core {
             );
             return;
         }
+        // What the gateway would not take is refused here, for this
+        // connection alone: forwarded, it could cost every sandbox on the
+        // host its session.
+        if let Err(reason) = subscription_fits(&subject, queue.as_deref()) {
+            self.send(
+                conn,
+                ServerOp::Err(format!("Invalid Subscription: {reason}")),
+            );
+            return;
+        }
         let max_subs = self.settings.max_subs;
         let sandbox = self.sandboxes.get_mut(&id).expect("a scope has a sandbox");
         let taken = sandbox
@@ -415,6 +426,15 @@ impl Core {
                 publish.subject
             );
             self.send(conn, ServerOp::Err(text));
+            return;
+        }
+        // See `subscribe`: the publication is dropped, the connection kept.
+        if let Err(reason) = publish_fits(
+            &publish.subject,
+            publish.reply.as_deref(),
+            publish.headers.as_ref(),
+        ) {
+            self.send(conn, ServerOp::Err(format!("Invalid Publish: {reason}")));
             return;
         }
         let id = &self.conns[&conn].sandbox;

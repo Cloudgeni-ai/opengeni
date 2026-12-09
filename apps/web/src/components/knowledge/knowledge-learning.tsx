@@ -21,21 +21,16 @@ import {
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   AGENT_LEARNING_TITLE,
-  IDENTITY_POLICY_MODE,
-  IDENTITY_POLICY_VALUE,
   LEARNING_MODE_LABEL,
 } from "@opengeni/react/app/lib/agent-learning-vocabulary";
-import { isPermissionDenied } from "@opengeni/react/ui/api-error";
-import type { CompanyProfileAgentPolicy } from "@opengeni/react/app/types";
 
 import { errorText } from "./knowledge-data";
 
 /* ----------------------------------------------------------------------------
    Agent learning: what agents may change on their own, and what waits for
    your OK. One control, "Automatic | Review first | Off", worded the same
-   everywhere. Shared chats and your private chats are two labelled groups;
-   organization owners and admins also get the organization identity here, in the same
-   words. Each change saves at once, so the page has no footer. It is a
+   everywhere. Shared chats and your private chats are two labelled groups.
+   Each change saves at once, so the page has no footer. It is a
    workspace settings page (Settings > Agent learning); Knowledge's ⋯ menu,
    Review and the chat Agent tab link to it.
    -------------------------------------------------------------------------- */
@@ -72,78 +67,7 @@ const CONSEQUENCE: Record<AgentLearningCategory, Record<AgentLearningMode, strin
   },
 };
 
-const IDENTITY_CONSEQUENCE: Record<AgentLearningMode, string> = {
-  automatic:
-    "Agents apply identity and mission changes an owner or admin asks for in a chat right away.",
-  review_first:
-    "Agents draft identity and mission changes an owner or admin asks for, and that person confirms them in the chat.",
-  off: "Agents can't change the organization identity. Owners and admins still can.",
-};
-
 const MODES: AgentLearningMode[] = ["automatic", "review_first", "off"];
-
-export interface IdentityLearningPolicy {
-  mode: AgentLearningMode | null;
-  loading: boolean;
-  error: unknown;
-  reload: () => void;
-  save: (mode: AgentLearningMode) => Promise<void>;
-}
-
-/**
- * Whether agents may change the organization identity (owners and admins). Reads
- * nothing when `enabled` is false and returns null, so callers render no row.
- */
-export function useIdentityLearningPolicy(
-  workspaceId: string,
-  enabled: boolean,
-): IdentityLearningPolicy | null {
-  const { client } = useAppContext();
-  const [policy, setPolicy] = useState<CompanyProfileAgentPolicy | null>(null);
-  const [error, setError] = useState<unknown>(null);
-  const [retry, setRetry] = useState(0);
-  const latest = useRef<CompanyProfileAgentPolicy | null>(null);
-  latest.current = policy;
-  useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    setPolicy(null);
-    setError(null);
-    void client
-      .getCompanyProfileAgentPolicy(workspaceId)
-      .then((value) => {
-        if (current) setPolicy(value);
-      })
-      .catch((reason: unknown) => {
-        if (current) setError(reason);
-      });
-    return () => {
-      current = false;
-    };
-  }, [client, workspaceId, enabled, retry]);
-  const save = useCallback(
-    async (mode: AgentLearningMode) => {
-      const base = latest.current;
-      if (!base) return;
-      const next = await client.updateCompanyProfileAgentPolicy(workspaceId, {
-        mode: IDENTITY_POLICY_VALUE[mode],
-        expectedVersion: base.version,
-        operationId: crypto.randomUUID(),
-      });
-      setPolicy(next);
-    },
-    [client, workspaceId],
-  );
-  const reload = useCallback(() => setRetry((value) => value + 1), []);
-  if (!enabled) return null;
-  return {
-    mode: policy ? IDENTITY_POLICY_MODE[policy.mode] : null,
-    loading: policy === null && error === null,
-    error,
-    reload,
-    save,
-  };
-}
 
 export type LearningScope = "workspace" | "personal";
 
@@ -341,58 +265,6 @@ function GroupRows({
   );
 }
 
-/** The organization identity, in the same words as Agent learning's rows. */
-export function IdentityRow({ policy }: { policy: IdentityLearningPolicy }) {
-  if (policy.loading) {
-    return (
-      <SettingRowGroup>
-        <SettingRowSkeleton />
-      </SettingRowGroup>
-    );
-  }
-  if (!policy.mode) {
-    return isPermissionDenied(policy.error) ? (
-      <p className="text-sm text-fg-muted">
-        Only organization owners and admins can change this. Ask one of them for access.
-      </p>
-    ) : (
-      <Notice
-        tone="failed"
-        title="Couldn't load the organization identity setting"
-        action={
-          <Button type="button" size="sm" variant="outline" onClick={policy.reload}>
-            Try again
-          </Button>
-        }
-        actionLayout="responsive"
-      >
-        {errorText(policy.error)}
-      </Notice>
-    );
-  }
-  return (
-    <SettingRowGroup>
-      <ModeRow
-        label="Organization identity"
-        description={IDENTITY_CONSEQUENCE[policy.mode]}
-        value={policy.mode}
-        disabled={false}
-        onChange={async (mode) => {
-          try {
-            await policy.save(mode);
-            toast(`Organization identity: ${LEARNING_MODE_LABEL[mode]}. Applies to new messages.`);
-          } catch (reason) {
-            toast.error("Couldn't change Organization identity", {
-              description: errorText(reason),
-            });
-            policy.reload();
-          }
-        }}
-      />
-    </SettingRowGroup>
-  );
-}
-
 /**
  * What agents may change on their own from your Only me chats, anywhere in the
  * organization: a section of Preferences, since it is yours, not the workspace's.
@@ -435,7 +307,7 @@ function reviewValue(review: LearningReviewSummary): string | null {
 /**
  * Agent learning, the body of its settings page: this workspace's chats, and a
  * way into Review, where Review first changes wait. Your private chats' modes
- * are in Preferences, and the organization identity's on Organization > General.
+ * are in Preferences.
  */
 export function LearningSettings({
   workspaceName,

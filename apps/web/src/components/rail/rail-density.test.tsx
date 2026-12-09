@@ -14,6 +14,13 @@ let pathname = "/workspaces/workspace-1/sessions/session-1";
 mock.module("@tanstack/react-router", () => ({
   useRouterState: ({ select }: { select: (state: unknown) => unknown }) =>
     select({ location: { pathname } }),
+  useNavigate: () => () => undefined,
+  useRouter: () => ({}),
+  Link: ({ children, ...props }: { children: ReactNode }) => (
+    <a href="#link" {...props}>
+      {children}
+    </a>
+  ),
 }));
 
 mock.module("@opengeni/react/app/components/rail/rail-context", () => ({
@@ -42,7 +49,7 @@ mock.module("@/components/rail/inbox-link", () => ({
   InboxLink: () => <a href="#inbox">Inbox</a>,
 }));
 
-const client = { listKnowledgeEntries: async () => ({ entries: [] }) };
+const client: Record<string, unknown> = { listKnowledgeEntries: async () => ({ entries: [] }) };
 mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => ({ client }) }));
 
 GlobalRegistrator.register();
@@ -128,6 +135,8 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
   rail.collapsed = false;
   rail.isMobile = false;
+  rail.workspaceId = "workspace-1";
+  delete client.getSidebarLayout;
   pathname = "/workspaces/workspace-1/sessions/session-1";
   rail.setDrawerOpen.mockClear();
 });
@@ -225,18 +234,66 @@ describe("session-first rail density", () => {
     }
   });
 
-  test("runs the pinned links straight on from the shortcuts, with the rail's own row gap", async () => {
-    const layoutSection = await Bun.file(
-      new URL("../sidebar-layout/sidebar-layout-section.tsx", import.meta.url),
-    ).text();
-    const navs = [...layoutSection.matchAll(/<nav[\s\S]*?data-sidebar-layout/g)].map(
-      (match) => match[0],
+  /** A sidebar layout with the person's own CRM app, and their rail order. */
+  function layoutWith(navOrder: string[] | null) {
+    const options = navOrder ? { navOrder } : {};
+    return async () => ({
+      items: [
+        {
+          id: "my-crm",
+          origin: "personal",
+          type: "app",
+          appId: "4c52196e-3f59-4ba0-8b0e-b8b1dc168a45",
+          path: null,
+          label: "CRM",
+        },
+      ],
+      hidden: [],
+      personal: { available: true, revision: 1, customized: true, options },
+      workspace: { revision: 1, canEdit: false },
+      options,
+    });
+  }
+  function entries(container: HTMLElement) {
+    return [...container.querySelectorAll<HTMLElement>("[data-sidebar-entry]")].map(
+      (entry) => entry.dataset.sidebarEntry,
     );
-    expect(navs).toHaveLength(2);
-    // The shortcuts are a gap-0.5 list; the pinned list starts the same 2px below them.
-    for (const nav of navs) {
-      expect(nav).toContain("mt-0.5 grid gap-0.5");
-      expect(nav).not.toMatch(/\bmt-(?!0\.5\b)/);
+  }
+
+  test("puts apps in the same list as the shortcuts, after them when never moved", async () => {
+    rail.workspaceId = "workspace-layout-default";
+    client.getSidebarLayout = layoutWith(null);
+    const rendered = await render(<PrimaryNav />);
+    try {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      const crm = rendered.container.querySelector('[data-sidebar-entry="item:my-crm"]');
+      const agents = rendered.container.querySelector('[data-sidebar-entry="agents"]');
+      expect(crm).not.toBeNull();
+      // One list with the rail's own row gap, not a separate section below it.
+      // Each row has its own drag wrapper; the wrappers share one list.
+      const list = (row: Element) => row.parentElement!.parentElement!;
+      expect(list(crm!)).toBe(list(agents!));
+      expect(list(crm!).className).toContain("grid gap-0.5");
+      expect(entries(rendered.container).at(-1)).toBe("item:my-crm");
+    } finally {
+      await act(async () => rendered.root.unmount());
+      rendered.container.remove();
+    }
+  });
+
+  test("puts an app above Inbox when the person moved it there", async () => {
+    rail.workspaceId = "workspace-layout-moved";
+    client.getSidebarLayout = layoutWith(["new_session", "item:my-crm", "inbox", "agents"]);
+    const rendered = await render(<PrimaryNav />);
+    try {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      const order = entries(rendered.container);
+      expect(order.indexOf("item:my-crm")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("item:my-crm")).toBeLessThan(order.indexOf("inbox"));
+      expect(order.indexOf("item:my-crm")).toBeLessThan(order.indexOf("agents"));
+    } finally {
+      await act(async () => rendered.root.unmount());
+      rendered.container.remove();
     }
   });
 });

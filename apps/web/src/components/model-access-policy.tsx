@@ -80,12 +80,13 @@ const EMPTY_MODELS: WorkspaceModelCatalogModel[] = [];
 export function modelAccessPolicyDraft(
   policy: WorkspaceModelAccessPolicy,
   models: readonly WorkspaceModelCatalogModel[],
-  verdictBlocksCredits = policy.allowCreditModels === false,
+  verdictBlocksCredits = policy.allowCreditModels === false && policy.creditBilling !== false,
 ): ModelAccessPolicyDraft {
   // Older servers don't say where a policy comes from; treat it as the workspace's own.
   const follow = policy.source === "organization" || policy.source === "none";
-  // Older servers omit the switch, and the organization's own list has none: credits stay allowed.
-  const allowCreditModels = policy.allowCreditModels !== false;
+  // Older servers omit the switch, and the organization's own list has none: credits stay
+  // allowed. A deployment that bills no credits ignores the switch.
+  const allowCreditModels = policy.allowCreditModels !== false || policy.creditBilling === false;
   if (policy.allowedProviders === null && policy.allowedModels === null) {
     return {
       mode: "unrestricted",
@@ -248,13 +249,15 @@ export function usableModelCount(
 /**
  * The credit switch shows when credits pay for any model here, or it is
  * already off. A server that doesn't report the switch can't enforce it, so it
- * never shows there: saving it would store a value nothing honours yet.
+ * never shows there: saving it would store a value nothing honours yet. A
+ * deployment that bills no credits ignores the switch, so it never shows.
  */
 export function creditSwitchVisible(
   models: readonly WorkspaceModelCatalogModel[],
   draft: ModelAccessPolicyDraft | null,
 ): boolean {
   if (!draft || typeof draft.originalPolicy.allowCreditModels !== "boolean") return false;
+  if (draft.originalPolicy.creditBilling === false) return false;
   return !draft.allowCreditModels || models.some((model) => modelUsesCredits(model));
 }
 
@@ -291,7 +294,9 @@ export function useModelAccessPolicy(scopeOrWorkspaceId: string | ModelPolicySco
     // The hosting workspace's verdicts include its credit switch. If that
     // switch is unknown, keep exact-model conversion unavailable.
     const hostCreditsOff =
-      policyQuery.error || !policyQuery.data ? true : policyQuery.data.allowCreditModels === false;
+      policyQuery.error || !policyQuery.data
+        ? true
+        : policyQuery.data.allowCreditModels === false && policyQuery.data.creditBilling !== false;
     return modelAccessPolicyDraft(policy, models, organizationScope ? hostCreditsOff : undefined);
   }, [
     error,

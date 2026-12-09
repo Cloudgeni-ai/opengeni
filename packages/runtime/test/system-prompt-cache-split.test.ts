@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ModelRequest } from "@openai/agents";
-import { allAgentCapabilities, type ResolvedAgentConfig } from "@opengeni/contracts";
+import {
+  allAgentCapabilities,
+  skillCatalogContextItem,
+  type ResolvedAgentConfig,
+} from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
 import { inspectPersistentAgentInstructions } from "../src";
 import { buildAnthropicRequest } from "../src/anthropic-messages";
@@ -118,10 +122,10 @@ describe("system prompt cache split", () => {
     expect(breakpoints(request)).toHaveLength(4);
   });
 
-  test("leading developer messages and the title directive stay in the tail", () => {
+  test("leading context channels and the title directive stay in the tail", () => {
     const prompt = instructions("Workspace global policy: Answer in Norwegian.");
     const request = body(`${prompt} Title directive for the first call.`, [
-      { type: "message", role: "developer", content: "Skill index for this workspace." } as never,
+      skillCatalogContextItem("Skill index for this workspace.") as never,
       ...(firstTurn as never[]),
     ]);
     expect(request.system).toHaveLength(3);

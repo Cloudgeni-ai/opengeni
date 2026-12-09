@@ -16,6 +16,25 @@ ADD --checksum=sha256:8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731
 ADD --checksum=sha256:a5005b353a1738dd3d239234841cfcc808a7ec9faaebfcede3528f9fab3ae058 https://github.com/lightpanda-io/browser/archive/refs/tags/0.3.5.tar.gz /lightpanda-0.3.5-source.tar.gz
 ADD --checksum=sha256:8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef https://raw.githubusercontent.com/lightpanda-io/browser/0.3.5/LICENSE /lightpanda-LICENSE
 
+# Lightpanda straight from its pinned download as one byte-reproducible layer
+# (fixed owner, modes and times, copied with --link), so a release that keeps
+# the pin keeps the blob and nodes do not pull its 44 MB again.
+FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS lightpanda
+ARG TARGETARCH
+RUN --mount=type=bind,from=lightpanda-assets,target=/lightpanda-assets \
+    set -eux; \
+    case "$TARGETARCH" in \
+      amd64) lightpanda_native=lightpanda-x86_64-linux ;; \
+      arm64) lightpanda_native=lightpanda-aarch64-linux ;; \
+      *) echo "unsupported browser controller architecture=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    install -D -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/usr/local/lib/opengeni/lightpanda; \
+    install -D -m 0644 /lightpanda-assets/lightpanda-LICENSE /out/usr/local/share/licenses/lightpanda/LICENSE; \
+    install -D -m 0644 /lightpanda-assets/lightpanda-0.3.5-source.tar.gz /out/usr/local/share/source/lightpanda-0.3.5.tar.gz; \
+    chown -R 0:0 /out; \
+    find /out -type d -exec chmod 0755 {} +; \
+    find /out -exec touch -h -d @0 {} +
+
 # The pinned rg builds the agent embeds and appends to every command's PATH,
 # with the static musl jq committed under agent/vendor/jq/. Pins equal
 # packages/runtime/src/sandbox/shell-tools-manifest.ts (checked by
@@ -250,14 +269,13 @@ COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 WORKDIR /src
 COPY --from=browserd-source-build /src /src
 COPY --from=browserd-source-build /out/codemode-runtime /out/codemode-runtime
-COPY --from=lightpanda-assets / /lightpanda-assets/
 
 ARG TARGETARCH
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "$arch" in \
-      amd64) lightpanda_native=lightpanda-x86_64-linux; lightpanda_expected=5713d49d06e8d4948d3358b6ce859ecca8e6f07dc312134d9f54999fb6e66c52 ;; \
-      arm64) lightpanda_native=lightpanda-aarch64-linux; lightpanda_expected=8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731c3d93a ;; \
+      amd64) lightpanda_expected=5713d49d06e8d4948d3358b6ce859ecca8e6f07dc312134d9f54999fb6e66c52 ;; \
+      arm64) lightpanda_expected=8d7b3a1d7b9024beef94e7fc7ce854030ee4d6def5f802b8e0e8824731c3d93a ;; \
       *) echo "unsupported browser controller architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     mkdir -p /out; \
@@ -265,12 +283,8 @@ RUN set -eux; \
       packages/browserd/src/main.ts \
       --outfile /out/opengeni-browserd; \
     chmod 0755 /out/opengeni-browserd; \
-    install -m 0755 "/lightpanda-assets/${lightpanda_native}" /out/lightpanda; \
-    test "$(sha256sum /out/lightpanda | awk '{print $1}')" = "$lightpanda_expected"; \
-    install -m 0644 /lightpanda-assets/lightpanda-0.3.5-source.tar.gz /out/lightpanda-0.3.5-source.tar.gz; \
-    test "$(sha256sum /out/lightpanda-0.3.5-source.tar.gz | awk '{print $1}')" = a5005b353a1738dd3d239234841cfcc808a7ec9faaebfcede3528f9fab3ae058; \
-    install -m 0644 /lightpanda-assets/lightpanda-LICENSE /out/lightpanda-LICENSE; \
-    test "$(sha256sum /out/lightpanda-LICENSE | awk '{print $1}')" = 8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef; \
+    # Lightpanda comes from its own stage; the final image checks every
+    # installed file against these sums.
     { \
       printf '%s  %s\n' "$(sha256sum /out/opengeni-browserd | awk '{print $1}')" /usr/local/bin/opengeni-browserd; \
       printf '%s  %s\n' "$lightpanda_expected" /usr/local/lib/opengeni/lightpanda; \
@@ -392,8 +406,8 @@ ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG TTYD_VERSION=1.7.7
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.114-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261127T221451Z
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.129-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261204T021637Z
 
 # Agents' shell loops mint idempotency keys with $(uuidgen); on Debian it comes
 # from uuid-runtime, not util-linux, and the build proves it prints a v4 UUID.
@@ -403,7 +417,14 @@ ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261127T221451Z
 # (`/usr/bin/time -v`), zip, iproute2 (ss, ip), netcat and net-tools, file,
 # binutils (strings, objdump, readelf), xxd, bc and patch. The last build step
 # (docker/check-default-commands.sh) proves every default command is present.
+# Chromium's Vulkan validation layer is a debugging aid Chromium loads only
+# when validation is turned on, which nothing here does; dpkg leaves it out
+# (23 MB). WebGL keeps working: headless Chromium renders through the bundled
+# SwiftShader, and headed Chromium on Xvfb through Mesa's llvmpipe, which
+# stays installed. The exclude file is removed again at the end of this step.
 RUN set -eux; \
+    printf '%s\n' 'path-exclude=/usr/lib/chromium/libVkLayer_khronos_validation.so*' \
+      > /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
     printf '%s\n' \
       "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main" \
       > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
@@ -470,6 +491,10 @@ RUN set -eux; \
         "chromium=${OPENGENI_CHROMIUM_VERSION}" \
         "chromium-common=${OPENGENI_CHROMIUM_VERSION}"; \
     rm -rf /var/lib/apt/lists/*; \
+    rm /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
+    test ! -e /usr/lib/chromium/libVkLayer_khronos_validation.so; \
+    test ! -e /usr/lib/chromium/libVkLayer_khronos_validation.so.TOC; \
+    test -f /usr/lib/chromium/libvk_swiftshader.so; \
     install -d -m 0755 /etc/opengeni; \
     printf '%s\n' /usr/lib/chromium/chromium > /etc/opengeni/browser-engine; \
     test -x /usr/lib/chromium/chromium; \
@@ -527,6 +552,9 @@ RUN set -eux; \
     # bytecode is never imported either. The plain bytecode stays: without it
     # every fresh box would compile on first use (az version 0.5 s -> 1.8 s).
     find /opt/az -name '*.pyc' \( -name '*.opt-1.pyc' -o -name '*.opt-2.pyc' -o -path '*/tests/*' -o -path '*/test/*' \) -delete; \
+    # The bundled Python's static libraries (two 10 MB copies) only link
+    # programs that embed it; az runs the shared interpreter.
+    find /opt/az -name 'libpython*.a' -delete; \
     az version; \
     # The installer leaves its apt indexes behind (about 21 MB).
     rm -rf /var/lib/apt/lists/*
@@ -687,8 +715,8 @@ ENV OPENGENI_BROWSERD_COMPUTER_BACKEND=native
 ENV OPENGENI_BROWSERD_NETWORK_ISOLATION=off
 ENV NODE_PATH=/opt/opengeni/codemode-runtime/node_modules
 
+COPY --link --from=lightpanda /out/ /
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
-COPY --from=browserd-build /out/lightpanda /usr/local/lib/opengeni/lightpanda
 COPY --from=browserd-build /out/opengeni-computer-native /usr/local/lib/opengeni/opengeni-computer-native
 COPY --from=browserd-build /out/opengeni-command-supervisor /usr/local/bin/opengeni-command-supervisor
 COPY --from=browserd-build /out/opengeni-terminal-ready.so /usr/local/lib/opengeni/opengeni-terminal-ready.so
@@ -700,8 +728,6 @@ COPY docker/desktop/opengeni-terminal-ready.sh /etc/profile.d/00-opengeni-termin
 COPY agent/native/terminal-ready/tests/test_ready.py /tmp/opengeni-terminal-ready-test.py
 RUN python3 /tmp/opengeni-terminal-ready-test.py /usr/local/lib/opengeni/opengeni-terminal-ready.so --installed \
     && rm /tmp/opengeni-terminal-ready-test.py
-COPY --from=browserd-build /out/lightpanda-LICENSE /usr/local/share/licenses/lightpanda/LICENSE
-COPY --from=browserd-build /out/lightpanda-0.3.5-source.tar.gz /usr/local/share/source/lightpanda-0.3.5.tar.gz
 COPY --from=browserd-build /out/SHA256SUMS /usr/local/share/opengeni/browserd-SHA256SUMS
 COPY docker/browserd-THIRD-PARTY-NOTICES /usr/local/share/opengeni/browserd-THIRD-PARTY-NOTICES
 COPY --from=browserd-build /out/codemode-runtime /opt/opengeni/codemode-runtime
@@ -719,7 +745,6 @@ RUN set -eux; \
                /usr/local/bin/opengeni-terminal-up /usr/local/bin/opengeni-terminal-down \
                /usr/local/bin/opengeni-browserd-up /usr/local/bin/opengeni-browserd-down \
                /usr/local/bin/opengeni-browserd \
-               /usr/local/lib/opengeni/lightpanda \
                /usr/local/lib/opengeni/opengeni-computer-native \
                /usr/local/bin/opengeni-agent; \
     opengeni-agent --version; \

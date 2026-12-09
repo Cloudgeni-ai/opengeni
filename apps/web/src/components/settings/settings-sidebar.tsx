@@ -533,7 +533,7 @@ export function SettingsShell({
   const canvasRef = useRef<HTMLElement | null>(null);
   const titleInWindowBar = windowBarRowActive({ platform: desktopPlatform, mobile: narrow });
   const windowBarRow = useWindowBarRow(canvasRef, titleInWindowBar);
-  // "Organization settings › People": which settings the page belongs to, by
+  // "Organization settings › Members": which settings the page belongs to, by
   // the scope's kind (its name is in the rail's picker).
   // The crumb opens that settings' first page.
   const navigate = useNavigate();

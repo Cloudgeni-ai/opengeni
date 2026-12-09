@@ -7,6 +7,7 @@ import {
   SessionUsageLimitUnavailableError,
   sumUsageQuantity,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE, isAccountDenied } from "@opengeni/db/account-denial";
 import {
   configuredStaticUsageLimits,
   resolveTurnExecutionPolicyV1,
@@ -543,6 +544,9 @@ export async function ensureRunAllowed(
   if (ownSubscription && connectedSubscriptionsRefusedForOrigin(settings, billingOrigin)) {
     throw new TurnAdmissionRefusedError(SUBSCRIPTION_API_UNAVAILABLE_MESSAGE);
   }
+  // A denied organization runs no agent work, whatever started the turn and
+  // whoever pays for it. The read fails open and is cached briefly.
+  const denied = isAccountDenied(db, accountId);
   // Receipts this process still holds are written before any admission read.
   if (sessionId) await flushHeldSessionUsageReceiptsBeforeAdmission(db, sessionId);
   // The checks below are independent reads, each in its own transaction, and
@@ -572,6 +576,7 @@ export async function ensureRunAllowed(
     }),
     ensureStaticUsageLimits(settings, db, workspaceId, countsTowardTokenCap),
   ]);
+  if (await denied) throw new TurnAdmissionRefusedError(ACCOUNT_DENIED_MESSAGE);
   if (sessionLimit.status === "rejected") throw sessionLimit.reason;
   if (funding.status === "rejected") throw funding.reason;
   if (allowance.status === "rejected") throw allowance.reason;

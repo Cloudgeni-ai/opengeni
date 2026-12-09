@@ -48,6 +48,9 @@ const REVIEWED_ROUTINE_SOURCE_PATCH_SHA256 = new Set([
   // 1695 statement 2: patch admit_scheduled_agent_run_execution's turn reads;
   // its drift anchors quote the routine's old queries.
   "a7e4c03214a50052b18a228e8116974181856870fdac4194267e39b33a5eeaba",
+  // 1867 statement 1: qualify type and table names in owner routine bodies
+  // read from pg_get_functiondef; the table names are replacement text.
+  "628a3c7206bbd3e2be610eb5f7f9bb82083f003df021bad6a101afd1afe5944a",
 ]);
 
 export type BackfillFinding = {

@@ -456,6 +456,13 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // the request's span budget dropped, and a query's returned row count.
   "opengeni.child_spans_dropped",
   "db.response.returned_rows",
+  // Statement summary on database transaction and savepoint spans (packages/db
+  // database-spans.ts): counts and milliseconds only.
+  "opengeni.db.statements",
+  "opengeni.db.statements_duration_ms",
+  "opengeni.db.slowest_statement_duration_ms",
+  "opengeni.db.first_statement_delay_ms",
+  "opengeni.db.statement_spans_dropped",
   "error.type",
   "error.status_code",
   "method",
@@ -546,6 +553,14 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["callerCorrelationId", /^turn_[0-9a-f]{32}$/],
   ["callerCredentialKey", /^cred_[0-9a-f]{32}$/],
   ["callerAgent", /^[A-Za-z][A-Za-z0-9._-]{0,47}(?:\/[0-9A-Za-z][0-9A-Za-z.+_-]{0,31})?$/],
+  // A request's delegated bearer (apps/api delegatedRequestLogAttributes): its
+  // signed principal kind, which Opengeni minter's subject prefix it carries,
+  // its envelope, and which delegation secret verified it (current or one
+  // being retired). Closed values only. Log only, never a metric label.
+  ["delegatedPrincipalKind", /^(?:human_session|agent_attempt|service)$/],
+  ["delegatedMintedBy", /^(?:worker|sandbox|site|service|user|other)$/],
+  ["delegatedEnvelope", /^(?:standard|service_initiator|developer_setup)$/],
+  ["delegatedKey", /^(?:current|previous|none)$/],
   // Which target a refused request named (apps/api rejectedTargetLogAttributes):
   // domain-separated hashes of the request path and of its workspace id, so
   // one target refused many times can be told from many targets. Never the
@@ -580,6 +595,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["db.operation.name", /^[A-Z]{2,16}$/],
   ["db.collection.name", /^[a-z_][a-z0-9_]{0,62}$/],
   ["db.response.status_code", /^[0-9A-Z]{5}$/],
+  // The slowest statement of a transaction or savepoint, by the same shape:
+  // its leading keyword and optional first table or routine name.
+  ["opengeni.db.slowest_statement", /^[A-Z]{2,16}(?: [a-z_][a-z0-9_]{0,62})?$/],
   // Instrumented clients (client-spans.ts): a code-chosen client name and the
   // method called on it.
   ["opengeni.client", /^[a-z][a-z0-9_]{0,31}$/],
@@ -614,6 +632,9 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["recordingKey", /^rec_[0-9a-f]{32}$/],
   ["recordingTimingSource", /^(?:client|capture_timestamp)$/],
   ["recordingProviderRegion", /^[a-z0-9][a-z0-9-]{0,63}$/],
+  // A dictation's microphone as its client saw it up to Stop: `silent` when
+  // it sent no sound at all, so an empty transcript can be told apart.
+  ["recordingMicrophone", /^(?:silent|sound)$/],
 ]);
 
 const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
@@ -632,6 +653,12 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcribeWallSeconds",
   "segmentWallSeconds",
   "finishWallSeconds",
+  // How much a completed transcript holds (never its words), so an empty one
+  // stands out, and how long refused audio was against what it declared.
+  "transcriptSegments",
+  "transcriptCharacters",
+  "audioMeasuredMilliseconds",
+  "audioDeclaredMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
@@ -937,14 +964,70 @@ export const FULL_HEAP_WALK_DEFAULT_METRICS = [
   "nodejs_heap_space_size_available_bytes",
 ] as const;
 
-export function dropFullHeapWalkMetrics(
+/**
+ * Default metrics Bun cannot measure. Bun implements
+ * `process._getActiveHandles()`, `process._getActiveRequests()` and
+ * `process.getActiveResourcesInfo()` as empty lists, so the handle, request
+ * and resource gauges read a constant 0 however many sockets, timers and
+ * requests are live, and `process.memoryUsage().heapTotal`, which the heap
+ * total gauge reads, is about a megabyte while the heap holds hundreds. A
+ * constant that looks like a measurement is worse than no series. The real
+ * heap stays available from `nodejs_heap_size_used_bytes`.
+ */
+export const BUN_UNMEASURED_DEFAULT_METRICS = [
+  "nodejs_active_handles",
+  "nodejs_active_handles_total",
+  "nodejs_active_requests",
+  "nodejs_active_requests_total",
+  "nodejs_active_resources",
+  "nodejs_active_resources_total",
+  "nodejs_heap_size_total_bytes",
+] as const;
+
+/**
+ * The default heap series kept on Bun. prom-client sets them only from the
+ * `collect` of `nodejs_heap_size_total_bytes`, so once that gauge is dropped
+ * they would read their initial 0 forever; each is replaced by a gauge of the
+ * same name and help that reads its own value.
+ */
+const KEPT_DEFAULT_HEAP_SERIES = [
+  {
+    name: "nodejs_heap_size_used_bytes",
+    help: "Process heap size used from Node.js in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.heapUsed,
+  },
+  {
+    name: "nodejs_external_memory_bytes",
+    help: "Node.js external memory size in bytes.",
+    read: (usage: NodeJS.MemoryUsage) => usage.external,
+  },
+] as const;
+
+/** Remove the default metrics that are costly or meaningless on Bun. */
+export function dropBunUnsuitableDefaultMetrics(
   registry: Registry,
   prefix: string,
   runtime: { bun?: string | undefined } = process.versions,
 ): void {
   if (!runtime.bun) return;
-  for (const name of FULL_HEAP_WALK_DEFAULT_METRICS) {
+  for (const name of [...FULL_HEAP_WALK_DEFAULT_METRICS, ...BUN_UNMEASURED_DEFAULT_METRICS]) {
     registry.removeSingleMetric(`${prefix}${name}`);
+  }
+  for (const { name, help, read } of KEPT_DEFAULT_HEAP_SERIES) {
+    const fullName = `${prefix}${name}`;
+    if (!registry.getSingleMetric(fullName)) continue;
+    registry.removeSingleMetric(fullName);
+    registry.registerMetric(
+      new Gauge({
+        name: fullName,
+        help,
+        registers: [],
+        collect() {
+          const value = read(process.memoryUsage());
+          if (Number.isFinite(value)) this.set(value);
+        },
+      }),
+    );
   }
 }
 
@@ -1013,7 +1096,7 @@ export class Observability {
     });
     if (settings.observabilityMetricsEnabled) {
       collectDefaultMetrics({ register: this.registry, prefix: "opengeni_" });
-      dropFullHeapWalkMetrics(this.registry, "opengeni_");
+      dropBunUnsuitableDefaultMetrics(this.registry, "opengeni_");
       this.setGauge({
         name: "opengeni_build_info",
         help: "Opengeni build information.",
@@ -2461,14 +2544,18 @@ const MANAGED_EMAIL_KINDS = new Set([
 ]);
 const MANAGED_EMAIL_ERROR_CLASS_PATTERN = /^[a-z0-9_-]{1,64}$/;
 const MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+// The SMTP transport's own Message-ID: a digest of the delivery key at the
+// deployment's sender domain, never a recipient or provider-supplied value.
+const MANAGED_EMAIL_MESSAGE_ID_PATTERN = /^<og\.[0-9a-f]{40}@[a-z0-9.-]{1,253}>$/;
 const MANAGED_EMAIL_SENDER_DOMAIN_PATTERN =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes): Attributes {
   if (attributes.errorClass !== "ManagedEmailDeliveryError") return {};
   // The delivery's bounded outcome, the provider's identifier-shaped error name
-  // (its HTTP status travels as `status`) and the deployment's own sender
-  // domain. Recipients, bodies, links and provider message text never cross.
+  // (its HTTP status or SMTP reply code travels as `status`), the deployment's
+  // own sender domain and the SMTP transport's own digest-shaped Message-ID.
+  // Recipients, bodies, links and provider message text never cross.
   const {
     deliveryOutcome,
     deliveryErrorClass,
@@ -2476,6 +2563,7 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
     emailProvider,
     providerErrorName,
     senderDomain,
+    emailMessageId,
     builtInSender,
   } = attributes;
   return {
@@ -2487,13 +2575,21 @@ function projectManagedEmailDeliveryDiagnosticAttributes(attributes: Attributes)
       ? { deliveryErrorClass }
       : {}),
     ...(typeof emailKind === "string" && MANAGED_EMAIL_KINDS.has(emailKind) ? { emailKind } : {}),
-    ...(emailProvider === "resend" || emailProvider === "none" ? { emailProvider } : {}),
+    ...(emailProvider === "resend" ||
+    emailProvider === "ses" ||
+    emailProvider === "smtp" ||
+    emailProvider === "none"
+      ? { emailProvider }
+      : {}),
     ...(typeof providerErrorName === "string" &&
     MANAGED_EMAIL_PROVIDER_ERROR_NAME_PATTERN.test(providerErrorName)
       ? { providerErrorName }
       : {}),
     ...(typeof senderDomain === "string" && MANAGED_EMAIL_SENDER_DOMAIN_PATTERN.test(senderDomain)
       ? { senderDomain }
+      : {}),
+    ...(typeof emailMessageId === "string" && MANAGED_EMAIL_MESSAGE_ID_PATTERN.test(emailMessageId)
+      ? { emailMessageId }
       : {}),
     ...(typeof builtInSender === "boolean" ? { builtInSender } : {}),
   };

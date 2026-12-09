@@ -173,6 +173,7 @@ import {
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell, warmDesktopPages } from "@opengeni/react/app/lib/desktop";
+import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
 import type { AgentTriggerStart } from "./components/schedules/schedule-form-page";
@@ -1404,7 +1405,7 @@ const workspaceOrganizationRoute = createRoute({
     checkoutSession?: string;
     section?: OrganizationAdminSection;
     account?: string;
-    view?: ModelsView | OrganizationView | DeveloperView | ConnectorView;
+    view?: ModelsView | OrganizationView | DeveloperView | ConnectorView | "credits";
     person?: string;
     invitation?: string;
     workspace?: string;
@@ -1472,7 +1473,10 @@ const workspaceOrganizationRoute = createRoute({
       ...(section === "insights"
         ? Object.fromEntries(
             INSIGHTS_SEARCH_KEYS.flatMap((key) =>
-              key !== "view" && typeof search[key] === "string" ? [[key, search[key]]] : [],
+              // Organization usage has one extra view: where credits went.
+              (key !== "view" || search[key] === "credits") && typeof search[key] === "string"
+                ? [[key, search[key]]]
+                : [],
             ),
           )
         : {}),
@@ -1623,6 +1627,15 @@ const router = createRouter({
   ...routerErrorOptions(() => appRoutePattern()),
 });
 installDesktopShell((path) => router.history.push(path));
+// A link from an app (Site) to one of this app's pages opens in place, like
+// the app's own links. The phone app's views leave the page instead, so the
+// phone app opens it on its own screen.
+configureAppLinks({
+  open: (path) => {
+    if (window.location.pathname.startsWith("/native-view/")) window.location.assign(path);
+    else router.history.push(path);
+  },
+});
 // The screens the person moved through go with their next feedback report.
 router.history.subscribe(({ location }) => recordFeedbackNavigation(location.pathname));
 warmDesktopPages([
@@ -1881,10 +1894,24 @@ function AutomationNew() {
   );
 }
 
-/** Add trigger's note and chat choice from history state, when well formed. */
+/** Add trigger's note, chat choice and repositories from history state, when well formed. */
 function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { note, chat } = value as { note?: unknown; chat?: unknown };
+  const { note, chat, repositories } = value as {
+    note?: unknown;
+    chat?: unknown;
+    repositories?: unknown;
+  };
+  const names = Array.isArray(repositories)
+    ? [
+        ...new Set(
+          repositories.filter(
+            (name): name is string =>
+              typeof name === "string" && /^[^\s/]+\/[^\s/]+$/u.test(name) && name.length <= 200,
+          ),
+        ),
+      ]
+    : [];
   const mode = (chat as { mode?: unknown } | null | undefined)?.mode;
   const sessionId = (chat as { sessionId?: unknown } | null | undefined)?.sessionId;
   return {
@@ -1894,6 +1921,7 @@ function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
       : mode === "existing_session" && typeof sessionId === "string"
         ? { chat: { mode, sessionId } }
         : {}),
+    ...(names.length > 0 ? { repositories: names } : {}),
   };
 }
 
@@ -2224,7 +2252,7 @@ function NativeEditableArtifactView() {
   const params = nativeEditableArtifactViewRoute.useParams();
   return (
     <div className="h-dvh w-dvw overflow-hidden bg-og-bg">
-      <LazyEditableArtifactRoute {...params} embedded />
+      <LazyEditableArtifactRoute {...params} embedded presentationDisplay="slides" />
     </div>
   );
 }

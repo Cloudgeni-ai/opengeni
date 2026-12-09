@@ -7,7 +7,10 @@ import {
   MCP_TOOL_CALL_OUTCOMES,
 } from "@opengeni/runtime";
 import { testSettings } from "@opengeni/testing/settings";
-import { runtimeMetricsHooksForObservability } from "../src/observability-metrics";
+import {
+  initializeWorkerOutcomeMetrics,
+  runtimeMetricsHooksForObservability,
+} from "../src/observability-metrics";
 
 test("every model and MCP call exports measured spans under the physical attempt", async () => {
   const bodies: any[] = [];
@@ -108,4 +111,73 @@ test("MCP lifecycle metrics expose only bounded structural dimensions", async ()
     }
   }
   expect(metrics).not.toMatch(/server(_id)?=|tool(_name)?=|workspace(_id)?=|session(_id)?=/);
+});
+
+test("MCP metrics label who runs the server with a closed two-value origin", async () => {
+  const observability = createObservability(testSettings(), { component: "worker" });
+  const hooks = runtimeMetricsHooksForObservability(observability);
+  const lifecycle = { phase: "connect", policy: "strict", outcome: "failed" } as const;
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "customer" });
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "platform" });
+  // An older runtime sends no origin; that is ours.
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1 });
+  // An unexpected value can never become a new series.
+  hooks.onMcpLifecycle?.({ ...lifecycle, durationSeconds: 1, origin: "acme" as never });
+  hooks.onMcpToolCall?.({ outcome: "success", tool: "x", durationSeconds: 1, origin: "customer" });
+  hooks.onMcpToolCall?.({ outcome: "success", tool: "x", durationSeconds: 1 });
+
+  const metrics = await observability.prometheusMetrics();
+  const series = (name: string, origin: string) =>
+    metrics
+      .split("\n")
+      .filter((line) => line.startsWith(`${name}{`) && line.includes(`origin="${origin}"`));
+  expect(series("opengeni_mcp_lifecycle_operations_total", "customer")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(series("opengeni_mcp_lifecycle_operations_total", "platform")).toEqual([
+    expect.stringMatching(/ 3$/),
+  ]);
+  expect(series("opengeni_mcp_tool_calls_total", "customer")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(series("opengeni_mcp_tool_calls_total", "platform")).toEqual([
+    expect.stringMatching(/ 1$/),
+  ]);
+  expect(
+    series("opengeni_mcp_lifecycle_operation_duration_seconds_count", "customer"),
+  ).toHaveLength(1);
+  expect(series("opengeni_mcp_tool_call_duration_seconds_count", "customer")).toHaveLength(1);
+  expect(metrics).not.toContain("acme");
+  const origins = new Set(
+    [...metrics.matchAll(/opengeni_mcp_[a-z_]+\{[^}]*origin="([^"]*)"/g)].map((match) => match[1]),
+  );
+  expect([...origins].sort()).toEqual(["customer", "platform"]);
+});
+
+test("alerted MCP series exist at zero per origin from worker start", async () => {
+  // Otherwise the first failure on a fresh worker starts a new series at 1,
+  // which increase() never counts, and an alert misses it.
+  const observability = createObservability(testSettings(), { component: "worker" });
+  initializeWorkerOutcomeMetrics(observability);
+  const metrics = await observability.prometheusMetrics();
+  for (const origin of ["platform", "customer"]) {
+    expect(metrics).toMatch(
+      new RegExp(
+        `opengeni_mcp_tool_calls_total\\{(?=[^}]*outcome="outcome_uncertain")(?=[^}]*tool="external")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+      ),
+    );
+    for (const policy of MCP_LIFECYCLE_POLICIES) {
+      for (const outcome of MCP_LIFECYCLE_OUTCOMES)
+        expect(metrics).toMatch(
+          new RegExp(
+            `opengeni_mcp_lifecycle_operations_total\\{(?=[^}]*phase="connect")(?=[^}]*policy="${policy}")(?=[^}]*outcome="${outcome}")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+          ),
+        );
+      expect(metrics).toMatch(
+        new RegExp(
+          `opengeni_mcp_lifecycle_operations_total\\{(?=[^}]*phase="close")(?=[^}]*policy="${policy}")(?=[^}]*outcome="failed")(?=[^}]*origin="${origin}")[^}]*\\} 0\\b`,
+        ),
+      );
+    }
+  }
 });

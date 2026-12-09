@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { run, type Model } from "@openai/agents-core";
-import { withWorkspaceGatewayCredential, type Settings } from "@opengeni/config";
+import {
+  withWorkspaceGatewayCredential,
+  workspaceCreditSwitchAllows,
+  type Settings,
+} from "@opengeni/config";
 import * as db from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
 import { buildOpenGeniAgent, prepareAgentTools, type BuildAgentOptions } from "@opengeni/runtime";
@@ -304,9 +308,27 @@ describe("credit-funded image generation tool selection", () => {
   test("a workspace that turned Opengeni credits off is not offered credit-funded images", async () => {
     const { imageGeneration } = await creditTurnImageGeneration({
       settings: billed,
-      workspaceCreditModelsAllowed: false,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(
+        { billingMode: "stripe", usageLimitsMode: "none" },
+        false,
+      ),
     });
     expect(imageGeneration).toBeUndefined();
+  });
+
+  test("a deployment that bills no credits ignores a saved credits-off switch for images", async () => {
+    // The settings page hides the switch there, so it must not keep blocking
+    // the deployment-funded image tool.
+    const unbilled = {
+      billingMode: "disabled",
+      usageLimitsMode: "none",
+      vercelAiGatewayApiKey: MANAGED_KEY,
+    } as const;
+    const { imageGeneration } = await creditTurnImageGeneration({
+      settings: unbilled,
+      workspaceCreditModelsAllowed: workspaceCreditSwitchAllows(unbilled, false),
+    });
+    expect(imageGeneration?.kind).toBe("provider_adapter");
   });
 
   test("a billed deployment without a priced image model offers no image tool", async () => {

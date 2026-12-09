@@ -14,6 +14,9 @@ import {
   maintainWorkspaceAllowances,
   pruneOrganizationWebhookDeliveries,
   pruneWorkspaceWebhookDeliveries,
+  QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDueInMs,
+  sessionListChangesFor,
   settleOrganizationWebhookDelivery,
   settleWorkspaceWebhookDelivery,
   type ClaimedWorkspaceWebhookDelivery,
@@ -22,12 +25,24 @@ import {
 import { pinnedFetch } from "@opengeni/network";
 import type { Observability } from "@opengeni/observability";
 import { recordSessionUsageLimitEvent } from "@opengeni/core";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 export const WORKSPACE_WEBHOOK_DISPATCH_BATCH_SIZE = 32;
 const CLAIM_SECONDS = 60;
 const POLL_INTERVAL_MS = 2_000;
+/**
+ * The longest an idle pump waits while it hears hints. Every write that makes
+ * a delivery or usage maintenance due hints with its due time; only a claim
+ * left by a crashed replica waits for this.
+ */
+const IDLE_MAX_MS = 60_000;
+/** The shortest gap between hint-driven passes, plus up to `WAKE_JITTER_MS` at random. */
+export const WAKE_GAP_MS = 500;
+export const WAKE_JITTER_MS = 250;
 const DELIVERY_TIMEOUT_MS = 10_000;
-const PRUNE_EVERY_TICKS = 300;
+const PRUNE_EVERY_MS = 10 * 60_000;
+/** Full batches drained back to back in one pass before yielding. */
+const MAX_BATCHES_PER_PASS = 10;
 
 export type WorkspaceWebhookDispatchDeps = {
   db: Database;
@@ -37,7 +52,13 @@ export type WorkspaceWebhookDispatchDeps = {
   fetch?: typeof pinnedFetch;
 };
 
-export type WorkspaceWebhookBatchResult = { claimed: number; delivered: number; failed: number };
+export type WorkspaceWebhookBatchResult = {
+  claimed: number;
+  delivered: number;
+  failed: number;
+  /** Usage maintenance items this pass worked on; more may be due at once. */
+  maintained?: number;
+};
 
 function errorText(error: unknown): string {
   if (error instanceof Error) {
@@ -105,7 +126,7 @@ async function deliverOne(
  * never blocks webhook delivery. The same pass discloses lost single-call
  * custody markers as unpriced so a crashed process cannot block a task forever.
  */
-async function importLegacySessionUsage(deps: WorkspaceWebhookDispatchDeps): Promise<void> {
+async function importLegacySessionUsage(deps: WorkspaceWebhookDispatchDeps): Promise<number> {
   const sink = deps.observability?.incrementCounter ? deps.observability : null;
   const metrics = sink as Pick<Observability, "incrementCounter"> | null;
   try {
@@ -119,9 +140,11 @@ async function importLegacySessionUsage(deps: WorkspaceWebhookDispatchDeps): Pro
         sqlstates: JSON.stringify(result.errors),
       });
     }
+    return result.processed + result.failed + result.resolvedLost;
   } catch (error) {
     recordSessionUsageLimitEvent(metrics, "import", "import_failed");
     deps.observability?.warn("Session usage limit import failed", { error: errorText(error) });
+    return 0;
   }
 }
 
@@ -132,12 +155,12 @@ export async function drainWorkspaceWebhookDeliveries(
   // Usage-limit maintenance contains its own failures, so it runs first: a
   // failing allowance pass cannot keep lost custody markers (and the tasks
   // they park) unresolved.
-  await importLegacySessionUsage(deps);
+  const imported = await importLegacySessionUsage(deps);
   // Allowance rollover/expiry does not depend on webhook secrets, usage
   // readers, inference or having any pending delivery.
-  await maintainWorkspaceAllowances(deps.db);
+  const maintained = imported + (await maintainWorkspaceAllowances(deps.db));
   const key = environmentsEncryptionKeyBytes(deps.settings);
-  if (!key) return { claimed: 0, delivered: 0, failed: 0 };
+  if (!key) return { claimed: 0, delivered: 0, failed: 0, maintained };
   const claimId = randomUUID();
   const claims = await claimWorkspaceWebhookDeliveries(deps.db, {
     claimId,
@@ -171,55 +194,75 @@ export async function drainWorkspaceWebhookDeliveries(
     claimed: claims.length + organizationClaims.length,
     delivered: outcomes.filter((outcome) => outcome === "delivered").length,
     failed: outcomes.filter((outcome) => outcome === "failed").length,
+    maintained,
   };
 }
 
 /**
  * One non-overlapping loop per API replica. PostgreSQL claims coordinate
- * replicas; a crash only delays a delivery until its claim expires.
+ * replicas; a crash only delays a delivery until its claim expires. It claims
+ * every 2 s while it finds work; when idle it waits for the database's hint
+ * that a delivery or usage maintenance came due (migration 1714), and claims
+ * every 2 s while hints can't be heard (see `startWakeablePump`).
  */
 export function startWorkspaceWebhookDispatchPump(
   deps: WorkspaceWebhookDispatchDeps,
   options: {
     intervalMs?: number;
+    idleMaxMs?: number;
     drain?: (deps: WorkspaceWebhookDispatchDeps) => Promise<WorkspaceWebhookBatchResult>;
   } = {},
 ): () => Promise<void> {
   const intervalMs = Math.max(100, options.intervalMs ?? POLL_INTERVAL_MS);
   const drain = options.drain ?? drainWorkspaceWebhookDeliveries;
+  let prunedAt = Date.now();
   let stopped = false;
-  let running: Promise<void> | undefined;
-  let ticks = 0;
-
-  const tick = (): void => {
-    if (stopped || running) return;
-    ticks += 1;
-    // A full batch means a backlog: drain it now instead of one batch per interval.
-    let backlog = false;
-    running = (async () => {
-      const result = await drain(deps);
-      backlog = result.claimed >= WORKSPACE_WEBHOOK_DISPATCH_BATCH_SIZE;
-      if (result.claimed > 0) deps.observability?.info("Workspace webhook batch settled", result);
-      if (ticks % PRUNE_EVERY_TICKS === 0) {
-        await pruneWorkspaceWebhookDeliveries(deps.db);
-        await pruneOrganizationWebhookDeliveries(deps.db);
-      }
-    })()
-      .catch((error: unknown) => {
+  const stop = startWakeablePump({
+    name: "workspace_webhook",
+    queues: ["workspace_webhook", "usage_maintenance"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs,
+    idleMaxMs: options.idleMaxMs ?? IDLE_MAX_MS,
+    // Every replica hears every delivery's hint and races the same claim:
+    // under steady traffic each claims at most about every 0.5-0.75 s
+    // (still sooner than the old 2 s), while a delivery after a quiet spell
+    // is claimed at once.
+    minWakeGapMs: WAKE_GAP_MS,
+    wakeJitterMs: WAKE_JITTER_MS,
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "workspace_webhook"),
+    observability: deps.observability,
+    // Many retries coming due claim no more often than the fixed interval did.
+    dueGapMs: intervalMs,
+    hintsReady: queueWakeTriggersReady(deps.db, [
+      ...QUEUE_DUE_WAKE_TRIGGERS.workspace_webhook,
+      ...QUEUE_DUE_WAKE_TRIGGERS.usage_maintenance,
+    ]),
+    pass: async () => {
+      try {
+        let worked = 0;
+        // A full batch means a backlog: drain it now instead of one batch per interval.
+        for (let batch = 0; batch < MAX_BATCHES_PER_PASS; batch += 1) {
+          if (stopped) break;
+          const result = await drain(deps);
+          worked += result.claimed + (result.maintained ?? 0);
+          if (result.claimed > 0)
+            deps.observability?.info("Workspace webhook batch settled", result);
+          if (result.claimed < WORKSPACE_WEBHOOK_DISPATCH_BATCH_SIZE) break;
+        }
+        if (!stopped && Date.now() - prunedAt >= PRUNE_EVERY_MS) {
+          prunedAt = Date.now();
+          await pruneWorkspaceWebhookDeliveries(deps.db);
+          await pruneOrganizationWebhookDeliveries(deps.db);
+        }
+        return worked > 0;
+      } catch (error) {
         deps.observability?.error("Workspace webhook dispatch failed", { error: errorText(error) });
-      })
-      .finally(() => {
-        running = undefined;
-        if (backlog && !stopped) queueMicrotask(tick);
-      });
-  };
-
-  const timer = setInterval(tick, intervalMs);
-  queueMicrotask(tick);
-
+        return "failed";
+      }
+    },
+  });
   return async () => {
     stopped = true;
-    clearInterval(timer);
-    await running;
+    await stop();
   };
 }

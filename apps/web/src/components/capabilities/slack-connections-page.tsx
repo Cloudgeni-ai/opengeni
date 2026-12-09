@@ -4,7 +4,10 @@ import { toast } from "sonner";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { clearSlackInstallResult, slackInstallFeedback } from "@/lib/slack-install-feedback";
+import { slackAppSetupNotice } from "@/lib/slack-app-setup";
 import { userErrorText } from "@opengeni/react/ui/api-error";
+import { copyText } from "@opengeni/react/ui/copy-field";
+import type { OpenGeniSlackAppSetup } from "@opengeni/sdk";
 import { openGeniSlackBotConnections, openGeniSlackBotUiMetadata } from "@/lib/slack-bot";
 import {
   personalSlackCapability,
@@ -111,6 +114,46 @@ export function SlackConnectionsPage(props: {
     props.workspaceId,
     "capabilities:manage",
   );
+  // A self-hosted install without a Slack app offers its admins "Create Slack
+  // app" instead of an Add that can only say Slack isn't set up.
+  const [appSetup, setAppSetup] = useState<OpenGeniSlackAppSetup | null>(null);
+  const [appSetupStarted, setAppSetupStarted] = useState(false);
+  useEffect(() => {
+    setAppSetup(null);
+    setAppSetupStarted(false);
+    if (!canInstallBot) return;
+    let live = true;
+    void Promise.resolve()
+      .then(() => client.getOpenGeniSlackAppSetup(props.workspaceId))
+      .then((result) => {
+        if (live && result.open && result.createUrl) setAppSetup(result);
+      })
+      .catch(() => {
+        /* Without it the page keeps the ordinary Add Slack workspace. */
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, props.workspaceId, canInstallBot]);
+  const appSetupNotice = appSetup
+    ? slackAppSetupNotice(appSetup.missingSettings, appSetupStarted)
+    : null;
+  function createSlackApp() {
+    if (!appSetup?.createUrl) return;
+    window.open(appSetup.createUrl, "_blank", "noopener,noreferrer");
+    setAppSetupStarted(true);
+  }
+  function copySlackAppManifest() {
+    if (!appSetup?.manifest) return;
+    void copyText(appSetup.manifest).then((copied) => {
+      if (!copied) {
+        toast.error("Couldn't copy the manifest");
+        return;
+      }
+      toast.success("Manifest copied");
+      setAppSetupStarted(true);
+    });
+  }
   const personal = hostedSlackConnections(props.connections ?? []).filter(
     (row) => row.subjectId === accessContext.subjectId && row.status !== "revoked",
   );
@@ -251,13 +294,30 @@ export function SlackConnectionsPage(props: {
             title="Opengeni bot"
             description="Posts as Opengeni and responds to you in Slack."
             action={
-              canInstallBot ? (
+              appSetup ? (
+                <Button size="sm" variant="outline" onClick={createSlackApp}>
+                  Create Slack app
+                </Button>
+              ) : canInstallBot ? (
                 <Button size="sm" variant="outline" onClick={() => connect("slack-bot")}>
                   Add Slack workspace
                 </Button>
               ) : undefined
             }
           >
+            {appSetupNotice ? (
+              <Notice
+                tone={appSetupNotice.tone}
+                title={appSetupNotice.title}
+                action={
+                  <Button variant="ghost" size="sm" onClick={copySlackAppManifest}>
+                    Copy manifest
+                  </Button>
+                }
+              >
+                {appSetupNotice.description}
+              </Notice>
+            ) : null}
             <RowList
               label="Slack bot workspaces"
               flush
@@ -304,7 +364,7 @@ export function SlackConnectionsPage(props: {
                 );
               })}
             </RowList>
-            {!bots.length && props.connections !== null && !discovery.loading ? (
+            {!bots.length && props.connections !== null && !discovery.loading && !appSetupNotice ? (
               <p className="text-sm text-fg-muted">No Slack workspaces connected.</p>
             ) : null}
           </DetailSection>

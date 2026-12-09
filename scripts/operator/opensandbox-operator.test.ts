@@ -431,7 +431,27 @@ describe("OpenSandbox operator harnesses", () => {
 
     expect(script.match(/sha256sum -c - >&2/g)).toHaveLength(5);
     expect(script).toContain('helm lint "$chart_dir" >&2');
+    expect(script).toContain('helm package "$chart_dir" --destination "$out_dir" >&2');
     expect(script.trimEnd()).toEndWith("printf '%s\\n' \"$chart_archive\"");
+  });
+
+  test("chart preparation pins chart file contents, not tar/gzip bytes", async () => {
+    const script = await readFile(resolve(import.meta.dir, "prepare-opensandbox-chart.sh"), "utf8");
+    const lock = await readFile(
+      resolve(import.meta.dir, "../../deploy/stacks/opensandbox-source.lock"),
+      "utf8",
+    );
+    // Archive bytes and modes vary with the local tar, gzip and umask, so a
+    // packaged-archive hash did not reproduce on other machines.
+    expect(script).not.toContain("OPENSANDBOX_PACKAGED_CHART_SHA256");
+    expect(lock).not.toContain("OPENSANDBOX_PACKAGED_CHART_SHA256");
+    expect(lock).toMatch(/^OPENSANDBOX_CHART_FILES_SHA256=[0-9a-f]{64}$/m);
+    expect(script).toContain(
+      'printf \'%s  %s\\n\' "$OPENSANDBOX_CHART_FILES_SHA256" "$chart_manifest" | sha256sum -c - >&2',
+    );
+    expect(script).toContain(
+      "find opensandbox -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum",
+    );
   });
 
   test("post-renderer pins the ingress digest alongside controller and server", async () => {

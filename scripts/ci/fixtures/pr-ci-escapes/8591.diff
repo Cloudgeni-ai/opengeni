@@ -1,0 +1,341 @@
+diff --git a/.changeset/agent-token-organization-powers.md b/.changeset/agent-token-organization-powers.md
+new file mode 100644
+index 0000000000..2863687724
+--- /dev/null
++++ b/.changeset/agent-token-organization-powers.md
+@@ -0,0 +1,6 @@
++---
++"@opengeni/core": patch
++"@opengeni/db": patch
++---
++
++An agent's token never exercises an organization power beyond what the one who started its turn holds in the organization right now. When a token carries `account:read`, `account:admin`, `workspace:create`, `billing:read`, `billing:manage`, `api_keys:manage`, `members:manage` or `usage_allowances:manage`, each counts at the organization only if the live turn's initiator holds it literally or holds `account:admin`; otherwise organization routes answer 403, saying that whoever started the turn doesn't hold it. So an agent in a chat started by a Workspace admin who isn't the owner can no longer list, revoke or mint the organization's keys, change billing or manage members, even if the chat carries those permissions. The owner's agents are unchanged, and workspace-level `api_keys:manage` and `members:manage` still work in the agent's own workspace. A token whose turn has ended, or whose turn was started by a key, for an external user, or under a service name a key caller asserted, holds no organization power: key-started turns are recorded like asserted service names, so neither is read as an identity. A child chat keeps a power from its parent only while the token creating it still carries it literally; one that omits its permissions inherits without it. Local and configured access are unchanged. Recorded as a security exception in docs/design/api-compatibility-policy.md#exception-log.
+diff --git a/apps/api/src/routes/api-keys.ts b/apps/api/src/routes/api-keys.ts
+index 1c97dc6392..38786d9de7 100644
+--- a/apps/api/src/routes/api-keys.ts
++++ b/apps/api/src/routes/api-keys.ts
+@@ -59 +59 @@ import {
+-  MissingPermissionRefusal,
++  organizationPermissionRefusal,
+@@ -352 +352 @@ function requireAccountPermission(
+-    throw new MissingPermissionRefusal(permission);
++    throw organizationPermissionRefusal(context, permission);
+diff --git a/apps/api/src/routes/billing.ts b/apps/api/src/routes/billing.ts
+index af230b02e7..dcb95189c9 100644
+--- a/apps/api/src/routes/billing.ts
++++ b/apps/api/src/routes/billing.ts
+@@ -58 +58 @@ import { and, eq, sql } from "drizzle-orm";
+-import { requireAccessContext, MissingPermissionRefusal } from "@opengeni/core";
++import { requireAccessContext, organizationPermissionRefusal } from "@opengeni/core";
+@@ -1430 +1430 @@ export function requireSelectedAccount(
+-    throw new MissingPermissionRefusal(permission);
++    throw organizationPermissionRefusal(context, permission);
+diff --git a/apps/api/src/routes/workspaces.ts b/apps/api/src/routes/workspaces.ts
+index d3741aa77f..b0f764296c 100644
+--- a/apps/api/src/routes/workspaces.ts
++++ b/apps/api/src/routes/workspaces.ts
+@@ -14 +14 @@ import {
+-  MissingPermissionRefusal,
++  organizationPermissionRefusal,
+@@ -2196 +2196 @@ function requireAccountPermission(
+-    throw new MissingPermissionRefusal(permission);
++    throw organizationPermissionRefusal(context, permission);
+diff --git a/docs/design/api-compatibility-policy.md b/docs/design/api-compatibility-policy.md
+index 262db1d930..4edfab7530 100644
+--- a/docs/design/api-compatibility-policy.md
++++ b/docs/design/api-compatibility-policy.md
+@@ -310,0 +311 @@ policy and are history; they are not precedents for new exceptions.
++| 2026-12-07 | PR8591: organization routes (keys, billing, members, workspace creation, organization administration) answer 403 to an agent's token for any organization power the person who started its turn doesn't hold at the organization (or through `account:admin`), and to a token whose turn has ended or was started by a key, for an external user, or under a service name a key caller asserted (key-started turns are recorded like asserted names, so neither is read as an identity). Starting a child chat (`POST /v1/workspaces/{workspaceId}/sessions`) with an organization power the creating token doesn't carry literally answers 403; an omitted list inherits without it. | Security exception: an agent's token exercised whatever organization powers its chat carried, so a chat started by a Workspace admin who isn't the owner with `api_keys:manage`, or one given more before PR8581, could revoke or mint the organization's keys, change billing or manage members. Newly refused: agent tokens using organization powers the person who started their turn doesn't hold, including agents in key-started chats. The owner's agents, workspace-level `api_keys:manage` and `members:manage`, and local and configured access are unchanged. Measured read-only in production on 2026-12-07: of 33,530 sessions (15,413 with an explicit permission list), none carries any organization power; no turn in the last 30 days ran on such a session; none of the 41 active schedules carries one. | None (no SDK revision refusal) | No caller affected in production; no outbound notification sent. |
+diff --git a/docs/organization-tenancy.md b/docs/organization-tenancy.md
+index ad08744331..30677287fa 100644
+--- a/docs/organization-tenancy.md
++++ b/docs/organization-tenancy.md
+@@ -1713,0 +1714,27 @@ narrowed by this rule. Recorded as a security exception in
++An agent's token also never exercises an organization power beyond what the
++one who started its turn holds in the organization right now. When a token
++carries any (`account:read`, `account:admin`, `workspace:create`,
++`billing:read`, `billing:manage`, `api_keys:manage`, `members:manage`,
++`usage_allowances:manage`), the server reads the person who started the live
++turn (for a scheduled run or an internal update such as a child's result,
++the person it runs on behalf of, as for personal resources) and keeps each
++power in the token's organization grant only if that person holds it
++literally, or holds `account:admin`; a refused agent is told that whoever
++started its turn doesn't hold it. The organization-only ones are dropped from
++its workspace grant the same way; `api_keys:manage` and `members:manage` stay
++there, where they mean the workspace's own keys and members (so does
++`usage_allowances:manage`, which no usage-allowance route accepts from an
++agent). So a chat a Workspace admin started, or one carrying powers given
++before the creation check, can't list, revoke or mint the organization's
++keys, change billing or manage its members, while the owner's agents keep
++everything. A token whose turn has ended holds no organization power, and
++neither does one whose turn was started by something other than a person: a
++key, an external user, or a service name a key caller asserted. A
++key-started turn is recorded the same way as an asserted service name, so
++neither is read as an identity, whatever the name says; so is a run of a
++schedule created through a key or connected agent. A child chat keeps a
++power from its parent only while the token creating it still carries it
++literally, so a token narrowed below its chat can't hand a child back what it
++lacks; a child that omits its permissions simply inherits without it. Local
++and configured access, which have one built-in person, are unchanged.
++
+diff --git a/packages/core/src/access/index.ts b/packages/core/src/access/index.ts
+index 0bd92d3a0e..05bb61705c 100644
+--- a/packages/core/src/access/index.ts
++++ b/packages/core/src/access/index.ts
+@@ -14,0 +15 @@ import {
++  ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
+@@ -33,0 +35,2 @@ import {
++  accountPermissionsForOrganizationRole,
++  listSelfOrganizationMemberships,
+@@ -64,0 +68,4 @@ import {
++import {
++  requireLiveAgentAttemptAuthorization,
++  SessionAuthorizationDeniedError,
++} from "../session-authorization";
+@@ -889,0 +897,73 @@ const accountScopedApiKeyAccountPermissions = new Set<Permission>(
++
++/**
++ * Organization powers: what an agent's token exercises only as far as the
++ * person who started its turn holds them in the organization.
++ */
++const agentOrganizationPowers = new Set<Permission>([
++  ...ORGANIZATION_KEY_ACCOUNT_PERMISSIONS,
++  ...ORGANIZATION_ADMIN_ONLY_PERMISSIONS,
++]);
++/**
++ * The same, in the agent's workspace grant: the organization-only ones, which
++ * mean nothing for a workspace. `api_keys:manage`, `members:manage` and
++ * `usage_allowances:manage` stay there, where they mean the workspace's own
++ * keys and members, which a Workspace admin gives (no usage-allowance route
++ * accepts an agent).
++ */
++const agentWorkspaceOrganizationPowers = new Set<Permission>(
++  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
++);
++
++/**
++ * What the one who started an agent's turn holds in the organization right
++ * now: only a person (including the one a scheduled run acts for) counts.
++ * Turns a key starts record it as a `service` initiator, the same shape as a
++ * service name a key caller merely asserts, so neither is read as an identity
++ * and such a turn holds nothing; so does a token without a live turn, a stale
++ * attempt, or a person who isn't an active member.
++ */
++async function agentTurnInitiatorOrganizationPermissions(
++  deps: AccessDeps,
++  grant: AccessGrant,
++): Promise<readonly Permission[]> {
++  const sessionId = grant.metadata?.["sessionId"];
++  if (typeof sessionId !== "string") return [];
++  let subjectId: string | null;
++  try {
++    const actor = await requireLiveAgentAttemptAuthorization(deps.db, grant, sessionId);
++    // Already `initiator.subjectId` only for `kind: "subject"` initiators.
++    subjectId = actor.initiatingHumanSubjectId;
++  } catch (error) {
++    // Only a finished or replaced turn holds nothing; a failed read surfaces.
++    if (error instanceof SessionAuthorizationDeniedError) return [];
++    throw error;
++  }
++  if (!subjectId) return [];
++  if (subjectId.startsWith("user:")) {
++    const membership = (await listSelfOrganizationMemberships(deps.db, subjectId)).find(
++      (candidate) => candidate.organizationId === grant.accountId && candidate.status === "active",
++    );
++    return membership ? accountPermissionsForOrganizationRole(membership.role) : [];
++  }
++  return [];
++}
++
++/** Organization powers an agent token carried that its turn's initiator lacks. */
++const agentWithheldOrganizationPowers = new WeakMap<AccessContext, ReadonlySet<Permission>>();
++
++/**
++ * The refusal for an organization permission `context` lacks. When an agent
++ * token carried it (or `account:admin`) and its turn's initiator doesn't hold
++ * it, the message says so, since the agent's chat still lists it.
++ */
++export function organizationPermissionRefusal(
++  context: AccessContext,
++  permission: Permission,
++): MissingPermissionRefusal {
++  const withheld = agentWithheldOrganizationPowers.get(context);
++  return withheld?.has(permission) || withheld?.has("account:admin")
++    ? new MissingPermissionRefusal(permission, {
++        message: `This agent can't use ${permission} in the organization: whoever started its turn doesn't hold it there, or the turn has ended.`,
++      })
++    : new MissingPermissionRefusal(permission);
++}
+@@ -3086,0 +3167,66 @@ async function delegatedAccessContext(
++  const workspaceGrant: AccessGrant = {
++    workspaceId: payload.workspaceId,
++    accountId: payload.accountId,
++    subjectId: payload.subjectId,
++    ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
++    permissions: workspacePermissions,
++    principalKind: payload.principalKind,
++    // sessionId is worker-asserted (HMAC-signed token claim), not agent
++    // controlled; it scopes session-bound MCP tools such as goal management.
++    metadata: {
++      delegated: true,
++      ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
++      ...(payload.firstPartyMcpTools !== undefined
++        ? { firstPartyMcpTools: payload.firstPartyMcpTools }
++        : {}),
++      ...(payload.nestedAgentDepth !== undefined
++        ? { nestedAgentDepth: payload.nestedAgentDepth }
++        : {}),
++      ...(payload.effectiveMaxNestedAgentDepth !== undefined
++        ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
++        : {}),
++      // Caller identity: the turn that minted this token. Tools classify the
++      // CALLER from this instead of re-reading the live active pointer.
++      ...(payload.turnId ? { turnId: payload.turnId } : {}),
++      ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
++      ...(payload.executionGeneration ? { executionGeneration: payload.executionGeneration } : {}),
++      // The machine running the token holder's process (a `run_on` exec),
++      // when it is not the session's active sandbox.
++      ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
++    },
++    ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
++    ...(payload.serviceInitiatorContext
++      ? { serviceInitiatorContext: payload.serviceInitiatorContext }
++      : {}),
++  };
++  // An agent's token never exercises an organization power beyond what the
++  // one who started its turn holds in the organization right now, whatever
++  // its chat's permissions say. Read only when the token carries one, and
++  // only where organizations have members (local and configured access have
++  // one built-in person who holds everything). These grants are legacy-mode,
++  // where `hasPermission` lets `workspace:admin` cover organization powers:
++  // organization checks must stay literal (`includes`) for the cap to hold.
++  const initiatorHolds =
++    mode === "managed" &&
++    payload.principalKind === "agent_attempt" &&
++    (restricted ? workspacePermissions : payload.permissions).some((permission) =>
++      agentOrganizationPowers.has(permission),
++    )
++      ? await agentTurnInitiatorOrganizationPermissions(deps, workspaceGrant)
++      : null;
++  const withinInitiator = (permissions: Permission[], powers: ReadonlySet<Permission>) =>
++    initiatorHolds === null
++      ? permissions
++      : permissions.filter(
++          (permission) =>
++            !powers.has(permission) ||
++            hasLiteralPermission(initiatorHolds, permission) ||
++            hasLiteralPermission(initiatorHolds, "account:admin"),
++        );
++  workspaceGrant.permissions = withinInitiator(
++    workspacePermissions,
++    agentWorkspaceOrganizationPowers,
++  );
++  const organizationPermissions = restricted
++    ? []
++    : withinInitiator(payload.permissions, agentOrganizationPowers);
+@@ -3096,40 +3242 @@ async function delegatedAccessContext(
+-        permissions: restricted ? [] : payload.permissions,
+-      },
+-    ],
+-    workspaceGrants: [
+-      {
+-        workspaceId: payload.workspaceId,
+-        accountId: payload.accountId,
+-        subjectId: payload.subjectId,
+-        ...(payload.subjectLabel ? { subjectLabel: payload.subjectLabel } : {}),
+-        permissions: workspacePermissions,
+-        principalKind: payload.principalKind,
+-        // sessionId is worker-asserted (HMAC-signed token claim), not agent
+-        // controlled; it scopes session-bound MCP tools such as goal management.
+-        metadata: {
+-          delegated: true,
+-          ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
+-          ...(payload.firstPartyMcpTools !== undefined
+-            ? { firstPartyMcpTools: payload.firstPartyMcpTools }
+-            : {}),
+-          ...(payload.nestedAgentDepth !== undefined
+-            ? { nestedAgentDepth: payload.nestedAgentDepth }
+-            : {}),
+-          ...(payload.effectiveMaxNestedAgentDepth !== undefined
+-            ? { effectiveMaxNestedAgentDepth: payload.effectiveMaxNestedAgentDepth }
+-            : {}),
+-          // Caller identity: the turn that minted this token. Tools classify the
+-          // CALLER from this instead of re-reading the live active pointer.
+-          ...(payload.turnId ? { turnId: payload.turnId } : {}),
+-          ...(payload.attemptId ? { attemptId: payload.attemptId } : {}),
+-          ...(payload.executionGeneration
+-            ? { executionGeneration: payload.executionGeneration }
+-            : {}),
+-          // The machine running the token holder's process (a `run_on` exec),
+-          // when it is not the session's active sandbox.
+-          ...(payload.executionSandboxId ? { executionSandboxId: payload.executionSandboxId } : {}),
+-        },
+-        ...(payload.serviceInitiator ? { serviceInitiator: payload.serviceInitiator } : {}),
+-        ...(payload.serviceInitiatorContext
+-          ? { serviceInitiatorContext: payload.serviceInitiatorContext }
+-          : {}),
++        permissions: organizationPermissions,
+@@ -3137,0 +3245 @@ async function delegatedAccessContext(
++    workspaceGrants: [workspaceGrant],
+@@ -3141,0 +3250,6 @@ async function delegatedAccessContext(
++  if (initiatorHolds !== null && !restricted) {
++    const withheld = payload.permissions.filter(
++      (permission) => !organizationPermissions.includes(permission),
++    );
++    if (withheld.length > 0) agentWithheldOrganizationPowers.set(context, new Set(withheld));
++  }
+diff --git a/packages/core/src/domain/sessions.ts b/packages/core/src/domain/sessions.ts
+index db65ebd052..7cfef0adba 100644
+--- a/packages/core/src/domain/sessions.ts
++++ b/packages/core/src/domain/sessions.ts
+@@ -10 +10,4 @@ import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+-import { sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
++import {
++  sessionAgentFieldNamesOrgAgent,
++  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
++} from "@opengeni/contracts";
+@@ -31,0 +35 @@ import {
++  hasLiteralPermission,
+@@ -4091 +4095,3 @@ async function createSessionForRequestInFileScope(
+-  // policies cannot expand when runtime signing resolves them.
++  // policies cannot expand when runtime signing resolves them. Organization
++  // powers are inherited only when the token carries them literally, so a
++  // narrowed token leaves them out instead of refusing the child.
+@@ -4096 +4102,3 @@ async function createSessionForRequestInFileScope(
+-          hasPermission(grant.permissions, permission),
++          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
++            ? hasLiteralPermission(grant.permissions, permission)
++            : hasPermission(grant.permissions, permission),
+@@ -4113 +4121,3 @@ async function createSessionForRequestInFileScope(
+-  // when the parent got it); anything else needs the caller's own grant.
++  // when the parent got it) and the token creating it still carries literally;
++  // anything else needs the caller's own grant. A token narrowed below its
++  // chat's set never hands a child back what it lacks.
+@@ -4118 +4128,3 @@ async function createSessionForRequestInFileScope(
+-      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
++      (permission) =>
++        !parentFirstPartyMcpPermissions?.includes(permission) ||
++        !hasLiteralPermission(grant.permissions, permission),
+diff --git a/packages/db/src/index.ts b/packages/db/src/index.ts
+index ba955dd45f..9c6f3b011b 100644
+--- a/packages/db/src/index.ts
++++ b/packages/db/src/index.ts
+@@ -2678 +2678,4 @@ export async function turnWorkspaceSettingsAccess(
+-export { allAccountPermissions } from "./organization-role-permissions";
++export {
++  accountPermissionsForOrganizationRole,
++  allAccountPermissions,
++} from "./organization-role-permissions";
+diff --git a/scripts/public-api/breaking-changes.json b/scripts/public-api/breaking-changes.json
+index 57f818a81e..419814dbdc 100644
+--- a/scripts/public-api/breaking-changes.json
++++ b/scripts/public-api/breaking-changes.json
+@@ -494,0 +495,8 @@
++  },
++  {
++    "ids": [
++      "semantic:organization-routes:agent-token-organization-powers-follow-turn-initiator",
++      "semantic:POST /v1/workspaces/{workspaceId}/sessions:child-organization-powers-need-literal-token-hold"
++    ],
++    "securityException": true,
++    "reason": "Privilege-escalation fix (PR8591): an agent's token exercised whatever organization powers its chat carried (account:read, account:admin, workspace:create, billing:read, billing:manage, api_keys:manage, members:manage, usage_allowances:manage), even when the person who started its turn holds none of them; a Workspace admin who isn't the owner could give a chat api_keys:manage, and chats made before PR8581 could carry more, so its agent could list, revoke or mint the organization's keys, change billing or manage members. Each power now counts at the organization only if the live turn's initiator holds it literally or holds account:admin; organization routes answer 403 otherwise, and a token whose turn has ended, or was started by a key, for an external user, or under a service name a key caller asserted, holds none (key-started turns are recorded like asserted names, so neither is read as an identity). A child chat keeps a power from its parent only while the creating token still carries it literally (403 for an explicit list; an omitted list inherits without it). The owner's agents, workspace-level api_keys:manage and members:manage, and local and configured access are unchanged. Read-only production measurement on 2026-12-07: of 33,530 sessions (15,413 with an explicit permission list), none carries any organization power; no turn in the last 30 days (23,134) ran on such a session; none of the 41 active schedules carries one. No caller is affected. Recorded in docs/design/api-compatibility-policy.md."

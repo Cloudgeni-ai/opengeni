@@ -10,10 +10,10 @@ are unchanged. No historical total is repriced.
 workspaceId: string | null, query, now, detailsWorkspaceIds?: readonly string[],
 detailsSharedWorkspaces?: boolean })`. A null workspace selects organization
 scope. The result is the existing `@opengeni/contracts/insights-usage` response.
-All six preset UTC ranges and the original grouping/filter/cursor fields are
-supported. Source/plan/session dimensions and custom dates remain preserved
-follow-up work: these queries return HTTP 400 rather than silently using a
-different window or dimension. The interim response omits `facets.sources`.
+The response advertises its supported ranges, including custom UTC dates or
+instants. Unsupported dimensions such as source and plan return HTTP 400
+rather than silently using a different dimension. The response omits
+`facets.sources`.
 
 Core must supply authenticated detail authority, not wire fields: workspace
 routes pass their sessions:read-authorized workspace; organization routes pass
@@ -43,6 +43,40 @@ Like the other identity filters, `agentId` matches visible usage only; hidden
 rows never reveal which agent a hidden chat used. `facets.agents` lists the
 visible agents with usage and marks servers that answer the agent dimension.
 The calls endpoint does not accept `agentId`.
+
+Organization Insights also returns `automations` on the same usage endpoint
+(`getOrganizationInsightsUsage` in the SDK). Each row contains the automation
+and workspace IDs and names and `fires`: visible persisted runs created in the
+selected window, regardless of outcome or whether they used a model. An existing
+automation without runs is included with zero. The inventory respects the
+workspace filter and the existing `scheduled_tasks:run` grant and visibility
+rules; other usage filters don't change the inventory or its counts. An
+all-workspaces organization key includes only Shared workspaces, never another
+person's Personal workspace or Only me automations. Pages are ordered by
+workspace and automation ID and use the existing `limit` (at most 50 inventory
+rows per response). Pass `automationNextCursor` as `automationCursor` with the
+same range and workspace filter to continue; `null` means the last page. The
+cursor does not change usage totals or groups. Older servers omit the inventory.
+
+Each inventory row also describes the automation and its recent activity:
+
+- `triggerKind`: `event` for an automation with event triggers, otherwise its
+  schedule type, `once`, `manual` or `clock` (interval and calendar schedules).
+- `status` (`active` or `paused`), `ownerSubjectId`, `createdByKind`
+  (`subject` or `service`), and `chatId`, the chat every run continues, or
+  `null` when each run starts a new chat.
+- `lastRunAt`: when its newest run in the last 30 days was created, or `null`.
+- `recent`: `runs`, `failures` and `providerCostMicros` for the rolling `24h`,
+  `7d` and `30d` windows ending at the request, independent of the selected
+  range. Runs count every persisted run, whatever its outcome; failures count
+  runs that ended `failed`. `providerCostMicros` is the estimated provider cost
+  of model calls attributed to the automation that the caller can see, the same
+  estimate `opengeni_model_provider_cost_micros_total` exports.
+
+Deployment-wide totals without per-automation detail are in the
+`opengeni_automations{trigger_kind,status}` gauge and the
+`opengeni_automation_runs_total{trigger_kind,outcome}` counter
+([deployment guide](deployment.md)).
 
 Charged amounts come only from negative `model_usage_debit` / `model_response`
 credit-ledger entries, matched by `turnId:sourceKey`. Requested fact prices are

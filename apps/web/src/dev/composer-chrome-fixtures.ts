@@ -415,8 +415,8 @@ export const galleryModelRows: PickerModelRow[] = projectPickerRows(t, [
     billing: { upstreamPayer: "workspace", metering: "external" },
   }),
   catalogModel({
-    id: "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
-    label: "Nemotron 3 Super",
+    id: "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Nemotron 3 Ultra",
     provider: "openrouter",
     providerLabel: "OpenRouter",
     cost: "free",

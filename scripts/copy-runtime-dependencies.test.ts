@@ -263,3 +263,70 @@ test("the unscoped opengeni CLI workspace link keeps only its published files", 
     await rm(fixture, { recursive: true, force: true });
   }
 });
+
+test("leaves out dependencies and files the runtime never loads, keeping shared packages", async () => {
+  const fixture = await mkdtemp(join(tmpdir(), "opengeni-runtime-closure-unloaded-"));
+  try {
+    const root = join(fixture, "source");
+    const store = join(root, "node_modules/.bun");
+    async function pkg(name: string, extra: Record<string, unknown> = {}) {
+      const path = join(store, `${name.replace("/", "+")}@1`, "node_modules", name);
+      await mkdir(path, { recursive: true });
+      await writeFile(join(path, "package.json"), JSON.stringify({ name, version: "1", ...extra }));
+      return path;
+    }
+    const host = await pkg("host", { dependencies: { compiler: "1", shared: "1" } });
+    const compiler = await pkg("compiler", { dependencies: { "compiler-only": "1", shared: "1" } });
+    const compilerOnly = await pkg("compiler-only");
+    const shared = await pkg("shared");
+    const parser = await pkg("parser");
+    await writeFile(join(parser, "fallback.linux-x64-gnu.node"), "x");
+    await writeFile(join(parser, "libfallback.so"), "x");
+    await mkdir(join(parser, "dist"));
+    await writeFile(join(parser, "dist/lib.js"), "export {}");
+    await writeFile(join(parser, "dist/kept.node"), "x");
+    for (const [from, name, target] of [
+      [host, "compiler", compiler],
+      [host, "shared", shared],
+      [compiler, "compiler-only", compilerOnly],
+      [compiler, "shared", shared],
+    ] as const) {
+      await mkdir(dirname(from), { recursive: true });
+      await symlink(relative(dirname(from), target), join(dirname(from), name));
+    }
+    await mkdir(join(root, "apps/worker/node_modules"), { recursive: true });
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), host),
+      join(root, "apps/worker/node_modules/host"),
+    );
+    await symlink(
+      relative(join(root, "apps/worker/node_modules"), parser),
+      join(root, "apps/worker/node_modules/parser"),
+    );
+
+    const output = join(fixture, "runtime");
+    const packages = await copyRuntimeDependencies(
+      root,
+      output,
+      "apps/worker",
+      ["host", "parser"],
+      {
+        libc: "glibc",
+        unloadedDependencies: { host: ["compiler"] },
+        unloadedFiles: { parser: (path) => !path.includes("/") && /\.(?:node|so)$/u.test(path) },
+      },
+    );
+    expect(packages.map((path) => path.split("/").at(-1)).sort()).toEqual([
+      "host",
+      "parser",
+      "shared",
+    ]);
+    expect(existsSync(join(output, relative(root, compiler)))).toBe(false);
+    expect(existsSync(join(output, relative(root, compilerOnly)))).toBe(false);
+    const outParser = join(output, relative(root, parser));
+    expect((await readdir(outParser)).sort()).toEqual(["dist", "package.json"]);
+    expect((await readdir(join(outParser, "dist"))).sort()).toEqual(["kept.node", "lib.js"]);
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
+});

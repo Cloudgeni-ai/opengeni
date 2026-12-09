@@ -32,7 +32,11 @@ const client: Record<string, unknown> = {
     return {};
   },
 };
-mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => ({ client }) }));
+// Unset in most tests, like a host that passes no client config.
+let clientConfig: { remoteImageFetch?: boolean } | undefined;
+mock.module("@opengeni/react/app/app-context", () => ({
+  useAppContext: () => ({ client, clientConfig }),
+}));
 type ToastOptions = { action?: { onClick: () => void } };
 const toasts: Array<[string, string, ToastOptions | undefined]> = [];
 mock.module("sonner", () => ({
@@ -44,8 +48,9 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, appsArchivedFromSidebar, useSidebarAppArchive } =
+const { CustomizeRow, addBack, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
   await import("./sidebar-layout-section");
+const { useLinkIcon } = await import("./sidebar-icons");
 
 afterAll(() => GlobalRegistrator.unregister());
 
@@ -117,4 +122,123 @@ test("a client without sidebar state offers no Archive", async () => {
   expect(archive).toBeUndefined();
   await act(async () => root.unmount());
   client["updateSiteSidebarState"] = saved;
+});
+
+test("a link's site icon is not asked for where the deployment turned image fetching off", async () => {
+  const asked: string[] = [];
+  client["getSidebarLinkIcon"] = async (_workspaceId: string, url: string) => {
+    asked.push(url);
+    return null;
+  };
+  function Probe({ url }: { url: string }) {
+    useLinkIcon("workspace-1", url, true);
+    return null;
+  }
+  const settle = () => act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+  const root = createRoot(document.createElement("div"));
+  try {
+    clientConfig = { remoteImageFetch: false };
+    await act(async () => root.render(<Probe url="https://off.example.com/docs" />));
+    await settle();
+    expect(asked).toEqual([]);
+    // On (or a server that doesn't say), the icon is asked for as before.
+    clientConfig = { remoteImageFetch: true };
+    await act(async () => root.render(<Probe url="https://on.example.com/docs" />));
+    await settle();
+    clientConfig = {};
+    await act(async () => root.render(<Probe url="https://older.example.com/docs" />));
+    await settle();
+    expect(asked).toEqual(["https://on.example.com/docs", "https://older.example.com/docs"]);
+  } finally {
+    clientConfig = undefined;
+    delete client["getSidebarLinkIcon"];
+    await act(async () => root.unmount());
+  }
+});
+
+test("Undo rebuilds a person's own group with its links, and a list, as the add takes them", () => {
+  const app = "11111111-1111-4111-8111-111111111111";
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      icon: "rocket",
+      items: [
+        {
+          id: "my-docs",
+          origin: "personal",
+          type: "link",
+          url: "https://docs.example.com",
+          label: "Docs",
+          iconUrl: null,
+        },
+        {
+          id: "my-crm",
+          origin: "personal",
+          type: "app",
+          appId: app,
+          path: "/deals",
+          label: "Deals",
+          renamed: true,
+        },
+        { id: "my-ops", origin: "personal", type: "app", appId: app, path: null, label: "Ops" },
+      ],
+    } as never),
+  ).toEqual({
+    id: "my-team",
+    type: "group",
+    label: "Team",
+    icon: "rocket",
+    items: [
+      { id: "my-docs", type: "link", url: "https://docs.example.com", label: "Docs" },
+      // A renamed link keeps its own name; one that shows the app's title follows it.
+      { id: "my-crm", type: "app", appId: app, path: "/deals", label: "Deals" },
+      { id: "my-ops", type: "app", appId: app },
+    ],
+  });
+  // A group with items this person can't open can't come back whole: no Undo.
+  expect(
+    restorable({
+      id: "my-team",
+      origin: "personal",
+      type: "group",
+      label: "Team",
+      collapsed: false,
+      items: [],
+      incomplete: true,
+    }),
+  ).toBeNull();
+  expect(
+    restorable({
+      id: "my-recent",
+      origin: "personal",
+      type: "live_list",
+      list: "recent_apps",
+      label: "Recent",
+      limit: 5,
+      apps: [],
+    }),
+  ).toEqual({ id: "my-recent", type: "live_list", list: "recent_apps", label: "Recent", limit: 5 });
+});
+
+test("Undo puts an item back next to a neighbour that is still there", () => {
+  const app = (id: string) => ({
+    id,
+    origin: "personal" as const,
+    type: "app" as const,
+    appId: "11111111-1111-4111-8111-111111111111",
+    path: null,
+    label: id,
+  });
+  const [a, b, c] = [app("my-a"), app("my-b"), app("my-c")];
+  const undoA = addBack(a, [a, b, c])!;
+  // b was removed after a: a goes back before c.
+  expect(undoA([c])).toMatchObject({ op: "add", item: { id: "my-a" }, beforeId: "my-c" });
+  // Nothing after it is left: after the nearest earlier one, else at the end.
+  expect(addBack(c, [a, b, c])!([a])).toMatchObject({ afterId: "my-a" });
+  expect(undoA([])).not.toHaveProperty("beforeId");
+  expect(undoA([])).not.toHaveProperty("afterId");
 });

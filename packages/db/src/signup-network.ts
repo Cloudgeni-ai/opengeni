@@ -27,12 +27,27 @@ export const SIGNUP_EMAIL_CLUSTER_POLICY_VERSION = "email-cluster-v1";
  * 24 hours of their first organization, while none of theirs pays.
  */
 export const ADDITIONAL_ORGANIZATION_POLICY_VERSION = "additional-organization-v1";
+/**
+ * Migration 1740: a Free self-serve organization with account-pool or proxy
+ * farm signals (a schedule repeating more often than hourly, a model
+ * connection through a quick tunnel or named pool, bridge or proxy, or one
+ * pointing at another organization's workspace).
+ */
+export const FARM_SIGNALS_POLICY_VERSION = "farm-signals-v1";
+export const FARM_SIGNAL_KINDS = [
+  "frequent_schedule",
+  "tunnel_endpoint",
+  "pool_proxy_bridge_name",
+  "foreign_opengeni_workspace",
+] as const;
+export type FarmSignalKind = (typeof FARM_SIGNAL_KINDS)[number];
 /** Detector holds listed by the network review and released by its rollback. */
 export const SIGNUP_NETWORK_HOLD_POLICY_VERSIONS = [
   SIGNUP_NETWORK_POLICY_VERSION,
   SIGNUP_DENIED_NETWORK_POLICY_VERSION,
   SIGNUP_EMAIL_CLUSTER_POLICY_VERSION,
   ADDITIONAL_ORGANIZATION_POLICY_VERSION,
+  FARM_SIGNALS_POLICY_VERSION,
 ] as const;
 export type SignupNetworkHoldPolicyVersion = (typeof SIGNUP_NETWORK_HOLD_POLICY_VERSIONS)[number];
 /** Plain review reason for each network hold rule. */
@@ -43,6 +58,8 @@ export const SIGNUP_NETWORK_HOLD_REASONS: Record<SignupNetworkHoldPolicyVersion,
     "A disposable mail inbox, several new unused organizations with one non-public mail domain, a burst within seconds, or a mail domain a denied organization used",
   "additional-organization-v1":
     "A second or later additional organization within 24 hours of its owner's first organization",
+  "farm-signals-v1":
+    "A Free organization with account-pool or proxy farm signals (a schedule more often than hourly, a model connection through a tunnel or named pool, bridge or proxy, or another organization's workspace)",
 };
 export const PROMOTION_DETECTOR_ACTOR = "service:promotion-detector";
 /** SQLSTATE raised by the setup receipt trigger when the network rate limit refuses. */
@@ -122,6 +139,15 @@ export type SignupNetworkVelocitySettings = {
    * "Heedeo shadow scoring"); "off" until set. Older databases omit it.
    */
   heedeoSignupMode?: "off" | "shadow" | "enforce";
+  /**
+   * Migration 1740: farm signals (docs/signup-abuse-protection.md, "Farm
+   * signals"); "off" until set. Older databases omit these.
+   */
+  farmSignalsMode?: "off" | "observe" | "enforce";
+  /** Signal kinds an organization needs before enforce holds it (1-4, default 1). */
+  farmSignalsHoldMinSignals?: number;
+  /** Lowercase LIKE patterns of owner emails never flagged (e.g. test accounts). */
+  farmSignalsExemptEmailPatterns?: string[];
   operator: string | null;
   changedAt: string | null;
 };
@@ -152,8 +178,25 @@ export type SignupNetworkVelocityChanges = Partial<
     | "slowDomainWindowHours"
     | "cardVerificationMode"
     | "heedeoSignupMode"
+    | "farmSignalsMode"
+    | "farmSignalsHoldMinSignals"
+    | "farmSignalsExemptEmailPatterns"
   >
 >;
+
+/** Counts of the sweep that changing a farm signals setting runs (no account ids). */
+export type FarmSignalsSweep =
+  | {
+      candidates: number;
+      evaluated: number;
+      matched: number;
+      held: number;
+      excluded: number;
+      clear: number;
+      failed: number;
+      truncated: boolean;
+    }
+  | { error: string };
 
 /** Owner connection only. */
 export async function readSignupNetworkVelocitySettings(
@@ -176,9 +219,18 @@ export async function setSignupNetworkVelocitySettings(
     reason: string;
     expectedRevision: number;
   },
-): Promise<{ previous: SignupNetworkVelocitySettings; current: SignupNetworkVelocitySettings }> {
+): Promise<{
+  previous: SignupNetworkVelocitySettings;
+  current: SignupNetworkVelocitySettings;
+  /** Present when the change touched a farm signals setting while its mode is not off. */
+  farmSignalsSweep?: FarmSignalsSweep;
+}> {
   const [row] = await rawRows<{
-    result: { previous: SignupNetworkVelocitySettings; current: SignupNetworkVelocitySettings };
+    result: {
+      previous: SignupNetworkVelocitySettings;
+      current: SignupNetworkVelocitySettings;
+      farmSignalsSweep?: FarmSignalsSweep;
+    };
   }>(
     ownerDb,
     sql`select opengeni_private.set_signup_network_velocity(
@@ -236,6 +288,13 @@ export type SignupNetworkHoldAccount = {
     matchedVia: string[];
     matchedAccountIds: string[];
     lastFlaggedUseAt: string | null;
+  } | null;
+  /** farm-signals-v1 evidence (masked); null for the other rules' holds. */
+  farmSignals: {
+    signals: string[];
+    frequentSchedules: number | null;
+    schedules: unknown[];
+    connections: unknown[];
   } | null;
   signupAt: string | null;
   setUpAt: string | null;
@@ -503,6 +562,7 @@ async function readHoldAccount(
   const policyVersion = (hold.policy_version as string | null) ?? null;
   const deniedNetwork = policyVersion === SIGNUP_DENIED_NETWORK_POLICY_VERSION;
   const emailCluster = policyVersion === SIGNUP_EMAIL_CLUSTER_POLICY_VERSION;
+  const farmSignals = policyVersion === FARM_SIGNALS_POLICY_VERSION;
   const strings = (value: unknown) =>
     Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
   return {
@@ -547,6 +607,14 @@ async function readHoldAccount(
           matchedAccountIds: strings(evidence.matchedAccountIds),
           lastFlaggedUseAt:
             typeof evidence.lastFlaggedUseAt === "string" ? evidence.lastFlaggedUseAt : null,
+        }
+      : null,
+    farmSignals: farmSignals
+      ? {
+          signals: strings(evidence.signals),
+          frequentSchedules: num(evidence.frequentSchedules),
+          schedules: Array.isArray(evidence.schedules) ? evidence.schedules : [],
+          connections: Array.isArray(evidence.connections) ? evidence.connections : [],
         }
       : null,
     signupAt: iso(owner?.created_at),

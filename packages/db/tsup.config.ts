@@ -37,6 +37,7 @@ export default defineConfig({
     "provision-roles": "src/provision-roles.ts",
     "canonical-human-identities": "src/canonical-human-identities.ts",
     "editable-artifacts": "src/editable-artifacts.ts",
+    "account-denial": "src/account-denial.ts",
     "editable-artifact-durable-export": "src/editable-artifact-durable-export.ts",
     "video-generation": "src/video-generation.ts",
     "session-tenancy": "src/session-tenancy.ts",

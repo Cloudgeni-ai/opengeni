@@ -1328,6 +1328,26 @@ export function classifyCodexUsageLimitError(error: unknown): CodexUsageLimitInf
 }
 
 /**
+ * An explicit `usage_limit_reached` type or code anywhere on the error: its
+ * message, code, type, name or param, through `error`, `cause`, `response`
+ * and `data`. Unlike the looser 429 "usage limit" wording, this closed type
+ * is Codex usage-cap evidence however the error was wrapped.
+ */
+export function hasCodexUsageLimitType(value: unknown, seen = new WeakSet<object>()): boolean {
+  if (typeof value === "string") return value.includes(CODEX_USAGE_LIMIT_ERROR_TYPE);
+  if (!value || typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  for (const key of ["message", "code", "type", "name", "param"]) {
+    const field = record[key];
+    if (typeof field === "string" && field.includes(CODEX_USAGE_LIMIT_ERROR_TYPE)) return true;
+  }
+  return ["error", "cause", "response", "data"].some((key) =>
+    hasCodexUsageLimitType(record[key], seen),
+  );
+}
+
+/**
  * Buffer a non-OK codex Response and re-emit it as a clean `application/json`
  * Response so the SDK can reconstruct `error.error` from the body. A 429 usage
  * cap (`error.type === "usage_limit_reached"`) is a HARD limit, not transient

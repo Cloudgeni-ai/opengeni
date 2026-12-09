@@ -119,7 +119,7 @@ settings; nested objects are replacements, so merge desired changes with the
 read version.
 
 ```json
-{"sessionAgentDefaults":{"identity":"You are Acme's product assistant. Be brief and factual.","capabilities":"none"}}
+{"sessionAgentDefaults":{"capabilities":"none"}}
 ```
 
 ```bash
@@ -128,7 +128,9 @@ ogcurl GET "/v1/workspaces/$WORKSPACE_ID"
 ```
 
 SDK: `updateWorkspaceSettings(workspaceId, settings)`, `getWorkspace(workspaceId)`.
-Skip an unchanged desired configuration.
+Skip an unchanged desired configuration. Workspace defaults carry no identity
+(`sessionAgentDefaults.identity` is deprecated and ignored): set it in each
+session's `agent`.
 
 The proxy admits each resolved user on their first request. Only with explicit
 provisioning (advanced), admit an authenticated product user: save a UUID

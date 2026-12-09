@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   AGENT_BUILT_IN_GITHUB_CONNECTOR,
+  BundledSkillId,
   GITHUB_REST_TOOL_NAMES,
   ReadyMadeSetup,
 } from "@opengeni/contracts";
@@ -205,8 +206,37 @@ describe("ready-made agents", () => {
     for (const template of agentTemplates()) {
       const text = JSON.stringify(template).toLowerCase();
       expect(text).not.toContain("cloudgeni");
-      expect(template.skills).toEqual([]);
+      // Only Skills every chat has: the bundled ones.
+      for (const skill of template.skills) {
+        expect(BundledSkillId.options).toContain(`builtin:${skill.name}` as BundledSkillId);
+      }
     }
+  });
+
+  test("PR reviewer reviews each pull request again after new commits, once per burst", () => {
+    const reviewer = agentTemplateByKey("pr-reviewer");
+    expect(reviewer?.skills).toEqual([{ name: "code-review" }]);
+    expect(reviewer?.instructions).toContain("Read the code-review Skill and follow it");
+    const opens = reviewer?.suggestedTriggers.find(
+      (suggestion) => suggestion.name === "When a pull request opens",
+    );
+    expect(opens?.triggers.flatMap((trigger) => trigger.eventTypes)).toEqual([
+      "pull_request.opened",
+      "pull_request.ready_for_review",
+      "pull_request.reopened",
+      "pull_request.synchronize",
+    ]);
+    // One run per pull request, after pushes settle; drafts still wait.
+    expect(opens?.runPerSubject).toBe(true);
+    expect(opens?.quietSeconds).toBe(120);
+    expect(opens?.triggers[0]?.conditions).toEqual([
+      { field: "data.pull_request.draft", op: "equals", value: false },
+    ]);
+    const mentioned = reviewer?.suggestedTriggers.find(
+      (suggestion) => suggestion.name === "Review when mentioned on a PR",
+    );
+    expect(mentioned?.runPerSubject).toBe(true);
+    expect(mentioned?.quietSeconds).toBeUndefined();
   });
 
   test("CVE scanner runs weekly and on pull requests, skips ones without dependency changes, and hands fixes to PR reviewer", () => {

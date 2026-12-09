@@ -497,6 +497,11 @@ export type NoticeItem = {
    * was answered, by the person or automatically. Presentation only.
    */
   unmatchedDecision?: "person" | "automatic";
+  /**
+   * The turn an approval wait paused, so it groups with that turn even when it
+   * asks before the turn's first step. Presentation only.
+   */
+  approvalTurnId?: string;
   /** Presentation-only evidence that a historical approval wait resumed. */
   resolvedAt?: string;
   /**

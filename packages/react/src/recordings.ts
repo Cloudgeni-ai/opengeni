@@ -10,6 +10,7 @@ export {
   useLiveTranscript,
   useRecorder,
   useRecording,
+  useRecordingImages,
   useRecordingModels,
   useRecordingNotes,
   useRecordingPeople,
@@ -18,6 +19,7 @@ export {
   useTranscript,
 } from "./hooks/use-recordings";
 export type {
+  AddRecordingImageInput,
   ImportRecordingAudioInput,
   UseLiveTranscriptOptions,
   UseLiveTranscriptResult,
@@ -29,6 +31,8 @@ export type {
   UseRecordingsResult,
   UseRecordingNotesOptions,
   UseRecordingNotesResult,
+  UseRecordingImagesOptions,
+  UseRecordingImagesResult,
   UseTranscriptOptions,
   UseTranscriptResult,
 } from "./hooks/use-recordings";
@@ -49,6 +53,7 @@ export {
   formatDuration,
   groupLiveTurns,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   languageName,
   meetingHereStatus,

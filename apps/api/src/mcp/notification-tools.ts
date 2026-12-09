@@ -30,7 +30,9 @@ import {
   dismissInboxNotification,
   getInboxTidyPolicy,
   getManagedUserByEmail,
-  getManagedUserProfilesByIds,
+  readWorkspacePeople,
+  workspacePersonId,
+  type WorkspacePerson,
   getMemberNotificationsAllowed,
   getSession,
   getSessionInboxRecipient,
@@ -86,36 +88,68 @@ async function isSelfOrAncestor(
   return false;
 }
 
-type Member = { subjectId: string; label: string };
+type Member = { subjectId: string; label: string; personId: string };
 
 /**
- * The workspace member a `recipient` names: their subject id, their email or
- * their member name (case-insensitive). Null when it names nobody in the
- * workspace, or more than one person.
+ * The workspace's members, each with the person id and name tools show
+ * (readWorkspacePeople). A member without a known name is shown by their id.
+ */
+async function workspaceMembers(deps: ApiRouteDeps, workspaceId: string) {
+  const members = await listWorkspaceMembers(deps.db, workspaceId);
+  const people = await readWorkspacePeople(
+    deps.db,
+    workspaceId,
+    members.map((member) => member.subjectId),
+  ).catch(() => new Map<string, WorkspacePerson>());
+  return members.map((member) => {
+    const person = people.get(member.subjectId);
+    const personId = person?.personId ?? workspacePersonId(member.subjectId);
+    return {
+      subjectId: member.subjectId,
+      subjectLabel: member.subjectLabel?.trim() || null,
+      label: person?.name ?? (member.subjectLabel?.trim() || personId),
+      personId,
+    };
+  });
+}
+
+/**
+ * The workspace member a `recipient` names: their person id (as tools show
+ * it), their email, or their name (case-insensitive). Null when it names
+ * nobody in the workspace, or more than one person.
  */
 export async function resolveMember(
   deps: ApiRouteDeps,
   workspaceId: string,
   recipient: string,
 ): Promise<Member | null> {
-  const members = await listWorkspaceMembers(deps.db, workspaceId);
+  const members = await workspaceMembers(deps, workspaceId);
   const wanted = recipient.trim();
   const lowered = wanted.toLowerCase();
   const toMember = (member: (typeof members)[number]): Member => ({
     subjectId: member.subjectId,
-    label: member.subjectLabel?.trim() || member.subjectId,
+    label: member.label,
+    personId: member.personId,
   });
-  const byId = members.find((member) => member.subjectId === wanted);
-  if (byId) return toMember(byId);
+  const one = (found: typeof members) => (found.length === 1 ? toMember(found[0]!) : null);
+  const byPersonId = one(members.filter((member) => member.personId === wanted));
+  if (byPersonId) return byPersonId;
+  // Integrations and older results may still pass the subject itself.
+  const bySubject = members.find((member) => member.subjectId === wanted);
+  if (bySubject) return toMember(bySubject);
   if (wanted.includes("@")) {
     const userId = await getManagedUserByEmail(deps.db, wanted).catch(() => null);
     const byEmail = userId
       ? members.find((member) => member.subjectId === `user:${userId}`)
-      : members.find((member) => member.subjectLabel?.trim().toLowerCase() === lowered);
+      : members.find((member) => member.subjectLabel?.toLowerCase() === lowered);
     if (byEmail) return toMember(byEmail);
   }
-  const byName = members.filter((member) => member.subjectLabel?.trim().toLowerCase() === lowered);
-  return byName.length === 1 ? toMember(byName[0]!) : null;
+  return one(
+    members.filter(
+      (member) =>
+        member.subjectLabel?.toLowerCase() === lowered || member.label.toLowerCase() === lowered,
+    ),
+  );
 }
 
 /**
@@ -134,10 +168,9 @@ export async function requireMember(
   if (!hasPermission(grant.permissions, "workspace:read")) {
     throw new ToolArgumentError(`${unresolved} Use their email.`);
   }
-  const members = await listWorkspaceMembers(deps.db, grant.workspaceId);
+  const members = await workspaceMembers(deps, grant.workspaceId);
   const choices = members.map(
-    (each) =>
-      `- ${JSON.stringify(each.subjectLabel?.trim() || each.subjectId)}: recipient=${JSON.stringify(each.subjectId)}`,
+    (each) => `- ${JSON.stringify(each.label)}: recipient=${JSON.stringify(each.personId)}`,
   );
   throw new ToolArgumentError(
     `${unresolved} ` +
@@ -148,25 +181,17 @@ export async function requireMember(
   );
 }
 
-/** How a person is named to other members: their member name, else their profile. */
+/**
+ * How a person is named to other members (readWorkspacePeople): their
+ * account's or product-sent name, else their member name, else their email.
+ */
 export async function personLabel(
   deps: ApiRouteDeps,
   workspaceId: string,
   subjectId: string,
 ): Promise<string> {
-  const member = (await listWorkspaceMembers(deps.db, workspaceId)).find(
-    (each) => each.subjectId === subjectId,
-  );
-  const named = member?.subjectLabel?.trim();
-  if (named) return named.slice(0, 200);
-  if (subjectId.startsWith("user:")) {
-    const [profile] = await getManagedUserProfilesByIds(deps.db, [subjectId.slice(5)]).catch(
-      () => [],
-    );
-    const fromProfile = profile?.name?.trim() || profile?.email?.trim();
-    if (fromProfile) return fromProfile.slice(0, 200);
-  }
-  return "A teammate";
+  const people = await readWorkspacePeople(deps.db, workspaceId, [subjectId]);
+  return people.get(subjectId)?.name ?? "A teammate";
 }
 
 /**
@@ -214,7 +239,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
         "Use it sparingly, for something they would want to know while away: a long task finished, a result is ready, or you are blocked on them. Questions and approvals already reach them; don't duplicate those.",
         "Write it like a good phone notification. title: what happened, a few words ('Release 2.4 is live'). subtitle (optional): what it's about ('Billing service'). message (optional): one or two short sentences or up to four '- ' bullets; **bold**, `code` and [links](https://…) render in the inbox and become plain text on the lock screen. facts (optional): up to four short label/value pairs for the numbers that matter ('Tests' / '412 passed'). link (optional): one https place outside the session worth opening, such as a pull request or dashboard. Keep secrets out.",
         "Give each notification a stable key: posting the same key again updates it in place without a new alert (for progress such as '7 of 10 done'). urgency time_sensitive breaks through Focus on their phone; use it only for what cannot wait. Withdraw it with notification_withdraw when it no longer applies.",
-        "recipient (optional): notify another member of this workspace instead, by their email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
+        "recipient (optional): notify another member of this workspace instead, by their person id (as another tool result gave it), email or name. They see who it came from (the person this session works for). It only reaches people who allow other members' agents to notify them; otherwise you get an error saying so. Don't retry then: tell the person you work for.",
       ].join(" "),
       inputSchema: {
         title: z.string().trim().min(1).max(NOTIFICATION_TITLE_MAX_CHARS),
@@ -248,7 +273,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
           .max(320)
           .optional()
           .describe(
-            "Another workspace member to notify, by email or name. Omit to notify the person you work for.",
+            "Another workspace member to notify, by person id, email or name. Omit to notify the person you work for.",
           ),
       },
     },
@@ -351,7 +376,7 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
               delivered: target !== null,
               ...(target === null ? { undeliveredReason: "no_human_recipient" } : {}),
             }),
-        ...(member ? { recipient: member.label } : {}),
+        ...(member ? { recipient: member.label, recipientId: member.personId } : {}),
         updatedInPlace: Boolean(existing),
       });
     },

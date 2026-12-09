@@ -71,6 +71,14 @@ export type FileReference = { file: string; bytes: number; sha256: string };
 const REGISTRY = "https://registry.npmjs.org";
 const API = `https://api.github.com/repos/${REPOSITORY}`;
 const CONFIRM_JOB = "Confirm canary.N registry receipts";
+// Needs the publish job, so a failed publish leaves it skipped.
+const SPEAKER_MODELS_JOB = "Publish speaker models artifact";
+/** Every job the publisher workflow defines, by name; the recovery admits only these. */
+export const PUBLISHER_JOB_NAMES = Object.freeze([
+  "Publish canary.N",
+  CONFIRM_JOB,
+  SPEAKER_MODELS_JOB,
+]);
 export const RECOVERY_LIMITS = Object.freeze({
   deadlineMs: 900_000,
   requestMs: 30_000,
@@ -148,6 +156,7 @@ export function admitFailedPublisher(
   const named = (name: string) => rows.map(object).filter((row) => row.name === name);
   const [job, ...extraPublishJobs] = named("Publish canary.N");
   const [confirmation, ...extraConfirmJobs] = named(CONFIRM_JOB);
+  const [speakerModels, ...extraSpeakerModelsJobs] = named(SPEAKER_MODELS_JOB);
   requireThat(
     !(job?.conclusion === "success" && confirmation?.conclusion === "failure"),
     `This publisher attempt's writes all succeeded and only "${CONFIRM_JOB}" failed; ` +
@@ -158,8 +167,10 @@ export function admitFailedPublisher(
       job !== undefined &&
       extraPublishJobs.length === 0 &&
       extraConfirmJobs.length === 0 &&
-      rows.length === (confirmation ? 2 : 1) &&
-      (!confirmation || confirmation.conclusion === "skipped"),
+      extraSpeakerModelsJobs.length === 0 &&
+      rows.length === 1 + (confirmation ? 1 : 0) + (speakerModels ? 1 : 0) &&
+      (!confirmation || confirmation.conclusion === "skipped") &&
+      (!speakerModels || speakerModels.conclusion === "skipped"),
     "Publisher job inventory differs",
   );
   requireThat(

@@ -5,15 +5,19 @@ import type { ApiRouteDeps } from "@opengeni/core";
 import {
   appendSessionEvents,
   bootstrapWorkspace,
+  createConnection,
   createDb,
   createOrganizationWebhook,
   createSession,
   deleteOrganizationCredentialProvider,
   encryptEnvironmentValue,
+  generateOrganizationIdentityKey,
   OrganizationIntegrationWorkspaceError,
   resolveWorkspaceCredentialProvider,
   updateOrganizationWebhook,
   upsertOrganizationCredentialProvider,
+  upsertWorkspaceAwsRole,
+  WorkspaceAwsRoleFederationChangedError,
   type DbClient,
 } from "@opengeni/db";
 import {
@@ -32,10 +36,12 @@ let shared: SharedTestDatabase | null = null;
 let client: DbClient;
 let app: Hono;
 let productionApp: Hono;
+let awsRoleApp: Hono;
 let workspaceId: string;
 let accountId: string;
 let sessionId: string;
 const subjectId = "user:integration-admin";
+const CLIENT_ID = "22222222-3333-4444-5555-666666666666";
 const delegationSecret = "workspace-integration-route-test-secret";
 const settings = testSettings({
   delegationSecret,
@@ -71,6 +77,11 @@ beforeAll(async () => {
   sessionId = session.id;
   app = new Hono();
   registerWorkspaceIntegrationRoutes(app, { db: client.db, settings } as ApiRouteDeps);
+  awsRoleApp = new Hono();
+  registerWorkspaceIntegrationRoutes(awsRoleApp, {
+    db: client.db,
+    settings: { ...settings, awsRoleCredentialsEnabled: true },
+  } as ApiRouteDeps);
   productionApp = new Hono();
   registerWorkspaceIntegrationRoutes(productionApp, {
     db: client.db,
@@ -200,6 +211,311 @@ describe("workspace integration routes", () => {
       (await call("POST", "/webhooks", { url: "https://x.example", eventTypes: ["user.message"] }))
         .status,
     ).toBe(400);
+  });
+
+  test("AWS role: admins set it, Opengeni picks a lasting external ID, agents cannot", async () => {
+    const target = { target: awsRoleApp };
+    await call("DELETE", "/aws-role", undefined, target);
+    expect(await (await call("GET", "/aws-role", undefined, target)).json()).toEqual({
+      awsRole: null,
+      deploymentEnabled: true,
+    });
+    const roleArn = "arn:aws:iam::111122223333:role/opengeni-agent";
+    const created = await call(
+      "PUT",
+      "/aws-role",
+      { roleArn, region: "eu-north-1", durationSeconds: 3600 },
+      target,
+    );
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("private, no-store");
+    const { awsRole } = (await created.json()) as {
+      awsRole: { externalId: string; roleArn: string; region: string; enabled: boolean };
+    };
+    expect(awsRole).toMatchObject({ roleArn, region: "eu-north-1", enabled: true, workspaceId });
+    expect(awsRole.externalId).toMatch(/^opengeni-[0-9a-f]{32}$/);
+
+    // Changing the role keeps the external ID the trust policy already names.
+    const updated = await call(
+      "PUT",
+      "/aws-role",
+      { roleArn: `${roleArn}-2`, enabled: false },
+      target,
+    );
+    expect(updated.status).toBe(200);
+    expect(((await updated.json()) as { awsRole: unknown }).awsRole).toMatchObject({
+      roleArn: `${roleArn}-2`,
+      externalId: awsRole.externalId,
+      region: null,
+      durationSeconds: null,
+      enabled: false,
+    });
+    // A tenant can never choose the external ID.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, externalId: "victim-id" }, target)).status,
+    ).toBe(400);
+    expect((await call("PUT", "/aws-role", { roleArn, durationSeconds: 60 }, target)).status).toBe(
+      400,
+    );
+    // Only IAM role ARNs and region names: a region becomes the STS hostname.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, region: "x@attacker.example/" }, target)).status,
+    ).toBe(400);
+    // Region-shaped but longer than the database allows: a 400, not a 500.
+    expect(
+      (await call("PUT", "/aws-role", { roleArn, region: `eu-${"north-".repeat(11)}1` }, target))
+        .status,
+    ).toBe(400);
+    expect(
+      (await call("PUT", "/aws-role", { roleArn: "arn:aws:iam::1:user/me" }, target)).status,
+    ).toBe(400);
+
+    expect(
+      (await call("PUT", "/aws-role", { roleArn }, { ...target, kind: "agent_attempt" })).status,
+    ).toBe(403);
+    expect((await call("GET", "/aws-role", undefined, { ...target, admin: false })).status).toBe(
+      403,
+    );
+    // A deployment that did not opt in refuses to store a role, with the fix.
+    const off = await call("PUT", "/aws-role", { roleArn });
+    expect(off.status).toBe(409);
+    expect(await off.text()).toContain("OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true");
+    expect(
+      ((await (await call("GET", "/aws-role")).json()) as { deploymentEnabled: boolean })
+        .deploymentEnabled,
+    ).toBe(false);
+
+    // Removing and adding again issues a new external ID (rotation).
+    expect((await call("DELETE", "/aws-role", undefined, target)).status).toBe(204);
+    const recreated = (await (await call("PUT", "/aws-role", { roleArn }, target)).json()) as {
+      awsRole: { externalId: string };
+    };
+    expect(recreated.awsRole.externalId).not.toBe(awsRole.externalId);
+
+    // A web-identity role is changed only through its cloud identity: the
+    // external-ID route would silently keep web identity.
+    await upsertWorkspaceAwsRole(client.db, {
+      accountId,
+      workspaceId,
+      roleArn,
+      externalId: recreated.awsRole.externalId,
+      region: "eu-north-1",
+      durationSeconds: null,
+      enabled: true,
+      federation: "web_identity",
+      createdBySubjectId: subjectId,
+    });
+    const legacy = await call("PUT", "/aws-role", { roleArn, region: "eu-west-1" }, target);
+    expect(legacy.status).toBe(409);
+    expect(await legacy.text()).toContain("/cloud-identities/aws");
+    // The check is part of the write: a mode that changed after a caller read
+    // it is never written over.
+    const role = {
+      accountId,
+      workspaceId,
+      roleArn,
+      externalId: recreated.awsRole.externalId,
+      region: null,
+      durationSeconds: null,
+      enabled: true,
+      createdBySubjectId: subjectId,
+    };
+    await expect(
+      upsertWorkspaceAwsRole(client.db, { ...role, onlyIfFederation: "external_id" }),
+    ).rejects.toBeInstanceOf(WorkspaceAwsRoleFederationChangedError);
+    expect(
+      (await upsertWorkspaceAwsRole(client.db, { ...role, onlyIfFederation: "web_identity" })).row
+        .federation,
+    ).toBe("web_identity");
+    await call("DELETE", "/aws-role", undefined, target);
+  });
+
+  test("cloud identities: admins save Azure, GCP and web-identity AWS; agents cannot", async () => {
+    const empty = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      unknown
+    >;
+    expect(empty).toMatchObject({
+      issuer: `http://127.0.0.1:3000/v1/organizations/${accountId}/identity`,
+      jwksUri: `http://127.0.0.1:3000/v1/organizations/${accountId}/identity/jwks.json`,
+      subject: `workspace:${workspaceId}`,
+      awsExternalIdEnabled: false,
+      aws: null,
+      azure: null,
+      gcp: null,
+    });
+
+    const tenantId = "11111111-2222-3333-4444-555555555555";
+    // The first save creates the organization's signing key, which takes an
+    // organization admin; a workspace admin's token alone gets the fix.
+    const noKey = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(noKey.status).toBe(409);
+    expect(await noKey.text()).toContain("organization owner or admin");
+    const key = generateOrganizationIdentityKey(settings);
+    await shared!.admin`insert into organization_identity_issuers
+      (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+      values (${accountId}::uuid, ${key.keyId}, ${key.algorithm},
+        ${shared!.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, ${subjectId})`;
+    const azure = await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID });
+    expect(azure.status).toBe(200);
+    expect(azure.headers.get("cache-control")).toBe("private, no-store");
+    const saved = (await azure.json()) as Record<string, any>;
+    expect(saved.issuerReady).toBe(true);
+    expect(saved.azure).toMatchObject({
+      tenantId,
+      clientId: CLIENT_ID,
+      subscriptionId: null,
+      enabled: true,
+      audience: "api://AzureADTokenExchange",
+    });
+
+    const provider =
+      "projects/123456789/locations/global/workloadIdentityPools/opengeni/providers/workspaces";
+    const gcp = (await (
+      await call("PUT", "/cloud-identities/gcp", {
+        workloadIdentityProvider: provider,
+        serviceAccountEmail: "opengeni-agent@proj.iam.gserviceaccount.com",
+      })
+    ).json()) as Record<string, any>;
+    expect(gcp.gcp).toMatchObject({
+      workloadIdentityProvider: provider,
+      audience: `//iam.googleapis.com/${provider}`,
+    });
+    expect(gcp.azure.clientId).toBe(CLIENT_ID);
+
+    // Web identity needs no deployment opt-in; the external ID still does.
+    const roleArn = "arn:aws:iam::111122223333:role/opengeni-agent";
+    const externalId = await call("PUT", "/cloud-identities/aws", { roleArn });
+    expect(externalId.status).toBe(409);
+    expect(await externalId.text()).toContain('"federation": "web_identity"');
+    const aws = (await (
+      await call("PUT", "/cloud-identities/aws", { roleArn, federation: "web_identity" })
+    ).json()) as Record<string, any>;
+    expect(aws.aws).toMatchObject({
+      roleArn,
+      federation: "web_identity",
+      audience: "sts.amazonaws.com",
+    });
+    // The AWS role route keeps answering as before.
+    expect(
+      ((await (await call("GET", "/aws-role")).json()) as { awsRole: { roleArn: string } }).awsRole
+        .roleArn,
+    ).toBe(roleArn);
+
+    // Values that would change a URL or are not identifiers are refused.
+    for (const [cloud, body] of [
+      ["azure", { tenantId: "evil.example/../x", clientId: CLIENT_ID }],
+      ["gcp", { workloadIdentityProvider: "projects/x/../../evil" }],
+      ["gcp", { workloadIdentityProvider: provider, serviceAccountEmail: "not-an-email" }],
+    ] as const) {
+      expect((await call("PUT", `/cloud-identities/${cloud}`, body)).status).toBe(400);
+    }
+    expect((await call("PUT", "/cloud-identities/oracle", { x: 1 })).status).toBe(404);
+    expect(
+      (
+        await call(
+          "PUT",
+          "/cloud-identities/azure",
+          { tenantId, clientId: "11111111-0000-0000-0000-000000000000" },
+          { kind: "agent_attempt" },
+        )
+      ).status,
+    ).toBe(403);
+    expect((await call("GET", "/cloud-identities", undefined, { admin: false })).status).toBe(403);
+    expect(
+      (await call("POST", "/cloud-identities/azure/verify", undefined, { kind: "agent_attempt" }))
+        .status,
+    ).toBe(403);
+
+    for (const cloud of ["aws", "azure", "gcp"]) {
+      expect((await call("DELETE", `/cloud-identities/${cloud}`)).status).toBe(204);
+    }
+    expect((await call("POST", "/cloud-identities/gcp/verify")).status).toBe(404);
+    expect(await (await call("GET", "/cloud-identities")).json()).toMatchObject({
+      aws: null,
+      azure: null,
+      gcp: null,
+    });
+  });
+
+  test("cloud identities need the deployment's public URL", async () => {
+    const noUrl = new Hono();
+    registerWorkspaceIntegrationRoutes(noUrl, {
+      db: client.db,
+      settings: { ...settings, publicBaseUrl: undefined },
+    } as unknown as ApiRouteDeps);
+    const response = await call(
+      "PUT",
+      "/cloud-identities/azure",
+      { tenantId: "contoso.onmicrosoft.com", clientId: CLIENT_ID },
+      { target: noUrl },
+    );
+    expect(response.status).toBe(409);
+    expect(await response.text()).toContain("OPENGENI_PUBLIC_BASE_URL");
+  });
+
+  test("an organization's cloud store pins its home workspace identity to organization admins", async () => {
+    const tenantId = "11111111-2222-3333-4444-555555555555";
+    const key = generateOrganizationIdentityKey(settings);
+    await shared!.admin`insert into organization_identity_issuers
+      (account_id, key_id, algorithm, public_jwk, private_key_encrypted, created_by_subject_id)
+      values (${accountId}::uuid, ${key.keyId}, ${key.algorithm},
+        ${shared!.admin.json(key.publicJwk as never)}, ${key.privateKeyEncrypted}, ${subjectId})
+      on conflict do nothing`;
+    // A workspace store leaves the identity to workspace admins.
+    const connection = async (ownership: "workspace" | "organization") =>
+      await createConnection(client.db, {
+        accountId,
+        workspaceId,
+        subjectId: null,
+        providerDomain: "vault:azurekeyvault",
+        kind: "api_key",
+        credentialEncrypted: encryptEnvironmentValue(
+          Buffer.from(settings.environmentsEncryptionKey!, "base64"),
+          JSON.stringify({ provider: "azurekeyvault", vaults: ["contoso-kv"] }),
+        ),
+        grantedScopes: [],
+        expiresAt: null,
+        metadata: {
+          credentialRole: "external_vault_provider",
+          vaultProvider: {
+            provider: "azurekeyvault",
+            version: 1,
+            verificationStatus: "ready",
+            ownership,
+          },
+        },
+        createdBySubjectId: subjectId,
+      });
+    const workspaceStore = await connection("workspace");
+    const body = { tenantId, clientId: CLIENT_ID };
+    expect((await call("PUT", "/cloud-identities/azure", body)).status).toBe(200);
+    await shared!.admin`delete from connections where id = ${workspaceStore.id}::uuid`;
+
+    const organizationStore = await connection("organization");
+    const refused = await call("PUT", "/cloud-identities/azure", body);
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain(
+      "An organization Azure Key Vault connection reads with this workspace's Azure identity",
+    );
+    expect((await call("DELETE", "/cloud-identities/azure")).status).toBe(403);
+    // Other clouds are not pinned by an Azure store.
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
+    await shared!.admin`delete from connections where id = ${organizationStore.id}::uuid`;
+    expect((await call("DELETE", "/cloud-identities/azure")).status).toBe(204);
+  });
+
+  test("a cloud identity body names the shape of the cloud in the path", async () => {
+    const response = await call("PUT", "/cloud-identities/azure", {
+      tenantId: "contoso.onmicrosoft.com",
+      clientId: "not-a-guid",
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain("Use the application (client) ID");
+    const crossed = await call("PUT", "/cloud-identities/azure", {
+      roleArn: "arn:aws:iam::111122223333:role/opengeni-agent",
+    });
+    expect(crossed.status).toBe(400);
   });
 
   test("lists only allowlisted sandbox images", async () => {

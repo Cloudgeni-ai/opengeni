@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
-import { prepareAgentTools } from "../src/index";
+import { mcpUnavailableReason, prepareAgentTools } from "../src/index";
 
 // A connector configured for the turn but left without tools must say why in
 // tool discovery, so the model never guesses the cause of a missing connector.
@@ -106,4 +106,81 @@ test("connectors the caller already left out are reported beside runtime failure
   } finally {
     await prepared.close();
   }
+});
+
+// An address that gave no answer is never a sign-in problem. Setup keeps the
+// connection as it is and every turn tries the address again, so the model is
+// told that instead of a bare error class or a reconnect it does not need.
+test.each([
+  [
+    "https://does-not-exist.invalid/mcp",
+    "production",
+    "could not connect: this deployment could not find the connector's address (its DNS lookup failed). This is not a sign-in problem and nothing needs reconnecting: the address is tried again automatically on every turn, so it works again by itself once it can be found.",
+  ],
+  [
+    "https://127.0.0.1/mcp",
+    "production",
+    "could not connect: this deployment's network rules do not allow the connector's address. This is not a sign-in problem: whoever manages this deployment can allow the address, and it is tried again automatically on every turn.",
+  ],
+  [
+    "http://127.0.0.1:9/mcp",
+    "test",
+    "could not connect: the connector's address could not be reached (the connection was refused or timed out). This is not a sign-in problem and nothing needs reconnecting: it is tried again automatically on every turn.",
+  ],
+] as const)(
+  "an address that gave no answer (%s) says why and that it is retried",
+  async (url, environment, expected) => {
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    const connectionId = crypto.randomUUID();
+    try {
+      const prepared = await prepareAgentTools(
+        testSettings({
+          environment,
+          integrationsAllowPrivateNetworkTargets: environment === "test",
+          sandboxBackend: "none",
+          mcpServers: [
+            {
+              id: "acme",
+              url,
+              connectionRef: { providerDomain: new URL(url).hostname, kind: "api_key" },
+            },
+          ],
+        }),
+        [{ kind: "mcp", id: "acme", optional: true }],
+        {
+          workspaceId,
+          resolveCredential: async () => ({
+            status: "ok",
+            connectionId,
+            headers: { Authorization: "Bearer test-only" },
+          }),
+        },
+      );
+      try {
+        expect(prepared.mcpServers).toHaveLength(0);
+        expect(prepared.unavailableMcpServers.get("acme")).toBe(expected);
+      } finally {
+        await prepared.close();
+      }
+    } finally {
+      console.warn = originalWarn;
+    }
+  },
+);
+
+test("other failures keep their earlier wording", () => {
+  const http = Object.assign(new Error("server error"), { status: 503 });
+  expect(mcpUnavailableReason(http, "list")).toBe(
+    "connected but could not list its tools (HTTP 503, Error); this may be temporary",
+  );
+  // A server that answered was reached, even when its 5xx counts as retryable.
+  expect(mcpUnavailableReason(http, "list", undefined, { unreachable: true })).toBe(
+    "connected but could not list its tools (HTTP 503, Error); this may be temporary",
+  );
+  expect(
+    mcpUnavailableReason(http, "connect", "expired", { destinationPolicyReason: "dns_not_found" }),
+  ).toBe(
+    "could not connect: its sign-in expired or could not be renewed; the person can sign in to it again.",
+  );
 });

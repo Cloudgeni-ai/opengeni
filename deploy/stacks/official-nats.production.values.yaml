@@ -1,0 +1,16 @@
+# Production overlay for the upstream NATS chart (reviewed with chart 2.14.4,
+# https://nats-io.github.io/k8s/helm/charts). Apply it after
+# official-nats.values.yaml and any auth-callout values.
+#
+# One core NATS server (no JetStream, no cluster) carries realtime traffic
+# for the API, workers and the browser websocket; when a cluster autoscaler
+# evicts it to remove a node, every client reconnects (about 30 seconds of
+# disconnects in our measurements). This keeps the autoscaler from evicting
+# it, so it moves only during node upgrades and your own rollouts. There is
+# deliberately no PodDisruptionBudget: with one replica it would block node
+# drains outright.
+podTemplate:
+  merge:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"

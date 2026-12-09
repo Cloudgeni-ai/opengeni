@@ -21,6 +21,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { WorkbenchChanges } from "../../../components/workbench-changes";
+import { useShownImageSrc } from "../../../lib/content-hosting";
 import { Button } from "../../../ui/button";
 import {
   DropdownMenu,
@@ -467,13 +468,16 @@ function PullRequestPeople({ detail }: { detail: SessionPullRequestDetail }) {
   );
 }
 
-/** A round avatar; without a picture, the login's initial on a soft hue. */
+/** A round avatar; without a picture this page may show, the login's initial on a soft hue. */
 function Avatar({ person }: { person: { login: string; avatarUrl: string | null } }) {
-  if (person.avatarUrl)
+  const image = useShownImageSrc(person.avatarUrl);
+  if (image.src)
     return (
       <img
-        src={person.avatarUrl}
+        src={image.src}
         alt=""
+        referrerPolicy="no-referrer"
+        onError={image.onError}
         className="size-5 rounded-full bg-surface-2 ring-2 ring-[var(--og-color-canvas,var(--color-bg))]"
       />
     );
@@ -650,10 +654,17 @@ function CheckRow({ run }: { run: SessionPullRequestDetail["checkRuns"][number] 
 }
 
 function Person({ person }: { person: { login: string; avatarUrl: string | null } }) {
+  const image = useShownImageSrc(person.avatarUrl);
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
-      {person.avatarUrl ? (
-        <img src={person.avatarUrl} alt="" className="size-4 shrink-0 rounded-full" />
+      {image.src ? (
+        <img
+          src={image.src}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={image.onError}
+          className="size-4 shrink-0 rounded-full"
+        />
       ) : null}
       <span className="truncate">{person.login}</span>
     </span>

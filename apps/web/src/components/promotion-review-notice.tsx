@@ -17,14 +17,20 @@ export function PromotionReviewNotice({
 }) {
   if (!decision || decision === "eligible") return null;
   const review = decision === "held" || decision === "denied";
+  const denied = decision === "denied";
+  const restriction = denied ? "agent restriction" : "Free credit restriction";
   const href = supportEmail
-    ? `mailto:${supportEmail}?subject=${encodeURIComponent("Request review of Free credit restriction")}&body=${encodeURIComponent(`Please review the Free credit restriction for my organization.\n\nOrganization reference: ${accountId}\n\nWhy I believe this may be a mistake:\n`)}`
+    ? `mailto:${supportEmail}?subject=${encodeURIComponent(`Request review of ${restriction}`)}&body=${encodeURIComponent(`Please review the ${restriction} for my organization.\n\nOrganization reference: ${accountId}\n\nWhy I believe this may be a mistake:\n`)}`
     : null;
   return (
     <Notice
       tone="waiting"
       title={
-        review ? "Free credit restricted · Review available" : "Free credit needs verification"
+        denied
+          ? "Agents restricted · Review available"
+          : review
+            ? "Free credit restricted · Review available"
+            : "Free credit needs verification"
       }
       layout={banner ? "banner" : undefined}
       actionLayout="responsive"
@@ -41,11 +47,13 @@ export function PromotionReviewNotice({
         ) : undefined
       }
     >
-      {review
-        ? "Free credit is restricted because repeated claims are suspected. This may be a mistake; you can request a review."
-        : "Free credit is on hold until verification is complete. Contact support to request a review."}{" "}
-      This review applies to Free credit; purchased credit is not part of the hold. You can still
-      sign in and view your account.
+      {denied
+        ? "This organization can't run agents after a review. This may be a mistake; you can request a review. You can still sign in and view your account."
+        : `${
+            review
+              ? "Free credit is restricted because repeated claims are suspected. This may be a mistake; you can request a review."
+              : "Free credit is on hold until verification is complete. Contact support to request a review."
+          } This review applies to Free credit; purchased credit is not part of the hold. You can still sign in and view your account.`}
       {!href ? " Ask your deployment administrator how to contact support." : null}
     </Notice>
   );

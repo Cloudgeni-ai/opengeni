@@ -7,12 +7,19 @@ import {
   personalGitHubConnectionNeedsReconnect,
   type PersonalGitHubRepositoryPermissions,
   type PersonalGitHubRepositorySelectionState,
+  personalGitHubWorkflowAccessPath,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
   resourcesIncludeRepository,
   type McpPersonalConnectionDelegation,
 } from "@opengeni/contracts";
 import { personalGitHubRepositoryAuthority, type ApiRouteDeps } from "@opengeni/core";
+import {
+  canonicalPublicOrigin,
+  personalGitHubOffersWorkflowScope,
+  type Settings,
+} from "@opengeni/config";
 import {
   buildConnectionTokenResolver,
   getConnectionMetadata,
@@ -36,6 +43,8 @@ import { readResponseTextBounded } from "@opengeni/network";
 import type { Hono } from "hono";
 import { randomUUID } from "node:crypto";
 import JSONBig from "json-bigint";
+import { withReceivePackHint } from "../integrations/git-receive-pack";
+import { personalGitHubConsoleBaseUrl } from "../mcp/github-identity-status";
 import {
   databaseGatewayCompleter,
   databaseGatewayDecider,
@@ -98,7 +107,36 @@ export type PersonalGitHubGitBrokerServices = {
   ) => Promise<void>;
   fetch: typeof fetch;
   idleTimeoutMs?: number;
+  /**
+   * The `remote:` lines Git shows when GitHub refused a push for lacking the
+   * `workflow` scope; null adds none.
+   */
+  workflowScopeHint?: (authority: BrokerAuthority) => string | null;
 };
+
+/** GitHub's push refusal for an OAuth token without the `workflow` scope. */
+const GITHUB_WORKFLOW_SCOPE_REFUSAL = /without `?workflow`? scope/iu;
+
+/**
+ * What Git shows the agent when GitHub refused a workflow file change: the
+ * person allows workflow changes with one reconnect, from this link. Null
+ * when the deployment doesn't ask for `workflow` or has no console origin.
+ */
+export function personalGitHubWorkflowScopeHint(
+  settings: Settings,
+  workspaceId: string,
+): string | null {
+  if (!personalGitHubOffersWorkflowScope(settings)) return null;
+  const base = personalGitHubConsoleBaseUrl({
+    webBaseUrl: settings.webBaseUrl,
+    publicOrigin: canonicalPublicOrigin(settings.publicBaseUrl),
+  });
+  if (!base) return null;
+  return [
+    "Opengeni: Your GitHub isn't allowed to change GitHub Actions workflows (.github/workflows), so GitHub refused this push.",
+    `Opengeni: the person can allow workflow changes with one reconnect: ${base}${personalGitHubWorkflowAccessPath(workspaceId)}`,
+  ].join("\n");
+}
 
 /**
  * Register the three closed Git smart-HTTP operations. These routes are not a
@@ -318,7 +356,12 @@ export async function handlePersonalGitHubGitBrokerRequest(
     }
     // GitHub accepted the push request; per-ref results follow in the body.
     await completePush("completed");
-    const responseBody = streamWithActivity(upstream.body, deadline.activity, deadline.clear);
+    const streamed = streamWithActivity(upstream.body, deadline.activity, deadline.clear);
+    const hint = services.workflowScopeHint;
+    const responseBody =
+      operation === "receive_pack" && hint
+        ? withReceivePackHint(streamed, GITHUB_WORKFLOW_SCOPE_REFUSAL, () => hint(authority))
+        : streamed;
     return new Response(responseBody, {
       status: upstream.status,
       headers: upstreamResponseHeaders(upstream, operation),
@@ -354,6 +397,9 @@ function personalGitHubGitBrokerServices(deps: ApiRouteDeps): PersonalGitHubGitB
       authorizeBrokerProviderRequest(deps, authority, url, "repository_verify"),
     ),
     fetch: deps.githubPersonalFetch ?? fetch,
+    workflowScopeHint: (authority) =>
+      // The connection's own workspace, where its GitHub sheet reconnects it.
+      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.originWorkspaceId),
   };
 }
 
@@ -777,8 +823,7 @@ export async function assertCurrentPersonalGitHubConnection(
     connection.workspaceId !== claims.originWorkspaceId ||
     connection.subjectId !== claims.ownerSubjectId ||
     connection.status !== "active" ||
-    connection.grantedScopes.length !== 1 ||
-    connection.grantedScopes[0] !== "repo" ||
+    !personalGitHubTokenScopesAccepted(connection.grantedScopes) ||
     !isPersonalGitHubConnection(connection)
   ) {
     throw new Error("personal GitHub connection changed");

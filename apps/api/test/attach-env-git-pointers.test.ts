@@ -153,7 +153,7 @@ describe("sessionAttachEnvironment — repo-attached git-pointer parity", () => 
     );
     expect(attachEnv).toEqual(expected);
     expect(attachEnv.HOME).toBe("/home/user");
-    expect(attachEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/home/user/.opengeni/git-token");
+    expect(attachEnv.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
     expect(attachEnv.GIT_ASKPASS).toBe("/home/user/.opengeni/askpass");
   });
 

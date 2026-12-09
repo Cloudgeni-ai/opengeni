@@ -25,13 +25,15 @@ type OrganizationSettingsItem = {
 /**
  * The organization's settings pages: one name and one icon each, in rail order.
  * A page that exists at both scopes wears the same icon in the workspace rail
- * (`settings-rail.tsx`): General, People/Access, Shared/Available here,
- * Developer, Security. Models lives here only: every model setting, a
- * workspace's included, is on that one page.
+ * (`settings-rail.tsx`): General, Shared/Available here, Developer, Security.
+ * Members (everyone in the organization) and a workspace's Who has access
+ * (who can use that workspace) are different lists, so they never share a
+ * name or an icon. Models lives here only: every model setting, a workspace's
+ * included, is on that one page.
  */
 export const ORGANIZATION_SETTINGS_ITEMS: readonly OrganizationSettingsItem[] = [
   { id: "general", label: "General", icon: SlidersHorizontalIcon },
-  { id: "people", label: "People", icon: UsersIcon },
+  { id: "people", label: "Members", icon: UsersIcon },
   { id: "workspaces", label: "Workspaces", icon: SquareStackIcon },
   { id: "identity", label: "Organization identity", icon: FingerprintIcon },
   // Shared is usually a tab of the workspace's What agents can use; on its own

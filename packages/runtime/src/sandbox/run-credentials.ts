@@ -51,6 +51,11 @@ export type NormalizedRunCredentialMaterial = {
   expiresAt: Date | null;
   authNeeded: RunCredentialAuthNeeded[];
   mcp?: McpMaterial;
+  /**
+   * Host-side renewal schedule, when the resolver sets it: renew at this
+   * time, whatever the expiries. Never written to the sandbox.
+   */
+  renewAt?: Date;
 };
 
 export type RunCredentialCommandSession = Pick<SandboxSessionLike, "exec" | "execCommand">;
@@ -323,7 +328,12 @@ export function normalizeRunCredentialsResolution(
       throw new RunCredentialValidationError(`run credential file mode is invalid: ${path}`);
     }
     totalBytes += contentBytes;
-    return { path, content, mode: file.mode ?? "0600" } as RunCredentialFile;
+    return {
+      path,
+      content,
+      mode: file.mode ?? "0600",
+      ...(file.renewable === true ? { renewable: true } : {}),
+    } as RunCredentialFile;
   });
 
   if (candidate.fileEnvironment !== undefined && !isRecord(candidate.fileEnvironment)) {
@@ -591,6 +601,13 @@ export type MaterializeRunCredentialsOptions = {
   commandRunner?: RunCredentialCommandRunner;
 };
 
+/**
+ * In a renewable credential file's content, this text becomes the stable
+ * directory of the renewable files, so one can name another (a GCP credential
+ * configuration names its token file).
+ */
+export const RUN_CREDENTIAL_FILES_DIRECTORY = "${OPENGENI_RUN_CREDENTIAL_FILES}";
+
 /** Materialize one complete immutable generation, then atomically flip current. */
 export async function materializeRunCredentials(
   session: RunCredentialCommandSession,
@@ -617,6 +634,14 @@ async function materializeRunCredentialsUnscoped(
   const versionName = `${attemptId}-${options.executionGeneration}-${nonce}`;
   const stage = `${root}/versions/.stage-${versionName}`;
   const version = `${root}/versions/${versionName}`;
+  // Renewable files go through `live`, which always names the active
+  // generation, so a long-running process keeps reading renewed tokens after
+  // the generation it started with is pruned. Other files stay pinned to the
+  // generation whose environment names them.
+  const liveFiles = `${root}/live/files`;
+  const renewable = new Set(
+    material.files.filter((file) => file.renewable === true).map((file) => file.path),
+  );
   for (const file of material.files) {
     const mode = file.mode ?? "0600";
     if (mode !== "0400" && mode !== "0600") {
@@ -638,7 +663,8 @@ async function materializeRunCredentialsUnscoped(
       ([name, value]) => `export ${name}=${shellQuote(value)}`,
     ),
     ...Object.entries(material.fileEnvironment).map(
-      ([name, path]) => `export ${name}=${shellQuote(`${version}/files/${path}`)}`,
+      ([name, path]) =>
+        `export ${name}=${shellQuote(`${renewable.has(path) ? liveFiles : `${version}/files`}/${path}`)}`,
     ),
   ];
   steps.push(
@@ -654,7 +680,13 @@ async function materializeRunCredentialsUnscoped(
     const directory = `${stage}/files`;
     steps.push(
       credentialFileCommand(directory, file.path, 'mkdir -p -- "${_opengeni_credential_path%/*}"'),
-      ...credentialFileWriteSteps(directory, file.path, file.content),
+      ...credentialFileWriteSteps(
+        directory,
+        file.path,
+        file.renewable === true
+          ? file.content.replaceAll(RUN_CREDENTIAL_FILES_DIRECTORY, liveFiles)
+          : file.content,
+      ),
       credentialFileCommand(
         directory,
         file.path,
@@ -673,6 +705,10 @@ async function materializeRunCredentialsUnscoped(
       ...pointerLockAcquireCommands(root),
       'previous=$(cat -- "$_opengeni_credential_root/current" 2>/dev/null || :)',
       'mv -- "$_opengeni_credential_root/versions/.stage-$_opengeni_credential_version_name" "$_opengeni_credential_root/versions/$_opengeni_credential_version_name"',
+      // Switch `live` atomically where mv supports -T; otherwise replace it.
+      'rm -f -- "$_opengeni_credential_root/.live-next"',
+      'ln -s -- "versions/$_opengeni_credential_version_name" "$_opengeni_credential_root/.live-next"',
+      'mv -fT -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live" 2>/dev/null || { rm -f -- "$_opengeni_credential_root/live"; mv -f -- "$_opengeni_credential_root/.live-next" "$_opengeni_credential_root/live"; }',
       'printf \'%s\\n\' "$_opengeni_credential_version_name" > "$_opengeni_credential_root/.next"',
       'mv -f -- "$_opengeni_credential_root/.next" "$_opengeni_credential_root/current"',
       ...(options.prunePreviousGenerations
@@ -709,7 +745,7 @@ export async function clearRunCredentials(
     [
       `if [ -d ${shellQuote(root)} ]; then`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
-      `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)}`,
+      `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
       `  rm -rf -- ${shellQuote(`${root}/versions`)}`,
       ...pointerLockReleaseCommands().map((line) => `  ${line}`),
       "fi",
@@ -746,6 +782,8 @@ export async function clearRunCredentialsForAttempt(
       `    current=$(cat -- ${shellQuote(`${root}/current`)} 2>/dev/null || :)`,
       `    case "$current" in ${shellQuote(prefix)}*) rm -f -- ${shellQuote(`${root}/current`)} ;; esac`,
       "  fi",
+      `  live=$(readlink -- ${shellQuote(`${root}/live`)} 2>/dev/null || :)`,
+      `  case "$live" in ${shellQuote(`versions/${prefix}`)}*) rm -f -- ${shellQuote(`${root}/live`)} ;; esac`,
       `  if [ -d ${shellQuote(`${root}/versions`)} ]; then`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`${prefix}*`)} -exec rm -rf -- {} +`,
       `    find ${shellQuote(`${root}/versions`)} -mindepth 1 -maxdepth 1 -name ${shellQuote(`.stage-${prefix}*`)} -exec rm -rf -- {} +`,

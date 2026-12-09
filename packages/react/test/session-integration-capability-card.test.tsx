@@ -134,7 +134,7 @@ function backend(signInUrl = "https://login.example.com/authorize") {
 const text = () => document.body.textContent ?? "";
 const button = (label: string) =>
   [...document.querySelectorAll("button")].find((candidate) =>
-    candidate.textContent?.includes(label),
+    (candidate.getAttribute("aria-label") ?? candidate.textContent)?.includes(label),
   );
 
 function card(client: unknown) {
@@ -155,6 +155,8 @@ async function startSignIn() {
     () => button("Connect Outlook Mail")?.disabled === false,
     "The Connect button did not render",
   );
+  // The title names the service; the button says only what it does.
+  expect(button("Connect Outlook Mail")!.textContent).toBe("Connect");
   button("Connect Outlook Mail")!.click();
   await waitFor(
     () => text().includes("Finish signing in to Outlook Mail"),

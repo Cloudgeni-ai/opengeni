@@ -9,6 +9,7 @@ import type {
   ScheduledTaskTriggerType,
   SessionAuthorizationPort,
   TurnInitiator,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { Database, SessionWorkflowWakeDeliveryResult } from "@opengeni/db";
 import type { VaultConnectionCredentialsPort } from "@opengeni/vaults";
@@ -239,6 +240,15 @@ export type ManagedEmailTransport = {
   readonly idempotency: {
     readonly scope: string;
     readonly retentionSeconds: number;
+    /**
+     * True for a provider that delivers but keeps no idempotency key at all
+     * (plain SMTP). `retentionSeconds` is then 0: an `outcome_unknown` send is
+     * never repeated by the server, while a `failed` one, which the provider
+     * definitely did not accept, stays retryable. A transport that sends
+     * nothing (no provider, delivery disabled) also declares 0 but leaves
+     * this unset, so ledgers can tell "cannot deduplicate" from "cannot send".
+     */
+    readonly unkeyed?: boolean;
   };
   send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult>;
 };
@@ -296,7 +306,8 @@ export type AppDependencies = {
    */
   userPresence?: UserPresenceRecorder | null;
   readinessChecks?: Partial<Record<"db" | "nats" | "temporal", () => Promise<void> | void>>;
-  githubStateSecret?: string;
+  /** The browser-state signing secret, or a ring whose first entry signs. */
+  githubStateSecret?: VerificationSecrets;
   /**
    * Optional host-provided GitHub App API seam. Embedded hosts can authorize
    * users, inspect installations, and list repositories with their own GitHub
@@ -411,7 +422,7 @@ export type ApiRouteDeps = AppDependencies & {
   resolveCatalogSettings: () => Promise<ResolvedCatalogSettings>;
   managedEmailTransport: ManagedEmailTransport;
   objectStorage: ObjectStorageDependency;
-  githubStateSecret: string;
+  githubStateSecret: VerificationSecrets;
   documentIndexer: DocumentIndexClient;
   getDocumentServices: () => DocumentServices;
   // Resolved by createApp from settings: routes always get a concrete

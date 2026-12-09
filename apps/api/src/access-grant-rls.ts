@@ -107,6 +107,18 @@ export function creditDebitAttributionForGrant(grant: AccessGrant): CreditDebitA
 }
 
 /**
+ * The person an Amazon Bedrock call is signed for (docs/amazon-bedrock.md):
+ * the signed-in person, or the person who started the agent's turn. Null for
+ * service work, which uses the deployment's own identity.
+ */
+export function bedrockCallerForGrant(grant: AccessGrant): string | null {
+  const attribution = creditDebitAttributionForGrant(grant);
+  return attribution.kind === "human" || attribution.kind === "turn"
+    ? attribution.initiatingHumanSubjectId
+    : null;
+}
+
+/**
  * A turn's funding origin never changes once accepted, so remember it per
  * exact turn instead of reading it on every agent request.
  */

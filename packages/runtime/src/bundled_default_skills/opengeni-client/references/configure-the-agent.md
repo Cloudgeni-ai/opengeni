@@ -66,7 +66,8 @@ on the native Anthropic route it also lists the instructions and each tool.
 
 ## Identity, instructions, renderer
 
-- `identity` replaces only Opengeni's introduction: name, product, voice.
+- `identity` replaces only Opengeni's introduction: name, product, voice. Set
+  it per session; a workspace default identity is deprecated and ignored.
 - `instructions` add rules. They outrank Opengeni's default style, never its
   safety rules.
 - `renderer` defaults to `"opengeni"`, which suits `OpenGeniChat` and
@@ -76,9 +77,10 @@ on the native Anthropic route it also lists the instructions and each tool.
 ## Other places to set it
 
 ```ts
-// Defaults for new sessions in a workspace.
+// Defaults for new sessions in a workspace: capabilities and renderer. Rules for
+// every chat go in the workspace instructions.
 await og.client.updateWorkspaceSettings(workspaceId, {
-  sessionAgentDefaults: { capabilities: { from: "all", browser: false }, identity },
+  sessionAgentDefaults: { capabilities: { from: "all", browser: false } },
 });
 
 // A running session, from its next turn.

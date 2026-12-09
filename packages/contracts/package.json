@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.44.0",
+  "version": "6.47.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -49,6 +49,14 @@
     "./billing-credit-notifications": {
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
+    },
+    "./billing-credit-spend": {
+      "types": "./src/billing-credit-spend.ts",
+      "default": "./src/billing-credit-spend.ts"
+    },
+    "./billing-credit-usage-path": {
+      "types": "./src/billing-credit-usage-path.ts",
+      "default": "./src/billing-credit-usage-path.ts"
     },
     "./event-triggers": {
       "types": "./src/event-triggers.ts",
@@ -105,6 +113,10 @@
     "./values": {
       "types": "./src/values.ts",
       "default": "./src/values.ts"
+    },
+    "./connection-card-notice": {
+      "types": "./src/connection-card-notice.ts",
+      "default": "./src/connection-card-notice.ts"
     },
     "./service-domains": {
       "types": "./src/service-domains.ts",
@@ -169,6 +181,14 @@
     "./analytics-consent-report": {
       "types": "./src/analytics-consent-report.ts",
       "default": "./src/analytics-consent-report.ts"
+    },
+    "./appearance": {
+      "types": "./src/appearance.ts",
+      "default": "./src/appearance.ts"
+    },
+    "./appearance-settings": {
+      "types": "./src/appearance-settings.ts",
+      "default": "./src/appearance-settings.ts"
     },
     "./mcp-endpoint": {
       "types": "./src/mcp-endpoint.ts",
@@ -237,6 +257,10 @@
     "./google-drive": {
       "types": "./src/google-drive.ts",
       "default": "./src/google-drive.ts"
+    },
+    "./cluster-local": {
+      "types": "./src/cluster-local.ts",
+      "default": "./src/cluster-local.ts"
     },
     "./personal-github": {
       "types": "./src/personal-github.ts",
@@ -342,9 +366,25 @@
       "types": "./src/tool-review-presentation.ts",
       "default": "./src/tool-review-presentation.ts"
     },
+    "./text-diff": {
+      "types": "./src/text-diff.ts",
+      "default": "./src/text-diff.ts"
+    },
+    "./target-wording": {
+      "types": "./src/target-wording.ts",
+      "default": "./src/target-wording.ts"
+    },
     "./app-actions": {
       "types": "./src/app-actions.ts",
       "default": "./src/app-actions.ts"
+    },
+    "./app-action-current-values": {
+      "types": "./src/app-action-current-values.ts",
+      "default": "./src/app-action-current-values.ts"
+    },
+    "./tool-review-current-values": {
+      "types": "./src/tool-review-current-values.ts",
+      "default": "./src/tool-review-current-values.ts"
     },
     "./workspace-integration-wire": {
       "types": "./src/workspace-integration-wire.ts",

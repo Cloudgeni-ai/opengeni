@@ -62,6 +62,7 @@ import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import {
   inChatConnectDecision,
   isAgentCapabilityRequest,
+  isServerAddRequest,
   useInChatConnectSupport,
   type InChatConnectSource,
 } from "./conversation-capability-connect";
@@ -496,14 +497,17 @@ function ConversationView({
     feed.connectionState,
     feed.initialLoading,
   );
+  const queueRecallAllowed = !hostChrome.queueReadOnly && composer.draftPersistence !== "local";
   const builtInQueuedRecall = useQueuedPromptRecall({
     queue,
     composer,
     subjectId: viewerSubjectId,
-    enabled: sessionId !== null && !terminal && Boolean(viewerSubjectId),
+    enabled: queueRecallAllowed && sessionId !== null && !terminal && Boolean(viewerSubjectId),
   });
   // One recall drives both the composer key and the queue row's ↑ hint.
-  const queuedRecall = composerProps?.queuedRecall ?? builtInQueuedRecall;
+  const queuedRecall = queueRecallAllowed
+    ? (composerProps?.queuedRecall ?? builtInQueuedRecall)
+    : undefined;
   const formatError = useErrorMessage();
   useLiveSessionEvents(sessionId, feed.events, feed.initialHistoryReady, onEvent);
   const region = useRef<HTMLDivElement>(null);
@@ -604,7 +608,9 @@ function ConversationView({
   const showsCapabilityRequest = useMemo(
     () =>
       conversation.timeline.some(
-        (item) => item.kind === "auth-needed" && isAgentCapabilityRequest(item),
+        (item) =>
+          item.kind === "auth-needed" &&
+          (isAgentCapabilityRequest(item) || isServerAddRequest(item)),
       ),
     [conversation.timeline],
   );
@@ -629,6 +635,7 @@ function ConversationView({
             workspaceId={context.workspaceId}
             sessionId={sessionId}
             capabilityId={decision.capabilityId}
+            cardId={item.id}
             name={decision.name}
             rationale={item.capability?.rationale ?? ""}
             returnUrl={typeof window === "undefined" ? "" : window.location.href}
@@ -647,6 +654,7 @@ function ConversationView({
           name={decision.item.name}
           personalOnly={decision.personalOnly}
           reconnectConnectionId={capabilityReconnectConnectionId(item)}
+          cardId={item.id}
           rationale={item.capability?.rationale ?? ""}
           // OAuth returns to this exact host page; the card follows the
           // attempt's durable state, so the page needs no return handler.

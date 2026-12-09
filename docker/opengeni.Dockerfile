@@ -71,6 +71,16 @@ COPY --from=bun-target /usr/local/bin/bun /out/bun
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
   bun /opt/opengeni-docker/distrust-embedded-roots.ts /opt/opengeni-docker/distrusted-roots.pem /out/bun
 
+# The distrusted Bun as a byte-reproducible layer: fixed owner, mode and
+# modification times, copied with --link onto every server image. Identical
+# bytes give one blob, so api, worker, web and the sidecars share it, built in
+# separate jobs or releases, and nodes pull it again only when Bun changes.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS bun-layer
+COPY --from=bun-distrusted /out/bun /out/usr/local/bin/bun
+RUN chown -R 0:0 /out \
+  && chmod 0755 /out/usr /out/usr/local /out/usr/local/bin /out/usr/local/bin/bun \
+  && find /out -exec touch -h -d @0 {} +
+
 # The runtime base of every published server image: slim Debian plus the
 # distrusted Bun, once. The oven/bun images already contain their own Bun, so
 # copying ours over it shipped Bun twice (about 50 MB compressed per image).
@@ -80,19 +90,34 @@ RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
 # The account files are copied whole over the target base. They come from the
 # same Debian release (base-passwd is identical on every architecture), so the
 # target loses no user or group.
+# These files, with the bun home and the empty /app every server image works
+# in, are one byte-reproducible --link layer: the bun account's password-change
+# day is the base image's own (useradd reads SOURCE_DATE_EPOCH), and every time
+# stamp is the epoch. Layers built on top, like the system packages, then do
+# not inherit build-time state from them either (groupadd keeps /etc/group's
+# time stamp on its /etc/group- backup).
 FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-runtime-files
-RUN groupadd bun --gid 1000 \
+COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
+RUN SOURCE_DATE_EPOCH="$(( $(awk -F: '$1 == "root" { print $3 }' /etc/shadow) * 86400 ))" \
+  && export SOURCE_DATE_EPOCH \
+  && groupadd bun --gid 1000 \
   && useradd bun --uid 1000 --gid bun --shell /bin/sh --create-home \
   && install -d /out/etc /out/usr/local/bin /out/usr/local/bun-node-fallback-bin \
   && cp -p /etc/passwd /etc/group /etc/shadow /etc/gshadow /out/etc/ \
   && ln -s /usr/local/bin/bun /out/usr/local/bin/bunx \
-  && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node
-COPY --from=bun-target /usr/local/bin/docker-entrypoint.sh /out/usr/local/bin/docker-entrypoint.sh
+  && ln -s /usr/local/bin/bun /out/usr/local/bun-node-fallback-bin/node \
+  && install -d -m 0755 /out/home /out/app \
+  && cp -a /home/bun /out/home/bun \
+  && find /out -exec touch -h -d @0 {} +
+
+# The script that makes a system-package layer byte-reproducible, alone, so a
+# RUN that binds it keys its cache on this one file, not the docker/ directory.
+FROM scratch AS system-layer-normalizer
+COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 
 FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base
-COPY --from=bun-distrusted /out/bun /usr/local/bin/bun
-COPY --from=server-runtime-files /out/ /
-COPY --from=server-runtime-files --chown=1000:1000 /home/bun /home/bun
+COPY --link --from=bun-layer /out/ /
+COPY --link --from=server-runtime-files /out/ /
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
   BUN_INSTALL_BIN=/usr/local/bin \
   PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bun-node-fallback-bin
@@ -119,8 +144,6 @@ RUN . /etc/os-release \
   && test "$VERSION_CODENAME" = "$DEBIAN_RELEASE" \
   || { echo "oven/bun builds on Debian $VERSION_CODENAME but DEBIAN_RELEASE is $DEBIAN_RELEASE" >&2; exit 1; }
 WORKDIR /app
-ARG OPENGENI_SERVER_VERSION
-ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 COPY --from=workspace-manifests / /app/
 # Retry only this dependency-install boundary, never later builds or doctors.
 # A private retry cache avoids reusing a failed download/extraction without
@@ -139,6 +162,10 @@ RUN bun install --frozen-lockfile || { \
       exit "$status"; \
     }
 
+# Per-release values come after the dependency install, so a new version
+# reuses it and only the source copy and the builds below run again.
+ARG OPENGENI_SERVER_VERSION
+ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 COPY --chown=bun:bun . .
 
 ENV NODE_ENV=production
@@ -167,7 +194,10 @@ USER bun
 # CAM++ "common advanced", trained on about 200,000 Chinese and English
 # speakers, Apache-2.0), both as exported by sherpa-onnx. On real phone and
 # laptop meetings it tells voices apart far better than the VoxCeleb-only
-# models (docs/recordings.md).
+# models (docs/recordings.md), so it makes the voice vectors that recognise
+# people across recordings. Telling the speakers of one recording apart uses
+# WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with the VBx PLDA trained for
+# it (BUT Speech@FIT, as pyannote community-1 ships it, CC-BY-4.0).
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.9.0@sha256:c64defb9ed5a91eacb37f96ccc3d4cd72521c4bd18d5442905b95e2226b0e707 AS speakers-xx
 FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speakers-build
 COPY --from=speakers-xx / /
@@ -193,21 +223,40 @@ ADD --checksum=sha256:24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4
 # Commit-pinned: upstream re-uploaded the GitHub release asset with new bytes.
 ADD --checksum=sha256:aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2 https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /tmp/embedding.onnx
 ADD --checksum=sha256:c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.githubusercontent.com/modelscope/3D-Speaker/065629c313eaf1a01c65c640c46d77e61e9607b4/LICENSE /tmp/embedding-LICENSE
+ADD --checksum=sha256:ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/wespeaker_en_voxceleb_resnet34_LM.onnx /tmp/diarization-embedding.onnx
+ADD --checksum=sha256:34a46fc9faeb6a5c8204c840a06b1ca94fc5ac3c52d5460f5bd6c1bf9aa701cf https://raw.githubusercontent.com/wenet-e2e/wespeaker/9fecd6cb4f47475d01761d87c826298dff4ef18c/docs/pretrained.md /tmp/diarization-embedding-LICENSE
+ARG PLDA_URL=https://huggingface.co/pyannote-community/speaker-diarization-community-1/resolve/8a527374977391da736e0daaef26855d949d9685
+ADD --checksum=sha256:325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f ${PLDA_URL}/plda/xvec_transform.npz /tmp/xvec_transform.npz
+ADD --checksum=sha256:9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255 ${PLDA_URL}/plda/plda.npz /tmp/plda.npz
+ADD --checksum=sha256:2db91f9265bd81f1653ff088b5bff22bf6aebebea03328513af65501643f8a31 ${PLDA_URL}/README.md /tmp/plda-LICENSE
 # The word aligner: Meta's Omnilingual ASR CTC 300M (Apache-2.0, about 1,600
 # languages) as exported to int8 ONNX by sherpa-onnx, 365 MB.
 ARG ALIGNMENT_MODEL_URL=https://huggingface.co/csukuangfj/sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12/resolve/6abf1ece20cd2308bdb7d13cd78ec1c44fa4c094
 ADD --checksum=sha256:e7c4e54ee4c4c47829cc6667d5d00ed8ea7bef1dcfeef0fce766f77752a2726c ${ALIGNMENT_MODEL_URL}/model.int8.onnx /tmp/alignment.onnx
 ADD --checksum=sha256:a7a044c52cb29cbe8b0dc1953e92cefd4ca16b0ed968177b6beab21f9a7d0b31 ${ALIGNMENT_MODEL_URL}/tokens.txt /tmp/alignment-tokens.txt
 ADD --checksum=sha256:a70a523bafbb595c2844104feb313d204904dac91c3d186c05f22a10a71c7a94 ${ALIGNMENT_MODEL_URL}/LICENSE /tmp/alignment-LICENSE
+# The models are the same bytes on every architecture and in every release.
+# Fixed owner, modes and times make their layer byte-reproducible (the worker
+# copies it with --link), so nodes pull its 320 MB once, not every release.
 RUN set -eux; \
   tar -xjf /tmp/segmentation.tar.bz2 -C /tmp; \
-  install -D -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/model.onnx /out/models/segmentation.onnx; \
-  install -D -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/LICENSE /out/models/segmentation-LICENSE; \
-  install -D -m 0444 /tmp/embedding.onnx /out/models/embedding.onnx; \
-  install -D -m 0444 /tmp/embedding-LICENSE /out/models/embedding-LICENSE; \
-  install -D -m 0444 /tmp/alignment.onnx /out/models/alignment.onnx; \
-  install -D -m 0444 /tmp/alignment-tokens.txt /out/models/alignment-tokens.txt; \
-  install -D -m 0444 /tmp/alignment-LICENSE /out/models/alignment-LICENSE
+  models=/out-models/opt/opengeni/speakers/models; \
+  install -d -m 0755 "$models"; \
+  install -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/model.onnx "$models/segmentation.onnx"; \
+  install -m 0444 /tmp/sherpa-onnx-pyannote-segmentation-3-0/LICENSE "$models/segmentation-LICENSE"; \
+  install -m 0444 /tmp/embedding.onnx "$models/embedding.onnx"; \
+  install -m 0444 /tmp/embedding-LICENSE "$models/embedding-LICENSE"; \
+  install -m 0444 /tmp/diarization-embedding.onnx "$models/diarization-embedding.onnx"; \
+  install -m 0444 /tmp/diarization-embedding-LICENSE "$models/diarization-embedding-LICENSE"; \
+  install -m 0444 /tmp/xvec_transform.npz "$models/xvec_transform.npz"; \
+  install -m 0444 /tmp/plda.npz "$models/plda.npz"; \
+  install -m 0444 /tmp/plda-LICENSE "$models/plda-LICENSE"; \
+  install -m 0444 /tmp/alignment.onnx "$models/alignment.onnx"; \
+  install -m 0444 /tmp/alignment-tokens.txt "$models/alignment-tokens.txt"; \
+  install -m 0444 /tmp/alignment-LICENSE "$models/alignment-LICENSE"; \
+  chown -R 0:0 /out-models; \
+  find /out-models -type d -exec chmod 0755 {} +; \
+  find /out-models -exec touch -h -d @0 {} +
 
 # The pinned rg builds the worker delivers to managed sandboxes, with the static
 # musl jq committed under agent/vendor/jq/. Pins equal
@@ -223,11 +272,12 @@ RUN OPENGENI_SHELL_TOOLS_CACHE=/tmp/shell-tools-cache bun scripts/fetch-shell-to
     --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl --out /tmp/shell-tools \
   && OPENGENI_SHELL_TOOLS_DIR=/tmp/shell-tools bun scripts/build-runtime-processes.ts worker \
   && bun scripts/assemble-server-runtime.ts worker
+USER root
+RUN sh docker/split-runtime-packages.sh /app/.release/server-runtime/worker /out/runtime-packages
 
 FROM server-runtime-base AS worker
 WORKDIR /app
-ARG OPENGENI_SERVER_VERSION
-ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
+ENV NODE_ENV=production
 # The docker sandbox backend needs the Docker CLI to talk to the mounted host
 # daemon socket. Interactive/cancellable commands use the Agents SDK's
 # host-side Python PTY bridge, so Python must live in this worker image rather
@@ -235,6 +285,9 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # Control activities parse Documents with LibreOffice and native OCR data;
 # turn activities validate video with ffprobe (provided by ffmpeg). Desktop
 # recordings execute ffmpeg in the sandbox, not on this worker host.
+# tini runs as PID 1 and reaps orphaned descendants: LibreOffice (document
+# parsing, PDF export) leaves soffice.bin/gpg/gpgconf to the container's init,
+# and Bun as PID 1 never reaps processes it did not start.
 # Debian's ffmpeg links SDL and libGL, which pull in Mesa's GPU drivers: the
 # Gallium library, LLVM and Z3 (about 200 MB). Those are loaded only through
 # GL/GBM driver dlopen, which a headless worker never does, so dpkg leaves
@@ -246,11 +299,20 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # ran and the exclude applied. The exclude file is removed at the end so a
 # later apt-get install, here or in an image built FROM this one, gets
 # complete packages.
+# Per-release values (OPENGENI_SERVER_VERSION) are set only after these
+# system packages and the speaker models, so a cached build of a new release
+# reuses both layers. A build that re-runs apt (an uncached release build, or
+# a cache miss) still gives the same layer bytes for the same package
+# versions: docker/normalize-system-layer.sh fixes the build-time state
+# (time stamps, logs, caches) the install leaves behind. The GPU driver
+# exclude is written in the same RUN, so it leaves no layer of its own.
 USER root
-RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
@@ -267,22 +329,39 @@ RUN apt-get update \
   && if [ -n "$unresolved" ]; then echo "unresolved shared libraries in: $unresolved" >&2; exit 1; fi \
   && ffmpeg -hide_banner -version >/dev/null \
   && ffprobe -hide_banner -version >/dev/null \
+  && /usr/bin/tini --version >/dev/null \
   && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
 ENV OPENAI_AGENTS_PYTHON=/usr/bin/python3 \
   TESSDATA_PREFIX=/opt/opengeni/tessdata
-COPY --from=speakers-build --chown=root:root /out/ /opt/opengeni/speakers/
+COPY --link --from=speakers-build /out-models/ /
+COPY --from=speakers-build --chown=root:root /out/bin/ /opt/opengeni/speakers/bin/
 ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-speakers \
   OPENGENI_RECORDING_SPEAKER_MODELS_DIR=/opt/opengeni/speakers/models \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
+COPY --link --from=worker-build /out/runtime-packages/ /
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
+ARG OPENGENI_SERVER_VERSION
+ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 USER bun
 # The closure keeps only natives for this image's libc: load them here, on the
 # shipped base, so a wrong or missing build fails the image instead of a turn.
+# The Temporal worker SDK must load without its workflow compiler (webpack,
+# SWC), which the closure leaves out: production runs the prebuilt bundle.
+# The workflow VMs and the worker thread's modules load too, so an SDK upgrade that pulls
+# the compiler in eagerly fails the image, and the compiler must stay absent.
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
-  new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1});"
+  new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1}); \
+  if (typeof r('@temporalio/worker').Worker.create !== 'function') throw new Error('temporal worker'); \
+  const t = require('node:module').createRequire(r.resolve('@temporalio/worker')); \
+  for (const m of ['reusable-vm', 'threaded-vm', 'vm', 'bun', 'patch-activation-callback']) t('./workflow/' + m); \
+  for (const m of ['webpack', '@swc/core', 'swc-loader', 'terser', 'source-map-loader', 'memfs', 'unionfs']) { \
+    let found = true; try { t.resolve(m); } catch { found = false; } \
+    if (found) throw new Error('workflow compiler dependency shipped: ' + m); }"
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["bun", "apps/worker/dist/process/index.js"]
 
 FROM base AS northstar-demo-build
@@ -323,11 +402,12 @@ RUN bun packages/artifact-tool/src/runtime-cli-entry.ts doctor --json
 FROM artifact-runtime-base AS api-build
 RUN bun scripts/build-runtime-processes.ts api \
   && bun scripts/assemble-server-runtime.ts api
+USER root
+RUN sh docker/split-runtime-packages.sh /app/.release/server-runtime/api /out/runtime-packages
 
 FROM server-runtime-base AS api
 WORKDIR /app
-ARG OPENGENI_SERVER_VERSION
-ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
+ENV NODE_ENV=production
 # API-owned browser/computer sessions use the Docker sandbox adapter directly,
 # including `docker network connect`. Install only the client; the daemon stays
 # outside this image and is reached through the mounted host socket.
@@ -338,10 +418,14 @@ ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 # As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
 # Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
 # and the same removal of the exclude file.
+# As in the worker image, OPENGENI_SERVER_VERSION is set after these packages,
+# and the package layer is byte-reproducible.
 USER root
-RUN printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
-    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers
-RUN apt-get update \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && printf '%s\n' 'path-exclude=/usr/lib/*/libgallium-*.so' 'path-exclude=/usr/lib/*/libLLVM*.so*' 'path-exclude=/usr/lib/*/libz3.so*' \
+    > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
@@ -358,9 +442,18 @@ RUN apt-get update \
   && ffprobe -hide_banner -version >/dev/null \
   && rm /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
+COPY --link --from=api-build /out/runtime-packages/ /
 COPY --from=api-build --chown=bun:bun /app/.release/server-runtime/api/ /app/
 COPY --from=api-build --chown=root:root /app/artifact-runtime/ /app/artifact-runtime/
+# The baked agents and their checksums, which the runtime assembly sets apart
+# with fixed modes and timestamps: a bake reused for unchanged agent inputs
+# (scripts/bake-agent.sh) ships as this same layer, which registries and nodes
+# already hold. Their signatures stay in the closure above.
+COPY --link --from=api-build --chown=1000:1000 /app/.release/agent-bake/ /app/
+ARG OPENGENI_SERVER_VERSION
+ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 USER bun
 # The worker image aligns text-only models' words, so meetings may use them.
 ENV OPENGENI_ARTIFACT_RUNTIME_MANIFEST=/app/artifact-runtime/installation.json \
@@ -370,10 +463,16 @@ RUN bun artifact-runtime-doctor.js doctor --json
 # Load the native image library on the shipped base (see the worker image).
 RUN bun -e "const r = require('node:module').createRequire('/app/apps/api/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp');"
-# "The agent ships inside the control-plane": the SIGNED per-SHA opengeni-agent
-# Linux musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by
-# the CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image via
-# the process bundle's assets/agent-install directory. The API serves /agent/* (see
+# Operator and Job commands (migrations, rotation, retention, catalog imports)
+# often run only by hand, so prove here that every bundled command loads on the
+# shipped base. Each runs only as the main module, so importing never runs it.
+RUN --mount=type=bind,source=scripts/check-image-commands.ts,target=/opt/opengeni-checks/check-image-commands.ts \
+  bun /opt/opengeni-checks/check-image-commands.ts /app
+# "The agent ships inside the control-plane": the SIGNED opengeni-agent Linux
+# musl binaries (+ .sha256/.minisig) are staged into agent/install/baked/ by the
+# CI step scripts/bake-agent.sh BEFORE this build, and arrive in the image under
+# the process bundle's assets/agent-install directory (binaries and checksums in
+# their own layer, see scripts/assemble-server-runtime.ts). The API serves /agent/* (see
 # apps/api/src/routes/install.ts), so a fresh machine installs an agent that matches
 # THIS control plane exactly. The signing key never enters this build — signing is
 # done in the pre-build CI step. When nothing is baked (a plain `docker build`),
@@ -426,13 +525,17 @@ RUN bun scripts/build-runtime-processes.ts artifact-materializer
 # root-owned/read-only permissions and recheck its native ABI in the slim image.
 FROM server-runtime-base AS artifact-materializer
 WORKDIR /app
-ARG OPENGENI_SERVER_VERSION
-ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
+ENV NODE_ENV=production
 USER root
-RUN apt-get update \
+RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
+  started="$(date +%s)" \
+  && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
   && rm -rf /var/lib/apt/lists/* \
-  && install -d -o bun -g bun -m 0755 /workspace
+  && install -d -o bun -g bun -m 0755 /workspace \
+  && sh /mnt/normalize-system-layer.sh "$started"
+ARG OPENGENI_SERVER_VERSION
+ENV OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 COPY --from=artifact-materializer-build --chown=root:root /app/artifact-runtime/ ./artifact-runtime/
 COPY --from=artifact-materializer-build --chown=root:root /opt/opengeni/bin/opengeni-artifact-materializer /opt/opengeni/bin/opengeni-artifact-materializer
 COPY --from=artifact-materializer-build --chown=bun:bun /app/apps/worker/dist/process/artifact-materializer/ ./apps/worker/dist/process/artifact-materializer/

@@ -151,6 +151,7 @@ describe("skill_read gateway definition", () => {
     ["projects", "bundled_project_skills"],
     ["visualize", "bundled_default_skills"],
     ["document-parsing", "bundled_default_skills"],
+    ["code-review", "bundled_default_skills"],
     ["sites", "bundled_site_skills"],
   ] as const)
     test(`selected ${name} reads exact packaged guidance without sandbox access; host [] excludes it`, async () => {

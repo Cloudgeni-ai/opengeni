@@ -254,9 +254,18 @@ export function interfaceListsSettingsSection(simplified: boolean, section: stri
   return !simplified || !SIMPLIFIED_UNLISTED_SETTINGS_SECTIONS.has(section);
 }
 
-/** Whether the interface lists an organization settings page in the settings rail. */
-export function interfaceListsOrganizationSection(simplified: boolean, section: string): boolean {
-  return !simplified || !SIMPLIFIED_UNLISTED_ORGANIZATION_SECTIONS.has(section);
+/**
+ * Whether the interface lists an organization settings page in the settings
+ * rail. The simplified interface still lists Security & data when it holds
+ * the organization's single sign-on.
+ */
+export function interfaceListsOrganizationSection(
+  simplified: boolean,
+  section: string,
+  relevant: { singleSignOn?: boolean } = {},
+): boolean {
+  if (!simplified || !SIMPLIFIED_UNLISTED_ORGANIZATION_SECTIONS.has(section)) return true;
+  return section === "security" && relevant.singleSignOn === true;
 }
 
 /**

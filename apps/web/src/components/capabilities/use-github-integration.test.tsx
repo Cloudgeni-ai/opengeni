@@ -1370,6 +1370,57 @@ describe("GitHub connects two ways", () => {
     }
   });
 
+  test("the workflow link offers Allow workflow changes until the connection has it", async () => {
+    const page = (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM;
+    const link =
+      "http://localhost/workspaces/w/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow";
+    page.setURL(link);
+    const rendered = await renderAdapter(
+      personalContext({
+        personalGitHubStatus: {
+          enabled: true,
+          connection: personalConnection(),
+          reviewUrl: null,
+        },
+        personalGitHubSelection: { repositories: [] },
+      }),
+    );
+    try {
+      expect(personalDialog.current?.open ?? false).toBe(false);
+      expect(window.location.search).toBe("?open=integration%3Agithub");
+      const action = section(rendered.model(), "github-personal").action;
+      expect(action?.label).toBe("Allow workflow changes");
+      expect(action?.primary).toBe(true);
+      action?.onClick();
+      expect(
+        (mutableContext.current.reconnectPersonalGitHub as ReturnType<typeof mock>).mock.calls,
+      ).toEqual([[WORKSPACE_ID]]);
+    } finally {
+      await rendered.unmount();
+    }
+    page.setURL(link);
+    const granted = await renderAdapter(
+      personalContext({
+        personalGitHubStatus: {
+          enabled: true,
+          connection: {
+            ...personalConnection(),
+            metadata: { githubLogin: "octocat", oauthScopes: ["repo", "workflow"] },
+          },
+          reviewUrl: null,
+        },
+        personalGitHubSelection: { repositories: [] },
+      }),
+    );
+    try {
+      expect(personalDialog.current?.open ?? false).toBe(false);
+      expect(section(granted.model(), "github-personal").action?.label).toBe("Choose repos");
+    } finally {
+      await granted.unmount();
+      page.setURL("http://localhost/");
+    }
+  });
+
   test("reconnect, and notes in place of actions the viewer cannot take", async () => {
     const rendered = await renderAdapter(
       personalContext(

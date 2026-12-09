@@ -17,6 +17,16 @@ import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/sto
 import { testSettings } from "@opengeni/testing/settings";
 import { installModalWorkspaceTarStreams } from "../../../packages/runtime/src/sandbox/providers/modal-workspace-tar-stream";
 import { putVersion1TarArchiveOrInline } from "../src/sandbox-archive-storage";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 async function run(argv: string[], stdin?: Uint8Array) {
   const child = Bun.spawn(argv, {
@@ -191,6 +201,7 @@ async function restore(
     {
       sessionId: "stream-restore",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "modal",
       environment: {},
       clientFactory: (() => ({

@@ -14,6 +14,16 @@ backup:
     digest: ""
     pullPolicy: IfNotPresent
 
+# A `helm upgrade` fails instead of deleting this release's running in-cluster
+# Postgres, Temporal, NATS, Garage or MinIO, for example when the profile
+# values file used at install was left out. Name components here to remove
+# them on purpose (their PersistentVolumeClaims are kept), for example
+# [postgres] after moving to managed PostgreSQL. Offline renders (helm
+# template, Argo CD) can't see the cluster and skip the check.
+upgradeGuard:
+  enabled: true
+  allowRemoval: []
+
 global:
   # Default to the public GHCR images so a vanilla `helm install` pulls the
   # released Opengeni images with no extra config. Per-cloud example values
@@ -25,11 +35,74 @@ global:
 nameOverride: ""
 fullnameOverride: ""
 
+# The https address people open, for example https://opengeni.example.com,
+# with no path. Optional; everything below works without it. When set, the
+# chart derives what follows from it, unless you set that setting yourself:
+#   - config.OPENGENI_PUBLIC_BASE_URL;
+# With ingress.enabled, also (ingress.hosts must then name at most one host):
+#   - one Ingress host for this address, with the routes in ingress.hosts plus
+#     the built-in services browsers and Connected Machines reach:
+#     /<garage.bucket> (Garage), /stream (relay) and /nats (NATS websocket);
+#   - ingress.tls, with the certificate in Secret <release>-tls, for https;
+#   - garage.publicEndpoint, selfhosted.relayUrl and selfhosted.natsUrl.
+publicUrl: ""
+
+# Checks for the one-address self-host profile (values.self-host.yaml): the
+# install stops, naming the setting to fix, when publicUrl or the sign-up
+# allowlist (config.OPENGENI_ALLOWED_USER_EMAILS) is missing, or publicUrl is
+# not https. openSignup: true drops the allowlist so anyone can sign up; it
+# needs email verification on (or unverifiedSignUps: true).
+selfHost:
+  enabled: false
+  openSignup: false
+  # With email verification off, more than one allowlisted address needs this
+  # explicit opt-in: nothing proves the person signing up owns the address.
+  # These checks read OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION from
+  # `config`, so set it there, not in the runtime Secret.
+  unverifiedSignUps: false
+
+# Creates the Secrets this release reads, with random values, before install
+# and upgrade: the in-cluster Postgres passwords and connection strings, Garage
+# keys, the runtime Secret's signing, encryption and Connected Machine keys,
+# and with computeControl its Secrets (database password, API keys, link key,
+# API certificate, and the hosts' authority unless hostIdentity is set).
+# Off by default. It only creates missing Secrets and adds missing keys, never
+# changing a value that is set, so keys you add yourself (model API keys) stay.
+# The Secrets are kept on `helm uninstall`, with the data they unlock.
+# Uses the names set in postgres.auth.existingSecret,
+# postgres.runtime.existingSecret, migrations.secret.existingSecret,
+# garage.auth.existingSecret, secret.existingSecret and computeControl's;
+# runtime keys are skipped when secret.create or externalSecret.enabled is
+# true (then make computeControl's keys yourself).
+generatedSecrets:
+  enabled: false
+  # The restricted database login the API and workers use.
+  runtimeDatabaseUser: opengeni_app
+
+# `helm test <release>` checks the running deployment end to end and prints
+# PASS, FAIL or SKIP per check: the API answers, the public address and its
+# certificate work, sign-in works, a model replies, and a sandbox runs a
+# command. Off by default.
+smokeTest:
+  enabled: false
+  # A Secret with keys `email` and `password` of an account that can sign in
+  # (managed sign-in), or `accessKey` for a deployment that uses an access key.
+  # Without it, the checks that need an account are skipped.
+  existingSecret: ""
+  # Ask the agent to run a command in a sandbox. "auto" checks it when the
+  # deployment has a sandbox backend (with selfhosted, when a Connected Machine
+  # is online); "skip" never does.
+  sandbox: auto
+  timeoutSeconds: 300
+
 serviceAccount:
   create: true
   name: ""
   # For Amazon Bedrock on EKS, set eks.amazonaws.com/role-arn here (IRSA) or
   # use an EKS Pod Identity association (docs/amazon-bedrock.md).
+  # With IRSA the pods name their STS session after the release's full name
+  # (one stable principal for the pod role); set config.AWS_ROLE_SESSION_NAME
+  # to choose another name, or "" to let the AWS SDK name its own sessions.
   annotations: {}
   automountServiceAccountToken: false
 
@@ -98,6 +171,10 @@ config:
   # Comma-separated exact hosts, optionally host:port, allowed to resolve privately.
   # Example: "admin-api.example.com:443,auth.example.com:8443". No wildcards or URLs.
   OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS: ""
+  # Must equal the source commit the web image was built from (its
+  # OPENGENI_DEPLOYMENT_REVISION build argument); otherwise every open tab
+  # reloads once after each deploy. Packaged release and canary charts set
+  # this to their source commit; "dev" is only the unpackaged-checkout default.
   OPENGENI_DEPLOYMENT_REVISION: dev
   OPENGENI_API_HOST: 0.0.0.0
   OPENGENI_API_PORT: "8000"
@@ -131,8 +208,33 @@ config:
   # dedicated setupAccountIngress to remain enabled so the request cannot fall
   # through the ordinarily logged/traced primary Ingress.
   OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED: "false"
+  # Email (invitations, verification, password reset, notices) goes through
+  # Resend by default (OPENGENI_RESEND_API_KEY in the runtime Secret). To send
+  # through your own SMTP relay instead, so no message leaves for a third-party
+  # email service, set these here and put OPENGENI_SMTP_PASSWORD (when the
+  # relay wants a login) in the runtime Secret, never in values. The chart sets
+  # them on every pod; the API is the process that sends. See "Email delivery
+  # over SMTP" in docs/deployment.md.
+  # OPENGENI_MANAGED_EMAIL_DELIVERY: smtp
+  # OPENGENI_SMTP_HOST: smtp-relay.mail.svc.cluster.local
+  # OPENGENI_SMTP_PORT: "587"            # default: 465 implicit, 587 starttls, 25 none
+  # OPENGENI_SMTP_TLS_MODE: starttls     # implicit | starttls | none
+  # OPENGENI_SMTP_USERNAME: opengeni
+  # OPENGENI_EMAIL_FROM: "Example <no-reply@example.com>"
+  # A relay certificate signed by a private CA: base64 -w0 ca.pem
+  # OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ""
   # See docs/deployment.md.
   OPENGENI_BILLING_MODE: disabled
+  # OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED (default "true", unset here): set
+  # "false" so the API and workers never contact skills.sh or api.github.com
+  # for public Skill search, preview, import or repository sync. Skills
+  # uploaded directly and the built-in library still work.
+  # OPENGENI_REMOTE_IMAGE_FETCH_ENABLED (default "true", unset here): set
+  # "false" so the API never fetches an image from another host for the
+  # console (the image proxy, sidebar link icons, custom MCP server icons).
+  # The console shows its own fallback; the browser still loads images only
+  # from the origins its Content-Security-Policy lists.
+  # See docs/deployment.md "Outbound lookups".
   # OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING (default "true", unset here): with
   # credit billing active, hosted web search and OpenAI hosted image generation
   # cost credit on turns whose model Opengeni pays for. Set "false" to restore
@@ -176,6 +278,11 @@ config:
   OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true"
   OPENGENI_SANDBOX_BACKEND: modal
   OPENGENI_SANDBOX_PREPARATION_PROFILES: none
+  # The pinned recording speaker models as an OCI artifact, by digest. A
+  # control worker whose image has no baked copy fetches it in the
+  # background and checks every file against its pinned sha256; turn workers
+  # never fetch. Point it at a mirror for air-gapped clusters, or set `none`.
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7
 
 # Digest-pinned Modal Computer/Browser box. Defaults to Opengeni's public image
 # and overwrites config.OPENGENI_MODAL_IMAGE_REF. Override it with another image
@@ -208,6 +315,8 @@ secret:
   # Provide Better Auth, Resend, Stripe, GitHub App, model-provider, database,
   # NATS, Temporal, sandbox, and object-storage secrets through this secret or
   # an ExternalSecret. Never commit real secrets in values.
+  # With OPENGENI_MANAGED_EMAIL_DELIVERY=smtp, OPENGENI_SMTP_PASSWORD belongs
+  # here and OPENGENI_RESEND_API_KEY must be absent.
   # OPENGENI_OPENROUTER_API_KEY enables the deployment-managed reviewed
   # OpenRouter catalog. It belongs here, never in config or catalog JSON.
   # OPENGENI_OPPER_API_KEY likewise enables the reviewed Opper catalog
@@ -238,8 +347,22 @@ secret:
   #                                             control plane signs user JWTs with.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY     the PUBLIC half of the seed —
   #                                             the nats-server callout `issuer`.
-  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the control-plane NATS login.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD       the callout responder login.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED      the curve seed the API opens
+  #                                             sealed auth-callout requests with.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY  its public half, the
+  #                                             nats-server callout `xkey`.
+  #   OPENGENI_NATS_API_PASSWORD                the API's own NATS login.
+  #   OPENGENI_NATS_WORKER_PASSWORD             the workers' own NATS login.
+  #   OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD    the artifact outbox dispatcher's
+  #                                             own NATS login.
+  #   OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY   Ed25519 private key (PEM) the API
+  #                                             and workers sign machine-agent
+  #                                             RPCs with.
+  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the shared control login of
+  #                                             earlier releases; only needed
+  #                                             while upgrading (docs/deployment.md,
+  #                                             NATS least privilege).
   stringData: {}
 
 externalSecret:
@@ -301,6 +424,12 @@ api:
       drop:
         - ALL
   podAnnotations: {}
+  # Labels added to the pods, for example `azure.workload.identity/use:
+  # "true"` for AKS workload identity. Each component here has its own (not
+  # the app runtime, which runs untrusted code). Keys the chart sets on its
+  # pods (app.kubernetes.io/name, instance and component, and
+  # opengeni.ai/worker-role) are refused.
+  podLabels: {}
   priorityClassName: ""
   # After SIGTERM the API drains: responses close their keep-alive connections, idle
   # ones close, live streams end and in-flight requests finish, all within the grace
@@ -365,6 +494,8 @@ worker:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
+  # Replaces the image entrypoint, including its tini init that reaps exited
+  # LibreOffice helpers; start a custom command with /usr/bin/tini -- to keep it.
   command: []
   containerPort: 8001
   control:
@@ -469,6 +600,7 @@ worker:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # Worker shutdown stops polling at once. Turn workers then let in-flight
   # turns finish naturally (default 90s, worker.turns.shutdown) before the
@@ -501,13 +633,24 @@ worker:
       periodSeconds: 20
       timeoutSeconds: 2
       failureThreshold: 3
+    # The worker listens only once Postgres, NATS and Temporal answer. A
+    # startup probe keeps liveness from killing it while it waits for them.
+    startup:
+      enabled: false
+      path: /healthz
+      periodSeconds: 5
+      failureThreshold: 30
   service:
     type: ClusterIP
     port: 8001
 
 # Native, isolated Office-file materialization. This is a distinct workload,
 # database identity, executable, and image; it never runs inside turn/control
-# workers. Its selected credentials Secret must provide
+# workers. PDF export of documents and presentations converts its DOCX/PPTX on
+# the control workers with their LibreOffice; they settle those PDF jobs with
+# the same database login, which the chart projects into them while this is
+# enabled (OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED follows enabled and
+# worker.enabled). Its selected credentials Secret must provide
 # OPENGENI_ARTIFACT_MATERIALIZER_DATABASE_URL for the dedicated
 # opengeni_artifact_materializer login. Only that URL and the selected optional
 # object-storage credential keys are projected; ordinary application secrets are
@@ -569,6 +712,7 @@ artifactMaterializer:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 150
   nodeSelector: {}
@@ -604,10 +748,12 @@ artifactOutboxDispatcher:
   enabled: false
   replicaCount: 1
   # Defaults to secret.existingSecret. Only the dedicated database URL and the
-  # optional NATS control password are projected into this process.
+  # dispatcher's own NATS password are projected into this process. With the
+  # chart's NATS, that password must equal OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
+  # in the runtime Secret, which nats-server reads.
   credentialsSecret: ""
   databaseUrlSecretKey: OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL
-  natsControlPasswordSecretKey: OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD
+  natsPasswordSecretKey: OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
   image:
     repository: opengeni-artifact-outbox-dispatcher
     tag: ""
@@ -642,6 +788,7 @@ artifactOutboxDispatcher:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 60
   nodeSelector: {}
@@ -704,6 +851,7 @@ web:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   terminationGracePeriodSeconds: 30
   # Seconds a terminating pod keeps serving in-flight requests after it leaves the Service
@@ -843,6 +991,7 @@ relay:
       drop:
         - ALL
   podAnnotations: {}
+  podLabels: {}
   priorityClassName: ""
   # In-flight streams drain on SIGTERM (the relay's own handler stops the listener
   # then drains). Give the pod real room so resumable streams keep splicing through
@@ -1064,6 +1213,9 @@ postgres:
 temporal:
   enabled: false
   priorityClassName: ""
+  # The pod waits for Postgres, then runs the image's
+  # `/etc/temporal/entrypoint.sh autosetup`; a replacement image must be
+  # temporalio/auto-setup compatible.
   image:
     repository: temporalio/auto-setup
     tag: "1.28"
@@ -1380,11 +1532,12 @@ nats:
   # Accounts + §17). When enabled, the chart-managed nats fixture runs the
   # auth-callout config (deploy/nats/auth-callout.conf is the version-controlled
   # source of truth) with a websocket listener the agents dial over wss through
-  # the ingress. The control plane (api/worker) + the callout responder
-  # authenticate directly with the control/auth users; every enrolled agent is
-  # delegated to the callout responder, which mints a per-workspace-scoped user
-  # JWT. The secret VALUES (callout issuer public key, control/auth passwords)
-  # come from the runtime secret via env-var expansion — never the configmap.
+  # the ingress. The API, workers, artifact outbox dispatcher and callout
+  # responder authenticate directly, each with its own user limited to its own
+  # subjects; every enrolled agent is delegated to the callout responder, which
+  # mints a JWT scoped to that agent's process. The secret VALUES (callout issuer
+  # and xkey public keys, passwords) come from the runtime secret via env-var
+  # expansion — never the configmap.
   #
   # Multi-node deployments typically run NATS outside this chart
   # (nats.enabled=false) and fold the SAME auth-callout.conf into the platform
@@ -1394,12 +1547,34 @@ nats:
     # The websocket listener port (TLS terminates at the ingress; no_tls here).
     websocketPort: 8443
     websocketSameOrigin: false
-    # The shared application account + the two direct-auth users. Match the
-    # control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME / _USER /
-    # _CONTROL_USER) and the responder's expectations.
+    # The shared application account and the users that sign in directly. Match
+    # the control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME /
+    # _USER) and the responder's expectations.
     account: APP
     controlUser: control
     calloutUser: auth
+    # One NATS user per component, each allowed to publish and subscribe only
+    # the subjects it uses (files/nats-permissions.json); only the callout user
+    # may read $SYS. Their passwords are the runtime-Secret keys
+    # OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD and
+    # OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD (generatedSecrets adds them).
+    componentUsers:
+      api: api
+      worker: worker
+      artifactOutbox: artifact-outbox
+    # The shared `control` login of releases before per-component users, kept
+    # restricted to the components' subjects (never $SYS) so their pods keep
+    # working during a rolling upgrade. auto: kept while any live API, worker or
+    # artifact outbox dispatcher Deployment may still run such pods (the first
+    # upgrade to this release, or one whose rollout has not finished); dropped
+    # on a fresh install and on the next upgrade after that rollout completed
+    # (docs/deployment.md, NATS least privilege). true or false force it.
+    legacyControlUser: auto
+    # Seal auth-callout requests (they carry agent bearers) to the API's curve
+    # key, OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED / _XKEY_PUBLIC_KEY in the
+    # runtime Secret. auto: on exactly when legacyControlUser auto drops the
+    # shared login, i.e. once every running API pod can open sealed requests.
+    xkey: auto
     # The runtime-secret keys the callout issuer public key + the two passwords
     # are read from. The issuer is the PUBLIC half of the callout account seed
     # (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED); the chart wires the public
@@ -1420,6 +1595,122 @@ sessionArchive:
   enabled: true
   idleDays: 30
 
+# Self-hosted app runtime: Site SQL, live hints and app server code without
+# Cloudflare (docs/self-hosted-app-runtime.md). The Sites gateway runs on
+# open-source workerd, one replica with the Site databases on a volume; app
+# server code runs in a separate runner pod with no secrets and no network but
+# the gateway. Off by default. When enabled the chart also sets the API's
+# OPENGENI_SITES_* settings (unless set in config); the runtime Secret must
+# hold OPENGENI_SITES_GATEWAY_SECRET (32+ characters), and ingress.hosts must
+# route og.<sitesDomain> (with TLS) to service `app-runtime`.
+appRuntime:
+  enabled: false
+  # The Sites domain, for example sites.example.com. Apps open from
+  # og.<sitesDomain> in the console; publishing to <name>.<sitesDomain> also
+  # needs a wildcard host and certificate routed to the gateway.
+  sitesDomain: ""
+  # The console's https origin. Defaults to config.OPENGENI_PUBLIC_BASE_URL,
+  # then publicUrl.
+  appOrigin: ""
+  image:
+    repository: opengeni-app-runtime
+    # Empty tag resolves to the chart appVersion via the opengeni.image helper.
+    tag: ""
+    digest: ""
+    pullPolicy: IfNotPresent
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    # Don't walk every Site database file on each start.
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+  gateway:
+    # Restart workerd when it stops answering this long (a query that never
+    # ends), 5 to 120. Every app's Site SQL and live hints wait meanwhile.
+    stallSeconds: 30
+    # The ingress controller's client address header (ingress-nginx and Traefik set x-real-ip).
+    clientIpHeader: x-real-ip
+    persistence:
+      size: 5Gi
+      storageClassName: ""
+      existingClaim: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  serverCode:
+    enabled: true
+    replicaCount: 1
+    autoscaling:
+      enabled: false
+      minReplicas: 1
+      maxReplicas: 3
+      # Average CPU per runner to scale at: workerd runs code on one thread.
+      targetCPUAverageValue: 600m
+    # Restart the runner when app code holds its thread this long (code may use 5 s of CPU per run).
+    stallSeconds: 7
+    # How app server code is isolated from the node, beyond workerd's V8
+    # isolates (docs/self-hosted-app-runtime.md):
+    # - userNamespace: the runner runs in a pod user namespace (hostUsers:
+    #   false). Needs Kubernetes 1.33+, containerd 2 or CRI-O and a kernel
+    #   with idmapped mounts (for example Ubuntu 24.04 nodes); the runner
+    #   refuses to start when the pod is not in a user namespace.
+    # - runtimeClass: the runner runs under runtimeClassName (gVisor or Kata).
+    # - none: no isolation beyond workerd. Only for clusters where everyone
+    #   who can write apps is trusted.
+    isolation: userNamespace
+    # A sandboxed runtime for the runner, for example gvisor or kata. When
+    # set, it is used in place of the user namespace.
+    runtimeClassName: ""
+    # The token the gateway sends the runner with each run. By default the
+    # chart creates a Secret (<release>-app-runtime-runner-token) and keeps
+    # it across upgrades. That needs the cluster at render time: with helm
+    # template, Argo CD or other offline renders the token would change on
+    # every render (and restart both pods), so there name your own Secret
+    # with key `token` (existingSecret, preferred: it keeps the token out of
+    # values files), or give the token as `value` (32 characters or more).
+    runnerToken:
+      existingSecret: ""
+      value: ""
+    # A second layer under workerd's own no-network: the runner may reach
+    # only the gateway and DNS. Needs a CNI that enforces NetworkPolicy.
+    networkPolicy:
+      enabled: true
+      # Where the runner may resolve names (the gateway's Service name).
+      dnsEgress:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    resources:
+      requests:
+        cpu: 50m
+        memory: 96Mi
+      # No CPU limit: throttling would make the stall restart fire on
+      # ordinary runs. App code may allocate up to 55% of the memory limit;
+      # the supervisor restarts workerd at 45%, after its runs finish.
+      limits:
+        memory: 512Mi
+    podAnnotations: {}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
 # Bring-your-own-compute (selfhosted SandboxBackend) NON-SECRET wiring threaded
 # into the api/worker configmap. The SECRET values live in the runtime secret
 # (see the DEPLOY NOTES / secret keys below). Disabled by default so existing
@@ -1437,6 +1728,11 @@ selfhosted:
   natsCalloutAccountName: APP
   natsControlUser: control
   natsCalloutUser: auth
+  # Agents refuse control requests that are not signed with
+  # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
+  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # learn the key at enrollment and credential renewal.
+  controlSignatures: auto
 
 # Optional control service of Opengeni compute, Opengeni's own sandbox system (compute/ in
 # this repository): compute-control, which owns compute's hosts, places and
@@ -1444,6 +1740,9 @@ selfhosted:
 # Disabled by default; enabling it changes no session's backend
 # (config.OPENGENI_SANDBOX_BACKEND stays as set). The hosts themselves run
 # outside the cluster (compute/deploy). See compute/docs/operations.md.
+# With generatedSecrets.enabled, the chart creates the Secrets named below
+# that don't exist yet (hostsTls only without hostIdentity) and never changes
+# their values.
 computeControl:
   enabled: false
   replicaCount: 2
@@ -1526,6 +1825,9 @@ computeControl:
   hostIdentity:
     gcpProject: ""
     gcpAccount: ""
+    # The zones those instances must be in (the identity_tokens output's
+    # zones), such as a regional group's. Empty: any zone of the project.
+    gcpZones: []
   # HTTPS for the public API (tls.crt, tls.key naming apiTls.host, and the
   # ca.crt that signed it), required outside local development: Opengeni
   # sends the API key to it and refuses plain HTTP there. When set, the API,
@@ -1566,8 +1868,28 @@ computeControl:
   # Identity) or the environment. Off Google Cloud, mount a service account
   # key through extraVolumes and extraVolumeMounts and name it in
   # GOOGLE_APPLICATION_CREDENTIALS through extraEnv: the archive, gcpGroup
-  # and the sweep all use it.
+  # and the sweep all use it; or, with no key, gcpFederation.
   archive: ""
+  # Keyless Google Cloud access from a cluster outside Google Cloud, such as
+  # AKS with its OIDC issuer on, through workload identity federation (the
+  # Terraform module's control_federated_identity and control_federation
+  # output). The pod's Kubernetes service account token, projected for the
+  # pool provider and renewed by the kubelet, is exchanged at Google's STS,
+  # and with serviceAccount for that account's token; gcpGroup, the archive
+  # and the sweep share it. Replaces a key file named in extraEnv's
+  # GOOGLE_APPLICATION_CREDENTIALS, which must then be removed. Off: as
+  # before.
+  gcpFederation:
+    enabled: false
+    # //iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>
+    audience: ""
+    # The Google service account to act as. Empty: the federated principal's
+    # own roles.
+    serviceAccount: ""
+    # The projected token's audience. Empty: the provider's default,
+    # https: followed by audience.
+    tokenAudience: ""
+    tokenExpirationSeconds: 3600
   # The image creates start from when they name none, and the stored images
   # creates may name (name: image id, as `compute-host build-image` prints).
   defaultImage: base
@@ -1581,17 +1903,27 @@ computeControl:
   imageSources: {}
   diskMib: 1024
   # Grow and fence a GCP managed instance group of hosts:
-  # projects/P/zones/Z/instanceGroupManagers/N. Empty: hosts are added and
+  # projects/P/zones/Z/instanceGroupManagers/N, or a regional one over
+  # several zones, projects/P/regions/R/instanceGroupManagers/N (the
+  # Terraform module's host_group output). Empty: hosts are added and
   # removed by hand, and a lost host is fenced only by its own guard.
   gcpGroup: ""
   # How the service grows gcpGroup. hostMemoryMib, the memory a new host
   # offers sandboxes (the Terraform module's host_memory_mib output), is
   # required with gcpGroup; min and max bound the group's size. Other
-  # --scale-* flags go in extraArgs.
+  # shrinkAfterSeconds is how long the group must have more spare than it
+  # needs, and since it last grew or lost a host, before the leader drains
+  # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
+  # the service's default of 30 minutes holds. rotateAfterSeconds is how
+  # long a host may run before the leader replaces it with a new one from
+  # the group's template, one at a time (--scale-rotate-after-s; unset or 0
+  # never). Other --scale-* flags go in extraArgs.
   scaling:
     hostMemoryMib: 0
     min: 1
     max: 10
+    shrinkAfterSeconds: null
+    rotateAfterSeconds: null
   # The E2B-compatible front door (compute/docs/adr/0019): E2B's REST API and
   # the sandboxes' envd behind it, on a port of its own of the pods and of
   # the API Service. Clients name a sandbox with E2b-Sandbox-Id and
@@ -1622,6 +1954,10 @@ computeControl:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # Labels added to compute-control's pods and its sweep's, for example
+  # `azure.workload.identity/use: "true"` for its archive identity on AKS.
+  # Never reuse a selector key such as app.kubernetes.io/component.
+  podLabels: {}
   serviceAccount:
     # A ServiceAccount of its own, for the cloud identity that reads the
     # archive and manages the host group; nothing else in the chart uses it.
@@ -1851,6 +2187,12 @@ observability:
     # the slowest single observation, so one slow write on a quiet deployment
     # would page.
     sessionEventMinSamples: 100
+    # Automation ramp alerts (warning, never page): the last hour's automation
+    # runs or automation model spend must exceed ratio x the deployment's own
+    # trailing 24h hourly average AND the absolute floor.
+    automationRampRatio: 3
+    automationRunsRampMinPerHour: 20
+    automationCostRampMinUsdPerHour: 5
     # An API pod whose event loop is blocked longer than this cannot answer
     # anything, including its own health checks. Requests that hang that long
     # are usually cut off by a probe restart before they complete, so they

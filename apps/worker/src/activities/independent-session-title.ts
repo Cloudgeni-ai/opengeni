@@ -16,6 +16,7 @@ import {
   nestedPostgresSqlState,
   readSubscriptionCoreTurnIdentity,
   readTurnBillingOrigin,
+  readTurnInitiatingHuman,
   retrySessionTitleOperation,
   recordSessionTitleResponse,
   reserveSessionTitleDispatch,
@@ -27,6 +28,7 @@ import { publishDurableSessionEvents } from "@opengeni/events";
 import {
   normalizeModelCallUsage,
   SESSION_TITLE_GENERATION_INPUT_MAX_CHARACTERS,
+  withBedrockCaller,
   withModelTransportStartedObserver,
 } from "@opengeni/runtime";
 import {
@@ -244,6 +246,13 @@ export async function reconcileSessionTitleOperation(
       productModelId: request.policy.productModelId,
       codexSubscriptionActive: operation.provider === "codex",
     });
+    // Amazon Bedrock signs the title of a turn a person started as that
+    // person, like the turn itself (docs/amazon-bedrock.md).
+    const initiatingHuman = await readTurnInitiatingHuman(db, {
+      accountId: operation.accountId,
+      workspaceId: operation.workspaceId,
+      turnId: operation.sourceTurnId,
+    });
     await withSessionTitleCustody(
       {
         db,
@@ -297,16 +306,18 @@ export async function reconcileSessionTitleOperation(
         if (!service.runtime.generateSessionTitle)
           throw new SessionTitleRouteUnavailableError("Title generation is unavailable");
         const generate = () =>
-          service.runtime.generateSessionTitle!(
-            authorizedSettings,
-            request.prompt,
-            sessionTitleGenerationOptions({
-              resolvedModel: route.resolvedModel,
-              modelName: route.modelName,
-              serviceTier: request.serviceTier,
-              titleInstructions: request.titleInstructions,
-              signal: AbortSignal.timeout(PARALLEL_SESSION_TITLE_TIMEOUT_MS),
-            }),
+          withBedrockCaller(initiatingHuman, () =>
+            service.runtime.generateSessionTitle!(
+              authorizedSettings,
+              request.prompt,
+              sessionTitleGenerationOptions({
+                resolvedModel: route.resolvedModel,
+                modelName: route.modelName,
+                serviceTier: request.serviceTier,
+                titleInstructions: request.titleInstructions,
+                signal: AbortSignal.timeout(PARALLEL_SESSION_TITLE_TIMEOUT_MS),
+              }),
+            ),
           );
         // SDK retries within this live invocation reuse one reservation. A new
         // activity still sees dispatching and never replays an uncertain call.
@@ -524,7 +535,7 @@ async function completeTitle(
           processingResidency,
         });
         if (authoritative && billing) {
-          await recordAuthoritativeModelCallFact({
+          const usageSource = await recordAuthoritativeModelCallFact({
             ...identity,
             db: tx,
             observability: service.observability,
@@ -543,6 +554,7 @@ async function completeTitle(
             model: request.modelId,
             externallyBilled: request.externallyBilled,
             billing,
+            usageSource,
             webSearchRequests: generated.usage.webSearchRequests,
           };
         }

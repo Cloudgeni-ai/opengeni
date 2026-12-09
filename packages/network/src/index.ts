@@ -6,6 +6,7 @@ import {
   fetch as undiciFetchImpl,
   request as undiciRequestImpl,
 } from "undici/index.js";
+import { AsyncResource } from "node:async_hooks";
 import { lookup as nodeLookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
@@ -342,8 +343,15 @@ const defaultDnsLookup: DnsLookup = async (hostname) => {
   return answers.map((entry) => normalizeDnsAnswer(entry));
 };
 
+// Dispatch from the module's bootstrap context, not the caller's. Undici pools
+// keep-alive sockets and their timers beyond the request, and on Bun those
+// capture the async context active when they are created, which would keep
+// the caller's whole execution context alive until the socket retires. The
+// caller still awaits the returned promise in its own context.
+const outsideCallerContext = AsyncResource.bind(<T>(operation: () => T): T => operation());
+
 const defaultFetch: FetchLike = (input, init) =>
-  (undiciFetchImpl as unknown as FetchLike)(input, init);
+  outsideCallerContext(() => (undiciFetchImpl as unknown as FetchLike)(input, init));
 
 const pinnedRequestFetch: FetchLike = async (input, init) => {
   const source = input instanceof Request ? input : null;
@@ -362,14 +370,16 @@ const pinnedRequestFetch: FetchLike = async (input, init) => {
   const rawBody = init?.body ?? (method !== "GET" && method !== "HEAD" ? source?.body : undefined);
   const body = await normalizeUndiciRequestBody(rawBody, headers);
   const dispatcher = (init as (RequestInit & { dispatcher?: unknown }) | undefined)?.dispatcher;
-  const result = await undiciRequestImpl(url, {
-    method: method as never,
-    headers,
-    ...(body !== undefined && body !== null ? { body: body as never } : {}),
-    ...(init?.signal ? { signal: init.signal } : source?.signal ? { signal: source.signal } : {}),
-    ...(dispatcher ? { dispatcher: dispatcher as never } : {}),
-    maxRedirections: 0,
-  });
+  const result = await outsideCallerContext(() =>
+    undiciRequestImpl(url, {
+      method: method as never,
+      headers,
+      ...(body !== undefined && body !== null ? { body: body as never } : {}),
+      ...(init?.signal ? { signal: init.signal } : source?.signal ? { signal: source.signal } : {}),
+      ...(dispatcher ? { dispatcher: dispatcher as never } : {}),
+      maxRedirections: 0,
+    }),
+  );
   const iterator = result.body[Symbol.asyncIterator]();
   const responseBody = new ReadableStream<Uint8Array>({
     async pull(controller) {

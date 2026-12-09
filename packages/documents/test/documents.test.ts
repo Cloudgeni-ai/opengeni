@@ -9,6 +9,7 @@ import {
   RecursiveTextChunker,
   canViewDocument,
   chunkText,
+  createDocumentEmbedder,
   createDocumentServices,
   decodeKnowledgeBrowseCursor,
   decodeDocumentIndexCheckpoint,
@@ -491,6 +492,47 @@ describe("documents", () => {
     });
   });
 
+  test("a keyless Azure chat sign-in leaves embeddings without a credential", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        seen.push(request.url);
+        return Response.json({ error: { message: "unauthorized" } }, { status: 401 });
+      },
+    });
+    const previous = process.env.OPENAI_API_KEY;
+    process.env.OPENAI_API_KEY = "environment-key";
+    try {
+      for (const azureOpenaiAuthMode of [
+        "managed_identity",
+        "workload_identity",
+        "deployment_identity",
+      ]) {
+        const config = documentOpenAIEmbeddingConfig({
+          openaiProvider: "azure",
+          azureOpenaiAuthMode,
+          azureOpenaiBaseUrl: `http://127.0.0.1:${server.port}/openai/v1`,
+          azureOpenaiApiKey: undefined,
+          azureOpenaiAdToken: undefined,
+          openaiApiKey: undefined,
+          openaiBaseUrl: undefined,
+        } as unknown as Parameters<typeof documentOpenAIEmbeddingConfig>[0]);
+        expect(config.apiKey).toBeNull();
+        const embedder = new OpenAIEmbeddingProvider(config);
+        expect(embedder.available).toBe(false);
+        await expect(embedder.embedMany(["private text"])).rejects.toThrow(
+          "OpenAI document embeddings require an API key",
+        );
+      }
+      expect(seen).toEqual([]);
+    } finally {
+      server.stop(true);
+      if (previous === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previous;
+    }
+  });
+
   test("an OpenAI embedder without any credential reports itself unavailable", () => {
     const previous = process.env.OPENAI_API_KEY;
     delete process.env.OPENAI_API_KEY;
@@ -505,6 +547,116 @@ describe("documents", () => {
     }
     // Local embeddings never need a credential.
     expect(new DeterministicEmbeddingProvider(3).available).not.toBe(false);
+  });
+
+  // Where Knowledge and tool-search text goes for a self-hosted deployment:
+  // only to an endpoint the operator configured a credential for. Changing any
+  // of these changes who receives document text; update "Document embeddings"
+  // in docs/deployment.md too.
+  describe("where document text is sent", () => {
+    const PUBLIC_OPENAI = "https://api.openai.com/v1";
+    const embedderFor = (settings: Parameters<typeof testSettings>[0]) =>
+      createDocumentEmbedder(
+        testSettings({
+          documentEmbeddingProvider: "openai",
+          openaiApiKey: undefined,
+          ...settings,
+        }),
+      );
+    const withoutOpenAIEnvironment = async (run: () => void | Promise<void>) => {
+      const previous = {
+        key: process.env.OPENAI_API_KEY,
+        base: process.env.OPENAI_BASE_URL,
+      };
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.OPENAI_BASE_URL;
+      try {
+        await run();
+      } finally {
+        if (previous.key !== undefined) process.env.OPENAI_API_KEY = previous.key;
+        if (previous.base !== undefined) process.env.OPENAI_BASE_URL = previous.base;
+      }
+    };
+
+    test("no credential: nothing is sent and the embedder reports itself unavailable", async () => {
+      await withoutOpenAIEnvironment(async () => {
+        const embedder = embedderFor({});
+        expect(embedder.available).toBe(false);
+        // Refused before a client exists, so no request reaches any endpoint.
+        await expect(embedder.embedMany(["document text"])).rejects.toThrow("require an API key");
+        // An embedding base URL alone is not a credential either.
+        const gateway = embedderFor({ documentEmbeddingBaseUrl: "https://gateway.example/v1" });
+        expect(gateway.available).toBe(false);
+      });
+    });
+
+    test("only Azure OpenAI configured for chat: text goes to that Azure resource", async () => {
+      await withoutOpenAIEnvironment(() => {
+        const byDeployment = embedderFor({
+          openaiProvider: "azure",
+          azureOpenaiEndpoint: "https://example.openai.azure.com",
+          azureOpenaiDeployment: "chat-deployment",
+          azureOpenaiApiKey: "azure-key",
+        });
+        expect(byDeployment.available).toBe(true);
+        expect(byDeployment.endpoint).toBe(
+          "https://example.openai.azure.com/openai/deployments/chat-deployment",
+        );
+        const byBaseUrl = embedderFor({
+          openaiProvider: "azure",
+          azureOpenaiBaseUrl: "https://example.openai.azure.com/openai/v1",
+          azureOpenaiApiKey: "azure-key",
+        });
+        expect(byBaseUrl.endpoint).toBe("https://example.openai.azure.com/openai/v1");
+        for (const embedder of [byDeployment, byBaseUrl])
+          expect(embedder.endpoint).not.toBe(PUBLIC_OPENAI);
+      });
+    });
+
+    test("a private OpenAI-compatible gateway receives the text", async () => {
+      await withoutOpenAIEnvironment(() => {
+        // Set for embeddings alone.
+        expect(
+          embedderFor({
+            documentEmbeddingBaseUrl: "https://gateway.example/v1",
+            documentEmbeddingApiKey: "gateway-key",
+          }).endpoint,
+        ).toBe("https://gateway.example/v1");
+        // Set as the deployment's OpenAI-compatible provider.
+        expect(
+          embedderFor({ openaiApiKey: "gateway-key", openaiBaseUrl: "https://gateway.example/v1" })
+            .endpoint,
+        ).toBe("https://gateway.example/v1");
+        // An embedding base URL wins over the Azure chat resource.
+        expect(
+          embedderFor({
+            openaiProvider: "azure",
+            azureOpenaiEndpoint: "https://example.openai.azure.com",
+            azureOpenaiDeployment: "chat-deployment",
+            azureOpenaiApiKey: "azure-key",
+            documentEmbeddingBaseUrl: "https://gateway.example/v1",
+          }).endpoint,
+        ).toBe("https://gateway.example/v1");
+      });
+    });
+
+    test("OpenAI's public API is used only with a key and no base URL", async () => {
+      await withoutOpenAIEnvironment(() => {
+        expect(embedderFor({ openaiApiKey: "openai-key" }).endpoint).toBe(PUBLIC_OPENAI);
+        // Documented in docs/deployment.md: an embedding key without an embedding
+        // base URL means OpenAI, also beside an Azure chat resource that is
+        // configured by endpoint and deployment.
+        expect(
+          embedderFor({
+            openaiProvider: "azure",
+            azureOpenaiEndpoint: "https://example.openai.azure.com",
+            azureOpenaiDeployment: "chat-deployment",
+            azureOpenaiApiKey: "azure-key",
+            documentEmbeddingApiKey: "embedding-key",
+          }).endpoint,
+        ).toBe(PUBLIC_OPENAI);
+      });
+    });
   });
 
   describe("signing in as the deployment identity", () => {

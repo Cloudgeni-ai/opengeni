@@ -13,6 +13,7 @@ import {
   LEGACY_PROVIDER_OPERATIONS,
   lockedText,
   needsAttention,
+  PROVIDER_IDS,
   removalLabel,
   renewalNotice,
   sourceHome,
@@ -282,32 +283,56 @@ describe("a linked vault's health", () => {
 });
 
 describe("which providers this server can connect", () => {
+  const NOT_ENABLED = "Not enabled on this server";
+  const CLOUD_NOT_ENABLED = {
+    awssecretsmanager: NOT_ENABLED,
+    azurekeyvault: NOT_ENABLED,
+    gcpsecretmanager: NOT_ENABLED,
+  };
+  const fullCatalog = (unavailable: string[] = []) =>
+    PROVIDER_IDS.map((provider) =>
+      unavailable.includes(provider)
+        ? { provider, available: false, reason: "not_enabled" as const }
+        : { provider, available: true, reason: null },
+    );
+
   test("the server's catalog decides, even with no connections yet", () => {
-    const catalog = [
-      { provider: "onepassword" as const, available: true, reason: null },
-      { provider: "protonpass" as const, available: false, reason: "not_enabled" as const },
-      { provider: "keeper" as const, available: true, reason: null },
-    ];
-    expect(unavailableProviders(catalog, [])).toEqual({
-      protonpass: "Not enabled on this server",
-    });
-    expect(unavailableProviders(catalog, null)).toEqual({
-      protonpass: "Not enabled on this server",
-    });
+    const catalog = fullCatalog(["protonpass"]);
+    expect(unavailableProviders(catalog, [])).toEqual({ protonpass: NOT_ENABLED });
+    expect(unavailableProviders(catalog, null)).toEqual({ protonpass: NOT_ENABLED });
     // The catalog wins over a connection's own hint.
     expect(unavailableProviders(catalog, [{ provider: "keeper", available: false }])).toEqual({
-      protonpass: "Not enabled on this server",
+      protonpass: NOT_ENABLED,
     });
   });
 
-  test("an older server without a catalog hints through its connections", () => {
-    expect(unavailableProviders(undefined, null)).toEqual({});
+  test("a provider an older server's catalog leaves out is one it can't connect", () => {
+    const older = fullCatalog().filter(
+      (each) => !["awssecretsmanager", "azurekeyvault", "gcpsecretmanager"].includes(each.provider),
+    );
+    expect(unavailableProviders(older, [], ["user", "workspace"])).toEqual(CLOUD_NOT_ENABLED);
+  });
+
+  test("someone who connects only for themselves can't connect a cloud secret store", () => {
+    const catalog = fullCatalog(["azurekeyvault"]);
+    expect(unavailableProviders(catalog, [], ["user"])).toEqual({
+      awssecretsmanager: "Needs workspace access",
+      azurekeyvault: NOT_ENABLED,
+      gcpsecretmanager: "Needs workspace access",
+    });
+    expect(unavailableProviders(catalog, [], ["user", "workspace"])).toEqual({
+      azurekeyvault: NOT_ENABLED,
+    });
+  });
+
+  test("an older server without a catalog hints through its connections and has no cloud stores", () => {
+    expect(unavailableProviders(undefined, null)).toEqual(CLOUD_NOT_ENABLED);
     expect(
       unavailableProviders(undefined, [
         { provider: "keeper", available: false },
         { provider: "onepassword", available: true },
       ]),
-    ).toEqual({ keeper: "Not enabled on this server" });
+    ).toEqual({ keeper: NOT_ENABLED, ...CLOUD_NOT_ENABLED });
   });
 });
 

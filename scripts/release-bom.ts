@@ -3,6 +3,7 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { isPublishedPackageName } from "./publishable-workspaces";
 import {
+  DEPLOYED_RELEASE_IMAGE_ROLES,
   RELEASE_IMAGE_ROLES,
   releaseImageNames,
   type ReleaseChartIdentity,
@@ -89,21 +90,25 @@ export function buildReleaseBom(input: {
     }
   }
   const ociPrefix = inferReleaseOciPrefix(input.images);
-  const requiredReleaseImages = RELEASE_IMAGE_ROLES.map(
-    (role) => releaseImageNames(ociPrefix)[role],
-  ).sort();
+  const imageNames = releaseImageNames(ociPrefix);
+  // A hotfix of a source that predates a self-hosted-only image omits it; the
+  // candidate receipt already proved which roles its source must carry.
+  const allowedReleaseImages = new Set(RELEASE_IMAGE_ROLES.map((role) => imageNames[role]));
+  const requiredReleaseImages = DEPLOYED_RELEASE_IMAGE_ROLES.map((role) => imageNames[role]).sort();
   const chart = normalizeChart(input.chart, input.releaseVersion, ociPrefix);
 
   uniqueBy(input.packages, (pkg) => pkg.name, "package");
   uniqueBy(input.images, (image) => image.name, "image");
   assertArtifactKernelReleaseClosure(input.packages);
   const suppliedImages = new Set(input.images.map((image) => image.name));
-  if (suppliedImages.size !== requiredReleaseImages.length) {
-    throw new Error(`release BOM images must contain exactly: ${requiredReleaseImages.join(", ")}`);
-  }
   for (const requiredImage of requiredReleaseImages) {
     if (!suppliedImages.has(requiredImage)) {
       throw new Error(`release BOM is missing required image: ${requiredImage}`);
+    }
+  }
+  for (const supplied of suppliedImages) {
+    if (!allowedReleaseImages.has(supplied)) {
+      throw new Error(`release BOM has an unknown image: ${supplied}`);
     }
   }
 

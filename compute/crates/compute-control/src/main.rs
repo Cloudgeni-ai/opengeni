@@ -13,7 +13,8 @@ use clap::{Args, Parser, Subcommand};
 use compute_control::api::key_digest;
 use compute_control::authority::{self, Authority};
 use compute_control::e2b;
-use compute_control::group::{COMPUTE_API, Credentials, GcpGroup, METADATA, ServiceAccountKey};
+use compute_control::gcp_auth::{self, Credentials, METADATA, Tokens};
+use compute_control::group::{COMPUTE_API, GcpGroup};
 use compute_control::hostapi::Certificates;
 use compute_control::identity::{Expected, GOOGLE_KEYS, GceIdentity, GoogleKeys};
 use compute_control::images::Images;
@@ -190,6 +191,10 @@ struct Serve {
     /// The service account those instances run as.
     #[arg(long, requires = "gce_project")]
     gce_host_account: Option<String>,
+    /// A zone those instances must be in, such as a regional group's zones;
+    /// repeat for more. None: any zone of the project.
+    #[arg(long = "gce-host-zone", requires = "gce_project")]
+    gce_host_zones: Vec<String>,
     #[arg(long, default_value = GOOGLE_KEYS, hide = true)]
     gce_keys: String,
     /// The object store hosts archive to, as they are given it.
@@ -254,16 +259,20 @@ struct Serve {
     #[arg(long = "team-reach", value_parser = parse_team_reach)]
     team_reach: Vec<(String, String)>,
     /// A Google Cloud managed instance group of hosts to grow, as
-    /// `projects/P/zones/Z/instanceGroupManagers/N`.
+    /// `projects/P/zones/Z/instanceGroupManagers/N`, or a regional one
+    /// spread over several zones, `projects/P/regions/R/instanceGroupManagers/N`.
     #[arg(long)]
     gcp_group: Option<String>,
     #[arg(long, default_value = COMPUTE_API, hide = true)]
     gcp_api: String,
     #[arg(long, default_value = METADATA, hide = true)]
     gcp_metadata: String,
-    /// A service account key file whose account manages the group, for a
-    /// service that runs off Google Cloud. Without one, its tokens come from
-    /// the metadata server (the instance's or the GKE workload's account).
+    /// A credentials file whose account manages the group, for a service
+    /// that runs off Google Cloud: a service account key, or workload
+    /// identity federation's `external_account` file, with no key, whose
+    /// tokens the archive in Cloud Storage uses too. Without one, the
+    /// group's tokens come from the metadata server (the instance's or the
+    /// GKE workload's account).
     #[arg(long, env = "GOOGLE_APPLICATION_CREDENTIALS")]
     gcp_credentials: Option<PathBuf>,
     /// Fewest hosts the group keeps.
@@ -313,6 +322,15 @@ struct Serve {
     /// replica led then.
     #[arg(long, default_value_t = 0)]
     scale_adopt_drained_after_s: u64,
+    /// Seconds a host of the group may run, from when its instance was
+    /// made, before the leader replaces it: it drains the oldest such host
+    /// keeping its sandboxes' programs, after growing the group by one if
+    /// the group would run short or below --scale-min without it, and
+    /// removes it, one host at a time. New hosts come from the group's
+    /// template, so this is how kernel updates reach the hosts. 0, the
+    /// default, never.
+    #[arg(long, default_value_t = 0)]
+    scale_rotate_after_s: u64,
     /// Where the E2B front door listens; without it there is none.
     #[arg(long)]
     e2b_listen: Option<SocketAddr>,
@@ -476,6 +494,7 @@ impl Serve {
                     audience: self.host_url.clone(),
                     project: project.clone(),
                     account: account.clone(),
+                    zones: self.gce_host_zones.clone(),
                 },
                 Arc::new(GoogleKeys::new(&self.gce_keys)?),
             )),
@@ -545,20 +564,22 @@ impl Serve {
         settings
     }
 
-    fn scaling(&self) -> anyhow::Result<Option<Scaling>> {
+    /// The group's scaling, with `federated` tokens when the credentials
+    /// file is federation's, shared with the archive.
+    fn scaling(&self, federated: Option<&Arc<Tokens>>) -> anyhow::Result<Option<Scaling>> {
         let Some(path) = &self.gcp_group else {
             return Ok(None);
+        };
+        let tokens = match federated {
+            Some(tokens) => tokens.clone(),
+            None => Arc::new(Tokens::new(self.gcp_credentials()?)?),
         };
         anyhow::ensure!(
             self.scale_host_memory_mib > 0,
             "--scale-host-memory-mib is needed to grow a group"
         );
         Ok(Some(Scaling {
-            group: std::sync::Arc::new(GcpGroup::new(
-                path,
-                &self.gcp_api,
-                self.gcp_credentials()?,
-            )?),
+            group: Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?),
             policy: ScalePolicy {
                 spare_per_mille: self.scale_spare_per_mille,
                 spare_largest: self.scale_spare_largest,
@@ -570,13 +591,12 @@ impl Serve {
             },
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
-            shrinking: (self.scale_shrink_after_s > 0).then(|| Shrinking {
-                after: Duration::from_secs(self.scale_shrink_after_s),
-                drain_within: Duration::from_secs(self.scale_drain_within_s),
-                adopt_after: (self.scale_adopt_drained_after_s > 0)
-                    .then(|| Duration::from_secs(self.scale_adopt_drained_after_s)),
-                ..Shrinking::RECOMMENDED
-            }),
+            shrinking: Shrinking::from_seconds(
+                self.scale_shrink_after_s,
+                self.scale_drain_within_s,
+                self.scale_adopt_drained_after_s,
+                self.scale_rotate_after_s,
+            ),
         }))
     }
 
@@ -585,10 +605,23 @@ impl Serve {
         let Some(file) = &self.gcp_credentials else {
             return Ok(Credentials::Metadata(self.gcp_metadata.clone()));
         };
-        let json = std::fs::read(file).with_context(|| format!("reading {}", file.display()))?;
-        let key = ServiceAccountKey::from_json(&json)
-            .with_context(|| format!("the key file {}", file.display()))?;
-        Ok(Credentials::Key(Box::new(key)))
+        Credentials::from_file(file)
+    }
+
+    /// Federated tokens for the group and the archive, when the
+    /// credentials file is federation's and Google Cloud is used at all (a
+    /// group, or an archive in Cloud Storage): a service that uses neither
+    /// never reads the file, as before.
+    fn federated(&self) -> anyhow::Result<Option<Arc<Tokens>>> {
+        let uses_google = self.gcp_group.is_some()
+            || self
+                .archive
+                .as_deref()
+                .is_some_and(gcp_auth::in_cloud_storage);
+        match &self.gcp_credentials {
+            Some(file) if uses_google => gcp_auth::federated(file),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -619,14 +652,12 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
         add_keys(&*store, file).await?;
     }
     let (tls, identity) = args.tls()?;
-    let archive = match &args.archive {
-        Some(url) => Some(
-            ChunkStore::from_url(url)
-                .with_context(|| format!("the archive store {url}"))?
-                .with_context(|| format!("{url} names no object store"))?,
-        ),
-        None => None,
-    };
+    let federated = args.federated()?;
+    let archive = args
+        .archive
+        .as_deref()
+        .map(|url| gcp_auth::chunk_store(url, federated.as_ref()))
+        .transpose()?;
     let api_tls = match (&args.api_tls_cert, &args.api_tls_key) {
         (Some(cert), Some(key)) => Some(compute_control::tls::public_server(cert, key)?),
         _ => None,
@@ -668,7 +699,7 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
             ..Settings::default()
         },
         operator: args.operator_team.clone(),
-        scaling: args.scaling()?,
+        scaling: args.scaling(federated.as_ref())?,
         seed: seed()?,
         e2b: args.e2b_listen()?,
         metrics: args.metrics_listen,
@@ -831,9 +862,7 @@ async fn sweep(database: &StoreArgs, url: &str, delete: bool) -> anyhow::Result<
         "the fleet's pointers are not in the service yet: it moves them in once no host \
          of an earlier release is live, and nothing is swept before",
     )?;
-    let chunks = ChunkStore::from_url(url)
-        .with_context(|| format!("the archive store {url}"))?
-        .with_context(|| format!("{url} names no object store"))?;
+    let chunks = gcp_auth::chunk_store(url, gcp_auth::federated_from_env(&[url])?.as_ref())?;
     let from = chunks.object_pointers();
     if delete {
         let adopted = compute_control::pointers::adopt(&*store, &from).await?;
@@ -909,16 +938,20 @@ async fn copy_archive(
         "the fleet's pointers are not in the service yet: hosts of an earlier release keep \
          them in the object store, and a copy of what they name would leave them behind",
     )?;
-    let open = |url: &str, settings: Option<&[(String, String)]>| -> anyhow::Result<ChunkStore> {
-        match settings {
-            None => ChunkStore::from_url(url),
-            Some(settings) => ChunkStore::from_url_with(url, settings),
-        }
-        .with_context(|| format!("the archive store {url}"))?
-        .with_context(|| format!("{url} names no object store"))
+    // The destination takes the environment's credentials only without
+    // settings of its own.
+    let default_credentials: &[&str] = match &settings {
+        None => &[from, to],
+        Some(_) => &[from],
     };
-    let source = open(from, None)?;
-    let destination = open(to, settings.as_deref())?;
+    let federated = gcp_auth::federated_from_env(default_credentials)?;
+    let source = gcp_auth::chunk_store(from, federated.as_ref())?;
+    let destination = match settings.as_deref() {
+        None => gcp_auth::chunk_store(to, federated.as_ref())?,
+        Some(settings) => ChunkStore::from_url_with(to, settings)
+            .with_context(|| format!("the archive store {to}"))?
+            .with_context(|| format!("{to} names no object store"))?,
+    };
     let adopted = compute_control::pointers::adopt(&*store, &source.object_pointers()).await?;
     if !adopted.is_empty() {
         eprintln!(
@@ -983,233 +1016,5 @@ fn new_host_authority(out: &Path, name: &str) -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_service_is_named_by_its_host_url_and_extra_names() {
-        assert_eq!(
-            host_names("https://control.example:8443", &["10.0.0.2".into()]).unwrap(),
-            ["control.example", "10.0.0.2"]
-        );
-        assert_eq!(
-            host_names("https://10.0.0.2:8443/", &["10.0.0.2".into()]).unwrap(),
-            ["10.0.0.2"]
-        );
-        assert!(host_names("http://control.example:8443", &[]).is_err());
-        assert!(host_names("control.example", &[]).is_err());
-        // A trailing dot, in the URL or an extra name, is refused at start.
-        let error = host_names("https://control.example.:8443", &[]).unwrap_err();
-        assert!(format!("{error:#}").contains("trailing dot"), "{error:#}");
-        let error =
-            host_names("https://control.example:8443", &["extra.example.".into()]).unwrap_err();
-        assert!(format!("{error:#}").contains("trailing dot"), "{error:#}");
-    }
-
-    #[test]
-    fn a_new_authority_issues_host_certificates_and_is_never_overwritten() {
-        use rustls::pki_types::pem::PemObject as _;
-
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("authority");
-        new_host_authority(&out, "test hosts").unwrap();
-        assert!(new_host_authority(&out, "again").is_err());
-        let authority = Authority::load(&out).unwrap();
-        let key = rcgen::KeyPair::generate().unwrap();
-        let csr = rcgen::CertificateParams::new(vec!["asked.example".to_owned()])
-            .unwrap()
-            .serialize_request(&key)
-            .unwrap()
-            .pem()
-            .unwrap();
-        let certificates = Certificates {
-            authority: Arc::new(authority),
-            identity: None,
-            reserved: Vec::new(),
-        };
-        let issued = certificates
-            .issue(
-                "host-9",
-                &csr,
-                std::time::SystemTime::now(),
-                authority::Proven::Certificate,
-            )
-            .unwrap();
-        assert_eq!(issued.name, "host-9");
-        let der = rustls::pki_types::CertificateDer::from_pem_slice(issued.certificate.as_bytes())
-            .unwrap();
-        authority::verify(
-            &certificates.authority.roots(),
-            &der,
-            std::time::SystemTime::now(),
-            "host-9",
-        )
-        .unwrap();
-        assert!(
-            authority::verify(
-                &certificates.authority.roots(),
-                &der,
-                std::time::SystemTime::now(),
-                "asked.example"
-            )
-            .is_err(),
-            "never the name the request asks for"
-        );
-        let mode = |file: &str| {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::metadata(out.join(file))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777
-        };
-        assert_eq!(mode(authority::KEY_FILE), 0o600);
-    }
-
-    #[test]
-    fn a_password_given_apart_needs_no_quoting_in_quoted_settings() {
-        // As the chart writes them: every value quoted, the password apart.
-        let database = StoreArgs {
-            database:
-                r"host='db.example.com' port='5432' dbname='it\'s' user='compute' sslmode='disable'"
-                    .into(),
-            database_password: Some(r"two words \ and ' quote".into()),
-            database_ca: None,
-            connections: 1,
-        };
-        let config = database_config(&database).unwrap();
-        assert_eq!(config.get_dbname(), Some("it's"));
-        assert_eq!(config.get_user(), Some("compute"));
-        assert_eq!(
-            config.get_password(),
-            Some(&b"two words \\ and ' quote"[..])
-        );
-    }
-
-    #[test]
-    fn a_database_that_requires_tls_gets_it_without_an_authority_named() {
-        // As the chart writes the settings for a managed database. Without
-        // TLS such a database refuses every connection, as staging's did
-        // the nightly sweep, which was given no authority.
-        let mode = |sslmode: &str| {
-            database_config(&StoreArgs {
-                database: format!(
-                    "host='db.example.com' port='5432' dbname='opengeni' user='compute' sslmode='{sslmode}'"
-                ),
-                database_password: None,
-                database_ca: None,
-                connections: 1,
-            })
-            .unwrap()
-            .get_ssl_mode()
-        };
-        let ca = Path::new("/etc/compute/database-ca.crt");
-        assert_eq!(database_trust(None, mode("require")), DatabaseTrust::System);
-        assert_eq!(
-            database_trust(Some(ca), mode("require")),
-            DatabaseTrust::Authority(ca)
-        );
-        // A database on the same machine: no TLS unless an authority is
-        // named, as before.
-        assert_eq!(database_trust(None, mode("disable")), DatabaseTrust::None);
-        assert_eq!(database_trust(None, mode("prefer")), DatabaseTrust::None);
-        assert_eq!(
-            database_trust(Some(ca), mode("prefer")),
-            DatabaseTrust::Authority(ca)
-        );
-    }
-
-    #[test]
-    fn every_command_that_opens_the_store_reads_how_to_reach_it_from_the_environment() {
-        // A deployment sets these once, for the service and its jobs alike,
-        // so no command may take one only as a flag (the sweep was given
-        // the connection string but not the authority).
-        use clap::CommandFactory as _;
-        let cli = Cli::command();
-        let mut opening = Vec::new();
-        for command in cli.get_subcommands() {
-            let argument = |id: &str| command.get_arguments().find(|a| a.get_id() == id);
-            if argument("database").is_none() {
-                continue;
-            }
-            opening.push(command.get_name().to_owned());
-            for (id, env) in [
-                ("database", "COMPUTE_CONTROL_DATABASE"),
-                ("database_password", "COMPUTE_CONTROL_DATABASE_PASSWORD"),
-                ("database_ca", "COMPUTE_CONTROL_DATABASE_CA"),
-            ] {
-                assert_eq!(
-                    argument(id).and_then(clap::Arg::get_env),
-                    Some(std::ffi::OsStr::new(env)),
-                    "{} {id}",
-                    command.get_name()
-                );
-            }
-        }
-        assert_eq!(opening, ["serve", "add-key", "sweep", "copy-archive"]);
-    }
-
-    #[test]
-    fn a_template_may_name_the_disk_its_sandboxes_get() {
-        let (id, template) = parse_template("base=base:2x1024").unwrap();
-        assert_eq!((id.as_str(), template.disk), ("base", None));
-        let (id, template) = parse_template("ci=runner:4x8192x65536").unwrap();
-        assert_eq!(id, "ci");
-        assert_eq!(
-            (template.image.as_str(), template.vcpus, template.memory_mib),
-            ("runner", 4, 8192)
-        );
-        assert_eq!(template.disk, Some(65536));
-        for wrong in [
-            "ci=runner:4x8192x0",
-            "ci=runner:4x8192x99999999",
-            "ci=runner:4x8192x1x2",
-            "ci=runner:4",
-        ] {
-            assert!(parse_template(wrong).is_err(), "{wrong}");
-        }
-    }
-
-    #[test]
-    fn a_template_may_guarantee_less_than_its_sandboxes_may_use() {
-        let (_, template) = parse_template("ci=runner:8x24576x65536").unwrap();
-        assert_eq!(
-            (template.memory_request_mib, template.cpu_request_millis),
-            (None, None)
-        );
-        let (_, template) =
-            parse_template("ci=runner:8x24576x65536,memory-request=8192,cpu-request=2000").unwrap();
-        assert_eq!(
-            (template.memory_request_mib, template.cpu_request_millis),
-            (Some(8192), Some(2000))
-        );
-        assert_eq!(template.disk, Some(65536));
-        let config = template.config(compute_protocol::host::SleepConfig::default());
-        assert_eq!(
-            (config.memory_request(), config.cpu_request()),
-            (8192, 2000)
-        );
-        let (_, template) = parse_template("small=base:2x1024,cpu-request=500").unwrap();
-        assert_eq!(
-            (
-                template.disk,
-                template.memory_request_mib,
-                template.cpu_request_millis
-            ),
-            (None, None, Some(500))
-        );
-        for wrong in [
-            // More guaranteed than the sandbox has.
-            "ci=runner:8x8192,memory-request=16384",
-            "ci=runner:2x1024,cpu-request=4000",
-            "ci=runner:2x1024,memory-request=8",
-            "ci=runner:2x1024,memory-request=512,memory-request=256",
-            "ci=runner:2x1024,memory-request",
-            "ci=runner:2x1024,memory-request=lots",
-            "ci=runner:2x1024,disk=4096",
-            "ci=runner:2x1024,",
-        ] {
-            assert!(parse_template(wrong).is_err(), "{wrong}");
-        }
-    }
-}
+#[path = "main/tests.rs"]
+mod tests;

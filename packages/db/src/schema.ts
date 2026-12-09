@@ -1,9 +1,9 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
+import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
   commentaryExclusiveMeaningfulSessionEventSql,
-  commentaryInclusiveMeaningfulSessionEventSql,
   meaningfulAttentionIndexPredicateSql,
 } from "./session-meaningful-events";
 import type {
@@ -249,6 +249,11 @@ export const workspaces = pgTable(
   },
   (table) => ({
     account: index("workspaces_account_idx").on(table.accountId),
+    accountCreated: index("workspaces_account_created_idx").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
     accountSlug: uniqueIndex("workspaces_account_slug_idx")
       .on(table.accountId, table.slug)
       .where(sql`${table.slug} is not null`),
@@ -395,6 +400,8 @@ export const siteSidebarStates = pgTable(
     siteId: uuid("site_id").notNull(),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** This person muted the app's sidebar badge (migration 1728). */
+    badgeMutedAt: timestamp("badge_muted_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -502,6 +509,63 @@ export const workspaceMemberExecutionDefaults = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+// Personal instructions (1723): one person's own instruction text per
+// workspace. RLS: own subject only.
+export const personalInstructionRevisions = pgTable(
+  "personal_instruction_revisions",
+  {
+    id: uuid("id").primaryKey(),
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    content: text("content").notNull(),
+    source: text("source").$type<"human" | "agent" | "undo">().notNull(),
+    status: text("status").$type<"applied" | "pending" | "dismissed">().notNull(),
+    baseRevisionId: uuid("base_revision_id"),
+    sessionId: uuid("session_id"),
+    operationId: uuid("operation_id"),
+    reason: text("reason"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("personal_instruction_revisions_subject_idx").on(
+      table.workspaceId,
+      table.subjectId,
+      table.createdAt.desc(),
+    ),
+    uniqueIndex("personal_instruction_revisions_operation_idx")
+      .on(table.workspaceId, table.subjectId, table.operationId)
+      .where(sql`${table.operationId} is not null`),
+    foreignKey({
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const personalInstructionHeads = pgTable(
+  "personal_instruction_heads",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    subjectId: text("subject_id").notNull(),
+    revisionId: uuid("revision_id")
+      .notNull()
+      .references(() => personalInstructionRevisions.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.subjectId] }),
+    index("personal_instruction_heads_revision_idx").on(table.revisionId),
     foreignKey({
       columns: [table.workspaceId, table.accountId],
       foreignColumns: [workspaces.id, workspaces.accountId],
@@ -2033,6 +2097,10 @@ export const connections = pgTable(
     // unknown. Never part of `version`, so the model's id is unaffected.
     priceBasisModelId: text("price_basis_model_id"),
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    // OAuth connections only: the client their refresh authenticates with
+    // (connection-oauth-client.ts). Written only by the server's own connect
+    // flows and the backfill; null on rows saved before it existed.
+    oauthClient: jsonb("oauth_client").$type<ConnectionOAuthClient>(),
     createdBySubjectId: text("created_by_subject_id"),
     updatedBySubjectId: text("updated_by_subject_id"),
     // Explicit execution authority. Workspace rows have no member authority;
@@ -3848,6 +3916,49 @@ export const slackInteractionProgressDeliveries = pgTable(
   }),
 );
 
+// A direct message an agent sent to a person as the Slack bot (migration
+// 1922). A HOME row, with the bot connection; the sending chat may live in
+// another workspace sharing the bot. The person's name is captured when the
+// message is prepared; the conversation and thread once it is posted.
+export const slackBotDirectMessages = pgTable(
+  "slack_bot_direct_messages",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    connectionId: uuid("connection_id")
+      .notNull()
+      .references(() => connections.id, { onDelete: "cascade" }),
+    messageId: uuid("message_id").primaryKey(),
+    sessionWorkspaceId: uuid("session_workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    slackUserId: text("slack_user_id").notNull(),
+    slackUserName: text("slack_user_name"),
+    slackChannelId: text("slack_channel_id"),
+    slackThreadTs: text("slack_thread_ts"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "slack_bot_direct_messages_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "slack_bot_direct_messages_session_fk",
+      columns: [table.sessionWorkspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+    thread: index("slack_bot_direct_messages_thread_idx")
+      .on(table.connectionId, table.slackChannelId, table.slackThreadTs)
+      .where(sql`${table.slackChannelId} is not null`),
+    sessionIndex: index("slack_bot_direct_messages_session_idx").on(
+      table.sessionWorkspaceId,
+      table.sessionId,
+    ),
+  }),
+);
+
 // Durable provider-operation identity for Opengeni Slack bot posts. The
 // server-owned durable operation UUID is also Slack's client_msg_id. `pending` is
 // safe to send, `provider_started` and `outcome_unknown` require provider read
@@ -4504,6 +4615,70 @@ export const workspaceCredentialProviders = pgTable(
     }).onDelete("cascade"),
     workspaceUnique: uniqueIndex("workspace_credential_providers_workspace_uq").on(
       table.workspaceId,
+    ),
+  }),
+);
+
+// The IAM role a workspace's agent commands assume (migration 1877). The
+// external ID is generated by Opengeni on first save and never changes.
+export const workspaceAwsRoles = pgTable(
+  "workspace_aws_roles",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id").notNull(),
+    roleArn: text("role_arn").notNull(),
+    externalId: text("external_id").notNull(),
+    region: text("region"),
+    durationSeconds: integer("duration_seconds"),
+    enabled: boolean("enabled").notNull().default(true),
+    /** `external_id` (AssumeRole) or `web_identity` (migration 1936). */
+    federation: text("federation")
+      .$type<"external_id" | "web_identity">()
+      .notNull()
+      .default("external_id"),
+    createdBySubjectId: text("created_by_subject_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "workspace_aws_roles_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    workspaceUnique: uniqueIndex("workspace_aws_roles_workspace_uq").on(table.workspaceId),
+  }),
+);
+
+// The Azure and GCP identities a workspace uses through Opengeni-signed
+// workspace tokens (migration 1936). `settings` holds identifiers only.
+export const workspaceCloudIdentities = pgTable(
+  "workspace_cloud_identities",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    accountId: uuid("account_id")
+      .notNull()
+      .references(() => managedAccounts.id, { onDelete: "cascade" }),
+    workspaceId: uuid("workspace_id").notNull(),
+    cloud: text("cloud").$type<"azure" | "gcp">().notNull(),
+    settings: jsonb("settings").$type<Record<string, unknown>>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdBySubjectId: text("created_by_subject_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    workspaceAccount: foreignKey({
+      name: "workspace_cloud_identities_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    workspaceCloudUnique: uniqueIndex("workspace_cloud_identities_workspace_cloud_uq").on(
+      table.workspaceId,
+      table.cloud,
     ),
   }),
 );
@@ -5359,9 +5534,15 @@ export const sessions = pgTable(
       .notNull()
       .default([]),
     // `skills` (the Skill folders the session carries itself) is deliberately
-    // not part of this row model; see `sessionSkillSets` below.
+    // not part of this row model; see `sessionSkillColumns` below.
     tools: jsonb("tools").$type<unknown[]>().notNull().default([]),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
+    // The workspace persona this chat's system prompt is built from, pinned by
+    // its first turn (session-prompt-persona.ts); null until then.
+    promptWorkspacePersona: jsonb("prompt_workspace_persona").$type<{
+      identity: string | null;
+      template: string | null;
+    } | null>(),
     // Frozen creator fact. This is used for creation attribution and for the
     // idempotent first-turn repair only; later turns capture their own actor.
     createdByKind: text("created_by_kind").notNull().default("service"),
@@ -5609,6 +5790,14 @@ export const sessions = pgTable(
     // NULL is a legacy chat (instructions already in `instructions`): never
     // add the agent layer to it.
     agentPromptRevision: integer("agent_prompt_revision"),
+    // Migration 1924: the automation this chat is a run of, derived by the
+    // sessions_scheduled_task_id trigger from metadata.scheduledTaskId when
+    // the scheduler started the chat (its creator provenance names the same
+    // automation), on every insert and on every update of those columns.
+    // Never written directly. A plain
+    // column so lookups by automation are leakproof index conditions under
+    // row-level security, which `metadata ->> ...` is not.
+    scheduledTaskId: text("scheduled_task_id"),
     // Migration 1505: the organization agent version this chat runs (with
     // agentId), the version whose Instructions are in its system prompt (NULL:
     // no agent layer, a worker without shared Instructions) and what the chat
@@ -5778,6 +5967,13 @@ export const sessions = pgTable(
     agent: index("sessions_agent_idx")
       .on(table.workspaceId, table.agentId, table.createdAt.desc())
       .where(sql`${table.agentId} is not null`),
+    // Migration 1928 (concurrent): runs of one automation, newest first, for
+    // folds in creation order and for reading one automation's runs. Folds in
+    // activity order walk runs on the event cursor row instead
+    // (session_event_cursors_scheduled_task_activity_idx).
+    scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
+      .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",
@@ -5808,22 +6004,170 @@ export const sessions = pgTable(
 );
 
 /**
- * The `sessions.skills` column: the complete Skill folders a session carries
- * itself (every file's content), often hundreds of kilobytes per session and
- * copied to every child. It lives in the sessions table but is not part of the
- * `sessions` row model above, so ordinary row reads, `RETURNING` clauses and
- * the per-event session row locks never select it: selecting it makes
- * PostgreSQL fetch and decompress the whole TOASTed value and ship it to the
- * process on every hot path. Read it only where the Skill content is actually
- * used (see `sessionRowWithSkillsColumns` and `readSessionSkills`), and write
- * it only through this table.
+ * The Skill columns of `sessions`: the Skill folders a session carries itself
+ * (every file's content, often hundreds of kilobytes) are stored once per
+ * workspace in `session_skill_sets`, and `skill_set_digest` names the set a
+ * session carries (NULL: none, or a row written before migration 1860 whose
+ * folders are still inline in `skills`). Children and repeated chats with the
+ * same folders share one set. See `session-skill-sets.ts` and
+ * docs/session-storage-lifecycle.md, "Session Skill sets".
+ *
+ * These columns are not part of the `sessions` row model above, so ordinary
+ * row reads, `RETURNING` clauses and the per-event session row locks never
+ * select them. Read the folders only where they are used (see
+ * `sessionRowWithSkillsColumns` and `readSessionSkills`), and write them only
+ * through `storeSessionSkills`.
  */
-export const sessionSkillSets = pgTable("sessions", {
+export const sessionSkillColumns = pgTable("sessions", {
   id: uuid("id").primaryKey(),
   accountId: uuid("account_id").notNull(),
   workspaceId: uuid("workspace_id").notNull(),
   skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
+  skillSetDigest: text("skill_set_digest"),
 });
+
+/**
+ * One workspace's distinct session Skill folders, keyed by the SHA-256 of the
+ * array's jsonb text (migration 1860). Rows are immutable; a set leaves when
+ * the last session naming it is deleted or moves to other folders, or with
+ * its workspace.
+ */
+export const sessionSkillSets = pgTable(
+  "session_skill_sets",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    digest: text("digest").notNull(),
+    skills: jsonb("skills").$type<unknown[]>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_skill_sets_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_skill_sets_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    digestValid: check("session_skill_sets_digest_check", sql`${table.digest} ~ '^[0-9a-f]{64}$'`),
+  }),
+);
+
+/**
+ * Sessions a workspace deleted: ids, root and audience, no content. A model
+ * call that settles after its chat was deleted still records its usage
+ * against the deleted session (1871_deleted_session_usage_identity).
+ */
+export const deletedSessions = pgTable(
+  "deleted_sessions",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    rootSessionId: uuid("root_session_id").notNull(),
+    visibility: text("visibility").notNull(),
+    ownerOrganizationMembershipId: uuid("owner_organization_membership_id"),
+    ownerSubjectId: text("owner_subject_id"),
+    siteId: uuid("site_id"),
+    siteAccessRootId: uuid("site_access_root_id"),
+    siteViewerPrincipal: text("site_viewer_principal"),
+    siteOwnerSubjectId: text("site_owner_subject_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "deleted_sessions_pkey",
+      columns: [table.workspaceId, table.sessionId],
+    }),
+    workspaceAccount: foreignKey({
+      name: "deleted_sessions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+  }),
+);
+
+/**
+ * Turns of deleted sessions, with the funding origin and initiating person
+ * they were admitted with, so a late charge is billed as the live turn would
+ * have been (1871_deleted_session_usage_identity).
+ */
+export const deletedSessionTurns = pgTable(
+  "deleted_session_turns",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    turnId: uuid("turn_id").notNull(),
+    billingOrigin: text("billing_origin"),
+    initiatingHumanSubjectId: text("initiating_human_subject_id"),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "deleted_session_turns_pkey",
+      columns: [table.workspaceId, table.turnId],
+    }),
+    session: foreignKey({
+      name: "deleted_session_turns_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [deletedSessions.workspaceId, deletedSessions.sessionId],
+    }).onDelete("cascade"),
+    sessionIdx: index("deleted_session_turns_session_idx").on(table.workspaceId, table.sessionId),
+  }),
+);
+
+/**
+ * Keyed fingerprints of saved secrets a session resolved (migration 1921),
+ * never a value: a 128-bit HMAC of each value and of its encoded forms, and
+ * its length, anchor and tail hash sealed with AES-256-GCM, both keyed from
+ * the server key (`key_id` names which). Command output and tool results
+ * replace matches with `[redacted secret: label]` (docs/secrets.md, "Secret
+ * values in tool output"). Rows are immutable and leave with their session.
+ */
+export const sessionSecretRedactions = pgTable(
+  "session_secret_redactions",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    mac: text("mac").notNull(),
+    keyId: text("key_id").notNull(),
+    sealed: text("sealed").notNull(),
+    label: text("label").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_secret_redactions_pkey",
+      columns: [table.workspaceId, table.sessionId, table.mac],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_secret_redactions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "session_secret_redactions_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+    macValid: check("session_secret_redactions_mac_check", sql`${table.mac} ~ '^[0-9a-f]{32}$'`),
+    keyIdValid: check(
+      "session_secret_redactions_key_id_check",
+      sql`${table.keyId} ~ '^[0-9a-f]{16}$'`,
+    ),
+    sealedValid: check(
+      "session_secret_redactions_sealed_check",
+      sql`char_length(${table.sealed}) BETWEEN 1 AND 256`,
+    ),
+    labelValid: check(
+      "session_secret_redactions_label_check",
+      sql`char_length(${table.label}) BETWEEN 1 AND 512`,
+    ),
+  }),
+);
 
 export const organizationUserResourceGrants = pgTable(
   "organization_user_resource_grants",
@@ -9859,7 +10203,7 @@ export const sessionGoals = pgTable(
     rootConstraints: jsonb("root_constraints").$type<string[]>().notNull().default([]),
     evidence: text("evidence"), // set by goal_complete
     rationale: text("rationale"), // set by goal_pause
-    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits
+    pausedReason: text("paused_reason"), // agent | user_pause | api | no_progress | max_auto_continuations | limits | GoalAdmissionPausedReason | model_plan (open text)
     createdBy: text("created_by").notNull().default("api"), // api | agent | scheduled_task
     version: integer("version").notNull().default(1), // bumped on every set/update; progress signal
     // Semantic objective changes use a separate fence. `version` remains the
@@ -10035,6 +10379,21 @@ export const sessionEventCursors = pgTable(
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    // The session's activity (1878): when something last happened in it and
+    // the xid of the transaction that did it. Event appends stamp it with the
+    // cursor advance; every other session write that sets sessions.updated_at
+    // or restamps sessions.activity_xid is copied here by a sessions trigger.
+    // Lists, filters and the public updatedAt read it from here. Set for
+    // every row since 1878; nullable only because the column was added to
+    // existing rows.
+    activityAt: timestamp("activity_at", { withTimezone: true }),
+    activityXid: customType<{ data: string; driverData: string }>({
+      dataType: () => "xid8",
+    })("activity_xid"),
+    // Migration 1924: sessions.scheduled_task_id of this session (the
+    // automation it is a run of), set when the cursor is created and copied
+    // by a sessions trigger on every change. Never written directly.
+    scheduledTaskId: text("scheduled_task_id"),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -10051,6 +10410,30 @@ export const sessionEventCursors = pgTable(
       table.workspaceId,
       table.sessionId,
     ),
+    workspaceActivity: index("session_event_cursors_workspace_activity_idx").on(
+      table.workspaceId,
+      table.activityXid.desc(),
+      table.activityAt.desc(),
+      table.sessionId.desc(),
+    ),
+    workspaceActivityAt: index("session_event_cursors_workspace_activity_at_idx").on(
+      table.workspaceId,
+      table.activityAt.desc(),
+      table.sessionId.desc(),
+    ),
+    // Migration 1929 (concurrent): runs of one automation, newest activity
+    // first. A session list that folds runs in activity order walks each
+    // automation's runs here to its first matching run. Runs only, so an
+    // ordinary chat's activity write never touches it.
+    scheduledTaskActivity: index("session_event_cursors_scheduled_task_activity_idx")
+      .on(
+        table.workspaceId,
+        table.scheduledTaskId,
+        table.activityXid.desc(),
+        table.activityAt.desc(),
+        table.sessionId.desc(),
+      )
+      .where(sql`${table.scheduledTaskId} is not null`),
     sequenceValid: check("session_event_cursors_sequence_check", sql`${table.lastSequence} >= 0`),
     meaningfulSequenceValid: check(
       "session_event_cursors_meaningful_sequence_check",
@@ -10209,11 +10592,6 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} in ('agent.toolCall.created', 'agent.toolCall.output') and (${table.toolCallId} is null or octet_length(${table.toolCallId}) > 2048)`,
       ),
-    // Pre-0527 attention probes (which still counted commentary) during a rolling
-    // deploy. Drop it in a later rolling migration once no pre-0527 API can run.
-    meaningfulAttention: index("session_events_meaningful_attention_idx")
-      .on(table.workspaceId, table.sessionId, table.sequence)
-      .where(commentaryInclusiveMeaningfulSessionEventSql("session_events")),
     // Pre-0774 attention probes (task usage-limit stops not yet meaningful)
     // during a rolling deploy. Drop it in a later rolling migration once no
     // pre-0774 API can run.
@@ -10257,6 +10635,17 @@ export const sessionEvents = pgTable(
       .on(table.workspaceId, table.sessionId, table.sequence)
       .where(
         sql`${table.type} not in ('agent.message.delta', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta')`,
+      ),
+    // Conversation-first pages (migration 1944). A long agent run is almost
+    // all step rows, and the session's sequence index holds them too, so a
+    // backward conversation page fetched the heap row of every step it
+    // skipped. This index holds only the rows such a page returns (presented
+    // calls come from the tool-name index), so a page costs what it returns.
+    // Its literal list equals SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES.
+    conversationPage: index("session_events_conversation_page_idx")
+      .on(table.workspaceId, table.sessionId, table.sequence)
+      .where(
+        sql`${table.type} not in ('agent.toolCall.created', 'agent.toolCall.output', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta', 'agent.model.request', 'agent.model.usage')`,
       ),
     duplicateOfEvent: index("session_events_duplicate_of_event_idx").on(table.duplicateOfEventId),
     typeBytes: check(
@@ -10738,6 +11127,8 @@ export const sandboxCheckpointArtifactStateValues = [
   "delete_pending",
   "deleting",
   "delete_failed",
+  "delete_fenced",
+  "delete_reserved",
   "deleted",
 ] as const;
 
@@ -10778,6 +11169,10 @@ export const sandboxCheckpointArtifacts = pgTable(
       .default("candidate"),
     deleteAfter: timestamp("delete_after", { withTimezone: true }),
     deleteAttempts: integer("delete_attempts").notNull().default(0),
+    /** Consecutive deletions the credential fence refused (migration 1934). */
+    deleteFenceRefusals: integer("delete_fence_refusals").notNull().default(0),
+    /** The operator's reservation of a delete_reserved artifact (migration 1934). */
+    deleteReservation: uuid("delete_reservation"),
     deleteClaimId: uuid("delete_claim_id"),
     deleteClaimedAt: timestamp("delete_claimed_at", { withTimezone: true }),
     lastDeleteError: text("last_delete_error"),
@@ -10850,7 +11245,7 @@ export const sandboxCheckpointArtifacts = pgTable(
       "sandbox_checkpoint_artifacts_state_check",
       sql`${table.state} in (
         'candidate', 'current', 'previous', 'delete_pending',
-        'deleting', 'delete_failed', 'deleted'
+        'deleting', 'delete_failed', 'delete_fenced', 'delete_reserved', 'deleted'
       )`,
     ),
     deleteClaimValid: check(
@@ -11354,6 +11749,11 @@ export const sandboxWorkspaceMutationAdmissions = pgTable(
     }),
     admittedAt: timestamp("admitted_at", { withTimezone: true }).notNull().defaultNow(),
     settledAt: timestamp("settled_at", { withTimezone: true }),
+    // When nothing could settle this open turn request any more: its turn
+    // finished, or its attempt closed lease_lost_recoverable. The database sets
+    // it in that same transaction and refuses an open, unmarked request of a
+    // finished turn at commit (migration 1899).
+    orphanedAt: timestamp("orphaned_at", { withTimezone: true }),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -13587,6 +13987,12 @@ export const modelCallFacts = pgTable(
     listCostIsApprox: boolean("list_cost_is_approx"),
     contextContributions:
       jsonb("context_contributions").$type<readonly ModelContextContributionSummary[]>(),
+    /**
+     * Content-free ModelContextUsageSummary of the call's request, paired with
+     * the input tokens the provider reported for it (1943); null for calls of
+     * earlier releases and calls without one. Parsed leniently by readers.
+     */
+    contextSummary: jsonb("context_summary").$type<unknown>(),
     // Worker-measured call timing in milliseconds (see ModelCallTiming); null
     // for calls before 0802 and calls the worker did not stream.
     preDispatchMs: integer("pre_dispatch_ms"),
@@ -13952,6 +14358,11 @@ export const creditLedgerEntries = pgTable(
     // count against the monthly plan allowance (plan_period_usage). Null is
     // legacy or non-usage and treated as app.
     usageOrigin: text("usage_origin"),
+    // Root origin of the work a debit paid for (`BillingCreditSpendSource`)
+    // and whether a child session spent it. Stamped by the database on insert
+    // (migration 1881), immutable; null on credits and unclassified rows.
+    spendSource: text("spend_source"),
+    spendWorker: boolean("spend_worker"),
     idempotencyKey: text("idempotency_key").notNull(),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
@@ -13992,6 +14403,13 @@ export const creditLedgerEntries = pgTable(
     accountCreated: index("credit_ledger_entries_account_created_idx").on(
       table.accountId,
       table.createdAt,
+    ),
+    unclassifiedSpend: index("credit_ledger_unclassified_spend_idx")
+      .on(table.accountId, table.workspaceId, table.id)
+      .where(sql`${table.spendSource} is null and ${table.amountMicros} < 0`),
+    spendSourceValid: check(
+      "credit_ledger_spend_source_check",
+      sql`${table.spendSource} is null or ${table.spendSource} in ('interactive', 'schedule', 'app', 'other')`,
     ),
   }),
 );
@@ -14811,6 +15229,16 @@ export const organizationIdentityIssuers = pgTable("organization_identity_issuer
   privateKeyEncrypted: text("private_key_encrypted").notNull(),
   createdBySubjectId: text("created_by_subject_id").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  // Rotation: the next key is published before it signs; the previous one
+  // stays published while tokens it signed are still valid.
+  nextKeyId: text("next_key_id"),
+  nextPublicJwk: jsonb("next_public_jwk").$type<Record<string, unknown>>(),
+  nextPrivateKeyEncrypted: text("next_private_key_encrypted"),
+  previousKeyId: text("previous_key_id"),
+  previousPublicJwk: jsonb("previous_public_jwk").$type<Record<string, unknown>>(),
+  rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+  // When the next key became visible to clouds; it signs a day after.
+  nextPublishedAt: timestamp("next_published_at", { withTimezone: true }),
 });
 
 // --- Capabilities platform ---------------------------------------------------

@@ -659,10 +659,12 @@ export interface NatsRequestConnection {
     subject: string,
     payload: Uint8Array,
     /** Only safe probes or immutable journaled deliveries may opt into resend.
-     * `headers` are request headers of a plain request (no `resendOn`), sent
-     * only by a transport that `supportsHeaders`. */
+     * `headers` go with the request and every resend of it, sent only by a
+     * transport that `supportsHeaders`. */
     opts: { timeout: number; resendOn?: string; headers?: Record<string, string> },
-  ): Promise<{ data: Uint8Array; headers?: { get(name: string): string } }>;
+    /** `resent` when the transport published the delivery more than once, so
+     * the answer may be to any copy. */
+  ): Promise<{ data: Uint8Array; headers?: { get(name: string): string }; resent?: boolean }>;
 }
 
 /** A NATS error whose `code` marks "no responder on the subject" (NATS 503). The

@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/example-chat-quickstart",
-  "version": "0.0.113",
+  "version": "0.0.118",
   "private": true,
   "type": "module",
   "scripts": {

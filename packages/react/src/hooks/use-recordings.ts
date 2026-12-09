@@ -3,9 +3,13 @@ import type {
   ListRecordingModelsResponse,
   Recording,
   RecordingCreateTitleSource,
+  RecordingImage,
+  RecordingImageContext,
+  RecordingImageSource,
   RecordingLiveSegment,
   RecordingNote,
   RecordingNoteKind,
+  RecordingNotesSummary,
   RecordingPerson,
   RecordingVoiceprintConsent,
   RecordingSpeaker,
@@ -18,6 +22,7 @@ import type {
   UpdateRecordingRequest,
 } from "@opengeni/contracts";
 import {
+  addRecordingImage,
   browserRecorderPlatform,
   OpenGeniRecordingsClient,
   RecordingUploader,
@@ -72,7 +77,17 @@ export type RecordingsClientLike = Pick<
   | "listRecordingNotes"
   | "saveRecordingNote"
 > &
-  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
+  Partial<
+    Pick<
+      OpenGeniRecordingsClient,
+      | "reportRecordingTimings"
+      // Meeting images; a client without them shows none and can't add any.
+      | "createRecordingImage"
+      | "completeRecordingImage"
+      | "listRecordingImages"
+      | "deleteRecordingImage"
+    >
+  >;
 
 /** Refresh every `intervalMs` while `active`, without an extra read when it turns on. */
 function useRefreshWhile(
@@ -110,6 +125,18 @@ export type RecordingsClientOverride = {
 };
 
 const recordingClients = new WeakMap<object, OpenGeniRecordingsClient>();
+
+/** The recordings client the hooks use over an SDK client, or null for anything else. */
+export function recordingsClientFor(base: object): RecordingsClientLike | null {
+  const transport = base as Partial<OpenGeniRecordingsTransport>;
+  if (typeof transport.requestJson !== "function") return null;
+  let client = recordingClients.get(base);
+  if (!client) {
+    client = new OpenGeniRecordingsClient(base as OpenGeniRecordingsTransport);
+    recordingClients.set(base, client);
+  }
+  return client;
+}
 
 /**
  * Resolve the recording methods one hook calls: the explicit `recordings`
@@ -1194,6 +1221,8 @@ export function useRecordingModels(
 
 /** How often an open meeting checks for notes someone else, or an agent, saved. */
 const NOTES_POLL_MS = 15_000;
+/** While the summary chat writes the notes, they are checked this often, so they show soon after. */
+const NOTES_WRITING_POLL_MS = 4_000;
 
 export type UseRecordingNotesOptions = RecordingsClientOverride & {
   enabled?: boolean;
@@ -1206,6 +1235,11 @@ export type UseRecordingNotesResult = {
   notepad: RecordingNote | null;
   /** The written-up summary, decisions and action items. */
   notes: RecordingNote | null;
+  /**
+   * What writes the notes automatically, and its chat's progress. Null until
+   * loaded, and from a server that doesn't report it.
+   */
+  summary: RecordingNotesSummary | null;
   loading: boolean;
   error: Error | null;
   refresh: () => Promise<void>;
@@ -1230,15 +1264,22 @@ export function useRecordingNotes(
   );
   const load = useCallback(
     async () =>
-      recordingId ? (await client.listRecordingNotes(workspaceId, recordingId)).notes : [],
+      recordingId
+        ? await client.listRecordingNotes(workspaceId, recordingId)
+        : { notes: [] as RecordingNote[] },
     [client, workspaceId, recordingId],
   );
-  const pollIntervalMs = options.pollIntervalMs ?? NOTES_POLL_MS;
+  const [writing, setWriting] = useState(false);
+  const pollIntervalMs =
+    options.pollIntervalMs ?? (writing ? NOTES_WRITING_POLL_MS : NOTES_POLL_MS);
   const state = usePolledValue(load, {
     enabled: (options.enabled ?? true) && recordingId !== null,
     ...(pollIntervalMs > 0 ? { pollIntervalMs } : {}),
   });
-  const notes = state.data ?? [];
+  const notes = state.data?.notes ?? [];
+  const summary = state.data?.summary ?? null;
+  const nowWriting = summary?.chat?.state === "writing";
+  useEffect(() => setWriting(nowWriting), [nowWriting]);
   const notepad = notes.find((note) => note.kind === "notepad") ?? null;
   const written = notes.find((note) => note.kind === "notes") ?? null;
   const writtenRevision = written?.revision ?? 0;
@@ -1246,6 +1287,7 @@ export function useRecordingNotes(
   return {
     notepad,
     notes: written,
+    summary,
     loading: state.loading,
     error: state.error,
     refresh,
@@ -1260,6 +1302,154 @@ export function useRecordingNotes(
         return saved;
       },
       [client, workspaceId, recordingId, writtenRevision, refresh],
+    ),
+  };
+}
+
+export type UseRecordingImagesOptions = RecordingsClientOverride & {
+  enabled?: boolean;
+  /**
+   * Check for images added elsewhere (a phone in the same meeting) this
+   * often; default never. The meeting page checks while it records.
+   */
+  pollIntervalMs?: number;
+};
+
+export type AddRecordingImageInput = {
+  image: Blob;
+  /** Where it belongs, in milliseconds of recorded time. */
+  positionMilliseconds: number;
+  source: RecordingImageSource;
+  width?: number;
+  height?: number;
+  context?: RecordingImageContext;
+};
+
+export type UseRecordingImagesResult = {
+  /** The meeting's images, in the order they appear in the recording. */
+  images: RecordingImage[];
+  /** The client can hold images; false for a host client made before they existed. */
+  supported: boolean;
+  loading: boolean;
+  error: Error | null;
+  refresh: () => Promise<void>;
+  /** Add an image (uploaded straight to storage), then show it. */
+  add: (input: AddRecordingImageInput) => Promise<RecordingImage>;
+  remove: (imageId: string) => Promise<void>;
+};
+
+/** Keep an image's link while it lasts, so a refresh doesn't load the picture again. */
+const IMAGE_LINK_MARGIN_MS = 5 * 60_000;
+
+/**
+ * Every open view of a meeting's images, by recording: an image added in one
+ * place (the desktop screenshot shortcut) shows at once in the others.
+ */
+const imageViews = new Map<string, Set<() => Promise<void>>>();
+
+/** Refresh every open view of this meeting's images, after adding or removing one elsewhere. */
+export async function recordingImagesChanged(recordingId: string): Promise<void> {
+  await Promise.all([...(imageViews.get(recordingId) ?? [])].map((refresh) => refresh()));
+}
+
+/** A meeting's images, pinned to moments of the recording. */
+export function useRecordingImages(
+  recordingId: string | null,
+  options: UseRecordingImagesOptions = {},
+): UseRecordingImagesResult {
+  const { client, workspaceId } = useEmbeddedRecordings(options, [], "useRecordingImages");
+  const supported =
+    typeof client.listRecordingImages === "function" &&
+    typeof client.createRecordingImage === "function" &&
+    typeof client.completeRecordingImage === "function" &&
+    typeof client.deleteRecordingImage === "function";
+  const links = useRef(new Map<string, { url: string; expiresAt: number }>());
+  const load = useCallback(async (): Promise<RecordingImage[]> => {
+    if (!recordingId || !client.listRecordingImages) return [];
+    const { images } = await client.listRecordingImages(workspaceId, recordingId);
+    const now = Date.now();
+    return images.map((image) => {
+      const kept = links.current.get(image.id);
+      if (kept && kept.expiresAt - IMAGE_LINK_MARGIN_MS > now) {
+        return { ...image, url: kept.url, urlExpiresAt: new Date(kept.expiresAt).toISOString() };
+      }
+      if (image.url && image.urlExpiresAt) {
+        links.current.set(image.id, { url: image.url, expiresAt: Date.parse(image.urlExpiresAt) });
+      }
+      return image;
+    });
+  }, [client, workspaceId, recordingId]);
+  const pollIntervalMs = options.pollIntervalMs ?? 0;
+  const state = usePolledValue(load, {
+    enabled: (options.enabled ?? true) && recordingId !== null && supported,
+    ...(pollIntervalMs > 0 ? { pollIntervalMs } : {}),
+  });
+  const refresh = state.refresh;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  // Links last about an hour: fetch new ones before the first runs out, even
+  // on a finished meeting that no longer polls.
+  const images = state.data;
+  useEffect(() => {
+    const expiries = (images ?? []).flatMap((image) =>
+      image.urlExpiresAt ? [Date.parse(image.urlExpiresAt)] : [],
+    );
+    if (expiries.length === 0) return;
+    const left = Math.min(...expiries) - Date.now();
+    const wait = Math.max(1_000, left - Math.min(IMAGE_LINK_MARGIN_MS, left / 2));
+    const timer = setTimeout(() => void refreshRef.current().catch(() => undefined), wait);
+    return () => clearTimeout(timer);
+  }, [images]);
+  useEffect(() => {
+    if (!recordingId) return;
+    const view = async () => await refreshRef.current().catch(() => undefined);
+    const views = imageViews.get(recordingId) ?? new Set();
+    views.add(view);
+    imageViews.set(recordingId, views);
+    return () => {
+      views.delete(view);
+      if (views.size === 0) imageViews.delete(recordingId);
+    };
+  }, [recordingId]);
+  return {
+    images: state.data ?? [],
+    supported,
+    loading: supported && state.loading,
+    error: state.error,
+    refresh,
+    add: useCallback(
+      async (input: AddRecordingImageInput) => {
+        if (!recordingId) throw new Error("No recording selected.");
+        if (!client.createRecordingImage || !client.completeRecordingImage) {
+          throw new Error("This app can't add images to meetings.");
+        }
+        const added = await addRecordingImage({
+          client: {
+            createRecordingImage: client.createRecordingImage.bind(client),
+            completeRecordingImage: client.completeRecordingImage.bind(client),
+          },
+          workspaceId,
+          recordingId,
+          image: input.image,
+          positionMilliseconds: input.positionMilliseconds,
+          source: input.source,
+          ...(input.width ? { width: input.width } : {}),
+          ...(input.height ? { height: input.height } : {}),
+          ...(input.context ? { context: input.context } : {}),
+        });
+        await recordingImagesChanged(recordingId);
+        return added;
+      },
+      [client, workspaceId, recordingId],
+    ),
+    remove: useCallback(
+      async (imageId: string) => {
+        if (!recordingId || !client.deleteRecordingImage) return;
+        await client.deleteRecordingImage(workspaceId, recordingId, imageId);
+        links.current.delete(imageId);
+        await recordingImagesChanged(recordingId);
+      },
+      [client, workspaceId, recordingId],
     ),
   };
 }

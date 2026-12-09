@@ -88,7 +88,8 @@ export function SessionConnectInputsCard({ item, workspaceId, onRegistered }: Pr
       skill={false}
       expanded={false}
       complete={false}
-      actionLabel={`Connect ${capability.name}`}
+      actionLabel="Connect"
+      actionAriaLabel={`Connect ${capability.name}`}
       opensDialog={false}
       note=""
       onOpen={() => undefined}

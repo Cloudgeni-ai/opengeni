@@ -87,7 +87,18 @@ describe("queue demand schema v1 actual Helm rendering", () => {
     for (const profile of (await readdir(chart)).filter(
       (name) => name.startsWith("values.") && name.endsWith(".yaml"),
     )) {
-      const result = await render(enabled, true, [profile]);
+      // The self-host profile stops until its two required inputs are set.
+      const required =
+        profile === "values.self-host.yaml"
+          ? {
+              publicUrl: "https://opengeni.example.com",
+              config: {
+                ...enabled.config,
+                OPENGENI_ALLOWED_USER_EMAILS: "you@example.com",
+              },
+            }
+          : {};
+      const result = await render({ ...enabled, ...required }, true, [profile]);
       expect(result.code, `${profile}: ${result.stderr}`).toBe(0);
       const group = find(result.manifests, "PrometheusRule", "fixture-worker-scaler").spec
         .groups[0];

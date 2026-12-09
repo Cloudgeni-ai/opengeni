@@ -1741,6 +1741,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "decidePersonalInstructionChange",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId/:action",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
+    "permission": "sessions:create"
+  },
+  {
     "id": "declineAgentCall",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/agent-calls/:callId/decline",
@@ -2225,12 +2237,26 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:admin"
   },
   {
+    "id": "deleteWorkspaceAwsRole",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deleteWorkspaceClaudeCustomModel",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId",
     "request": [
       "DeleteWorkspaceGatewayCustomModelRequest"
     ],
+    "response": []
+  },
+  {
+    "id": "deleteWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [],
     "response": []
   },
   {
@@ -2439,6 +2465,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "workspace:read"
+  },
+  {
+    "id": "dismissBillingCreditNotification",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
   },
   {
     "id": "downloadEditableArtifactMaterialization",
@@ -3743,6 +3779,23 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getBillingCreditDailySpend",
+    "method": "GET",
+    "path": "/v1/billing/credit-spend",
+    "request": [
+      "BillingCreditDailySpendQuery"
+    ],
+    "query": [
+      "accountId",
+      "from",
+      "hourEndingAt",
+      "to"
+    ],
+    "response": [
+      "BillingCreditDailySpend"
+    ]
+  },
+  {
     "id": "getBillingEntitlements",
     "method": "GET",
     "path": "/v1/billing/entitlements",
@@ -4339,6 +4392,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "getOpenGeniSlackAppSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/connections/slack-bot/app-setup",
+    "request": [],
+    "response": [
+      "OpenGeniSlackAppSetup"
+    ],
+    "permission": "connections:read"
+  },
+  {
     "id": "getOpenGeniSlackBotOrganizationAccess",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/connections/:connectionId/slack-bot/organization-access",
@@ -4614,6 +4677,26 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getPersonalInstructionChange",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/changes/:revisionId",
+    "request": [],
+    "response": [
+      "PersonalInstructionChange"
+    ],
+    "permission": "workspace:read"
+  },
+  {
+    "id": "getPersonalInstructions",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "getPreferenceRegistry",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/preferences/:preferenceId",
@@ -4731,6 +4814,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "SessionAdminAccess"
     ]
+  },
+  {
+    "id": "getSessionDetails",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/details",
+    "request": [],
+    "response": [
+      "SessionDetailsResponse"
+    ],
+    "permission": "sessions:read"
   },
   {
     "id": "getSessionInboxMute",
@@ -5113,6 +5206,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getWorkspaceAwsRole",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": [
+      "GetWorkspaceAwsRoleResponse"
+    ]
+  },
+  {
     "id": "getWorkspaceCapture",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace/capture",
@@ -5143,6 +5245,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "ClaudeSubscriptionUsage"
+    ]
+  },
+  {
+    "id": "getWorkspaceCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities",
+    "request": [],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -5765,6 +5876,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "ApiKey"
     ]
+  },
+  {
+    "id": "listAppBadges",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/app-badges",
+    "request": [],
+    "response": [
+      "AppBadgesResponse"
+    ],
+    "permission": "artifacts:read"
   },
   {
     "id": "listAppPackageStatus",
@@ -6741,6 +6862,22 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "browserOnly": "it acts on the person's own account across organizations (creating an organization, listing their memberships or invitations, accepting an invitation), and an agent works in one organization"
   },
   {
+    "id": "listOrganizationProductUsers",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/product-users",
+    "request": [
+      "ListOrganizationProductUsersQuery"
+    ],
+    "query": [
+      "cursor",
+      "limit",
+      "q"
+    ],
+    "response": [
+      "ListOrganizationProductUsersResponse"
+    ]
+  },
+  {
     "id": "listOrganizationProviderCustomModels",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/model-providers/:providerKind/custom-models",
@@ -6882,6 +7019,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "GitHubRepositoryBranchesResponse"
     ],
     "permission": "connections:read"
+  },
+  {
+    "id": "listPersonalInstructionHistory",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions/history",
+    "request": [],
+    "response": [
+      "PersonalInstructionHistory"
+    ],
+    "permission": "workspace:read"
   },
   {
     "id": "listPreferenceRegistry",
@@ -7309,8 +7456,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces",
     "request": [],
+    "query": [
+      "cursor",
+      "limit",
+      "view"
+    ],
     "response": [
-      "Workspace"
+      "Workspace",
+      "WorkspaceListPage"
     ]
   },
   {
@@ -8803,6 +8956,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "publishOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/publish",
+    "request": [],
+    "response": [
+      "OrganizationIdentityIssuerKeys"
+    ]
+  },
+  {
     "id": "publishSandboxFileArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/publish",
@@ -9139,6 +9301,28 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationWorkspaceAccessMember"
+    ]
+  },
+  {
+    "id": "putWorkspaceAwsRole",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [
+      "PutWorkspaceAwsRoleRequest"
+    ],
+    "response": [
+      "PutWorkspaceAwsRoleResponse"
+    ]
+  },
+  {
+    "id": "putWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "PutWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -9889,6 +10073,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "rotateOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/rotate",
+    "request": [],
+    "response": [
+      "RotateOrganizationIdentityIssuerResponse"
+    ]
+  },
+  {
     "id": "rotateOrganizationWebhookSecret",
     "method": "POST",
     "path": "/v1/organizations/:organizationId/webhooks/:webhookId/rotate-secret",
@@ -10064,6 +10257,20 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "NewSessionDraft"
     ],
+    "permission": "sessions:create"
+  },
+  {
+    "id": "savePersonalInstructions",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/personal-instructions",
+    "request": [
+      "PersonalInstructionsSaveRequest"
+    ],
+    "response": [
+      "PersonalInstructions"
+    ],
+    "browserOnly": "a person's own instructions change in the app by that person; an agent's changes go through the Instructions learning mode",
+    "agentAlternative": "Use instruction_policy_save with target \"personal\"; it follows the Instructions learning mode.",
     "permission": "sessions:create"
   },
   {
@@ -11998,6 +12205,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "RigChange"
+    ]
+  },
+  {
+    "id": "verifyWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
     ]
   },
   {

@@ -182,7 +182,7 @@ test("every published server image trusts the current Debian store, not its base
     "COPY --from=trust-store /out-certs /etc/ssl/opengeni-certs\n" +
     "ENV SSL_CERT_DIR=/etc/ssl/opengeni-certs SSL_CERT_FILE=/etc/ssl/opengeni-certs/ca-certificates.crt\n";
   const upgradesStore = (body: string) =>
-    /RUN apt-get update \\\n\s+&& apt-get install -y --no-install-recommends [^\n]*\bca-certificates\b/u.test(
+    /(?:RUN|&&) apt-get update \\\n\s+&& apt-get install -y --no-install-recommends [^\n]*\bca-certificates\b/u.test(
       body,
     );
   const workflows = await Promise.all(
@@ -229,8 +229,12 @@ test("every published server image trusts the current Debian store, not its base
 test("published server images ship exactly one Bun, the distrusted one", async () => {
   const dockerfile = await readFile(join(repository, "docker/opengeni.Dockerfile"), "utf8");
   expect(dockerfile).toContain(
+    "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS bun-layer\n" +
+      "COPY --from=bun-distrusted /out/bun /out/usr/local/bin/bun\n",
+  );
+  expect(dockerfile).toContain(
     "FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base\n" +
-      "COPY --from=bun-distrusted /out/bun /usr/local/bin/bun\n",
+      "COPY --link --from=bun-layer /out/ /\n",
   );
   // The runtime's Debian release is the builders' (checked in source-base).
   expect(dockerfile).toStartWith("ARG BUN_VERSION=");

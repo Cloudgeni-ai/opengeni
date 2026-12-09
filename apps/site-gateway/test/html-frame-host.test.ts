@@ -78,4 +78,22 @@ describe("HTML frame host on og.<sites domain>", () => {
     expect(response.status).toBe(308);
     expect(response.headers.get("location")).toBe(`https://og.sites.test${HTML_FRAME_HOST_PATH}`);
   });
+
+  test("a WebSocket the ingress reports as wss counts as HTTPS", async () => {
+    // workerd's forwardedProtoHeader gives the URL the ingress's scheme; Traefik sends `wss`.
+    const secure = await worker.fetch(
+      new Request(`wss://og.sites.test${HTML_FRAME_HOST_PATH}`),
+      env(),
+      ctx,
+    );
+    expect(secure.status).toBe(200);
+    await secure.arrayBuffer();
+    const plain = await worker.fetch(
+      new Request(`ws://og.sites.test${HTML_FRAME_HOST_PATH}`),
+      env(),
+      ctx,
+    );
+    expect(plain.status).toBe(308);
+    expect(plain.headers.get("location")).toBe(`https://og.sites.test${HTML_FRAME_HOST_PATH}`);
+  });
 });

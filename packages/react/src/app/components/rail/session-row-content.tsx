@@ -175,6 +175,7 @@ export function RailTrailingMetadata({
   jumpKey,
   creator,
   quickActionSlots = 0,
+  badge,
 }: {
   summary: RailAggregateStatus;
   /** What an automation posting into this chat is waiting for; null for none. */
@@ -192,6 +193,8 @@ export function RailTrailingMetadata({
    * can have no status marker and no time and still name who started it.
    */
   creator?: CreatorRef | null | undefined;
+  /** An app's sidebar badge, just before the time; touch screens still show it. */
+  badge?: ReactNode | undefined;
 }) {
   const hasStatusMarker = summary.kind !== "neutral";
   const hasRelativeTime = Boolean(relativeTime);
@@ -209,7 +212,8 @@ export function RailTrailingMetadata({
     !hasRelativeTime &&
     !jumpKey &&
     !hasMonogram &&
-    !quickActionSlots
+    !quickActionSlots &&
+    !badge
   )
     return null;
   const items = Children.toArray([
@@ -227,6 +231,11 @@ export function RailTrailingMetadata({
         className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-status-waiting"
       >
         {waitingFor}
+      </span>
+    ) : null,
+    badge ? (
+      <span key="badge" className="inline-flex shrink-0 items-center">
+        {badge}
       </span>
     ) : null,
     hasStatusMarker ? (

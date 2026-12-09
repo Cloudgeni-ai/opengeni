@@ -191,9 +191,9 @@ fn refuse_adopts(envelope: &Envelope) -> Act {
     }
 }
 
-/// A host given a lost owner's copy that refused it holds nothing of it,
-/// so moving the sandbox off that host vouches for nothing: the next host
-/// still takes the copy up from its files.
+/// A host given a lost owner's copy that refused it holds nothing of it:
+/// the sandbox is left with no owner again, and its copy stays unvouched,
+/// so the next host still takes it up from its files.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_owners_copy_stays_unvouched_through_a_host_that_refused_it() {
     let fleet = Fleet::start().await;
@@ -211,7 +211,7 @@ async fn a_lost_owners_copy_stays_unvouched_through_a_host_that_refused_it() {
     assert_ne!(status, 200, "{refused}");
     assert_eq!(b.holds(id(&sandbox)), None);
     let (_, row) = fleet.get(&format!("/v1/sandboxes/{sandbox}")).await;
-    assert_eq!(row["host"], json!("host-b.example"), "given to b: {row}");
+    assert!(row["host"].is_null(), "not left to b: {row}");
 
     b.behave(|_| Act::Ordinary);
     let c = fleet.host("host-c.example").await;
@@ -222,7 +222,7 @@ async fn a_lost_owners_copy_stays_unvouched_through_a_host_that_refused_it() {
         )
         .await;
     assert_eq!(status, 200, "{moved}");
-    assert!(b.ops().contains(&"hand_off"), "{:?}", b.ops());
+    assert!(!b.ops().contains(&"hand_off"), "{:?}", b.ops());
     assert_eq!(c.adopts(id(&sandbox)), [true]);
 }
 

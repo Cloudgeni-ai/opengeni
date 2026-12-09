@@ -15,7 +15,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
 import { createObservability } from "@opengeni/observability";
-import { createProductionAgentRuntime } from "@opengeni/runtime";
+import { createProductionAgentRuntime, prepareAgentTools } from "@opengeni/runtime";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
@@ -41,7 +41,32 @@ if (!Number.isFinite(oneWayDelayMs) || oneWayDelayMs < 0 || oneWayDelayMs > 20) 
 const proxy = oneWayDelayMs ? await delayedDatabase(shared.appUrl, oneWayDelayMs) : null;
 const databaseUrl = proxy?.url ?? shared.appUrl;
 const client = createDb(databaseUrl);
-const settings = testSettings({ databaseUrl, sandboxBackend: "none" });
+// Optional: Opengeni's own MCP server on the first request, answering
+// tools/list after this delay (production's first-party list is ~0.1-0.25 s).
+// Only the transport is faked; the worker and runtime run the production path.
+const firstPartyListMs = process.env.OPENGENI_BENCH_FIRST_PARTY_LIST_MS
+  ? Number(process.env.OPENGENI_BENCH_FIRST_PARTY_LIST_MS)
+  : null;
+if (firstPartyListMs !== null && !(firstPartyListMs >= 0 && firstPartyListMs <= 1_000)) {
+  throw new Error("First-party tools/list delay must be between 0 and 1000 ms");
+}
+const settings = testSettings({
+  databaseUrl,
+  sandboxBackend: "none",
+  ...(firstPartyListMs === null
+    ? {}
+    : {
+        lazyToolSearchEnabled: true,
+        integrationsAllowPrivateNetworkTargets: true,
+        mcpServers: [
+          {
+            id: "opengeni",
+            url: "http://127.0.0.1:8000/v1/workspaces/{workspaceId}/mcp",
+            cacheToolsList: false,
+          },
+        ],
+      }),
+});
 const observability = createObservability(settings, { component: "worker" });
 type Sample = {
   phases: Record<string, number[]>;
@@ -83,6 +108,35 @@ model.getStreamedResponse = async function* (request) {
 };
 const runtime = createProductionAgentRuntime({ model });
 runtime.generateSessionTitle = async () => ({ title: null, usage: null });
+if (firstPartyListMs !== null) {
+  const mcpFetchImpl = async (_url: unknown, init?: RequestInit) => {
+    if (init?.method !== "POST") return new Response(null, { status: 405 });
+    const request = JSON.parse(String(init.body));
+    if (request.id === undefined) return new Response(null, { status: 202 });
+    let result: unknown = {};
+    if (request.method === "initialize") {
+      result = {
+        protocolVersion: "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "first-party-bench", version: "1" },
+      };
+    } else if (request.method === "tools/list") {
+      await new Promise((done) => setTimeout(done, firstPartyListMs));
+      result = {
+        tools: ["goal_set", "goal_update", "goal_complete", "goal_pause"].map((name) => ({
+          name,
+          inputSchema: { type: "object", properties: { reason: { type: "string" } } },
+        })),
+      };
+    }
+    return Response.json({ jsonrpc: "2.0", id: request.id, result });
+  };
+  runtime.prepareTools = async (...args: Parameters<typeof prepareAgentTools>) =>
+    await prepareAgentTools(args[0], args[1], {
+      ...args[2],
+      mcpFetchImpl: mcpFetchImpl as never,
+    });
+}
 const activities = createTurnActivities({
   settings,
   db: client.db,

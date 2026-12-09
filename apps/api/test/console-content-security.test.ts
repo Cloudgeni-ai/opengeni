@@ -88,6 +88,26 @@ describe("console Content-Security-Policy sources", () => {
     });
     expect(selfHosted.directives["form-action"]).toEqual(["https://github.com"]);
     expect(selfHosted.imageProxyUrl).toBeUndefined();
+    // A managed self-hosted install that opted in to creating its GitHub App
+    // in the app posts the same form, until an App is configured.
+    const optedIn = await consoleContentSecuritySources({
+      settings: testSettings({
+        productAccessMode: "managed",
+        githubAppManifestSetupEnabled: true,
+      } as never),
+      objectStorage: null,
+    });
+    expect(optedIn.directives["form-action"]).toEqual(["https://github.com"]);
+    const configured = await consoleContentSecuritySources({
+      settings: testSettings({
+        productAccessMode: "managed",
+        githubAppManifestSetupEnabled: true,
+        githubAppId: "123",
+        githubAppPrivateKey: "key",
+      } as never),
+      objectStorage: null,
+    });
+    expect(configured.directives["form-action"]).toEqual([]);
   });
 
   test("a console on another origin gets the API's absolute proxy URL; OpenSandbox ingress is listed", async () => {

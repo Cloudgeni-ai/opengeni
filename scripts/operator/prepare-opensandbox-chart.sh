@@ -36,16 +36,18 @@ printf '%s  %s\n' "$OPENSANDBOX_POOL_CRD_SHA256" "$source_dir/kubernetes/charts/
 printf '%s  %s\n' "$OPENSANDBOX_SNAPSHOT_CRD_SHA256" "$source_dir/kubernetes/charts/opensandbox-controller/templates/crds/sandboxsnapshots.yaml" | sha256sum -c - >&2
 
 helm lint "$chart_dir" >&2
+# The verified source archive already pins every input byte. Check the
+# assembled chart by its file contents, not by archive bytes or file modes,
+# which vary with the local tar, gzip and umask.
+chart_manifest="$out_dir/opensandbox-chart-files.sha256"
+(
+  cd "$(dirname "$chart_dir")"
+  find opensandbox -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+) > "$chart_manifest"
+printf '%s  %s\n' "$OPENSANDBOX_CHART_FILES_SHA256" "$chart_manifest" | sha256sum -c - >&2
+
 rm -f "$chart_archive"
-tar \
-  --sort=name \
-  --mtime="UTC 1970-01-01" \
-  --owner=0 \
-  --group=0 \
-  --numeric-owner \
-  -C "$(dirname "$chart_dir")" \
-  -cf - \
-  opensandbox | gzip -n > "$chart_archive"
-printf '%s  %s\n' "$OPENSANDBOX_PACKAGED_CHART_SHA256" "$chart_archive" | sha256sum -c - >&2
+helm package "$chart_dir" --destination "$out_dir" >&2
+test -f "$chart_archive"
 
 printf '%s\n' "$chart_archive"

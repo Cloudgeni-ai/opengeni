@@ -1,4 +1,25 @@
 {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
+{{- $permissions := .Files.Get "files/nats-permissions.json" | fromJson }}
+{{- $callout := .Values.nats.authCallout }}
+{{- $users := list (dict "user" $callout.calloutUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD" "permissions" $permissions.callout) }}
+{{- /* Component logins only once the runtime Secret holds them (opengeni.natsLeastPrivilegeMissingKeys). */}}
+{{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
+{{- $users = concat $users (list
+  (dict "user" $callout.componentUsers.api "passwordEnv" "OPENGENI_NATS_API_PASSWORD" "permissions" $permissions.api)
+  (dict "user" $callout.componentUsers.worker "passwordEnv" "OPENGENI_NATS_WORKER_PASSWORD" "permissions" $permissions.worker)
+  (dict "user" $callout.componentUsers.artifactOutbox "passwordEnv" "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD" "permissions" $permissions.artifactOutbox)) }}
+{{- end }}
+{{- if eq (include "opengeni.natsLegacyControlUser" .) "true" }}
+{{- $users = append $users (dict "user" $callout.controlUser "passwordEnv" "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD" "permissions" $permissions.legacyControl) }}
+{{- end }}
+{{- $userNames := list }}
+{{- range $user := $users }}
+{{- $userNames = append $userNames $user.user }}
+{{- end }}
+{{- if ne (len ($userNames | uniq)) (len $userNames) }}
+{{- fail "nats.authCallout: the callout, component and control user names must be distinct" }}
+{{- end }}
+{{- $xkey := eq (include "opengeni.natsXkeyEnabled" .) "true" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -11,7 +32,7 @@ data:
   # (M-AUTH; NATS Accounts + §17 isolation smoke). This mirrors the
   # version-controlled single source of truth at deploy/nats/auth-callout.conf.
   #
-  # The secret VALUES (the callout issuer public key + the control/auth passwords)
+  # The secret VALUES (the callout issuer and xkey public keys + the passwords)
   # are NEVER baked into this configmap (the configmap is Helm-clobbered per the
   # deploy memory and would expose them). Instead they are injected as ENV VARS
   # from the opengeni-runtime secret and expanded by nats-server's native
@@ -34,14 +55,19 @@ data:
     }
 
     accounts {
-      # The ONE shared application account: the control plane (control), the
-      # callout responder (auth), and every enrolled agent (placed here by the
-      # callout) all live in APP so subjects route. Per-workspace isolation is the
-      # agents' signed JWT subject permissions.
+      # The ONE shared application account: the components, the callout
+      # responder (auth), and every enrolled agent (placed here by the callout)
+      # all live in APP so subjects route. Each static user may publish and
+      # subscribe only its own subjects (files/nats-permissions.json, the same
+      # lists as packages/events/src/nats-permissions.ts); nothing but the
+      # responder may read $SYS. An empty list is written as deny-all, because
+      # nats-server reads an empty allow list as no restriction. Per-workspace
+      # isolation is the agents' signed JWT subject permissions.
       {{ .Values.nats.authCallout.account }}: {
         users: [
-          { user: {{ .Values.nats.authCallout.controlUser }}, password: $OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD }
-          { user: {{ .Values.nats.authCallout.calloutUser }}, password: $OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD }
+          {{- range $user := $users }}
+          { user: {{ $user.user | quote }}, password: ${{ $user.passwordEnv }}, permissions: { publish: {{ include "opengeni.natsSubjectPermission" $user.permissions.publish }}, subscribe: {{ include "opengeni.natsSubjectPermission" $user.permissions.subscribe }}{{ if $user.permissions.allowResponses }}, allow_responses: true{{ end }} } }
+          {{- end }}
         ]
       }
       # The system account (monitoring/advisories). Kept operationally separate.
@@ -54,12 +80,21 @@ data:
         # The callout issuer = the callout account PUBLIC nkey (the public half of
         # OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED), injected from the secret.
         issuer: $OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY
-        # The users that authenticate DIRECTLY (bypass the callout): the responder
-        # + the privileged control plane. EVERY OTHER connection into APP is
-        # delegated to the callout — i.e. the agents, who present an enrollment
-        # bearer the responder validates before minting a scoped user JWT.
-        auth_users: [ {{ .Values.nats.authCallout.calloutUser }}, {{ .Values.nats.authCallout.controlUser }} ]
+        # The users that authenticate DIRECTLY (bypass the callout). EVERY OTHER
+        # connection into APP is delegated to the callout, i.e. the agents, who
+        # present an enrollment bearer the responder validates before minting a
+        # scoped user JWT.
+        auth_users: {{ $userNames | toRawJson }}
         account: {{ .Values.nats.authCallout.account }}
+        {{- if $xkey }}
+        # Authorization requests carry agent bearers: seal them to the
+        # responder's curve key (the public half of
+        # OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED, which only the API holds).
+        xkey: $OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY
+        {{- end }}
       }
     }
+  # The subject allow-lists above, for operators who run NATS themselves.
+  permissions.json: |
+    {{- $permissions | toRawJson | nindent 4 }}
 {{- end }}

@@ -32,7 +32,8 @@ export function showsLibraryList(search: KnowledgeSearch): boolean {
 }
 
 export interface KnowledgeNavigation {
-  showTab: (tab: KnowledgeTab, options?: { replace?: boolean }) => void;
+  /** `personal` opens the Instructions tab on the signed-in person's own instructions. */
+  showTab: (tab: KnowledgeTab, options?: { replace?: boolean; personal?: boolean }) => void;
   /** Opens one change waiting in Review; `replace` moves on without a new history entry. */
   openProposal: (key: string, options?: { replace?: boolean }) => void;
   /** Opens an entry's page; `from` is the tab its back link returns to. */
@@ -103,8 +104,18 @@ export function useKnowledgeNavigation(workspaceId: string): KnowledgeNavigation
     [navigate, workspaceId],
   );
   const showTab = useCallback(
-    (tab: KnowledgeTab, options: { replace?: boolean } = {}) =>
-      go(tab === "library" ? {} : { view: tab }, options.replace),
+    (tab: KnowledgeTab, options: { replace?: boolean; personal?: boolean } = {}) =>
+      go(
+        tab === "library"
+          ? {}
+          : {
+              view: tab,
+              ...(tab === "instructions" && options.personal
+                ? { instructions: "personal" as const }
+                : {}),
+            },
+        options.replace,
+      ),
     [go],
   );
   const openProposal = useCallback(

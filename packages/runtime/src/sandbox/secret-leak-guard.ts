@@ -67,8 +67,15 @@ export class SecretLedgerKey {
   readonly id: string;
   private readonly key: Buffer;
   readonly base: number;
+  /** Keys of a server secret being retired: ledger lines they wrote are still
+   * read (never written), so a rotation doesn't blind the guard. */
+  readonly retired: readonly SecretLedgerKey[];
 
-  constructor(secret: string | Uint8Array | null | undefined) {
+  constructor(
+    secret: string | Uint8Array | null | undefined,
+    retired: readonly SecretLedgerKey[] = [],
+  ) {
+    this.retired = retired;
     const material =
       secret === null || secret === undefined || secret.length === 0
         ? randomBytes(32)
@@ -84,7 +91,10 @@ export class SecretLedgerKey {
 
   /** The key for one scope, such as a workspace. */
   scoped(scope: string): SecretLedgerKey {
-    return new SecretLedgerKey(this.hmac(`scope\0${scope}`));
+    return new SecretLedgerKey(
+      this.hmac(`scope\0${scope}`),
+      this.retired.map((key) => key.scoped(scope)),
+    );
   }
 
   mac(text: string): string {
@@ -109,11 +119,23 @@ export class SecretLedgerKey {
 const ledgerKeys = new Map<string, SecretLedgerKey>();
 let processLedgerKey: SecretLedgerKey | null = null;
 
-/** The ledger key for a server secret (one per process without one). */
-export function secretLedgerKeyFor(secret: string | null | undefined): SecretLedgerKey {
+/** The ledger key for a server secret (one per process without one). The
+ * first secret writes; later ones are being retired and are only read. */
+export function secretLedgerKeyFor(
+  secrets: string | readonly string[] | null | undefined,
+): SecretLedgerKey {
+  const [secret, ...retired] = typeof secrets === "string" ? [secrets] : (secrets ?? []);
   if (!secret) return (processLedgerKey ??= new SecretLedgerKey(null));
-  let key = ledgerKeys.get(secret);
-  if (!key) ledgerKeys.set(secret, (key = new SecretLedgerKey(secret)));
+  const cacheKey = JSON.stringify([secret, ...retired]);
+  let key = ledgerKeys.get(cacheKey);
+  if (!key)
+    ledgerKeys.set(
+      cacheKey,
+      (key = new SecretLedgerKey(
+        secret,
+        retired.filter(Boolean).map((value) => new SecretLedgerKey(value)),
+      )),
+    );
   return key;
 }
 
@@ -671,8 +693,13 @@ export function readGitLeakScan(
     contentStart < 0
       ? output.slice(ledgerStart)
       : output.slice(ledgerStart, Math.max(ledgerStart, contentStart));
-  const index = new SecretLedgerIndex(key, [...known, ...parseSecretLedger(key, ledgerText)]);
-  if (index.size === 0 || contentStart < 0) return [];
+  const indexes = [
+    new SecretLedgerIndex(key, [...known, ...parseSecretLedger(key, ledgerText)]),
+    ...key.retired.map(
+      (retired) => new SecretLedgerIndex(retired, parseSecretLedger(retired, ledgerText)),
+    ),
+  ].filter((index) => index.size > 0);
+  if (indexes.length === 0 || contentStart < 0) return [];
   const leaks = new Map<string, SecretLeak>();
   let repository = "";
   let commit: string | null = null;
@@ -686,9 +713,11 @@ export function readGitLeakScan(
       const marker = line[0];
       if (marker === "+" && remainingNew > 0) {
         if (path !== null) {
-          for (const reference of index.match(line.slice(1))) {
-            const leak = { repository, commit, path, line: newLine, reference };
-            leaks.set(JSON.stringify(leak), leak);
+          for (const index of indexes) {
+            for (const reference of index.match(line.slice(1))) {
+              const leak = { repository, commit, path, line: newLine, reference };
+              leaks.set(JSON.stringify(leak), leak);
+            }
           }
         }
         newLine += 1;

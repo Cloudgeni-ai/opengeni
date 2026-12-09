@@ -1,6 +1,7 @@
 import {
   AppendRecordingLiveSegmentsRequest,
   CompleteRecordingChunksRequest,
+  CreateRecordingImageRequest,
   CreateRecordingLiveSessionRequest,
   CreateRecordingPersonRequest,
   CreateRecordingRequest,
@@ -26,6 +27,7 @@ import {
   WorkspaceVoiceInputSettings,
   type Recording,
   type RecordingChunkUpload,
+  type RecordingImage,
   type RecordingLiveSession,
   type RecordingTranscriptionModel,
   type RecordingTranscriptionOptions,
@@ -50,9 +52,11 @@ import {
   createRecording,
   createRecordingPerson,
   createRecordingTranscriptVersion,
+  deleteRecordingImage,
   finalizeRecording,
   forgetRecordingPersonVoice,
   getRecording,
+  getRecordingImage,
   getRecordingTrackPreparedObject,
   getRecordingTranscriptPage,
   getWorkspace,
@@ -60,10 +64,12 @@ import {
   importedRecordingNoAudioError,
   workspaceMemberDisplayName,
   listRecordingChunks,
+  listRecordingImages,
   listRecordingLiveSegments,
   listRecordingNotes,
   listRecordingPeople,
   listRecordingsWithOwnElsewhere,
+  meetingSummaryStatus,
   ownRecordingHome,
   ownMeetingsReaching,
   ownRecordingWorkspaces,
@@ -71,6 +77,7 @@ import {
   sharedRecordingHome,
   listRecordingTranscriptVersions,
   markRecordingChunksUploaded,
+  markRecordingImageUploaded,
   markRecordingDeleting,
   recordAuditEvent,
   RecordingConflictError,
@@ -78,6 +85,8 @@ import {
   RecordingForbiddenError,
   RecordingNotFoundError,
   reserveRecordingChunks,
+  reserveRecordingImage,
+  type RecordingImageRecord,
   saveRecordingNote,
   setCurrentRecordingTranscriptVersion,
   startRecordingLiveTrack,
@@ -163,7 +172,10 @@ const clientTimingStages = {
   transcriptWaitMs: "client_transcript_wait",
   stopToTranscriptMs: "stop_to_transcript",
   stopToComposerMs: "stop_to_composer",
-} as const satisfies Record<Exclude<keyof RecordingClientTimings, "purpose">, RecordingTimingStage>;
+} as const satisfies Record<
+  Exclude<keyof RecordingClientTimings, "purpose" | "microphoneSilent">,
+  RecordingTimingStage
+>;
 
 /** The type the worker stored a prepared track with, read from its key's extension. */
 function preparedTrackContentType(objectKey: string): string {
@@ -404,6 +416,12 @@ export function registerRecordingRoutes(
     const recordingId = c.req.param("recordingId") ?? "";
     if (!z.string().uuid().safeParse(recordingId).success) throw notFound();
     return recordingId;
+  }
+
+  function imageIdParam(c: Context): string {
+    const imageId = c.req.param("imageId") ?? "";
+    if (!z.string().uuid().safeParse(imageId).success) throw notFound("Image not found");
+    return imageId;
   }
 
   function versionIdQuery(c: Context, name = "version"): string | undefined {
@@ -1476,11 +1494,16 @@ export function registerRecordingRoutes(
     const recordingId = recordingIdParam(c);
     const body = await parseRequestJson(c, RecordingClientTimings);
     const context = recordingTimingContext(recordingId, body.purpose);
+    const microphone =
+      body.microphoneSilent === undefined
+        ? {}
+        : { recordingMicrophone: body.microphoneSilent ? "silent" : "sound" };
     for (const key of Object.keys(clientTimingStages) as Array<keyof typeof clientTimingStages>) {
       const duration = body[key];
       if (duration !== undefined) {
         recordRecordingTiming(observability, context, clientTimingStages[key], duration, {
           recordingTimingSource: "client",
+          ...microphone,
         });
       }
     }
@@ -1663,9 +1686,10 @@ export function registerRecordingRoutes(
   app.get(`${base}/:recordingId/notes`, async (c) => {
     const actor = await actorFor(c, "sessions:read");
     const recordingId = recordingIdParam(c);
-    return c.json({
-      notes: await guard(() => listRecordingNotes(db, { ...actor, recordingId })),
-    });
+    // The summary first: a chat read as finished has saved its notes before the notes are read.
+    const summary = await guard(() => meetingSummaryStatus(db, { ...actor, recordingId }));
+    const notes = await guard(() => listRecordingNotes(db, { ...actor, recordingId }));
+    return c.json({ notes, summary });
   });
 
   app.put(`${base}/:recordingId/notes/:kind`, async (c) => {
@@ -1685,6 +1709,131 @@ export function registerRecordingRoutes(
         }),
       ),
     );
+  });
+
+  /** A short-lived link to an image's bytes, for showing it. */
+  async function imageWithLink(image: RecordingImageRecord): Promise<RecordingImage> {
+    const { objectKey, ...view } = image;
+    if (image.state !== "uploaded") return { ...view, url: null, urlExpiresAt: null };
+    const link = await storage().createGetUrl({
+      key: objectKey,
+      expiresInSeconds: PLAYBACK_URL_SECONDS,
+      audience: "public",
+      ...userContentSignedGetUrlOptions(image.mimeType),
+    });
+    return { ...view, url: link.url, urlExpiresAt: link.expiresAt.toISOString() };
+  }
+
+  /**
+   * Add an image to a meeting: reserve it and get a presigned URL to PUT its
+   * bytes to. Asking again with the same `imageId` returns the same image.
+   */
+  app.post(`${base}/:recordingId/images`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const body = await parseRequestJson(c, CreateRecordingImageRequest);
+    const objects = storage();
+    const image = await guard(() =>
+      reserveRecordingImage(db, { ...actor, recordingId, image: body }),
+    );
+    if (image.state === "uploaded") {
+      return c.json({
+        image: await imageWithLink(image),
+        upload: { uploaded: true, url: null, method: "PUT" as const, headers: {}, expiresAt: null },
+      });
+    }
+    const put = await objects.createPutUrl({
+      key: image.objectKey,
+      contentType: image.mimeType,
+      sha256: body.sha256,
+      expiresInSeconds: UPLOAD_URL_SECONDS,
+      audience: "public",
+    });
+    // Signed URLs are bearer capabilities: record the issuance (never the URL or key).
+    await recordAuditEvent(db, {
+      accountId: actor.accountId,
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      action: "recording.signed_image_upload.issued",
+      targetType: "recording",
+      targetId: recordingId,
+      metadata: { recordingId, imageId: image.id, expiresAt: put.expiresAt.toISOString() },
+    });
+    return c.json({
+      image: await imageWithLink(image),
+      upload: {
+        uploaded: false,
+        url: put.url,
+        method: "PUT" as const,
+        headers: put.requiredHeaders,
+        expiresAt: put.expiresAt.toISOString(),
+      },
+    });
+  });
+
+  /** The image's bytes were PUT: check they are stored, then show it in the meeting. */
+  app.post(`${base}/:recordingId/images/:imageId/complete`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const imageId = imageIdParam(c);
+    const image = await guard(() => getRecordingImage(db, { ...actor, recordingId, imageId }));
+    if (image.state !== "uploaded") {
+      const size = await storedSize(storage(), image.objectKey);
+      if (size !== image.byteLength) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "The image's bytes are not stored yet. Upload them again.",
+          retryable: true,
+          details: { code: "image_not_uploaded" },
+        });
+      }
+    }
+    const uploaded = await guard(() =>
+      markRecordingImageUploaded(db, { ...actor, recordingId, imageId }),
+    );
+    if (image.state !== "uploaded") {
+      count(
+        "opengeni_recording_stored_bytes_total",
+        "Bytes of recording audio written to object storage, by kind.",
+        { kind: "images" },
+        image.byteLength,
+      );
+    }
+    return c.json({ image: await imageWithLink(uploaded) });
+  });
+
+  /** A meeting's images, in the order they appear in the recording, with short-lived links. */
+  app.get(`${base}/:recordingId/images`, async (c) => {
+    const actor = await actorFor(c, "sessions:read");
+    const recordingId = recordingIdParam(c);
+    const images = await guard(() => listRecordingImages(db, { ...actor, recordingId }));
+    const shown = await Promise.all(images.map(imageWithLink));
+    if (shown.length > 0) {
+      await recordAuditEvent(db, {
+        accountId: actor.accountId,
+        workspaceId: actor.workspaceId,
+        subjectId: actor.subjectId,
+        action: "recording.signed_images.issued",
+        targetType: "recording",
+        targetId: recordingId,
+        metadata: { recordingId, imageCount: shown.length, expiresAt: shown[0]!.urlExpiresAt },
+      });
+    }
+    return c.json({ images: shown });
+  });
+
+  /** Remove an image from its meeting, and its bytes from storage. */
+  app.delete(`${base}/:recordingId/images/:imageId`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const imageId = imageIdParam(c);
+    const image = await guard(() => getRecordingImage(db, { ...actor, recordingId, imageId }));
+    // The bytes first: a failure leaves the image in place to delete again,
+    // never a stored picture nothing names.
+    await storage().deleteObject(image.objectKey);
+    const deleted = await guard(() => deleteRecordingImage(db, { ...actor, recordingId, imageId }));
+    if (!deleted) throw notFound("Image not found");
+    return c.body(null, 204);
   });
 
   /** A short-lived link to a track's prepared audio, for playback. */

@@ -8,9 +8,12 @@ import {
 } from "@opengeni/contracts";
 import {
   DEFAULT_MODAL_IMAGE_REF,
+  personalGitHubOAuthScopes,
+  personalGitHubOffersWorkflowScope,
   DEFAULT_SANDBOX_PLAN_LIMITS,
   modalSandboxResourceBounds,
-  paidSandboxPlanLimit,
+  sandboxPlanLimitForStanding,
+  sandboxPlanLimitTier,
   parseSandboxPlanLimitsJson,
   sandboxResourceClassForPlanTier,
   sandboxPlanLimits,
@@ -31,6 +34,8 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  managedEmailSenderAddress,
+  resolveSmtpDeliverySettings,
   retiredDeploymentSwitchNames,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
@@ -110,6 +115,32 @@ describe("API use of connected subscriptions", () => {
       withEnv({ OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED: "false" }, () => getSettings())
         .apiConnectedSubscriptionsEnabled,
     ).toBe(false);
+  });
+});
+
+describe("public Skill sources and remote image settings", () => {
+  const NAMES = {
+    OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "publicSkillSourcesEnabled",
+    OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "remoteImageFetchEnabled",
+  } as const;
+
+  test("both stay on unless the operator turns them off", () => {
+    const defaults = withEnv({}, () => getSettings());
+    for (const key of Object.values(NAMES)) expect(defaults[key]).toBe(true);
+    for (const [name, key] of Object.entries(NAMES) as Array<
+      [keyof typeof NAMES, (typeof NAMES)[keyof typeof NAMES]]
+    >) {
+      const off = withEnv({ [name]: "false" }, () => getSettings());
+      expect(off[key]).toBe(false);
+      // Each switch is independent of the other.
+      for (const other of Object.values(NAMES)) if (other !== key) expect(off[other]).toBe(true);
+    }
+  });
+
+  test("a value that is not a boolean stops the boot", () => {
+    for (const name of Object.keys(NAMES)) {
+      expect(() => withEnv({ [name]: "sometimes" }, () => getSettings())).toThrow();
+    }
   });
 });
 
@@ -463,6 +494,14 @@ describe("browser analytics configuration", () => {
     expect(settings.analyticsEnabled).toBe(false);
     expect(settings.analyticsConsentRequired).toBe(true);
     expect(settings.analyticsReoClientId).toBeUndefined();
+  });
+
+  test("stored command output redaction defaults off and parses the rollout flag", () => {
+    expect(withEnv({}, () => getSettings()).storedCommandOutputRedactionEnabled).toBe(false);
+    expect(
+      withEnv({ OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED: "true" }, () => getSettings())
+        .storedCommandOutputRedactionEnabled,
+    ).toBe(true);
   });
 
   test("child lifecycle notices default on and parse the rollout flag", () => {
@@ -912,6 +951,57 @@ describe("managed auth social providers", () => {
     }
     expect(() => withEnv(certificate, () => getSettings())).toThrow(/PRODUCT_ACCESS_MODE=managed/);
   });
+  test("Microsoft sign-in can be limited to one Entra tenant, and SSO offered to everyone", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client",
+      OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "microsoft-secret",
+    };
+    expect(withEnv(managed, () => getSettings())).toMatchObject({
+      managedAuthMicrosoftTenantId: undefined,
+      entraSsoForAllOrganizations: false,
+    });
+    expect(
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: " 017DCEE4-ABAB-4D45-9546-A26F65D15431 ",
+          OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS: "true",
+        },
+        () => getSettings(),
+      ),
+    ).toMatchObject({
+      managedAuthMicrosoftTenantId: "017dcee4-abab-4d45-9546-a26f65d15431",
+      entraSsoForAllOrganizations: true,
+    });
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com" }, () =>
+        getSettings(),
+      ),
+    ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
+  });
+  test("the first-account setup code is optional and at least 16 characters", () => {
+    const managed = {
+      OPENGENI_ENVIRONMENT: "test",
+      OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+      OPENGENI_PUBLIC_BASE_URL: "https://app.example.test",
+      OPENGENI_BETTER_AUTH_SECRET: "better-auth-secret",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+    };
+    expect(withEnv(managed, () => getSettings()).firstAccountSetupCode).toBeUndefined();
+    expect(
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 " }, () =>
+        getSettings(),
+      ).firstAccountSetupCode,
+    ).toBe("0123456789abcdef01234567");
+    expect(() =>
+      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: "short" }, () => getSettings()),
+    ).toThrow(/OPENGENI_FIRST_ACCOUNT_SETUP_CODE must be at least 16 characters/);
+  });
   test("loads independently configured Google and GitHub login clients", () => {
     expect(
       withEnv(
@@ -1023,6 +1113,33 @@ describe("personal GitHub OAuth settings", () => {
     expect(() =>
       withEnv({ OPENGENI_GITHUB_PERSONAL_OAUTH_CLIENT_ID: "personal-client" }, () => getSettings()),
     ).toThrow(/must be configured together/);
+  });
+
+  test("asks Your GitHub for repo and workflow by default, and allows only those", () => {
+    const defaults = withEnv(enabled, () => getSettings());
+    expect(defaults.githubPersonalOauthScopes).toBe("repo workflow");
+    expect(personalGitHubOAuthScopes(defaults)).toEqual(["repo", "workflow"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "repo" }, () => getSettings()),
+      ),
+    ).toEqual(["repo"]);
+    expect(
+      personalGitHubOAuthScopes(
+        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo" }, () =>
+          getSettings(),
+        ),
+      ),
+    ).toEqual(["repo", "workflow"]);
+    expect(personalGitHubOffersWorkflowScope(defaults)).toBe(true);
+    // An invalid value doesn't stop the deployment; it asks for repo alone.
+    for (const scopes of ["workflow", "repo admin:org", "public_repo"]) {
+      const settings = withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: scopes }, () =>
+        getSettings(),
+      );
+      expect(personalGitHubOAuthScopes(settings)).toBeNull();
+      expect(personalGitHubOffersWorkflowScope(settings)).toBe(false);
+    }
   });
 
   test("supports local mode and requires integrations, signing, encryption, and a distinct client", () => {
@@ -1972,7 +2089,7 @@ describe("sandbox preparation profiles", () => {
     const local = withEnv({}, () => getSettings());
     expect(local.ogtoolPackageSpec).toBeUndefined();
     expect(stableSandboxEnvironmentForRun(local, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
     });
 
@@ -1986,7 +2103,7 @@ describe("sandbox preparation profiles", () => {
     );
     expect(configured.ogtoolPackageSpec).toBe("@opengeni/ogtool@0.1.0");
     expect(stableSandboxEnvironmentForRun(configured, { workspaceId: "ws-1" })).toMatchObject({
-      OPENGENI_CODEMODE_TOKEN_FILE: "/workspace/.opengeni/codemode-token",
+      OPENGENI_CODEMODE_TOKEN_FILE: "/tmp/opengeni-credentials/codemode-token",
       OPENGENI_CODEMODE_URL: "http://host.docker.internal:8000/v1/workspaces/ws-1/codemode",
       OPENGENI_OGTOOL_PACKAGE_SPEC: "@opengeni/ogtool@0.1.0",
     });
@@ -2022,8 +2139,8 @@ describe("sandbox preparation profiles", () => {
     const settings = withEnv({}, () => getSettings());
     const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
 
-    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/workspace/.opengeni/git-credentials");
-    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/workspace/.opengeni/git-token");
+    expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/tmp/opengeni-credentials/git-credentials");
+    expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
     expect(env.OPENGENI_GIT_CLI_WRAPPER_DIR).toBe("/workspace/.opengeni/bin");
     expect(env.PATH?.split(":")[0]).toBe("/workspace/.opengeni/bin");
     expect(Object.values(env)).not.toContain("ghs_liveToken123");
@@ -2101,6 +2218,88 @@ describe("sandbox preparation profiles", () => {
     }
   });
 
+  test("a retired signing secret is accepted only beside a different current one", async () => {
+    const {
+      resolveBetterAuthVerificationSecrets,
+      resolveFirstPartyDelegationSecret,
+      resolveFirstPartyDelegationVerificationSecrets,
+    } = await import("../src/index");
+    const derivedRotation = {
+      OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+      OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+    };
+    const rotating = withEnv(
+      {
+        ...derivedRotation,
+        OPENGENI_DELEGATION_SECRET: "new-delegation",
+        OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+        OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+        OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+      },
+      () => getSettings(),
+    );
+    // Signers keep exactly one secret; verifiers get the current one first.
+    expect(resolveFirstPartyDelegationSecret(rotating)).toBe("new-delegation");
+    expect(resolveFirstPartyDelegationVerificationSecrets(rotating)).toEqual([
+      "new-delegation",
+      "old-delegation",
+    ]);
+    expect(resolveBetterAuthVerificationSecrets(rotating)).toEqual(["new-auth", "old-auth"]);
+
+    // Outside a rotation nothing changes.
+    const steady = withEnv(
+      { OPENGENI_DELEGATION_SECRET: "new-delegation", OPENGENI_BETTER_AUTH_SECRET: "new-auth" },
+      () => getSettings(),
+    );
+    expect(resolveFirstPartyDelegationVerificationSecrets(steady)).toEqual(["new-delegation"]);
+    expect(resolveBetterAuthVerificationSecrets(steady)).toEqual(["new-auth"]);
+
+    for (const [env, message] of [
+      [
+        { ...derivedRotation, OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation" },
+        "OPENGENI_DELEGATION_SECRET_PREVIOUS requires OPENGENI_DELEGATION_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "same",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "same",
+          OPENGENI_BETTER_AUTH_SECRET_VERSIONED: "true",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS must differ from OPENGENI_BETTER_AUTH_SECRET",
+      ],
+      [
+        {
+          OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+          OPENGENI_BETTER_AUTH_SECRET_PREVIOUS: "old-auth",
+        },
+        "OPENGENI_BETTER_AUTH_SECRET_PREVIOUS requires OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true",
+      ],
+      [
+        { OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS: "old-state" },
+        "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS requires OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_STREAM_TOKEN_SECRET: "stream-secret",
+        },
+        "OPENGENI_ENROLLMENT_SIGNING_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+      [
+        {
+          OPENGENI_DELEGATION_SECRET: "new-delegation",
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+          OPENGENI_ENROLLMENT_SIGNING_SECRET: "enrollment-secret",
+        },
+        "OPENGENI_STREAM_TOKEN_SECRET must be set to the delegation secret's value from before the rotation",
+      ],
+    ] as const) {
+      expect(() => withEnv(env, () => getSettings())).toThrow(message);
+    }
+  });
+
   test("parses deployment first-party tool defaults and allowed ceiling", async () => {
     const { resolveFirstPartyMcpToolPolicy } = await import("../src/index");
     const settings = withEnv(
@@ -2114,6 +2313,14 @@ describe("sandbox preparation profiles", () => {
       default: ["session_get", "goal_update"],
       allowed: ["session_get", "goal_update", "goal_pause"],
     });
+  });
+
+  test("reports the PDF conversion step only when the deployment says it runs", () => {
+    expect(withEnv({}, () => getSettings()).artifactPdfConversionDeployed).toBe(false);
+    expect(
+      withEnv({ OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: "true" }, () => getSettings())
+        .artifactPdfConversionDeployed,
+    ).toBe(true);
   });
 
   test("offers editable-artifact export only when the materializer is deployed", async () => {
@@ -2536,6 +2743,270 @@ describe("managed email delivery", () => {
     ).toThrow(
       "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=disabled",
     );
+  });
+
+  test("Amazon SES delivery needs a region and a sender, and no Resend key", () => {
+    const sesEnv = {
+      ...managedEnv,
+      OPENGENI_MANAGED_EMAIL_DELIVERY: "ses",
+      OPENGENI_SES_REGION: "eu-west-1",
+      OPENGENI_EMAIL_FROM: "Opengeni <opengeni@example.com>",
+    };
+    const settings = withEnv(sesEnv, () => getSettings());
+    expect(settings.managedEmailDelivery).toBe("ses");
+    expect(settings.sesRegion).toBe("eu-west-1");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_SES_REGION: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_EMAIL_FROM: undefined }, () => getSettings()),
+    ).toThrow("OPENGENI_EMAIL_FROM is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+    expect(() =>
+      withEnv({ ...sesEnv, OPENGENI_RESEND_API_KEY: "re_test" }, () => getSettings()),
+    ).toThrow("OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+  });
+});
+
+describe("SMTP managed email delivery", () => {
+  const managedEnv = {
+    OPENGENI_ENVIRONMENT: "production",
+    OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+    OPENGENI_PUBLIC_BASE_URL: "https://managed.example.test",
+    OPENGENI_BETTER_AUTH_SECRET: "managed-better-auth-secret",
+    OPENGENI_DELEGATION_SECRET: "managed-delegation-secret",
+    OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  };
+  const smtpEnv = {
+    ...managedEnv,
+    OPENGENI_MANAGED_EMAIL_DELIVERY: "smtp",
+    OPENGENI_SMTP_HOST: "smtp.internal.example.test",
+    OPENGENI_EMAIL_FROM: "Example <no-reply@example.test>",
+  };
+  const load = (env: NodeJS.ProcessEnv) => withEnv(env, () => getSettings());
+  // A throwaway self-signed CA (public certificate only), so the bundle parses.
+  const PEM = `-----BEGIN CERTIFICATE-----
+MIIBmjCCAUGgAwIBAgIUB5SAC7Ts9ZGom11x1YmOoC8s4gUwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXb3BlbmdlbmktY29uZmlnLXRlc3QtY2EwIBcNMjYxMjA4MTgz
+MjM5WhgPMjEyNjExMTQxODMyMzlaMCIxIDAeBgNVBAMMF29wZW5nZW5pLWNvbmZp
+Zy10ZXN0LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa4nHzbaUXnNzXI+T
+im6dHDzLzwVxioWLzBCN7i5Oxx+OzoWxF6+FPLwSDrWeQ9llF1g/Wg7Pj0ZsmLlv
+xcic2qNTMFEwHQYDVR0OBBYEFIXdzj3Bg11bKbt6J3deCAn+Tlh1MB8GA1UdIwQY
+MBaAFIXdzj3Bg11bKbt6J3deCAn+Tlh1MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI
+zj0EAwIDRwAwRAIgBEP0OpCC+L59Hqe07aAtxV3ghsopseahF/o+RSoruX0CIHUb
+xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
+-----END CERTIFICATE-----
+`;
+
+  test("boots in production without a Resend key, with safe defaults", () => {
+    const settings = load(smtpEnv);
+    expect(settings.managedEmailDelivery).toBe("smtp");
+    expect(resolveSmtpDeliverySettings(settings)).toEqual({
+      host: "smtp.internal.example.test",
+      port: 587,
+      tlsMode: "starttls",
+      tlsVerify: true,
+      tlsCaPem: null,
+      auth: null,
+      envelopeFrom: "no-reply@example.test",
+      connectTimeoutMs: 10_000,
+      socketTimeoutMs: 30_000,
+      sendTimeoutMs: 60_000,
+    });
+  });
+
+  test("the default port follows the TLS mode and an explicit port wins", () => {
+    const port = (env: NodeJS.ProcessEnv) =>
+      resolveSmtpDeliverySettings(load({ ...smtpEnv, ...env })).port;
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit" })).toBe(465);
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "starttls" })).toBe(587);
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "none", OPENGENI_SMTP_ALLOW_PLAINTEXT: "true" })).toBe(
+      25,
+    );
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit", OPENGENI_SMTP_PORT: "2465" })).toBe(2465);
+  });
+
+  test("reads credentials, a private CA and timeouts", () => {
+    const relay = resolveSmtpDeliverySettings(
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "relay-password",
+        OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: Buffer.from(PEM).toString("base64"),
+        OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "5000",
+        OPENGENI_SMTP_SOCKET_TIMEOUT_MS: "20000",
+        OPENGENI_SMTP_SEND_TIMEOUT_MS: "45000",
+      }),
+    );
+    expect(relay.auth).toEqual({ username: "relay-user", password: "relay-password" });
+    expect(relay.tlsCaPem).toBe(PEM);
+    expect(relay).toMatchObject({
+      connectTimeoutMs: 5_000,
+      socketTimeoutMs: 20_000,
+      sendTimeoutMs: 45_000,
+    });
+  });
+
+  test("requires a host and a sender of the deployment's own", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_HOST: "" })).toThrow(
+      "OPENGENI_SMTP_HOST is required when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_EMAIL_FROM: "" })).toThrow(
+      "OPENGENI_EMAIL_FROM must be set to a sender your SMTP relay accepts",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_EMAIL_FROM: "not an address" })).toThrow(
+      "OPENGENI_EMAIL_FROM must be `Name <local@domain>` or `local@domain`",
+    );
+    for (const host of ["smtp://relay.example.test", "relay.example.test:587", "relay example"]) {
+      expect(() => load({ ...smtpEnv, OPENGENI_SMTP_HOST: host })).toThrow(
+        "OPENGENI_SMTP_HOST must be a hostname or IP address",
+      );
+    }
+    for (const host of ["10.0.0.25", "fd00::25", "smtp-relay.mail.svc.cluster.local"]) {
+      expect(resolveSmtpDeliverySettings(load({ ...smtpEnv, OPENGENI_SMTP_HOST: host })).host).toBe(
+        host,
+      );
+    }
+  });
+
+  test("plaintext needs an explicit opt-in and can never carry a password", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_MODE: "none" })).toThrow(
+      "OPENGENI_SMTP_TLS_MODE=none sends email unencrypted and requires OPENGENI_SMTP_ALLOW_PLAINTEXT=true",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_ALLOW_PLAINTEXT: "true" })).toThrow(
+      "OPENGENI_SMTP_ALLOW_PLAINTEXT=true applies only to OPENGENI_SMTP_TLS_MODE=none",
+    );
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_TLS_MODE: "none",
+        OPENGENI_SMTP_ALLOW_PLAINTEXT: "true",
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "relay-password",
+      }),
+    ).toThrow("credentials are never sent unencrypted");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_MODE: "opportunistic" })).toThrow(
+      "OPENGENI_SMTP_TLS_MODE must be implicit, starttls or none",
+    );
+  });
+
+  test("a username and a password come together, and no error repeats the password", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_USERNAME: "relay-user" })).toThrow(
+      "OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must be set together",
+    );
+    for (const env of [
+      { OPENGENI_SMTP_PASSWORD: "SECRET-relay-password" },
+      {
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password\nINJECTED",
+      },
+      {
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password",
+        OPENGENI_SMTP_TLS_MODE: "none",
+        OPENGENI_SMTP_ALLOW_PLAINTEXT: "true",
+      },
+    ]) {
+      let message = "";
+      try {
+        load({ ...smtpEnv, ...env });
+      } catch (error) {
+        message = String(error);
+      }
+      expect(message).toContain("OPENGENI_SMTP_PASSWORD");
+      expect(message).not.toContain("SECRET-relay-password");
+    }
+  });
+
+  test("certificate verification is on by default and its settings must agree", () => {
+    expect(
+      resolveSmtpDeliverySettings(load({ ...smtpEnv, OPENGENI_SMTP_TLS_VERIFY: "false" }))
+        .tlsVerify,
+    ).toBe(false);
+    const ca = Buffer.from(PEM).toString("base64");
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_TLS_VERIFY: "false",
+        OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ca,
+      }),
+    ).toThrow("has no effect with OPENGENI_SMTP_TLS_VERIFY=false");
+    expect(() =>
+      load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: "not-a-certificate" }),
+    ).toThrow("must be the base64 of a PEM CA certificate");
+    // Intact markers around contents that do not parse are refused at boot.
+    const corrupt = Buffer.from(
+      "-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n",
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: corrupt })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
+    // One bad certificate in an otherwise valid bundle is refused too.
+    const mixed = Buffer.from(
+      `${PEM}-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n`,
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: mixed })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
+  });
+
+  test("ports and timeouts are bounded, and a send stays below the delivery claim", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_PORT: "70000" })).toThrow(
+      "OPENGENI_SMTP_PORT must be a TCP port (1-65535)",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_SEND_TIMEOUT_MS: "120000" })).toThrow(
+      "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "10" })).toThrow(
+      "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)",
+    );
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "30000",
+        OPENGENI_SMTP_SEND_TIMEOUT_MS: "5000",
+      }),
+    ).toThrow("OPENGENI_SMTP_CONNECT_TIMEOUT_MS must not exceed OPENGENI_SMTP_SEND_TIMEOUT_MS");
+  });
+
+  test("a Resend key is refused beside SMTP", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_RESEND_API_KEY: "re_test" })).toThrow(
+      "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  });
+
+  test("a configured relay that was not selected fails the boot instead of using Resend", () => {
+    expect(() =>
+      load({
+        ...managedEnv,
+        OPENGENI_RESEND_API_KEY: "re_test",
+        OPENGENI_SMTP_HOST: "smtp.internal.example.test",
+      }),
+    ).toThrow(
+      "OPENGENI_SMTP_HOST is set but OPENGENI_MANAGED_EMAIL_DELIVERY is resend; set OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+    expect(() =>
+      load({
+        ...managedEnv,
+        OPENGENI_MANAGED_EMAIL_DELIVERY: "disabled",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password",
+      }),
+    ).toThrow("OPENGENI_SMTP_PASSWORD is set but OPENGENI_MANAGED_EMAIL_DELIVERY is disabled");
+  });
+
+  test("the sender address parser refuses anything but one address", () => {
+    expect(managedEmailSenderAddress("Example <no-reply@example.test>")).toBe(
+      "no-reply@example.test",
+    );
+    expect(managedEmailSenderAddress(" no-reply@example.test ")).toBe("no-reply@example.test");
+    for (const sender of [
+      "Example <no-reply@example.test>\r\nBcc: other@example.test",
+      "a@example.test, b@example.test",
+      "Example <no-reply@example.test> <other@example.test>",
+      "Example",
+      "",
+    ]) {
+      expect(managedEmailSenderAddress(sender)).toBeNull();
+    }
   });
 });
 
@@ -3180,9 +3651,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       "non-negative integer",
     );
     // A paying customer has no card trial to spend.
-    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!).cardTrialBoxSeconds).toBe(
-      undefined,
-    );
+    expect(
+      sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier: "free", paidHistory: true })
+        .cardTrialBoxSeconds,
+    ).toBe(undefined);
   });
 
   test("unpaid tiers share two running boxes, two per person and 12 box-hours a day", () => {
@@ -3201,7 +3673,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
   });
 
   test("a plan-less organization is unpaid and bounded like Free only with subscription plans on", () => {
-    const plansOn = withEnv({ OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true" }, () => getSettings());
+    const plansOn = withEnv(
+      { OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true", OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true" },
+      () => getSettings(),
+    );
     const plansOff = withEnv({}, () => getSettings());
     expect(plansOff.subscriptionPlansEnabled).toBe(false);
     // With plans on, a plan-less organization is waiting for Free enrollment.
@@ -3306,19 +3781,82 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       memoryLimitMiB: 4096,
     });
     expect(settingsForSandboxPlanTier(settings, "pro")).toBe(settings);
-    // An unpaid-tier organization that bought credit keeps the paid ceilings
-    // and loses only the unpaid-only bounds, not its running-box limits.
+    // An unpaid-tier organization that bought credit or had a paid
+    // subscription is a paying customer: the standard ceilings and a paid
+    // plan's limits, not the unpaid bounds.
     expect(sandboxResourceClassForPlanTier("free", { paidHistory: true })).toBe("standard");
     expect(settingsForSandboxPlanTier(settings, "free", { paidHistory: true })).toBe(settings);
-    const paidFree = paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.free!);
-    expect(paidFree).toEqual({
-      viewerOnlyBoxesPerOrganization: 2,
-      viewerOnlyBoxesPerMember: 1,
-      runningBoxesPerOrganization: 2,
-    });
-    expect(paidSandboxPlanLimit(DEFAULT_SANDBOX_PLAN_LIMITS.pro!)).toBe(
-      DEFAULT_SANDBOX_PLAN_LIMITS.pro!,
+    for (const tier of ["free", "new", "none"]) {
+      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
+        "pro",
+      );
+      expect(
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true }),
+      ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS.pro!);
+      // One that never paid keeps its tier's bounds.
+      expect(
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: false }),
+      ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS[tier]!);
+      expect(sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier })).toBe(
+        DEFAULT_SANDBOX_PLAN_LIMITS[tier]!,
+      );
+    }
+    // Paid plans keep their own tier; restricted and unbounded tiers are
+    // never raised to a paid plan's limits.
+    for (const tier of ["pro", "max", "enterprise", "embedded", "restricted"]) {
+      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
+        tier,
+      );
+    }
+    const withoutPlans = parseSandboxPlanLimitsJson("", { subscriptionPlansEnabled: false });
+    expect(sandboxPlanLimitForStanding(withoutPlans, { tier: "none", paidHistory: true })).toEqual(
+      {},
     );
+    // Without subscription plans `none` is every organization's ordinary
+    // tier: an operator's caps on it hold for one that bought credit too.
+    const noneCaps = parseSandboxPlanLimitsJson(
+      '{"none":{"runningBoxesPerOrganization":1,"viewerOnlyBoxesPerOrganization":1}}',
+      { subscriptionPlansEnabled: false },
+    );
+    const plansOff = { subscriptionPlansEnabled: false };
+    expect(sandboxPlanLimitTier(noneCaps, { tier: "none", paidHistory: true }, plansOff)).toBe(
+      "none",
+    );
+    expect(
+      sandboxPlanLimitForStanding(noneCaps, { tier: "none", paidHistory: true }, plansOff),
+    ).toEqual({ runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 });
+    // Free stays an unpaid tier there and is still raised.
+    expect(
+      sandboxPlanLimitTier(
+        DEFAULT_SANDBOX_PLAN_LIMITS,
+        { tier: "free", paidHistory: true },
+        plansOff,
+      ),
+    ).toBe("pro");
+    // An operator's paid-plan limits apply; a table without one leaves the
+    // paying customer unbounded, as it leaves Pro.
+    const operator = parseSandboxPlanLimitsJson(
+      '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7}}',
+    );
+    expect(sandboxPlanLimitForStanding(operator, { tier: "free", paidHistory: true })).toEqual({
+      runningBoxesPerOrganization: 7,
+    });
+    // Never the unpaid-only bounds, even ones an operator sets on Pro:
+    // admission does not check them for an organization that has paid.
+    const proBudget = parseSandboxPlanLimitsJson(
+      '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7,"boxSecondsPerOrganizationPerDay":60,"idleDrainAllHolders":true}}',
+    );
+    for (const tier of ["free", "pro"]) {
+      expect(sandboxPlanLimitForStanding(proBudget, { tier, paidHistory: true })).toEqual({
+        runningBoxesPerOrganization: 7,
+      });
+    }
+    expect(
+      sandboxPlanLimitForStanding(parseSandboxPlanLimitsJson('{"free":{}}'), {
+        tier: "free",
+        paidHistory: true,
+      }),
+    ).toEqual({});
     // A reservation never exceeds its ceiling.
     expect(
       modalSandboxResourceBounds({ ...unpaid, modalSandboxCpu: 4, modalSandboxMemoryMiB: 8192 }),

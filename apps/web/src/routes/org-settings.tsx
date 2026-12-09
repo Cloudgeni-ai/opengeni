@@ -1,5 +1,4 @@
-// Organization settings: General, People, Workspaces, Organization identity,
-// Models, Integrations, Insights, Billing, Developer and Security & data.
+// Organization settings: General, People, Workspaces, Models, Integrations, Insights, Billing, Developer and Security & data.
 // They render inside the settings shell's Organization section
 // (components/settings/workspace-settings-shell.tsx); pages this person can't
 // use are hidden from the rail (lib/organization-settings-access.ts).
@@ -13,7 +12,6 @@ import type { ReturnTo } from "@opengeni/react/app/lib/return-to";
 import type { ModelsView } from "@opengeni/react/app/lib/models-route";
 import { OrganizationBillingPage } from "@/components/organization/billing-page";
 import { OrganizationGeneralPage } from "@/components/organization/general-page";
-import { OrganizationIdentityPage } from "@/components/organization/identity-page";
 import { useSettingsPlaceLabel, useSettingsPlaceTabs } from "@/components/settings/settings-places";
 import {
   OrganizationDirectoryProvider,
@@ -192,8 +190,6 @@ export function OrgSettingsRoute({
     canReadBilling,
     canManageBilling,
     canManageAutomaticTopUp,
-    canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
     canManageOrganizationApiKeys,
     canManageOwnerLevelApiKeys,
     canManageOrganizationIntegrations,
@@ -414,6 +410,7 @@ export function OrgSettingsRoute({
   // Models is for owners and admins, account administrators (a key or service
   // with account:admin) and signed-in members; anyone else gets a plain refusal.
   const modelsRefused = requestedSection === "models" && !visibleSections.has("models");
+  const showInsights = section === "insights" && !modelsRefused;
 
   const subPage =
     // A workspace picked in "Models for" is a scope of the same page, so it keeps the header.
@@ -453,7 +450,7 @@ export function OrgSettingsRoute({
       onDeleteWorkspace={deleteWorkspace}
     >
       {checkoutCelebration}
-      {section === "insights" ? (
+      {showInsights ? (
         <Suspense fallback={null}>
           <OrganizationInsightsWithName
             organizationId={accountId}
@@ -465,7 +462,7 @@ export function OrgSettingsRoute({
           />
         </Suspense>
       ) : null}
-      {section === "insights" ? null : (
+      {showInsights ? null : (
         <OrganizationSettingsFrame
           workspaceId={workspaceId}
           fallbackLabel={fallbackLabel}
@@ -480,17 +477,15 @@ export function OrgSettingsRoute({
             </p>
           ) : null}
 
+          {/* Owners and admins rename the organization; a direct link says who can. */}
           {!modelsRefused && section === "general" ? (
-            <>
-              {/* Owners and admins rename the organization; everyone sees its identity. */}
-              {administrator ? <OrganizationGeneralPage /> : null}
-              <OrganizationIdentityPage
-                workspaceId={workspaceId}
-                identityKey={identityKey}
-                canManage={canManageOrganizationKnowledge}
-                canManageAgentPolicy={canManageCompanyProfileAgentPolicy}
-              />
-            </>
+            administrator ? (
+              <OrganizationGeneralPage />
+            ) : (
+              <p className="m-0 text-sm leading-5 text-fg-muted">
+                Only admins manage the organization.
+              </p>
+            )
           ) : null}
 
           {!modelsRefused && section === "people" ? (
@@ -691,6 +686,11 @@ export function OrgSettingsRoute({
                   organizationId={accountId}
                   canManage={canManageOrganizationApiKeys && Boolean(accountId)}
                   memberLevelOnly={!canManageOwnerLevelApiKeys}
+                  creatorGrants={{
+                    organizationId: accountId,
+                    accountGrants: context.accessContext.accountGrants,
+                    workspaceGrants: context.accessContext.workspaceGrants,
+                  }}
                   view={organizationView === "new-key" ? "new-key" : undefined}
                   onViewChange={(view) =>
                     void navigate({

@@ -145,6 +145,7 @@ import { startMeetingSummary } from "./meeting-summary";
 import {
   createLocalAligner,
   createLocalDiarizer,
+  memoizeWhenAvailable,
   recordingAlignerConfig,
   recordingSpeakersConfig,
   RecordingSpeakersError,
@@ -750,6 +751,11 @@ async function readTrackChunk(
   return bytes;
 }
 
+/** How many characters a transcript's lines hold, for telemetry that never carries the words. */
+export function transcriptCharacters(segments: ReadonlyArray<{ text: string }>): number {
+  return segments.reduce((total, segment) => total + segment.text.length, 0);
+}
+
 /** A meeting that sent no audio for this long is not scanned until it does. */
 export const SPEAKER_SCAN_IDLE_MILLISECONDS = 15 * 60_000;
 
@@ -805,24 +811,18 @@ export function createRecordingActivities(
     }
     return defaultBilling.billing;
   };
-  let defaultDiarizer: { settings: Settings; diarizer: RecordingDiarizer | null } | null = null;
-  const diarizerFor = (settings: Settings): RecordingDiarizer | null => {
-    if (options.diarizer) return options.diarizer(settings);
-    if (defaultDiarizer?.settings !== settings) {
-      const config = recordingSpeakersConfig(settings);
-      defaultDiarizer = { settings, diarizer: config ? createLocalDiarizer(config) : null };
-    }
-    return defaultDiarizer.diarizer;
-  };
-  let defaultAligner: { settings: Settings; aligner: RecordingWordAligner | null } | null = null;
-  const alignerFor = (settings: Settings): RecordingWordAligner | null => {
-    if (options.aligner) return options.aligner(settings);
-    if (defaultAligner?.settings !== settings) {
-      const config = recordingAlignerConfig(settings);
-      defaultAligner = { settings, aligner: config ? createLocalAligner(config) : null };
-    }
-    return defaultAligner.aligner;
-  };
+  const defaultDiarizer = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingSpeakersConfig(settings);
+    return config ? createLocalDiarizer(config) : null;
+  });
+  const diarizerFor = (settings: Settings): RecordingDiarizer | null =>
+    options.diarizer ? options.diarizer(settings) : defaultDiarizer(settings);
+  const defaultAligner = memoizeWhenAvailable((settings: Settings) => {
+    const config = recordingAlignerConfig(settings);
+    return config ? createLocalAligner(config) : null;
+  });
+  const alignerFor = (settings: Settings): RecordingWordAligner | null =>
+    options.aligner ? options.aligner(settings) : defaultAligner(settings);
   let defaultDictation: {
     settings: Settings;
     service: TranscriptionService;
@@ -961,6 +961,10 @@ export function createRecordingActivities(
         recordingId: input.recordingId,
         versionId: input.versionId,
         correlationId: input.versionId,
+        ...recordingTimingContext(
+          input.recordingId,
+          job.recording.purpose === "dictation" ? "dictation" : "meeting",
+        ),
         // Not `errorCode`, which the observability boundary reads as an
         // operational error and keeps nothing else of. The stored code is all
         // the user sees; each failed provider request logs what it said.
@@ -968,6 +972,14 @@ export function createRecordingActivities(
         provider: job.version.providerId,
         model: job.version.model,
         ...(cause instanceof Error ? { error: cause.message.slice(0, 1_000) } : {}),
+        // Audio refused for its length says by how much; the text above
+        // doesn't cross the log boundary.
+        ...(cause instanceof RecordingAudioError && cause.length
+          ? {
+              audioMeasuredMilliseconds: cause.length.measuredMilliseconds,
+              audioDeclaredMilliseconds: cause.length.declaredMilliseconds,
+            }
+          : {}),
       });
       return { outcome: "failed", errorCode, ...expiry };
     };
@@ -999,6 +1011,8 @@ export function createRecordingActivities(
       speakers: null,
       ourDiarizerFailed: false,
       alignment: null,
+      segments: null,
+      characters: null,
     };
     /**
      * Meeting tracks' kept copies being written beside the transcript, each
@@ -1477,6 +1491,7 @@ export function createRecordingActivities(
                       ...(requested.speakers !== undefined && prepared.length === 1
                         ? { speakers: requested.speakers }
                         : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
+                      callAudio: track.source === "system" || track.source === "browser_tab",
                       signal,
                     }),
                   ).catch((error: unknown) => {
@@ -1606,6 +1621,8 @@ export function createRecordingActivities(
         telemetry.speakers = new Set(
           segments.flatMap((segment) => (segment.speakerLabel ? [segment.speakerLabel] : [])),
         ).size;
+        telemetry.segments = segments.length;
+        telemetry.characters = transcriptCharacters(segments);
         telemetry.providerCostUsd = costUsdMicros === null ? null : costUsdMicros / 1_000_000;
         // A microphone beside computer or tab audio is the person recording's.
         const recorderLabels = plans.flatMap((plan) =>
@@ -1959,6 +1976,8 @@ export function createRecordingActivities(
       }
       telemetry.audioSeconds = audioMilliseconds / 1_000;
       telemetry.providerCostUsd = listCostMicros === null ? null : listCostMicros / 1_000_000;
+      telemetry.segments = segments.length;
+      telemetry.characters = transcriptCharacters(segments);
       telemetry.credits = charged ? creditCostMicros / 1_000_000 : null;
       const completed = await measureRecordingStage("finish", () =>
         completeRecordingTranscriptVersion(db, {

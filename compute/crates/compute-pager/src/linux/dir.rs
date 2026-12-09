@@ -75,6 +75,11 @@ impl Dir {
         self.path.join(name).display().to_string()
     }
 
+    /// The directory's descriptor.
+    pub fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+
     /// Opens `name` with `flags`, never through a link.
     pub fn open(&self, name: &OsStr, flags: OFlag, mode: Mode) -> io::Result<OwnedFd> {
         Ok(openat(

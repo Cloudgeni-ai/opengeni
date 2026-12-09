@@ -21,6 +21,7 @@ import {
   isPersonalGitHubConnection,
   PERSONAL_GITHUB_CONNECTION_SURFACE_ID,
   PersonalGitHubConnectionMetadata,
+  personalGitHubTokenScopesAccepted,
 } from "@opengeni/contracts/personal-github";
 import {
   getPersonalGitHubRepositorySelectionState,
@@ -684,8 +685,7 @@ function usablePersonalGitHubConnection(candidate: ConnectionMetadata, subjectId
     candidate.status === "active" &&
     isPersonalGitHubConnection(candidate) &&
     Boolean(candidate.authorityId) &&
-    candidate.grantedScopes.length === 1 &&
-    candidate.grantedScopes[0] === "repo" &&
+    personalGitHubTokenScopesAccepted(candidate.grantedScopes) &&
     PersonalGitHubConnectionMetadata.safeParse(candidate.metadata).success
   );
 }
@@ -797,8 +797,7 @@ async function personalGitHubDelegationFromVisibleConnections(input: {
   if (
     !connection ||
     !connection.authorityId ||
-    connection.grantedScopes.length !== 1 ||
-    connection.grantedScopes[0] !== "repo"
+    !personalGitHubTokenScopesAccepted(connection.grantedScopes)
   ) {
     if (authoritySelection) {
       throw new ConnectionAccountSelectionError(

@@ -6,6 +6,7 @@ import {
   artifactMenu,
   artifactWebUrl,
   deleteConfirmation,
+  downloadFilename,
   downloadFormat,
   editedLabel,
   emptyListWords,
@@ -16,6 +17,7 @@ import {
   sitePreviewFilePrefix,
   viewerKeepsNavigation,
   viewerMode,
+  viewerLinkDestination,
   viewerParamsForLink,
   viewerPath,
 } from "./artifacts";
@@ -59,6 +61,7 @@ test("a presentation's menu: Open chat, Pin, Copy link, then Delete… for a pub
     workspaceId: "work",
     pinKnown: true,
   });
+  // The server can't make a PPTX yet, so there is no Download that would fail.
   expect(ids(menu)).toEqual(["open-chat", "pin", "copy-link", "delete"]);
   expect(menu.at(-1)).toMatchObject({ title: "Delete…", destructive: true, section: "danger" });
 });
@@ -71,6 +74,22 @@ test("a reader gets no Pin or Delete, and no Open chat back into the chat it cam
     pinKnown: true,
   });
   expect(ids(menu)).toEqual(["copy-link"]);
+});
+
+test("a spreadsheet downloads only where the server exports; documents and presentations wait for an exporter", () => {
+  const reader = { accessContext: access(["artifacts:read"]), workspaceId: "work", pinKnown: true };
+  const sheet = item({ kind: "spreadsheet" });
+  expect(ids(artifactMenu(sheet, reader))).toContain("download");
+  expect(ids(artifactMenu(sheet, { ...reader, canExport: true }))).toContain("download");
+  expect(ids(artifactMenu(sheet, { ...reader, canExport: false }))).not.toContain("download");
+  for (const kind of ["document", "presentation"] as const)
+    expect(ids(artifactMenu(item({ kind }), { ...reader, canExport: true }))).not.toContain(
+      "download",
+    );
+  // A file is itself: no exporter is involved.
+  expect(ids(artifactMenu(item({ kind: "file" }), { ...reader, canExport: false }))).toContain(
+    "download",
+  );
 });
 
 test("only passive files are drawn in place; markup opens outside", () => {
@@ -116,14 +135,38 @@ test("an archived artifact can't be pinned, duplicated or deleted again", () => 
   expect(ids(menu)).toEqual(["open-chat", "copy-link"]);
 });
 
-test("download is in the original format where there is one", () => {
+test("download is offered only in a format the server can make", () => {
   expect(downloadFormat({ kind: "site", versionId: "v1" })).toBe("html");
   expect(downloadFormat({ kind: "site" })).toBeNull();
   expect(downloadFormat({ kind: "image" })).toBe("original");
   expect(downloadFormat({ kind: "file" })).toBe("original");
-  expect(downloadFormat({ kind: "spreadsheet" })).toBe("xlsx");
   expect(downloadFormat({ kind: "document" })).toBeNull();
+  expect(downloadFormat({ kind: "spreadsheet" })).toBe("xlsx");
   expect(downloadFormat({ kind: "presentation" })).toBeNull();
+  expect(downloadFormat({ kind: "spreadsheet" }, false)).toBeNull();
+  expect(downloadFormat({ kind: "image" }, false)).toBe("original");
+});
+
+test("Office download follows the formats the server reports", () => {
+  expect(downloadFormat({ kind: "document", exportFormats: ["docx"] })).toBe("docx");
+  expect(downloadFormat({ kind: "presentation", exportFormats: ["pptx"] })).toBe("pptx");
+  expect(downloadFormat({ kind: "spreadsheet", exportFormats: ["xlsx"] })).toBe("xlsx");
+  expect(downloadFormat({ kind: "spreadsheet", exportFormats: [] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: [] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: ["xlsx"] })).toBeNull();
+  expect(downloadFormat({ kind: "document", exportFormats: ["docx"] }, false)).toBeNull();
+});
+
+test("a download's file name is the title, safe to save, with its extension once", () => {
+  expect(downloadFilename("Q3 report", "docx")).toBe("Q3 report.docx");
+  expect(downloadFilename("Q3 report.PPTX", "pptx")).toBe("Q3 report.PPTX");
+  expect(downloadFilename("a/b:c*d", ".xlsx")).toBe("a b c d.xlsx");
+  expect(downloadFilename(". name", "docx")).toBe("name.docx");
+  expect(downloadFilename(". . foo", "html")).toBe("foo.html");
+  expect(downloadFilename("/.hidden", "txt")).toBe("hidden.txt");
+  expect(downloadFilename("...", "")).toBe("download");
+  expect(downloadFilename("", "pptx")).toBe("download.pptx");
+  expect(downloadFilename("x".repeat(200), "docx")).toBe(`${"x".repeat(80)}.docx`);
 });
 
 test("Delete asks with the web library's words", () => {
@@ -256,6 +299,43 @@ test("the viewer's page stays on the deployment; other addresses open outside", 
   expect(viewerKeepsNavigation(base, { url: "https://site.example", isTopFrame: false })).toBe(
     true,
   );
+});
+
+test("a workspace page never loads inside the viewer", () => {
+  const base = "https://app.opengeni.ai";
+  const chat = `${base}/workspaces/w1/sessions/s1`;
+  const top = (url: string) => viewerLinkDestination(base, { url, isTopFrame: true });
+  // Chats and workspaces open on the app's own screens.
+  expect(top(chat)).toEqual({ kind: "app" });
+  expect(top(`${base}/workspaces/w1`)).toEqual({ kind: "app" });
+  // Another Site or a file opens in a viewer, keeping the chat it came from.
+  const site = "0b6c2f0e-6a4f-4f53-9d3e-2a9b1c7d8e10";
+  expect(
+    viewerLinkDestination(
+      base,
+      { url: `${base}/workspaces/w1/artifacts/${site}`, isTopFrame: true },
+      "s0",
+    ),
+  ).toEqual({
+    kind: "viewer",
+    path: `/artifact/${site}?kind=site&workspaceId=w1&from=s0`,
+  });
+  expect(top(`${base}/workspaces/w1/artifacts/files/${site}`)).toEqual({
+    kind: "viewer",
+    path: `/artifact/${site}?kind=file&workspaceId=w1`,
+  });
+  // Any other workspace page opens on the web, never inside the viewer.
+  expect(top(`${base}/workspaces/w1/settings`)).toEqual({ kind: "web" });
+  // The viewer's own page, other app pages, other servers and the Site's frame stay as they were.
+  for (const request of [
+    { url: `${base}/native-view/workspaces/w1/sites/a1`, isTopFrame: true },
+    { url: `${base}/device?user_code=x`, isTopFrame: true },
+    { url: `${base}//evil.example/workspaces/w1/sessions/s1`, isTopFrame: true },
+    { url: "https://other.example/workspaces/w1/sessions/s1", isTopFrame: true },
+    { url: chat, isTopFrame: false },
+    { url: "about:blank", isTopFrame: true },
+  ])
+    expect(viewerLinkDestination(base, request)).toBeNull();
 });
 
 test("Share and Copy link use the web address", () => {

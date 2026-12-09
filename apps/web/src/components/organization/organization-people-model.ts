@@ -24,7 +24,7 @@ export const ORGANIZATION_ROLE_LABELS: Record<OrganizationMembershipRole, string
 };
 
 const ORGANIZATION_ROLE_DESCRIPTIONS: Record<OrganizationMembershipRole, string> = {
-  owner: "Everything, including billing, API keys, organization identity and recovery.",
+  owner: "Everything, including billing, API keys and recovery.",
   admin: "Manages people, workspaces, models and integrations. Can't buy credits.",
   member: "No organization settings. Works in the workspaces they're given.",
 };

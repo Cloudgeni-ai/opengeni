@@ -145,22 +145,16 @@ describe("Company Brain first-party MCP policy", () => {
     expect(registeredToolNames(denied)).toEqual([]);
   });
 
-  test("company-profile administration tools require exact agent-attempt authority and permissions", () => {
+  test("the retired company-profile administration tools are never registered", () => {
     const selected: FirstPartyMcpToolName[] = [
       "company_profile_propose",
       "company_profile_confirm",
     ];
     expect(
-      registeredToolNames(buildOpenGeniMcpServer(deps(), grant(["workspace:read"], selected))),
-    ).toEqual([]);
-    expect(
       registeredToolNames(
         buildOpenGeniMcpServer(deps(), grant(["workspace:read", "sessions:control"], selected)),
       ),
-    ).toEqual(["company_profile_confirm", "company_profile_propose"]);
-    const humanGrant = grant(["workspace:read", "sessions:control"], selected);
-    humanGrant.principalKind = "human";
-    expect(registeredToolNames(buildOpenGeniMcpServer(deps(), humanGrant))).toEqual([]);
+    ).toEqual([]);
   });
 
   test("legacy instruction selection uses the safe native edit contract and stays permission filtered", async () => {

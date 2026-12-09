@@ -611,6 +611,32 @@ export function interleaveUnrecordedMarks(
 }
 
 /**
+ * Things pinned to a moment (a meeting's images) placed in the transcript:
+ * each goes before the first line that starts at its moment or later, so it
+ * follows what was being said when it was taken; at the end when nothing
+ * does. Group the turns with the moments as breaks, so a long turn splits
+ * around it.
+ */
+export function interleaveAtMoments<Entry extends { positionMilliseconds: number }>(
+  items: readonly TranscriptItem[],
+  entries: readonly Entry[],
+): Array<TranscriptItem | { kind: "moment"; entry: Entry }> {
+  const sorted = [...entries].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
+  const rows: Array<TranscriptItem | { kind: "moment"; entry: Entry }> = [];
+  let next = 0;
+  for (const item of items) {
+    const start = item.kind === "turn" ? item.turn.startMilliseconds : item.mark.startMilliseconds;
+    while (next < sorted.length && sorted[next]!.positionMilliseconds <= start) {
+      rows.push({ kind: "moment", entry: sorted[next]! });
+      next += 1;
+    }
+    rows.push(item);
+  }
+  for (; next < sorted.length; next += 1) rows.push({ kind: "moment", entry: sorted[next]! });
+  return rows;
+}
+
+/**
  * The person a track's audio is, when the transcript hears exactly one
  * voice on it and someone named it ("Ingrid Solberg"); otherwise null. A
  * name only suggested from the voice doesn't count until someone confirms it.
@@ -980,40 +1006,10 @@ export function tidyPartialText(text: string): string {
   return tidyLiveText([text]).replace(/\s*(?:…|\.{3})$/, "");
 }
 
-/**
- * A microphone level at or below this is digital silence. Recorders report
- * levels as RMS x 4, on the web and on phones. A working microphone's own
- * noise stays well above it (about -112 dBFS) even in a quiet room between
- * sentences; a muted, blocked or broken one, or one the system has switched
- * off, delivers exact zeros.
- */
-export const SILENT_MICROPHONE_LEVEL = 0.00001;
-
-/**
- * How long a microphone may deliver only digital silence before the recorder
- * says so. A working microphone is never that silent even for a moment, and
- * someone who sees nothing happen gives up within seconds.
- */
-export const SILENT_MICROPHONE_AFTER_MS = 2_500;
-
-/** Where a microphone stands since it started recording. */
-export type MicrophoneSilence = "listening" | "silent" | "heard";
-
-/**
- * Follows one microphone's levels from `startedAt`, when it started (or
- * resumed) recording: `silent` once it has delivered nothing but digital
- * silence for {@link SILENT_MICROPHONE_AFTER_MS}, `heard` from the first level
- * above {@link SILENT_MICROPHONE_LEVEL} on (it is working, so it is never
- * called silent again), and `listening` until then. A level not known yet
- * counts as silence.
- */
-export function microphoneSilenceWatch(
-  startedAt: number,
-): (level: number | null | undefined, now: number) => MicrophoneSilence {
-  let heard = false;
-  return (level, now) => {
-    if ((level ?? 0) > SILENT_MICROPHONE_LEVEL) heard = true;
-    if (heard) return "heard";
-    return now - startedAt >= SILENT_MICROPHONE_AFTER_MS ? "silent" : "listening";
-  };
-}
+// The silence rule lives with the recorder, which acts on it too.
+export {
+  microphoneSilenceWatch,
+  SILENT_MICROPHONE_AFTER_MS,
+  SILENT_MICROPHONE_LEVEL,
+  type MicrophoneSilence,
+} from "@opengeni/sdk/recording-silence";

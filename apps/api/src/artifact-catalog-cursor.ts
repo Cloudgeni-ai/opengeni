@@ -1,5 +1,9 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { ArtifactCatalogKind } from "@opengeni/contracts";
+import {
+  ArtifactCatalogKind,
+  type VerificationSecrets,
+  verificationSecretList,
+} from "@opengeni/contracts";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
@@ -22,9 +26,14 @@ export type ArtifactCatalogCursor = z.infer<typeof Cursor>;
 
 /** Encrypted as well as authenticated: a scan frontier may name a denied row.
  * Binding includes principal, workspace, owner context, permissions and filters.
+ * Encodes under the first secret; decodes under any (the rest are being retired).
  */
-export function artifactCatalogCursorCodec(secret: string, binding: string) {
-  const key = createHash("sha256").update("opengeni:artifact-catalog:v1\0").update(secret).digest();
+export function artifactCatalogCursorCodec(secrets: VerificationSecrets, binding: string) {
+  const keys = verificationSecretList(secrets).map((secret) =>
+    createHash("sha256").update("opengeni:artifact-catalog:v1\0").update(secret).digest(),
+  );
+  const key = keys[0];
+  if (!key) throw new Error("artifact catalog cursor secret is missing");
   const aad = createHash("sha256").update(binding).digest();
   return {
     encode(value: ArtifactCatalogCursor): string {
@@ -42,14 +51,7 @@ export function artifactCatalogCursorCodec(secret: string, binding: string) {
         if (value.length > 8192 || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error();
         const bytes = Buffer.from(value, "base64url");
         if (bytes.length < 29 || bytes.toString("base64url") !== value) throw new Error();
-        const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
-        decipher.setAAD(aad);
-        decipher.setAuthTag(bytes.subarray(12, 28));
-        const parsed = Cursor.parse(
-          JSON.parse(
-            Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString("utf8"),
-          ),
-        );
+        const parsed = Cursor.parse(JSON.parse(openUnderAny(keys, aad, bytes)));
         if (parsed.expiresAt <= Date.now() || Date.parse(parsed.snapshotAt) > Date.now() + 60_000)
           throw new Error();
         return parsed;
@@ -58,4 +60,20 @@ export function artifactCatalogCursorCodec(secret: string, binding: string) {
       }
     },
   };
+}
+
+function openUnderAny(keys: readonly Buffer[], aad: Buffer, bytes: Buffer): string {
+  for (const key of keys) {
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12));
+      decipher.setAAD(aad);
+      decipher.setAuthTag(bytes.subarray(12, 28));
+      return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString(
+        "utf8",
+      );
+    } catch {
+      // Not under this key; try the next.
+    }
+  }
+  throw new Error("cursor opens under no key");
 }

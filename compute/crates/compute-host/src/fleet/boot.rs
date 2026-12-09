@@ -59,11 +59,24 @@ enum Told {
     /// The cloud names this boot, so: written now, or by an earlier run
     /// of the agent under the same boot.
     Taken(Boot),
-    /// No metadata server answered: not on Compute Engine.
+    /// No metadata server answered, or one that is not Compute Engine's
+    /// (AWS's and Azure's answer at the same address): not on Compute
+    /// Engine.
     NoCloud,
     /// The metadata server refused, as it does while the instance's guest
     /// attributes are off (`enable-guest-attributes`), or failed.
     Refused(StatusCode),
+}
+
+/// Whether `response` is from Compute Engine's metadata server, which
+/// marks every answer `Metadata-Flavor: Google`. Others at the same
+/// address, such as AWS's (which refuses a request without its token) or
+/// Azure's, do not.
+fn from_compute_engine(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get("metadata-flavor")
+        .is_some_and(|flavor| flavor == "Google")
 }
 
 /// Tells the cloud, through the metadata server at `metadata`, of the boot
@@ -81,6 +94,7 @@ async fn tell(http: &reqwest::Client, metadata: &str, id: &str) -> Told {
         .await
     {
         Err(_) => return Told::NoCloud,
+        Ok(response) if !from_compute_engine(&response) => return Told::NoCloud,
         Ok(response) if response.status() == StatusCode::NOT_FOUND => None,
         Ok(response) if response.status().is_success() => match response.text().await {
             // One it cannot read counts as none: a boot counted too low
@@ -186,11 +200,15 @@ mod tests {
     }
 
     /// A metadata server holding one guest attribute, which refuses
-    /// writes with `refuse` if set; it notes each request it is sent.
+    /// writes with `refuse` if set; it notes each request it is sent. A
+    /// `foreign` one is another cloud's at the same address: it refuses
+    /// every request with `refuse`, unmarked, as AWS's does without its
+    /// token.
     #[derive(Default)]
     struct Metadata {
         value: Mutex<Option<String>>,
         refuse: Option<u16>,
+        foreign: bool,
         heard: Mutex<Vec<String>>,
     }
 
@@ -205,11 +223,21 @@ mod tests {
             let body = request.into_body().collect().await.unwrap().to_bytes();
             let body = String::from_utf8(body.to_vec()).unwrap();
             self.heard.lock().unwrap().push(format!("{method} {body}"));
+            let foreign = self.foreign;
             let respond = |status: u16, body: String| {
                 let mut response = Response::new(Full::new(Bytes::from(body)));
                 *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
+                if !foreign {
+                    response.headers_mut().insert(
+                        "metadata-flavor",
+                        hyper::header::HeaderValue::from_static("Google"),
+                    );
+                }
                 response
             };
+            if foreign {
+                return respond(self.refuse.unwrap_or(401), String::new());
+            }
             if !flavored || path != "/computeMetadata/v1/instance/guest-attributes/compute/boot" {
                 return respond(403, String::new());
             }
@@ -359,5 +387,31 @@ mod tests {
             .filter(|heard| heard.starts_with("PUT"))
             .count();
         assert_eq!(puts, usize::try_from(TELLS).unwrap(), "{heard:?}");
+    }
+
+    /// Another cloud's metadata server at the same address, which refuses
+    /// the request as AWS's does without its token, is no Compute Engine:
+    /// the host names no boot, at once, and is not told it was refused.
+    /// Before, it read as Compute Engine's refusing the boot, and the host
+    /// warned of it at every start on AWS.
+    #[tokio::test]
+    async fn another_clouds_metadata_server_is_no_compute_engine() {
+        for status in [401, 403, 404, 503] {
+            let aws = Arc::new(Metadata {
+                foreign: true,
+                refuse: Some(status),
+                ..Metadata::default()
+            });
+            let url = aws.serve().await;
+            let http = reqwest::Client::new();
+            assert_eq!(tell(&http, &url, "boot-a").await, Told::NoCloud, "{status}");
+            assert_eq!(tell_cloud(&telling("boot-a", url)).await, None);
+            let heard = aws.heard.lock().unwrap().clone();
+            assert_eq!(
+                heard,
+                vec!["GET ".to_owned(); 2],
+                "asked once each: {heard:?}"
+            );
+        }
     }
 }

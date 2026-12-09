@@ -11,9 +11,13 @@ import {
   settingsWithInferenceResidency,
   realtimeVoiceOfferProblem,
   resolveMemberExecutionDefault,
-  MissingPermissionRefusal,
+  organizationPermissionRefusal,
 } from "@opengeni/core";
-import { withDirectModelProviders, workspaceModelCompactionPolicy } from "@opengeni/config";
+import {
+  creditBillingActive,
+  withDirectModelProviders,
+  workspaceModelCompactionPolicy,
+} from "@opengeni/config";
 import {
   getWorkspaceSettings,
   listConnectionsMetadata,
@@ -81,6 +85,7 @@ import {
   WorkspaceRealtimeModelCatalogResponse,
   WorkspaceInferenceControlRequest,
   Workspace,
+  WorkspaceListPage,
   WorkspaceMember,
   workspaceControlUtf8Bytes,
   stableJson,
@@ -124,6 +129,12 @@ import {
   replayWorkspaceGatewayCustomModelCreate,
   replayWorkspaceOpenRouterCustomModelCreate,
   listWorkspacesForSubject,
+  listWorkspacePage,
+  pageWorkspaceList,
+  WORKSPACE_PAGE_MAX_LIMIT,
+  WorkspacePageCursorError,
+  type WorkspacePage,
+  type WorkspacePageSource,
   nestedPostgresSqlState,
   removeWorkspaceMember,
   requireWorkspace,
@@ -350,6 +361,22 @@ async function workspaceCodexRealtimeReady(
   return candidates.length > 0;
 }
 
+/**
+ * `limit` and `cursor` of a workspace list page. A limit above
+ * WORKSPACE_PAGE_MAX_LIMIT returns a page of that many; the cursor goes on.
+ */
+function workspacePageRequest(
+  limit: string | undefined,
+  cursor: string | undefined,
+): { limit?: number; cursor: string | null } {
+  if (limit !== undefined && !/^[1-9]\d{0,15}$/u.test(limit))
+    throw new HTTPException(400, {
+      message: "limit must be a positive integer",
+    });
+  const size = limit === undefined ? undefined : Math.min(Number(limit), WORKSPACE_PAGE_MAX_LIMIT);
+  return { ...(size === undefined ? {} : { limit: size }), cursor: cursor || null };
+}
+
 export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.post("/v1/workspaces/:workspaceId/external-members", async (c) => {
     // Validate at the HTTP boundary so a malformed body is a 400, not a raw
@@ -374,12 +401,59 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
 
   app.get("/v1/workspaces", async (c) => {
     const context = await requireAccessContext(c, deps);
+    // `view=page`, a `limit` or a `cursor` returns one bounded page and a
+    // cursor; without them the historical complete array stays for older
+    // clients. Query parameters rather than a new path are deliberate: an
+    // older API ignores them and answers with its array, which clients accept
+    // as the whole list.
+    const pageView =
+      c.req.query("view") === "page" ||
+      c.req.query("limit") !== undefined ||
+      c.req.query("cursor") !== undefined;
+    const pageRequest = pageView
+      ? workspacePageRequest(c.req.query("limit"), c.req.query("cursor"))
+      : null;
+    const respondPage = (page: WorkspacePage) =>
+      c.json(
+        WorkspaceListPage.parse({
+          workspaces: page.workspaces.map((workspace) => Workspace.parse(workspace)),
+          nextCursor: page.nextCursor,
+        }),
+      );
+    const pageFrom = async (source: WorkspacePageSource) => {
+      try {
+        return respondPage(await listWorkspacePage(deps.db, { source, ...pageRequest }));
+      } catch (error) {
+        if (error instanceof WorkspacePageCursorError)
+          throw new HTTPException(400, { message: error.message, cause: error });
+        throw error;
+      }
+    };
     const externalWorkspaces = await listExternalActorWorkspaces(context, deps);
-    if (externalWorkspaces !== null)
+    if (externalWorkspaces !== null) {
+      if (pageRequest) {
+        try {
+          return respondPage(pageWorkspaceList(externalWorkspaces, pageRequest));
+        } catch (error) {
+          if (error instanceof WorkspacePageCursorError)
+            throw new HTTPException(400, { message: error.message, cause: error });
+          throw error;
+        }
+      }
       return c.json(externalWorkspaces.map((workspace) => Workspace.parse(workspace)));
+    }
     const accountScopedAuthority = accountScopedApiKeyWorkspaceAuthority(context);
     if (accountScopedAuthority) {
-      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read")) return c.json([]);
+      if (!hasPermission(accountScopedAuthority.permissions, "workspace:read"))
+        return pageRequest ? respondPage({ workspaces: [], nextCursor: null }) : c.json([]);
+      if (pageRequest) {
+        const scope = accountScopedAuthority.workspaceScope;
+        return await pageFrom({
+          kind: "organization",
+          accountId: accountScopedAuthority.accountId,
+          workspaceIds: scope.kind === "all" ? null : scope.workspaceIds,
+        });
+      }
       return c.json(
         (await listSharedWorkspacesForAccount(deps.db, accountScopedAuthority.accountId))
           .filter((workspace) =>
@@ -396,11 +470,13 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
     ];
     if (readableWorkspaceIds.length > 0) {
+      if (pageRequest) return await pageFrom({ kind: "ids", workspaceIds: readableWorkspaceIds });
       const workspaces = await Promise.all(
         readableWorkspaceIds.map((workspaceId) => requireWorkspace(deps.db, workspaceId)),
       );
       return c.json(workspaces.map((workspace) => Workspace.parse(workspace)));
     }
+    if (pageRequest) return await pageFrom({ kind: "subject", subjectId: context.subjectId });
     return c.json(
       (await listWorkspacesForSubject(deps.db, context.subjectId)).map((workspace) =>
         Workspace.parse(workspace),
@@ -2016,6 +2092,7 @@ async function workspaceModelPolicyResponse(
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
+    creditBilling: creditBillingActive(deps.settings),
   });
 }
 
@@ -2116,6 +2193,6 @@ function requireAccountPermission(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
 }

@@ -441,7 +441,10 @@ export function zipCrc32Update(initial: number, bytes: Uint8Array): number {
     }
   }
   let value = initial;
-  for (const byte of bytes) value = (crcTable[(value ^ byte) & 0xff] ?? 0) ^ (value >>> 8);
+  const table = crcTable;
+  for (let index = 0; index < bytes.length; index += 1) {
+    value = table[(value ^ bytes[index]!) & 0xff]! ^ (value >>> 8);
+  }
   return value >>> 0;
 }
 

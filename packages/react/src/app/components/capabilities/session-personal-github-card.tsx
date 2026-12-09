@@ -96,7 +96,14 @@ export function SessionPersonalGitHubCapabilityCard({
             ? "Opening GitHub…"
             : needsReconnect
               ? "Reconnect"
-              : "Connect your GitHub"
+              : "Connect"
+      }
+      actionAriaLabel={
+        connected || starting
+          ? undefined
+          : needsReconnect
+            ? "Reconnect your GitHub"
+            : "Connect your GitHub"
       }
       busy={starting}
       opensDialog={false}

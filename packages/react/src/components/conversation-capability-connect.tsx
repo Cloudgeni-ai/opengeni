@@ -73,6 +73,40 @@ export function isAgentCapabilityRequest(item: AuthNeededItem): boolean {
 }
 
 /**
+ * An agent's request to add a server by address (not a prepared setup). Once
+ * the server is in the workspace, the request is that server's connection card.
+ */
+export function isServerAddRequest(item: AuthNeededItem): boolean {
+  return (
+    !!item.setupRequest?.endpointUrl &&
+    !item.setupRequest.mcpSetup &&
+    item.authoritySource !== "host"
+  );
+}
+
+/** Server addresses match ignoring case and a trailing slash, as the API matches them. */
+function setupServerAddress(endpointUrl: string) {
+  return endpointUrl.trim().toLowerCase().replace(/\/+$/u, "");
+}
+
+/** The workspace's live entry for a server an agent asked to add, once added. */
+export function addedSetupServer(
+  catalog: Iterable<CapabilityCatalogItem>,
+  endpointUrl: string,
+): CapabilityCatalogItem | undefined {
+  const address = setupServerAddress(endpointUrl);
+  for (const entry of catalog)
+    if (
+      entry.kind === "mcp" &&
+      !!entry.endpointUrl &&
+      setupServerAddress(entry.endpointUrl) === address &&
+      !entry.stale
+    )
+      return entry;
+  return undefined;
+}
+
+/**
  * Decide how a stock conversation shows an agent's capability card. The
  * shared card handles OAuth MCP capabilities; it is offered only when this
  * person's own grant can finish every step it takes and the session proxy
@@ -90,9 +124,16 @@ export function inChatConnectDecision(
   support: InChatConnectSupport,
   chatConnections: boolean,
 ): InChatConnectDecision {
-  if (!chatConnections || !isAgentCapabilityRequest(item)) return { kind: "default" };
+  const serverAdd = isServerAddRequest(item);
+  if (!chatConnections || (!serverAdd && !isAgentCapabilityRequest(item)))
+    return { kind: "default" };
   if (support.status !== "ready") return { kind: "default" };
-  const requested = item.capability!;
+  // A server the agent asked to add that is added already: its own card.
+  const added = serverAdd
+    ? addedSetupServer(support.catalog.values(), item.setupRequest!.endpointUrl)
+    : undefined;
+  if (serverAdd && !added) return { kind: "default" };
+  const requested = added ? { id: added.id, name: item.setupRequest!.name } : item.capability!;
   const capability = support.catalog.get(requested.id);
   const setup = inChatCapabilitySetup(
     { permissions: [...support.permissions], permissionMode: support.permissionMode },

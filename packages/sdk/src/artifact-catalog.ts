@@ -1,3 +1,4 @@
+import type { EditableArtifactMaterializationFormat } from "./editable-artifact-resources";
 import type { RetainedArtifactReference } from "./types";
 
 export type ArtifactCatalogKind =
@@ -22,6 +23,11 @@ export type ArtifactCatalogItem = {
   visibility?: "private" | "workspace";
   /** Files and documents: the viewer owns it, so they can share or limit it. */
   ownedByViewer?: boolean;
+  /**
+   * Documents, spreadsheets and presentations: formats a download can produce
+   * on this server. Empty when it can't be downloaded; absent from older servers.
+   */
+  exportFormats?: EditableArtifactMaterializationFormat[];
   /** Present only when the viewer can read this session. */
   sourceSessionId?: string;
   versionId?: string;

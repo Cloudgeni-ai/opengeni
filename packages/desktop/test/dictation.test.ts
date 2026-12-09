@@ -248,8 +248,25 @@ describe("dictation", () => {
       startedAt: 1_000,
       level: 0.4,
       label: null,
+      warning: null,
       hold: false,
     });
+    // The page warns while the microphone sends no sound, and stops once it does.
+    h.dictation.report(h.target, {
+      dictationId: "d1",
+      phase: "recording",
+      startedAt: 1_000,
+      level: 0,
+      warning: "No sound from the microphone",
+    });
+    expect(h.last()).toMatchObject({ kind: "recording", warning: "No sound from the microphone" });
+    h.dictation.report(h.target, {
+      dictationId: "d1",
+      phase: "recording",
+      startedAt: 1_000,
+      level: 0.4,
+    });
+    expect(h.last()).toMatchObject({ kind: "recording", warning: null });
 
     tap(h.keys);
     expect(h.sent.at(-1)).toEqual({ kind: "stop", dictationId: "d1" });
@@ -1320,6 +1337,30 @@ describe("dictation platforms", () => {
     expect(
       parseDictationReport({ dictationId: "d1", phase: "recording", startedAt: 5, level: 3 }),
     ).toEqual({ dictationId: "d1", phase: "recording", startedAt: 5, level: 1 });
+    expect(
+      parseDictationReport({
+        dictationId: "d1",
+        phase: "recording",
+        startedAt: 5,
+        level: 0,
+        warning: "x".repeat(400),
+      }),
+    ).toEqual({
+      dictationId: "d1",
+      phase: "recording",
+      startedAt: 5,
+      level: 0,
+      warning: "x".repeat(300),
+    });
+    expect(
+      parseDictationReport({
+        dictationId: "d1",
+        phase: "recording",
+        startedAt: 5,
+        level: 0,
+        warning: 7,
+      }),
+    ).toEqual({ dictationId: "d1", phase: "recording", startedAt: 5, level: 0 });
     expect(parseDictationReport({ dictationId: "d1", phase: "done", text: 4 })).toBeNull();
     expect(parseDictationReport({ dictationId: "d1", phase: "failed", message: " " })).toEqual({
       dictationId: "d1",
@@ -1382,6 +1423,7 @@ describe("the dictation pill outlives its page", () => {
     startedAt: 1,
     level: null,
     label: null,
+    warning: null,
     hold: false,
   };
   const transcribing: DictationHudState = { kind: "transcribing", label: null };

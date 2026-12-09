@@ -8,39 +8,23 @@ import * as Crypto from "expo-crypto";
 import { Directory, File, Paths } from "expo-file-system";
 import { Alert, Platform, Share } from "react-native";
 import { newReplicaId } from "@/artifact-library";
-import { downloadFormat } from "@/artifacts";
+import { exportEditableArtifact, type ExportClient } from "@/artifact-export";
+import { downloadFilename, downloadFormat, isEditableKind } from "@/artifacts";
+import { onForgetArtifactPreviews } from "@/site-preview-store";
 
 /*
- * Download in the original format: a Site's page as HTML, an image or file as
+ * Download in the web's format: a Site's page as HTML, an image or file as
  * itself, a spreadsheet as XLSX (the web's exporter). iOS offers the share
  * sheet (Save to Files and the rest); Android asks for a folder to save into.
+ * Each download gets its own folder in the app's cache, removed once handed
+ * over; sign-out empties the downloads folder too.
  */
 
 export type DownloadClient = Pick<
   ChatClient<OpenGeniClient>,
-  | "getWorkspaceArtifactHtml"
-  | "createRetainedArtifactDownloadUrl"
-  | "getEditableArtifact"
-  | "pinEditableArtifactVersion"
-  | "createEditableArtifactMaterialization"
-  | "getEditableArtifactMaterialization"
-  | "downloadEditableArtifactMaterialization"
->;
-
-const EXPORT_DEADLINE_MS = 120_000;
-
-/** A file name from a title: no path characters, a sensible length, the extension once. */
-export function downloadFilename(title: string, extension: string): string {
-  const base = title
-    .replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, " ")
-    .replace(/^[\s.]+/u, "")
-    .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, 80);
-  const ext = extension.replace(/^\./u, "").toLowerCase();
-  if (!ext) return base || "download";
-  return base.toLowerCase().endsWith(`.${ext}`) ? base : `${base || "download"}.${ext}`;
-}
+  "getWorkspaceArtifactHtml" | "createRetainedArtifactDownloadUrl"
+> &
+  ExportClient;
 
 const MIME_EXTENSION: Record<string, string> = {
   "image/png": "png",
@@ -63,15 +47,45 @@ function extensionOf(name: string | undefined, file: RetainedArtifactReference):
   );
 }
 
-function cacheFile(name: string): File {
-  const folder = new Directory(Paths.cache, "opengeni-downloads");
-  if (!folder.exists) folder.create({ intermediates: true, idempotent: true });
-  const file = new File(folder, name);
-  if (file.exists) file.delete();
-  return file;
+const downloadFolder = () => new Directory(Paths.cache, "opengeni-downloads");
+
+onForgetArtifactPreviews(() => {
+  try {
+    const folder = downloadFolder();
+    if (folder.exists) folder.delete();
+  } catch {
+    // Best effort: the system clears its cache folder too.
+  }
+});
+
+/**
+ * Write the file into a cache folder of its own (so a cancelled download still
+ * finishing never touches the next one's file) and hand it to the system,
+ * unless the download was cancelled meanwhile. The folder is removed after,
+ * whether the hand-over happened or the write failed.
+ */
+async function hand(
+  name: string,
+  mimeType: string,
+  signal: AbortSignal | undefined,
+  write: (file: File) => File | Promise<File>,
+): Promise<void> {
+  const folder = new Directory(downloadFolder(), Crypto.randomUUID());
+  try {
+    folder.create({ intermediates: true, idempotent: true });
+    const file = await write(new File(folder, name));
+    if (signal?.aborted) return;
+    await handOver(file, mimeType);
+  } finally {
+    try {
+      if (folder.exists) folder.delete();
+    } catch {
+      // Best effort: the cache folder is emptied on sign-out.
+    }
+  }
 }
 
-async function hand(file: File, mimeType: string): Promise<void> {
+async function handOver(file: File, mimeType: string): Promise<void> {
   if (Platform.OS === "ios") {
     await Share.share({ url: file.uri });
     return;
@@ -88,63 +102,48 @@ async function hand(file: File, mimeType: string): Promise<void> {
   Alert.alert("Saved", file.name);
 }
 
-async function exportSpreadsheet(
-  client: DownloadClient,
-  workspaceId: string,
-  artifactId: string,
-): Promise<Uint8Array> {
-  const replicaId = newReplicaId();
-  await client.getEditableArtifact(workspaceId, artifactId, { replicaId });
-  const version = await client.pinEditableArtifactVersion(workspaceId, artifactId, {
-    replicaId,
-    idempotencyKey: Crypto.randomUUID(),
-    name: "XLSX download",
-  });
-  let job = await client.createEditableArtifactMaterialization(workspaceId, artifactId, {
-    replicaId,
-    idempotencyKey: Crypto.randomUUID(),
-    versionId: version.id,
-    format: "xlsx",
-  });
-  const deadline = Date.now() + EXPORT_DEADLINE_MS;
-  while (job.state === "pending" || job.state === "running") {
-    if (Date.now() >= deadline) throw new Error("Export is taking too long. Try again.");
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    job = await client.getEditableArtifactMaterialization(workspaceId, artifactId, job.id, {
-      replicaId,
-    });
-  }
-  if (job.state !== "succeeded" || !job.result) throw new Error("Couldn't export this workbook.");
-  const response = await client.downloadEditableArtifactMaterialization(
-    workspaceId,
-    artifactId,
-    job.id,
-    { replicaId },
-  );
-  return new Uint8Array(await response.arrayBuffer());
-}
-
-/** Download an artifact and hand it to the system. Throws with words to show. */
+/**
+ * Download an artifact and hand it to the system. Throws with words to show.
+ * Aborting `signal` (the screen closed, the account changed) stops it without
+ * a share sheet or folder picker appearing later.
+ */
 export async function downloadArtifact(
   client: DownloadClient,
   workspaceId: string,
-  item: Pick<ArtifactCatalogItem, "kind" | "id" | "title" | "versionId" | "file" | "filename">,
+  item: Pick<
+    ArtifactCatalogItem,
+    "kind" | "id" | "title" | "versionId" | "file" | "filename" | "exportFormats"
+  >,
+  signal?: AbortSignal,
 ): Promise<void> {
   const format = downloadFormat(item);
   if (format === "html") {
     const html = await client.getWorkspaceArtifactHtml(workspaceId, item.id, {
       versionId: item.versionId!,
     });
-    const file = cacheFile(downloadFilename(item.title, "html"));
-    file.write(html);
-    await hand(file, "text/html");
+    await hand(downloadFilename(item.title, "html"), "text/html", signal, (file) => {
+      file.write(html);
+      return file;
+    });
     return;
   }
-  if (format === "xlsx") {
-    const bytes = await exportSpreadsheet(client, workspaceId, item.id);
-    const file = cacheFile(downloadFilename(item.title, "xlsx"));
-    file.write(bytes);
-    await hand(file, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+  if (format && isEditableKind(item.kind)) {
+    const exported = await exportEditableArtifact(
+      client,
+      workspaceId,
+      { id: item.id, kind: item.kind },
+      { replicaId: newReplicaId(), newKey: () => Crypto.randomUUID() },
+      signal,
+    );
+    await hand(
+      downloadFilename(item.title, exported.extension),
+      exported.mimeType,
+      signal,
+      (file) => {
+        file.write(exported.bytes);
+        return file;
+      },
+    );
     return;
   }
   if (format === "original" && item.file) {
@@ -153,8 +152,9 @@ export async function downloadArtifact(
       item.filename ?? item.title,
       extensionOf(item.filename ?? undefined, item.file),
     );
-    const file = await File.downloadFileAsync(link.url, cacheFile(name), { idempotent: true });
-    await hand(file, item.file.contentType || "application/octet-stream");
+    await hand(name, item.file.contentType || "application/octet-stream", signal, (file) =>
+      File.downloadFileAsync(link.url, file, { idempotent: true }),
+    );
     return;
   }
   throw new Error("This artifact can't be downloaded.");

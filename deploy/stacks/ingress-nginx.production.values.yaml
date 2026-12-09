@@ -1,0 +1,47 @@
+# Production values for the upstream ingress-nginx chart (reviewed with chart
+# 4.15.1, https://kubernetes.github.io/ingress-nginx) on a cluster with at
+# least three nodes and a layer-4 cloud load balancer in front:
+#
+#   helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+#     --namespace ingress-nginx --create-namespace \
+#     -f ingress-nginx.production.values.yaml
+controller:
+  # One ready controller on each of three nodes, replaced one at a time.
+  replicaCount: 3
+  # Rendered as a PodDisruptionBudget (the chart creates it with replicas > 1).
+  maxUnavailable: 1
+  # A cluster autoscaler does not remove a node that runs an edge controller.
+  podAnnotations:
+    cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
+  extraArgs:
+    # On SIGTERM keep accepting new connections for 20 seconds before quitting.
+    # With externalTrafficPolicy Local, the cloud load balancer keeps sending
+    # new connections to a node for a few probe intervals after its controller
+    # starts terminating; with the upstream default of 0 those fail.
+    shutdown-grace-period: "20"
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Required anti-affinity leaves no node for a surge pod on three nodes.
+      maxSurge: 0
+      maxUnavailable: 1
+  affinity:
+    podAntiAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+              app.kubernetes.io/instance: ingress-nginx
+              app.kubernetes.io/component: controller
+          topologyKey: kubernetes.io/hostname
+  service:
+    # Keeps the client's source IP: with a layer-4 load balancer, nginx sees
+    # the real peer address. The load balancer health-checks each node and
+    # sends traffic only to nodes with a ready controller.
+    externalTrafficPolicy: Local
+  config:
+    # Ignore client-supplied X-Forwarded-For: nginx then passes exactly one
+    # entry, the TCP peer. Set these to "true" only when a trusted proxy (a
+    # CDN or layer-7 load balancer) sits in front and sets the header.
+    use-forwarded-headers: "false"
+    compute-full-forwarded-for: "false"

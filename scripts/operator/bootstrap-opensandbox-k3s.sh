@@ -57,6 +57,14 @@ for _ in $(seq 1 120); do
   sleep 2
 done
 /usr/local/bin/k3s kubectl get --raw=/readyz >/dev/null
+# The API answers before the node has registered, and waiting on no nodes
+# fails at once.
+for _ in $(seq 1 60); do
+  if [ -n "$(/usr/local/bin/k3s kubectl get nodes -o name 2>/dev/null)" ]; then
+    break
+  fi
+  sleep 2
+done
 /usr/local/bin/k3s kubectl wait node --all --for=condition=Ready --timeout=300s
 
 install -d -m 0750 /root/.kube

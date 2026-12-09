@@ -81,7 +81,8 @@ export function managedPasskeySignUpOffered(
     deps.settings.managedAuthPasskeySignUpEnabled &&
     deps.settings.managedAuthNewSignupsEnabled &&
     newSignupsOpen &&
-    deps.settings.allowedUserEmails === undefined
+    deps.settings.allowedUserEmails === undefined &&
+    !deps.settings.managedAuthSignUpMicrosoftOnly
   );
 }
 

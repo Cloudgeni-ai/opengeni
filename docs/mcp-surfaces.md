@@ -33,6 +33,15 @@ authorization still run first; unsupported protocol-version headers return 400.
 POST initialization, notifications, tool calls and client-abort handling are
 unchanged. No MCP session ID is issued or required by this stateless endpoint.
 
+A rolling deploy runs newer turn workers beside older API pods, so an older API
+may verify a first-party delegated token signed by a newer worker. After the
+signature check the verifier drops only the tool names and permissions its own
+build doesn't know (they grant or list nothing there) instead of refusing the
+whole token with `401 credential_invalid`. A signed tool list stays a list, even
+if it ends up empty. A token left with no known permission is still refused, and
+every other claim is checked strictly. Minting, session create and the shared
+schema still reject unknown names.
+
 Unexpected API 5xx responses emit a content-free error log with the method,
 route pattern and response correlation ID. Thrown failures also retain a closed
 cause kind and diagnostic ID; the existing opt-in protected diagnostics sink
@@ -226,7 +235,9 @@ connection's access setting; none adds authority.
   limit (about 60 an hour) is per server address and shared by everyone on
   it, so folders past that are listed as skipped (sync a folder URL, or
   upload). Private repositories are synced with `upload` from a local
-  checkout; self-hosted servers need outbound access to `api.github.com`.
+  checkout; self-hosted servers need outbound access to `api.github.com`,
+  and one that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` refuses
+  `direction: "repository"` and says to upload instead.
 - **Rate limits.** Each connection (or personal key) may make 120 calls in a
   burst refilling at 2 per second, and 20 `delegate` calls refilling at one
   per 30 seconds (chats started through the generic action tools count only
@@ -1063,9 +1074,9 @@ programmatic callers receive the complete result shape. See
 [model-visible discovery results](knowledge.md#model-visible-discovery-results).
 The retired Memory and reviewed-claim tools are not registered for new work.
 
-First-party Opengeni MCP company-profile tools (separate organization policy):
-
-- `company_profile_propose` / `company_profile_confirm` - explicit organization-identity administration for an exact agent attempt whose live turn was initiated by an organization owner or admin. The separate owner/admin-managed organization policy (set on Settings > Agent learning) defaults to Review first (`suggest`): Off creates nothing, Review first stages one inactive immutable identity/mission revision and returns the exact `request_human_input` payload for `confirm`, and Automatic activates the proposal immediately through the existing compare-and-swap lifecycle and returns `status=activated`. Every mode retains exact live owner/admin admission and immutable receipts; this policy is independent of workspace Learning mode (see [`company-profile.md`](company-profile.md)).
+The retired company-profile tools (`company_profile_propose`,
+`company_profile_confirm`) are not registered; the organization identity no
+longer reaches prompts (see [`company-profile.md`](company-profile.md)).
 
 First-party Opengeni MCP session monitoring tools (`sessions:read`):
 

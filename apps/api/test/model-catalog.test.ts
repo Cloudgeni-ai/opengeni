@@ -420,7 +420,7 @@ describe("workspace model catalog availability", () => {
   });
 
   test("credits turned off reports credits_disabled only when credits are the sole blocker", () => {
-    const settings = testSettings({ codexSubscriptionEnabled: false });
+    const settings = testSettings({ codexSubscriptionEnabled: false, usageLimitsMode: "managed" });
     const find = (policy: Parameters<typeof buildWorkspaceModelCatalog>[0]["policy"]) =>
       buildWorkspaceModelCatalog({ settings, policy, codexSubscriptionActive: false }).models;
     const creditModel = find(null).find((candidate) => candidate.cost === "credits")!;
@@ -450,6 +450,16 @@ describe("workspace model catalog availability", () => {
       allowCreditModels: false,
     }).find((candidate) => candidate.id === creditModel.id)!;
     expect(alsoBlocked.availability.reason).toBe("policy_blocked");
+
+    // A deployment that bills no credits ignores the switch.
+    const unbilled = buildWorkspaceModelCatalog({
+      settings: { ...settings, usageLimitsMode: "none", billingMode: "disabled" },
+      policy: { allowedProviders: null, allowedModels: null, allowCreditModels: false },
+      codexSubscriptionActive: false,
+    }).models.find((candidate) => candidate.id === creditModel.id)!;
+    expect(unbilled.cost).toBe("credits");
+    expect(unbilled.policyAllowed).toBe(true);
+    expect(unbilled.availability.reason).not.toBe("credits_disabled");
   });
 
   test("XAI Grok availability requires fresh successful health evidence", () => {

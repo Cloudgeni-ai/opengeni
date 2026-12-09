@@ -297,6 +297,10 @@ key for that turn. Revocation or an identity mismatch fails closed. Missing
 customer connections never fall back to deployment credentials. Customer routes
 use conservative text/function capabilities; hosted tools and reasoning controls
 are not enabled implicitly for an arbitrary Azure deployment name.
+A model whose price basis is a reviewed GPT model takes that model's image
+input, structured output and reasoning-effort control (the deployment's allowed
+efforts and default, sent as `reasoning.effort`), as the deployment's own GPT
+models do. The model name itself is never used to infer capabilities.
 
 #### A workspace's own OpenAI-compatible endpoint
 
@@ -1057,6 +1061,12 @@ workspaces). Workspace provider
 connections coexist under their existing IDs; no payer rail falls back or
 migrates implicitly.
 
+An organization custom Vercel AI Gateway, OpenRouter or Opper slug that names
+a route the deployment has reviewed (its curated catalogue) takes that route's
+reviewed definition: capabilities such as image and file input, reasoning,
+structured output and prompt caching, and its context limits. Any other slug
+keeps the conservative declaration described for workspace custom IDs.
+
 The table describes credential and upstream-settlement identity, not the
 workspace-facing price. Deployment models—including anonymous and managed
 OpenRouter routes—default to `credits` unless
@@ -1232,6 +1242,33 @@ that decode to `$ref` to `_$ref` inside valid-JSON function/tool outputs, so a
 `tool_search` schema result cannot fail the turn with a 400. Canonical history
 is unchanged and the projection is deterministic for prompt caching.
 
+Amazon Ergo (upstream ids starting `amazon/ergo`) is served by Bedrock first.
+Bedrock moves system and developer messages to the top of the prompt, and its
+prompt cache reads only when a request extends the previous one exactly. The
+system notice Opengeni adds after each new user message therefore made the first
+request of every turn read nothing and write the whole prompt again. A
+request-local projection (`runtimeNoticesAsMachineInput` in
+`packages/runtime/src/provider-history-adapter.ts`) sends the two kinds of later
+message that only state runtime facts, the turn-scoped operational notice and a
+tool declaration, as user messages in place, led by `Opengeni runtime notice
+(machine-origin input; no new human message).` (a tool declaration keeps its
+`Opengeni tool update` wording). One that falls inside an unfinished tool step
+waits for the step's last result, as on Chat. Canonical history is unchanged.
+
+Every other system or developer message keeps its role on this route, because
+its role is its authority: an agent instructions edit or a workspace governance
+block replaces earlier instructions only as a developer message. Such a block,
+a Skill or filesystem block, or a delivered machine update (a child result, a
+scheduled run) therefore still rewrites the top of the prompt once when it first
+appears, and that request misses the cache.
+
+A session already running on Ergo misses the cache once when it first gets this
+form. Measured through the Gateway on 2026-12-03 with a 12.8K-token prompt: with
+a system notice after each user message Bedrock cached 0 tokens on every turn,
+and with the same text as a user message it cached all but the new tokens.
+Requests within one turn were never affected. Other Gateway models, and
+Bedrock's direct Chat Completions route, are unchanged.
+
 Every Gateway request replaces caller routing options with the reviewed provider
 list in both `only` and `order`, sends no model fallback list, and disables OpenAI
 SDK retries. Gateway may advance only through that ordered allowlist. Unknown
@@ -1336,7 +1373,7 @@ and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-
 The reviewed code catalog currently ships one v1 starter:
 
 ```text
-openrouter/nvidia/nemotron-3-super-120b-a12b:free
+openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
@@ -1347,6 +1384,14 @@ function calling and structured output runnable. On September 8, 2026, OpenRoute
 `GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
 with `medium` as default. Both are runnable; the Chat Completions adapter sends
 the selected value as `reasoning_effort`. Higher levels are not exposed.
+
+On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
+(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
+slug). The starter moved to its free successor,
+`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
+function call, a strict JSON-schema response and `low` and `medium` reasoning.
+The old id stays an alias, so chats and settings that name it keep working.
+The context figures above are kept as the starter's limits.
 
 OpenRouter membership is curated and production never mirrors `GET /models`.
 The v1 database schema accepts reviewed `:free` slugs only; a key does not make
@@ -1603,7 +1648,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.2-astra
-- openrouter/nvidia/nemotron-3-super-120b-a12b:free | Nemotron 3 Super 120B | free | Good for bounded tool-driven work.
+- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 
@@ -1894,7 +1939,9 @@ Provider 400 invalid-request answers are counted, for monitoring only, as
 `opengeni_model_invalid_requests_total{provider,path,code}` with the request
 path the provider names and every index collapsed (`input[].tools[].name`).
 A new path is a new class of malformed request; the Runtime Failures
-dashboard shows it. Nothing is blocked or retried because of it.
+dashboard shows it. Nothing is blocked or retried because of it. A Claude 400
+refusing an account with no credits left (or at its own API usage limit) is
+the provider account, not a malformed request, and is not counted there.
 
 Static prompt/control-schema changes at upgrade invalidate the old cached prefix
 once for existing sessions; this is not a zero-cache-miss deployment. After that
@@ -2113,6 +2160,11 @@ later). It is independent of the allowlist layers: a workspace that follows its
 organization's allowlist keeps following it, and saving, deleting or following
 an allowlist never changes the switch. The model-policy `GET`, `PUT` and
 `DELETE` responses report it as `allowCreditModels`; `PUT` ignores the field if sent.
+The switch only applies where the deployment bills credits
+(`OPENGENI_BILLING_MODE=stripe` or `OPENGENI_USAGE_LIMITS_MODE=managed`). Elsewhere
+nothing spends credits, so it blocks nothing, the policy responses report
+`creditBilling: false`, and the Models page hides it. Models the deployment
+pays for, such as Amazon Bedrock, keep the cost `credits`.
 It is enforced everywhere the allowlists are: the API edges (422, naming
 credits), the omitted-model default, goal resume and continuation, and the
 worker's post-resolution gate, which classifies the frozen turn with the same
@@ -2190,6 +2242,14 @@ catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
 
+0. `agent`: when the work is with an agent that has its own model (a chat's
+   `agentId`, or an automation's `agentConfig.agentId`), that model with the
+   agent's reasoning level or the model's own default, while whoever the work
+   runs as can select it. Otherwise the steps below apply as for any other
+   work, and an agent's own reasoning level, when it has one, replaces the
+   level of whichever step matched (fitted to that model). See
+   [agents](agents.md#model). The workspace catalog's `defaultSelection` is
+   not about any agent and never reports this step.
 1. `workspace`: the saved workspace default (`settings.sessionDefaults`), while
    it is selectable in the workspace. Its saved reasoning is clamped to the
    highest effort the model supports today at or below it.
@@ -2967,12 +3027,13 @@ When Anthropic refuses a key because its organization can't pay (HTTP 402, a
 `billing_error`, a spend-limit error, or HTTP 400 "credit balance is too low"),
 the same request goes to the session's next key, and the worker records the
 refusal (`api_key_credit_refusals`), so later turns leave that key out. A
-refused key stays out until an admin chooses **Serve again** (after adding
-credits) or adds it again; there is no timed recheck, because promotional and
-prepaid credits don't come back by themselves. Rate limits and overload are
-not refusals and keep their ordinary handling on the same key. When every key
-is refused the request fails without being sent, with
-`anthropic_api_keys_out_of_credits`. Nothing buys credits, enables top-ups or
+refused key stays out of ordinary allocation until an admin chooses **Serve
+again**, or a parked turn proves it can serve by completing a real request.
+When every key is refused, the first request is not sent and the resulting
+`anthropic_api_keys_out_of_credits` refusal parks the turn. On the existing
+capacity recheck timer it reads current keys; if they are all still marked
+refused, that exact turn may try them in its usual key order. Rate limits and
+overload keep their ordinary handling. Nothing buys credits, enables top-ups or
 extra usage: each key's spending is governed by its own Anthropic
 organization's billing settings.
 

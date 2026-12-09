@@ -220,6 +220,44 @@ describe("DesktopDictationHost", () => {
     expect(app.last("d1")).toEqual({ dictationId: "d1", phase: "done", text: "second try" });
   });
 
+  test("a dictation with no words in it ends with nothing to type", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    server.heard = "";
+    await mountHost(app, server);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await app.send({ kind: "stop", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("done"));
+    expect(app.last("d1")).toEqual({ dictationId: "d1", phase: "done", text: "" });
+  });
+
+  test("a microphone that sends no sound is warned about, then named in the failure", async () => {
+    const app = fakeApp();
+    const server = new FakeServer();
+    server.heard = "";
+    const { recorders } = await mountHost(app, server);
+    await app.send({ kind: "start", dictationId: "d1", profileId: "default", language: null });
+    await waitFor(() => app.phases("d1").includes("recording"));
+    await act(async () => {
+      recorders[0]!.silence(true, "Headset Microphone");
+      await settle();
+    });
+    await waitFor(() => app.last("d1")?.phase === "recording" && "warning" in app.last("d1")!);
+    expect(app.last("d1")).toMatchObject({
+      phase: "recording",
+      warning: "No sound from Headset Microphone",
+    });
+    await app.send({ kind: "stop", dictationId: "d1" });
+    await waitFor(() => app.phases("d1").includes("failed"));
+    expect(app.last("d1")).toEqual({
+      dictationId: "d1",
+      phase: "failed",
+      message: "No sound came from Headset Microphone. Try again.",
+      retryable: false,
+    });
+  });
+
   test("a speech service out of credit says so, not that dictation couldn't start", async () => {
     const app = fakeApp();
     const server = new FakeServer();

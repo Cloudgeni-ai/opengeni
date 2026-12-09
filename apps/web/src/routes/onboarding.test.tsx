@@ -3286,8 +3286,8 @@ describe("onboarding leads with Pro where plans are sold", () => {
       expect(container.querySelector("h1")!.textContent).toBe("Start with Pro");
       const offer = container.querySelector("[data-testid=onboarding-plan-offer]")!;
       expect(offer.textContent).toContain("$20");
-      expect(offer.textContent).toContain("$100 in credit every month");
-      expect(offer.textContent).toContain("Use your own AI subscriptions, no fee");
+      expect(offer.textContent).toContain("$100 credit every month");
+      expect(offer.textContent).toContain("Your own AI subscriptions, no fee");
       expect(offer.textContent).toContain("5 seats");
       const getPro = Array.from(offer.querySelectorAll("button")).find(
         (button) => button.textContent?.trim() === "Get Pro",

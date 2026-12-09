@@ -232,8 +232,9 @@ describe("compiled CSS contract", () => {
     // src/app with its token bridge: ~475 KB; the plain connect, This computer
     // and capability-card stylesheets its components import: ~573 KB; ordinary
     // feature growth since then, with main within a few hundred bytes of the
-    // old limit so any styled fix tripped it: ~600 KB).
-    expect(Buffer.byteLength(compiled)).toBeLessThan(680_000);
+    // old limit so any styled fix tripped it: ~600 KB; the shared Inbox count
+    // pill for app sidebar badges, with main ~100 bytes under 680 KB: ~680 KB).
+    expect(Buffer.byteLength(compiled)).toBeLessThan(690_000);
   });
 
   test("never treats a root named inside :not() as scoping a host-page rule", () => {

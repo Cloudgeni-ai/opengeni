@@ -132,6 +132,87 @@ export function receivePackRejection(
   return Buffer.concat(parts);
 }
 
+/** How much earlier response text a match may span across packets. */
+const RECEIVE_PACK_HINT_SCAN_TAIL_CHARS = 1024;
+
+/**
+ * Pass a receive-pack response through unchanged and, when its text matches
+ * `pattern`, add `message()` as `remote:` lines just before its end. Only a
+ * side-band response can carry such lines; anything else, or a body that
+ * stops looking like pkt-lines, passes through untouched. `pattern` must not
+ * be global or sticky.
+ */
+export function withReceivePackHint(
+  body: ReadableStream<Uint8Array>,
+  pattern: RegExp,
+  message: () => string | null,
+): ReadableStream<Uint8Array> {
+  let pending: Buffer = Buffer.alloc(0);
+  let passThrough = false;
+  let sideBand: boolean | null = null;
+  let matched = false;
+  let hinted = false;
+  const tails = new Map<number, string>();
+  const scan = (band: number, payload: Uint8Array) => {
+    if (matched) return;
+    const text = (tails.get(band) ?? "") + Buffer.from(payload).toString("latin1");
+    if (pattern.test(text)) matched = true;
+    else tails.set(band, text.slice(-RECEIVE_PACK_HINT_SCAN_TAIL_CHARS));
+  };
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (passThrough) {
+          controller.enqueue(chunk);
+          return;
+        }
+        pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
+        while (pending.length >= 4) {
+          const header = pending.subarray(0, 4).toString("latin1");
+          const length = /^[0-9a-fA-F]{4}$/u.test(header) ? Number.parseInt(header, 16) : -1;
+          if (length === 0) {
+            // The end of a side-band response: the hint goes just before it.
+            if (matched && sideBand && !hinted) {
+              hinted = true;
+              const text = message();
+              if (text) {
+                for (const line of text.split("\n")) {
+                  controller.enqueue(
+                    pktLine(Buffer.concat([Buffer.from([2]), Buffer.from(`${line}\n`, "utf8")])),
+                  );
+                }
+              }
+            }
+            controller.enqueue(pending.subarray(0, 4));
+            pending = pending.subarray(4);
+            continue;
+          }
+          if (length < 4) {
+            passThrough = true;
+            break;
+          }
+          if (pending.length < length) break;
+          const payload = pending.subarray(4, length);
+          // Decided by the first packet with a payload.
+          if (sideBand === null && payload.length > 0)
+            sideBand = payload[0] === 1 || payload[0] === 2 || payload[0] === 3;
+          if (sideBand) scan(payload[0]!, payload.subarray(1));
+          else scan(0, payload);
+          controller.enqueue(pending.subarray(0, length));
+          pending = pending.subarray(length);
+        }
+        if (passThrough && pending.length > 0) {
+          controller.enqueue(pending);
+          pending = Buffer.alloc(0);
+        }
+      },
+      flush(controller) {
+        if (pending.length > 0) controller.enqueue(pending);
+      },
+    }),
+  );
+}
+
 /**
  * Commit objects in a pack and their parents. Deltified commits are
  * resolved when their base is in the pack; a commit whose base is not (a

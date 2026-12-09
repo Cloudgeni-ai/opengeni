@@ -472,13 +472,14 @@ export interface SelfhostedSessionDeps {
    * worker turn passes to `runtime.buildAgent`'s `sandboxEnvironment` (and that the
    * agent's TARGET manifest, `buildManifest`, carries). The SDK injects this
    * selfhosted session NON-OWNED and applies the agent's manifest as a provided-
-   * session delta; `validateNoEnvironmentDelta` throws "Live sandbox sessions cannot
-   * change manifest environment variables" on ANY env mismatch. So `state.manifest`'s
-   * `environment` MUST EQUAL the turn's environment for the delta to be empty. The
+   * session delta. `state.manifest`'s `environment` equals the turn's environment
+   * so the agent's manifest describes this session; the SDK no longer refuses a
+   * run over an environment difference (Opengeni's agents-core patch keeps the
+   * live session's). The
    * selfhosted exec routes over NATS and does NOT consume this env (the machine
    * owns its own shell and credentials). The manifest carries the full env only
-   * for provided-session parity. Omitted → `{}` (the negotiation-only
-   * / test path, which never applies a turn manifest, so there is no delta).
+   * for that parity. Omitted → `{}` (the negotiation-only / test path, which
+   * never applies a turn manifest).
    */
   environment?: Record<string, string>;
   /**
@@ -674,6 +675,11 @@ export class SelfhostedSession {
    * durability hook; never retarget an already-admitted operation on reconnect. */
   private readonly opStreamClients = new Map<string, OpStreamExecClient>();
   private readonly inFlightOpStreamClients = new Map<string, OpStreamExecClient>();
+  /** Each command of this session from its op id's mint until it settles. A
+   *  cancel aborts its entry: admission (which may wait for a box's recovery)
+   *  ends at once, and no later admission of it, after a start that reached
+   *  no agent, is made. */
+  private readonly commandsStopping = new Map<string, AbortController>();
   private readonly inFlightOpStreamOutput = new Map<
     string,
     { stdout: string[]; stderr: string[]; completed?: RemoteOperationObservation }
@@ -824,11 +830,11 @@ export class SelfhostedSession {
     // is no virtual /workspace alias and no path translation layer. `environment`
     // is the run's declared
     // sandbox environment — the SAME object the worker turn threads into the agent's
-    // TARGET manifest — so the SDK's per-turn provided-session delta
-    // (validateNoEnvironmentDelta) finds NO mismatch. `entries: {}` because the
+    // TARGET manifest — so the agent's manifest describes this session (the SDK no
+    // longer refuses a run over an environment difference). `entries: {}` because the
     // selfhosted machine already owns its filesystem (no SDK materialization; exec
     // routes over NATS). Omitted env (the negotiation-only / test path) defaults to
-    // `{}` — no turn manifest is applied there, so there is no delta to validate.
+    // `{}` — no turn manifest is applied there.
     this.state = {
       agentId: deps.agentId,
       instanceId: deps.agentId,
@@ -1328,6 +1334,22 @@ export class SelfhostedSession {
     // Mint once before local preflight so a proven refusal can settle exactly
     // this command's turn registration, including SDK-rendered error paths.
     const opId = nextDurableOpId() ?? `anon_${crypto.randomUUID()}`;
+    const stopping = new AbortController();
+    this.commandsStopping.set(opId, stopping);
+    try {
+      return await this.execAdmitted(args, allowBackground, stdin, opId, stopping.signal);
+    } finally {
+      if (this.commandsStopping.get(opId) === stopping) this.commandsStopping.delete(opId);
+    }
+  }
+
+  private async execAdmitted(
+    args: SelfhostedExecArgs,
+    allowBackground: boolean,
+    stdin: Uint8Array,
+    opId: string,
+    stopped: AbortSignal,
+  ): Promise<SelfhostedExecResult> {
     let admission: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>;
     let execReq: ExecRequest;
     let opStreamClient: OpStreamExecClient | undefined;
@@ -1347,9 +1369,15 @@ export class SelfhostedSession {
     for (let readmissions = 0; ; readmissions += 1) {
       let executionTimeoutMs = 0;
       try {
+        // Stopped before this (re-)admission: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
         // Admission is the only mutable-policy read. Everything below retains
         // its exact connection/capability/policy snapshot through completion.
-        admission = await beforeExecDeadline(this.admitCommand(), deadlineAt, expired);
+        admission = await beforeExecDeadline(
+          untilStopped(this.admitCommand(), stopped),
+          deadlineAt,
+          expired,
+        );
         const requestedShell = args.shell?.trim();
         // Secret references (design §10.3, connected machines): splice in the
         // machine's dialect and deliver the values natively in ExecRequest.env.
@@ -1400,11 +1428,14 @@ export class SelfhostedSession {
         };
         opStreamClient = this.opStreamClientFor(admission);
         if (!opStreamClient) throw execRequiresOpStream();
+        // Stopped while it was still being admitted: never started.
+        if (stopped.aborted) throw commandCancelledBeforeStart();
       } catch (error) {
         // This region has issued no command RPC and registered no live consumer.
-        // This local fact, not the error's code/shape, proves non-dispatch.
+        // This local fact, not the error's code/shape, proves non-dispatch,
+        // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
-        throw error;
+        throw neverSentBeforeDispatch(error);
       }
       try {
         return await this.execViaOpStream(
@@ -1541,6 +1572,8 @@ export class SelfhostedSession {
       },
       cancelExecCommand: async (requestedOpId) => {
         if (requestedOpId !== opId) return false;
+        // Never admitted again after this, should this start prove never sent.
+        this.commandsStopping.get(opId)?.abort();
         await client.cancel(opId);
         return true;
       },
@@ -1945,7 +1978,11 @@ export class SelfhostedSession {
    * deadline rather than claiming the machine is quiescent.
    */
   async cancelExecCommand(opId: string): Promise<boolean> {
-    const client = this.inFlightOpStreamClients.get(opId) ?? this.defaultOpStreamClient;
+    // A command still being admitted, or one whose start may yet reach no
+    // agent and be admitted again, is never started after this.
+    this.commandsStopping.get(opId)?.abort();
+    const inFlight = this.inFlightOpStreamClients.get(opId);
+    const client = inFlight ?? this.defaultOpStreamClient;
     if (!client) return false;
     await client.cancel(opId);
     return true;
@@ -2918,8 +2955,8 @@ export class SelfhostedSandboxClient {
     settleBackgroundCommand?: SelfhostedSessionDeps["settleBackgroundCommand"];
     captureBackgroundCommandOutput?: SelfhostedSessionDeps["captureBackgroundCommandOutput"];
     /** The run's declared sandbox environment, threaded into every bound session's
-     *  `state.manifest.environment` so the SDK's per-turn manifest-env delta is
-     *  empty (validateNoEnvironmentDelta). See SelfhostedSessionDeps.environment.
+     *  `state.manifest.environment` so the agent's manifest describes the bound
+     *  session. See SelfhostedSessionDeps.environment.
      *  Omitted → `{}` (the negotiation-only path; no turn manifest is applied). */
     environment?: Record<string, string>;
     /** Attempt-local child-process environment; never persisted or manifested. */
@@ -3265,6 +3302,38 @@ function execResultToChannelA(res: ExecResponse, execDeadlineMs: number): Selfho
   };
 }
 
+/** The same refusal the runner's tombstone gives (`OpTombstonedError`), for a
+ *  command cancelled before any agent was sent its start: the agent the
+ *  cancel reached may not be the one it would have started on. */
+function commandCancelledBeforeStart(): SelfhostedControlError {
+  return new SelfhostedControlError({
+    message: "The command was cancelled before the machine admitted it.",
+    code: ErrorCode.ERROR_CODE_TIMEOUT,
+    reason: null,
+    retryable: false,
+    detail: { cancelled: "true" },
+  });
+}
+
+/** `work`, unless the command is stopped first. */
+async function untilStopped<T>(work: Promise<T>, stopped: AbortSignal): Promise<T> {
+  if (stopped.aborted) {
+    void work.catch(() => {});
+    throw commandCancelledBeforeStart();
+  }
+  let onAbort: (() => void) | undefined;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(commandCancelledBeforeStart());
+    stopped.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, abort]);
+  } finally {
+    if (onAbort) stopped.removeEventListener("abort", onAbort);
+    void work.catch(() => {});
+  }
+}
+
 function execRequiresOpStream(cause?: OpStreamUnavailableError): SelfhostedControlError {
   const runnerUpgrade = cause?.unavailableKind === "runner" || cause === undefined;
   return new SelfhostedControlError({
@@ -3329,6 +3398,35 @@ function mediaTypeFromPath(path: string): string | undefined {
   if (p.endsWith(".tif") || p.endsWith(".tiff")) return "image/tiff";
   if (p.endsWith(".svg") || p.endsWith(".svgz")) return "image/svg+xml";
   return undefined;
+}
+
+/** A command's failure before its start was sent anywhere (its admission
+ *  timed out waiting for the box's agent, its deadline passed): it says the
+ *  command never reached the machine. Stop keeps the runner's tombstone
+ *  shape, which does not. */
+function neverSentBeforeDispatch(error: unknown): unknown {
+  if (
+    !(error instanceof SelfhostedControlError) ||
+    error.neverSent ||
+    error.detail.cancelled === "true"
+  ) {
+    return error;
+  }
+  return new SelfhostedControlError({
+    message: error.message,
+    code: error.code,
+    reason: error.reason,
+    retryable: error.retryable,
+    fenced: error.fenced,
+    draining: error.draining,
+    agentOffline: error.agentOffline,
+    osNotFound: error.osNotFound,
+    payloadTooLarge: error.payloadTooLarge,
+    neverSent: true,
+    connectionReplaced: error.connectionReplaced,
+    controlRequestId: error.controlRequestId,
+    detail: error.detail,
+  });
 }
 
 /** The same error with `extra` added to its detail. */

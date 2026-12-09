@@ -9,7 +9,7 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
       logs.push({ message, attributes }),
   };
   await repairMissedSessionWorkflowWakes(
-    { db: {} as Database, observability: observability as never },
+    { db: {} as Database, observability: observability as never, settings: {} as never },
     100,
     {
       repairPendingChildTerminalResultWakes: async () => ({
@@ -21,6 +21,7 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
       repairMissingQuiescenceReceiptWakes: async () => ({
         examined: 3,
         registered: 1,
+        stopped: 0,
         failed: 2,
         failures: [
           { errorName: "DrizzleQueryError", sqlState: "40P01", sqlStateClass: "40" },

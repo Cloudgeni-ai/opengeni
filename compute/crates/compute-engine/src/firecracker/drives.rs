@@ -15,9 +15,18 @@ use crate::spec::{Drive, VmSpec};
 /// `/drives/{id}` for a fresh boot, with the drive's file at `path` as the
 /// VMM sees it.
 ///
-/// No `cache_type`: Firecracker's default, `Unsafe`, offers the guest no
-/// flush, so the VMM syncs a drive only while it takes a snapshot. Callers
-/// that check a disk for lost writes around each snapshot rely on that.
+/// A writable drive is `Writeback`: the guest sees a disk with a volatile
+/// write cache and sends it flushes (each `fsync`, each journal commit),
+/// which the VMM answers by syncing the drive's file, so what the guest
+/// made durable survives its host losing power (ADR 47). Firecracker's
+/// default, `Unsafe`, which a read-only drive keeps, offers no flush: a
+/// guest's `fsync` ends in the host's page cache. A scratch drive keeps it
+/// too (ADR 48): nothing on it needs to survive its host losing power, and
+/// work that syncs often, such as an image build syncing each layer, would
+/// otherwise wait for the host's disk on every sync. The host's check for
+/// lost writes around a snapshot syncs through an open file description
+/// of its own, and the kernel reports a writeback error to every
+/// description open before it, so the VMM's own syncs take none from it.
 ///
 /// A writable drive takes the guest's discards (the default `Sync` engine
 /// punches a hole in the file for each), so the host gets back what the
@@ -34,6 +43,7 @@ pub(super) fn drive_config(drive: &Drive, path: &Path) -> Value {
         "path_on_host": path,
         "is_root_device": drive.root,
         "is_read_only": drive.read_only,
+        "cache_type": if drive.read_only || drive.scratch { "Unsafe" } else { "Writeback" },
         "discard": !drive.read_only,
     })
 }
@@ -102,6 +112,7 @@ mod tests {
             path: PathBuf::from("/srv/vm/disk"),
             root: true,
             read_only,
+            scratch: false,
         };
         assert_eq!(
             grown(&drive(false), Path::new("/disk")),

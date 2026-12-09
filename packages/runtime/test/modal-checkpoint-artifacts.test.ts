@@ -1,12 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   deleteModalCheckpointSnapshot,
   inspectModalSandboxLifecycle,
+  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+  MODAL_TURN_BINDING_FAILURE_CACHE_MS,
+  ModalCheckpointBindingFencedError,
+  __resetModalTurnProviderBindingsForTest,
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForLiveSandbox,
   resolveModalCheckpointProviderBindingForSession,
+  resolveModalTurnProviderBinding,
 } from "../src/sandbox/providers/modal";
 
 function fakeModalClient(input?: {
@@ -189,9 +194,24 @@ describe("Modal checkpoint provider binding", () => {
 
     await expect(
       deleteModalCheckpointSnapshot(settings, staleBindingKey, "im-123", fake.factory),
-    ).rejects.toThrow("configured credential workspace changed");
+    ).rejects.toBeInstanceOf(ModalCheckpointBindingFencedError);
     expect(fake.deleted).toEqual([]);
     expect(fake.isClosed()).toBe(true);
+  });
+
+  test("the fence refusal is exactly the text the checkpoint settle routine stops retrying", async () => {
+    // Migration 1934 matches this message, also from binaries that predate
+    // the error class; changing it would bring back endless fenced retries.
+    expect(new ModalCheckpointBindingFencedError().message).toBe(
+      MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+    );
+    expect(MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE).toBe(
+      "Modal checkpoint deletion refused because the configured credential workspace changed",
+    );
+    const migration = await Bun.file(
+      new URL("../../db/drizzle/1934_checkpoint_delete_fenced.sql", import.meta.url),
+    ).text();
+    expect(migration).toContain(`'${MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE}'`);
   });
 
   test("treats provider NotFound as idempotent deletion success", async () => {
@@ -282,5 +302,147 @@ describe("Modal checkpoint provider binding", () => {
       inspectModalSandboxLifecycle(settings, "sb-missing", null, missing.factory),
     ).resolves.toEqual({ status: "not_found", ...providerBinding });
     expect(missing.isClosed()).toBe(true);
+  });
+});
+
+describe("Modal turn provider binding", () => {
+  beforeEach(() => __resetModalTurnProviderBindingsForTest());
+
+  function countingFactory(fake: ReturnType<typeof fakeModalClient>) {
+    let created = 0;
+    return {
+      created: () => created,
+      factory: async () => {
+        created += 1;
+        return fake.client as never;
+      },
+    };
+  }
+
+  test("resolves once per process and credential, including concurrent turns", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const settings = testSettings({
+      modalTokenId: "token-id",
+      modalTokenSecret: "token-secret",
+      modalEnvironment: "main",
+    });
+
+    const concurrent = await Promise.all([
+      resolveModalTurnProviderBinding(settings, counter.factory),
+      resolveModalTurnProviderBinding(settings, counter.factory),
+    ]);
+    const later = await resolveModalTurnProviderBinding(settings, counter.factory);
+
+    expect(counter.created()).toBe(1);
+    expect(fake.isClosed()).toBe(true);
+    expect(concurrent[0]).toEqual(later);
+    expect(concurrent[1]).toEqual(later);
+    expect(later.binding).toMatchObject({ workspaceName: "workspace-a", environment: "main" });
+  });
+
+  test("asks again for another credential or environment", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const base = { modalTokenId: "token-id", modalTokenSecret: "token-secret" };
+
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalEnvironment: "main" }),
+      counter.factory,
+    );
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalEnvironment: "staging" }),
+      counter.factory,
+    );
+    await resolveModalTurnProviderBinding(
+      testSettings({ ...base, modalTokenSecret: "rotated-secret", modalEnvironment: "main" }),
+      counter.factory,
+    );
+
+    expect(counter.created()).toBe(3);
+  });
+
+  test("remembers a failed lookup briefly, then asks again", async () => {
+    const failing = countingFactory(fakeModalClient({ identityError: new Error("unavailable") }));
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    let clock = 1_000_000;
+    const now = () => clock;
+
+    await expect(resolveModalTurnProviderBinding(settings, failing.factory, now)).rejects.toThrow(
+      "unavailable",
+    );
+    await expect(resolveModalTurnProviderBinding(settings, failing.factory, now)).rejects.toThrow(
+      "unavailable",
+    );
+    expect(failing.created()).toBe(1);
+
+    clock += MODAL_TURN_BINDING_FAILURE_CACHE_MS;
+    const healthy = countingFactory(fakeModalClient());
+    await expect(
+      resolveModalTurnProviderBinding(settings, healthy.factory, now),
+    ).resolves.toMatchObject({ binding: { workspaceName: "workspace-a" } });
+    expect(healthy.created()).toBe(1);
+  });
+
+  test("a stalled lookup times out and is remembered as a failure", async () => {
+    const callOptions: unknown[] = [];
+    let created = 0;
+    let closed = 0;
+    const factory = async () => {
+      created += 1;
+      return {
+        cpClient: {
+          workspaceNameLookup: (_request: unknown, options?: unknown) => {
+            callOptions.push(options);
+            return new Promise<never>(() => {});
+          },
+        },
+        profile: { serverUrl: "https://api.modal.test" },
+        environmentName: (environment?: string) => environment || "",
+        close: () => {
+          closed += 1;
+        },
+      } as never;
+    };
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    const clock = 1_000_000;
+    const now = () => clock;
+
+    await expect(
+      Promise.all([
+        resolveModalTurnProviderBinding(settings, factory, now, 20),
+        resolveModalTurnProviderBinding(settings, factory, now, 20),
+      ]),
+    ).rejects.toThrow("timed out after 20 ms");
+    await expect(resolveModalTurnProviderBinding(settings, factory, now, 20)).rejects.toThrow(
+      "timed out after 20 ms",
+    );
+
+    expect(created).toBe(1);
+    // Only `timeoutMs`: Modal 0.9.0 drops the deadline when `retries: 0` is set.
+    expect(callOptions).toEqual([{ timeoutMs: 20 }]);
+    expect(closed).toBe(0);
+  });
+
+  test("shares a frozen result", async () => {
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+    const resolved = await resolveModalTurnProviderBinding(
+      settings,
+      countingFactory(fakeModalClient()).factory,
+    );
+    expect(Object.isFrozen(resolved)).toBe(true);
+    expect(Object.isFrozen(resolved.binding)).toBe(true);
+  });
+
+  test("leaves the checkpoint binding uncached for destructive callers", async () => {
+    const fake = fakeModalClient();
+    const counter = countingFactory(fake);
+    const settings = testSettings({ modalTokenId: "token-id", modalTokenSecret: "token-secret" });
+
+    await resolveModalTurnProviderBinding(settings, counter.factory);
+    await resolveModalCheckpointProviderBinding(settings, counter.factory);
+    await resolveModalCheckpointProviderBinding(settings, counter.factory);
+
+    expect(counter.created()).toBe(3);
   });
 });

@@ -2,7 +2,9 @@ import { z } from "zod";
 import { defineSchema } from "./define-schema";
 import { SessionAvatar } from "./bots";
 import { AutomationTemplateSchedule, AutomationTemplateTrigger } from "./automation-templates";
+import { MAX_EVENT_QUIET_SECONDS } from "./event-triggers";
 import { ReadyMadeSetup } from "./ready-made-setup";
+import { ReasoningEffort } from "./reasoning-effort";
 import {
   SlackAgentChannelListResponse,
   SlackAgentIntroRequest,
@@ -199,6 +201,19 @@ export const AgentEditAccess = /* @__PURE__ */ defineSchema(() =>
   z.enum(["creator_and_admins", "everyone"]),
 );
 export type AgentEditAccess = z.infer<typeof AgentEditAccess>;
+
+export const AGENT_MODEL_MAX_LENGTH = 512;
+
+/**
+ * An agent's own model: a model id from its workspace's catalog
+ * (`GET /v1/workspaces/:workspaceId/models`). Its chats and triggers run on
+ * it when the request or the trigger names no model. Null follows the
+ * workspace default, as every agent did before this field.
+ */
+export const AgentModel = /* @__PURE__ */ defineSchema(() =>
+  z.string().trim().min(1).max(AGENT_MODEL_MAX_LENGTH),
+);
+export type AgentModel = z.infer<typeof AgentModel>;
 
 /** Shared with its workspace, and maybe beyond: anything but Only me. */
 export function agentVisibilityIsShared(visibility: AgentVisibility): boolean {
@@ -417,6 +432,17 @@ export const AgentSummary = /* @__PURE__ */ defineSchema(() =>
     ownerSubjectId: z.string().nullable(),
     /** Who can edit it when shared. Absent from older servers, whose rule was `creator_and_admins`. */
     editAccess: AgentEditAccess.default("creator_and_admins"),
+    /**
+     * The model its chats and triggers run on when they name none; null
+     * follows the workspace default. Absent from older servers.
+     */
+    model: z.string().nullable().default(null),
+    /**
+     * The reasoning level its chats and triggers use when they name none,
+     * with or without a model of its own; null uses the default of the model
+     * that runs. Absent from older servers.
+     */
+    reasoningEffort: ReasoningEffort.nullable().default(null),
     origin: AgentOrigin,
     /** The chat it was made from, when it was made from one. */
     sourceSessionId: Uuid.nullable(),
@@ -482,6 +508,10 @@ export const CreateAgentRequest = /* @__PURE__ */ defineSchema(() =>
        * before this field; Opengeni's own apps send `everyone`.
        */
       editAccess: AgentEditAccess.default("creator_and_admins"),
+      /** Its own model; omitted or null follows the workspace default. */
+      model: AgentModel.nullable().default(null),
+      /** Its own reasoning level; with `model`, one that model offers. */
+      reasoningEffort: ReasoningEffort.nullable().default(null),
       instructions: AgentInstructions.default(""),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.default(""),
@@ -508,6 +538,10 @@ export const UpdateAgentRequest = /* @__PURE__ */ defineSchema(() =>
       visibility: AgentVisibility.optional(),
       /** Who can edit it when shared: its creator or an admin may change this. */
       editAccess: AgentEditAccess.optional(),
+      /** Its own model; null goes back to the workspace default. */
+      model: AgentModel.nullable().optional(),
+      /** Its own reasoning level; null uses the default of the model that runs. */
+      reasoningEffort: ReasoningEffort.nullable().optional(),
       instructions: AgentInstructions.optional(),
       /** Older field: joins the Instructions as its own paragraph. */
       firstMessage: AgentFirstMessage.optional(),
@@ -678,6 +712,13 @@ export const AgentTemplateTrigger = /* @__PURE__ */ defineSchema(() =>
     /** Null: it runs only on its events. */
     schedule: AutomationTemplateSchedule.nullable().default(null),
     triggers: z.array(AutomationTemplateTrigger).default([]),
+    /**
+     * One run per subject (a pull request, an issue, a thread), so a reviewer
+     * reviews each pull request on its own and again after new commits.
+     */
+    runPerSubject: z.boolean().optional(),
+    /** Seconds without a new event before a run starts, so a burst becomes one run. */
+    quietSeconds: z.number().int().min(0).max(MAX_EVENT_QUIET_SECONDS).optional(),
     /**
      * Added in one click from the agent page, with no form: it needs no
      * choices beyond the workspace's GitHub connection.

@@ -9,6 +9,15 @@ const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
 
 /**
+ * JavaScriptCore reserves address space for compiled code at startup. Its
+ * default reservation does not fit under the address-space limit, and then it
+ * silently runs everything in the interpreter, tens of times slower. Children
+ * get a fixed 128 MiB reservation instead, and the runtime allowance below
+ * includes it, so the JIT stays on and the memory budget stays usable.
+ */
+const EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES = 128 * 1024 * 1024;
+
+/**
  * Virtual address space the child's own runtime takes before it does any work.
  * The materializer is a compiled Bun program: its executable image, its
  * allocator's arena reservation, JavaScriptCore's reserved regions, the native
@@ -19,13 +28,24 @@ const PROBE_TIMEOUT_MS = 5_000;
  * depended on how many threads happened to exist at that moment, and a busy
  * node made a fresh child fail to start. The address-space limit is the
  * memory budget plus this allowance, so the budget is memory the codec can
- * actually use.
+ * actually use. The allowance also covers the JIT code reservation.
  */
-export const EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES = 1024 * 1024 * 1024;
+export const EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES =
+  1024 * 1024 * 1024 + EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES;
 
 /** The `prlimit --as` value for a child whose memory budget is `memoryLimitBytes`. */
 export function editableArtifactAddressSpaceLimitBytes(memoryLimitBytes: number): number {
   return memoryLimitBytes + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES;
+}
+
+/** The environment a sandboxed child runs with: the caller's plus the JIT reservation. */
+export function linuxEditableArtifactChildEnvironment(
+  environment: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return Object.freeze({
+    ...environment,
+    BUN_JSC_jitMemoryReservationSize: String(EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES),
+  });
 }
 
 export type LinuxEditableArtifactLauncherOptions = Readonly<{
@@ -156,7 +176,7 @@ export async function createLinuxEditableArtifactProcessLauncher(
       ],
       {
         cwd: "/",
-        env: { ...input.environment },
+        env: { ...linuxEditableArtifactChildEnvironment(input.environment) },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       },

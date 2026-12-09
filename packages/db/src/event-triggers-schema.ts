@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   customType,
   index,
@@ -208,8 +209,13 @@ export const scheduledTaskEventSettings = pgTable("scheduled_task_event_settings
   completedAt: timestamp("completed_at", { withTimezone: true }),
   armedAt: timestamp("armed_at", { withTimezone: true }).notNull().defaultNow(),
   dispatchDueAt: timestamp("dispatch_due_at", { withTimezone: true }),
+  // Migration 1916: when a claim's runs must have started by, else it is claimed again.
+  dispatchStartDeadlineAt: timestamp("dispatch_start_deadline_at", { withTimezone: true }),
   throttledSince: timestamp("throttled_since", { withTimezone: true }),
   throttleNotified: boolean("throttle_notified").notNull().default(false),
+  // Migration 1873: one run per subject, and a quiet period before each run.
+  runPerSubject: boolean("run_per_subject").notNull().default(false),
+  quietSeconds: integer("quiet_seconds"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -233,10 +239,21 @@ export const workspaceActivityEvents = pgTable(
     chainDepth: smallint("chain_depth").notNull().default(0),
     data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // Migration 1912: the writing transaction, the feed's commit-safe position.
+    writerXactId: bigint("writer_xact_id", { mode: "bigint" }).default(
+      sql`(pg_current_xact_id()::text)::bigint`,
+    ),
   },
   (table) => ({
     feed: index("workspace_activity_events_feed_idx").on(
       table.workspaceId,
+      table.createdAt,
+      table.id,
+    ),
+    // The feed's page order (writer first, facts without one first).
+    writerXact: index("workspace_activity_events_writer_xact_idx").on(
+      table.workspaceId,
+      table.writerXactId.asc().nullsFirst(),
       table.createdAt,
       table.id,
     ),
@@ -309,6 +326,8 @@ export const mcpEventSubscriptions = pgTable(
     refreshBefore: timestamp("refresh_before", { withTimezone: true }),
     nextActionAt: timestamp("next_action_at", { withTimezone: true }).notNull().defaultNow(),
     leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    // Migration 1910: counted up by every claim; a step writes only under the latest.
+    claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
     failures: integer("failures").notNull().default(0),
     failingSince: timestamp("failing_since", { withTimezone: true }),
     lastError: text("last_error"),
@@ -332,10 +351,25 @@ export const eventSourceFeeds = pgTable("event_source_feeds", {
   gapPending: boolean("gap_pending").notNull().default(false),
   nextActionAt: timestamp("next_action_at", { withTimezone: true }).notNull().defaultNow(),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  // Migration 1909: counted up by every claim; a read writes only under the latest.
+  claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
   failures: integer("failures").notNull().default(0),
   failingSince: timestamp("failing_since", { withTimezone: true }),
   lastError: text("last_error"),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// Migration 1915: how far the GitHub webhook reconciler has settled the
+// App's failed deliveries, one row per App, deployment-wide.
+export const githubWebhookReconciliations = pgTable("github_webhook_reconciliations", {
+  appId: text("app_id").primaryKey(),
+  nextRunAt: timestamp("next_run_at", { withTimezone: true }).notNull().defaultNow(),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  claimGeneration: bigint("claim_generation", { mode: "number" }).notNull().default(0),
+  settledBefore: timestamp("settled_before", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastError: text("last_error"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -41,6 +41,7 @@ import {
   attachSessionCapability,
   continueAfterCapabilitySetup,
   sessionUsesCapability,
+  settleFinishedCapabilityCard,
 } from "../session-capability-policy";
 import { workspaceHasNobodyToShareWith } from "../workspace-sharing";
 import { ADMIN_PASSKEY_STEP_UP_REQUIRED_CODE } from "@opengeni/contracts/managed-sign-in-methods";
@@ -312,6 +313,12 @@ export type McpCapabilityConnectInput = {
    */
   reconnectConnectionId?: string | undefined;
   /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
+  /**
    * How the host lets the person confirm it's them with a passkey when turning
    * the capability on asks for it. Without one, the card says what to do.
    */
@@ -335,6 +342,7 @@ export function useMcpCapabilityConnect({
   onClose,
   personalOnly: configuredPersonalOnly = false,
   reconnectConnectionId,
+  cardId,
   adminStepUp,
 }: McpCapabilityConnectInput): McpCapabilityConnect {
   const t = useOpenGeniText();
@@ -436,6 +444,7 @@ export function useMcpCapabilityConnect({
   // (the mount check, or setup that opened at once) leaves the closed card
   // on "couldn't check", never on Connect.
   const checkedOnce = useRef(remembered !== null);
+  // This mount already asked the server to settle a wait its card found done.
   const startKey = useRef(crypto.randomUUID());
   const advanceKey = useRef(crypto.randomUUID());
   const startInput = useRef<string | null>(null);
@@ -459,7 +468,10 @@ export function useMcpCapabilityConnect({
    * flight or a few seconds old; every read after an action reads afresh and
    * updates the shared reads, which the other settled cards follow.
    */
-  async function load(active: () => boolean = current, options: { fresh?: boolean } = {}) {
+  async function load(
+    active: () => boolean = current,
+    options: { fresh?: boolean; mount?: boolean } = {},
+  ) {
     const invocation = lifetime.current;
     const fresh = options.fresh ?? true;
     const [catalog, accounts, session] = await Promise.all([
@@ -535,6 +547,28 @@ export function useMcpCapabilityConnect({
     setComplete(reading.complete);
     setSettled(true);
     checkedOnce.current = true;
+    // Done before this card did anything, yet the chat still waits on a
+    // connection card: setup finished where no card saw it (another window or
+    // device, or after the card was closed). Settle that wait once, as
+    // finishing setup here would have; the server checks it is this card's.
+    if (
+      options.mount &&
+      reading.complete &&
+      sessionId &&
+      session?.awaitingConnectionSince &&
+      invocation
+    )
+      settleFinishedCapabilityCard(
+        client,
+        workspaceId,
+        sessionId,
+        // A reconnect card is the account's: its wait is found by the account.
+        reconnectConnectionId
+          ? { connectionId: reconnectConnectionId }
+          : { capabilityId: resolved.id },
+        `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
+        invocation.signal,
+      );
     if (checkFailedRef.current) {
       checkFailedRef.current = false;
       setCheckFailed(false);
@@ -551,7 +585,7 @@ export function useMcpCapabilityConnect({
     // flight; that must not suppress the replacement mount's initialization.
     if (dialogOnly) setBusy(true);
     void (async () => {
-      await load(current, { fresh: false });
+      await load(current, { fresh: false, mount: true });
       if (abort.signal.aborted || !dialogOnly) return;
       await recoverSavedAttempt();
     })()
@@ -1111,10 +1145,12 @@ export function useMcpCapabilityConnect({
     }
     if (!active()) return;
     await attachSessionCapability(t, client, workspaceId, sessionId, capability, active);
+    // Attached: setup is done whether or not this card is still on screen
+    // (a remount or a closed chat must not leave the chat waiting on it).
+    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
     if (!active()) return;
     await onConfigured?.();
     if (!active()) return;
-    continueAfterCapabilitySetup(client, workspaceId, sessionId, capability.id);
     setComplete(true);
     setExpanded(false);
     // Other cards for this service, and this chat's other views, follow.

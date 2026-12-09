@@ -9,6 +9,7 @@ import {
   claimSessionWorkForAttempt,
   ensureSessionSkillCatalog,
   ensureSessionWorkspaceGovernance,
+  ensureSessionPersonalInstructions,
   ensureSessionWorkspaceFilesystem,
   ensureSessionTurnContextSnapshots,
   getActiveSessionHistoryItems,
@@ -33,6 +34,7 @@ type Input = {
   catalog: string;
   omitEmptyCatalog?: boolean;
   governance: string | null;
+  personalInstructions?: string | null;
   layout: string | null;
 };
 
@@ -97,7 +99,7 @@ async function fixture() {
     expectedExecutionGeneration: turn.executionGeneration,
     expectedAttemptId: turn.activeAttemptId!,
   });
-  // What the worker did before: three fenced transactions, in this order.
+  // What the worker did before: four fenced transactions, in this order.
   const separately = async (turn: Turn, input: Input) => ({
     skillCatalog: await ensureSessionSkillCatalog(client.db, {
       ...scope(turn),
@@ -107,6 +109,10 @@ async function fixture() {
     governance: await ensureSessionWorkspaceGovernance(client.db, {
       ...scope(turn),
       governance: input.governance,
+    }),
+    personalInstructions: await ensureSessionPersonalInstructions(client.db, {
+      ...scope(turn),
+      content: input.personalInstructions ?? null,
     }),
     layout: await ensureSessionWorkspaceFilesystem(client.db, {
       ...scope(turn),
@@ -145,6 +151,7 @@ async function fixture() {
       [
         "opengeniSkillCatalogHistoryId",
         "opengeniWorkspaceGovernanceHistoryId",
+        "opengeniPersonalInstructionsHistoryId",
         "opengeniWorkspaceFilesystemHistoryId",
       ].map((key) => {
         const value = metadata[key];
@@ -160,11 +167,21 @@ async function fixture() {
 // an empty index; every attempt of a turn retries with different inputs.
 const turns: Array<[Input, Input]> = [
   [
-    { catalog: "Skill A", governance: "Rule 1", layout: "/workspace" },
-    { catalog: "Skill B", governance: "Rule 2", layout: "/home" },
+    {
+      catalog: "Skill A",
+      governance: "Rule 1",
+      personalInstructions: "Be brief",
+      layout: "/workspace",
+    },
+    { catalog: "Skill B", governance: "Rule 2", personalInstructions: "Be long", layout: "/home" },
   ],
   [
-    { catalog: "Skill A", governance: "Rule 2", layout: "/workspace" },
+    {
+      catalog: "Skill A",
+      governance: "Rule 2",
+      personalInstructions: "Be terse",
+      layout: "/workspace",
+    },
     { catalog: "Skill A", governance: null, layout: null },
   ],
   [
@@ -177,7 +194,7 @@ const turns: Array<[Input, Input]> = [
   ],
 ];
 
-test("one transaction freezes the same history and receipts as three", async () => {
+test("one transaction freezes the same history and receipts as four", async () => {
   const old = await fixture();
   const batched = await fixture();
   const transactions = spyOn(client.db, "transaction");
@@ -188,7 +205,7 @@ test("one transaction freezes the same history and receipts as three", async () 
 
       transactions.mockClear();
       const expected = await old.separately(a, first);
-      expect(transactions).toHaveBeenCalledTimes(3);
+      expect(transactions).toHaveBeenCalledTimes(4);
       transactions.mockClear();
       expect(await batched.together(b, first)).toEqual(expected);
       expect(transactions).toHaveBeenCalledTimes(1);

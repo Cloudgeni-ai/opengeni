@@ -51,13 +51,22 @@ export type PageGraph = Readonly<{
  * before the conversation hooks, model marks and models UI got leaf chunks
  * and the transcript, agent editor and test chat loaded on demand. The leaf
  * chunks add 5 files and 13 KB raw (8 KB gzip) to a chat opened directly.
+ * The two chat pages were measured again on 7 Dec 2026, when the recorder the
+ * composer's microphone uses learned to reopen a silent microphone and move its
+ * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
+ * 5.15 MB and 5.42 MB raw then).
+ * The first load and sign-in page were measured again on 8 Dec 2026, when
+ * meetings learned to keep images pinned to a moment: the image shapes in the
+ * recordings contract and the desktop app-shot route that sends a shortcut's
+ * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
+ * on main's 2.32 MB and 2.34 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_280_907, gzip: 604_122, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_102_711, gzip: 1_499_797, files: 149 },
+    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
   },
   {
     name: "new chat in a workspace",
@@ -66,37 +75,39 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_376_063, gzip: 1_589_560, files: 167 },
+    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_303_067, gzip: 613_029, files: 60 },
+    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_686_911, gzip: 743_822, files: 82 },
+    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_686_538, gzip: 743_716, files: 81 },
+    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_706_159, gzip: 750_631, files: 83 },
+    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_727_603, gzip: 758_562, files: 86 },
+    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
   },
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-    measured: { raw: 2_823_493, gzip: 792_224, files: 100 },
+    // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
+    // inline credit rows (#8603).
+    measured: { raw: 2_879_728, gzip: 812_250, files: 102 },
   },
 ];
 

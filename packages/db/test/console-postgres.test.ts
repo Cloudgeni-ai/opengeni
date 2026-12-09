@@ -431,6 +431,208 @@ test("end-user display details: the latest wins, omitted fields keep, and Consol
   expect(await search("%", true)).toEqual([]);
 });
 
+test("end-user display details: an unchanged profile neither writes nor waits on the row lock", async () => {
+  const { accountId } = await organization();
+  const subjectId = `external_user:${crypto.randomUUID()}`;
+  const remember = (profile: { displayName?: string; email?: string }) =>
+    rememberEndUserLabel(client.db, {
+      accountId,
+      subjectId,
+      source: "default",
+      externalId: "auth0|lin",
+      ...profile,
+    });
+  const stored = async () =>
+    (
+      await shared.admin<{ display_name: string | null; email: string | null; version: string }[]>`
+        select display_name, email, (xmin::text || ':' || updated_at::text) as version
+        from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId}`
+    )[0];
+  // Hold both rows locked from another connection, as a concurrent request's
+  // write would, and give the call a deadline it can only miss by waiting.
+  const whileRowsLocked = async (call: () => Promise<void>) => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select 1 from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId} for update`;
+      await tx`select 1 from organization_end_user_labels
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId} for update`;
+      locked();
+      await released;
+    });
+    await isLocked;
+    try {
+      return await Promise.race([
+        call().then(() => "finished" as const),
+        Bun.sleep(3_000).then(() => "waited on the row lock" as const),
+      ]);
+    } finally {
+      release();
+      await holder;
+    }
+  };
+
+  await remember({ displayName: "Lin Chen", email: "lin@example.com" });
+  const first = await stored();
+  expect(first).toMatchObject({ display_name: "Lin Chen", email: "lin@example.com" });
+
+  // Every request repeats the profile; new processes do not know the label yet.
+  resetRememberedEndUserLabels();
+  expect(
+    await whileRowsLocked(() => remember({ displayName: "Lin Chen", email: "lin@example.com" })),
+  ).toBe("finished");
+  // A field left out keeps its stored value, also without a write.
+  expect(await whileRowsLocked(() => remember({ email: "lin@example.com" }))).toBe("finished");
+  // Nothing was written: the stored row is the same version.
+  expect((await stored())!.version).toBe(first!.version);
+
+  // A changed value still wins, and keeps the field left out.
+  await remember({ displayName: "Lin Chen-Park" });
+  expect(await stored()).toMatchObject({ display_name: "Lin Chen-Park", email: "lin@example.com" });
+  expect((await stored())!.version).not.toBe(first!.version);
+});
+
+test("end-user display details: concurrent first calls store one row and the values sent", async () => {
+  const { accountId } = await organization();
+  const subjectId = `external_user:${crypto.randomUUID()}`;
+  resetRememberedEndUserLabels();
+  await Promise.all(
+    Array.from({ length: 24 }, (_, index) =>
+      rememberEndUserLabel(client.db, {
+        accountId,
+        subjectId,
+        source: "default",
+        externalId: "auth0|kai",
+        // Half send only a name, half only an email, all for a user not yet stored.
+        ...(index % 2 === 0 ? { displayName: "Kai Moana" } : { email: "kai@example.com" }),
+      }),
+    ),
+  );
+  const rows = await shared.admin<{ display_name: string | null; email: string | null }[]>`
+    select display_name, email from organization_end_user_profiles
+    where account_id = ${accountId}::uuid and subject_id = ${subjectId}`;
+  expect([...rows]).toEqual([{ display_name: "Kai Moana", email: "kai@example.com" }]);
+  const labels = await shared.admin`
+    select 1 from organization_end_user_labels
+    where account_id = ${accountId}::uuid and subject_id = ${subjectId}`;
+  expect(labels).toHaveLength(1);
+});
+
+test("end-user display details: a burst of the same change waits on the row once, not once per request", async () => {
+  const { accountId } = await organization();
+  const subjectId = `external_user:${crypto.randomUUID()}`;
+  const remember = (displayName: string) =>
+    rememberEndUserLabel(client.db, {
+      accountId,
+      subjectId,
+      source: "default",
+      externalId: "auth0|noor",
+      displayName,
+    });
+  await remember("Noor");
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let locked!: () => void;
+  const isLocked = new Promise<void>((resolve) => (locked = resolve));
+  // Another request is changing the row and holds its lock.
+  const holder = shared.admin.begin(async (tx) => {
+    await tx`select 1 from organization_end_user_profiles
+      where account_id = ${accountId}::uuid and subject_id = ${subjectId} for update`;
+    locked();
+    await released;
+  });
+  await isLocked;
+  const burst = Array.from({ length: 8 }, () => remember("Noor Haddad"));
+  const lockWaiters = async () =>
+    (
+      await shared.admin<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_stat_activity
+        where wait_event_type = 'Lock' and query like '%organization_end_user_profiles%'`
+    )[0]!.waiting;
+  for (let attempt = 0; attempt < 40 && (await lockWaiters()) === 0; attempt++) await Bun.sleep(50);
+  // Give any further requests of the burst time to queue up too.
+  await Bun.sleep(300);
+  const total = await lockWaiters();
+  release();
+  await holder;
+  await Promise.all(burst);
+  expect(total).toBe(1);
+  const [row] = await shared.admin<{ display_name: string }[]>`
+    select display_name from organization_end_user_profiles
+    where account_id = ${accountId}::uuid and subject_id = ${subjectId}`;
+  expect(row!.display_name).toBe("Noor Haddad");
+});
+
+test("end-user display details: a value sent back while a change is in flight still lands last", async () => {
+  const { accountId } = await organization();
+  const subjectId = `external_user:${crypto.randomUUID()}`;
+  const remember = (displayName: string) =>
+    rememberEndUserLabel(client.db, {
+      accountId,
+      subjectId,
+      source: "default",
+      externalId: "auth0|rin",
+      displayName,
+    });
+  const storedName = async () =>
+    (
+      await shared.admin<{ display_name: string }[]>`
+        select display_name from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId}`
+    )[0]!.display_name;
+  await remember("Rin Original");
+  const holdRow = () => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const isLocked = new Promise<void>((resolve) => (locked = resolve));
+    const holder = shared.admin.begin(async (tx) => {
+      await tx`select 1 from organization_end_user_profiles
+        where account_id = ${accountId}::uuid and subject_id = ${subjectId} for update`;
+      locked();
+      await released;
+    });
+    return { isLocked, release: async () => (release(), await holder) };
+  };
+
+  // This process: a change waits on the row, then the original is sent again.
+  const row = holdRow();
+  await row.isLocked;
+  const change = remember("Rin Changed");
+  await Bun.sleep(200);
+  const back = remember("Rin Original");
+  await Bun.sleep(200);
+  await row.release();
+  await Promise.all([change, back]);
+  expect(await storedName()).toBe("Rin Original");
+
+  // Another replica is writing a change and has not committed yet (it holds
+  // the end user's turn, as rememberEndUserLabel does there); this replica
+  // sends the stored value again, so it must wait and land after it.
+  let commit!: () => void;
+  const committed = new Promise<void>((resolve) => (commit = resolve));
+  let writing!: () => void;
+  const isWriting = new Promise<void>((resolve) => (writing = resolve));
+  const replica = shared.admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`end-user-profile:${accountId}:${subjectId}`}, 0))`;
+    await tx`update organization_end_user_profiles set display_name = 'Rin Elsewhere'
+      where account_id = ${accountId}::uuid and subject_id = ${subjectId}`;
+    writing();
+    await committed;
+  });
+  await isWriting;
+  const again = remember("Rin Original");
+  await Bun.sleep(300);
+  commit();
+  await replica;
+  await again;
+  expect(await storedName()).toBe("Rin Original");
+});
+
 test("review level, workspace kind and the audit log", async () => {
   const { accountId, managedId, adminSubjectId } = await organization();
   expect((await getConsoleReviewSettings(client.db, accountId)).reviewLevel).toBe("full");

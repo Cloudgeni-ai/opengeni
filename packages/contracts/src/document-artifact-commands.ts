@@ -1091,6 +1091,7 @@ export type DocumentArtifactProjectionItem =
       idNamespace: bigint;
       revision: bigint;
       nextIdCounter: bigint;
+      /** Every story block: body plus all section header and footer blocks. */
       blockCount: number;
       sectionCount: number;
       commentCount: number;

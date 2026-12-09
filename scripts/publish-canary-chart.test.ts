@@ -52,6 +52,7 @@ describe("manual canary chart publication", () => {
     );
     expect(source).toContain("bun scripts/package-release-chart.ts");
     expect(source).toContain('--app-version "canary-sha-${SOURCE_SHA}"');
+    expect(source).toContain('--deployment-revision "$SOURCE_SHA"');
     expect(source).not.toContain("kubectl");
     expect(source).not.toContain("helm upgrade");
     expect(source).not.toMatch(/:latest\b|--tag latest/);

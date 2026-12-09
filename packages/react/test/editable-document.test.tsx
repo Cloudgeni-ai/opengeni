@@ -37,6 +37,9 @@ class FakeDocumentSession {
   private revision = 1n;
   private text: string;
   private hasParagraph: boolean;
+  /** Header and footer blocks per section variant (default, first, even). */
+  headerBlockCounts: readonly [number, number, number] = [0, 0, 0];
+  footerBlockCounts: readonly [number, number, number] = [0, 0, 0];
   private view: EditableArtifactSyncView = {
     artifactId: ARTIFACT_ID,
     modality: "document",
@@ -166,7 +169,12 @@ class FakeDocumentSession {
           idNamespace: 0x0123456789abcdefn,
           revision: this.revision,
           nextIdCounter: 9n,
-          blockCount: this.hasParagraph ? 1 : 0,
+          blockCount:
+            (this.hasParagraph ? 1 : 0) +
+            [...this.headerBlockCounts, ...this.footerBlockCounts].reduce(
+              (total, count) => total + count,
+              0,
+            ),
           sectionCount: 1,
           commentCount: 0,
           trackedChangeCount: 0,
@@ -202,8 +210,8 @@ class FakeDocumentSession {
           startBlockIndex: 0,
           titlePage: false,
           page: page(),
-          headerBlockCounts: [0, 0, 0],
-          footerBlockCounts: [0, 0, 0],
+          headerBlockCounts: this.headerBlockCounts,
+          footerBlockCounts: this.footerBlockCounts,
         },
       ]);
     }
@@ -232,6 +240,36 @@ describe("SDK-backed editable document", () => {
       "sections",
       "review",
     ]);
+  });
+
+  test("opens a document whose sections have header and footer blocks", async () => {
+    // An imported DOCX usually carries header/footer paragraphs; the summary's
+    // blockCount includes them while the body pages do not.
+    const fake = new FakeDocumentSession();
+    fake.headerBlockCounts = [1, 1, 0];
+    fake.footerBlockCounts = [2, 0, 0];
+    const editorProjection = await composeDocumentEditorProjection(
+      englishText,
+      fake as unknown as EditableArtifactSession,
+    );
+    expect(editorProjection.blocks).toHaveLength(1);
+    expect(editorProjection.sections?.[0]).toMatchObject({
+      headerBlockCounts: [1, 1, 0],
+      footerBlockCounts: [2, 0, 0],
+    });
+  });
+
+  test("still rejects a body whose block count disagrees with the summary", async () => {
+    const fake = new FakeDocumentSession();
+    fake.headerBlockCounts = [1, 0, 0];
+    const realQuery = fake.queryDocument.bind(fake);
+    fake.queryDocument = async (query) => {
+      const projected = await realQuery(query);
+      return query.kind === "body" ? { ...projected, items: [] } : projected;
+    };
+    await expect(
+      composeDocumentEditorProjection(englishText, fake as unknown as EditableArtifactSession),
+    ).rejects.toThrow("Document body changed while it was opening");
   });
 
   test("removes a retained projection immediately after read access is revoked", async () => {

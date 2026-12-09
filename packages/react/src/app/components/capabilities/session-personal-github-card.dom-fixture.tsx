@@ -87,11 +87,12 @@ async function render() {
     text: () => container.textContent ?? "",
     buttons: () =>
       [...container.querySelectorAll<HTMLButtonElement>("button")].map((button) =>
-        button.textContent?.trim(),
+        (button.getAttribute("aria-label") ?? button.textContent)?.trim(),
       ),
     click: async (name: string) => {
       const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-        (candidate) => candidate.textContent?.trim() === name,
+        (candidate) =>
+          (candidate.getAttribute("aria-label") ?? candidate.textContent)?.trim() === name,
       );
       if (!button) throw new Error(`Missing button ${name}`);
       await act(async () => {
@@ -112,6 +113,10 @@ describe("Your GitHub card", () => {
     try {
       expect(card.text()).toContain("Your GitHub");
       expect(card.text()).toContain("pull request opens under your name");
+      // The title names GitHub; the button says only what it does.
+      expect(
+        [...document.querySelectorAll("button")].map((button) => button.textContent?.trim()),
+      ).toContain("Connect");
       await card.click("Connect your GitHub");
       expect(context.connectPersonalGitHub).toHaveBeenCalledWith("workspace");
       expect(context.reconnectPersonalGitHub).not.toHaveBeenCalled();
@@ -128,7 +133,7 @@ describe("Your GitHub card", () => {
     };
     const card = await render();
     try {
-      await card.click("Reconnect");
+      await card.click("Reconnect your GitHub");
       expect(context.reconnectPersonalGitHub).toHaveBeenCalledWith("workspace");
     } finally {
       await card.unmount();

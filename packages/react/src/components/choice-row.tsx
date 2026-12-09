@@ -4,7 +4,7 @@ import { cn } from "../lib/cn";
 /** A choice row of the ask card: a bordered label around a visually hidden input. */
 export function choiceRowClass(checked: boolean, clickable: boolean): string {
   return cn(
-    "flex min-w-0 items-start gap-3 rounded-og-md border px-3.5 py-3 text-og-fg transition-[border-color,background-color,box-shadow] duration-150",
+    "flex min-w-0 items-start gap-3 rounded-og-md border px-3.5 py-2.5 text-og-fg transition-[border-color,background-color,box-shadow] duration-150",
     "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-og-accent/40",
     clickable && "cursor-pointer",
     checked

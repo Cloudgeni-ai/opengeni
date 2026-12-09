@@ -6,6 +6,7 @@ import {
   getManagedSession,
   withManagedAuthSessionLookup,
 } from "@opengeni/core";
+import { resolveBetterAuthVerificationSecrets } from "@opengeni/config";
 import { randomUUID } from "node:crypto";
 import {
   BeginManagedAuthLoginTransactionRequest,
@@ -676,7 +677,7 @@ export function registerManagedAuthSessionSetRoutes(app: Hono, deps: ApiRouteDep
         request: context.req.raw,
         allowedOrigins: trustedBrowserOrigins(deps.settings),
         authority,
-        signingSecret: requireSigningSecret(deps),
+        signingSecret: requireVerificationSecrets(deps),
         expectedGeneration: snapshot.projection.generation,
       });
     } catch (error) {
@@ -1014,6 +1015,12 @@ function requireSigningSecret(deps: ApiRouteDeps): string {
   return secret;
 }
 
+/** The signing secret first, then the one being retired during a rotation. */
+function requireVerificationSecrets(deps: ApiRouteDeps): readonly string[] {
+  requireSigningSecret(deps);
+  return resolveBetterAuthVerificationSecrets(deps.settings);
+}
+
 async function bodyAs<S extends z.ZodType>(context: Context, schema: S): Promise<z.infer<S>> {
   const parsed = schema.safeParse(await context.req.json().catch(() => null));
   if (!parsed.success) invalid();
@@ -1043,7 +1050,7 @@ async function requireMutation(
       request: context.req.raw,
       allowedOrigins: trustedBrowserOrigins(deps.settings),
       authority,
-      signingSecret: requireSigningSecret(deps),
+      signingSecret: requireVerificationSecrets(deps),
       expectedGeneration,
     });
   } catch (error) {

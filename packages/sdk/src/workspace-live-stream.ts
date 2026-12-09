@@ -32,11 +32,21 @@ export type WorkspaceDraftsChangedEvent = {
   newSession: boolean;
 };
 
+/**
+ * An app the viewer sees may show a different sidebar badge: read the
+ * viewer's app badges again. It names no app and carries no count.
+ */
+export type WorkspaceAppBadgesChangedEvent = {
+  type: "workspace.apps.badges.changed";
+  workspaceId: string;
+};
+
 export type WorkspaceLiveEvent =
   | WorkspaceControlEvent
   | WorkspaceInteractionRevisionEvent
   | WorkspaceSessionListEvent
-  | WorkspaceDraftsChangedEvent;
+  | WorkspaceDraftsChangedEvent
+  | WorkspaceAppBadgesChangedEvent;
 
 export type WorkspaceLiveStreamOptions = Omit<StreamSessionEventsOptions, "after"> & {
   controlAfter?: number;
@@ -116,6 +126,9 @@ export function parseWorkspaceLiveEvent(data: string): WorkspaceLiveEvent | null
       sessionIds: value.sessionIds as string[],
       newSession: value.newSession,
     };
+  }
+  if (value.type === "workspace.apps.badges.changed" && typeof value.workspaceId === "string") {
+    return { type: "workspace.apps.badges.changed", workspaceId: value.workspaceId };
   }
   if (typeof value.sequence !== "number") return null;
   if (

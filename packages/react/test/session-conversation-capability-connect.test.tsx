@@ -151,8 +151,8 @@ const CONNECT: Permission[] = [
 ];
 
 const connectButton = () =>
-  [...document.querySelectorAll("button")].find((button) =>
-    button.textContent?.includes("Connect Mail"),
+  [...document.querySelectorAll("button")].find(
+    (button) => button.getAttribute("aria-label") === "Connect Mail",
   );
 
 const buttonNamed = (name: string) =>
@@ -363,8 +363,8 @@ test("an agent's reviewed-integration card offers a one-click Connect to people 
     "connections:write",
   ];
   const outlookButton = () =>
-    [...document.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("Connect Outlook Mail"),
+    [...document.querySelectorAll("button")].find(
+      (button) => button.getAttribute("aria-label") === "Connect Outlook Mail",
     );
   const view = await renderComponent(
     <SessionConversation

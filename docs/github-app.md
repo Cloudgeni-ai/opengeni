@@ -21,6 +21,13 @@ checks.
   whose installation is currently verified active by GitHub.
 - `bound`: at least one audited workspace binding is currently active.
 
+The same response carries `mentionHandle`: what a pull request or issue
+comment writes to mention the App (`@<slug>`), or null when the App is not
+configured. It is public, so platform deployments return it while `appSlug`
+stays null there. GitHub neither suggests nor links an App's handle, so the
+agent pages show it wherever a trigger waits for a mention
+([agents.md](agents.md)).
+
 Stored rows remain visible for audit and unlink with lifecycle `active`,
 `suspended`, `deleted`, or `unverified`. Only `active` rows can enumerate
 repositories. Provider failure, malformed provider identity, or a legacy row
@@ -44,7 +51,9 @@ see [Personal GitHub connections](personal-github.md)) in a `personal` field:
   "login": "octocat",
   "repositoryCount": 3,
   "connectUrl": null,
-  "manageUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal"
+  "manageUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal",
+  "workflowAccess": false,
+  "workflowAccessUrl": "https://app.example/workspaces/<id>/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow"
 }
 ```
 
@@ -56,7 +65,9 @@ creator), with the permissions frozen when they sent the message, falling back
 to their current workspace grant; service and API-key callers have no person.
 `connectUrl` and `manageUrl` need `connections:write` and open the web console
 (`OPENGENI_WEB_BASE_URL` when set); the App `installUrl`/`linkUrl` still need
-`github:manage`. The field carries no token, and a failed personal read never
+`github:manage`. `workflowAccess` says whether pushes may change workflow
+files; `workflowAccessUrl` (same permission, and only when the deployment asks
+for `workflow`) opens the one reconnect that adds it. The field carries no token, and a failed personal read never
 hides the App status. With personal sign-in disabled, the tool description and
 setup guidance don't mention Your GitHub.
 

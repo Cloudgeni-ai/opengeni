@@ -19,6 +19,7 @@ import { createApp } from "../src/app";
 import { createBetterAuthSessionAdapter } from "../src/auth/managed-auth-session-adapter";
 import type { ManagedEmailMessage, ManagedEmailTransport } from "@opengeni/core";
 import { deliverManagedSignInNotification } from "../src/auth/managed-sign-in-notifications";
+import { SesManagedEmailTransport } from "../src/auth/managed-email";
 import { assertRuntimeDatabasePosture } from "@opengeni/db";
 import {
   bootstrapManagedAuthSessionSet,
@@ -599,6 +600,115 @@ describe("managed sign-in methods restricted PostgreSQL and Better Auth", () => 
     ).toBe("sent");
     await deliverManagedSignInNotification(client.db, rt.transport, operationId);
     expect(sent.length).toBe(2);
+  });
+  test("a transport without idempotency keys attempts a notice once and never repeats it", async () => {
+    const user = await fixture();
+    const operationId = crypto.randomUUID();
+    const [credential] =
+      await admin`select password from auth_identities where user_id=${user.userId} and provider_id='credential'`;
+    await mutate(user, {
+      kind: "password",
+      operationId,
+      expectedPasswordHash: credential!.password,
+      passwordHash: await hashPassword("unkeyed-password-123"),
+    });
+    const sent: ManagedEmailMessage[] = [];
+    // A transport that cannot send at all leaves the notice for a later provider.
+    const nothingConfigured: ManagedEmailTransport = {
+      sender: "auth@example.test",
+      idempotency: { scope: "opengeni-unconfigured-v1", retentionSeconds: 0 },
+      send: async (message) => {
+        sent.push(message);
+        return { status: "failed", errorClass: "provider_not_configured" };
+      },
+    };
+    expect(await deliverManagedSignInNotification(client.db, nothingConfigured, operationId)).toBe(
+      "outcome_unknown",
+    );
+    expect(sent).toHaveLength(0);
+    // Plain SMTP sends, but cannot deduplicate: one attempt, whatever came of it.
+    const smtp: ManagedEmailTransport = {
+      sender: "auth@example.test",
+      idempotency: { scope: "smtp-v1-unkeyed", retentionSeconds: 0, unkeyed: true },
+      send: async (message) => {
+        sent.push(message);
+        return { status: "outcome_unknown", errorClass: "smtp_connection_lost_after_data" };
+      },
+    };
+    expect(await deliverManagedSignInNotification(client.db, smtp, operationId)).toBe(
+      "outcome_unknown",
+    );
+    expect(sent).toHaveLength(1);
+    const [obligation] = await admin`
+      select notification_status, lease_until, provider_scope,
+        retry_until < available_at as window_closes_before_next_claim
+      from managed_sign_in_method_operations where operation_id=${operationId}`;
+    expect(obligation).toMatchObject({
+      notification_status: "outcome_unknown",
+      lease_until: null,
+      provider_scope: "smtp-v1-unkeyed",
+      window_closes_before_next_claim: true,
+    });
+    // One minute later the notice is due again by its schedule, and stays unclaimed.
+    await admin`update managed_sign_in_method_operations set
+      available_at=available_at-interval '2 minutes', retry_until=retry_until-interval '2 minutes',
+      first_attempt_at=first_attempt_at-interval '2 minutes' where operation_id=${operationId}`;
+    smtp.send = async (message) => {
+      sent.push(message);
+      return { status: "sent", providerMessageId: null };
+    };
+    expect(await deliverManagedSignInNotification(client.db, smtp, operationId)).toBe(
+      "outcome_unknown",
+    );
+    expect(sent).toHaveLength(1);
+  });
+  test("an SES notice whose outcome was lost is never sent again", async () => {
+    const user = await fixture();
+    const rt = runtime();
+    const operationId = crypto.randomUUID();
+    let calls = 0;
+    const ses = new SesManagedEmailTransport(
+      {
+        send: async () => {
+          calls += 1;
+          // SES accepted the first send, but its answer never arrived.
+          if (calls === 1) throw new Error("simulated acknowledgement lost");
+          return { kind: "sent", messageId: "ses-late" };
+        },
+      },
+      rt.transport.sender,
+      "eu-west-1",
+      undefined,
+      { warn: () => undefined, error: () => undefined },
+    );
+    Object.assign(rt.transport, { idempotency: ses.idempotency });
+    rt.transport.send = (message) => ses.send(message);
+    const response = await rt.app.request("/v1/auth/sign-in-methods/password", {
+      method: "POST",
+      headers: {
+        cookie: await cookie(rt, user.token),
+        origin: "http://opengeni.test",
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        operationId,
+        expectedIdentityId: user.identityId,
+        expectedIdentityRevision: user.revision,
+        currentPassword: password,
+        newPassword: "ses-notification-password-123",
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json()).notification).toBe("outcome_unknown");
+    expect(calls).toBe(1);
+    // The next drain, a minute later, is past SES's window and sends nothing.
+    await Bun.sleep(1_100);
+    await admin`update managed_sign_in_method_operations set available_at=now()-interval '1 second' where operation_id=${operationId}`;
+    expect(await deliverManagedSignInNotification(client.db, rt.transport, operationId)).toBe(
+      "outcome_unknown",
+    );
+    expect(calls).toBe(1);
   });
   test("crash-recovery notification claims reject provider changes and expired idempotency windows", async () => {
     const user = await fixture();

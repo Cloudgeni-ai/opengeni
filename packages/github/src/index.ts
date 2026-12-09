@@ -7,6 +7,7 @@ import type {
   GitHubRepositoryPermissions,
   GitHubUserInstallationAccess,
   GitHubUserRepositoryAccess,
+  VerificationSecrets,
 } from "@opengeni/contracts";
 import type { VerifyPublicGitHubRepositoryRefResponse } from "@opengeni/contracts/github-repository-contracts";
 import {
@@ -432,8 +433,15 @@ export function githubOAuthAuthorizeUrl(input: {
   return url.toString();
 }
 
+/** One secret, or a ring: the first signs, any verifies (the rest are being retired). */
+type SignedStateSecrets = VerificationSecrets;
+
+function signedStateSecretList(secrets: SignedStateSecrets): readonly string[] {
+  return typeof secrets === "string" ? [secrets] : secrets;
+}
+
 export function createSignedState(
-  secret: string,
+  secrets: SignedStateSecrets,
   payloadOrNow: Record<string, unknown> | number = {},
   nowArg = Math.floor(Date.now() / 1000),
 ): string {
@@ -445,15 +453,17 @@ export function createSignedState(
     iat: now,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const secret = signedStateSecretList(secrets)[0];
+  if (!secret) throw new Error("signed state secret is missing");
   return `${encoded}.${signStatePayload(encoded, secret)}`;
 }
 
 export function readSignedState(
   state: string,
-  secret: string,
+  secrets: SignedStateSecrets,
   now = Math.floor(Date.now() / 1000),
 ): GitHubSignedStatePayload | null {
-  const payload = inspectSignedState(state, secret);
+  const payload = inspectSignedState(state, secrets);
   if (!payload) return null;
   const age = now - payload.iat;
   return age >= 0 && age <= stateMaxAgeSeconds ? payload : null;
@@ -466,13 +476,19 @@ export function readSignedState(
  * which workspace page to return to). An aged payload is never authority: every
  * authorizing read uses {@link readSignedState} or its own stricter lifetime.
  */
-export function inspectSignedState(state: string, secret: string): GitHubSignedStatePayload | null {
+export function inspectSignedState(
+  state: string,
+  secrets: SignedStateSecrets,
+): GitHubSignedStatePayload | null {
   const [encoded, signature] = state.split(".", 2);
   if (!encoded || !signature) {
     return null;
   }
-  const expected = signStatePayload(encoded, secret);
-  if (!safeEqual(signature, expected)) {
+  if (
+    !signedStateSecretList(secrets).some((secret) =>
+      safeEqual(signature, signStatePayload(encoded, secret)),
+    )
+  ) {
     return null;
   }
   let payload: unknown;
@@ -494,22 +510,34 @@ export function inspectSignedState(state: string, secret: string): GitHubSignedS
 
 export function verifySignedState(
   state: string,
-  secret: string,
+  secrets: SignedStateSecrets,
   now = Math.floor(Date.now() / 1000),
 ): boolean {
-  return readSignedState(state, secret, now) !== null;
+  return readSignedState(state, secrets, now) !== null;
 }
 
 export function envLinesFromGitHubManifestConversion(payload: Record<string, unknown>): string[] {
-  const privateKey = String(payload.pem ?? "").replace(/\n/g, "\\n");
-  return [
-    `OPENGENI_GITHUB_APP_ID=${payload.id ?? ""}`,
-    `OPENGENI_GITHUB_CLIENT_ID=${payload.client_id ?? ""}`,
-    `OPENGENI_GITHUB_CLIENT_SECRET=${payload.client_secret ?? ""}`,
-    `OPENGENI_GITHUB_APP_SLUG=${payload.slug ?? ""}`,
-    `OPENGENI_GITHUB_WEBHOOK_SECRET=${payload.webhook_secret ?? ""}`,
-    `OPENGENI_GITHUB_APP_PRIVATE_KEY="${privateKey}"`,
-  ];
+  const settings = githubAppSettingsFromManifestConversion(payload);
+  return Object.entries(settings).map(([key, value]) =>
+    key === "OPENGENI_GITHUB_APP_PRIVATE_KEY"
+      ? `${key}="${value.replace(/\n/g, "\\n")}"`
+      : `${key}=${value}`,
+  );
+}
+
+/** The settings a new App from the manifest flow needs, by setting name. */
+export function githubAppSettingsFromManifestConversion(
+  payload: Record<string, unknown>,
+): Record<string, string> {
+  const text = (value: unknown) => (value === undefined || value === null ? "" : String(value));
+  return {
+    OPENGENI_GITHUB_APP_ID: text(payload.id),
+    OPENGENI_GITHUB_CLIENT_ID: text(payload.client_id),
+    OPENGENI_GITHUB_CLIENT_SECRET: text(payload.client_secret),
+    OPENGENI_GITHUB_APP_SLUG: text(payload.slug),
+    OPENGENI_GITHUB_WEBHOOK_SECRET: text(payload.webhook_secret),
+    OPENGENI_GITHUB_APP_PRIVATE_KEY: text(payload.pem),
+  };
 }
 
 export async function convertGitHubAppManifest(code: string): Promise<Record<string, unknown>> {
@@ -1297,7 +1325,7 @@ type GitHubAppFetch = (url: string, init: RequestInit) => Promise<Response>;
 async function githubAppRequest(
   settings: GitHubAppSigningSettings,
   path: string,
-  init: { method?: "GET" | "PATCH"; body?: unknown },
+  init: { method?: "GET" | "PATCH" | "POST"; body?: unknown },
   fetchImpl: GitHubAppFetch,
 ): Promise<Response> {
   const jwt = await createGitHubAppJwt(settings);
@@ -1334,6 +1362,98 @@ export async function getGitHubAppWebhookSetup(
   if (!config.ok) throw new GitHubAppApiError(await githubErrorMessage(config), config.status);
   const url = ((await config.json()) as { url?: unknown }).url;
   return { webhookUrl: typeof url === "string" && url.trim() ? url.trim() : null, events };
+}
+
+/** One attempt GitHub made to deliver one of the App's webhooks. */
+export type GitHubAppWebhookDeliveryAttempt = {
+  /** The attempt's id, which a redelivery request names. */
+  id: number;
+  /** The delivery's id (`X-GitHub-Delivery`), the same for every attempt of it. */
+  guid: string;
+  deliveredAt: Date;
+  redelivery: boolean;
+  /** The receiver's HTTP status; 0 when GitHub got no response. */
+  statusCode: number;
+  event: string;
+};
+
+/**
+ * One page of the App's recent webhook delivery attempts, newest first.
+ * GitHub keeps them for three days. `cursor` continues from a previous page.
+ */
+export async function listGitHubAppWebhookDeliveries(
+  settings: GitHubAppSigningSettings,
+  input: { cursor?: string | null } = {},
+  fetchImpl: GitHubAppFetch = fetch,
+): Promise<{ attempts: GitHubAppWebhookDeliveryAttempt[]; nextCursor: string | null }> {
+  const query = new URLSearchParams({ per_page: "100" });
+  if (input.cursor) query.set("cursor", input.cursor);
+  const response = await githubAppRequest(
+    settings,
+    `/app/hook/deliveries?${query.toString()}`,
+    {},
+    fetchImpl,
+  );
+  if (!response.ok)
+    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+  const payload = (await response.json()) as unknown;
+  if (!Array.isArray(payload)) {
+    throw new GitHubAppApiError("GitHub returned an invalid webhook deliveries payload");
+  }
+  const attempts: GitHubAppWebhookDeliveryAttempt[] = [];
+  for (const item of payload as Array<Record<string, unknown> | null>) {
+    if (!item || typeof item !== "object") continue;
+    const deliveredAt = typeof item.delivered_at === "string" ? new Date(item.delivered_at) : null;
+    if (
+      typeof item.id !== "number" ||
+      typeof item.guid !== "string" ||
+      !deliveredAt ||
+      Number.isNaN(deliveredAt.getTime())
+    ) {
+      continue;
+    }
+    attempts.push({
+      id: item.id,
+      guid: item.guid,
+      deliveredAt,
+      redelivery: item.redelivery === true,
+      statusCode: typeof item.status_code === "number" ? item.status_code : 0,
+      event: typeof item.event === "string" ? item.event : "",
+    });
+  }
+  return { attempts, nextCursor: nextPageCursor(response.headers.get("link")) };
+}
+
+/** The `cursor` of a Link header's `rel="next"` page, if any. */
+function nextPageCursor(link: string | null): string | null {
+  if (!link) return null;
+  for (const part of link.split(",")) {
+    const match = /<([^>]+)>\s*;\s*rel="next"/u.exec(part.trim());
+    if (!match) continue;
+    try {
+      return new URL(match[1]!).searchParams.get("cursor");
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Ask GitHub to deliver one of the App's webhooks again, by the id of an attempt of it. */
+export async function redeliverGitHubAppWebhookDelivery(
+  settings: GitHubAppSigningSettings,
+  attemptId: number,
+  fetchImpl: GitHubAppFetch = fetch,
+): Promise<void> {
+  const response = await githubAppRequest(
+    settings,
+    `/app/hook/deliveries/${attemptId}/attempts`,
+    { method: "POST" },
+    fetchImpl,
+  );
+  if (!response.ok) {
+    throw new GitHubAppApiError(await githubErrorMessage(response), response.status);
+  }
 }
 
 /** Point the App's webhook at `url`, signed with `secret`. */

@@ -6,11 +6,44 @@ metadata:
     {{- include "opengeni.labels" . | nindent 4 }}
 data:
   {{- include "opengeni.assertDesktopModalImagePin" . }}
+  {{- include "opengeni.natsLeastPrivilegeSecretCheck" . }}
+  {{- /* Self-host profile checks: name the setting to fix before anything starts. */}}
+  {{- $selfHost := .Values.selfHost | default dict }}
+  {{- if and $selfHost.enabled (not .Values.publicUrl) (not (index .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
+  {{- fail "publicUrl is not set. Set it to the https address people open, for example https://opengeni.example.com" }}
+  {{- end }}
+  {{- if and $selfHost.enabled .Values.publicUrl (not (hasPrefix "https://" (toString .Values.publicUrl))) }}
+  {{- fail "publicUrl must start with https:// so passwords are not sent in plain text, for example https://opengeni.example.com" }}
+  {{- end }}
+  {{- $allowedDomains := trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAIL_DOMAINS" | default "")) }}
+  {{- if and $selfHost.enabled (not $selfHost.openSignup) (eq (toString .Values.config.OPENGENI_PRODUCT_ACCESS_MODE) "managed") (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) (not $allowedDomains) }}
+  {{- fail "config.OPENGENI_ALLOWED_USER_EMAILS is empty. List the email addresses that may sign up, separated by commas, for example \"you@example.com,colleague@example.com\", or your company's domain in config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS (or set selfHost.openSignup: true to let anyone with the address sign up)" }}
+  {{- end }}
+  {{- /* Without email verification nothing proves a person signing up owns the
+  address, so only the first administrator may be listed unless the operator
+  accepts that risk. */}}
+  {{- $allowedAddresses := compact (splitList "," (nospace (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
+  {{- $emailVerified := has (lower (trim (toString (index .Values.config "OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION" | default "")))) (list "true" "1" "yes" "y" "on") }}
+  {{- if and $selfHost.enabled (not $selfHost.openSignup) (not $selfHost.unverifiedSignUps) (not $emailVerified) (gt (len $allowedAddresses) 1) }}
+  {{- fail (printf "config.OPENGENI_ALLOWED_USER_EMAILS lists %d addresses, but email is off, so nothing proves that whoever signs up owns the address: anyone who knows a listed address and the URL could sign up as that person first. List only your own address, sign up, then turn on email (docs/self-hosting.md#email) before adding colleagues; or set selfHost.unverifiedSignUps: true to accept that risk" (len $allowedAddresses)) }}
+  {{- end }}
+  {{- if and $selfHost.enabled $selfHost.openSignup (not $selfHost.unverifiedSignUps) (not $emailVerified) }}
+  {{- fail "selfHost.openSignup with email off lets anyone sign up as any address, since nothing proves they own it. Turn on email verification (docs/self-hosting.md#email), or also set selfHost.unverifiedSignUps: true to accept that risk" }}
+  {{- end }}
   {{- $desktopImageRef := include "opengeni.desktopImageRef" . -}}
+  {{- /* With selfHost.openSignup an empty allowlist means "no allowlist", and
+  with allowed domains it means "no single addresses": the API refuses an
+  empty value, so it is left out. */}}
+  {{- $omitAllowlist := and $selfHost.enabled (or $selfHost.openSignup $allowedDomains) (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
+  {{- $awsRoleSessionName := include "opengeni.awsRoleSessionName" . }}
   {{- range $key, $value := .Values.config }}
-  {{- if or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef) }}
+  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) (ne $key "AWS_ROLE_SESSION_NAME") }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+  {{- end }}
+  {{- if $awsRoleSessionName }}
+  # The pod role's STS session name with IRSA (opengeni.awsRoleSessionName).
+  AWS_ROLE_SESSION_NAME: {{ $awsRoleSessionName | quote }}
   {{- end }}
   {{- if $desktopImageRef }}
   OPENGENI_MODAL_IMAGE_REF: {{ $desktopImageRef | quote }}
@@ -18,9 +51,19 @@ data:
   {{- if not (hasKey .Values.config "OPENGENI_MCP_INTERNAL_URL") }}
   OPENGENI_MCP_INTERNAL_URL: {{ printf "http://%s-api:%d/v1/workspaces/{workspaceId}/mcp" (include "opengeni.fullname" .) (.Values.api.service.port | int) | quote }}
   {{- end }}
+  {{- $publicUrl := include "opengeni.publicUrl" . }}
+  {{- if and $publicUrl (not (hasKey .Values.config "OPENGENI_PUBLIC_BASE_URL")) }}
+  # From publicUrl.
+  OPENGENI_PUBLIC_BASE_URL: {{ $publicUrl | quote }}
+  {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED") }}
   # API/worker offer Office-file export only when the materializer workload runs.
   OPENGENI_ARTIFACT_MATERIALIZER_DEPLOYED: {{ .Values.artifactMaterializer.enabled | quote }}
+  {{- end }}
+  {{- if not (hasKey .Values.config "OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED") }}
+  # API offers PDF export only where control workers convert the materializer's
+  # DOCX/PPTX (they get its database login below the worker deployment).
+  OPENGENI_ARTIFACT_PDF_CONVERSION_DEPLOYED: {{ include "opengeni.artifactPdfConversionDeployed" . | quote }}
   {{- end }}
   {{- if not (hasKey .Values.config "OPENGENI_SESSION_ARCHIVE_ENABLED") }}
   # Idle-session archive (docs/session-storage-lifecycle.md); requires object storage.
@@ -35,6 +78,22 @@ data:
   OPENGENI_NATS_URL: {{ printf "nats://%s-nats:%d" (include "opengeni.fullname" .) (.Values.nats.clientPort | int) | quote }}
   {{- else if .Values.nats.url }}
   OPENGENI_NATS_URL: {{ .Values.nats.url | quote }}
+  {{- end }}
+  {{- if .Values.appRuntime.enabled }}
+  # Self-hosted app runtime (docs/self-hosted-app-runtime.md): Site SQL, live
+  # hints and app server code on this release's gateway. The gateway secret is
+  # OPENGENI_SITES_GATEWAY_SECRET in the runtime Secret.
+  {{- $appRuntimeSettings := dict
+    "OPENGENI_SITES_DOMAIN" .Values.appRuntime.sitesDomain
+    "OPENGENI_SITES_GATEWAY_INTERNAL_ORIGIN" (printf "http://%s-app-runtime.%s.svc:8080" (include "opengeni.fullname" .) .Release.Namespace)
+    "OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED" "true"
+    "OPENGENI_SITES_LIVE_ENABLED" "true"
+    "OPENGENI_SITES_SERVER_CODE_ENABLED" (toString .Values.appRuntime.serverCode.enabled) }}
+  {{- range $key := keys $appRuntimeSettings | sortAlpha }}
+  {{- if not (hasKey $.Values.config $key) }}
+  {{ $key }}: {{ index $appRuntimeSettings $key | quote }}
+  {{- end }}
+  {{- end }}
   {{- end }}
   {{- if ((.Values.observability).otel).enabled }}
   OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "opengeni.fullname" .)) ((.Values.observability).otel).endpoint | quote }}
@@ -61,9 +120,15 @@ data:
   OPENGENI_SANDBOX_SELFHOSTED_ENABLED: {{ .Values.selfhosted.enabled | quote }}
   {{- if .Values.selfhosted.natsUrl }}
   OPENGENI_SELFHOSTED_NATS_URL: {{ .Values.selfhosted.natsUrl | quote }}
+  {{- else if and $publicUrl .Values.ingress.enabled .Values.nats.enabled .Values.nats.authCallout.enabled (not (hasKey .Values.config "OPENGENI_SELFHOSTED_NATS_URL")) }}
+  # From publicUrl: the NATS websocket route on the public address.
+  OPENGENI_SELFHOSTED_NATS_URL: {{ printf "%s/nats" (regexReplaceAll "^http" $publicUrl "ws") | quote }}
   {{- end }}
   {{- if .Values.selfhosted.relayUrl }}
   OPENGENI_SELFHOSTED_RELAY_URL: {{ .Values.selfhosted.relayUrl | quote }}
+  {{- else if and $publicUrl .Values.ingress.enabled .Values.relay.enabled (not (hasKey .Values.config "OPENGENI_SELFHOSTED_RELAY_URL")) }}
+  # From publicUrl: the relay's /stream route on the public address.
+  OPENGENI_SELFHOSTED_RELAY_URL: {{ regexReplaceAll "^http" $publicUrl "ws" | quote }}
   {{- end }}
   {{- if .Values.selfhosted.natsCalloutAccountName }}
   OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME: {{ .Values.selfhosted.natsCalloutAccountName | quote }}
@@ -74,6 +139,17 @@ data:
   {{- if .Values.selfhosted.natsCalloutUser }}
   OPENGENI_SELFHOSTED_NATS_CALLOUT_USER: {{ .Values.selfhosted.natsCalloutUser | quote }}
   {{- end }}
+  {{- if eq (include "opengeni.controlSignaturesEnforced" .) "true" }}
+  # Agents are handed the control verification key and refuse unsigned
+  # control requests (selfhosted.controlSignatures).
+  OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED: "true"
+  {{- end }}
+  {{- end }}
+  {{- if eq (include "opengeni.natsComponentUsers" .) "true" }}
+  # Each component signs in to the chart's NATS as its own user (passwords in
+  # the runtime Secret); see nats.authCallout.componentUsers.
+  OPENGENI_NATS_API_USER: {{ .Values.nats.authCallout.componentUsers.api | quote }}
+  OPENGENI_NATS_WORKER_USER: {{ .Values.nats.authCallout.componentUsers.worker | quote }}
   {{- end }}
   OPENGENI_OBSERVABILITY_STRUCTURED_LOGS: {{ .Values.observability.structuredLogs | quote }}
   OPENGENI_OBSERVABILITY_METRICS_ENABLED: {{ ((.Values.observability).metrics).enabled | quote }}

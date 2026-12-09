@@ -226,7 +226,10 @@ const connected = (host: HTMLElement) =>
   (host.textContent?.includes("Your account is connected") ?? false);
 
 function button(host: HTMLElement, label: string) {
-  return [...host.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+  // By accessible name: the Connect button shows only the verb.
+  return [...host.querySelectorAll("button")].find(
+    (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
+  );
 }
 
 test("one click signs in, installs the reviewed tools, adds them to this chat and continues", async () => {
@@ -235,6 +238,7 @@ test("one click signs in, installs the reviewed tools, adds them to this chat an
     () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
     "Connect",
   );
+  expect(button(host, "Connect Outlook Mail")!.textContent?.trim()).toBe("Connect");
   expect(host.textContent).toContain("Reading your newest emails needs your Hotmail inbox.");
   // Before sign-in nothing steers a personal Hotmail account toward
   // organization approval; the approval link appears only if Microsoft asks.
@@ -518,7 +522,7 @@ test("never connects a workspace account: where a personal one is not possible i
   host.remove();
 });
 
-test("an expired or revoked account of yours is reconnected, not duplicated", async () => {
+test("an account of yours with an expired sign-in is reconnected, not duplicated", async () => {
   installed = [
     {
       definitionId: DEFINITION,
@@ -549,6 +553,61 @@ test("an expired or revoked account of yours is reconnected, not duplicated", as
       expectedInstanceVersion: 3,
     },
   });
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test("a revoked account doesn't pin the next sign-in to that account or instance", async () => {
+  installed = [
+    {
+      definitionId: DEFINITION,
+      connected: false,
+      connectionRevoked: true,
+      ownership: "personal",
+      connectionId: "connection-revoked",
+      instanceKey: "account-revoked",
+      displayName: "Outlook Mail",
+      instanceVersion: 3,
+    },
+  ];
+  const { host, root } = await mount();
+  await until(
+    () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
+    "Connect",
+  );
+  await act(async () => button(host, "Connect Outlook Mail")!.click());
+  await until(() => begins.length > 0, "begin");
+  expect(begins[0]).toMatchObject({ providerId: DEFINITION, ownership: "personal" });
+  expect(begins[0]).not.toHaveProperty("reconnectAccountId");
+  expect(begins[0]).not.toHaveProperty("installationTarget");
+  await act(async () => root.unmount());
+  host.remove();
+});
+
+test("a pinned sign-in with the wrong account names the account to use", async () => {
+  afterSignIn = {
+    state: "failed",
+    account: {
+      id: "connection-old",
+      providerId: DEFINITION,
+      label: "work@example.com",
+      ownership: "personal",
+      status: "auth_needed",
+    },
+    credentialsCommitted: false,
+    nextAction: { type: "none" },
+    error: { code: "account_mismatch", message: "account mismatch", retryable: true },
+  };
+  const { host, root } = await mount();
+  await until(
+    () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
+    "Connect",
+  );
+  await act(async () => button(host, "Connect Outlook Mail")!.click());
+  await until(
+    () => host.textContent?.includes("Sign in as work@example.com to reconnect.") ?? false,
+    "account mismatch recovery",
+  );
   await act(async () => root.unmount());
   host.remove();
 });

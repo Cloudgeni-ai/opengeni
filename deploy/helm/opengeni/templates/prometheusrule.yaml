@@ -17,6 +17,9 @@
 {{- $sessionEventMinSamples := int (default 100 ((.Values.observability).prometheusRule).sessionEventMinSamples) }}
 {{- $apiEventLoopBlockedSeconds := float64 (default 5 ((.Values.observability).prometheusRule).apiEventLoopBlockedSeconds) }}
 {{- $apiEventLoopBlockedMinBlocks := int (default 2 ((.Values.observability).prometheusRule).apiEventLoopBlockedMinBlocks) }}
+{{- $automationRampRatio := float64 (default 3 ((.Values.observability).prometheusRule).automationRampRatio) }}
+{{- $automationRunsRampMinPerHour := int (default 20 ((.Values.observability).prometheusRule).automationRunsRampMinPerHour) }}
+{{- $automationCostRampMinUsdPerHour := float64 (default 5 ((.Values.observability).prometheusRule).automationCostRampMinUsdPerHour) }}
 {{- $scrapeInterval := ((.Values.observability).serviceMonitor).interval | default "30s" }}
 {{- $reaperPeriodMs := int (default "30000" (index .Values.config "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS")) }}
 {{- $fullName := include "opengeni.fullname" . }}
@@ -36,6 +39,9 @@
 {{- end }}
 {{- if or (le $apiEventLoopBlockedSeconds 0.0) (le $apiEventLoopBlockedMinBlocks 0) }}
 {{- fail "observability.prometheusRule.apiEventLoopBlockedSeconds and apiEventLoopBlockedMinBlocks must be positive" }}
+{{- end }}
+{{- if or (le $automationRampRatio 1.0) (le $automationRunsRampMinPerHour 0) (le $automationCostRampMinUsdPerHour 0.0) }}
+{{- fail "observability.prometheusRule automation ramp alerts: the ratio must exceed 1 and the run and cost floors must be positive" }}
 {{- end }}
 {{- if lt (mul $inventoryFreshnessSeconds 1000) (mul $reaperPeriodMs 3) }}
 {{- fail "observability.prometheusRule.inventoryFreshnessSeconds must cover at least three sandbox reaper periods" }}
@@ -67,6 +73,91 @@ spec:
         environment: {{ $environment | quote }}
         release: {{ .Release.Name | quote }}
       rules:
+        # Alert on deployment-specific thresholds against these recordings.
+        # The run counter is DB-backed and identical across API replicas, and
+        # its database total never goes down. Each replica reads it at its own
+        # time, so when the replica with the newest reading leaves (a rollout
+        # or scale-down), the max falls back to an older reading a few runs
+        # lower. increase() would read that small drop as a counter reset and
+        # add the whole total, so the windows take delta() of the
+        # deduplicated total: a replica switch moves it by a few runs at most.
+        # An increase per replica would instead lose the runs counted before
+        # the replica started, shrinking the 24h baseline after rollouts.
+        - record: opengeni:automation_runs:deployment_total
+          expr: |
+            max by (trigger_kind, outcome) (
+              opengeni_automation_runs_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}
+            )
+        - record: opengeni:automation_runs:increase1h
+          expr: |
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[1h]), 0)
+        - record: opengeni:automation_runs:increase24h
+          expr: |
+            clamp_min(delta(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[24h]), 0)
+        - record: opengeni:automation_provider_cost_usd:increase1h
+          expr: |
+            sum by (payer) (
+              increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[1h])
+            ) / 1e6
+        # Automations ramping up: the last hour against this deployment's own
+        # trailing 24h hourly average, above an absolute floor. Cost also
+        # accounts for weekly schedules. Neither ramp pages.
+        # Each ramp also needs its baseline series to have existed 23h ago:
+        # a series that is new (a first install, a renamed or newly labelled
+        # metric, a new recording rule) has only minutes of history, so its
+        # "trailing day" is nearly zero and any normal hour would look like a
+        # ramp for the whole first day.
+        - alert: OpenGeniAutomationRunsRamp
+          expr: |
+            sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
+              > {{ $automationRampRatio }} * (sum(opengeni:automation_runs:increase24h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) / 24)
+            and
+            sum(opengeni:automation_runs:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationRunsRampMinPerHour }}
+            and on ()
+            count(opengeni:automation_runs:deployment_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} offset 23h) > 0
+          for: 15m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: 'Automations ran more than {{ $automationRampRatio }}x their usual hourly number of runs in the last hour.'
+            headline: 'Automations: many more runs than usual'
+            value: '{{ "{{ $value | humanize }}" }} runs in the last hour'
+            user_impact: 'More automation runs than usual spend model credits and worker time, and can crowd out interactive chats.'
+            next_step: 'Open the Automations dashboard to see which trigger kind ramped, then list the organization automation inventory in Insights to find the automations behind it.'
+            description: The last hour of terminal automation runs (any outcome) against the trailing 24h hourly average from opengeni_automation_runs_total, which every API replica reads from the database. It fires only above {{ $automationRunsRampMinPerHour }} runs an hour, so a quiet deployment's first few runs do not alert, and only once the run series has a day of history. Event-triggered automations reacting to a burst of events, a schedule set too often, or retries of a failing automation are the usual causes.
+            action: Break the runs down by trigger kind and outcome on the Automations dashboard. Find the automation behind the ramp in the organization automation inventory (Insights over the last day, or the organization Insights usage API, which returns each automation's runs and cost for the last 24 hours, 7 days and 30 days), then pause or fix it.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        # Give the optional week-ago aggregate a distinct label so `or`
+        # keeps both samples for max(). Without it, only the daily mean is used.
+        - alert: OpenGeniAutomationCostRamp
+          expr: |
+            sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}})
+              > {{ $automationRampRatio }} * max(
+                (sum(increase(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="schedule"}[24h])) / 1e6 / 24)
+                or
+                label_replace(
+                  sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}} offset 1w),
+                  "baseline", "week", "__name__", ".*"
+                )
+              )
+            and
+            sum(opengeni:automation_provider_cost_usd:increase1h{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) >= {{ $automationCostRampMinUsdPerHour }}
+            and on ()
+            count(opengeni_model_provider_cost_micros_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source!=""} offset 23h) > 0
+          for: 15m
+          labels:
+            severity: warning
+            notification_policy: investigate
+          annotations:
+            summary: 'Automations spent more than {{ $automationRampRatio }}x their usual hourly model cost in the last hour.'
+            headline: 'Automations: model spend well above usual'
+            value: '{{ "{{ $value | humanize }}" }} USD in the last hour'
+            user_impact: 'Automation runs are spending provider budget or customer credits much faster than usual.'
+            next_step: 'Open the Automations dashboard to see the spend by payer, then find the automations with the highest cost in the organization automation inventory in Insights.'
+            description: Estimated provider cost across all payers for scheduled and event-triggered runs (opengeni_model_provider_cost_micros_total with source="schedule") over the last hour. The baseline is the larger of the trailing 24h hourly average and the cost in the same hour one week ago, or just the daily average if week-old data is unavailable. The hourly cost must be at least {{ $automationCostRampMinUsdPerHour }} USD, and the source-labelled cost series must have a day of history. A new expensive automation, a larger model chosen for an existing one, or more runs than usual are the usual causes.
+            action: Check whether the run count ramped too (OpenGeniAutomationRunsRamp). Compare each automation's cost in the organization automation inventory (the organization Insights usage API returns it for the last 24 hours, 7 days and 30 days), then pause or change the automation behind the spend.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         # These recording rules admit only a complete inventory projection whose
         # matching domain refreshed on the same scrape target within the configured
         # window. A global reaper activity can hop between control replicas, so
@@ -459,17 +550,17 @@ spec:
           expr: |
             (
               (
-                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
+                sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="completed"}[15m]))
                 or on(provider)
-                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
+                0 * sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m]))
               )
               /
-              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
+              clamp_min(sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])), 1)
             ) < {{ $turnStartupFirstByteAvailabilityRatio }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome=~"completed|failed"}[15m])) >= {{ $turnStartupMinSamples }}
             and on(provider)
-            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
+            sum by (provider) (increase(opengeni_turn_startup_milestone_duration_seconds_count{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},milestone="first_byte",outcome="failed"}[15m])) > 0
           for: 15m
           labels:
             severity: warning
@@ -497,12 +588,12 @@ spec:
         - alert: OpenGeniTurnFailureRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
+              sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
+              clamp_min(sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
+            sum(increase(opengeni_turns_total{failure_origin!~"customer_provider|customer_plan|customer_tool_server",namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -517,7 +608,7 @@ spec:
         - alert: OpenGeniTurnRecoveryRatioHigh
           expr: |
             (
-              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit"}[10m]))
+              sum(increase(opengeni_turn_recoveries_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},cause!~"provider|route_change|organization_limit|customer_tool_server"}[10m]))
               /
               clamp_min(sum(increase(opengeni_turns_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[10m])), 1)
             ) > 0.2
@@ -527,12 +618,12 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider, a deliberate sandbox move or an organization at its running-box limit over the last 10 minutes.'
+            summary: 'More than 20% of agent turns needed an automatic retry for a reason other than the model provider, a customer''s own tool server, a deliberate sandbox move or an organization at its running-box limit over the last 10 minutes.'
             headline: 'Many agent turns needing automatic retries'
             value: '{{ "{{ $value | humanizePercentage }}" }} of turns retried (10 min)'
             user_impact: 'Replies are slower and may pause briefly while turns retry automatically; no work is lost.'
             next_step: 'Split opengeni_turn_recoveries_total by cause (sandbox, tool, worker, database, control, other) and follow the matching sandbox, MCP, worker or Postgres evidence.'
-            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
+            description: Recovery is preserving logical turns but consuming capacity and adding latency. Provider-caused retries (outages, rate limits, subscription capacity and lease changes) are excluded; OpenGeniModelCallFailureRatioHigh covers the provider per model route. Retries because a tool server a customer attached failed setup (cause customer_tool_server) are excluded and covered by OpenGeniCustomerMcpStrictConnectFailed. Deliberate active-sandbox moves mid-turn (cause route_change) continue on the new route by design and are excluded too, as are turns parked because their organization already runs as many boxes as its plan allows (cause organization_limit), which wait a minute for one of its own boxes with no retry budget. Inspect the dominant remaining cause.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniTurnWorkerRestarted
           expr: |
@@ -624,18 +715,70 @@ spec:
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniMcpStrictConnectFailed
           expr: |
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[5m])) > 0
           for: 1m
           labels:
             severity: critical
           annotations:
-            summary: 'A required tool (MCP) server could not be reached, so a turn could not start.'
-            headline: 'Required tool server failed to connect'
+            summary: 'A required tool (MCP) server Opengeni runs could not be reached, so a turn could not start.'
+            headline: 'Our own tool server failed to connect'
             value: '{{ "{{ printf `%.0f` $value }}" }} failed connection(s) (5 min)'
             user_impact: 'Affected turns cannot reach the model because a required tool server is unreachable; they retry automatically and fail if it stays down.'
-            next_step: 'Check Runtime Failures for which MCP server failed; if it is Opengeni''s own MCP service, check that its pods are up.'
-            description: A strict MCP dependency prevented a turn from reaching the model. Inspect the bounded McpLifecycleError code/status/origin log and the Runtime Failures dashboard; never copy transport bodies or credentials into incident evidence.
+            next_step: 'This is one of our own tool servers or our connection broker. Check Runtime Failures for which failed, and that the Opengeni MCP service pods are up.'
+            description: A strict MCP dependency Opengeni runs prevented a turn from reaching the model. Servers customers attached (origin customer) are excluded and alert separately as OpenGeniCustomerMcpStrictConnectFailed; series without an origin label still count here. Inspect the bounded "[mcp] lifecycle operation failed" log (serverId, code, status, serverOrigin platform) and the Runtime Failures dashboard; never copy transport bodies or credentials into incident evidence.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniCustomerMcpStrictConnectFailed
+          expr: |
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",policy="strict",outcome=~"failed|refused_by_policy|auth_needed"}[15m])) >= 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A required tool (MCP) server a customer attached keeps failing to connect, so that customer''s turns cannot start.'
+            headline: 'Customer''s own tool server failing'
+            value: '{{ "{{ printf `%.0f` $value }}" }} failed connection(s) (15 min)'
+            user_impact: 'Turns of the customer whose own tool server is down fail to start until their server recovers; other customers are unaffected.'
+            next_step: 'Not an Opengeni outage. Find the server (serverId) in the "[mcp] lifecycle operation failed" logs with serverOrigin customer; if it lasts, tell the customer the server they attached (theirs or a vendor''s) is unreachable.'
+            description: Strict connect failures of MCP servers customers attached by URL (a session's API mcpServers, workspace, organization or plugin connectors not reached through our connection broker). Opengeni cannot fix these; affected turns count as failure_origin customer_tool_server, not as our failures.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        - alert: OpenGeniCustomerMcpConnectFailureRatioHigh
+          expr: |
+            (
+              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome="failed"}[15m]))
+              /
+              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome!~"refused_by_policy|auth_needed"}[15m])), 1)
+            ) > 0.5
+            and on()
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",phase="connect",outcome!~"refused_by_policy|auth_needed"}[15m])) >= 30
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'More than half of all connections to customers'' own tool (MCP) servers failed over 15 minutes.'
+            headline: 'Most customer tool servers failing at once'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of connections failed (15 min)'
+            user_impact: 'Agents of many customers may be missing tools or unable to start turns.'
+            next_step: 'If many customers are affected at once, suspect our side (egress, DNS, MCP client); if it is one customer''s server, it is theirs.'
+            description: Safety net for faults of ours that only show on servers customers attached, which our own MCP alerts exclude. Compare with OpenGeniCustomerMcpStrictConnectFailed and the MCP lifecycle logs to see whether one server or many are failing.
+        - alert: OpenGeniCustomerMcpToolFailureRatioHigh
+          expr: |
+            (
+              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[15m]))
+              /
+              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome!="rejected"}[15m])), 1)
+            ) > 0.5
+            and on()
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome!="rejected"}[15m])) >= 30
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'More than half of all tool calls to customers'' own tool (MCP) servers failed over 15 minutes.'
+            headline: 'Most customer tool calls failing at once'
+            value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (15 min)'
+            user_impact: 'Agents of many customers hit errors when using their own tools.'
+            next_step: 'If many customers are affected at once, suspect our side (egress, DNS, MCP client); if it is one customer''s server, it is theirs.'
+            description: Safety net for faults of ours that only show on servers customers attached, which OpenGeniMcpToolFailureRatio excludes. Split opengeni_mcp_tool_calls_total by outcome and compare with the MCP lifecycle logs to see whether one server or many are failing.
         - alert: OpenGeniMcpCloseFailed
           expr: |
             sum by (policy) (increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="close",outcome="failed"}[5m])) > 0
@@ -652,12 +795,12 @@ spec:
         - alert: OpenGeniMcpBestEffortConnectFailureRatio
           expr: |
             (
-              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome="failed"}[10m]))
+              sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome="failed"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])), 1)
+              clamp_min(sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])) >= 5
+            sum(increase(opengeni_mcp_lifecycle_operations_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",phase="connect",policy="best_effort",outcome!~"refused_by_policy|auth_needed"}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -671,12 +814,12 @@ spec:
         - alert: OpenGeniMcpToolFailureRatio
           expr: |
             (
-              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[10m]))
+              sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome=~"provider_declared_error|auth_needed|outcome_uncertain|timeout|thrown_transport_error|thrown_protocol_error"}[10m]))
               /
-              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome!="rejected"}[10m])), 1)
+              clamp_min(sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])), 1)
             ) > 0.2
             and on()
-            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome!="rejected"}[10m])) >= 5
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome!="rejected"}[10m])) >= 5
           for: 5m
           labels:
             severity: warning
@@ -689,7 +832,7 @@ spec:
             description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused because of the caller's own arguments (outcome rejected, the agent's mistake rather than a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
-            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},outcome="outcome_uncertain"}[5m])) > 0
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
           labels:
             severity: critical
           annotations:
@@ -699,6 +842,19 @@ spec:
             user_impact: 'An agent action on an external system ended unconfirmed; the user may need to check whether it took effect.'
             next_step: 'Do not retry it automatically; confirm through the target system or the tool''s receipt whether the action happened.'
             description: Do not replay the operation automatically. Reconcile through the tool's durable provider receipt or idempotency boundary before retrying.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/mcp-operation-recovery.md
+        - alert: OpenGeniCustomerMcpToolOutcomeUncertain
+          expr: |
+            sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin="customer",outcome="outcome_uncertain"}[5m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A tool call to a server a customer attached ended without confirmation of whether it happened.'
+            headline: 'Customer tool action may or may not have happened'
+            value: '{{ "{{ printf `%.0f` $value }}" }} uncertain call(s) (5 min)'
+            user_impact: 'An agent action through a tool server the customer attached ended unconfirmed; the user may need to check whether it took effect.'
+            next_step: 'Not an Opengeni outage. Nothing is replayed automatically; if it keeps firing for one server, tell the customer that server drops calls.'
+            description: The server a customer attached (theirs or a vendor's) dropped a call before confirming it. OpenGeniMcpToolOutcomeUncertain covers servers Opengeni runs. Do not replay the operation automatically.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/mcp-operation-recovery.md
         - alert: OpenGeniHttp5xxRatioHigh
           expr: |
@@ -769,30 +925,34 @@ spec:
         # organization MCP endpoint) is benign; its route is matched as a
         # character class so the unscoped-route source guard does not read it
         # as a client default.
+        # Email sign-in refusals (401/403 on POST /v1/auth/sign-in/email) are
+        # wrong passwords and blocked sign-in bots, which are expected, not a
+        # product failure. Every rejection selector leaves that route out;
+        # other auth routes stay in.
         - alert: OpenGeniApiRouteRejectionsAbnormal
           expr: |
             (
-              (sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m])) >= 20)
+              (sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m])) >= 20)
               and on (method, route, status)
               (
-                sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m]))
-                > 3 * sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[1d] offset 30m))
+                sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m]))
+                > 3 * sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1d] offset 30m))
                 or on (method, route, status)
                 (
-                  sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[30m]))
+                  sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[30m]))
                   unless on (method, route, status)
-                  (sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale"}[1d] offset 30m)) > 0)
+                  (sum by (method, route, status) (rate(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"401|403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1d] offset 30m)) > 0)
                 )
               )
               or on (method, route, status)
               (
                 (
-                  sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale"}[1h]))
+                  sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1h]))
                   / on (method, route) group_left
                   clamp_min(sum by (method, route) (increase(opengeni_http_requests_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api"}[1h])), 1)
                 ) > 0.5
                 and on (method, route, status)
-                sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale"}[1h])) >= 10
+                sum by (method, route, status) (increase(opengeni_http_request_rejections_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},component="api",status=~"403|409|422",reason!="agent_attempt_caller_stale",route!="/v1/auth/sign-in/email"}[1h])) >= 10
               )
             )
             unless on (method, route)
@@ -806,7 +966,7 @@ spec:
             headline: 'An API route is suddenly refusing users'
             user_impact: 'People using this part of the product are being told they cannot do it (permission, conflict or validation refusal), usually with an unhelpful error or a silent failure.'
             next_step: 'Open "Capabilities, browser & handoffs" in Grafana for the route, then read the API logs for that route: rejectionReason names the missing permission or the rule that refused, rejectionFingerprint groups identical refusals, and rejectionTargetKey tells many targets (a bulk script) from one (a retry loop).'
-            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends and unauthenticated organization MCP endpoint discovery; all other reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
+            description: 'Fires when a route''s actionable 401/403/409/422 rate over 30 minutes is at least 20 requests and more than 3x its own previous-day rate (or the route never refused before), or when actionable 403/409/422 are over half of the route''s traffic for an hour with at least 10 refusals. Excludes typed agent_attempt_caller_stale denials after an attempt ends, unauthenticated organization MCP endpoint discovery and email sign-in refusals (POST /v1/auth/sign-in/email: wrong passwords and blocked sign-in bots, which are expected); all other routes and reasons, including unclassified, remain actionable. Raw request and rejection counters still include every refusal. Resolve a rejectionFingerprint to its source text with scripts/resolve-rejection-fingerprint.ts.'
             action: 'Decide whether the refusal is a product bug (missing grant, UI offering an action the user cannot take, client retry loop) or abuse; fix the grant or the client rather than muting the alert.'
         # Browser/Computer sign-in handoff: the human could not join the live
         # session the agent handed them. This is the 2026-10-05 Personal
@@ -1410,8 +1570,37 @@ spec:
             headline: 'Old sandbox checkpoint cannot be deleted'
             value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) stuck'
             user_impact: 'No user impact; leftover checkpoints cost storage.'
-            next_step: 'Often expected after credential rotation; check the artifact binding and deletion error, and never delete it with other credentials.'
-            description: A provider-bound checkpoint deletion has failed for 15m. Credential/workspace rotation is a common intentional fence; inspect the artifact binding and deletion error instead of deleting under ambient credentials.
+            next_step: 'Check the artifact binding and deletion error, and never delete it with other credentials.'
+            description: A provider-bound checkpoint deletion has failed for 15m. A checkpoint whose binding this deployment's credential does not own stops retrying after 5 refusals in a row (state delete_fenced, see OpenGeniSandboxCheckpointDeletionFenced) and is resolved by the owner-only resolve_fenced_sandbox_checkpoint_artifacts_v1 (docs/compute-backend.md); anything still failing here is another error. Inspect the binding and deletion error instead of deleting under ambient credentials.
+        - alert: OpenGeniSandboxCheckpointDeletionFenced
+          # Informational: fenced checkpoints are expected after a deliberate
+          # credential or environment move. It shows for an hour after their
+          # number first appears (a release before 1934 reports no series, so
+          # the migration's backfill shows up as a first sample; a gap in the
+          # inventory counts only if the whole hour before had no sample) or
+          # grows, and then resolves on its own; it never notifies.
+          expr: |
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} > 0
+              unless
+              max_over_time(opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}[1h] offset 1h)
+            )
+            or
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}
+              >
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} offset 1h
+            )
+          labels:
+            severity: info
+          annotations:
+            summary: 'Old sandbox checkpoints were made under a Modal binding this deployment no longer owns, so GC stopped trying to delete them.'
+            headline: 'Old sandbox checkpoints left for their owner'
+            value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) fenced'
+            user_impact: 'No user impact; leftover checkpoints cost storage in the Modal environment that owns them.'
+            next_step: 'If the credential move was not intended, fix it and requeue them; otherwise delete them with the owning credential and record it.'
+            description: Checkpoint GC refused 5 times in a row to delete these checkpoints because their Modal binding (workspace and environment) differs from this deployment's credential, so they are delete_fenced. List them with the owner-only list_fenced_sandbox_checkpoint_artifacts_v1 and resolve them with resolve_fenced_sandbox_checkpoint_artifacts_v1, requeue if this deployment owns the binding again, or reserve them, delete their objects with the owning credential and record deleted. Never delete them with another credential.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/compute-backend.md
         - alert: OpenGeniRetainedProcessTerminalOwnerBacklog
           expr: sum(opengeni:retained_processes_terminal_owner_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 15m
@@ -1910,8 +2099,8 @@ spec:
             headline: 'Database slow to save session updates'
             value: 'p99 {{ "{{ $value | humanizeDuration }}" }}'
             user_impact: 'Agent output appears in the app with a delay and everything feels sluggish.'
-            next_step: 'Check Postgres CPU, connections and slow queries.'
-            description: appendSessionEvents p99 is above 1s for 10m, with at least {{ $sessionEventMinSamples }} appends in the window — Postgres is the streaming bottleneck, not the model or NATS.
+            next_step: 'Check Postgres lock waits and their blockers, CPU, connections and slow queries.'
+            description: appendSessionEvents p99 is above 1s for 10m, with at least {{ $sessionEventMinSamples }} appends in the window. This measures the durable write path, not model time or NATS delivery. Lock contention can slow writes without high database CPU.
         - alert: OpenGeniEventAppendLatencyCritical
           expr: |
             histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[5m]))) > 2
@@ -1925,8 +2114,8 @@ spec:
             headline: 'Database critically slow saving session updates'
             value: 'p99 {{ "{{ $value | humanizeDuration }}" }}'
             user_impact: 'Agent replies stream slowly or stall, and the app may time out.'
-            next_step: 'Check Postgres CPU, active sessions and hot queries now; adding API or worker pods will not help.'
-            description: The durable Postgres write path is critically saturated (p99 above 2s with at least {{ $sessionEventMinSamples }} appends in 5m). Inspect database CPU, active sessions, hot statements, and application request pressure before scaling stateless pods.
+            next_step: 'Check Postgres lock waits and their blocking transactions, then compare database CPU, connection pressure and slow queries. Do not scale pods on this alert alone.'
+            description: Durable session-event writes are slow (p99 above 2s with at least {{ $sessionEventMinSamples }} appends in 5m). Row or advisory lock waits can cause this even with CPU headroom; the latency alone does not distinguish contention from database or connection saturation.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniEventPublishLatencyHigh
           expr: |

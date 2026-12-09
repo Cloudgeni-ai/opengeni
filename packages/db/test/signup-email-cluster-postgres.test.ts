@@ -615,6 +615,7 @@ test("additional organizations: the second within a day of the first starts held
       accountId,
       limits: DEFAULT_SANDBOX_PLAN_LIMITS,
       actingSubjectId: `user:${farm.userId}`,
+      subscriptionPlansEnabled: true,
     });
   };
   for (const accountId of [farm.accountId, farmExtra[0]!.accountId]) {

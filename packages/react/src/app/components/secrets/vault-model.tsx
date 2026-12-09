@@ -98,6 +98,9 @@ export const SOURCE_LABEL: Record<VaultSummary["source"], string> = {
   protonpass: "Proton Pass",
   keeper: "Keeper",
   bitwarden: "Bitwarden",
+  awssecretsmanager: "AWS Secrets Manager",
+  azurekeyvault: "Azure Key Vault",
+  gcpsecretmanager: "Google Secret Manager",
 };
 
 export const MODE_LABEL: Record<VaultSummary["mode"], string> = {

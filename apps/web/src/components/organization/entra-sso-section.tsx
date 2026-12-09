@@ -61,6 +61,10 @@ export const ENTRA_SSO_RETURN_MESSAGES: Record<string, { ok: boolean; text: stri
     ok: false,
     text: "Sign in to Opengeni as an owner or admin of this organization, then connect again.",
   },
+  other_tenant: {
+    ok: false,
+    text: "This Opengeni accepts only its own Microsoft tenant. Connect as an administrator of that tenant.",
+  },
 };
 
 function path(organizationId: string): string {

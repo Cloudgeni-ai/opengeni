@@ -27,13 +27,21 @@ export function resolveSignedStateSecret(
   settings: Pick<
     Settings,
     | "githubAppManifestStateSecret"
+    | "githubAppManifestStateSecretPrevious"
     | "integrationsStateSecret"
     | "betterAuthSecret"
     | "environmentsEncryptionKey"
   >,
-): { secret: string; source: SignedStateSecretSource } {
+): { secret: string; source: SignedStateSecretSource; previous?: string } {
   const explicit = nonEmpty(settings.githubAppManifestStateSecret);
-  if (explicit) return { secret: explicit, source: "explicit" };
+  if (explicit) {
+    // Only an explicit secret rotates: states signed with the one being
+    // retired still verify; new states are signed with `secret`.
+    const previous = nonEmpty(settings.githubAppManifestStateSecretPrevious);
+    return previous && previous !== explicit
+      ? { secret: explicit, source: "explicit", previous }
+      : { secret: explicit, source: "explicit" };
+  }
   const candidates: Array<[SignedStateSecretSource, string | undefined]> = [
     ["integrations_state_secret", settings.integrationsStateSecret],
     ["better_auth_secret", settings.betterAuthSecret],

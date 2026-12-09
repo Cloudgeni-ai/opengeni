@@ -244,7 +244,11 @@ fn decisions_stay_well_under_a_millisecond_at_5000_hosts_and_500000_sandboxes() 
         let verdicts: Vec<Verdict> = back.time(|| {
             owned
                 .iter()
-                .map(|sandbox| reconcile(host, OwnerEpoch::FIRST, rows.get(sandbox).copied(), None))
+                .map(|sandbox| {
+                    let row = rows.get(sandbox).copied();
+                    // The host left each, as it was lost.
+                    reconcile(host, OwnerEpoch::FIRST, row, None, row.map(|row| row.epoch))
+                })
                 .collect()
         });
         // Nobody took them since: the host gets each back.

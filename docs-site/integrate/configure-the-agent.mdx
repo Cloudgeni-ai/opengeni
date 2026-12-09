@@ -68,7 +68,7 @@ Switch any item back on with its capability, for example `{ from: "none", privac
 
 ## Identity and instructions
 
-- `identity` is who the agent is: its name, your product, its domain and voice. Defaults to the workspace's identity.
+- `identity` is who the agent is: its name, your product, its domain and voice. Defaults to Opengeni's own. A workspace default identity (`sessionAgentDefaults.identity`) is deprecated and ignored; rules for every chat in a workspace go in its instructions.
 - `instructions` are rules for this agent. They override Opengeni's default working style, but not its safety rules.
 
 Put facts about the current page in the message's `modelContext`, not in instructions.
@@ -110,7 +110,6 @@ createSession: async ({ initialMessage, idempotencyKey }, { user }) => ({
 await og.updateWorkspaceSettings(workspaceId, {
   sessionAgentDefaults: {
     capabilities: { from: "all", browser: false, workspaceAdmin: false },
-    identity: "You are Acme's operations agent.",
   },
 });
 ```

@@ -52,7 +52,7 @@ Opengeni is the harness around the agent, and you run all of it. One deployment 
 
 Everything is Apache-2.0: the API, web app, workers, desktop app, Helm chart, and reference Terraform.
 
-- **Deploy where you want.** A version-pinned Helm chart plus reference Terraform for Azure, AWS, and GCP. Use your managed Postgres, Temporal, NATS, and object storage (Azure Blob, S3, or GCS). See [Self-host](https://docs.opengeni.ai/guides/self-host) and the [deployment guide](docs/deployment.md).
+- **Deploy where you want.** A version-pinned Helm chart plus reference Terraform for Azure, AWS, and GCP. Use your managed Postgres, Temporal, NATS, and object storage (Azure Blob, S3, or GCS). Start with the [self-hosting guide](docs/self-hosting.md) (one VM or your cluster); the [deployment guide](docs/deployment.md) has the rest.
 - **Bring your own models.** OpenAI, Azure OpenAI, Anthropic Claude, OpenRouter, or any OpenAI-compatible server, set per deployment, organization, or workspace. Organizations can turn on [EU-only inference](docs/eu-only-inference.md), which refuses any model route that does not process data in the EU instead of rerouting it. See [model providers](docs/model-providers.md).
 - **Your people, your sign-in.** Email and password, Google, GitHub, and passkeys. Close public sign-up and invite teammates into your organization, with owners, admins, and members. See [organization tenancy](docs/organization-tenancy.md).
 - **You own the record.** Every session event, approval, and tool call is stored in Postgres and replays exactly, so an audit sees what the agent saw and did. Back it up with the [backup runner](docs/backups.md), export it, or leave with it.
@@ -146,7 +146,7 @@ Opengeni is built as those layers.
 
 | I want to...                          | Read                                                                                                        |
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Deploy Opengeni for my team           | [Self-host](https://docs.opengeni.ai/guides/self-host) · [Deployment guide](docs/deployment.md)             |
+| Deploy Opengeni for my team           | [Self-hosting guide](docs/self-hosting.md) · [Deployment guide](docs/deployment.md)                         |
 | Try it on my machine first            | [Local development](docs/local-development.md)                                                              |
 | Set up people, workspaces, and roles  | [Organization tenancy](docs/organization-tenancy.md)                                                        |
 | Configure models and providers        | [Model providers](docs/model-providers.md) · [EU-only inference](docs/eu-only-inference.md)                 |

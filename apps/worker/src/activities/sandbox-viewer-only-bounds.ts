@@ -13,7 +13,8 @@
 //      turn) for the idle window;
 //   2. over-limit drain: counts the boxes still warm per workspace
 //      (OPENGENI_SANDBOX_MAX_VIEWER_ONLY_BOXES_PER_WORKSPACE) and per
-//      organization (the plan tier's viewerOnlyBoxesPerOrganization) and
+//      organization (the plan tier's viewerOnlyBoxesPerOrganization; a paid
+//      plan's for an unpaid-tier organization that has paid) and
 //      drains the least recently active ones over a limit, but only those
 //      nobody used for VIEWER_ONLY_LIMIT_QUIET_MS: a box in use is never
 //      evicted, and admission keeps new boxes within the limits.
@@ -27,13 +28,12 @@ import type { MeterableWarmLease, ViewerOnlyWarmLease } from "@opengeni/db";
 import {
   drainViewerOnlyLease,
   listViewerOnlyWarmLeases,
-  resolveSandboxPlanTierInWorkspace,
+  resolveSandboxPlanStandingInWorkspace,
   sandboxPlanTierExemptFromViewerOnlyBounds,
-  sandboxPlanLimitFor,
   VIEWER_ONLY_EXEMPT_BACKENDS,
   VIEWER_ONLY_LIMIT_QUIET_MS,
 } from "@opengeni/db";
-import { sandboxPlanLimits } from "@opengeni/config";
+import { sandboxPlanLimitForStanding, sandboxPlanLimits } from "@opengeni/config";
 import { errorMessage } from "@opengeni/contracts/values";
 import {
   recordSandboxViewerOnlyDrain,
@@ -191,18 +191,22 @@ export async function boundViewerOnlyWarmBoxes(
   const exempt = new Set<string>();
   await forEachLimited([...accounts], concurrency, async ([accountId, workspaceId]) => {
     try {
-      const tier = await resolveSandboxPlanTierInWorkspace(db, {
+      const standing = await resolveSandboxPlanStandingInWorkspace(db, {
         accountId,
         workspaceId,
         limits: planLimits,
       });
-      if (sandboxPlanTierExemptFromViewerOnlyBounds(tier)) {
+      if (sandboxPlanTierExemptFromViewerOnlyBounds(standing.tier)) {
         exempt.add(accountId);
         return;
       }
+      // An unpaid-tier organization that has paid gets a paid plan's limit,
+      // as admission does.
       organizationLimits.set(
         accountId,
-        sandboxPlanLimitFor(planLimits, tier).viewerOnlyBoxesPerOrganization,
+        sandboxPlanLimitForStanding(planLimits, standing, {
+          subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+        }).viewerOnlyBoxesPerOrganization,
       );
     } catch (error) {
       exempt.add(accountId);

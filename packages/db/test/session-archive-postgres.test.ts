@@ -704,6 +704,147 @@ async function remainingContent(scope: SessionArchiveScope) {
   };
 }
 
+/** Whether the idle archive would store this chat now (its locked recheck asks the same). */
+async function qualifies(scope: SessionArchiveScope): Promise<boolean> {
+  const rows = await rawRows<{ session_id: string }>(
+    client.db,
+    drizzleSql`select session_id from opengeni_private.session_archive_candidates(
+      ${IDLE_SECONDS}, 1, ${scope.sessionId}::uuid)`,
+  );
+  return rows.length === 1;
+}
+
+/** Fixture state written directly, as earlier releases or settlements left it. */
+async function backdoor(write: (sql: postgres.TransactionSql) => Promise<unknown>) {
+  await shared.admin.begin(async (sql) => {
+    await sql`set local session_replication_role = replica`;
+    await write(sql);
+  });
+}
+
+async function withGoal(scope: SessionArchiveScope, status: "active" | "paused" | "completed") {
+  await backdoor(
+    (sql) => sql`insert into session_goals (account_id, workspace_id, session_id, status, text)
+      values (${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${status}, 'Ship it')`,
+  );
+}
+
+async function withPendingUpdate(scope: SessionArchiveScope, kind: string) {
+  const id = crypto.randomUUID();
+  await backdoor(
+    (sql) => sql`insert into session_system_updates
+      (id, account_id, workspace_id, session_id, kind, source_id, dedupe_key, summary, payload, state)
+      values (${id}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId}, ${kind}, ${id},
+        ${`${kind}:${id}`}, 'update', ${sql.json({ type: kind })}, 'pending')`,
+  );
+}
+
+async function withStatus(scope: SessionArchiveScope, status: "failed" | "idle") {
+  await backdoor(
+    (sql) => sql`update sessions set status = ${status}
+      where workspace_id = ${scope.workspaceId} and id = ${scope.sessionId}`,
+  );
+}
+
+describe("what keeps an idle chat live", () => {
+  test("an active goal keeps a chat live only while the chat can continue it", async () => {
+    const pursuing = await idleSession();
+    await withGoal(pursuing.scope, "active");
+    // A failed turn stopped this chat; its goal row stays active so the next
+    // message continues it, and every read shows it paused until then.
+    const stopped = await idleSession();
+    await withGoal(stopped.scope, "active");
+    await withStatus(stopped.scope, "failed");
+    const paused = await idleSession();
+    await withGoal(paused.scope, "paused");
+
+    expect(await qualifies(pursuing.scope)).toBe(false);
+    expect(await qualifies(stopped.scope)).toBe(true);
+    expect(await qualifies(paused.scope)).toBe(true);
+    // The locked recheck admits it too, and the goal row is kept as it was.
+    expect(
+      await beginSessionArchive(client.db, stopped.scope, {
+        idleSeconds: IDLE_SECONDS,
+        objectKeys: [`archive/${stopped.scope.sessionId}/bundle`],
+      }),
+    ).toBe(true);
+    const [goal] = await shared.admin`select status from session_goals
+      where session_id = ${stopped.scope.sessionId}`;
+    expect((goal as { status: string }).status).toBe("active");
+  }, 120_000);
+
+  test("a child's notice keeps a chat live only when it would wake the chat", async () => {
+    const chat = async (
+      kind: string,
+      parent: { goal?: "active" | "completed"; status?: "failed" } = {},
+    ) => {
+      const { scope } = await idleSession();
+      if (parent.goal) await withGoal(scope, parent.goal);
+      if (parent.status) await withStatus(scope, parent.status);
+      await withPendingUpdate(scope, kind);
+      return scope;
+    };
+    // Woken by it: the result or question a goal-less chat is waiting for,
+    // a question to a chat whose goal is done, any notice the chat's active
+    // goal is waiting for, and every input that is not a child's notice.
+    const waking = [
+      await chat("child_terminal_result"),
+      await chat("child_requires_action"),
+      await chat("child_requires_action", { goal: "completed" }),
+      await chat("child_waiting_capacity", { goal: "active" }),
+      await chat("agent_message", { goal: "completed" }),
+      await chat("agent_message", { status: "failed" }),
+    ];
+    // Held for the next turn: a late result after the chat's goal completed,
+    // notices only an active goal hears, deferred notices, and anything a
+    // failed chat receives from its children.
+    const held = [
+      await chat("child_terminal_result", { goal: "completed" }),
+      await chat("child_waiting_capacity", { goal: "completed" }),
+      await chat("child_waiting_capacity"),
+      await chat("child_progress"),
+      await chat("child_paused"),
+      await chat("child_requires_action_resolved"),
+      await chat("child_terminal_result", { status: "failed" }),
+      await chat("child_requires_action", { status: "failed" }),
+    ];
+    for (const scope of waking) expect(await qualifies(scope)).toBe(false);
+    for (const scope of held) expect(await qualifies(scope)).toBe(true);
+  }, 120_000);
+
+  test("a chat a person archived still waits until its stop step settles every input", async () => {
+    const archived = async (pending: boolean) => {
+      const { scope } = await idleSession();
+      await withGoal(scope, "completed");
+      if (pending) await withPendingUpdate(scope, "child_terminal_result");
+      await backdoor(
+        (sql) => sql`update sessions set archived_at = now() - interval '1 minute'
+          where workspace_id = ${scope.workspaceId} and id = ${scope.sessionId}`,
+      );
+      return scope;
+    };
+    expect(await qualifies(await archived(true))).toBe(false);
+    expect(await qualifies(await archived(false))).toBe(true);
+  }, 120_000);
+
+  test("a paused chat's parked turn keeps it live: Resume continues it", async () => {
+    const { scope } = await idleSession();
+    // Pause parks an interrupted turn `recovering` with the chat `idle`
+    // (paused_recovery_settled); age alone is no intent to cancel it.
+    await backdoor(async (sql) => {
+      const [turn] = await sql`select id from session_turns
+        where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
+        order by position desc limit 1`;
+      await sql`update session_turns set status = 'recovering', finished_at = null
+        where id = ${(turn as { id: string }).id}`;
+      await sql`update sessions set status = 'idle', active_turn_id = ${(turn as { id: string }).id},
+          direct_control_state = 'paused', direct_pause_revision = control_version
+        where workspace_id = ${scope.workspaceId} and id = ${scope.sessionId}`;
+    });
+    expect(await qualifies(scope)).toBe(false);
+  }, 120_000);
+});
+
 describe("idle-session archive export reads", () => {
   test("every foreign key into a purged table is checked by an index seek", async () => {
     // Each purged row fires its referencing tables' foreign-key checks (a

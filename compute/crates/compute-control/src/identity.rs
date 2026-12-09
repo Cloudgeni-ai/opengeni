@@ -7,8 +7,15 @@
 //! Google signs it (RS256) with keys it publishes as a JWKS. The service
 //! takes the instance's name from a token only when Google signed it, it
 //! is for this service, it is current, and it was given to an instance of
-//! the fleet's project running as the hosts' account: so an instance can
-//! get a certificate for its own name and no other.
+//! the fleet's project running as the hosts' account, and in one of the
+//! fleet's zones when they are named: so an instance can get a certificate
+//! for its own name and no other.
+//!
+//! An instance's name is unique only within its zone. A regional group's
+//! hosts span zones, and the group names each instance after its base name
+//! and a random suffix, so its hosts' names do not repeat across them; the
+//! zones named keep an instance elsewhere in the project from taking a
+//! name.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -45,6 +52,9 @@ pub struct Expected {
     pub project: String,
     /// The service account the hosts run as.
     pub account: String,
+    /// The zones the hosts' instances are in, such as `europe-west1-b`;
+    /// empty for any zone of the project.
+    pub zones: Vec<String>,
 }
 
 /// One of Google's keys, as a JWKS lists it.
@@ -187,6 +197,8 @@ struct Google {
 struct ComputeEngine {
     project_id: String,
     instance_name: String,
+    #[serde(default)]
+    zone: String,
 }
 
 #[derive(Default)]
@@ -325,6 +337,18 @@ impl GceIdentity {
         }
         if instance.instance_name.is_empty() {
             return refused("its instance has no name".into());
+        }
+        if !self.expected.zones.is_empty()
+            && !self
+                .expected
+                .zones
+                .iter()
+                .any(|zone| zone.rsplit('/').next() == Some(instance.zone.as_str()))
+        {
+            return refused(format!(
+                "its instance is in the zone {:?}, not one of {:?}",
+                instance.zone, self.expected.zones
+            ));
         }
         Ok(instance.instance_name.clone())
     }
@@ -523,6 +547,7 @@ pub(crate) mod tests {
             audience: AUDIENCE.into(),
             project: PROJECT.into(),
             account: ACCOUNT.into(),
+            zones: Vec::new(),
         }
     }
 
@@ -621,6 +646,50 @@ pub(crate) mod tests {
         claims["nbf"] = (now + 30).into();
         let token = google.sign(&google.header(), &claims);
         assert!(identity.verify(&token, SystemTime::now()).await.is_ok());
+    }
+
+    /// With the fleet's zones named, as a regional group's are, an instance
+    /// in one of them gets its name, given bare or as a resource path, and
+    /// one in any other zone of the project does not; without them any
+    /// zone does, as before.
+    #[tokio::test]
+    async fn named_zones_take_their_instances_only() {
+        let google = Google::new();
+        let identity = GceIdentity::new(
+            Expected {
+                zones: vec![
+                    "europe-west4-a".into(),
+                    "projects/fleet-project/zones/europe-west4-b".into(),
+                ],
+                ..expected()
+            },
+            google.source(),
+        );
+        let now = seconds(SystemTime::now());
+        for (zone, named) in [
+            ("europe-west4-a", true),
+            ("europe-west4-b", true),
+            ("europe-west4-c", false),
+            ("", false),
+        ] {
+            let mut claims = claims("host-1", now);
+            claims["google"]["compute_engine"]["zone"] = zone.into();
+            let token = google.sign(&google.header(), &claims);
+            let verified = identity.verify(&token, SystemTime::now()).await;
+            assert_eq!(verified.is_ok(), named, "{zone}: {verified:?}");
+            if !named {
+                assert!(matches!(verified, Err(Refused::Claim(_))), "{verified:?}");
+            }
+        }
+        let mut claims = claims("host-1", now);
+        claims["google"]["compute_engine"]["zone"] = "asia-east1-a".into();
+        let token = google.sign(&google.header(), &claims);
+        assert!(
+            self::identity(&google)
+                .verify(&token, SystemTime::now())
+                .await
+                .is_ok()
+        );
     }
 
     #[tokio::test]

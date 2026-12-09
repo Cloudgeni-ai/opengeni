@@ -7,6 +7,7 @@ import {
   getManagedAuthRequestActorLeaseStamp,
   getManagedSession,
   configureManagedUserAdmission,
+  configureManagedUserDomainAdmission,
   installManagedAuthActorLeaseRuntimeForTest,
   recordManagedAuthLoggedFailure,
   withManagedAuthSessionLookup,
@@ -522,6 +523,35 @@ describe("managed deployment admission", () => {
         },
       };
       configureManagedUserAdmission(auth as never, ["staff@example.com"]);
+      const app = new Hono().get("/", async (c) => {
+        await getManagedSession(c, auth as never);
+        return c.text("ok");
+      });
+      expect((await app.request("/")).status).toBe(expected);
+    });
+  }
+
+  for (const [email, verified, expected] of [
+    ["Colleague@Example.com", true, 200],
+    ["colleague@example.com", false, 403],
+    ["colleague@team.example.com", true, 403],
+    ["outsider@elsewhere.test", true, 403],
+  ] as const) {
+    test(`domain-only deployment, session ${email}, verified=${verified}: ${expected}`, async () => {
+      const auth = {
+        api: {
+          getSession: async () => ({
+            headers: new Headers(),
+            response: {
+              session: { id: "existing" },
+              user: { id: "user", email, emailVerified: verified },
+            },
+          }),
+        },
+      };
+      // A domain list without an address list still restricts accounts.
+      configureManagedUserAdmission(auth as never, undefined);
+      configureManagedUserDomainAdmission(auth as never, ["example.com"]);
       const app = new Hono().get("/", async (c) => {
         await getManagedSession(c, auth as never);
         return c.text("ok");

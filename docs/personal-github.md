@@ -19,6 +19,8 @@ OAuth App client for that environment:
 - `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`
 - `OPENGENI_PUBLIC_BASE_URL`, whose exact callback is
   `/v1/integrations/github-personal/oauth/callback`
+- optional `OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, the scopes every connect
+  asks for (default `repo workflow`; see [Workflow scope](#workflow-scope))
 
 The feature is disabled by default and requires HTTPS outside local/test.
 Managed staging and production use different OAuth Apps and client secrets so
@@ -202,9 +204,9 @@ These `github_personal__*` tools work in chats without a sandbox, as the
 person, through the same REST bridge and action policy (all are reads):
 
 - `organizations_list`: the organizations whose repositories the person can
-  reach. The connection has only the `repo` scope, which `/user/orgs` does not
-  accept, so the list comes from the person's repositories; `complete` is
-  false when the scan stopped early.
+  reach. The connection has the `repo` scope (and `workflow` when granted),
+  neither of which `/user/orgs` accepts, so the list comes from the person's
+  repositories; `complete` is false when the scan stopped early.
 - `owner_repositories_list`: repositories of a user or organization, with
   `filter` (name search through GitHub search) and pagination.
 - `workflow_runs_list`: Actions runs, filtered by workflow, branch, pull
@@ -226,12 +228,17 @@ the mode to be on.
 The start route accepts only an exact authenticated human with
 `connections:write`. It uses authorization code + PKCE S256 and signed,
 single-use state bound to the Opengeni organization, workspace, subject,
-environment, client marker, return path, and optional reconnect generation.
-The callback consumes the nonce before provider exchange, requires exactly the
-V1 `repo` scope, verifies the immutable numeric GitHub user ID through
-`GET /user`, rechecks live Opengeni authority, and persists one encrypted
-subject-owned `Connection`. A reconnect is CAS-fenced to the same Connection and
-GitHub user. A different GitHub account never overwrites the existing row.
+environment, client marker, return path, and optional reconnect generation,
+and to the browser or signed-in person that started it, as every other
+integration OAuth (`oauth-browser-binding.ts`): a consent link finished in
+another browser stores nothing (`browser_mismatch`) and leaves the state
+usable by the starter.
+The callback consumes the nonce before provider exchange, requires the `repo`
+scope plus nothing but the allowlisted `workflow` scope, verifies the immutable numeric GitHub user ID
+through `GET /user`, rechecks live Opengeni authority, and persists one
+encrypted subject-owned `Connection`. A reconnect is CAS-fenced to the same
+Connection and GitHub user. A different GitHub account never overwrites the
+existing row.
 
 `repo` is broad GitHub-account authority: it includes public and private
 repositories available to the user and permits repository writes. Opengeni's
@@ -266,10 +273,56 @@ the current deployment secret configuration. Metadata and public API responses
 contain no secret values. GitHub OAuth Apps may issue either a
 long-lived access token or an expiring access token plus rotating refresh token,
 so both shapes are accepted. Refresh omits the unsupported scope parameter,
-retains the current scope when GitHub omits it, and uses the ordinary connection
-broker's single-flight/CAS update and `needs_reauth` transition. Disconnect is
-owner-only, generation-fenced, idempotent, and advances the existing connection
-authority generation.
+retains the current scope when GitHub omits it, accepts `repo` with or without
+`workflow`, and uses the ordinary connection broker's single-flight/CAS update
+and `needs_reauth` transition. Disconnect is owner-only, generation-fenced,
+idempotent, and advances the existing connection authority generation.
+
+## Workflow scope
+
+GitHub refuses a push that changes `.github/workflows/*` unless the token has
+the `workflow` scope. Every connect and reconnect asks for the scopes in
+`OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES`, `repo workflow` by default, so
+changing the default is a configuration rollout. The setting accepts only
+`repo` and `workflow` and must include `repo`; any other value logs a warning
+and asks for `repo` alone. `workflow` lets the agent push workflow files, which
+run in GitHub Actions with the repository's secrets.
+
+- The authority column `connections.granted_scopes` stays exactly `["repo"]`
+  for every connection. The lifecycle SQL functions and earlier releases
+  require that value, so a connection with `workflow` keeps working on every
+  pod during a rolling deploy. The scopes GitHub granted are in
+  `metadata.oauthScopes` (sorted, updated on every callback and refresh) and
+  in the encrypted credential. Connections made before it was recorded have
+  no `oauthScopes` and are treated as `repo` only.
+- Existing `repo`-only connections keep working; nothing is revoked or
+  forced. When a push as the person through the broker or the gateway is
+  refused for a missing `workflow` scope, Git shows two `remote: Opengeni:`
+  lines saying to reconnect, with a console link to the connection's own
+  workspace (`?…&github=personal&githubAccess=workflow`). The link opens the
+  person's GitHub sheet with one "Allow workflow changes" action, an ordinary
+  reconnect. A declined consent leaves the existing connection unchanged.
+  `github_connect_link`'s `personal` field reports `workflowAccess` and, for a
+  person who may reconnect, `workflowAccessUrl`.
+- The setting is also the ceiling of what Opengeni offers: when it is `repo`,
+  there is no push hint and no `workflowAccessUrl`.
+- GitHub OAuth Apps return the union of every scope the person granted the
+  app, so after one grant even a `repo`-only request returns `repo,workflow`;
+  the callback and refresh accept and record it. A person removes `workflow`
+  only by revoking the OAuth App on GitHub and connecting again.
+
+Rollout: while API pods older than this behavior still serve callbacks, a
+callback that lands on one refuses a `repo workflow` grant with
+`scope_not_granted`; the existing connection is unchanged and a retry works.
+A link with `githubAccess=workflow` opened in an older web build shows the
+ordinary GitHub sheet, and an older web build shows a `browser_mismatch`
+refusal as a generic "connection changed" error. A sign-in started in the
+desktop app that returns to a signed-out browser resumes through
+`/connect-continue` once the new web build is live. Rolling back past this
+behavior: connections keep working (older code reads only `granted_scopes`)
+until a token that carries `workflow` is refreshed, which older code moves to
+`needs_reauth`; people who granted `workflow` also can't reconnect until they
+revoke the app on GitHub.
 
 The lifecycle routes are:
 
@@ -358,7 +411,9 @@ Several chats can share one sandbox (a parent and the workers it starts, for
 example), and each has its own bearer. The binding file, the broker
 `insteadOf` routes, the credential helper and the `gh` wrapper logic therefore
 live in one directory per chat,
-`~/.opengeni/git-credentials/sessions/<key>` (`key` is a hash of the chat id).
+`$OPENGENI_GIT_CREDENTIALS_DIR/sessions/<key>` (`key` is a hash of the chat id;
+on a managed sandbox that is `/tmp/opengeni-credentials/git-credentials`,
+outside the workspace, see [`credentials.md`](credentials.md#platform-credential-files-in-sandboxes)).
 Every command the runtime and worker run for a chat (agent commands, setup
 including rig setup, credential renewal and the chat's terminal) exports that directory as
 `OPENGENI_GIT_SESSION_DIR` and adds the chat's routes to Git through

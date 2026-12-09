@@ -405,8 +405,10 @@ test("a stalled connection reconciliation can close and reopen the inline card",
   try {
     await flush();
     const cardButton = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
+    // The title names the service; the button says only what it does.
+    expect(cardButton?.textContent).toBe("Connect");
     await actRun(() => cardButton!.click());
     await flush();
     const continueButton = [...document.querySelectorAll("button")].find(
@@ -519,7 +521,7 @@ test("a failed authorization retries with a fresh attempt", async () => {
     await flush();
     const click = async (label: string) => {
       const button = [...document.querySelectorAll("button")].find(
-        (node) => node.textContent === label,
+        (node) => (node.getAttribute("aria-label") ?? node.textContent) === label,
       );
       expect(button).toBeDefined();
       await actRun(() => button!.click());
@@ -626,7 +628,7 @@ test("changing ownership after closing a pending start uses a new idempotency ke
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -738,7 +740,7 @@ test("changing ownership after reopening an authorization starts a new attempt",
   try {
     await flush();
     const opener = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent === "Connect Example service",
+      (button) => button.getAttribute("aria-label") === "Connect Example service",
     );
     await actRun(() => opener!.click());
     await flush();
@@ -1385,6 +1387,35 @@ test("using a connection in the conversation lets the agent continue its request
     // Only after the conversation's tools were updated, and exactly once.
     expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
     expect(h.continuations).toEqual([["workspace", "session", { capabilityId: "service" }]]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the agent's request continues once attached, even if the card goes away before it settles", async () => {
+  // The chat stops waiting on the card as soon as its tools are in the chat:
+  // a card unmounted (or still busy) after that must not leave it waiting.
+  const h = conversationClient();
+  const view = await renderComponent(
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+      onConfigured={() => new Promise<void>(() => undefined)}
+      dialogOnly
+    />,
+  );
+  try {
+    await flush();
+    const use = [...document.querySelectorAll("button.og-session-capability-primary")].find(
+      (node) => node.textContent === "Use in this conversation",
+    ) as HTMLButtonElement | undefined;
+    await actRun(() => use!.click());
+    await flush();
+    expect(h.calls).toEqual(["updateSessionToolPolicy", "continueAfterCapabilitySetup"]);
   } finally {
     await view.unmount();
   }
@@ -2041,6 +2072,52 @@ test("after a reload a chat that already uses the connection shows it as done", 
   }
 });
 
+test("a finished card in a chat still waiting on it settles that wait once", async () => {
+  // Setup finished where no card saw it (the system browser after the card
+  // was closed, another window): the chat still waits on the card, so it
+  // would read "Waiting on you" next to a card that says Connected.
+  const h = conversationClient({
+    session: {
+      tools: [{ kind: "mcp", id: "service" }],
+      firstPartyMcpTools: [],
+      toolPolicy: { mode: "workspace_default", inheritedFromSessionId: null },
+      toolPolicyVersion: 3,
+      effectiveToolPolicy: {
+        selectedIds: [],
+        effectiveIds: ["service"],
+        mandatoryIds: [],
+        idsTruncated: false,
+      },
+      awaitingConnectionSince: "2026-12-07T10:00:00.000Z",
+    },
+  });
+  const card = (
+    <McpConnectionCard
+      client={h.client}
+      workspaceId="workspace"
+      sessionId="session"
+      capabilityId="service"
+      name="Example service"
+      returnUrl="https://host.example/"
+    />
+  );
+  const view = await renderComponent(card);
+  try {
+    await flush();
+    expect(document.querySelector('[data-state="complete"]')).not.toBeNull();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+    expect(h.continuations).toEqual([
+      ["workspace", "session", { capabilityId: "service", alreadyDone: true }],
+    ]);
+    // Later reads of the same card never ask again.
+    await view.rerender(card);
+    await flush();
+    expect(h.calls).toEqual(["continueAfterCapabilitySetup"]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("using your own login here that waits for a passkey step-up offers it, then uses the login", async () => {
   sessionStorage.clear();
   const stepUp = { required: true };
@@ -2199,7 +2276,7 @@ function slowChatClient(ids: readonly string[], options: { failAccounts?: number
 
 function connectCardButtons() {
   return [...document.querySelectorAll("button")]
-    .map((node) => node.textContent ?? "")
+    .map((node) => node.getAttribute("aria-label") ?? node.textContent ?? "")
     .filter((text) => /^(Connect|Reconnect|Use in this conversation)/.test(text));
 }
 

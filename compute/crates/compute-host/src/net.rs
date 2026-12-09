@@ -84,17 +84,23 @@ const PREFIX: &str = "ogc";
 const HOST_TABLE: &str = "opengeni_compute";
 /// Each namespace's nftables table.
 const SANDBOX_TABLE: &str = "sandbox";
+/// The rule that drops IPv4 TCP carrying IP options (a header longer than
+/// its 5 words) in a sandbox's namespace: see [`NetworkConfig::sandbox_rules`].
+const IP_OPTIONS_DROP: &str = "ip protocol tcp ip hdrlength != 5 drop";
 /// Where `ip netns` keeps named namespaces.
 const NETNS_DIR: &str = "/run/netns";
 
 /// Ranges no guest may reach on any host: this network, loopback,
-/// link-local (including cloud metadata services), the IETF and
-/// documentation ranges, benchmarking (the default link pool), multicast,
-/// reserved and broadcast.
+/// link-local (including cloud metadata services), Azure's `WireServer`
+/// (168.63.129.16), the IETF and documentation ranges, benchmarking (the
+/// default link pool), multicast, reserved and broadcast.
 const ALWAYS_BLOCKED: &[&str] = &[
     "0.0.0.0/8",
     "127.0.0.0/8",
     "169.254.0.0/16",
+    // Azure's WireServer and host agent endpoint, reachable from any VM
+    // though public: neither link-local nor private.
+    "168.63.129.16/32",
     "192.0.0.0/24",
     "192.0.2.0/24",
     "198.18.0.0/15",
@@ -357,6 +363,14 @@ table inet {HOST_TABLE} {{
     /// any rate limit, so a guest learns at once even when it probes many
     /// blocked addresses; everything else gets ICMP admin-prohibited. The
     /// guest may reach the namespace itself only for its name server.
+    ///
+    /// IPv4 TCP that carries IP options is dropped first, coming in and
+    /// passing through: such a SYN to a listening socket is what
+    /// CVE-2026-98432 (a use-after-free in the host kernel) needs, and the
+    /// name server's TCP port is a listening socket in this namespace, the
+    /// host's kernel's, which a host-wide rule in the root namespace never
+    /// sees. Ordinary traffic never sets IP options, so nothing else is
+    /// lost, whichever kernel the host runs.
     fn sandbox_rules(&self, mtu: u32, allowed: &Allowed) -> String {
         let blocked = self.blocked().join(", ");
         let reach = allowed.accept_rules(&format!(
@@ -370,6 +384,7 @@ delete table inet {SANDBOX_TABLE}
 table inet {SANDBOX_TABLE} {{
     chain input {{
         type filter hook input priority filter; policy drop;
+        {IP_OPTIONS_DROP}
         iifname \"lo\" accept
         iifname \"{TAP}\" ip saddr {GUEST_IP} ip daddr {GATEWAY_IP} udp dport {dns} accept
         iifname \"{TAP}\" ip saddr {GUEST_IP} ip daddr {GATEWAY_IP} tcp dport {dns} accept
@@ -378,6 +393,7 @@ table inet {SANDBOX_TABLE} {{
     }}
     chain forward {{
         type filter hook forward priority filter; policy drop;
+        {IP_OPTIONS_DROP}
         tcp flags syn / syn,rst tcp option maxseg size > {mss} tcp option maxseg size set {mss}
         ct state {{ established, related }} accept
 {reach}        iifname \"{TAP}\" oifname \"{UPLINK}\" ip saddr {GUEST_IP} ip daddr != {{ {blocked} }} accept

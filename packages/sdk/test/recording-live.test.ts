@@ -126,8 +126,12 @@ class FakeChannel {
 
 class FakePeer {
   static created: FakePeer[] = [];
+  /** Whether `addTrack` hands back a sender that can replace its track, as browsers do. */
+  static senders = true;
   connectionState = "new";
   tracks: FakeTrack[] = [];
+  /** What the sender was switched to, in order. */
+  replaced: Array<FakeTrack | null> = [];
   channel: FakeChannel | null = null;
   remote: { type: string; sdp: string } | null = null;
   closed = false;
@@ -137,6 +141,12 @@ class FakePeer {
   }
   addTrack(track: LiveMediaTrack) {
     this.tracks.push(track as FakeTrack);
+    if (!FakePeer.senders) return undefined;
+    return {
+      replaceTrack: async (next: LiveMediaTrack | null) => {
+        this.replaced.push(next as FakeTrack | null);
+      },
+    };
   }
   createDataChannel(label: string) {
     this.channel = new FakeChannel(label);
@@ -678,6 +688,143 @@ describe("live transcriber on OpenAI Realtime", () => {
     expect(track.stopped).toBe(false);
     expect(live.snapshot.state).toBe("closed");
     expect(api.saved.at(-1)!.streamedMilliseconds).toBe(300);
+  });
+
+  test("a reopened input takes the old one's place on the same WebRTC session", async () => {
+    FakePeer.created = [];
+    const api = client({ grant: openAiGrant });
+    const track = new FakeTrack();
+    const live = createLiveTranscriber({
+      client: api,
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 0,
+      RTCPeerConnection: FakePeer,
+      mediaTrack: track,
+      fetch: offers().post,
+    });
+    live.push(tenth(), 16_000, 0);
+    await settle();
+    await settle();
+    const peer = FakePeer.created[0]!;
+    peer.channel!.open();
+
+    // The recorder lets go of the input to open it again: the copy stops at once.
+    live.replaceTrack(null);
+    expect(track.copies[0]!.stopped).toBe(true);
+    expect(peer.replaced).toEqual([null]);
+
+    const reopened = new FakeTrack();
+    live.replaceTrack(reopened);
+    await settle();
+    // The same session carries on with a copy of the new input.
+    expect(peer.replaced).toEqual([null, reopened.copies[0]!]);
+    expect(reopened.copies[0]!.enabled).toBe(true);
+    expect(FakePeer.created).toHaveLength(1);
+    expect(api.grants()).toBe(1);
+    expect(live.snapshot.state).toBe("live");
+    live.setPaused(true);
+    expect(reopened.copies[0]!.enabled).toBe(false);
+    live.setPaused(false);
+    await live.close();
+    expect(reopened.copies[0]!.stopped).toBe(true);
+    expect(reopened.stopped).toBe(false);
+  });
+
+  test("without a sender to swap on, a reopened input ends the WebRTC session", async () => {
+    FakePeer.created = [];
+    FakePeer.senders = false;
+    try {
+      const api = client({ grant: openAiGrant });
+      const track = new FakeTrack();
+      const live = createLiveTranscriber({
+        client: api,
+        workspaceId: "w",
+        recordingId: "r",
+        trackNumber: 0,
+        RTCPeerConnection: FakePeer,
+        mediaTrack: track,
+        fetch: offers().post,
+      });
+      live.push(tenth(), 16_000, 0);
+      await settle();
+      await settle();
+      const peer = FakePeer.created[0]!;
+      peer.channel!.open();
+      live.replaceTrack(new FakeTrack());
+      expect(track.copies[0]!.stopped).toBe(true);
+      expect(peer.closed).toBe(true);
+      expect(live.snapshot.state).toBe("reconnecting");
+      live.abort();
+    } finally {
+      FakePeer.senders = true;
+    }
+  });
+
+  test("a grant that arrives while the input is opened again waits for it", async () => {
+    FakePeer.created = [];
+    let answer: (session: RecordingLiveSession) => void = () => undefined;
+    const api = client({ grant: openAiGrant });
+    let asked = 0;
+    api.createRecordingLiveSession = async () => {
+      asked += 1;
+      if (asked > 1) return openAiGrant;
+      return new Promise<RecordingLiveSession>((done) => {
+        answer = done;
+      });
+    };
+    const live = createLiveTranscriber({
+      client: api,
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 0,
+      RTCPeerConnection: FakePeer,
+      mediaTrack: new FakeTrack(),
+      fetch: offers().post,
+    });
+    live.push(tenth(), 16_000, 0);
+    await settle();
+    // The recorder opens the input again while the grant is on its way.
+    live.replaceTrack(null);
+    answer(openAiGrant);
+    await settle();
+    expect(live.snapshot.state).not.toBe("unavailable");
+    expect(FakePeer.created).toHaveLength(0);
+    const reopened = new FakeTrack();
+    live.replaceTrack(reopened);
+    live.push(tenth(), 16_000, 100);
+    await settle();
+    await settle();
+    expect(asked).toBe(2);
+    expect(FakePeer.created[0]!.tracks).toEqual([reopened.copies[0]!]);
+    FakePeer.created[0]!.channel!.open();
+    expect(live.snapshot.state).toBe("live");
+    live.abort();
+  });
+
+  test("no session starts while the input is being opened again", async () => {
+    FakePeer.created = [];
+    const api = client({ grant: openAiGrant });
+    const live = createLiveTranscriber({
+      client: api,
+      workspaceId: "w",
+      recordingId: "r",
+      trackNumber: 0,
+      RTCPeerConnection: FakePeer,
+      mediaTrack: new FakeTrack(),
+      fetch: offers().post,
+    });
+    live.replaceTrack(null);
+    live.push(tenth(), 16_000, 0);
+    await settle();
+    expect(api.grants()).toBe(0);
+    const reopened = new FakeTrack();
+    live.replaceTrack(reopened);
+    live.push(tenth(), 16_000, 100);
+    await settle();
+    await settle();
+    expect(FakePeer.created[0]!.tracks).toEqual([reopened.copies[0]!]);
+    live.abort();
   });
 
   test("a refused WebRTC offer stops the preview without retrying", async () => {

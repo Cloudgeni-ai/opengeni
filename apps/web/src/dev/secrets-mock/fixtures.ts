@@ -166,6 +166,10 @@ export const MOCK_OPERATIONS: Record<
     createTotp: true,
     updateTotp: true,
   },
+  // Cloud secret stores: read-only, values read live with the workspace's cloud identity.
+  awssecretsmanager: { ...NONE, readFiles: false },
+  azurekeyvault: { ...NONE, readFiles: false },
+  gcpsecretmanager: { ...NONE, readFiles: false },
   external: {
     ...NONE,
     createItemTypes: ["login", "api_key", "note"],

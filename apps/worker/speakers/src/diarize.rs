@@ -11,6 +11,7 @@
 
 use crate::cluster;
 use crate::models::{Embedder, MIN_EMBEDDING_SAMPLES, Result, Segmentation, cosine, normalized};
+use crate::vbx::{self, Plda, VbxOptions};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -39,6 +40,13 @@ pub struct Options {
     /// Shortest turn kept, and longest same-speaker gap bridged, in seconds.
     pub min_turn_seconds: f32,
     pub min_gap_seconds: f32,
+    /// Cluster with VBx (when a PLDA is given): its starting clusters, as
+    /// the cosine distance cut of the same dendrogram, and its settings.
+    /// VBx only reassigns and drops clusters, so the start must hold every
+    /// voice without too many fragments: on real meetings 0.7 does, finer
+    /// starts leave fragments VBx keeps, and 0.8 merges people.
+    pub vbx_init_threshold: f32,
+    pub vbx: VbxOptions,
 }
 
 impl Default for Options {
@@ -53,6 +61,8 @@ impl Default for Options {
             min_clean_seconds: 2.0,
             min_turn_seconds: 0.0,
             min_gap_seconds: 0.0,
+            vbx_init_threshold: 0.7,
+            vbx: VbxOptions::default(),
         }
     }
 }
@@ -200,7 +210,8 @@ fn gather(audio: &[f32], runs: &[Range<usize>]) -> Vec<f32> {
 
 /// Embed `count` pieces of audio over the embedders (one per thread). Each
 /// thread takes the next piece when it is free and asks `samples` for it
-/// only then, so only one piece per thread is in memory at a time.
+/// only then, so only one piece per thread is in memory at a time. The
+/// vectors are as the model gives them, not unit length.
 pub fn embed_all<F, S>(
     embedders: &mut [Embedder],
     count: usize,
@@ -227,7 +238,7 @@ where
                         if index >= count || failed.load(Ordering::Relaxed) {
                             return Ok(done);
                         }
-                        match embedder.embed(samples(index).as_ref()) {
+                        match embedder.embed_raw(samples(index).as_ref()) {
                             Ok(vector) => done.push((index, vector)),
                             Err(error) => {
                                 failed.store(true, Ordering::Relaxed);
@@ -460,6 +471,7 @@ pub fn diarize_scanned(
     segmentation: &Segmentation,
     audio: &[f32],
     options: &Options,
+    plda: Option<&Plda>,
     scanned: Scanned,
 ) -> Result<Diarization> {
     let Scanned {
@@ -514,76 +526,25 @@ pub fn diarize_scanned(
         let stride = training.len().div_ceil(MAX_CLUSTERED);
         training = training.into_iter().step_by(stride).collect();
     }
+    // Embeddings are kept as the model gave them; cosine needs unit length.
+    let units: Vec<Option<Vec<f32>>> = locals
+        .iter()
+        .map(|local| local.embedding.clone().map(normalized))
+        .collect();
     let vectors: Vec<Vec<f32>> = training
         .iter()
-        .map(|&i| locals[i].embedding.clone().unwrap())
+        .map(|&i| units[i].clone().unwrap())
         .collect();
-    let merges = cluster::dendrogram(&vectors);
-    let labels = cluster::cut(
-        vectors.len(),
-        &merges,
-        options.threshold,
-        options.min_speakers,
-        options.max_speakers,
-    );
-    let clusters = labels.iter().copied().max().map_or(0, |max| max + 1);
-    let mut sizes = vec![0usize; clusters];
-    for &label in &labels {
-        sizes[label] += 1;
-    }
-    // A short recording has few windows; a fixed minimum would merge everyone.
-    let min_size = options
-        .min_cluster_size
-        .min(((vectors.len() as f32 * 0.1).round() as usize).max(1));
-    let mut keep: Vec<usize> = (0..clusters).filter(|&c| sizes[c] >= min_size).collect();
-    if keep.len() < options.min_speakers.min(clusters) || keep.is_empty() {
-        // Too few large clusters: keep the largest ones instead.
-        let mut by_size: Vec<usize> = (0..clusters).collect();
-        by_size.sort_by_key(|&c| std::cmp::Reverse(sizes[c]));
-        keep = by_size
-            .into_iter()
-            .take(options.min_speakers.max(1).min(clusters))
-            .collect();
-        keep.sort();
-    }
-    let sums: Vec<Vec<f32>> = keep
-        .iter()
-        .map(|&cluster| {
-            let mut sum = vec![0f32; vectors.first().map_or(0, Vec::len)];
-            for (vector, _) in vectors
+    let centroids = match plda {
+        Some(plda) => {
+            let raw: Vec<&[f32]> = training
                 .iter()
-                .zip(&labels)
-                .filter(|(_, label)| **label == cluster)
-            {
-                for (total, value) in sum.iter_mut().zip(vector) {
-                    *total += value;
-                }
-            }
-            sum
-        })
-        .collect();
-    // Every embedding of one recording shares its microphone and room, which
-    // pulls all cluster centres toward their common mean: on a phone in the
-    // middle of the table, different people sit as close as fragments of one
-    // voice do on a laptop. Centres measured from that mean compare the voices
-    // themselves, so one join threshold holds for both.
-    let members: Vec<usize> = keep.iter().map(|&cluster| sizes[cluster]).collect();
-    let centred = cluster::centred_sums(&sums, &members, &cluster::mean(&vectors));
-    let groups = cluster::merge_centroids(
-        &centred,
-        options.merge_threshold,
-        options.min_speakers.min(sums.len()),
-    );
-    let mut joined = vec![
-        vec![0f32; vectors.first().map_or(0, Vec::len)];
-        groups.iter().copied().max().map_or(0, |max| max + 1)
-    ];
-    for (sum, &group) in sums.iter().zip(&groups) {
-        for (total, value) in joined[group].iter_mut().zip(sum) {
-            *total += value;
+                .map(|&i| locals[i].embedding.as_deref().unwrap())
+                .collect();
+            vbx_centroids(&raw, &vectors, plda, options)?
         }
-    }
-    let centroids: Vec<Vec<f32>> = joined.into_iter().map(normalized).collect();
+        None => ahc_centroids(&vectors, options),
+    };
     let speakers = centroids.len();
     if speakers == 0 {
         return Ok(Diarization::default());
@@ -603,7 +564,7 @@ pub fn diarize_scanned(
             .map(|&i| {
                 centroids
                     .iter()
-                    .map(|c| cosine(locals[i].embedding.as_ref().unwrap(), c))
+                    .map(|c| cosine(units[i].as_ref().unwrap(), c))
                     .collect()
             })
             .collect();
@@ -708,6 +669,264 @@ pub fn diarize_scanned(
         turns,
         speakers: summaries,
     })
+}
+
+/// Fewest clean embeddings a cluster needs to be a speaker of its own:
+/// `options.min_cluster_size`, but at most a tenth of them, since a short
+/// recording has few windows and a fixed minimum would merge everyone.
+fn min_cluster_members(options: &Options, embeddings: usize) -> usize {
+    options
+        .min_cluster_size
+        .min(((embeddings as f32 * 0.1).round() as usize).max(1))
+}
+
+/// Speaker centres by agglomerative clustering of unit `vectors` cut at
+/// `options.threshold`, small clusters dropped and near centres joined.
+fn ahc_centroids(vectors: &[Vec<f32>], options: &Options) -> Vec<Vec<f32>> {
+    let merges = cluster::dendrogram(vectors);
+    let labels = cluster::cut(
+        vectors.len(),
+        &merges,
+        options.threshold,
+        options.min_speakers,
+        options.max_speakers,
+    );
+    let clusters = labels.iter().copied().max().map_or(0, |max| max + 1);
+    let mut sizes = vec![0usize; clusters];
+    for &label in &labels {
+        sizes[label] += 1;
+    }
+    let min_size = min_cluster_members(options, vectors.len());
+    let mut keep: Vec<usize> = (0..clusters).filter(|&c| sizes[c] >= min_size).collect();
+    if keep.len() < options.min_speakers.min(clusters) || keep.is_empty() {
+        // Too few large clusters: keep the largest ones instead.
+        let mut by_size: Vec<usize> = (0..clusters).collect();
+        by_size.sort_by_key(|&c| std::cmp::Reverse(sizes[c]));
+        keep = by_size
+            .into_iter()
+            .take(options.min_speakers.max(1).min(clusters))
+            .collect();
+        keep.sort();
+    }
+    let sums: Vec<Vec<f32>> = keep
+        .iter()
+        .map(|&cluster| {
+            let mut sum = vec![0f32; vectors.first().map_or(0, Vec::len)];
+            for (vector, _) in vectors
+                .iter()
+                .zip(&labels)
+                .filter(|(_, label)| **label == cluster)
+            {
+                for (total, value) in sum.iter_mut().zip(vector) {
+                    *total += value;
+                }
+            }
+            sum
+        })
+        .collect();
+    // Every embedding of one recording shares its microphone and room, which
+    // pulls all cluster centres toward their common mean: on a phone in the
+    // middle of the table, different people sit as close as fragments of one
+    // voice do on a laptop. Centres measured from that mean compare the voices
+    // themselves, so one join threshold holds for both.
+    let members: Vec<usize> = keep.iter().map(|&cluster| sizes[cluster]).collect();
+    let centred = cluster::centred_sums(&sums, &members, &cluster::mean(vectors));
+    let groups = cluster::merge_centroids(
+        &centred,
+        options.merge_threshold,
+        options.min_speakers.min(sums.len()),
+    );
+    let mut joined = vec![
+        vec![0f32; vectors.first().map_or(0, Vec::len)];
+        groups.iter().copied().max().map_or(0, |max| max + 1)
+    ];
+    for (sum, &group) in sums.iter().zip(&groups) {
+        for (total, value) in joined[group].iter_mut().zip(sum) {
+            *total += value;
+        }
+    }
+    let centroids: Vec<Vec<f32>> = joined.into_iter().map(normalized).collect();
+    centroids
+}
+
+/// Speaker centres by VBx: an over-split start from the same dendrogram,
+/// then the PLDA model of voices decides which clusters are real.
+/// `raw` are the embeddings as the model gave them, `vectors` the same at
+/// unit length.
+fn vbx_centroids(
+    raw: &[&[f32]],
+    vectors: &[Vec<f32>],
+    plda: &Plda,
+    options: &Options,
+) -> Result<Vec<Vec<f32>>> {
+    if vectors.len() < 2 {
+        return Ok(ahc_centroids(vectors, options));
+    }
+    if raw
+        .iter()
+        .any(|embedding| embedding.len() != plda.input_dim())
+    {
+        return Err("the PLDA was trained for another embedding model".into());
+    }
+    let merges = cluster::dendrogram(vectors);
+    let initial = cluster::cut(
+        vectors.len(),
+        &merges,
+        options.vbx_init_threshold,
+        1,
+        usize::MAX,
+    );
+    let features: Vec<Vec<f64>> = raw
+        .iter()
+        .map(|embedding| plda.project(embedding))
+        .collect();
+    let (gamma, weights) = vbx::cluster(&features, &plda.phi, &initial, &options.vbx);
+    let dim = vectors[0].len();
+    // The same floor as the cut: a cluster that only a few embeddings
+    // prefer is a stretch of laughter, a cough or a few words in an odd
+    // voice, not a person, and its windows go to the closest real speaker.
+    let min_owned = min_cluster_members(options, vectors.len());
+    let mut found: Vec<(Vec<f32>, usize)> = Vec::new();
+    for speaker in (0..weights.len()).filter(|&s| weights[s] > 1e-7) {
+        let mut sum = vec![0f32; dim];
+        let mut owned = 0;
+        for (row, vector) in gamma.iter().zip(vectors) {
+            let share = row[speaker] as f32;
+            for (total, value) in sum.iter_mut().zip(vector) {
+                *total += share * value;
+            }
+            let best = (0..row.len()).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+            owned += usize::from(best == Some(speaker));
+        }
+        // A cluster that no embedding prefers explains nothing on its own.
+        if owned > 0 {
+            found.push((sum, owned));
+        }
+    }
+    let largest = found.iter().map(|(_, owned)| *owned).max().unwrap_or(0);
+    let mut sums: Vec<Vec<f32>> = found
+        .into_iter()
+        .filter(|(_, owned)| *owned >= min_owned.min(largest))
+        .map(|(sum, _)| sum)
+        .collect();
+    if sums.len() < options.min_speakers.max(1) {
+        return Ok(ahc_centroids(vectors, options));
+    }
+    if sums.len() > options.max_speakers {
+        // More voices than the caller allows: join the closest centres.
+        let groups = cluster::merge_centroids(&sums, f32::INFINITY, options.max_speakers);
+        let mut joined = vec![vec![0f32; dim]; options.max_speakers];
+        for (sum, &group) in sums.iter().zip(&groups) {
+            for (total, value) in joined[group].iter_mut().zip(sum) {
+                *total += value;
+            }
+        }
+        sums = joined;
+    }
+    Ok(sums.into_iter().map(normalized).collect())
+}
+
+/// Where `speaker` speaks alone, in milliseconds: their turns minus every
+/// other speaker's.
+fn solo_stretches(turns: &[Turn], speaker: usize) -> Vec<(u64, u64)> {
+    let others: Vec<&Turn> = turns
+        .iter()
+        .filter(|turn| turn.speaker != speaker)
+        .collect();
+    let mut stretches = Vec::new();
+    for turn in turns.iter().filter(|turn| turn.speaker == speaker) {
+        let mut parts = vec![(turn.start_ms, turn.end_ms)];
+        for other in others
+            .iter()
+            .filter(|other| other.start_ms < turn.end_ms && other.end_ms > turn.start_ms)
+        {
+            parts = parts
+                .into_iter()
+                .flat_map(|(from, to)| {
+                    [(from, other.start_ms.min(to)), (other.end_ms.max(from), to)]
+                })
+                .filter(|(from, to)| to > from)
+                .collect();
+        }
+        stretches.extend(parts);
+    }
+    stretches
+}
+
+/// Each speaker's voice vector from `embedders`, when the speakers were told
+/// apart with another model: the vectors that recognise a voice again in
+/// later recordings stay in that model's space. Up to two minutes of the
+/// speaker's longest stretches alone, in pieces of at most ten seconds,
+/// weighted by length; a speaker never alone uses their turns, and one with
+/// too little of those the audio around their longest turn.
+pub fn voice_vectors(
+    embedders: &mut [Embedder],
+    audio: &[f32],
+    diarization: &mut Diarization,
+) -> Result<()> {
+    for summary in diarization.speakers.iter_mut() {
+        let pieces = voice_pieces(&diarization.turns, summary.speaker, audio.len());
+        let vectors = embed_all(embedders, pieces.len(), |index| {
+            &audio[pieces[index].clone()]
+        })?;
+        let mut sum = vec![0f32; vectors.first().map_or(0, Vec::len)];
+        for (vector, piece) in vectors.into_iter().zip(&pieces) {
+            let weight = piece.len() as f32;
+            for (total, value) in sum.iter_mut().zip(normalized(vector)) {
+                *total += value * weight;
+            }
+        }
+        summary.embedding = normalized(sum);
+    }
+    Ok(())
+}
+
+/// The audio, in samples of a recording `audio_len` long, that makes
+/// `speaker`'s voice vector: at most two minutes of their longest stretches
+/// alone (or of their turns, when they are never alone), in pieces of at
+/// most ten seconds; with too little of either, the audio around their
+/// longest turn.
+fn voice_pieces(turns: &[Turn], speaker: usize, audio_len: usize) -> Vec<Range<usize>> {
+    const MOST_MS: u64 = 120_000;
+    const PIECE: usize = 10 * SAMPLE_RATE;
+    let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio_len);
+    let own: Vec<(u64, u64)> = turns
+        .iter()
+        .filter(|turn| turn.speaker == speaker)
+        .map(|turn| (turn.start_ms, turn.end_ms))
+        .collect();
+    let mut pieces: Vec<Range<usize>> = Vec::new();
+    for mut stretches in [solo_stretches(turns, speaker), own.clone()] {
+        stretches.sort_by_key(|(from, to)| std::cmp::Reverse(to - from));
+        let mut total = 0;
+        for (from, to) in stretches {
+            if total >= MOST_MS {
+                break;
+            }
+            let to = to.min(from + (MOST_MS - total));
+            let (start, end) = (to_sample(from), to_sample(to));
+            let mut at = start;
+            while end.saturating_sub(at) >= MIN_EMBEDDING_SAMPLES {
+                let stop = (at + PIECE).min(end);
+                pieces.push(at..stop);
+                at = stop;
+            }
+            total += to - from;
+        }
+        if !pieces.is_empty() {
+            return pieces;
+        }
+    }
+    let (from, to) = own
+        .iter()
+        .copied()
+        .max_by_key(|(from, to)| to - from)
+        .unwrap_or((0, 0));
+    let middle = (to_sample(from) + to_sample(to)) / 2;
+    let start = middle
+        .saturating_sub(MIN_EMBEDDING_SAMPLES / 2)
+        .min(audio_len.saturating_sub(MIN_EMBEDDING_SAMPLES));
+    vec![start..(start + MIN_EMBEDDING_SAMPLES).min(audio_len)]
 }
 
 /// One local speaker of a cached window.
@@ -857,6 +1076,72 @@ impl WindowCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vbx_drops_a_voice_too_few_embeddings_prefer() {
+        // Two voices of 200 embeddings each and a third sound only 6 have:
+        // a laugh or a cough is not a speaker of its own.
+        let dim = 60;
+        let mut seed = 7u64;
+        let mut noise = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((seed >> 11) as f32 / (1u64 << 53) as f32 - 0.5) * 0.4
+        };
+        let mut raw: Vec<Vec<f32>> = Vec::new();
+        for (voice, count) in [(0, 200), (1, 200), (2, 6)] {
+            for _ in 0..count {
+                let mut embedding: Vec<f32> = (0..dim).map(|_| noise()).collect();
+                for value in &mut embedding[voice * 20..voice * 20 + 20] {
+                    *value += 1.0;
+                }
+                raw.push(embedding);
+            }
+        }
+        let vectors: Vec<Vec<f32>> = raw.iter().cloned().map(normalized).collect();
+        let views: Vec<&[f32]> = raw.iter().map(Vec::as_slice).collect();
+        let plda = Plda::identity(dim, 5.0);
+        let speakers = |min_cluster_size| {
+            // Evidence weighed fully, so VBx itself keeps the small voice.
+            let options = Options {
+                min_cluster_size,
+                vbx: VbxOptions {
+                    fa: 1.0,
+                    ..VbxOptions::default()
+                },
+                ..Options::default()
+            };
+            vbx_centroids(&views, &vectors, &plda, &options)
+                .unwrap()
+                .len()
+        };
+        assert_eq!(speakers(1), 3);
+        assert_eq!(speakers(Options::default().min_cluster_size), 2);
+    }
+
+    #[test]
+    fn a_long_solo_turn_gives_at_most_two_minutes_of_voice() {
+        // Ten minutes of one speaker alone, then a short reply.
+        let turns = vec![
+            Turn {
+                start_ms: 0,
+                end_ms: 600_000,
+                speaker: 0,
+            },
+            Turn {
+                start_ms: 600_000,
+                end_ms: 605_000,
+                speaker: 1,
+            },
+        ];
+        let audio_len = 605 * SAMPLE_RATE;
+        let pieces = voice_pieces(&turns, 0, audio_len);
+        let samples: usize = pieces.iter().map(ExactSizeIterator::len).sum();
+        assert_eq!(pieces.len(), 12);
+        assert_eq!(samples, 120 * SAMPLE_RATE);
+        assert!(pieces.iter().all(|piece| piece.len() <= 10 * SAMPLE_RATE));
+        let reply = voice_pieces(&turns, 1, audio_len);
+        assert_eq!(reply, vec![600 * SAMPLE_RATE..605 * SAMPLE_RATE]);
+    }
 
     #[test]
     fn assignment_keeps_local_speakers_apart() {

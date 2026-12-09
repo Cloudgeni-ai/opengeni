@@ -1,7 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { SidebarLayoutResponse } from "@opengeni/sdk";
 import {
+  appRowBadge,
   cachedSidebarLayout,
+  loadAppBadges,
   loadSidebarLinkIcon,
   readSidebarLayout,
   refreshSidebarLayout,
@@ -15,6 +17,32 @@ const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
 const C = "33333333-3333-4333-8333-333333333333";
 const D = "44444444-4444-4444-8444-444444444444";
+
+test("app rows show a count over a dot, cap at 99+, and show nothing when muted", () => {
+  expect(appRowBadge(undefined)).toEqual({ count: null, dot: false });
+  expect(appRowBadge({ count: 3, dot: true, muted: false })).toEqual({ count: "3", dot: false });
+  expect(appRowBadge({ count: 100, dot: false, muted: false })).toEqual({
+    count: "99+",
+    dot: false,
+  });
+  expect(appRowBadge({ count: 0, dot: true, muted: false })).toEqual({ count: null, dot: true });
+  expect(appRowBadge({ count: 5, dot: true, muted: true })).toEqual({ count: null, dot: false });
+});
+
+test("app badges load by app; older clients and failed reads show none", async () => {
+  const badge = { appId: A, count: 2, dot: false, muted: false };
+  expect(
+    (await loadAppBadges({ listAppBadges: async () => ({ badges: [badge] }) }, "w")).get(A),
+  ).toEqual(badge);
+  expect((await loadAppBadges({}, "w")).size).toBe(0);
+  expect((await loadAppBadges(null, "w")).size).toBe(0);
+  const failing = {
+    listAppBadges: async () => {
+      throw new Error("404");
+    },
+  };
+  expect((await loadAppBadges(failing, "w")).size).toBe(0);
+});
 
 function layout(
   items: unknown[],

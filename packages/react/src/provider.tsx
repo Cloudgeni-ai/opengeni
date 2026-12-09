@@ -121,6 +121,8 @@ export function OpenGeniProvider({
     useState<WorkspaceInteractionRevisionEvent | null>(null);
   const [workspaceSessionListEvent, setWorkspaceSessionListEvent] =
     useState<WorkspaceSessionListEvent | null>(null);
+  // Counts "an app badge you see may have changed" hints; readers re-read on change.
+  const [workspaceAppBadgesRevision, setWorkspaceAppBadgesRevision] = useState(0);
   const [workspaceDraftsEvent, setWorkspaceDraftsEvent] =
     useState<WorkspaceDraftsChangedEvent | null>(null);
   // A hint not yet rendered absorbs the next one, so a burst handled in one
@@ -278,6 +280,9 @@ export function OpenGeniProvider({
               !current || event.sequence > current.sequence ? event : current,
             );
             interactionCallbackRef.current?.(event);
+          } else if (event.type === "workspace.apps.badges.changed") {
+            if (event.workspaceId === workspaceId)
+              setWorkspaceAppBadgesRevision((revision) => revision + 1);
           } else if (event.type === "workspace.drafts.changed") {
             if (event.workspaceId === workspaceId) {
               const pending = pendingDraftsEventRef.current;
@@ -429,6 +434,7 @@ export function OpenGeniProvider({
       workspaceInteractionConnectionState,
       workspaceSessionListEvent,
       workspaceDraftsEvent,
+      workspaceAppBadgesRevision,
       registerSessionReconciler,
       reconcileSession,
     }),
@@ -441,6 +447,7 @@ export function OpenGeniProvider({
       workspaceInteractionConnectionState,
       workspaceSessionListEvent,
       workspaceDraftsEvent,
+      workspaceAppBadgesRevision,
       registerSessionReconciler,
       reconcileSession,
     ],

@@ -873,6 +873,13 @@ jobs:
       - name: Install dependencies
         run: bun packages/testing/src/acquisition-diagnostics.ts -- bun install --frozen-lockfile
 
+      # Tests that evaluate alert rules use the real promtool; they never
+      # download it themselves.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
+
       - name: Download exact impact plan
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1386,9 +1393,9 @@ jobs:
     needs: [automation-admission, plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.browserd_real_e2e == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && needs.plan.outputs.attested != 'true' }}
     runs-on: ubuntu-24.04
-    # 17m browser installation + 2m recovery + 13m headless + 5m headed,
+    # 17m browser installation + 4m recovery + 13m headless + 5m headed,
     # with 3m for checkout, dependencies and cleanup.
-    timeout-minutes: 40
+    timeout-minutes: 42
     steps:
       - name: Check out exact candidate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1411,7 +1418,7 @@ jobs:
           browsers: chromium
 
       - name: Verify managed recovery in an owned process namespace
-        timeout-minutes: 2
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           chromium_binary="$(bun -e 'import { chromium } from "playwright"; process.stdout.write(chromium.executablePath())')"
@@ -1425,7 +1432,7 @@ jobs:
             --setuid="$(id -u)" --setgid="$(id -g)" \
             "$(command -v bun)" test --timeout 120000 \
             packages/browserd/test/supervisor.e2e.test.ts \
-            --test-name-pattern '^a (graceful|killed) controller leaves the same live browser'
+            --test-name-pattern '^a ((graceful|killed) controller leaves the same live browser|browser no controller takes over|browser its successor adopts)'
 
       - name: Run headless browserd end-to-end suite
         # The suite runs about 7.7 minutes on main; 13 keeps a stalled run
@@ -1721,6 +1728,13 @@ jobs:
             fi
           done
 
+      # Both pinned Prometheus engines, so the alert-rule tests never download
+      # one while they run.
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0 promtool-2.55.1
+
       - name: Run deployment tests
         run: |
           # Unit-shard test discovery does not include deploy/, so the chart
@@ -1756,6 +1770,19 @@ jobs:
           terraform -chdir=deploy/terraform/gcp init -backend=false
           terraform -chdir=deploy/terraform/gcp validate
           terraform -chdir=deploy/terraform/gcp test
+          terraform -chdir=deploy/terraform/aws-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/aws-vm init -backend=false
+          terraform -chdir=deploy/terraform/aws-vm validate
+          terraform -chdir=deploy/terraform/aws-vm test
+          terraform -chdir=deploy/terraform/gcp-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/gcp-vm init -backend=false
+          terraform -chdir=deploy/terraform/gcp-vm validate
+          terraform -chdir=deploy/terraform/gcp-vm test
+          terraform -chdir=deploy/terraform/azure-vm fmt -check -recursive
+          terraform -chdir=deploy/terraform/azure-vm init -backend=false
+          terraform -chdir=deploy/terraform/azure-vm validate
+          terraform -chdir=deploy/terraform/azure-vm test
+          bash deploy/bootstrap/tests/test.sh
 
   artifact-runtime:
     name: Build exact artifact runtime inputs
@@ -1826,15 +1853,126 @@ jobs:
             -f scripts/ci/required-results.jq \
             <<<"$RESULTS"
 
+  # The exact-SHA canary agent is compiled before the public-release approval,
+  # beside the test lanes, so the approval wait overlaps the slowest part of
+  # the API image. These legs hold no secret, no environment and no registry
+  # permission; they upload only an unsigned bake. Signing, the image build,
+  # its push, provenance and attestation all stay in the approved api-image
+  # job, which accepts a bake only if its digest matches the one this leg
+  # reported in its job outputs.
+  # A leg whose agent inputs are unchanged since an earlier signed bake stages
+  # that bake's exact bytes instead of compiling (scripts/bake-agent.sh,
+  # OGE_BAKE_REUSE_DIR), so the API image's agent layer stays the same. The
+  # cache only offers it: bake-agent.sh accepts it only if the pinned release
+  # key signed it and it carries this leg's input digest.
+  api-agent-bake:
+    name: Bake unsigned canary agent (${{ matrix.arch }})
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+    # Each leg sets only its own output; an empty value never overwrites the
+    # other leg's, and api-image fails closed if either is missing.
+    outputs:
+      bake_sha256_x86_64: ${{ steps.pack.outputs.bake_sha256_x86_64 }}
+      bake_sha256_aarch64: ${{ steps.pack.outputs.bake_sha256_aarch64 }}
+      bake_inputs_x86_64: ${{ steps.inputs.outputs.bake_inputs_x86_64 }}
+      bake_inputs_aarch64: ${{ steps.inputs.outputs.bake_inputs_aarch64 }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain for canary agent bake
+        run: |
+          # The toolchain download occasionally fails to reach static.rust-lang.org.
+          for attempt in 1 2 3; do
+            rustup toolchain install 1.97.1 --profile minimal --no-self-update && break
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::rustup toolchain install attempt $attempt failed; retrying"
+            sleep $((attempt * 10))
+          done
+          rustup default 1.97.1
+
+      - name: Install Bun for canary interaction bundle
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Fingerprint canary agent inputs
+        id: inputs
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          digest="$(scripts/bake-agent.sh inputs)"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "bake_inputs_$ARCH=$digest" >> "$GITHUB_OUTPUT"
+          echo "Agent input digest: $digest"
+
+      - name: Restore a signed canary agent bake of the same inputs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/${{ matrix.arch }}-unknown-linux-musl
+          key: opengeni-agent-bake-${{ matrix.arch }}-unknown-linux-musl-${{ steps.inputs.outputs.digest }}
+
+      - name: Install canary interaction dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install pinned canary agent build tools
+        run: scripts/install-agent-build-tools.sh zigbuild
+
+      - name: Bake exact-SHA canary agent
+        env:
+          OGE_BAKE_TARGETS: ${{ matrix.arch }}-unknown-linux-musl
+          OGE_BAKE_REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
+        run: scripts/bake-agent.sh build
+
+      - name: Package unsigned canary agent bake
+        id: pack
+        env:
+          ARCH: ${{ matrix.arch }}
+          BAKE_ARCHIVE_DIR: ${{ runner.temp }}/api-agent-bake
+        run: |
+          set -euo pipefail
+          asset="opengeni-agent-$ARCH-unknown-linux-musl"
+          test -s "agent/install/baked/$asset"
+          test -s "agent/install/baked/$asset.sha256"
+          test ! -e "agent/install/baked/$asset.minisig"
+          mkdir -p "$BAKE_ARCHIVE_DIR"
+          archive="$BAKE_ARCHIVE_DIR/agent-$ARCH.tar"
+          tar -cf "$archive" -C agent/install/baked "$asset" "$asset.sha256"
+          digest="$(sha256sum "$archive" | cut -d' ' -f1)"
+          echo "bake_sha256_$ARCH=$digest" >> "$GITHUB_OUTPUT"
+          echo "Unsigned $asset bake archive: sha256:$digest"
+
+      - name: Upload unsigned canary agent bake
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: api-agent-bake-${{ matrix.arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/api-agent-bake/agent-${{ matrix.arch }}.tar
+          if-no-files-found: error
+          # As long as the artifact-runtime inputs, so a run approved days
+          # after its bake can still sign it.
+          retention-days: 3
+
   api-image:
     name: Build API workload image
     # Only exact-main push builds sign an agent. PR, scheduled, and automation
     # builds use a credential-free environment and never wait for release approval.
     # A main push requests that approval only after release-image-validation
-    # succeeded; other events still build the image after validation settles.
+    # and both unsigned agent bakes succeeded; other events still build the
+    # image after validation settles.
     environment: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'public-release' || 'ci-build' }}
-    needs: [automation-admission, plan, artifact-runtime, release-image-validation]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && needs.artifact-runtime.result == 'success' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.release-image-validation.result == 'success') }}
+    needs: [automation-admission, plan, artifact-runtime, release-image-validation, api-agent-bake]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && needs.artifact-runtime.result == 'success' && !startsWith(github.ref, 'refs/heads/batch/') && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') && (github.event_name != 'push' || github.ref != 'refs/heads/main' || (needs.release-image-validation.result == 'success' && needs.api-agent-bake.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -1856,10 +1994,86 @@ jobs:
           path: .release/artifact-runtime
 
       # Exact-main-SHA canary deployments install their connected-machine agent
-      # from this API image. Bake the signed agent only for a protected main
-      # push: PR, scheduled, and automation image builds are never deployed
-      # under canary-sha-* and must not receive the signing key.
-      - name: Install Rust toolchain for canary agent bake
+      # from this API image. Sign the agent only for a protected main push: PR,
+      # scheduled, and automation image builds are never deployed under
+      # canary-sha-* and must not receive the signing key. api-agent-bake
+      # compiled it before approval; only bakes whose digests match that job's
+      # outputs are staged, and nothing here compiles agent code.
+      - name: Download unsigned x86_64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        # A missing or expired bake must reach the staging step's own
+        # recovery message below, which still fails closed.
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api-agent-bake-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/api-agent-bake/x86_64
+
+      - name: Download unsigned aarch64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: api-agent-bake-aarch64-${{ github.sha }}
+          path: ${{ runner.temp }}/api-agent-bake/aarch64
+
+      - name: Stage verified unsigned canary agent bakes
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          BAKE_ARCHIVE_DIR: ${{ runner.temp }}/api-agent-bake
+          BAKE_SHA256_X86_64: ${{ needs.api-agent-bake.outputs.bake_sha256_x86_64 }}
+          BAKE_SHA256_AARCH64: ${{ needs.api-agent-bake.outputs.bake_sha256_aarch64 }}
+        run: |
+          set -euo pipefail
+          baked=agent/install/baked
+          rerun="re-run all jobs of this run (it asks for release approval again); re-running only failed jobs reuses the same bake"
+          for arch in x86_64 aarch64; do
+            case "$arch" in
+              x86_64) expected="$BAKE_SHA256_X86_64" ;;
+              aarch64) expected="$BAKE_SHA256_AARCH64" ;;
+            esac
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::api-agent-bake reported no valid $arch bake digest; $rerun"
+              exit 1
+            fi
+            archive="$BAKE_ARCHIVE_DIR/$arch/agent-$arch.tar"
+            if [ ! -f "$archive" ]; then
+              echo "::error::the unsigned $arch bake from this run is missing or expired, or its download step above failed; if that download failed, re-run failed jobs, otherwise $rerun"
+              exit 1
+            fi
+            actual="$(sha256sum "$archive" | cut -d' ' -f1)"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::the $arch bake archive is sha256:$actual, but api-agent-bake built sha256:$expected; refusing to sign it"
+              exit 1
+            fi
+            asset="opengeni-agent-$arch-unknown-linux-musl"
+            # Exactly the agent and its checksum, both regular files (no links,
+            # directories or paths). The verbose listing is captured first so
+            # grep exiting early cannot SIGPIPE tar and, under pipefail, turn
+            # a refusal into acceptance.
+            listing="$(tar -tvf "$archive")"
+            if [ "$(tar -tf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$asset" "$asset.sha256")" ] \
+              || grep -qv '^-' <<<"$listing"; then
+              echo "::error::the $arch bake archive must hold exactly $asset and its checksum as regular files"
+              exit 1
+            fi
+            rm -f "$baked/$asset" "$baked/$asset.sha256" "$baked/$asset.minisig"
+            tar -xf "$archive" --no-same-owner -C "$baked"
+            for file in "$asset" "$asset.sha256"; do
+              if [ ! -f "$baked/$file" ] || [ -L "$baked/$file" ]; then
+                echo "::error::$file did not extract as a regular file"
+                exit 1
+              fi
+            done
+            chmod 0755 "$baked/$asset"
+            if ! ( cd "$baked" && sha256sum -c --status "$asset.sha256" ); then
+              echo "::error::$asset does not match the checksum baked beside it; refusing to sign it"
+              exit 1
+            fi
+            echo "Staged unsigned $asset from bake archive sha256:$expected"
+          done
+
+      - name: Install Rust toolchain for canary agent signing tool
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           # The toolchain download occasionally fails to reach static.rust-lang.org.
@@ -1871,27 +2085,11 @@ jobs:
           done
           rustup default 1.97.1
 
-      - name: Install Bun for canary interaction bundle
+      # The pinned signer installs before, and without, the signing key; only
+      # the signing step receives it.
+      - name: Install pinned canary agent signing tool
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .bun-version
-
-      - name: Install canary interaction dependencies
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: bun install --frozen-lockfile
-
-      # Third-party tools install and the build runs before, and without, the
-      # signing key; only the final signing step receives it.
-      - name: Install pinned canary agent build and signing tools
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        run: scripts/install-agent-build-tools.sh zigbuild rsign
-
-      - name: Bake exact-SHA canary agent
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-        env:
-          OPENGENI_RUNTIME_BUILD_ID: ${{ github.sha }}
-        run: scripts/bake-agent.sh build
+        run: scripts/install-agent-build-tools.sh rsign
 
       - name: Sign exact-SHA canary agent
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -1911,9 +2109,38 @@ jobs:
             test -s "$asset.minisig"
           done
 
-      # The signed binaries are staged under agent/install/baked. The cargo
-      # build tree (four release builds) and SDKs this job never uses would
-      # otherwise leave the two-architecture image build without disk.
+      # Offer each signed bake to later builds of the same agent inputs. A
+      # key that already exists keeps its first, equally valid, bake.
+      - name: Collect signed canary agent bakes for reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          REUSE_DIR: ${{ runner.temp }}/agent-bake-reuse
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            asset="opengeni-agent-$target"
+            mkdir -p "$REUSE_DIR/$target"
+            cp "agent/install/baked/$asset" "agent/install/baked/$asset.sha256" \
+              "agent/install/baked/$asset.minisig" "$REUSE_DIR/$target/"
+          done
+
+      - name: Save the signed x86_64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_x86_64 != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/x86_64-unknown-linux-musl
+          key: opengeni-agent-bake-x86_64-unknown-linux-musl-${{ needs.api-agent-bake.outputs.bake_inputs_x86_64 }}
+
+      - name: Save the signed aarch64 canary agent bake
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.api-agent-bake.outputs.bake_inputs_aarch64 != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/agent-bake-reuse/aarch64-unknown-linux-musl
+          key: opengeni-agent-bake-aarch64-unknown-linux-musl-${{ needs.api-agent-bake.outputs.bake_inputs_aarch64 }}
+
+      # The signed binaries are staged under agent/install/baked. Any cargo
+      # build output (the signer's install) and SDKs this job never uses would
+      # otherwise crowd the two-architecture image build's disk.
       - name: Free runner disk before the image build
         run: |
           sudo rm -rf agent/target "$HOME/.cargo/registry" \
@@ -1927,6 +2154,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -1989,6 +2217,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Build API image
@@ -2039,6 +2268,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2066,6 +2296,18 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: [plan, worker-image]
+    # Main pushes publish canary worker images; publish the models they may fetch.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.worker-image.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
+    with:
+      source_sha: ${{ github.sha }}
+
   web-image:
     name: Build web workload image
     needs: [automation-admission, plan]
@@ -2087,6 +2329,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2146,6 +2389,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2198,6 +2442,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2225,6 +2470,92 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+  # The self-hosted app runtime (docs/self-hosted-app-runtime.md): the Sites
+  # gateway and app server runner on workerd. Hosted Opengeni runs the gateway
+  # on Cloudflare and never deploys it; releases ship it for self-hosted
+  # installs. Every run starts the image as gateway and runner and checks both
+  # answer; on main that is the pushed canary image itself.
+  app-runtime-image:
+    name: Build app runtime image
+    needs: [automation-admission, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bake_images == 'true' && (github.event_name != 'workflow_dispatch' || needs.automation-admission.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push the immutable exact-main-SHA canary image; PR and automation runs remain build-only
+    outputs:
+      app_runtime_digest: ${{ steps.app_runtime_image.outputs.digest }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+          cleanup: false # the hosted runner is discarded; removing the builder took minutes
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Every stage that runs code runs on the build machine; the target stage
+      # only copies, so arm64 needs no emulation.
+      - name: Build app runtime image
+        id: app_runtime_image
+        uses: ./.github/actions/docker-build-retry
+        with:
+          context: .
+          file: docker/app-runtime.Dockerfile
+          platforms: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # `cond && '' || x` always yields x ('' is falsy), so a main push asked
+          # the docker exporter for a two-platform manifest list and failed.
+          outputs: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && 'type=docker' || '' }}
+          tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-app-runtime:canary-sha-{0}', github.sha) || 'opengeni-app-runtime:ci' }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=opengeni-ci-app-runtime
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=opengeni-ci-app-runtime,ignore-error=true' || '' }}
+
+      - name: Smoke test (gateway and runner start and answer)
+        env:
+          IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-app-runtime@{0}', steps.app_runtime_image.outputs.digest) || 'opengeni-app-runtime:ci' }}
+        run: |
+          set -eu
+          case "$IMAGE" in ghcr.io/*) docker pull --platform linux/amd64 "$IMAGE" ;; esac
+          docker network create app-runtime-smoke
+          docker run -d --name gw --network app-runtime-smoke --read-only --tmpfs /tmp --tmpfs /data:uid=65532 \
+            -e APP_RUNTIME_MODE=gateway -e APP_SERVER_RUNNER_ADDRESS=runner:8081 \
+            -e SITES_DOMAIN=sites.example.test -e API_ORIGIN=http://api.opengeni.svc:8000 \
+            -e APP_ORIGIN=https://app.example.test -e GATEWAY_SECRET=smoke-test-secret-0123456789abcdefghij \
+            -e APP_RUNNER_TOKEN=smoke-test-runner-token \
+            -p 127.0.0.1:9090:9090 "$IMAGE"
+          docker run -d --name runner --network app-runtime-smoke --read-only --tmpfs /tmp \
+            -e APP_RUNTIME_MODE=runner -e GATEWAY_ADDRESS=gw:8080 -e APP_RUNNER_TOKEN=smoke-test-runner-token \
+            -p 127.0.0.1:9091:9090 "$IMAGE"
+          for port in 9090 9091; do
+            for attempt in $(seq 1 30); do
+              curl -fsS "http://127.0.0.1:$port/readyz" && break
+              if [ "$attempt" = 30 ]; then docker logs gw; docker logs runner; exit 1; fi
+              sleep 1
+            done
+          done
+
+      - name: Smoke test logs
+        if: always()
+        run: |
+          docker logs gw 2>&1 | tail -50 || true
+          docker logs runner 2>&1 | tail -50 || true
+
   relay-image:
     name: Build relay workload image
     needs: [automation-admission, plan]
@@ -2250,6 +2581,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2309,6 +2641,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2337,24 +2670,16 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Wait for exact artifact runtime inputs
+      # Ready means downloaded: the run's artifact listing can show the
+      # artifact before a lookup by name finds it, so the wait downloads it
+      # itself by the listed id and checks its digest.
+      - name: Wait for and download exact artifact runtime inputs
         id: runtime_inputs
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs"
-
-      - name: Download exact artifact runtime inputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ steps.runtime_inputs.outputs.artifact_name }}
-          path: ${{ runner.temp }}/artifact-runtime
-          # Find the artifact through the REST listing the wait just read. The
-          # action's default lookup lags that listing and answered "Artifact
-          # not found" right after the wait reported it ready.
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs" --path "$RUNNER_TEMP/artifact-runtime"
 
       - name: Build headless sandbox image
         id: sandbox_image
@@ -2405,6 +2730,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           cleanup: false # the hosted runner is discarded; removing the builder took minutes
 
       - name: Log in to GHCR
@@ -2433,22 +2759,16 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Wait for exact artifact runtime inputs
+      # Ready means downloaded: the run's artifact listing can show the
+      # artifact before a lookup by name finds it, so the wait downloads it
+      # itself by the listed id and checks its digest.
+      - name: Wait for and download exact artifact runtime inputs
         id: runtime_inputs
         timeout-minutes: 60
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs"
-
-      - name: Download exact artifact runtime inputs
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ steps.runtime_inputs.outputs.artifact_name }}
-          path: ${{ runner.temp }}/artifact-runtime
-          # The same REST listing as the wait; see the headless sandbox image.
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+        run: bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "Build exact artifact runtime inputs" --path "$RUNNER_TEMP/artifact-runtime"
 
       - name: Build desktop sandbox image
         id: desktop_image
@@ -2481,6 +2801,43 @@ jobs:
           resolved="$(docker buildx imagetools inspect "ghcr.io/cloudgeni-ai/opengeni-desktop:canary-sha-${GITHUB_SHA}" --format '{{.Manifest.Digest}}')"
           [ "$resolved" = "$DIGEST" ]
 
+  # A release candidate promotes these exact-main-SHA canary images instead of
+  # rebuilding them only with this provenance: signed by this workflow for a
+  # push to main at this exact SHA (scripts/release/plan-main-image-reuse.ts).
+  # Nothing waits on this job and its failure never fails main CI (canary and
+  # runtime publication need a green run); without it the candidate rebuilds.
+  canary-image-provenance:
+    name: Attest reusable canary images
+    needs: [plan, sandbox-image, relay-image, desktop-image]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && (needs.sandbox-image.result == 'success' || needs.relay-image.result == 'success' || needs.desktop-image.result == 'success') }}
+    runs-on: ubuntu-24.04
+    # Canary admission and runtime publication wait for the whole run.
+    timeout-minutes: 5
+    continue-on-error: true
+    permissions:
+      contents: read
+      attestations: write # store the provenance with this repository
+      id-token: write # sign it as this workflow on main
+    steps:
+      - name: Attest sandbox canary image
+        if: ${{ needs.sandbox-image.result == 'success' && needs.sandbox-image.outputs.sandbox_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-sandbox
+          subject-digest: ${{ needs.sandbox-image.outputs.sandbox_digest }}
+      - name: Attest relay canary image
+        if: ${{ needs.relay-image.result == 'success' && needs.relay-image.outputs.relay_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-relay
+          subject-digest: ${{ needs.relay-image.outputs.relay_digest }}
+      - name: Attest desktop canary image
+        if: ${{ needs.desktop-image.result == 'success' && needs.desktop-image.outputs.desktop_digest != '' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/cloudgeni-ai/opengeni-desktop
+          subject-digest: ${{ needs.desktop-image.outputs.desktop_digest }}
+
   images:
     name: Workload image builds
     needs:
@@ -2492,6 +2849,7 @@ jobs:
       - web-image
       - artifact-materializer-image
       - artifact-outbox-dispatcher-image
+      - app-runtime-image
       - relay-image
       - sandbox-image
       - desktop-image
@@ -2508,6 +2866,7 @@ jobs:
           WEB_IMAGE_RESULT: ${{ needs.web-image.result }}
           ARTIFACT_MATERIALIZER_IMAGE_RESULT: ${{ needs.artifact-materializer-image.result }}
           ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT: ${{ needs.artifact-outbox-dispatcher-image.result }}
+          APP_RUNTIME_IMAGE_RESULT: ${{ needs.app-runtime-image.result }}
           RELAY_IMAGE_RESULT: ${{ needs.relay-image.result }}
           SANDBOX_IMAGE_RESULT: ${{ needs.sandbox-image.result }}
           DESKTOP_IMAGE_RESULT: ${{ needs.desktop-image.result }}
@@ -2518,6 +2877,7 @@ jobs:
           test "$WEB_IMAGE_RESULT" = "success"
           test "$ARTIFACT_MATERIALIZER_IMAGE_RESULT" = "success"
           test "$ARTIFACT_OUTBOX_DISPATCHER_IMAGE_RESULT" = "success"
+          test "$APP_RUNTIME_IMAGE_RESULT" = "success"
           test "$RELAY_IMAGE_RESULT" = "success"
           test "$SANDBOX_IMAGE_RESULT" = "success"
           test "$DESKTOP_IMAGE_RESULT" = "success"
@@ -2537,6 +2897,7 @@ jobs:
           RELAY_DIGEST: ${{ needs.relay-image.outputs.relay_digest }}
           ARTIFACT_MATERIALIZER_DIGEST: ${{ needs.artifact-materializer-image.outputs.artifact_materializer_digest }}
           ARTIFACT_OUTBOX_DISPATCHER_DIGEST: ${{ needs.artifact-outbox-dispatcher-image.outputs.artifact_outbox_dispatcher_digest }}
+          APP_RUNTIME_DIGEST: ${{ needs.app-runtime-image.outputs.app_runtime_digest }}
           DESKTOP_DIGEST: ${{ needs.desktop-image.outputs.desktop_digest }}
         run: |
           set -euo pipefail
@@ -2548,6 +2909,7 @@ jobs:
             "$RELAY_DIGEST" \
             "$ARTIFACT_MATERIALIZER_DIGEST" \
             "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            "$APP_RUNTIME_DIGEST" \
             "$DESKTOP_DIGEST"; do
             printf '%s\n' "$digest" \
               | grep -Eq '^sha256:[0-9a-f]{64}$'
@@ -2570,6 +2932,7 @@ jobs:
             --arg relayDigest "$RELAY_DIGEST" \
             --arg artifactMaterializerDigest "$ARTIFACT_MATERIALIZER_DIGEST" \
             --arg artifactOutboxDispatcherDigest "$ARTIFACT_OUTBOX_DISPATCHER_DIGEST" \
+            --arg appRuntimeDigest "$APP_RUNTIME_DIGEST" \
             --arg desktopDigest "$DESKTOP_DIGEST" \
             '{
               schemaVersion: 1,
@@ -2593,6 +2956,7 @@ jobs:
                 relay: { repository: "ghcr.io/cloudgeni-ai/opengeni-relay", digest: $relayDigest },
                 "artifact-materializer": { repository: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer", digest: $artifactMaterializerDigest },
                 "artifact-outbox-dispatcher": { repository: "ghcr.io/cloudgeni-ai/opengeni-artifact-outbox-dispatcher", digest: $artifactOutboxDispatcherDigest },
+                "app-runtime": { repository: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: $appRuntimeDigest },
                 desktop: { repository: "ghcr.io/cloudgeni-ai/opengeni-desktop", digest: $desktopDigest }
               }
             }' > canary-images.json

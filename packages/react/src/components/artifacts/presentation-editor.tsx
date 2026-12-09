@@ -2061,13 +2061,54 @@ function SlideThumbnail({
   return <canvas ref={canvasRef} aria-hidden className="block size-full" />;
 }
 
+/**
+ * One whole slide painted at `width` CSS pixels, at the screen's pixel
+ * density, with the editor's own painter (the slide viewer's page).
+ */
+export function PresentationSlideCanvas({
+  slide,
+  slideSize,
+  width,
+}: {
+  slide: Slide;
+  slideSize: Readonly<{ width: number; height: number }>;
+  width: number;
+}) {
+  const t = useOpenGeniText();
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const imageCacheRef = useRef(new Map<string, CanvasImageEntry>());
+  const [paintEpoch, setPaintEpoch] = useState(0);
+  const objects = useMemo(() => listSlideObjects(slide), [slide]);
+  useLayoutEffect(() => {
+    const imageCache = imageCacheRef.current;
+    return () => disposeCanvasImageCache(imageCache);
+  }, []);
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    paintSlideCanvas(t, {
+      canvas,
+      slide,
+      slideSize: { width: slideSize.width, height: slideSize.height },
+      zoom: width / Math.max(1, slideSize.width),
+      objects,
+      objectIndexes: objects.map((_, index) => index),
+      renderRegion: { left: 0, top: 0, width: slideSize.width, height: slideSize.height },
+      draftPosition: null,
+      imageCache: imageCacheRef.current,
+      requestRepaint: () => setPaintEpoch((value) => value + 1),
+    });
+  }, [objects, paintEpoch, slide, slideSize.height, slideSize.width, t, width]);
+  return <canvas ref={canvasRef} aria-hidden className="block size-full" />;
+}
+
 type PresentationProjectionView = {
   presentation: Presentation;
   slideById: Map<string, PresentationSlideProjection>;
   elementById: Map<string, PresentationProjectionElement>;
 };
 
-function presentationViewFromProjection(
+export function presentationViewFromProjection(
   projection: PresentationEditorProjection,
 ): PresentationProjectionView {
   if (projection.slides.length > MAX_PROJECTION_SLIDES) {

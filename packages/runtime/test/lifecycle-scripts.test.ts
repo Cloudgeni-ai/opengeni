@@ -2741,7 +2741,8 @@ describe("lifecycle scripts — real sh execution semantics", () => {
         execFileSync("git", ["config", "--global", ...args], { env: { HOME: home } })
           .split("\n")
           .filter((line, index, lines) => index < lines.length - 1 || line !== "");
-      const helper = join(home, ".opengeni", "git-credentials", "helper");
+      // Run through /bin/sh: the credential directory may be mounted noexec.
+      const helper = `!/bin/sh '${join(home, ".opengeni", "git-credentials", "helper")}'`;
       for (let index = 0; index < preparations; index += 1) {
         for (const resource of resources) {
           const target = join(root, `workspace-${index}`, resource.mountPath);

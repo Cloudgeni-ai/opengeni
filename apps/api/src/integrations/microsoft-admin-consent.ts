@@ -23,6 +23,18 @@ export { MICROSOFT_ADMIN_CONSENT_STATE };
 const ADMIN_REQUIRED_CODES = /AADSTS(65001|90093|90094|90095)\b/;
 
 /**
+ * The scopes one consent for these services asks for, each once and the first
+ * service's own first. A person's sign-in and the administrator approval link
+ * both take their scopes from here (over `providerConsentDefinitions`), so the
+ * sign-in never asks for a permission the approval left out.
+ */
+export function consentScopesForDefinitions(
+  definitions: readonly IntegrationDefinition[],
+): string[] {
+  return [...new Set(definitions.flatMap((definition) => definition.authentication.scopes))];
+}
+
+/**
  * Organization-wide approval link an administrator opens to approve the app,
  * for the Graph permissions of every given definition at once, so approving
  * mail also covers calendar and a person adding it later needs no new approval.
@@ -35,9 +47,7 @@ export function microsoftAdminConsentUrl(input: {
   return adminConsentUrl({
     clientId: input.clientId,
     redirectUri: input.redirectUri,
-    scopes: [
-      ...new Set(input.definitions.flatMap((definition) => definition.authentication.scopes)),
-    ],
+    scopes: consentScopesForDefinitions(input.definitions),
   });
 }
 

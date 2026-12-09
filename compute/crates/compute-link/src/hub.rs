@@ -246,6 +246,15 @@ impl Hub {
         }));
     }
 
+    /// Tells the hub that the host had no room to wake the sandbox: each
+    /// request waiting for it that asked to be told is answered at once,
+    /// and never reaches its agent.
+    pub fn full(&self, sandbox: &str) {
+        let _ = self.commands.send(Command::Input(Input::Full {
+            sandbox: sandbox.to_owned(),
+        }));
+    }
+
     /// Serves one connection the sandbox's guest opened to its link port.
     pub fn serve<S>(&self, sandbox: String, stream: S)
     where

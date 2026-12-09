@@ -40,7 +40,6 @@ import {
   SessionShellSlotsProvider,
 } from "@opengeni/react/app/components/rail/rail-sections";
 import { PrimaryNavExtras } from "@/components/rail/primary-nav";
-import { SidebarLayoutSection } from "@/components/sidebar-layout/sidebar-layout-section";
 import { resetSidebarLayoutCache } from "@/components/sidebar-layout/use-sidebar-layout";
 import { SettingsShell, type SettingsRailSection } from "@/components/settings/settings-sidebar";
 import { foldAdvancedSettings } from "@/components/settings/settings-advanced";
@@ -345,7 +344,7 @@ function SettingsSearchPreview() {
         groups: [
           {
             items: [
-              row("organization:people", "People", UsersIcon),
+              row("organization:people", "Members", UsersIcon),
               row("organization:billing", "Billing", KeyRoundIcon),
               row("organization:security", "Security & data", ShieldCheckIcon),
               row("organization:developer", "Developer", CodeIcon),
@@ -386,14 +385,13 @@ export default function SidebarPageSection() {
                 data-kit-rail
                 className="w-64 shrink-0 rounded-md border border-border bg-surface py-2"
               >
-                {/* The rail's top as the web shell composes it, so the spacing
-                    between the shortcuts and the pinned links shows. */}
+                {/* The rail's top as the web shell composes it: the shortcuts
+                    and the sidebar's own links in one list. */}
                 <SessionShellSlotsProvider
                   slots={{ primaryNav: <PrimaryNavExtras />, primaryNavPlacesNewSession: true }}
                 >
                   <PrimaryNav />
                 </SessionShellSlotsProvider>
-                <SidebarLayoutSection />
               </div>
               <div className="min-w-0 flex-1">
                 <SidebarCustomizeRoute workspaceId={WORKSPACE_ID} />

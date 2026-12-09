@@ -1,4 +1,5 @@
 import type { Permission } from "./permissions";
+import { permissionSetCovers } from "./personal-integration-setup";
 
 /*
  * Who can create which API key, shared by the API (which enforces it) and the
@@ -118,6 +119,84 @@ export function workspaceAdminDelegates(
   );
 }
 
+/**
+ * Whether someone's own access in a workspace lets them give a key this
+ * permission there (the workspace key rule). Administering it, through a
+ * `workspace:admin` grant (not an explicit policy) or by administering its
+ * organization, gives everything but the literal powers their own grants
+ * don't hold (`workspaceAdminDelegates`); otherwise only what their grant
+ * there holds.
+ */
+export function workspaceGrantDelegates(
+  grant:
+    | { permissions: readonly string[]; permissionMode?: "legacy" | "explicit" | undefined }
+    | undefined,
+  accountPermissions: readonly string[],
+  permission: string,
+  administersOrganization = false,
+): boolean {
+  const permissions = grant?.permissions ?? [];
+  if (
+    administersOrganization ||
+    (grant?.permissionMode !== "explicit" && permissions.includes("workspace:admin"))
+  )
+    return workspaceAdminDelegates(permissions, accountPermissions, permission);
+  return permissionSetCovers(permissions, permission);
+}
+
+/**
+ * Organization powers: an organization key holds them in its organization
+ * grant, never per workspace, so its creator must hold each one there.
+ */
+export const ORGANIZATION_KEY_ACCOUNT_PERMISSIONS: readonly Permission[] = [
+  ...WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+  "api_keys:manage",
+  "usage_allowances:manage",
+];
+
+/** The person creating or changing an organization key, as their own grants say. */
+export type OrganizationKeyCreator = {
+  organizationPermissions: readonly string[];
+  /** An organization admin: administers every shared workspace. */
+  administersOrganization: boolean;
+  workspaceGrant: (
+    workspaceId: string,
+  ) =>
+    | { permissions: readonly string[]; permissionMode?: "legacy" | "explicit" | undefined }
+    | undefined;
+};
+
+/**
+ * Whether someone who isn't the owner can give an organization key this
+ * permission wherever it reaches: organization powers only from their own
+ * organization grant; in each selected workspace what their own access there
+ * could give a workspace key (`workspaceGrantDelegates`). A key for every
+ * workspace also reaches ones created later, so it gets only what they can
+ * give in any workspace: everyday work for an organization admin, never
+ * secret values or people management.
+ */
+export function organizationKeyCreatorGives(
+  creator: OrganizationKeyCreator,
+  workspaceScope: { kind: "all" } | { kind: "selected"; workspaceIds: readonly string[] },
+  permission: string,
+): boolean {
+  if (ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(permission as Permission))
+    return creator.organizationPermissions.includes(permission);
+  if (workspaceScope.kind === "all")
+    return (
+      creator.administersOrganization &&
+      workspaceAdminDelegates([], creator.organizationPermissions, permission)
+    );
+  return workspaceScope.workspaceIds.every((workspaceId) =>
+    workspaceGrantDelegates(
+      creator.workspaceGrant(workspaceId),
+      creator.organizationPermissions,
+      permission,
+      creator.administersOrganization,
+    ),
+  );
+}
+
 export type WorkspaceKeyCreator = "workspace_admin" | "workspace_owner";
 
 /**
@@ -184,3 +263,28 @@ export const OWNER_LEVEL_API_KEY_CREATOR_SENTENCE =
 /** The server's refusal when an organization admin changes an owner-level key or service account. */
 export const OWNER_LEVEL_API_KEY_MESSAGE =
   "Only the organization owner can manage keys and service accounts that manage people, keys or billing.";
+
+/**
+ * The server's refusal when someone would give an organization key
+ * permissions they don't have themselves wherever it reaches, naming them.
+ */
+export function organizationKeyCreatorRefusal(
+  missing: readonly string[],
+  workspaceScope: "all" | "selected",
+): string {
+  const organization = missing.filter((each) =>
+    ORGANIZATION_KEY_ACCOUNT_PERMISSIONS.includes(each as Permission),
+  );
+  const workspace = missing.filter((each) => !organization.includes(each));
+  const organizationSentence =
+    organization.length > 0
+      ? `You can't give a key permissions you don't have yourself: ${organization.join(", ")}.`
+      : "";
+  if (workspace.length === 0) return organizationSentence;
+  const list = workspace.join(", ");
+  const workspaceSentence =
+    workspaceScope === "all"
+      ? `You can't give a key for every workspace permissions you don't have in all of them, including ones created later: ${list}. Choose specific workspaces where you have them.`
+      : `You can't give a key permissions you don't have in every workspace it reaches: ${list}. Choose only workspaces where you have them.`;
+  return organizationSentence ? `${organizationSentence} ${workspaceSentence}` : workspaceSentence;
+}

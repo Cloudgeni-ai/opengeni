@@ -30,7 +30,7 @@ import {
 } from "@opengeni/db";
 import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { createSessionForRequest } from "@opengeni/core";
-import { UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE } from "@opengeni/config";
+import { UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE, admitSandboxCreate } from "@opengeni/config";
 import {
   establishSandboxSessionFromEnvelope,
   PROVIDER_REGISTRY,
@@ -55,6 +55,15 @@ import { registerSessionRoutes } from "../src/routes/sessions";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { errorMessage } from "@opengeni/contracts/values";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 // P1.4 — the shared-sandbox MCP surface (create-session resolution) + the
 // API-direct viewer-holder lifecycle, driven through the REAL packages/db lease
@@ -874,7 +883,7 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
     // Both sessions acquire a holder on the GROUP lease (kind 'viewer' here just
     // to exercise the fan-in without an establish). Refcount counts BOTH.
     await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: a.sandboxGroupId,
@@ -885,7 +894,7 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
       leaseTtlMs: 5_000,
     });
     await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: b.sandboxGroupId,
@@ -931,7 +940,7 @@ async function seedWarmBox(
   const sandboxGroupId = session.sandboxGroupId;
   // Spawner acquires (cold->warming), then commit warm with a (null) envelope.
   const acquired = await acquireLease(db, {
-    sandboxPlanLimits: "unbounded_test_fixture",
+    computePolicy: "unbounded_test_fixture",
     accountId,
     workspaceId,
     sandboxGroupId,
@@ -945,6 +954,7 @@ async function seedWarmBox(
   const established = await establishSandboxSessionFromEnvelope(localDeploymentSettings, null, {
     sessionId: session.id,
     recovery: "create-or-restore",
+    admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
     backendOverride: "local",
   });
   seededLocalBoxes.push(established);
@@ -1008,7 +1018,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       sandboxBackend: "local",
     });
     const acquired = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1084,7 +1094,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     });
     // A fresh chat's first turn is still bringing its sandbox up.
     const acquired = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: session.sandboxGroupId,
@@ -1435,7 +1445,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       sandboxBackend: "local",
     });
     const spawner = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: created.sandboxGroupId,
@@ -1467,6 +1477,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       const established = await establishSandboxSessionFromEnvelope(localDeploymentSettings, null, {
         sessionId: created.id,
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "local",
       });
       seededLocalBoxes.push(established);
@@ -1527,7 +1538,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
       sandboxBackend: "local",
     });
     const spawner = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: created.sandboxGroupId,
@@ -1579,7 +1590,7 @@ describe("P1.4 API-direct viewer-holder lifecycle (real lease + reaper)", () => 
     });
     // Another spawner holds the box at warming and never commits.
     const spawner = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId,
       workspaceId,
       sandboxGroupId: created.sandboxGroupId,
@@ -2093,7 +2104,7 @@ describe("P1.4 GATED live-Modal viewer-keep-warm (opt-in)", () => {
         box = await modalClient.create();
         const resumeState = await modalClient.serializeSessionState(box.state);
         const acquired = await acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           accountId,
           workspaceId,
           sandboxGroupId: session.sandboxGroupId,
