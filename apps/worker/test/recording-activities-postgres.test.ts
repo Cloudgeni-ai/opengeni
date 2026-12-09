@@ -1801,6 +1801,111 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(await scanner(true).scanRecordingSpeakers(work)).toEqual({ again: false });
   });
 
+  test("a meeting that never uses our speaker models doesn't wait for them", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    // The model tells speakers apart and times its words; voiceprints are off.
+    const recording = await capturedRecording(storage, {
+      providerId: "elevenlabs",
+      model: "scribe_v2",
+      options: { language: "en" },
+    });
+    let waited = 0;
+    const result = await activities(
+      storage,
+      fakeProvider(async () => ({
+        languages: ["eng"],
+        audioMilliseconds: 2_000,
+        diarized: true,
+        words: [
+          {
+            text: "Hello",
+            startMilliseconds: 900,
+            endMilliseconds: 1_100,
+            speaker: "speaker_0",
+            spaceBefore: false,
+          },
+        ],
+      })),
+      "key",
+      null,
+      null,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      {
+        // A fetch that never ends, as on a cluster that can't reach the registry.
+        speakerModels: {
+          pending: () => true,
+          wait: async () => {
+            waited += 1;
+            return "timeout";
+          },
+        },
+      },
+    ).activities.transcribeRecordingVersion(recording.input);
+    expect(result).toEqual({ outcome: "complete" });
+    expect(waited).toBe(0);
+  });
+
+  test("a meeting near the end of its time budget fails as speaker_models_unavailable, not timed_out", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, {
+      providerId: "elevenlabs",
+      model: "scribe_v2",
+      options: { language: "en", diarizer: "ours" },
+    });
+    const versions = await listRecordingTranscriptVersions(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    const createdAt = Date.parse(
+      versions.find((version) => version.id === recording.input.versionId)!.createdAt,
+    );
+    // Ten minutes of the half-hour budget left: too little for another retry.
+    const now = () => createdAt + 20 * 60_000;
+    const waits: number[] = [];
+    await expect(
+      activities(
+        storage,
+        fakeProvider(async () => {
+          throw new Error("never sent");
+        }),
+        "key",
+        null,
+        null,
+        now,
+        undefined,
+        {},
+        undefined,
+        {
+          speakerModels: {
+            pending: () => true,
+            wait: async (_signal, timeoutMs) => {
+              waits.push(timeoutMs);
+              return "timeout";
+            },
+          },
+        },
+      ).activities.transcribeRecordingVersion(recording.input),
+    ).resolves.toEqual({ outcome: "failed", errorCode: "speaker_models_unavailable" });
+    // It waited only until a minute before the budget (half an hour plus
+    // three times the audio's seconds) ends, short of the usual ten minutes.
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(9 * 60_000);
+    expect(waits[0]).toBeLessThan(10 * 60_000);
+    const failed = (
+      await listRecordingTranscriptVersions(client.db, {
+        ...recording.actor,
+        recordingId: recording.input.recordingId,
+      })
+    ).find((version) => version.id === recording.input.versionId)!;
+    expect(failed.state).toBe("failed");
+    expect(failed.errorCode).toBe("speaker_models_unavailable");
+  });
+
   test("a retry asks the provider afresh, under a request identity no attempt used", async () => {
     if (!client) return;
     const storage = memoryStorage();

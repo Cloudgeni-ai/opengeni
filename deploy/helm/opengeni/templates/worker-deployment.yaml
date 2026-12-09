@@ -146,14 +146,17 @@ spec:
           livenessProbe:
             {{- include "opengeni.httpProbe" (dict "probe" ((.Values.worker).probes).liveness) | nindent 12 }}
           {{- end }}
-          {{- /* The cache's own ephemeral storage, unless the operator requests some. */}}
+          {{- /* The cache's own ephemeral storage, unless the operator requests or limits it: a request never exceeds an operator's limit. */}}
           {{- $resources := deepCopy (.Values.worker.control.resources | default dict) }}
           {{- if $speakerModelsCache.enabled }}
           {{- $requests := deepCopy (get $resources "requests" | default dict) }}
-          {{- if not (hasKey $requests "ephemeral-storage") }}
+          {{- $limits := get $resources "limits" | default dict }}
+          {{- if not (or (hasKey $requests "ephemeral-storage") (hasKey $limits "ephemeral-storage")) }}
           {{- $_ := set $requests "ephemeral-storage" $speakerModelsCache.sizeLimit }}
           {{- end }}
+          {{- if $requests }}
           {{- $_ := set $resources "requests" $requests }}
+          {{- end }}
           {{- end }}
           {{- with $resources }}
           resources:

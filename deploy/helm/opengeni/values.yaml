@@ -525,7 +525,7 @@ worker:
     # image's OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR. The limit holds two
     # copies, as while a damaged one is replaced; past it Kubernetes evicts
     # the pod. The pod requests that much ephemeral storage unless
-    # resources.requests names its own.
+    # resources names its own ephemeral-storage request or limit.
     speakerModelsCache:
       enabled: true
       mountPath: /var/cache/opengeni/speaker-models

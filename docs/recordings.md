@@ -868,12 +868,16 @@ pin, and moves the complete copy into
 in the image) in one rename. The chart mounts a size-limited volume there
 (`worker.control.speakerModelsCache`, 1 GiB, with the same ephemeral-storage
 request), so a restarted container reuses its copy; copies of other digests
-that no worker has started with for a day are removed. A failed fetch retries
-with growing, jittered delays and never stops the worker. Meanwhile a meeting
-transcript waits for the models, up to ten minutes per attempt, and is then
-retried by Temporal, perhaps on a worker that has them: it never quietly loses
-our speakers or, with a text-only model, its word timings. Live speaker scans
-skip their rounds until then. Dictations never wait. The worker logs each
+that no running worker has used for a day are removed (a worker marks its copy
+hourly). A failed fetch retries with growing, jittered delays and never stops
+the worker. Meanwhile a meeting transcript that would use the models (our
+speaker detection, voiceprints, or a text-only model's word timings) waits for
+them, up to ten minutes per attempt, and is then retried by Temporal, perhaps
+on a worker that has them: it never quietly loses our speakers or its word
+timings. When too little of its time budget is left for another retry, it
+fails as `speaker_models_unavailable`, which the person sees and can retry.
+Meetings whose model tells speakers apart and times its words go ahead at
+once, as do dictations. Live speaker scans skip their rounds until then. The worker logs each
 failure and counts it in
 `opengeni_recording_speaker_models_fetches_total`, and
 `opengeni_recording_speaker_models_available` says whether the models are

@@ -90,6 +90,14 @@ describe("the control worker's speaker models cache", () => {
       emptyDir: { sizeLimit: "2Gi" },
     });
 
+    // An operator's own limit alone: no request above it, which Kubernetes refuses.
+    const limited = deployment(
+      await render(["--set", "worker.control.resources.limits.ephemeral-storage=512Mi"]),
+      "fixture-opengeni-worker-control",
+    );
+    expect(limited.containers[0].resources.limits["ephemeral-storage"]).toBe("512Mi");
+    expect(limited.containers[0].resources.requests["ephemeral-storage"]).toBeUndefined();
+
     const off = deployment(
       await render(["--set", "worker.control.speakerModelsCache.enabled=false"]),
       "fixture-opengeni-worker-control",

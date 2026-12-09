@@ -291,6 +291,10 @@ const LEASE_CHECK_MILLISECONDS = 15_000;
  * back to Temporal, whose retry may land on a control worker that has them.
  */
 const SPEAKER_MODELS_WAIT_MILLISECONDS = 10 * MINUTE_MILLISECONDS;
+/** The transcript activity's longest retry backoff (workflows/recordings.ts). */
+const SPEAKER_MODELS_RETRY_MAX_INTERVAL_MILLISECONDS = 15 * MINUTE_MILLISECONDS;
+/** How long before the budget runs out a wait for the speaker models gives up. */
+const SPEAKER_MODELS_BUDGET_MARGIN_MILLISECONDS = MINUTE_MILLISECONDS;
 
 /** The workspace's own key for the provider, else its organization's. */
 async function loadRecordingProviderApiKey(
@@ -1266,7 +1270,6 @@ export function createRecordingActivities(
         if (job.recording.purpose === "dictation") {
           return await transcribeDictation(objectStorage, job);
         }
-        await waitForOurSpeakerModels();
         const deployment = deploymentFor(settings, db);
         const found = findRecordingTranscriptionModel(
           deployment.registry,
@@ -1284,11 +1287,28 @@ export function createRecordingActivities(
         ) {
           throw new PermanentRecordingFailure("model_unavailable");
         }
+        const capabilities = found.spec.capabilities;
+        const requested = job.version.options;
+        const voiceprints =
+          resolveWorkspaceRecordingSettings((await getWorkspace(db, input.workspaceId))?.settings)
+            .voiceprints === true;
+        // Only a meeting that would use our models waits for them: a
+        // text-only model's words need our aligner, and our diarizer tells
+        // the speakers apart when asked to, when the model can't, or to
+        // recognize voices. Any other meeting goes ahead at once.
+        if (
+          !capabilities.wordTimestamps ||
+          requested.diarizer === "ours" ||
+          !capabilities.diarization ||
+          voiceprints
+        ) {
+          await waitForOurSpeakerModels();
+        }
         // A meeting transcript places every word in time, to tell speakers
         // apart and to play from. A model that returns only text needs our
         // aligner to do it.
-        const aligner = found.spec.capabilities.wordTimestamps ? null : alignerFor(settings);
-        if (!found.spec.capabilities.wordTimestamps && !aligner) {
+        const aligner = capabilities.wordTimestamps ? null : alignerFor(settings);
+        if (!capabilities.wordTimestamps && !aligner) {
           throw new PermanentRecordingFailure("model_unavailable");
         }
         // EU-only: a provider without an EU route never receives the audio,
@@ -1324,8 +1344,6 @@ export function createRecordingActivities(
         }
         const charge = meetingCharge(settings, found.provider, found.spec);
         const plans = planRecordingTracks(job.recording.tracks);
-        const capabilities = found.spec.capabilities;
-        const requested = job.version.options;
         const signal = jobSignal();
         const trackWords: RecordingTrackWords[] = [];
         let providerDiarized = false;
@@ -1337,10 +1355,7 @@ export function createRecordingActivities(
         const ourDiarizer = diarizerFor(settings);
         // Recognizing voices needs every speaker's voice vector, which only
         // our diarizer gives, so it tells the speakers apart whatever the model.
-        const recognizeVoices =
-          ourDiarizer !== null &&
-          resolveWorkspaceRecordingSettings((await getWorkspace(db, input.workspaceId))?.settings)
-            .voiceprints === true;
+        const recognizeVoices = ourDiarizer !== null && voiceprints;
         const trackVoices: Array<{
           trackNumber: number;
           source: (typeof job.recording.tracks)[number]["source"];
@@ -2083,10 +2098,19 @@ export function createRecordingActivities(
      * fetches them first. A meeting that arrives meanwhile waits for them:
      * without them its speakers would come only from the model, and a
      * text-only model's words could not be placed at all. Past the wait the
-     * attempt is retried, perhaps on a worker that has them.
+     * attempt is retried, perhaps on a worker that has them. When too little
+     * of the transcript's time budget is left for another wait and retry, it
+     * fails as speaker_models_unavailable, which is what the person sees,
+     * rather than as timed_out.
      */
     async function waitForOurSpeakerModels(): Promise<void> {
       if (!speakerModels.pending()) return;
+      const waitMilliseconds =
+        options.speakerModelsWaitMilliseconds ?? SPEAKER_MODELS_WAIT_MILLISECONDS;
+      // Ends before the budget does, so the failure names its cause.
+      const left = () => deadline - now() - SPEAKER_MODELS_BUDGET_MARGIN_MILLISECONDS;
+      // Too little budget left for Temporal's next retry to begin in time.
+      const lastWait = () => left() < SPEAKER_MODELS_RETRY_MAX_INTERVAL_MILLISECONDS;
       const waitStartedAt = Date.now();
       const ids = {
         workspaceId: input.workspaceId,
@@ -2094,12 +2118,12 @@ export function createRecordingActivities(
         versionId: input.versionId,
       };
       observability.info("waiting for this worker's speaker models before transcribing", ids);
-      const waited = await withHeartbeat(() =>
-        speakerModels.wait(
-          jobSignal(),
-          options.speakerModelsWaitMilliseconds ?? SPEAKER_MODELS_WAIT_MILLISECONDS,
-        ),
-      );
+      const waited =
+        left() > 0
+          ? await withHeartbeat(() =>
+              speakerModels.wait(jobSignal(), Math.min(waitMilliseconds, left())),
+            )
+          : "timeout";
       observability.info("finished waiting for this worker's speaker models", {
         ...ids,
         outcome: waited,
@@ -2112,6 +2136,7 @@ export function createRecordingActivities(
           true,
         );
       }
+      if (lastWait()) throw new PermanentRecordingFailure("speaker_models_unavailable");
       throw ApplicationFailure.retryable(
         "This worker is still fetching its speaker models",
         "speaker_models_unavailable",
@@ -2381,7 +2406,6 @@ export function createRecordingActivities(
     if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
       return { again: false };
     }
-    if (!diarizer?.scan) return { again: true };
     const signal = cancellation();
     let lastArrival = 0;
     for (const track of recording.tracks) {
@@ -2400,7 +2424,8 @@ export function createRecordingActivities(
       for (const chunk of chunks) {
         lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
       }
-      if (contiguous.length === 0) continue;
+      // Still fetching the models: only note when audio last arrived.
+      if (contiguous.length === 0 || !diarizer?.scan) continue;
       const first = contiguous[0]!;
       const last = contiguous[contiguous.length - 1]!;
       const audioMilliseconds =

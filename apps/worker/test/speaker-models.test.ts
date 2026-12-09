@@ -641,6 +641,34 @@ describe("provisioning the speaker models", () => {
       }),
     ).toMatchObject({ cacheRoot: join(directory, "cache"), privateRoot: false });
   });
+
+  test("a running worker keeps marking its copy, so a worker sharing the cache never prunes it", async () => {
+    const cacheRoot = join(directory, "cache");
+    const provisioner = startSpeakerModelsProvisioner({
+      role: "control",
+      settings: {
+        recordingSpeakersBinaryPath: await binary(),
+        recordingSpeakerModelsArtifact: REFERENCE,
+        recordingSpeakerModelsCacheDir: cacheRoot,
+      },
+      observability: observability(),
+      fetch: fakeRegistry().fetch,
+      files: FILES,
+      inUseIntervalMs: 20,
+    })!;
+    await provisioner.done;
+    const dir = join(cacheRoot, REFERENCE.split("@sha256:")[1]!);
+    // Long after it started, as if the pod had run for two days.
+    const stale = new Date(Date.now() - 2 * 24 * 60 * 60 * 1_000);
+    await utimes(dir, stale, stale);
+    await Bun.sleep(100);
+    expect(Date.now() - statSync(dir).mtimeMs).toBeLessThan(60_000);
+    // Stopped, it no longer marks the copy.
+    await provisioner.close();
+    await utimes(dir, stale, stale);
+    await Bun.sleep(100);
+    expect(statSync(dir).mtimeMs).toBe(stale.getTime());
+  });
 });
 
 describe("the speaker models cache", () => {

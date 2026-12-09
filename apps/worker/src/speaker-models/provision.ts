@@ -11,7 +11,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Observability } from "@opengeni/observability";
 import { parseOciDigestReference, SPEAKER_MODEL_FILES, type SpeakerModelFile } from "./artifact";
-import { type FetchLike, fetchSpeakerModels, SpeakerModelsChecksumError } from "./fetch";
+import {
+  type FetchLike,
+  fetchSpeakerModels,
+  markSpeakerModelsInUse,
+  SPEAKER_MODELS_IN_USE_MS,
+  SpeakerModelsChecksumError,
+} from "./fetch";
 
 let fetchedModelsDir: string | null = null;
 /** Settles true once this process's fetch put the models in place, false when it stopped first. */
@@ -153,6 +159,8 @@ export type SpeakerModelsProvisionerOptions = {
   maxBackoffMs?: number;
   /** The cap once the registry keeps serving bytes that do not match the pins. */
   mismatchBackoffMs?: number;
+  /** How often the copy in use is marked so no other worker prunes it. */
+  inUseIntervalMs?: number;
 };
 
 const CLOSE_GRACE_MS = 2_000;
@@ -242,6 +250,7 @@ export function startSpeakerModelsProvisioner(
   const maxMs = options.maxBackoffMs ?? 10 * 60 * 1_000;
   const mismatchMaxMs = options.mismatchBackoffMs ?? 6 * 60 * 60 * 1_000;
   let mismatches = 0;
+  let inUse: ReturnType<typeof setInterval> | undefined;
 
   const run = async () => {
     observability.info("fetching recording speaker models", { reference: plan.reference });
@@ -258,6 +267,12 @@ export function startSpeakerModelsProvisioner(
         });
         setFetchedSpeakerModelsDir(dir);
         settle(true);
+        // A cache shared with newer workers keeps a copy marked within a day.
+        inUse = setInterval(
+          () => void markSpeakerModelsInUse(dir),
+          options.inUseIntervalMs ?? SPEAKER_MODELS_IN_USE_MS,
+        );
+        inUse.unref?.();
         observability.incrementCounter({
           ...SPEAKER_MODELS_FETCHES_METRIC,
           labels: { outcome: "success" },
@@ -310,6 +325,7 @@ export function startSpeakerModelsProvisioner(
     .finally(() => settle(false));
   const close = async () => {
     controller.abort();
+    clearInterval(inUse);
     settle(false);
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([

@@ -63,11 +63,20 @@ const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 5;
 const STALE_PARTIAL_MS = 60 * 60 * 1_000;
 /**
- * Another digest's copy is removed once no worker has started with it for
- * this long: longer than any rollout, so a shared cache never loses a copy an
- * older pod still uses.
+ * Another digest's copy is removed once no worker has used it for this long.
+ * A worker marks its copy when it starts and every SPEAKER_MODELS_IN_USE_MS
+ * while it runs, so a cache shared between pods never loses a copy a
+ * running pod still uses.
  */
 const UNUSED_COPY_MS = 24 * 60 * 60 * 1_000;
+/** How often a running worker marks its copy as in use. */
+export const SPEAKER_MODELS_IN_USE_MS = 60 * 60 * 1_000;
+
+/** Mark `dir` as in use now. Best effort. */
+export async function markSpeakerModelsInUse(dir: string): Promise<void> {
+  const now = new Date();
+  await utimes(dir, now, now).catch(() => undefined);
+}
 
 /** The verified models directory for `reference`, downloading it when absent. */
 export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Promise<string> {
@@ -124,8 +133,8 @@ async function fetchOrReuse(options: FetchSpeakerModelsOptions): Promise<string>
  * UNUSED_COPY_MS. Best effort: the models are in place whatever happens here.
  */
 async function keepOnlyInUse(root: string, dir: string): Promise<void> {
+  await markSpeakerModelsInUse(dir);
   const now = new Date();
-  await utimes(dir, now, now).catch(() => undefined);
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   for (const entry of entries) {
     const path = join(root, entry.name);
