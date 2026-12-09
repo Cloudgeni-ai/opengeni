@@ -1749,6 +1749,35 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
+test("a ready-made agent that needs a repository says how to share one when GitHub shares none", async () => {
+  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
+  const client = fakeAgentsClient([scanner], {
+    eventSources: [GITHUB_SOURCE],
+    templates: [{ ...TRIAGE_TEMPLATE, key: "cve-scanner", setup: { repository: "required" } }],
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  expect(section.textContent).toContain(
+    "It needs a repository to work on. Share one with Opengeni on GitHub first.",
+  );
+  // One clear action instead of an empty list.
+  expect(section.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
+    "Connect GitHub",
+  );
+  expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
+});
+
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
   const agent = makeAgent({
     name: "Triage",

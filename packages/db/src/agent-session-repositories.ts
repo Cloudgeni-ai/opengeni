@@ -8,13 +8,13 @@
  * going. Only repositories the workspace's GitHub allowlist offers now, through
  * the installation saved with them, are attached (`allowed`). A repository the
  * chat already has (any ref, or the same GitHub repository under another
- * name), one a parent chat removed, and one whose folder another resource
- * already uses are left as they are.
+ * name), one a parent chat removed (under any name), and one whose folder
+ * another resource already uses are left as they are.
  */
 import {
   agentRepositoriesFrom,
   defaultRepositoryMountPath,
-  findSessionRemovedRepository,
+  findSessionRemovedRepositoryResource,
   resourceMountPath,
   resourceMountPathCollisionKey,
   resourcesIncludeRepository,
@@ -89,7 +89,7 @@ export function withAgentRepositoryResources(
     const resource = agentRepositoryResource(repository);
     if (resourcesIncludeRepository(out, resource.uri)) continue;
     if (resourcesIncludeGitHubRepositoryId(out, repository.githubRepositoryId)) continue;
-    if (findSessionRemovedRepository(removed, resource.uri)) continue;
+    if (findSessionRemovedRepositoryResource(removed, resource)) continue;
     const folder = resourceMountPathCollisionKey(resourceMountPath(resource));
     if (folders.has(folder)) continue;
     folders.add(folder);

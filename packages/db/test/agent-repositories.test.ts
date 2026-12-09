@@ -7,6 +7,7 @@ import {
   withAgentRepositoryResources,
 } from "../src/agent-session-repositories";
 import { agentTriggerRepositoryIds, eventInRepositories } from "../src/agent-trigger-repositories";
+import { admitRequestedRepositories } from "../src/session-resource-removal";
 
 const api = {
   fullName: "acme/api",
@@ -73,6 +74,38 @@ describe("an agent's repositories in its chats", () => {
       renamed,
       agentRepositoryResource(web),
     ]);
+  });
+
+  test("a repository removed under an older name stays removed after a rename", () => {
+    const removed = [
+      {
+        resource: {
+          ...agentRepositoryResource(api),
+          uri: "https://github.com/acme/api-old.git",
+          mountPath: "repos/github.com/acme/api-old",
+        },
+      },
+    ] as unknown as SessionRemovedRepository[];
+    // A new chat that inherits the removal doesn't get it back...
+    expect(withAgentRepositoryResources([], [api, web], allowed, removed)).toEqual([
+      agentRepositoryResource(web),
+    ]);
+    // ...and neither does a continued chat, where the agent asks to attach it.
+    expect(() =>
+      admitRequestedRepositories({
+        removedRepositories: removed,
+        requested: [agentRepositoryResource(api)],
+        requester: "agent",
+      }),
+    ).toThrow();
+    // A person may add it back, which clears the older name's removal.
+    expect(
+      admitRequestedRepositories({
+        removedRepositories: removed,
+        requested: [agentRepositoryResource(api)],
+        requester: "person",
+      }),
+    ).toEqual({ removedRepositories: [], changed: true });
   });
 });
 

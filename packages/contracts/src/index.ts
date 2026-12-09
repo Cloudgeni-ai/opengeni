@@ -8010,6 +8010,22 @@ export function findSessionRemovedRepository(
 }
 
 /**
+ * The removal record for this repository: the same GitHub repository id when
+ * it has one (a renamed repository keeps its id), else the same URI.
+ */
+export function findSessionRemovedRepositoryResource(
+  removed: readonly SessionRemovedRepository[],
+  resource: { uri: string; githubRepositoryId?: number | undefined },
+): SessionRemovedRepository | undefined {
+  const id = resource.githubRepositoryId;
+  const byId =
+    typeof id === "number"
+      ? removed.find((entry) => entry.resource.githubRepositoryId === id)
+      : undefined;
+  return byId ?? findSessionRemovedRepository(removed, resource.uri);
+}
+
+/**
  * Keep the newest record per repository and stay within
  * `SESSION_REMOVED_REPOSITORIES_MAX`, dropping settled records before
  * records whose sandbox cleanup is still pending.

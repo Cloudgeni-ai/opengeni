@@ -437,7 +437,17 @@ function AgentEnable({
   const finishLater = async () => {
     if (busy) return;
     if (agent) {
-      openAgent(agent.id);
+      // Keeps the repositories chosen here, without turning its trigger on.
+      setBusy(true);
+      try {
+        openAgent((await ensureAgent()).id);
+      } catch (error) {
+        toast.error(`Couldn't save ${name}'s repositories`, {
+          description: userErrorText(error),
+        });
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (!canAdd) {

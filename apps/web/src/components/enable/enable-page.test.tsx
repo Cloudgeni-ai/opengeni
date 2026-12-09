@@ -92,6 +92,12 @@ const client = {
     async (_workspaceId: string, _key: string, _request: Record<string, unknown>) => agent,
   ),
   createSession: mock(async () => ({ id: "session-1" })),
+  updateAgent: mock(
+    async (_workspaceId: string, _agentId: string, request: Record<string, unknown>) => ({
+      ...agent,
+      repositories: request.repositories,
+    }),
+  ),
   getGitHubApp: mock(async () => ({ status: "unbound", configured: true, linkUrl: null })),
   requestSetupConnection: mock(async () => ({ status: "requested", adminsAsked: 2 })),
   listAppTemplates: mock(async () => appTemplates),
@@ -491,6 +497,40 @@ test("Finish later adds it, leaves it off and opens it", async () => {
   });
   await settle();
   expect(client.createAgentFromTemplate).toHaveBeenCalledTimes(1);
+  expect(addTrigger).not.toHaveBeenCalled();
+  expect(navigations.at(-1)).toMatchObject({ params: { agentId: "agent-1" } });
+  root.unmount();
+});
+
+test("Finish later keeps the repositories chosen for an agent added earlier, and leaves it off", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      agentConfig: { agentId: "agent-1" },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.updateAgent.mockClear();
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  await chooseRepositories(container, ["acme/docs"]);
+  const later = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Finish later",
+  );
+  await act(async () => {
+    later?.click();
+  });
+  await settle();
+  expect(client.updateAgent).toHaveBeenCalledTimes(1);
+  const request = client.updateAgent.mock.calls[0]![2] as {
+    repositories: { fullName: string }[];
+  };
+  expect(request.repositories.map((repo) => repo.fullName)).toEqual(["acme/docs"]);
+  expect(client.createAgentFromTemplate).not.toHaveBeenCalled();
+  expect(client.resumeScheduledTask).not.toHaveBeenCalled();
   expect(addTrigger).not.toHaveBeenCalled();
   expect(navigations.at(-1)).toMatchObject({ params: { agentId: "agent-1" } });
   root.unmount();

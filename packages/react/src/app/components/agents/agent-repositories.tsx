@@ -19,11 +19,14 @@ import {
 } from "@opengeni/contracts";
 
 import { IconButton } from "../../../ui/icon-button";
+import { Button } from "../../../ui/button";
 import { Field } from "../../../ui/field";
 import { Section } from "../../../ui/section";
 import { SelectMenu, type SelectOption } from "../../../ui/select-menu";
 import { SettingRow } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
+import { githubConnectHref } from "../../lib/github-connect";
+import { useNavigate } from "../../lib/navigation";
 
 /** A repository from the GitHub catalog, as an agent keeps it. */
 export function agentRepositoryOf(repo: GitHubRepository): AgentRepository {
@@ -100,7 +103,11 @@ function AddRepository({
   );
 }
 
-/** Whether the agent page shows the section: when it has some, or could. */
+/**
+ * Whether the agent page shows the section: when it has some, or could. A
+ * ready-made agent that needs a repository shows it to its editors even when
+ * GitHub shares none yet, to say why it has nothing to work on.
+ */
 export function agentRepositoriesShown(input: {
   agent: Pick<Agent, "repositories" | "templateKey" | "viewer">;
   /** Repositories GitHub shares with Opengeni here. */
@@ -109,7 +116,9 @@ export function agentRepositoriesShown(input: {
   templateRepository: "required" | "optional" | null | undefined;
 }): boolean {
   if ((input.agent.repositories ?? []).length > 0) return true;
-  if (!input.agent.viewer.canEdit || input.catalogSize === 0) return false;
+  if (!input.agent.viewer.canEdit) return false;
+  if (input.agent.templateKey && input.templateRepository === "required") return true;
+  if (input.catalogSize === 0) return false;
   // A ready-made agent shows it only when its work is on code.
   if (input.agent.templateKey) return input.templateRepository != null;
   return true;
@@ -131,9 +140,12 @@ export function AgentRepositories({
   required?: boolean | undefined;
 }) {
   const { client, githubRepos, githubCatalogReady } = useAppContext();
+  const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const repositories = agent.repositories ?? [];
   const canEdit = agent.viewer.canEdit;
+  // GitHub has been read and shares no repository with Opengeni here.
+  const noneShared = githubCatalogReady !== false && (githubRepos ?? []).length === 0;
   const save = async (next: AgentRepository[]) => {
     setSaving(true);
     try {
@@ -156,9 +168,11 @@ export function AgentRepositories({
       description={
         repositories.length > 0
           ? "Every new chat and run opens these."
-          : required
-            ? "Choose at least one: it needs a repository to work on."
-            : "Choose what it works on. Every new chat and run opens them."
+          : required && noneShared
+            ? "It needs a repository to work on. Share one with Opengeni on GitHub first."
+            : required
+              ? "Choose at least one: it needs a repository to work on."
+              : "Choose what it works on. Every new chat and run opens them."
       }
       // A list: on the page, never in a box.
       variant="open"
@@ -197,7 +211,21 @@ export function AgentRepositories({
           }
         />
       ))}
-      {canEdit ? (
+      {canEdit && noneShared && repositories.length === 0 ? (
+        <SettingRow
+          label={
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-agent-repositories-connect=""
+              onClick={() => void navigate({ href: githubConnectHref(workspaceId) })}
+            >
+              Connect GitHub
+            </Button>
+          }
+        />
+      ) : canEdit ? (
         <SettingRow
           label={
             <AddRepository

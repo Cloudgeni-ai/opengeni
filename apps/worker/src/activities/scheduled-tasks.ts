@@ -198,9 +198,9 @@ import type {
   DispatchScheduledTaskRunResult,
   WakeSessionWorkflowSignal,
 } from "./types";
-import type { Database } from "@opengeni/db";
+import type { Database, PrepareSessionSystemUpdateSourceResult } from "@opengeni/db";
 import type { CreateSessionMcpServerInput } from "@opengeni/db";
-import type { ScheduledTaskAgentConfig } from "@opengeni/contracts";
+import type { ScheduledTaskAgentConfig, SessionEvent } from "@opengeni/contracts";
 
 const KNOWLEDGE_SOURCE_SYNC_REMOVED_ERROR = "knowledge_source_sync_retired";
 
@@ -1653,29 +1653,29 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
-        // Once a run that continues a chat of the agent is admitted, the chat
-        // gets the agent's repositories it lacks before the run's turn starts
-        // (the workflow is signalled after this dispatch).
-        const attachAgentRepositoriesToContinuedChat = async (
+        // A run that continues a chat of the agent attaches the agent's
+        // repositories the chat lacks inside the locked transaction that
+        // admits it and queues its message: a refused run attaches nothing,
+        // and an admitted one never wakes, or retries, without them.
+        const continuedChatRepositoryEvents = async (
+          tx: Database,
           continued: { id: string; agentId?: string | null | undefined },
           runId: string,
         ) => {
-          if (agentRepositoryResources.length === 0) return;
-          if (continued.agentId !== task.agentConfig.agentId) return;
+          if (agentRepositoryResources.length === 0) return [];
+          if (continued.agentId !== task.agentConfig.agentId) return [];
           const attached = await attachScheduledEventRepositories(
-            { db: dispatchDb, bus },
+            { db: tx, bus },
             {
               workspaceId: task.workspaceId,
               runId,
               sessionId: continued.id,
-              deferPublication: deferPublications,
+              deferPublication: true,
               resources: agentRepositoryResources,
             },
           );
-          // Published by the attach itself unless publication is deferred.
-          if (deferPublications && attached.events.length > 0) {
-            deferredEvents.push({ sessionId: continued.id, events: attached.events });
-          }
+          // Returned to the system update, which publishes them with its own.
+          return attached.events;
         };
         const generatedFirstPartyAdditions = [
           ...new Set([
@@ -2373,20 +2373,23 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 // occurrence could neither run nor settle. A chat created for
                 // this run was checked above and is never left empty.
                 refusePaused: !sessionCreated,
-                ...(incidentPreflightRequired
-                  ? {
-                      prepareSource: async (tx, sessionId) =>
-                        await prepareIncidentTelemetrySource({
-                          tx,
-                          settings,
-                          taskId: task.id,
-                          workspaceId: task.workspaceId,
-                          sessionId,
-                          alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
-                          acceptedExecution,
-                        }),
-                    }
-                  : {}),
+                prepareSource: async (tx, sessionId) => {
+                  const incidentSource = incidentPreflightRequired
+                    ? await prepareIncidentTelemetrySource({
+                        tx,
+                        settings,
+                        taskId: task.id,
+                        workspaceId: task.workspaceId,
+                        sessionId,
+                        alertOccurrenceLabels: structuredAlertOccurrence?.labels ?? null,
+                        acceptedExecution,
+                      })
+                    : undefined;
+                  return withPreparedEvents(
+                    incidentSource,
+                    sessionCreated ? [] : await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
+                },
               },
             );
             if (
@@ -2403,7 +2406,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 run: { ...run, status: "skipped" as const, error },
               };
             }
-            if (!sessionCreated) await attachAgentRepositoriesToContinuedChat(session, run.id);
             if (scheduledUpdate.added) {
               recordUserMessageAccepted(baseService.observability, { surface: "scheduled" });
             }
@@ -2537,10 +2539,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                         acceptedExecution,
                       })
                     : undefined;
-                  return {
-                    ...(incidentSource ?? {}),
-                    ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-                  };
+                  return withPreparedEvents(
+                    {
+                      ...(incidentSource ?? {}),
+                      ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+                    },
+                    await continuedChatRepositoryEvents(tx, session, run.id),
+                  );
                 },
               },
             );
@@ -2558,7 +2563,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 run: { ...run, status: "skipped" as const, error },
               };
             }
-            await attachAgentRepositoriesToContinuedChat(session, run.id);
             if (bundled.added) {
               recordUserMessageAccepted(baseService.observability, { surface: "scheduled" });
             }
@@ -3017,6 +3021,15 @@ function scheduledSessionRejectionError(
   return rejectionReason === "session_not_idle"
     ? "scheduled_session_not_idle"
     : "session_cancelled";
+}
+
+/** A system update's prepared source with `events` appended after its own. */
+function withPreparedEvents(
+  source: PrepareSessionSystemUpdateSourceResult | undefined,
+  events: readonly SessionEvent[],
+): PrepareSessionSystemUpdateSourceResult | undefined {
+  if (events.length === 0) return source;
+  return { ...(source ?? {}), events: [...(source?.events ?? []), ...events] };
 }
 
 async function prepareIncidentTelemetrySource(input: {
@@ -3732,6 +3745,13 @@ async function recoverBoundScheduledTaskDispatch(input: {
       await publishDurableSessionEvents(input.bus, task.workspaceId, session.id, titleEvents);
     }
   }
+  // A recovered run that continues a chat of the agent attaches the agent's
+  // repositories the chat lacks the way a dispatch does: read now, attached
+  // in the locked transaction that admits the run.
+  const continuedRepositoryResources =
+    !generatedSession && session.agentId === task.agentConfig.agentId
+      ? await continuedAgentChatRepositoryResources(input.db, task)
+      : [];
   const scheduledUpdate = await addSessionSystemUpdateWithSourceMutation(
     input.db,
     {
@@ -3834,10 +3854,28 @@ async function recoverBoundScheduledTaskDispatch(input: {
               acceptedExecution: input.acceptedExecution,
             })
           : undefined;
-        return {
-          ...(incidentSource ?? {}),
-          ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
-        };
+        const repositoryEvents =
+          continuedRepositoryResources.length > 0
+            ? (
+                await attachScheduledEventRepositories(
+                  { db: tx, bus: input.bus },
+                  {
+                    workspaceId: task.workspaceId,
+                    runId: input.run.id,
+                    sessionId,
+                    deferPublication: true,
+                    resources: continuedRepositoryResources,
+                  },
+                )
+              ).events
+            : [];
+        return withPreparedEvents(
+          {
+            ...(incidentSource ?? {}),
+            ...(goalEvents.length > 0 ? { events: goalEvents } : {}),
+          },
+          repositoryEvents,
+        );
       },
     },
   );

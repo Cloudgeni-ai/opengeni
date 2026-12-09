@@ -509,15 +509,19 @@ that spans several repositories needs one trigger, not one per repository.
   offers now through the installation saved with them are added, with the
   same installation authority check the attach uses. One the chat already has
   (any ref, or the same GitHub repository id under another name), one a
-  parent chat removed, and one whose folder another resource uses are
-  skipped. Someone can still remove one from a chat.
-- Continued chats: once a scheduled or event run that continues a chat of
-  the agent is admitted (a busy or paused chat that refuses it gains
-  nothing), the agent's repositories the chat lacks are attached before the
-  run's turn starts, as the scheduler (`continuedAgentChatRepositoryResources`,
-  `attachScheduledEventRepositories`): the allowlist is checked again, one a
-  person removed from the chat stays removed, and one the chat has under
-  another name is not added twice. Messages in an ongoing chat (a Slack
+  parent chat removed (matched by GitHub repository id, so a rename doesn't
+  bring it back; by URI when there is no id), and one whose folder another
+  resource uses are skipped. Someone can still remove one from a chat.
+- Continued chats: a scheduled or event run that continues a chat of the
+  agent attaches the agent's repositories the chat lacks, as the scheduler
+  (`continuedAgentChatRepositoryResources`, read before the transaction;
+  `attachScheduledEventRepositories`), inside the locked transaction that
+  admits the run and queues its message (`prepareSource`), in dispatch and in
+  queued-run recovery. A busy or paused chat that refuses the run gains
+  nothing, and an admitted run never wakes, or is retried, without them. The
+  allowlist is checked again, one a person removed from the chat stays
+  removed (by GitHub repository id, under any name), and one the chat has
+  under another name is not added twice. Messages in an ongoing chat (a Slack
   thread, say) don't add any; a new chat does.
 - GitHub triggers: a GitHub trigger of an agent with repositories that names
   no repositories itself (no `equals`, `in` or `contains` condition on
@@ -547,7 +551,10 @@ it, GitHub shares some and it is either made from scratch or a ready-made one
 whose template sets `setup.repository`. When the template's repository is
 `required` and the agent has none (added from its preview page or
 Capabilities rather than Enable), the section reads "Choose at least one: it
-needs a repository to work on."; Enable itself won't finish without one. The
+needs a repository to work on."; Enable itself won't finish without one.
+When GitHub shares no repository yet, editors of such an agent still see the
+section: "It needs a repository to work on. Share one with Opengeni on GitHub
+first." with **Connect GitHub**, which opens the GitHub connection. The
 agent form has the same picker (before Starts when), and Enable has a
 **Repositories** row.
 
@@ -981,7 +988,8 @@ a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>
    itself (only for a new trigger, not a resumed one). The page ends with
    **Open chat** and one suggested first job
    (`setup.firstJob`) that starts a chat with it. **Finish later** adds the
-   agent and leaves it off. For an app, Turn on adds it and opens it.
+   agent and leaves it off; for an agent added earlier it saves the
+   repositories chosen here and opens it, still off. For an app, Turn on adds it and opens it.
 
 The server agrees: `GET /v1/workspaces/:id/agent-templates/:key/readiness`
 and `GET /v1/workspaces/:id/agents/:agentId/readiness` (SDK
