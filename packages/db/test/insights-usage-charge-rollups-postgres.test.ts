@@ -43,6 +43,12 @@ import {
 const NIL = "00000000-0000-0000-0000-000000000000";
 const MAINTAIN = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean)";
 
+/** Seeded 32-bit LCG; `Math.imul` keeps it exact and the high bits are the random ones. */
+const lcg = (seed: number) => (n: number) => {
+  seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+  return (seed >>> 16) % n;
+};
+
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
 let owner: postgres.Sql;
@@ -449,11 +455,7 @@ test("folds in small batches stay exact between every batch", async () => {
   }));
   const calls = new Map<number, string>();
   const debits: string[] = [];
-  let seed = 7;
-  const next = (n: number) => {
-    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-    return seed % n;
-  };
+  const next = lcg(7);
   for (let op = 0; op < 160; op++) {
     const k = next(keys.length);
     const at = new Date(base + next(6) * HOUR + next(50) * MINUTE);
@@ -524,11 +526,14 @@ test("concurrent writers and folds keep the totals exact", async () => {
   }));
   const writers = postgres(shared.adminUrl, {
     max: 12,
-    connection: { search_path: shared.schema },
+    // Main's account credit and workspace allowance locks deadlock these
+    // random transactions often; detect it quickly instead of after 1 s.
+    connection: { search_path: shared.schema, deadlock_timeout: "50ms" },
     onnotice: () => {},
   });
   const run = { stop: false };
   let folds = 0;
+  let committed = 0;
   const folding = Array.from({ length: 3 }, async () => {
     while (!run.stop) {
       folds += await maintainOnce(7);
@@ -545,11 +550,7 @@ test("concurrent writers and folds keep the totals exact", async () => {
   try {
     await Promise.all(
       Array.from({ length: 12 }, async (_, writer) => {
-        let seed = writer + 1;
-        const next = (n: number) => {
-          seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
-          return seed % n;
-        };
+        const next = lcg(writer + 1);
         for (let op = 0; op < 60; op++) {
           const key = keys[next(keys.length)]!;
           const at = new Date(base + next(4) * HOUR + next(59) * MINUTE);
@@ -588,10 +589,13 @@ test("concurrent writers and folds keep the totals exact", async () => {
               }
               if (rollback) throw new Error("rollback");
             })
+            .then(() => {
+              committed += 1;
+            })
             .catch((error: Error) => {
-              // Rolled back on purpose, or lost a deadlock on the same call
-              // rows (the tables' own row locks, as on main); either way
-              // nothing of the transaction remains.
+              // Rolled back on purpose, or lost a deadlock on main's own
+              // locks (call rows, account credit, workspace allowance);
+              // either way nothing of the transaction remains.
               if (error.message !== "rollback" && !/deadlock/.test(error.message)) throw error;
             });
         }
@@ -603,6 +607,9 @@ test("concurrent writers and folds keep the totals exact", async () => {
     await writers.end();
   }
   expect(folds).toBeGreaterThan(0);
+  // About two thirds of the 720 transactions commit; most must, or the race
+  // tests nothing.
+  expect(committed).toBeGreaterThan(200);
   expect(checks.length).toBeGreaterThan(0);
   expect(checks.filter((rows) => rows.length > 0)).toEqual([]);
   await expectRollupsExact(accountId, [workspaceId, second.id, null]);
