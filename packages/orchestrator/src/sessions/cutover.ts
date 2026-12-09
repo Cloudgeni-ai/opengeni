@@ -578,6 +578,9 @@ async function settleWorkspaceMoves(
   let settled = 0;
   for (const row of workspaces.rows()) {
     if (row.state !== "moving") continue;
+    // A move back to Temporal not in effect yet: its work still starts on Postgres.
+    if (row.engine === "temporal" && workspaces.primaryFor(row.workspaceId) === "postgres")
+      continue;
     try {
       if (delayedStarts) {
         // Moving to Postgres, it only re-drives starts already handed over.

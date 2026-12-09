@@ -150,7 +150,7 @@ describe("orchestrator-workspace-engine", () => {
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
     expect(lines[2]).toBe(
-      "  every live process has read the move; it takes effect at the next routing refresh (within 5 s)",
+      "  every live process has read the move; the next routing refresh (within 5 s) makes it effective 10 s later",
     );
     await deregisterOrchestratorProcess(db, dormant);
     await deregisterOrchestratorProcess(db, api);
@@ -182,9 +182,9 @@ describe("orchestrator-workspace-engine", () => {
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
     expect(lines[0]).toBe("primary: temporal · cutover marker: present");
     // A malformed id is named in one line, not the whole usage.
-    await expect(
-      runWorkspaceEngineCommand(operator!.db, ["status", "not-a-uuid"]),
-    ).rejects.toThrow(new UsageError("`not-a-uuid` is not a workspace id"));
+    await expect(runWorkspaceEngineCommand(operator!.db, ["status", "not-a-uuid"])).rejects.toThrow(
+      new UsageError("`not-a-uuid` is not a workspace id"),
+    );
     for (const argv of [
       [],
       ["move", "not-a-uuid", "postgres"],

@@ -148,7 +148,7 @@ async function move(
   print(
     engine === "postgres"
       ? `Workspace ${workspaceId} moves to Postgres. New work routes there once every live API and worker process runs its Postgres engine and has read the move ("status" lists the ones still missing). Running Temporal sessions and schedules hand over as they go idle.`
-      : `Workspace ${workspaceId} moves back to Temporal now. Postgres-owned sessions and schedules hand over as they go idle.`,
+      : `Workspace ${workspaceId} moves back to Temporal at ${new Date(row.effectiveAtMs).toISOString()} (every process switches then). Postgres-owned sessions and schedules hand over as they go idle.`,
   );
   await printStatus(db, [row], print);
 }
@@ -204,7 +204,7 @@ async function printStatus(
         );
       } else if (laggards.length === 0) {
         print(
-          "  every live process has read the move; it takes effect at the next routing refresh (within 5 s)",
+          "  every live process has read the move; the next routing refresh (within 5 s) makes it effective 10 s later",
         );
       } else {
         print(

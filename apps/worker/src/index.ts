@@ -41,6 +41,7 @@ import {
   ScheduleNotFoundError,
   ScheduleOverlapPolicy,
   Client as TemporalClient,
+  type WorkflowClient,
 } from "@temporalio/client";
 import {
   NativeConnection,
@@ -149,6 +150,7 @@ import {
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
 import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
+import type { OrchestratorRoutedStarter } from "@opengeni/orchestrator";
 import { sandboxLifecycleTaskQueue } from "./sandbox-reaper-contract";
 import { browserDeadlineCheckpointTaskQueue } from "./browser-deadline-checkpoint-contract";
 
@@ -540,6 +542,8 @@ export async function createWorkerWorkflowSignaler(
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  /** The client's `workflow`, for starts routed by workspace (orchestrator/jobs/worker-jobs.ts). */
+  temporalWorkflow?: WorkflowClient;
   check: () => Promise<void>;
   close: () => Promise<void>;
 }> {
@@ -647,6 +651,7 @@ export async function createWorkerWorkflowSignaler(
     ) => statsClient.read(readOptions, identity),
     // Non-session starts, shared with the Postgres orchestrator's job starter.
     ...createWorkerWorkflowStarts(settings, temporal.workflow),
+    temporalWorkflow: temporal.workflow,
     check: async () => {
       await connection.workflowService.getSystemInfo({});
     },
@@ -919,6 +924,16 @@ export async function createOpenGeniWorkerService(
     // The orchestrator runtime resolved the engines, including the cutover marker.
     // (A process whose engine starts in place later opens them then: below.)
     const orchestratorEngines = orchestrator?.engines;
+    // With a Temporal primary, starts of workspaces listed on Postgres go there.
+    const temporalWorkflow = signaler?.temporalWorkflow;
+    const routingOrchestrator = orchestrator;
+    const jobRouting =
+      routingOrchestrator && temporalWorkflow
+        ? {
+            temporalWorkflow: temporalWorkflow as unknown as OrchestratorRoutedStarter,
+            primaryFor: (workspaceId: string | null) => routingOrchestrator.primaryFor(workspaceId),
+          }
+        : undefined;
     const postgresJobs = orchestratorEngines?.postgres
       ? await (
           await import("./orchestrator/jobs/worker-jobs")
@@ -929,15 +944,16 @@ export async function createOpenGeniWorkerService(
           role: options.role,
           observability,
           notifications: orchestrator?.notifications,
+          ...(jobRouting ? { routing: jobRouting } : {}),
         })
       : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
     const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
     // Temporal primary with the Postgres engine running (now or once it starts
     // in place): jobs of workspaces listed to run on Postgres start there
-    // (docs/postgres-orchestrator.md §3.1); everything else on Temporal.
-    let workspaceJobStarts =
-      postgresJobs && !postgresJobs.primary ? postgresJobs.starts : undefined;
+    // (docs/postgres-orchestrator.md §3.1); everything else on Temporal. The
+    // routed starts never start an id that runs on the other engine.
+    let workspaceJobStarts = postgresJobs?.workspaceStarts;
     const routedOrchestrator = jobStarts ? undefined : orchestrator;
     const byWorkspace = <I extends { workspaceId: string }, R>(
       pick: (starts: NonNullable<typeof workspaceJobStarts>) => (input: I) => Promise<R>,
@@ -945,9 +961,7 @@ export async function createOpenGeniWorkerService(
     ): ((input: I) => Promise<R>) | undefined =>
       routedOrchestrator && temporalStart
         ? async (input) =>
-            workspaceJobStarts && routedOrchestrator.primaryFor(input.workspaceId) === "postgres"
-              ? await pick(workspaceJobStarts)(input)
-              : await temporalStart(input)
+            workspaceJobStarts ? await pick(workspaceJobStarts)(input) : await temporalStart(input)
         : temporalStart;
     // ---- end Postgres orchestrator jobs ----
     const wakeSessionWorkflow =
@@ -1047,6 +1061,7 @@ export async function createOpenGeniWorkerService(
           role: options.role,
           observability,
           notifications: dormantOrchestrator.notifications,
+          ...(jobRouting ? { routing: jobRouting } : {}),
         });
         if (!jobs) return { close: async () => undefined };
         try {
@@ -1062,10 +1077,10 @@ export async function createOpenGeniWorkerService(
           observability.info("Postgres orchestrator job lanes and schedules started in place", {
             role: options.role,
           });
-          if (!jobs.primary) workspaceJobStarts = jobs.starts;
+          if (jobs.workspaceStarts) workspaceJobStarts = jobs.workspaceStarts;
           return {
             close: async () => {
-              if (workspaceJobStarts === jobs.starts) workspaceJobStarts = undefined;
+              if (workspaceJobStarts === jobs.workspaceStarts) workspaceJobStarts = undefined;
               await internal?.close();
               await jobs.close();
             },

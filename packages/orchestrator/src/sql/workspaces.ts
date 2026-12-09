@@ -85,6 +85,15 @@ function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
   };
 }
 
+/** How often a process running the Postgres engine re-reads the workspace list. */
+export const ORCHESTRATOR_WORKSPACE_REFRESH_MS = 5_000;
+/**
+ * A move switches engines this long after it becomes effective (two routing
+ * refreshes): every process has read the new row by then and switches at the
+ * same moment on the database clock, so no start goes to both engines.
+ */
+export const ORCHESTRATOR_MOVE_SWITCH_DELAY_MS = 2 * ORCHESTRATOR_WORKSPACE_REFRESH_MS;
+
 /** Whether a move to Postgres still waits for every live process to read it. */
 export const orchestratorWorkspaceMoveWaiting = (row: OrchestratorWorkspaceEngineRow) =>
   row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs);
@@ -93,9 +102,12 @@ export const orchestratorWorkspaceMoveWaiting = (row: OrchestratorWorkspaceEngin
  * Move a workspace to `engine`. Requesting the engine it already targets
  * changes nothing; a new target starts a new move (state 'moving'). A move to
  * Postgres routes nothing there until every live process acknowledged it
- * (effective_at stays 'infinity' until then); a move back to Temporal is
- * effective at once. Operator-only (@opengeni/orchestrator/operator): the
- * runtime role cannot insert.
+ * (effective_at stays 'infinity' until then, then is set
+ * ORCHESTRATOR_MOVE_SWITCH_DELAY_MS ahead). A move back to Temporal from a
+ * workspace on Postgres is effective that far ahead, when every process
+ * switches; one that cancels a move to Postgres not in effect yet, at once.
+ * Operator-only (@opengeni/orchestrator/operator): the runtime role cannot
+ * insert.
  */
 export async function requestOrchestratorWorkspaceEngine(
   db: Database,
@@ -112,6 +124,8 @@ export async function requestOrchestratorWorkspaceEngine(
         state = case when o.engine = excluded.engine then o.state else 'moving' end,
         requested_at = case when o.engine = excluded.engine then o.requested_at else now() end,
         effective_at = case when o.engine = excluded.engine then o.effective_at
+          when o.engine = 'postgres' and o.effective_at <= now()
+            then now() + ${ORCHESTRATOR_MOVE_SWITCH_DELAY_MS}::float8 * interval '1 millisecond'
           else excluded.effective_at end,
         settled_at = case when o.engine = excluded.engine then o.settled_at else null end,
         updated_at = now()
@@ -335,7 +349,9 @@ export function orchestratorProcessAcknowledged(
 export async function acknowledgeOrchestratorWorkspaceMoves(db: Database): Promise<string[]> {
   const rows = await rawRows<{ workspace_id: string }>(
     db,
-    sql`update orchestrator_workspace_engines o set effective_at = now(), updated_at = now()
+    sql`update orchestrator_workspace_engines o
+      set effective_at = now() + ${ORCHESTRATOR_MOVE_SWITCH_DELAY_MS}::float8 * interval '1 millisecond',
+        updated_at = now()
       where o.engine = 'postgres' and o.effective_at = 'infinity'
         and not exists (select 1 from orchestrator_processes p
           where p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)

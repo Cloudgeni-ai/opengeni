@@ -4,6 +4,7 @@ import { describeOrchestratorError, type OrchestratorBackend } from "../sql/sess
 import {
   acknowledgeOrchestratorWorkspaceMoves,
   listOrchestratorWorkspaceEngines,
+  ORCHESTRATOR_WORKSPACE_REFRESH_MS,
   orchestratorWorkspaceMoveWaiting,
   registerOrchestratorProcess,
   type OrchestratorProcess,
@@ -50,8 +51,7 @@ export function fixedOrchestratorRouting(
   };
 }
 
-/** How often a process running the Postgres engine re-reads the workspace list. */
-export const ORCHESTRATOR_WORKSPACE_REFRESH_MS = 5_000;
+export { ORCHESTRATOR_WORKSPACE_REFRESH_MS };
 /** How often it registers in orchestrator_processes (every refresh while a move waits). */
 export const ORCHESTRATOR_PROCESS_REGISTER_MS = 30_000;
 /**
@@ -165,8 +165,14 @@ export async function createOrchestratorWorkspaceRouting(input: {
     if (!closed) void refresh();
   }, input.refreshMs ?? ORCHESTRATOR_WORKSPACE_REFRESH_MS);
   timer.unref?.();
-  const onPostgres = (row: OrchestratorWorkspaceEngineRow | undefined) =>
-    row?.engine === "postgres" && row.effectiveAtMs <= dbNowMs + (performance.now() - readAtMs);
+  // A move switches at its effective_at on the database clock (estimated from
+  // the last read), in every process at the same moment: to Postgres from
+  // then on, back to Temporal from then on.
+  const onPostgres = (row: OrchestratorWorkspaceEngineRow | undefined) => {
+    if (!row) return false;
+    const nowMs = dbNowMs + (performance.now() - readAtMs);
+    return row.engine === "postgres" ? row.effectiveAtMs <= nowMs : nowMs < row.effectiveAtMs;
+  };
   return {
     primaryFor: (workspaceId) =>
       workspaceId && onPostgres(byWorkspace.get(workspaceId)) ? "postgres" : "temporal",

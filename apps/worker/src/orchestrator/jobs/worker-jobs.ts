@@ -17,6 +17,9 @@ import type { ScheduledTaskTickHandle } from "@opengeni/orchestrator/schedules";
 import type { JobActivities } from "@opengeni/orchestrator/jobs";
 import {
   startOrchestratorStuckWorkChecker,
+  workspaceRoutedWorkflowStart,
+  type OrchestratorBackend,
+  type OrchestratorRoutedStarter,
   type OrchestratorStuckWorkChecker,
 } from "@opengeni/orchestrator";
 import { jobStepDefinition } from "./definitions";
@@ -84,6 +87,11 @@ export type PostgresWorkerJobs = {
   /** The worker's non-session starts on pg-boss; use them when `primary`. */
   starts: ReturnType<typeof createWorkerWorkflowStarts>;
   /**
+   * With a Temporal primary: the starts routed by workspace
+   * (workspaceRoutedWorkflowStart), when the worker gave a Temporal client.
+   */
+  workspaceStarts?: ReturnType<typeof createWorkerWorkflowStarts>;
+  /**
    * Start taking jobs; control workers also start the user schedule tick
    * (docs/postgres-orchestrator.md §2.4), which fires Postgres-owned tasks
    * whether the engine is the primary or draining.
@@ -113,6 +121,11 @@ export async function openPostgresWorkerJobs(input: {
   role: "control" | "turn";
   observability: Observability;
   notifications?: PostgresJobsRuntimeOptions["notifications"] | undefined;
+  /** With a Temporal primary: route starts by workspace between it and the job engine. */
+  routing?: {
+    temporalWorkflow: OrchestratorRoutedStarter;
+    primaryFor(workspaceId: string | null): OrchestratorBackend;
+  };
   runtime?: Partial<
     Pick<
       PostgresJobsRuntimeOptions,
@@ -156,6 +169,17 @@ export async function openPostgresWorkerJobs(input: {
     runtime,
     primary,
     starts: createWorkerWorkflowStarts(input.settings, runtime.workflow as never),
+    ...(!primary && input.routing
+      ? {
+          workspaceStarts: createWorkerWorkflowStarts(input.settings, {
+            start: workspaceRoutedWorkflowStart({
+              primaryFor: input.routing.primaryFor,
+              temporal: input.routing.temporalWorkflow,
+              postgres: runtime.workflow,
+            }),
+          } as never),
+        }
+      : {}),
     run: async (activities) => {
       runtime.runLanes(activities);
       if (input.role !== "control" || tick) return;

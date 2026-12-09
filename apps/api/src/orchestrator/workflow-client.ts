@@ -30,8 +30,10 @@ import {
   signalOrchestratorSession,
   startOrchestratorActivation,
   temporalDrainConnectError,
+  workspaceRoutedWorkflowStart,
   type OrchestratorObservability,
   type OrchestratorProcess,
+  type OrchestratorRoutedStarter,
   type OrchestratorSessionIdentity,
   type OrchestratorWorkspaceRouting,
   type TemporalSessionSignalPort,
@@ -548,9 +550,8 @@ function routingLogger(logger: Logger): OrchestratorObservability {
 }
 
 /**
- * Starts a workflow on the engine its workspace runs on (the workspace id is
- * the first argument's `workspaceId`; work tied to no workspace goes to
- * Temporal, the primary). Signal-with-start and handles stay on Temporal.
+ * Starts on the engine the workspace runs on (workspaceRoutedWorkflowStart);
+ * signal-with-start and handles stay on Temporal.
  */
 function workspaceRoutedStarter(
   routing: OrchestratorWorkspaceRouting,
@@ -558,12 +559,11 @@ function workspaceRoutedStarter(
   postgres: ApiWorkflowStarter,
 ): ApiWorkflowStarter {
   return {
-    start: ((workflowType: string, options: { args?: unknown[] }) => {
-      const first = options.args?.[0] as { workspaceId?: unknown } | undefined;
-      const workspaceId = typeof first?.workspaceId === "string" ? first.workspaceId : null;
-      const engine = routing.primaryFor(workspaceId) === "postgres" ? postgres : temporal;
-      return engine.start(workflowType as never, options as never);
-    }) as ApiWorkflowStarter["start"],
+    start: workspaceRoutedWorkflowStart({
+      primaryFor: routing.primaryFor,
+      temporal: temporal as unknown as OrchestratorRoutedStarter,
+      postgres: postgres as unknown as OrchestratorRoutedStarter,
+    }) as unknown as ApiWorkflowStarter["start"],
     signalWithStart: temporal.signalWithStart.bind(temporal),
     getHandle: temporal.getHandle.bind(temporal),
   };

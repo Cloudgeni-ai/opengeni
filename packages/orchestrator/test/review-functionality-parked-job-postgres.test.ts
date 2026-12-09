@@ -16,6 +16,7 @@ import {
   listOrchestratorWorkspaceEngines,
   orchestratorPostgresOwnedWork,
   requestOrchestratorWorkspaceEngine,
+  reachOrchestratorWorkspaceMoveSwitch,
 } from "../src/testing";
 import { createOrchestratorWorkspaceRouting } from "../src/sessions/workspaces";
 import { startOrchestratorMigrationSweep } from "../src/sessions/cutover";
@@ -148,6 +149,8 @@ describe("review: parked delayed job when the workspace moves to Postgres again"
 
       // The operator moves the workspace to Postgres again; Temporal is still down.
       await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+      await routing.refresh();
+      await reachOrchestratorWorkspaceMoveSwitch(db, workspaceId);
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       // Past the settle threshold (two routing refreshes after it took effect).

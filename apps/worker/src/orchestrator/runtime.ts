@@ -3,7 +3,7 @@ import {
   ORCHESTRATOR_WAKE_DISPATCHER,
   ORCHESTRATOR_WORKFLOWS,
 } from "@opengeni/core";
-import { Client as TemporalClient, Connection } from "@temporalio/client";
+import { Client as TemporalClient, Connection, type WorkflowClient } from "@temporalio/client";
 import type { NativeConnection } from "@temporalio/worker";
 import type { Observability } from "@opengeni/observability";
 import {
@@ -130,6 +130,8 @@ export type WorkerWorkflowSignaler = {
   startSessionTitleWorkflow: StartSessionTitleWorkflow;
   startRecordingWorkflow: StartRecordingWorkflow;
   startRigProviderImageRefresh: StartRigProviderImageRefresh;
+  /** Temporal's `client.workflow`, for starts routed by workspace (absent without Temporal). */
+  temporalWorkflow?: WorkflowClient;
   check: () => Promise<void>;
   close: () => Promise<void>;
 };
@@ -665,6 +667,7 @@ async function createActiveOrchestratorWorkerRuntime(
         startRigProviderImageRefresh:
           temporal?.startRigProviderImageRefresh ??
           unavailableWithoutTemporal("startRigProviderImageRefresh"),
+        ...(temporal?.temporalWorkflow ? { temporalWorkflow: temporal.temporalWorkflow } : {}),
         check: async () => {
           await temporal?.check();
         },

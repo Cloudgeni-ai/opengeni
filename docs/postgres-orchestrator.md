@@ -540,7 +540,9 @@ waiting on it) and is fenced only if its workspace is listed; only if that
 read fails too does it fail closed, fencing every workspace's peeks until a
 read succeeds. A database blip with nothing listed therefore writes no
 fence rows. New work of a workspace whose row has engine
-`postgres` and `effective_at` in the past goes to Postgres: session starts
+`postgres` and `effective_at` in the past, or engine `temporal` and
+`effective_at` still ahead (a move back not in effect yet), goes to
+Postgres: session starts
 and wakes, turns, background jobs (by the job input's `workspaceId`) and
 user schedules. Everything else goes to Temporal, including deployment-wide
 work tied to no workspace: reapers, crons, the wake dispatcher, account
@@ -553,9 +555,11 @@ cutover's fences and handovers, scoped to the workspace.
 engine and from then registers its list reads, each with the waiting moves
 it contained (by workspace and request time). As soon as every live process
 runs its engine and has read the move itself, the next routing refresh of
-any of them sets `effective_at` (a compare-and-set), so no process routes
-the workspace to Postgres before every process fences its sessions; a read
-that started before the move was visible never counts. A process whose engine fails to start
+any of them sets `effective_at` 10 s (two routing refreshes) ahead (a
+compare-and-set), so no process routes the workspace to Postgres before
+every process fences its sessions, and every process, having read the row
+by then, switches at that same moment on the database clock; a read that
+started before the move was visible never counts. A process whose engine fails to start
 still fences the listed workspaces' Temporal sessions (the database-only
 peek fence), holds the move, and reports
 `opengeni_orchestrator_engine_not_running` = 1 (alert
@@ -582,7 +586,10 @@ schedule is left there; the sweep then stops scanning the workspace. A
 beats (the first one 0.8 s), where it took 41 beats (about 20 min) with one
 page of 50 per beat.
 
-**Moving out (rollback).** `move … temporal` takes effect at once. The
+**Moving out (rollback).** `move … temporal` takes effect 10 s later, at
+the same moment in every process (at once when it cancels a move to
+Postgres not in effect yet); until then the sweeps leave the workspace
+alone. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
 while Postgres keeps running its queued jobs and their next steps. The
 session sweep pages through Postgres-owned sessions within the same 10 s
@@ -615,10 +622,12 @@ later (longer than the routing refresh). Once the list is empty and the
 Postgres-owned drain check (§3) is 0, every process stops its Postgres
 engine again.
 
-**Edges.** An in-flight Temporal job finishes on Temporal. A job started
-right at a move boundary can start on both engines only if two processes
-route it at different sides of the boundary within one 5 s refresh; jobs
-are idempotent by workflow id on each engine, not across them. The
+**Edges.** An in-flight job finishes on the engine it started on. A start
+routed by workspace first describes its workflow id on the other engine and
+is refused as a duplicate while a run is open there, as within one engine,
+so a run that outlives a move (a recording deletion the recovery sweep
+starts again, for one) never gets a second run beside it. Only two starts
+of one id at the same instant on both sides of a move can both run. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the
 engine's queue names, never the retained history), and runs only while a

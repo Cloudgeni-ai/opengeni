@@ -63,6 +63,14 @@ const clear = async () =>
      delete from ${shared!.schema}.orchestrator_processes`,
   );
 
+/** Move a row's effective_at into the past, as if its 10 s had passed. */
+const reachEffective = async (workspaceId: string) =>
+  await shared!.admin.unsafe(
+    `update ${shared!.schema}.orchestrator_workspace_engines
+      set effective_at = now() - interval '1 millisecond' where workspace_id = $1`,
+    [workspaceId],
+  );
+
 const proc = (role: OrchestratorProcess["role"], drain = "auto"): OrchestratorProcess => ({
   processId: crypto.randomUUID(),
   role,
@@ -71,7 +79,7 @@ const proc = (role: OrchestratorProcess["role"], drain = "auto"): OrchestratorPr
 });
 
 describe("orchestrator workspace engines", () => {
-  test("a move to Postgres takes effect once every live process acknowledged it; a move back at once; repeats change nothing", async () => {
+  test("a move to Postgres takes effect 10 s after every live process acknowledged it; a move back 10 s after it is requested; repeats change nothing", async () => {
     if (!client) return;
     await clear();
     const db = client.db;
@@ -123,7 +131,9 @@ describe("orchestrator workspace engines", () => {
         role: "api",
       });
 
-      // Its engine starts (its own routing registers): every live process acknowledged.
+      // Its engine starts (its own routing registers): every live process
+      // acknowledged. Every process switches at the same moment, two routing
+      // refreshes ahead on the database clock (review finding 6).
       const started = await createOrchestratorWorkspaceRouting({
         db,
         primary: "temporal",
@@ -131,7 +141,12 @@ describe("orchestrator workspace engines", () => {
         refreshMs: 60_000,
       });
       started.close();
-      expect(started.primaryFor(workspaceId)).toBe("postgres");
+      expect(started.primaryFor(workspaceId)).toBe("temporal");
+      const acknowledged = await listOrchestratorWorkspaceEngines(db);
+      expect(acknowledged.rows[0]!.effectiveAtMs - acknowledged.nowMs).toBeGreaterThan(9_000);
+      await routing.refresh();
+      expect(routing.primaryFor(workspaceId)).toBe("temporal");
+      await reachEffective(workspaceId);
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(routing.primaryFor(crypto.randomUUID())).toBe("temporal");
@@ -149,15 +164,21 @@ describe("orchestrator workspace engines", () => {
       expect(await settleOrchestratorWorkspaceEngine(db, { ...first })).toBe(true);
       expect(await settleOrchestratorWorkspaceEngine(db, { ...first })).toBe(false);
 
-      // Back to Temporal: effective at once, a new move.
+      // Back to Temporal: a new move, effective 10 s ahead; until then every
+      // process still routes the workspace to Postgres.
       const back = await requestOrchestratorWorkspaceEngine(operator!.db, {
         workspaceId,
         engine: "temporal",
       });
       expect(back).toMatchObject({ engine: "temporal", state: "moving", settledAtMs: null });
-      expect(back.effectiveAtMs).toBeCloseTo(back.requestedAtMs, -1);
+      expect(back.effectiveAtMs - back.requestedAtMs).toBeCloseTo(10_000, -1);
+      await routing.refresh();
+      expect(routing.primaryFor(workspaceId)).toBe("postgres");
+      expect(routing.postgresWorkspaces()).toEqual([workspaceId]);
+      await reachEffective(workspaceId);
       await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("temporal");
+      expect(routing.postgresWorkspaces()).toEqual([]);
       // Forgotten only once settled and past the grace period.
       expect(await forgetSettledOrchestratorWorkspaces(db, 0)).toBe(0);
       expect(await settleOrchestratorWorkspaceEngine(db, back)).toBe(true);
@@ -291,7 +312,9 @@ describe("orchestrator workspace engines", () => {
     try {
       // The marker is the unreadable table: the check fails with its cause,
       // blames neither the registry nor the list, and still registers.
-      await shared!.admin.unsafe(`revoke all on ${schema}.orchestrator_cutover_marker from opengeni_app`);
+      await shared!.admin.unsafe(
+        `revoke all on ${schema}.orchestrator_cutover_marker from opengeni_app`,
+      );
       const first = proc("control");
       await expect(orchestratorEngineActivation(db, { process: first, warn })).rejects.toThrow(
         "orchestrator_cutover_marker",
@@ -302,7 +325,9 @@ describe("orchestrator workspace engines", () => {
         `grant select, insert, update on ${schema}.orchestrator_cutover_marker to opengeni_app`,
       );
       // Only the list is unreadable: it alone is named, and the process registers.
-      await shared!.admin.unsafe(`revoke all on ${schema}.orchestrator_workspace_engines from opengeni_app`);
+      await shared!.admin.unsafe(
+        `revoke all on ${schema}.orchestrator_workspace_engines from opengeni_app`,
+      );
       const second = proc("control");
       expect(await orchestratorEngineActivation(db, { process: second, warn })).toEqual({
         marker: false,
@@ -516,6 +541,8 @@ describe("orchestrator workspace engines", () => {
       observability: { warn: (message: string) => void warnings.push(message) },
     });
     try {
+      await reachEffective(workspaceId);
+      await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       failing = true;
       await routing.refresh();

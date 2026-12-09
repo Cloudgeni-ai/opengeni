@@ -81,6 +81,10 @@ export {
   type OrchestratorWorkspaceRouting,
 } from "./sessions/workspaces";
 export {
+  workspaceRoutedWorkflowStart,
+  type OrchestratorRoutedStarter,
+} from "./sessions/workspace-starts";
+export {
   acknowledgeOrchestratorWorkspaceMoves,
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,

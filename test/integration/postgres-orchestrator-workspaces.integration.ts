@@ -20,6 +20,7 @@ import {
   orchestratorEngineActivation,
   orchestratorJobsSchema,
   orchestratorPgBossOptions,
+  reachOrchestratorWorkspaceMoveSwitch,
   readScheduledTaskOrchestration,
   runScheduledTaskHandoverSweep,
   saveScheduledTaskOrchestration,
@@ -415,16 +416,19 @@ suite("per-workspace engine selection", () => {
         timeoutMs: 15_000,
         describe: () => warnings.join("\n"),
       });
-      // Effective once this API (the only live process) acknowledged it; its
-      // routing makes it effective and re-reads in the same refresh.
+      // This API (the only live process) acknowledges it; the move switches
+      // a fixed delay later on the database clock, in every process at once.
+      let effectiveAtMs = Infinity;
       await waitFor(
         async () =>
           Number.isFinite(
-            (await listOrchestratorWorkspaceEngines(db)).rows[0]?.effectiveAtMs ?? Infinity,
+            (effectiveAtMs =
+              (await listOrchestratorWorkspaceEngines(db)).rows[0]?.effectiveAtMs ?? Infinity),
           ),
         { timeoutMs: 15_000 },
       );
-      await Bun.sleep(200);
+      expect(effectiveAtMs - (await databaseClockMs(db))).toBeGreaterThan(5_000);
+      await Bun.sleep(Math.max(0, effectiveAtMs - (await databaseClockMs(db))) + 300);
       await deletion(listed, "b");
       await deletion(other, "c");
       const operationId = crypto.randomUUID();
@@ -974,6 +978,8 @@ suite("per-workspace engine selection", () => {
       [workspaceId],
     );
     await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "temporal" });
+    // The move back switches a fixed delay after it is requested.
+    await reachOrchestratorWorkspaceMoveSwitch(db, workspaceId);
     const routing = await createOrchestratorWorkspaceRouting({
       db,
       primary: "temporal",

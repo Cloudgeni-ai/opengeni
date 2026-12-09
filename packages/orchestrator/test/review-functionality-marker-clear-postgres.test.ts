@@ -12,6 +12,7 @@ import {
   readOrchestratorSession,
   requestOrchestratorWorkspaceEngine,
   signalOrchestratorSession,
+  reachOrchestratorWorkspaceMoveSwitch,
 } from "../src/testing";
 import { createOrchestratorSessionRouter } from "../src/sessions/routing";
 
@@ -88,6 +89,8 @@ describe("review: marker clear with closed Postgres rows", () => {
       refreshMs: 60_000,
     });
     try {
+      await reachOrchestratorWorkspaceMoveSwitch(db, workspaceId);
+      await routing.refresh();
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       let temporalSignals = 0;
       const router = createOrchestratorSessionRouter({

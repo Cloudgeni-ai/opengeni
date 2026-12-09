@@ -11,6 +11,7 @@ import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/opera
 import {
   asOrchestratorMigrationSweeper,
   forgetSettledOrchestratorWorkspaces,
+  reachOrchestratorWorkspaceMoveSwitch,
   readOrchestratorSession,
   type OrchestratorBackend,
   type OrchestratorMigrationSweepCursor,
@@ -785,11 +786,15 @@ describe("Postgres orchestrator cutover", () => {
         }
 
         // Move the first workspace to Postgres (no process is registered here,
-        // so the routing's next read makes it effective).
+        // so the routing's next read makes it effective; it switches a fixed
+        // delay later).
         await requestOrchestratorWorkspaceEngine(database.operator, {
           workspaceId: moved.workspaceId,
           engine: "postgres",
         });
+        await routing.refresh();
+        expect(routing.primaryFor(moved.workspaceId)).toBe("temporal");
+        await reachOrchestratorWorkspaceMoveSwitch(database.db, moved.workspaceId);
         await routing.refresh();
         expect(routing.primaryFor(moved.workspaceId)).toBe("postgres");
         expect(routing.primaryFor(stays.workspaceId)).toBe("temporal");
@@ -854,6 +859,7 @@ describe("Postgres orchestrator cutover", () => {
           workspaceId: moved.workspaceId,
           engine: "temporal",
         });
+        await reachOrchestratorWorkspaceMoveSwitch(database.db, moved.workspaceId);
         await routing.refresh();
         expect(routing.primaryFor(moved.workspaceId)).toBe("temporal");
         await waitFor(async () => {
