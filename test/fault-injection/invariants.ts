@@ -939,8 +939,15 @@ export class InvariantChecker {
         });
       }
       const run = jobRuns[0]!;
+      // A scheduled turn can wait in its session's queue behind other
+      // messages for minutes; when its turn was cancelled, any later pause or
+      // cancel of the session explains it.
+      const interruptedUntil =
+        run.status === "skipped" && run.error === "scheduled_turn_cancelled"
+          ? Date.now()
+          : run.created_at.getTime() + 120_000;
       const interrupted = job.sessionId
-        ? this.interrupted(job.sessionId, from, run.created_at.getTime() + 120_000)
+        ? this.interrupted(job.sessionId, from, interruptedUntil)
         : false;
       if (run.status === "skipped" && interrupted) {
         stats.jobsSkippedPaused += 1;
