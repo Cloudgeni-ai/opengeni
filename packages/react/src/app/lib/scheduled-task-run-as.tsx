@@ -103,7 +103,8 @@ type CreateScheduledTaskRequestOf = Parameters<OpenGeniClient["createScheduledTa
  * older server would have made the person the owner, and an event could
  * otherwise start a run as them first), and only then turned on. Once made,
  * it is returned rather than an error, so a retried Save can't make a second
- * one; `onNotStarted` gets the message to show when it isn't known to be on.
+ * one; `onNotStarted` gets the message to show when it isn't known to be on,
+ * and whether it is known to be paused (false: its state couldn't be read).
  * When the server refuses to
  * turn it on (for example an agent's setup isn't finished), it is removed
  * again and that refusal thrown, as if it had been refused at creation.
@@ -120,7 +121,7 @@ export async function createScheduledTaskRunningAs(
   workspaceId: string,
   request: CreateScheduledTaskRequestOf,
   runAs: ScheduledTaskRunAs | undefined,
-  onNotStarted?: (message: string) => void,
+  onNotStarted?: (message: string, knownPaused: boolean) => void,
 ): Promise<ScheduledTask> {
   if (runAs !== "workspace") return await client.createScheduledTask(workspaceId, request);
   const turnOn = (request.status ?? "active") === "active";
@@ -145,7 +146,7 @@ export async function createScheduledTaskRunningAs(
     // It may have turned on with the answer lost: read it back.
     const current = await client.getScheduledTask(workspaceId, created.id).catch(() => null);
     if (!current) {
-      onNotStarted?.(runsAsUnconfirmedMessage(created.name));
+      onNotStarted?.(runsAsUnconfirmedMessage(created.name), false);
       return created;
     }
     if (current.status !== "active")
@@ -154,6 +155,7 @@ export async function createScheduledTaskRunningAs(
           current.name,
           refused ? apiErrorFacts(error).serverMessage : undefined,
         ),
+        true,
       );
     return current;
   }

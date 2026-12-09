@@ -226,10 +226,20 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   expect(notStarted).toEqual([]);
   // Reading it back failed too: it says so, never that it's paused.
   readFails = true;
-  await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace", (message) =>
-    notStarted.push(message),
+  const known: boolean[] = [];
+  await createScheduledTaskRunningAs(
+    client,
+    WORKSPACE,
+    request,
+    "workspace",
+    (message, knownPaused) => {
+      notStarted.push(message);
+      known.push(knownPaused);
+    },
   );
   expect(notStarted).toEqual([runsAsUnconfirmedMessage("AWS Dev Watch")]);
+  // Its state is unknown, so callers mustn't show it as off.
+  expect(known).toEqual([false]);
   readFails = false;
   storedStatus = "paused";
   resumeFails = false;

@@ -476,9 +476,17 @@ export function AgentWhenItWorks({
             onOpenChange={(open) => {
               if (!open) setAdding(null);
             }}
-            onCreated={(task) => {
-              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
+            onCreated={(task, options) => {
               setAdding(null);
+              // Whether it's on is unknown: show what the server has, not a guess.
+              if (options?.unconfirmed) {
+                void client.listScheduledTasks(workspaceId, { agentId: agent.id, limit: 200 }).then(
+                  (list) => setTasks(() => agentTriggers(list, agent.id)),
+                  () => undefined,
+                );
+                return;
+              }
+              setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
               // One that couldn't be turned on was already reported as paused.
               if (task.status === "active")
                 toast.success("Trigger added", { description: task.name });

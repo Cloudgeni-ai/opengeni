@@ -123,7 +123,8 @@ export interface AgentTriggerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The automation it saved. */
-  onCreated: (task: ScheduledTask) => void;
+  /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
+  onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
   /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
@@ -491,6 +492,7 @@ function AgentTriggerDialogBody({
           ),
         ),
       };
+      let unconfirmed = false;
       const created = await createScheduledTaskRunningAs(
         client,
         workspaceId,
@@ -517,9 +519,12 @@ function AgentTriggerDialogBody({
           runAs: chosenRunAs,
         }),
         chosenRunAs,
-        (message) => toast.error(message),
+        (message, knownPaused) => {
+          toast.error(message);
+          unconfirmed = !knownPaused;
+        },
       );
-      onCreated(created);
+      onCreated(created, unconfirmed ? { unconfirmed } : undefined);
       return true;
     } catch (caught) {
       setError(agentTriggerSaveError(caught, visibility, chosenRunAs));

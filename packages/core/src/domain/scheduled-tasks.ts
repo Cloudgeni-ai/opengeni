@@ -1367,11 +1367,17 @@ export async function resumeScheduledTaskAsAdmin(
  * Whether an admin's pause or resume takes the status-only path: someone
  * else's schedule, or one locked to the app or key that created it. An admin
  * may turn either off and on, but never edit it.
+ *
+ * A schedule made as the workspace takes the ordinary edit instead, as for
+ * anyone who manages automations: that keeps each revision under its own
+ * service authority, and turning it off and on repairs one an older server
+ * recorded under a person.
  */
 export function scheduledTaskTogglesAsAdmin(
   viewer: { subjectId: string | null; admin: boolean },
-  task: Pick<ScheduledTask, "ownerSubjectId" | "creatorLocked">,
+  task: Pick<ScheduledTask, "id" | "ownerSubjectId" | "creatorLocked" | "createdBy">,
 ): boolean {
+  if (task.createdBy?.subjectId === scheduledTaskWorkspaceRunSubjectId(task.id)) return false;
   return (
     viewer.admin &&
     (viewer.subjectId === null ||

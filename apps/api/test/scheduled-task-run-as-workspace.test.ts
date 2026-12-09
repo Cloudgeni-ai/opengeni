@@ -794,4 +794,62 @@ describe("Runs as: The workspace", () => {
       expect(created.createdBy?.subjectId).not.toStartWith("scheduled-task:");
     }
   }, 60_000);
+
+  test("an admin turning it off and on takes the ordinary edit, so each revision stays under the schedule", async () => {
+    if (!available) return;
+    const workspace = await workspaceFixture();
+    const task = await create(signedIn(workspace, workspace.person), request());
+    const token = randomBytes(24).toString("hex");
+    await createOrganizationApiKey(client.db, {
+      accountId: workspace.accountId,
+      name: "Admin key",
+      prefix: "test",
+      keyHash: createHash("sha256").update(token).digest("hex"),
+      permissions: [
+        "workspace:read",
+        "workspace:admin",
+        "scheduled_tasks:manage",
+        "scheduled_tasks:run",
+      ],
+    });
+    const app = new Hono();
+    app.onError((error, context) =>
+      error instanceof HTTPException
+        ? context.json({ message: error.message }, error.status as never)
+        : context.json({ message: error.message }, 500),
+    );
+    registerScheduledTaskRoutes(app, {
+      settings: settings({ productAccessMode: "managed" }),
+      db: client.db,
+      bus: new MemoryEventBus(),
+      workflowClient: new FakeWorkflowClient(),
+      objectStorage: null,
+    } as unknown as ApiRouteDeps);
+    const toggle = async (action: "pause" | "resume") => {
+      const response = await app.request(
+        `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${task.id}/${action}`,
+        { method: "POST", headers: { authorization: `Bearer ${token}` } },
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()) as ScheduledTask;
+    };
+    // The admin's status-only path would keep the revision (and so any
+    // authority an older server recorded under a person); the ordinary edit
+    // starts a new one under the schedule's own service authority.
+    const paused = await toggle("pause");
+    expect(paused.status).toBe("paused");
+    expect(paused.authorityRevision).toBeGreaterThan(task.authorityRevision);
+    const resumed = await toggle("resume");
+    expect(resumed.status).toBe("active");
+    expect(resumed.authorityRevision).toBeGreaterThan(paused.authorityRevision);
+    expect(resumed.ownerSubjectId).toBeNull();
+    expect(
+      await getScheduledTaskRevisionAuthoritySubject(client.db, {
+        accountId: resumed.accountId,
+        workspaceId: resumed.workspaceId,
+        taskId: resumed.id,
+        taskAuthorityRevision: resumed.authorityRevision,
+      }),
+    ).toBeNull();
+  }, 60_000);
 });
