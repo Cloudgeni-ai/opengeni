@@ -25,14 +25,14 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1946-1949: a schedule's repeated notes collapse to one current note per
+// 1949-1952: a schedule's repeated notes collapse to one current note per
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no
 // phone, and every inbox change hints its recipient's open apps.
 
-const COLUMNS = "1946_inbox_schedule_thread_columns.sql";
-const INDEX = "1947_inbox_items_thread_idx.sql";
-const STRANDED_INDEX = "1948_inbox_items_thread_stranded_idx.sql";
-const MIGRATION = "1949_inbox_schedule_threads_and_live_counts.sql";
+const COLUMNS = "1949_inbox_schedule_thread_columns.sql";
+const INDEX = "1950_inbox_items_thread_idx.sql";
+const STRANDED_INDEX = "1951_inbox_items_thread_stranded_idx.sql";
+const MIGRATION = "1952_inbox_schedule_threads_and_live_counts.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -266,13 +266,13 @@ async function settle(claimId: string, deliveryId: string, outcome: "delivered" 
     ${claimId}::uuid, ${deliveryId}::uuid, ${outcome}, ${outcome === "retry" ? "timeout" : null}, 3600)`;
 }
 
-describe("1946-1949 a schedule's notes collapse to one current note", () => {
+describe("1949-1952 a schedule's notes collapse to one current note", () => {
   test("adds columns, then the thread indexes concurrently, then reads them, all rolling", async () => {
     if (!client) return;
     const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
     expect(columns).toStartWith("-- deployment-mode: rolling");
     expect(columns).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|TRIGGER)|INDEX|\bDO\b/i);
-    // Existing rows, and rows the previous writer adds before 1949, keep a
+    // Existing rows, and rows the previous writer adds before 1952, keep a
     // null `thread_aware`: the default comes with the new writer.
     expect(columns).not.toMatch(/ADD COLUMN thread_aware boolean DEFAULT/i);
     expect(columns).not.toMatch(/thread_aware SET DEFAULT/i);
@@ -571,7 +571,7 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
     const newer = await run(owner, task.id, "newer");
     await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
     const [legacy] = await openNotes(owner);
-    // The newer run posted before 1949 was live: no thread or run time recorded.
+    // The newer run posted before 1952 was live: no thread or run time recorded.
     await owned!.admin`
       update opengeni_private.inbox_items
       set thread_key = null, posted_turn_id = null, thread_aware = null,
@@ -1097,7 +1097,7 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
     const newer = await run(owner, task.id, "newer");
     await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
     const [legacy] = await openNotes(owner);
-    // The newer run posted before 1949 was live: no thread or run time recorded.
+    // The newer run posted before 1952 was live: no thread or run time recorded.
     await owned!.admin`
       update opengeni_private.inbox_items
       set thread_key = null, posted_turn_id = null, thread_aware = null,

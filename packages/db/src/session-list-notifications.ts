@@ -176,7 +176,7 @@ export type SessionListDatabaseChange = {
   appBadges?: string;
   /**
    * The recipient's inbox changed (an item opened, closed, was read or
-   * snoozed; migration 1949): only that person's streams, in any of their
+   * snoozed; migration 1952): only that person's streams, in any of their
    * workspaces, hint a re-read. Older readers treat it as a change of nothing.
    */
   inbox?: true;
