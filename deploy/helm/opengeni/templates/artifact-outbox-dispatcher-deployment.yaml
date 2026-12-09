@@ -2,6 +2,8 @@
 {{- $dispatcher := .Values.artifactOutboxDispatcher }}
 {{- $priorityClassName := include "opengeni.priorityClassName" (dict "root" . "explicit" $dispatcher.priorityClassName "tier" "control") }}
 {{- $credentialsSecret := default (include "opengeni.secretName" .) $dispatcher.credentialsSecret }}
+{{- /* Its own login on the chart's NATS once the component logins exist (opengeni.natsLeastPrivilegeMissingKeys). */}}
+{{- $ownLogin := eq (include "opengeni.natsComponentUsers" .) "true" }}
 {{- if hasKey $dispatcher "natsControlPasswordSecretKey" }}
 {{- fail "artifactOutboxDispatcher.natsControlPasswordSecretKey was replaced by natsPasswordSecretKey: the dispatcher now signs in to NATS as its own user (OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD, docs/deployment.md)" }}
 {{- end }}
@@ -70,16 +72,17 @@ spec:
                   name: {{ $credentialsSecret }}
                   key: {{ required "artifactOutboxDispatcher.databaseUrlSecretKey is required" $dispatcher.databaseUrlSecretKey }}
             # Its own NATS login, allowed only to publish editable-artifact hints.
-            {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
+            {{- if $ownLogin }}
             - name: OPENGENI_NATS_ARTIFACT_OUTBOX_USER
               value: {{ .Values.nats.authCallout.componentUsers.artifactOutbox | quote }}
             # Never the shared control login of earlier releases.
             - name: OPENGENI_SELFHOSTED_NATS_CONTROL_USER
               value: ""
             {{- else }}
-            # External NATS: until config sets OPENGENI_NATS_ARTIFACT_OUTBOX_USER
-            # (and NATS has that user), the dispatcher keeps the shared control
-            # login it used before.
+            # External NATS until config sets OPENGENI_NATS_ARTIFACT_OUTBOX_USER
+            # (and NATS has that user), or the chart's NATS while the runtime
+            # Secret lacks a least-privilege key: the dispatcher keeps the shared
+            # control login it used before.
             - name: OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -87,13 +90,16 @@ spec:
                   key: OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD
                   optional: true
             {{- end }}
+            {{- /* Without a user the settings refuse a lone password, so the shared login stays usable. */}}
+            {{- if or $ownLogin (index .Values.config "OPENGENI_NATS_ARTIFACT_OUTBOX_USER") }}
             - name: OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ $credentialsSecret }}
                   key: {{ required "artifactOutboxDispatcher.natsPasswordSecretKey is required" $dispatcher.natsPasswordSecretKey }}
                   {{- /* The chart's NATS admits no anonymous client: fail the pod visibly without it. */}}
-                  optional: {{ not (and .Values.nats.enabled .Values.nats.authCallout.enabled) }}
+                  optional: {{ not $ownLogin }}
+            {{- end }}
             - name: OPENGENI_ARTIFACT_OUTBOX_ENABLED
               value: "true"
             - name: OPENGENI_ARTIFACT_OUTBOX_DATABASE_ROLE
