@@ -330,6 +330,8 @@ export class CalendarReminders {
       }
       this.remember(shownKey);
       this.options.log(`Meeting reminders: ${OUTCOMES[outcome]}.`);
+      // A meeting due a moment later still shows on time.
+      this.scheduleDue(this.now());
       if (outcome === "chosen") {
         if (this.options.account()?.id !== accountId) {
           this.options.log("Meeting reminders: the account changed; not joining.");
@@ -430,17 +432,23 @@ export class CalendarReminders {
   private scheduleDue(now: number): void {
     this.clearDueTimer();
     const accountId = this.accountId;
-    if (!this.timer || !accountId || !this.upcoming || this.shown) return;
+    if (!this.timer || !accountId || !this.upcoming || this.shown || !this.options.enabled()) {
+      return;
+    }
     let dueAt = Number.POSITIVE_INFINITY;
     for (const meeting of this.upcoming.meetings) {
       const at = meeting.startsAt - REMIND_BEFORE_MS;
       if (at > now && at < dueAt && !this.offered.has(key(accountId, meeting))) dueAt = at;
     }
-    if (dueAt - now > REMINDER_TICK_MS) return;
-    this.dueTimer = setTimeout(() => {
-      this.dueTimer = null;
-      this.tick();
-    }, dueAt - now);
+    // A little past one tick, since a run can come a moment late.
+    if (dueAt - now > REMINDER_TICK_MS + 1_000) return;
+    this.dueTimer = setTimeout(
+      () => {
+        this.dueTimer = null;
+        this.tick();
+      },
+      Math.max(0, dueAt - this.now()),
+    );
     this.dueTimer.unref?.();
   }
 

@@ -115,6 +115,7 @@ describe("the reminder's card", () => {
       action: "Join and start recording",
       dismiss: "Not now",
     });
+    // Only a card shown over 30 s before the start, which reminders no longer do, counts minutes.
     expect(promptText(joinPrompt(reminder({ shownAt: START - MINUTE }))).reason).toBe(
       "Starts in 1 min · Google Meet",
     );
@@ -881,17 +882,21 @@ describe("when the reminder shows", () => {
     jest.useFakeTimers({ now: from });
     const reads: number[] = [];
     const shown: JoinReminder[] = [];
+    const answers: Array<(outcome: MeetingPromptOutcome) => void> = [];
+    let account = "account-a";
+    let enabled = true;
     const subject = new CalendarReminders({
-      account: () => ({ id: "account-a" }),
+      account: () => ({ id: account }),
       upcoming: async (): Promise<UpcomingMeetings> => {
         reads.push(Date.now());
         return { calendar: "connected", complete: true, meetings };
       },
-      enabled: () => true,
+      enabled: () => enabled,
       recordingSince: () => null,
       busy: () => false,
-      present: (offer) => {
+      present: (offer, done) => {
         shown.push(offer);
+        answers.push(done);
         return { close() {} };
       },
       join: () => {},
@@ -902,6 +907,14 @@ describe("when the reminder shows", () => {
       subject,
       reads,
       shown,
+      /** The person answers the latest card. */
+      answer: (outcome: MeetingPromptOutcome) => answers.at(-1)!(outcome),
+      setAccount: (id: string) => {
+        account = id;
+      },
+      setEnabled: (on: boolean) => {
+        enabled = on;
+      },
       /** Move the clock forward by `ms`, running the timers due on the way. */
       advance: async (ms: number) => {
         for (let index = 0; index < 5; index += 1) await Promise.resolve();
@@ -943,6 +956,76 @@ describe("when the reminder shows", () => {
       expect(run.shown).toHaveLength(1);
     } finally {
       run.done();
+    }
+  });
+
+  test("stopped, turned off or another account before the due moment: no card", async () => {
+    const from = START - 2 * MINUTE - 7_000;
+    const stopped = timed(from);
+    try {
+      await stopped.advance(90_000);
+      stopped.subject.stop();
+      await stopped.advance(MINUTE);
+      expect(stopped.shown).toHaveLength(0);
+    } finally {
+      stopped.done();
+    }
+    const off = timed(from);
+    try {
+      await off.advance(90_000);
+      off.setEnabled(false);
+      off.subject.tick();
+      await off.advance(MINUTE);
+      expect(off.shown).toHaveLength(0);
+    } finally {
+      off.done();
+    }
+    const switched = timed(from);
+    try {
+      await switched.advance(90_000);
+      switched.setAccount("account-b");
+      switched.subject.accountChanged();
+      await switched.advance(6_999);
+      // The new account's calendar has the meeting too: offered for it, on time.
+      expect(switched.shown).toHaveLength(0);
+      await switched.advance(1);
+      expect(switched.shown.map((offer) => offer.accountId)).toEqual(["account-b"]);
+    } finally {
+      switched.done();
+    }
+  });
+
+  test("two meetings a few seconds apart: one card, and the next on time once it's answered", async () => {
+    const later = meeting({ id: "evt-later", title: "Later", startsAt: START + 5_000 });
+    const run = timed(START - 2 * MINUTE - 7_000, [meeting(), later]);
+    try {
+      await run.advance(97_000);
+      expect(run.shown.map((offer) => offer.meeting.id)).toEqual(["evt-sync"]);
+      await run.advance(5_000);
+      // Its card is up: the later one waits.
+      expect(run.shown).toHaveLength(1);
+      run.answer("dismissed");
+      // Due by then, it was offered with the first: Not now means not now.
+      await run.advance(REMINDER_TICK_MS);
+      expect(run.shown).toHaveLength(1);
+    } finally {
+      run.done();
+    }
+    // Answered at once, before the next is due: it shows on time, not at the next tick (22 s before).
+    const apart = meeting({ id: "evt-apart", title: "Apart", startsAt: START + 5_000 });
+    const next = timed(START - 2 * MINUTE - 7_000, [meeting(), apart]);
+    try {
+      await next.advance(97_000);
+      next.answer("dismissed");
+      await next.advance(4_999);
+      expect(next.shown).toHaveLength(1);
+      await next.advance(1);
+      expect(next.shown.map((offer) => offer.shownAt)).toEqual([
+        START - REMIND_BEFORE_MS,
+        START + 5_000 - REMIND_BEFORE_MS,
+      ]);
+    } finally {
+      next.done();
     }
   });
 
