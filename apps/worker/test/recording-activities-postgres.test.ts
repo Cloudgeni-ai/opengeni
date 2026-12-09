@@ -232,6 +232,7 @@ function activities(
   startMeetingSummary?: RecordingActivityOptions["startMeetingSummary"],
   settingsOverrides: Parameters<typeof testSettings>[0] = {},
   leaseCheckMilliseconds?: number,
+  extra: Partial<RecordingActivityOptions> = {},
 ) {
   const warnings: string[] = [];
   const services = async () =>
@@ -254,6 +255,7 @@ function activities(
       ...(now ? { now } : {}),
       ...(startMeetingSummary ? { startMeetingSummary } : {}),
       ...(leaseCheckMilliseconds ? { leaseCheckMilliseconds } : {}),
+      ...extra,
     }),
   };
 }
@@ -1657,6 +1659,146 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
       });
       expect(versions.map((version) => version.state)).not.toContain("failed");
     }
+  });
+
+  test("a meeting that arrives while the worker fetches its speaker models waits for them and keeps our speakers", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, {
+      providerId: "elevenlabs",
+      model: "scribe_v2",
+      options: { language: "en", diarizer: "ours" },
+    });
+    const provider = fakeProvider(async () => ({
+      languages: ["eng"],
+      audioMilliseconds: 2_000,
+      diarized: false,
+      words: [
+        {
+          text: "Hello",
+          startMilliseconds: 900,
+          endMilliseconds: 1_100,
+          speaker: null,
+          spaceBefore: false,
+        },
+      ],
+    }));
+    const ours: RecordingDiarizer = {
+      id: "test",
+      diarize: async () => ({
+        turns: [{ startMilliseconds: 800, endMilliseconds: 1_200, speaker: "S0" }],
+        voices: [],
+        voiceModel: "test-voices",
+      }),
+    };
+    // The control worker's fetch is under way: no models, so no diarizer yet.
+    let fetching = true;
+    let answer: "timeout" | "stopped" | "ready" = "timeout";
+    const waits: number[] = [];
+    const extra: Partial<RecordingActivityOptions> = {
+      diarizer: () => (fetching ? null : ours),
+      speakerModels: {
+        pending: () => fetching,
+        wait: async (signal, timeoutMs) => {
+          expect(signal.aborted).toBe(false);
+          waits.push(timeoutMs);
+          if (answer === "ready") fetching = false;
+          return answer;
+        },
+      },
+      speakerModelsWaitMilliseconds: 1_234,
+    };
+    const run = () =>
+      activities(
+        storage,
+        provider,
+        "key",
+        null,
+        null,
+        undefined,
+        undefined,
+        {},
+        undefined,
+        extra,
+      ).activities.transcribeRecordingVersion(recording.input);
+    const versionState = async () =>
+      (
+        await listRecordingTranscriptVersions(client!.db, {
+          ...recording.actor,
+          recordingId: recording.input.recordingId,
+        })
+      ).find((version) => version.id === recording.input.versionId)?.state;
+
+    // Still fetching past the wait: Temporal retries it, perhaps elsewhere.
+    await expect(run()).rejects.toMatchObject({
+      type: "speaker_models_unavailable",
+      nonRetryable: false,
+    });
+    expect(waits).toEqual([1_234]);
+    expect(await versionState()).not.toBe("failed");
+    // The worker stopped fetching (it is shutting down): an interruption.
+    answer = "stopped";
+    await expect(run()).rejects.toMatchObject({ type: "interrupted", nonRetryable: false });
+    expect(await versionState()).not.toBe("failed");
+    // The models arrive while it waits: it goes on with our speakers.
+    answer = "ready";
+    expect(await run()).toEqual({ outcome: "complete" });
+    expect(waits).toHaveLength(3);
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+      versionId: recording.input.versionId,
+    });
+    expect(page.version.diarization).toBe("ours");
+  });
+
+  test("a speaker scan keeps asking while the worker fetches its speaker models", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(
+      storage,
+      {
+        providerId: "elevenlabs",
+        model: "scribe_v2",
+        options: { language: "en", diarizer: "ours" },
+      },
+      ["microphone"],
+      [],
+      true,
+    );
+    const work = {
+      accountId: recording.input.accountId,
+      workspaceId: recording.input.workspaceId,
+      recordingId: recording.input.recordingId,
+      ownerSubjectId: recording.input.ownerSubjectId,
+    };
+    const scanner = (pending: boolean) =>
+      activities(
+        storage,
+        fakeProvider(async () => {
+          throw new Error("not transcribed here");
+        }),
+        "key",
+        null,
+        null,
+        undefined,
+        undefined,
+        {},
+        undefined,
+        {
+          speakerModels: {
+            pending: () => pending,
+            wait: async () => "ready",
+          },
+        },
+      ).activities;
+    // No models yet, but they are on their way: scan again later.
+    expect(await scanner(true).scanRecordingSpeakers(work)).toEqual({ again: true });
+    // Without models and without a fetch, there is nothing to scan with.
+    expect(await scanner(false).scanRecordingSpeakers(work)).toEqual({ again: false });
+    // Once the meeting ends, scanning stops even while the fetch goes on.
+    await recording.finalize();
+    expect(await scanner(true).scanRecordingSpeakers(work)).toEqual({ again: false });
   });
 
   test("a retry asks the provider afresh, under a request identity no attempt used", async () => {

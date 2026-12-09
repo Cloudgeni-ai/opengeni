@@ -150,6 +150,11 @@ import {
   recordingSpeakersConfig,
   RecordingSpeakersError,
 } from "./recording-speakers";
+import {
+  speakerModelsPending,
+  type SpeakerModelsWait,
+  waitForSpeakerModels,
+} from "../speaker-models/provision";
 import { errorMessage } from "@opengeni/contracts/values";
 
 /** One recording's work: a transcript version, or the recording's deletion. */
@@ -240,6 +245,16 @@ export type RecordingActivityOptions = {
   /** Our own diarizer; defaults to the configured CPU speaker models, if any. */
   diarizer?: (settings: Settings) => RecordingDiarizer | null;
   /**
+   * This worker's speaker models fetch, which meeting work waits for;
+   * defaults to the control worker's own (../speaker-models/provision).
+   */
+  speakerModels?: {
+    pending: () => boolean;
+    wait: (signal: AbortSignal, timeoutMs: number) => Promise<SpeakerModelsWait>;
+  };
+  /** How long one attempt waits for a pending speaker models fetch; defaults to ten minutes. */
+  speakerModelsWaitMilliseconds?: number;
+  /**
    * Places a text-only model's words on the audio; defaults to the
    * configured CPU aligner when the deployment aligns words.
    */
@@ -271,6 +286,11 @@ export type RecordingActivityOptions = {
 
 const SAVE_RETRY_DELAYS_MILLISECONDS = [1_000, 2_000, 4_000] as const;
 const LEASE_CHECK_MILLISECONDS = 15_000;
+/**
+ * A fetch takes seconds to a minute. Past this, the attempt gives the meeting
+ * back to Temporal, whose retry may land on a control worker that has them.
+ */
+const SPEAKER_MODELS_WAIT_MILLISECONDS = 10 * MINUTE_MILLISECONDS;
 
 /** The workspace's own key for the provider, else its organization's. */
 async function loadRecordingProviderApiKey(
@@ -823,6 +843,10 @@ export function createRecordingActivities(
   });
   const alignerFor = (settings: Settings): RecordingWordAligner | null =>
     options.aligner ? options.aligner(settings) : defaultAligner(settings);
+  const speakerModels = options.speakerModels ?? {
+    pending: speakerModelsPending,
+    wait: waitForSpeakerModels,
+  };
   let defaultDictation: {
     settings: Settings;
     service: TranscriptionService;
@@ -1242,6 +1266,7 @@ export function createRecordingActivities(
         if (job.recording.purpose === "dictation") {
           return await transcribeDictation(objectStorage, job);
         }
+        await waitForOurSpeakerModels();
         const deployment = deploymentFor(settings, db);
         const found = findRecordingTranscriptionModel(
           deployment.registry,
@@ -2054,6 +2079,46 @@ export function createRecordingActivities(
     }
 
     /**
+     * A control worker started without a baked copy of the speaker models
+     * fetches them first. A meeting that arrives meanwhile waits for them:
+     * without them its speakers would come only from the model, and a
+     * text-only model's words could not be placed at all. Past the wait the
+     * attempt is retried, perhaps on a worker that has them.
+     */
+    async function waitForOurSpeakerModels(): Promise<void> {
+      if (!speakerModels.pending()) return;
+      const waitStartedAt = Date.now();
+      const ids = {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        versionId: input.versionId,
+      };
+      observability.info("waiting for this worker's speaker models before transcribing", ids);
+      const waited = await withHeartbeat(() =>
+        speakerModels.wait(
+          jobSignal(),
+          options.speakerModelsWaitMilliseconds ?? SPEAKER_MODELS_WAIT_MILLISECONDS,
+        ),
+      );
+      observability.info("finished waiting for this worker's speaker models", {
+        ...ids,
+        outcome: waited,
+        waitedMs: Date.now() - waitStartedAt,
+      });
+      if (waited === "ready") return;
+      if (waited === "stopped") {
+        throw new RecordingSpeakersError(
+          "the worker stopped before its speaker models arrived",
+          true,
+        );
+      }
+      throw ApplicationFailure.retryable(
+        "This worker is still fetching its speaker models",
+        "speaker_models_unavailable",
+      );
+    }
+
+    /**
      * Saves a transcript that is already charged. A brief database error
      * is retried here, since repeating the save is safe (it is guarded by the
      * version's state and owner): a Temporal retry past the budget would fail
@@ -2298,12 +2363,14 @@ export function createRecordingActivities(
    * Each audio track's windows so far are kept beside its audio, and the
    * next scan and the final transcript reuse them. `again` is false once
    * there is nothing more to do: the meeting ended, it never uses our
-   * diarizer, or no audio has arrived for a long while.
+   * diarizer, or no audio has arrived for a long while. While this worker
+   * is still fetching the speaker models it scans nothing but asks again.
    */
   async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
     const { db, objectStorage, settings, observability } = await services();
     const diarizer = diarizerFor(settings);
-    if (!objectStorage || !diarizer?.scan) return { again: false };
+    const fetching = !diarizer && speakerModels.pending();
+    if (!objectStorage || (!diarizer?.scan && !fetching)) return { again: false };
     const actor = { workspaceId: input.workspaceId, subjectId: input.ownerSubjectId };
     const recording = await getRecording(db, { ...actor, recordingId: input.recordingId }).catch(
       (error: unknown) => {
@@ -2314,6 +2381,7 @@ export function createRecordingActivities(
     if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
       return { again: false };
     }
+    if (!diarizer?.scan) return { again: true };
     const signal = cancellation();
     let lastArrival = 0;
     for (const track of recording.tracks) {

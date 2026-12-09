@@ -3,10 +3,23 @@
 // file against its pinned sha256 and size. Files are written into a private
 // staging directory that is renamed into place only once all of them
 // verified, so a present `<root>/<digest hex>` is always complete.
+// Copies of other digests that no worker has started with for a day are
+// removed, so a cache that outlives its pods doesn't keep every old release's.
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, open, readdir, rename, rm, stat } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readdir,
+  rename,
+  rm,
+  stat,
+  utimes,
+} from "node:fs/promises";
 import { join } from "node:path";
 import {
   OCI_MANIFEST_MEDIA_TYPE,
@@ -49,9 +62,21 @@ export type FetchSpeakerModelsOptions = {
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 5;
 const STALE_PARTIAL_MS = 60 * 60 * 1_000;
+/**
+ * Another digest's copy is removed once no worker has started with it for
+ * this long: longer than any rollout, so a shared cache never loses a copy an
+ * older pod still uses.
+ */
+const UNUSED_COPY_MS = 24 * 60 * 60 * 1_000;
 
 /** The verified models directory for `reference`, downloading it when absent. */
 export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Promise<string> {
+  const dir = await fetchOrReuse(options);
+  await keepOnlyInUse(options.cacheRoot, dir);
+  return dir;
+}
+
+async function fetchOrReuse(options: FetchSpeakerModelsOptions): Promise<string> {
   const files = options.files ?? SPEAKER_MODEL_FILES;
   const reference = parseOciDigestReference(options.reference);
   const finalDir = join(options.cacheRoot, reference.digest.slice("sha256:".length));
@@ -92,6 +117,24 @@ export async function fetchSpeakerModels(options: FetchSpeakerModelsOptions): Pr
     await rm(staging, { recursive: true, force: true });
   }
   return finalDir;
+}
+
+/**
+ * Mark `dir` as in use now, and remove other digests' copies unused for
+ * UNUSED_COPY_MS. Best effort: the models are in place whatever happens here.
+ */
+async function keepOnlyInUse(root: string, dir: string): Promise<void> {
+  const now = new Date();
+  await utimes(dir, now, now).catch(() => undefined);
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    const path = join(root, entry.name);
+    if (!entry.isDirectory() || path === dir || !/^[0-9a-f]{64}$/.test(entry.name)) continue;
+    const info = await stat(path).catch(() => null);
+    if (info && now.getTime() - info.mtimeMs > UNUSED_COPY_MS) {
+      await rm(path, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
 }
 
 /**

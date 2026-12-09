@@ -1,9 +1,10 @@
 // Where this worker's speaker models come from. The image's baked copy wins
 // whenever it is complete. A control worker without one fetches the pinned
 // artifact in the background (./fetch.ts) and retries with backoff until it
-// succeeds; meanwhile recordings simply run without our speaker models, so a
-// registry outage never stops or crash-loops the worker. Turn workers never
-// fetch: they do not run recordings.
+// succeeds, so a registry outage never stops or crash-loops the worker.
+// Meanwhile a meeting transcript waits for the fetch (waitForSpeakerModels)
+// rather than losing its speakers or word timings. Turn workers never fetch:
+// they do not run recordings.
 
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +14,8 @@ import { parseOciDigestReference, SPEAKER_MODEL_FILES, type SpeakerModelFile } f
 import { type FetchLike, fetchSpeakerModels, SpeakerModelsChecksumError } from "./fetch";
 
 let fetchedModelsDir: string | null = null;
+/** Settles true once this process's fetch put the models in place, false when it stopped first. */
+let pendingFetch: Promise<boolean> | null = null;
 
 /** A fetched, verified copy for this process, or null. */
 export function fetchedSpeakerModelsDir(): string | null {
@@ -22,6 +25,46 @@ export function fetchedSpeakerModelsDir(): string | null {
 /** Test seam and the provisioner's publish step. */
 export function setFetchedSpeakerModelsDir(dir: string | null): void {
   fetchedModelsDir = dir;
+}
+
+/** Whether this worker is still fetching its speaker models. */
+export function speakerModelsPending(): boolean {
+  return pendingFetch !== null;
+}
+
+export type SpeakerModelsWait = "ready" | "timeout" | "stopped";
+
+/**
+ * Wait up to `timeoutMs` for this worker's fetch: `ready` at once when none is
+ * under way (the models are baked, already fetched, or not used here), and
+ * `stopped` when the worker stopped fetching first. Rejects with the signal's
+ * reason when `signal` aborts.
+ */
+export async function waitForSpeakerModels(
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<SpeakerModelsWait> {
+  const pending = pendingFetch;
+  if (!pending) return "ready";
+  signal.throwIfAborted();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      pending.then((ready): SpeakerModelsWait => (ready ? "ready" : "stopped")),
+      new Promise<SpeakerModelsWait>((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        timer.unref?.();
+      }),
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }
 
 /**
@@ -185,6 +228,14 @@ export function startSpeakerModelsProvisioner(
   }
   setSource("none");
   const controller = new AbortController();
+  let settle!: (ready: boolean) => void;
+  const pending = new Promise<boolean>((resolve) => {
+    settle = (ready) => {
+      if (pendingFetch === pending) pendingFetch = null;
+      resolve(ready);
+    };
+  });
+  pendingFetch = pending;
   const sleep = options.sleep ?? abortableSleep;
   const random = options.random ?? Math.random;
   const initialMs = options.initialBackoffMs ?? 5_000;
@@ -206,6 +257,7 @@ export function startSpeakerModelsProvisioner(
           ...(options.files ? { files: options.files } : {}),
         });
         setFetchedSpeakerModelsDir(dir);
+        settle(true);
         observability.incrementCounter({
           ...SPEAKER_MODELS_FETCHES_METRIC,
           labels: { outcome: "success" },
@@ -234,7 +286,7 @@ export function startSpeakerModelsProvisioner(
             ? speakerModelsBackoffMs(0, random, mismatchMaxMs, mismatchMaxMs)
             : speakerModelsBackoffMs(attempt, random, initialMs, maxMs);
         observability.warn(
-          "recording speaker models fetch failed; recordings run without our speaker models until it succeeds",
+          "recording speaker models fetch failed; meeting transcripts wait for it to succeed",
           {
             reference: plan.reference,
             outcome,
@@ -248,13 +300,17 @@ export function startSpeakerModelsProvisioner(
     }
   };
   // Never rejects: every failure is logged, counted and retried above.
-  const done = run().catch((error) => {
-    observability.warn("recording speaker models provisioner stopped", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  });
+  const done = run()
+    .catch((error) => {
+      observability.warn("recording speaker models provisioner stopped", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    })
+    // Settled already when the models arrived; otherwise nothing waits on a fetch that ended.
+    .finally(() => settle(false));
   const close = async () => {
     controller.abort();
+    settle(false);
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
       done,
