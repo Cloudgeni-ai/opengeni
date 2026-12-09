@@ -1210,7 +1210,7 @@ describe("Return on a phone's screen keyboard", () => {
       resize(fullHeight);
       mounted = await renderComponent(<ChatComposer composer={composer(spy)} />);
       const textarea = mounted.container.querySelector("textarea")!;
-      const press = async (key: string) => {
+      const pressKey = async (key: string) => {
         const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
         await act(async () => {
           textarea.dispatchEvent(event);
@@ -1221,12 +1221,12 @@ describe("Return on a phone's screen keyboard", () => {
       await act(async () => textarea.focus());
       // A split screen with a Bluetooth keyboard: shorter, and an arrow key.
       resize(fullHeight - 200);
-      await press("ArrowLeft");
-      expect(await press("Enter")).toBe(true);
+      await pressKey("ArrowLeft");
+      expect(await pressKey("Enter")).toBe(true);
       expect(spy.sends).toEqual(["send"]);
       // The keyboard is put away and the screen keyboard shrinks the page more.
       resize(fullHeight - 500);
-      expect(await press("Enter")).toBe(false);
+      expect(await pressKey("Enter")).toBe(false);
       expect(spy.sends).toEqual(["send"]);
     } finally {
       await mounted?.unmount();
