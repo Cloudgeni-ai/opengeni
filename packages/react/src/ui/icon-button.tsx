@@ -7,8 +7,9 @@ import { cn } from "../lib/cn";
 /**
  * An action whose icon says what it does (pencil to edit, plus to add,
  * download, trash to remove): no words beside it, its name in a tooltip and
- * its accessible label. `outline` is a page or section action, `ghost` a
- * row's. 44px on coarse pointers.
+ * its accessible label. Quiet by default: a small ghost icon with no box,
+ * muted until hovered; `outline` only where it must stand out. A 44px target
+ * on coarse pointers.
  */
 export const IconButton = /* @__PURE__ */ forwardRef<
   ComponentRef<typeof Button>,
@@ -17,7 +18,7 @@ export const IconButton = /* @__PURE__ */ forwardRef<
     label: string;
     variant?: "outline" | "ghost" | undefined;
   }
->(function IconButton({ label, variant = "outline", className, children, ...props }, ref) {
+>(function IconButton({ label, variant = "ghost", className, children, ...props }, ref) {
   const button = (
     <Button
       ref={ref}
@@ -27,7 +28,11 @@ export const IconButton = /* @__PURE__ */ forwardRef<
       aria-label={label}
       className={cn(
         "pointer-coarse:size-11",
-        variant === "outline" ? "rounded-[10px]" : "text-fg-muted hover:text-fg",
+        variant === "outline"
+          ? "rounded-[10px]"
+          : // The glyph, not its invisible box, lines up with the row's right
+            // edge, as text and switches do.
+            "-mr-2 text-fg-muted hover:text-fg pointer-coarse:-mr-3.5",
         className,
       )}
       {...props}

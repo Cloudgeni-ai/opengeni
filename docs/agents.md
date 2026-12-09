@@ -1170,11 +1170,14 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   are on Settings, and what it cost is in Insights > Usage, which groups and
   filters by **Agent** (see insights-raw-usage-api.md). The `readiness` and
   `worksWellWith` props of `AgentPage` are accepted and unused.
-- Agent pages use one look per action: an icon button with a tooltip and
-  an accessible label, no words beside the icon (`IconButton`,
-  `ui/icon-button.tsx`). Add automation and Add rule are a plus, Export a
-  download, Edit agent and editing a Memory entry a pencil, and removing a
-  trigger, Memory entry or repository a trash can.
+- Agent pages use one look per action: a small, quiet ghost icon (no box)
+  with a tooltip and an accessible label, no words beside the icon
+  (`IconButton`, `ui/icon-button.tsx`). Add automation and Add rule are a
+  plus, Export a download, Edit agent and editing a Memory entry a pencil,
+  and removing a trigger, Memory entry or repository a trash can. Inline
+  actions sit right of the title they act on, on the same line at every
+  width (`DetailPageHeader` `inlineActions`, `DetailSection`
+  `actionWidth="icon"`), never wrapped under a description.
 - Form: icon, name, what it helps with, Instructions, **Learn from
   chats** (a switch, on for a new agent), **Repositories** (shown when the
   workspace's GitHub shares any; see [Repositories](#repositories)), **Starts

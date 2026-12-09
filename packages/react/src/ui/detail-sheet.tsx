@@ -480,8 +480,10 @@ export interface DetailSectionProps {
   /**
    * `select`: the action is a select, 15rem beside the title and the full
    * width under it on a narrow section, like a setting row's select.
+   * `icon`: a small icon action that stays right of the title on its line at
+   * every width, with the description under the title only.
    */
-  actionWidth?: "auto" | "select" | undefined;
+  actionWidth?: "auto" | "select" | "icon" | undefined;
   children?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -514,11 +516,13 @@ export function DetailSection({
         // squeezing the description into a sliver beside it.
         <div
           className={cn(
-            "flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3",
+            actionWidth === "icon"
+              ? "grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3"
+              : "flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3",
             actionWidth === "select" && "@container/detail-section",
           )}
         >
-          <div className="min-w-0 grow basis-[min(100%,14rem)]">
+          <div className={cn("min-w-0", actionWidth !== "icon" && "grow basis-[min(100%,14rem)]")}>
             {title ? (
               <Heading
                 id={headingId}
@@ -542,6 +546,8 @@ export function DetailSection({
               className={cn(
                 "flex shrink-0 items-center gap-2",
                 actionWidth === "select" && "w-full *:w-full @[640px]/detail-section:w-60",
+                // Centred on the 24px title line, whatever the button's size.
+                actionWidth === "icon" && "-my-1 pointer-coarse:-my-2.5",
               )}
             >
               {action}

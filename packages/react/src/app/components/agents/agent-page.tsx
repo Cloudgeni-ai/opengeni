@@ -510,6 +510,7 @@ export function AgentPage({
   return (
     <DetailPage back={back}>
       <DetailPageHeader
+        inlineActions
         leading={
           <SessionAvatar
             avatar={agentAvatar(agent)}
@@ -611,6 +612,7 @@ export function AgentSettingsPage({
   return (
     <DetailPage back={{ ...back, label: agent.name }}>
       <DetailPageHeader
+        inlineActions
         title="Settings"
         meta={[agent.name]}
         actions={

@@ -12111,6 +12111,11 @@
       margin-block: calc(var(--spacing) * -2);
     }
   }
+:where(.og-root).pointer-coarse\:-my-2\.5,:where(.og-root) .pointer-coarse\:-my-2\.5 {
+    @media (pointer: coarse) {
+      margin-block: calc(var(--spacing) * -2.5);
+    }
+  }
 :where(.og-root).pointer-coarse\:-my-3,:where(.og-root) .pointer-coarse\:-my-3 {
     @media (pointer: coarse) {
       margin-block: calc(var(--spacing) * -3);

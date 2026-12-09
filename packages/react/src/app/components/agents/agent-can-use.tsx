@@ -430,6 +430,7 @@ export function AgentCanUse({
     <DetailSection
       title="Can use"
       description="Choose which connections ask first or are blocked in this agent's chats."
+      actionWidth="icon"
       action={
         canEdit && !adding ? (
           <IconButton
