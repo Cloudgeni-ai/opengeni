@@ -383,6 +383,7 @@ describe("fail-closed change impact", () => {
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1054,6 +1055,7 @@ describe("fail-closed change impact", () => {
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,

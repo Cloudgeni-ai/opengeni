@@ -224,8 +224,9 @@ A JSON array of additional providers. The built-in stays. Each entry has one
 (`openai` default). Set `wireProfile: "azure-openai"` with `api: "responses"`
 for a second Azure resource (Azure computer-call normalization). Provider `id`
 matches `[A-Za-z0-9_-]+` and must not collide with the built-in (`openai` /
-`azure`) or another registry provider. List every model; a bare model `id`
-already on the built-in allowlist keeps the built-in route.
+`azure`) or another registry provider. List every model. A model `id` that is
+also on the built-in allowlist is a boot error (`declared by both`), so give
+registry models a prefixed `id` such as `gateway/model`.
 
 Operator-writable `kind`:
 
@@ -249,6 +250,95 @@ digests; credential-like names are refused. Model fields, billing derivation,
 and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
+
+#### LiteLLM or another private gateway
+
+A registry provider's `baseUrl` can be a private address: an in-cluster
+Service name, an RFC 1918 or loopback address, over `http` or `https`. The
+operator sets it, so the private-target rule does not apply to it. Neither
+`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS` nor
+`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` is needed, and neither
+changes anything for a registry provider. Those settings decide whether a
+[custom endpoint connected in the console](#a-workspaces-own-openai-compatible-endpoint)
+may use `http` or a private address; with them off, the same gateway
+connected there is refused.
+
+For a LiteLLM proxy at `litellm.litellm.svc.cluster.local:4000` that serves
+the model names `gpt-4o` and `claude-sonnet`, set these on the API and both
+workers:
+
+```dotenv
+LITELLM_API_KEY="<a LiteLLM key>"
+OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
+# Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
+OPENGENI_OPENAI_MODEL=litellm/gpt-4o
+OPENGENI_OPENAI_ALLOWED_MODELS=litellm/gpt-4o,litellm/claude-sonnet
+```
+
+Knowledge indexing and tool search use a separate embedding model, which this
+provider entry does not cover. Without an OpenAI key, point it at the gateway
+too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`
+to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway
+key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and
+`OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway
+serves. Otherwise no embedder is available: Knowledge documents stay queued
+until one is configured, and tool search ranks by keywords only. To index
+Knowledge without an embedding endpoint, set
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local
+embedder makes no network calls and still indexes Knowledge, but it matches
+shared words rather than meaning, and tool search skips embedding-based ranking
+with it.
+
+With Helm, the JSON and the two model settings go under `config`, and
+`LITELLM_API_KEY` goes in the runtime Secret. When
+`networkPolicy.egress.enabled` is on, add an egress rule for the gateway.
+
+- `baseUrl` is the gateway's OpenAI-compatible root, normally ending in
+  `/v1`. The API and worker processes connect to it directly, with no address
+  check. Inside a container `localhost` is the container itself: the localhost
+  rerouting of console endpoints does not apply, so use the Service name or
+  the host's address.
+- `apiKeyEnv` names the environment variable that holds the gateway key. It
+  is sent as `Authorization: Bearer`. An unset variable is a boot error. A
+  gateway that takes no key is `"kind": "anonymous"` (then no `apiKeyEnv`,
+  `defaultHeaders` or `defaultQuery`), and no `Authorization` header is sent.
+- `api` is `chat` (the default, `POST {baseUrl}/chat/completions`) or
+  `responses` (`POST {baseUrl}/responses`, over HTTP: the Responses WebSocket
+  transport is used only for OpenAI and Azure OpenAI hosts). A turn's
+  requests are streamed. Use `chat` unless every model behind the gateway
+  supports Responses.
+- A model's `id` is what Opengeni lists and stores; `upstreamModelId` is the
+  name the gateway knows (LiteLLM's `model_name`), and defaults to `id`.
+  Opengeni does not read the gateway's `/models`.
+- `defaultHeaders` are added to every request (a team or tag header, for
+  example). `Authorization` cannot be set there.
+- A stalled response stream fails the model call after
+  `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` with only keepalives
+  (default ten). `streamIdleTimeoutMs` and `streamProgressTimeoutMs` on the
+  provider override them for that provider.
+- The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
+  up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the
+  gateway already retries or falls back.
+- A registry model takes text input, calls function tools, and has no
+  reasoning levels or hosted web search unless it declares them
+  (`reasoningEffort`, `capabilities`).
+- With Stripe billing or managed usage limits, each gateway model needs a
+  price in `OPENGENI_MODEL_PRICING_JSON` (a boot error otherwise). Without
+  them nothing more is needed.
+- For an organization with [EU-only inference](eu-only-inference.md) on,
+  declare the gateway's `residency`; an undeclared route is refused.
+
+Covered by `packages/runtime/test/private-gateway-registry-provider.test.ts`
+(a stub gateway on a private address, both private-target settings off and
+on) and, on demand, `packages/runtime/test/litellm-gateway.e2e.ts` (a real
+LiteLLM container, `bun test ./packages/runtime/test/litellm-gateway.e2e.ts`
+with Docker running). The LiteLLM run covers a streamed answer and a whole
+streamed tool loop on both APIs, with LiteLLM forwarding to a stub
+OpenAI-compatible upstream, and LiteLLM's own mock responses. It does not
+cover a real model provider behind LiteLLM (LiteLLM's translation to
+Anthropic, Bedrock or Vertex), reasoning, images, or a gateway behind a
+private certificate authority.
 
 ### Customer OpenAI and Azure OpenAI keys
 
