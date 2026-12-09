@@ -115,6 +115,20 @@ describe("first-party MCP receipt builder", () => {
       { offered: true },
     );
     expect(joined.warnings?.[0]).toContain("shares a standard-size box");
+    // A Free or unpaid organization is told it is its plan, whether or not
+    // the child shares a box.
+    const sharedGroup = "00000000-0000-4000-8000-000000000009";
+    for (const sandboxGroupId of [sessionCreateResult.session.sandboxGroupId, sharedGroup]) {
+      const plan = sessionCreateMutationReceipt(
+        { ...sessionCreateResult, session: { ...sessionCreateResult.session, sandboxGroupId } },
+        true,
+        null,
+        { offered: true, planAllows: false },
+      );
+      expect(plan.warnings).toEqual([
+        "A large sandbox is not available on this organization's plan; the child has the standard size.",
+      ]);
+    }
     expect(sessionCreateMutationReceipt(sessionCreateResult, true).facts).not.toHaveProperty(
       "sandboxSize",
     );

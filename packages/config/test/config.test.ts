@@ -48,7 +48,9 @@ import {
   computeGatewayConfigured,
   computeSettingsIssues,
   computeSandboxShape,
+  computeSandboxFallbackShape,
   sandboxSizeOffered,
+  sandboxShapeWarmRateFactor,
   sandboxSizeWarmRateFactor,
   settingsForSandboxSize,
   resolveStreamTokenSecret,
@@ -3514,8 +3516,8 @@ describe("backend-gated sandbox required-credential validation", () => {
       vcpus: 8,
       memoryMib: 16_384,
       memoryRequestMib: 8192,
-      // Unset large knobs keep the standard value.
-      cpuRequestMillis: 64,
+      // An unset request scales with the box: twice the processors, twice the CPU request.
+      cpuRequestMillis: 128,
     });
     // A Free or unpaid organization's box is never large.
     expect(
@@ -3546,6 +3548,80 @@ describe("backend-gated sandbox required-credential validation", () => {
         () => getSettings(),
       ),
     ).toThrow("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed");
+  });
+
+  test("a large box books what it uses, falls back with its disk, and is priced from its own shape", () => {
+    const ready = {
+      OPENGENI_SANDBOX_BACKEND: "compute",
+      OPENGENI_COMPUTE_API_URL: "http://compute.test:8080",
+      OPENGENI_COMPUTE_API_KEY: "k",
+      OPENGENI_COMPUTE_LINK_URL: "wss://opengeni.test/v1/compute/agent-link",
+      OPENGENI_SELFHOSTED_RELAY_URL: "wss://relay.opengeni.test",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_COMPUTE_VCPUS: "4",
+      OPENGENI_COMPUTE_MEMORY_MIB: "8192",
+      OPENGENI_COMPUTE_MEMORY_REQUEST_MIB: "4096",
+      OPENGENI_COMPUTE_CPU_REQUEST_MILLIS: "64",
+    };
+    // Only the large memory set: its requests scale by the memory and
+    // processor ratios instead of booking the standard request.
+    const memoryOnly = withEnv({ ...ready, OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384" }, () =>
+      getSettings(),
+    );
+    expect(memoryOnly.computeLargeMaxPerOrganization).toBe(3);
+    expect(computeSandboxShape(memoryOnly, "large")).toEqual({
+      size: "large",
+      vcpus: 4,
+      memoryMib: 16_384,
+      memoryRequestMib: 8192,
+      cpuRequestMillis: 64,
+    });
+    // The standard shape is untouched by any large setting.
+    expect(computeSandboxShape(memoryOnly, "standard")).toEqual({
+      size: "standard",
+      vcpus: 4,
+      memoryMib: 8192,
+      memoryRequestMib: 4096,
+      cpuRequestMillis: 64,
+    });
+
+    // A fallback keeps a longer large disk, so a workspace saved from a large
+    // box still fits; otherwise it is exactly the standard shape.
+    const disk = withEnv(
+      {
+        ...ready,
+        OPENGENI_COMPUTE_DISK_MIB: "20480",
+        OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+        OPENGENI_COMPUTE_LARGE_DISK_MIB: "40960",
+      },
+      () => getSettings(),
+    );
+    expect(computeSandboxFallbackShape(disk)).toEqual({
+      ...computeSandboxShape(disk, "standard"),
+      diskMib: 40_960,
+    });
+    expect(computeSandboxFallbackShape(memoryOnly)).toEqual(
+      computeSandboxShape(memoryOnly, "standard"),
+    );
+
+    // Priced from the box's own shape: switching the large size off while a
+    // large box runs keeps its factor.
+    expect(sandboxShapeWarmRateFactor(memoryOnly, { vcpus: 8, memoryMib: 16_384 })).toBe(2);
+    const off = withEnv(ready, () => getSettings());
+    expect(sandboxSizeWarmRateFactor(off)).toBe(1);
+    expect(sandboxShapeWarmRateFactor(off, { vcpus: 8, memoryMib: 16_384 })).toBe(2);
+    expect(sandboxShapeWarmRateFactor(off, { vcpus: 4, memoryMib: 8192 })).toBe(1);
+
+    // A large size that is not bigger than the standard one is refused at boot.
+    for (const large of [
+      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "8192" },
+      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "4096", OPENGENI_COMPUTE_LARGE_VCPUS: "8" },
+      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384", OPENGENI_COMPUTE_LARGE_VCPUS: "2" },
+    ]) {
+      expect(() => withEnv({ ...ready, ...large }, () => getSettings())).toThrow(
+        "must be bigger than the standard one",
+      );
+    }
   });
 
   test("SANDBOX_REQUIRED_ENV + requiredSandboxEnvForBackend agree", () => {

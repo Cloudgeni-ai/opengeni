@@ -834,6 +834,24 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
     // A boxless session is never large.
     const boxless = await create(undefined, { sandboxSize: "large", sandboxBackend: "none" });
     expect(boxless.sandboxSize).toBeUndefined();
+
+    // A Free organization's boxes are never large: its sessions are created
+    // standard, and a child asking for large keeps sharing its creator's box.
+    const free = await freshWorkspace();
+    await admin`insert into organization_plans (account_id, plan_key, status)
+      values (${free.accountId}, 'free', 'active')`;
+    const freeCreate = (parent: string | undefined, request: Record<string, unknown>) =>
+      createSessionForRequest(
+        offered,
+        grant(free.accountId, free.workspaceId, parent),
+        free.workspaceId,
+        { initialMessage: "work", ...request },
+      );
+    const freeTop = await freeCreate(undefined, { sandboxSize: "large" });
+    expect(freeTop.sandboxSize).toBeUndefined();
+    const freeChild = await freeCreate(freeTop.id, { sandboxSize: "large" });
+    expect(freeChild.sandboxGroupId).toBe(freeTop.sandboxGroupId);
+    expect(freeChild.sandboxSize).toBeUndefined();
   }, 60_000);
 
   test("{groupId} explicit join (I13/OD-S5) ⇒ same group as the sibling", async () => {

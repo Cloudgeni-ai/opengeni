@@ -17,7 +17,7 @@ import {
   getSandboxRecoveryDiscontinuity,
   readSandboxReducedSave,
   readUnseenSandboxStop,
-  warmSandboxSizeForGroup,
+  claimSandboxSizeFallbackNote,
   getHumanInputResumeForEvent,
   getSessionHumanInputRequest,
   getWorkspace,
@@ -764,15 +764,18 @@ export async function runTurnStreamAttempt(
             )
           : null;
       // A chat that asked for a large sandbox but whose box is standard (the
-      // large size was unavailable when the box was created) is told so while
-      // that box lasts. Optional: never fails a turn.
+      // large size was unavailable when the box was created) is told so once
+      // per box; not while it works on a Connected Machine. Optional: never
+      // fails a turn.
       const sandboxSizeRead =
-        largeSandboxGroupId !== undefined && turn.source !== "compaction"
-          ? warmSandboxSizeForGroup(db, {
+        largeSandboxGroupId !== undefined &&
+        turn.source !== "compaction" &&
+        activeSandboxBackend !== "selfhosted"
+          ? claimSandboxSizeFallbackNote(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
               sandboxGroupId: largeSandboxGroupId,
-            }).catch(() => null)
+            }).catch(() => false)
           : null;
       const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
       const reducedSave = await reducedSaveRead;
@@ -780,9 +783,7 @@ export async function runTurnStreamAttempt(
       const unseenStop = unseenStopRead ? await unseenStopRead : null;
       const sandboxStopNote = unseenStop ? unseenSandboxStopNote(unseenStop) : undefined;
       const sandboxSizeNote =
-        (sandboxSizeRead ? await sandboxSizeRead : null) === "standard"
-          ? STANDARD_SIZE_SANDBOX_NOTE
-          : undefined;
+        sandboxSizeRead && (await sandboxSizeRead) ? STANDARD_SIZE_SANDBOX_NOTE : undefined;
       const prepared = await turnInput(db, runtime, agent, trigger, {
         turnId: activeTurnId,
         fileAuthority: {

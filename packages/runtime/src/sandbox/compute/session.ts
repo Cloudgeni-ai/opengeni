@@ -119,6 +119,9 @@ export interface ComputeSessionState {
   /** Set when the sandbox was created at the large shape. A box keeps the
    * size it was created with; absent means standard. */
   sandboxSize?: "large";
+  /** A large box's processors and memory as created, which its warm time is
+   * priced from (sandboxShapeWarmRateFactor), whatever the settings say later. */
+  sandboxShape?: { vcpus: number; memoryMib: number };
 }
 
 /** The live `state` a compute session exposes: the agent session's slice
@@ -1411,6 +1414,18 @@ export function computeSandboxSizeOf(state: unknown): "standard" | "large" {
     : "standard";
 }
 
+/** A large compute box's processors and memory as created, from its live or
+ * persisted state; null for a standard box or a state that predates them. */
+export function computeSandboxShapeOf(state: unknown): { vcpus: number; memoryMib: number } | null {
+  if (computeSandboxSizeOf(state) !== "large") return null;
+  const shape = (state as { sandboxShape?: unknown }).sandboxShape;
+  if (shape === null || typeof shape !== "object") return null;
+  const { vcpus, memoryMib } = shape as { vcpus?: unknown; memoryMib?: unknown };
+  return typeof vcpus === "number" && vcpus > 0 && typeof memoryMib === "number" && memoryMib > 0
+    ? { vcpus, memoryMib }
+    : null;
+}
+
 export interface ComputeSandboxClientOptions {
   control: ComputeControlClient;
   /** Resolved lazily: the registry builds clients before the host installs it. */
@@ -1433,7 +1448,8 @@ export interface ComputeSandboxClientOptions {
   diskMib?: number;
   /** Set when the shape above is the large size a session asked for: the
    * standard shape a create falls back to when the control service refuses
-   * the large one or has no host with room for it. */
+   * the large one or has no host with room for it (with the large disk when
+   * that is longer: computeSandboxFallbackShape). */
   standardShape?: ComputeCreateShape;
   /** Start the agent with its own virtual desktop (the desktop image). */
   desktop: boolean;
@@ -1537,7 +1553,12 @@ export class ComputeSandboxClient {
       environment,
       workspacePersistence: "tar",
       workspaceReady: false,
-      ...(large ? { sandboxSize: "large" as const } : {}),
+      ...(large
+        ? {
+            sandboxSize: "large" as const,
+            sandboxShape: { vcpus: this.options.vcpus, memoryMib: this.options.memoryMib },
+          }
+        : {}),
       agentId: enrollmentId,
       instanceId: view.id,
     };
@@ -1717,6 +1738,9 @@ export class ComputeSandboxClient {
       workspacePersistence: "tar",
       workspaceReady: state.workspaceReady,
       ...(state.sandboxSize === "large" ? { sandboxSize: "large" } : {}),
+      ...(state.sandboxSize === "large" && state.sandboxShape
+        ? { sandboxShape: { ...state.sandboxShape } }
+        : {}),
     };
   }
 
@@ -1760,6 +1784,7 @@ export class ComputeSandboxClient {
       workspacePersistence: "tar",
       workspaceReady: value.workspaceReady === true,
       ...(value.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
+      ...(computeSandboxShapeOf(value) ? { sandboxShape: computeSandboxShapeOf(value)! } : {}),
     };
   }
 }

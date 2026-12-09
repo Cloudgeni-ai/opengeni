@@ -2257,15 +2257,19 @@ const SettingsSchema = z.object({
   computeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
   // The large size a session may ask for (`sandboxSize: "large"`), for heavy
   // work such as a full typecheck or database test suites. Offered only when
-  // OPENGENI_COMPUTE_LARGE_MEMORY_MIB is set; each other unset knob keeps its
-  // standard value above (a request never above its ceiling). Only sessions
-  // that ask get it, and their warm time is charged at the standard rate
-  // times how much larger it is (sandboxSizeWarmRateFactor).
+  // OPENGENI_COMPUTE_LARGE_MEMORY_MIB is set; an unset vCPU count or disk
+  // keeps its standard value, and an unset request scales the standard one by
+  // how much larger the box is (computeSandboxShape). Only sessions that ask
+  // get it, and their warm time counts as that many standard boxes
+  // (sandboxShapeWarmRateFactor).
   computeLargeVcpus: z.coerce.number().int().min(1).max(64).optional(),
   computeLargeMemoryMib: z.coerce.number().int().min(512).max(262_144).optional(),
   computeLargeMemoryRequestMib: z.coerce.number().int().min(128).max(262_144).optional(),
   computeLargeCpuRequestMillis: z.coerce.number().int().min(10).max(64_000).optional(),
   computeLargeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // How many large boxes one organization may run at once; a large request
+  // past it gets the standard size. 0 gives no organization a large box.
+  computeLargeMaxPerOrganization: z.coerce.number().int().min(0).max(1_000).default(3),
   // The agent gateway's public WebSocket URL (wss://). Compute hosts dial it,
   // and it is the exact audience of their host tokens and sandbox tickets, so
   // it must equal the URL the control service is configured with for Opengeni's team.
@@ -7629,6 +7633,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     computeLargeMemoryRequestMib: optional("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB"),
     computeLargeCpuRequestMillis: optional("OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS"),
     computeLargeDiskMib: optional("OPENGENI_COMPUTE_LARGE_DISK_MIB"),
+    computeLargeMaxPerOrganization: optional("OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION"),
     computeLinkUrl: optional("OPENGENI_COMPUTE_LINK_URL"),
     computeAgentReadyTimeoutMs: optional("OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS"),
     sandboxOwnershipEnabled: optional("OPENGENI_SANDBOX_OWNERSHIP_ENABLED"),
@@ -15074,9 +15079,11 @@ export function sandboxSizeOffered(
 }
 
 /** The compute shape for `size` (default: the settings' own). The large shape
- * takes each unset OPENGENI_COMPUTE_LARGE_* knob from the standard one, never
- * a request above its ceiling. A Free or unpaid organization's box, and any
- * box where the large size is not offered, gets the standard shape. */
+ * takes an unset vCPU count or disk from the standard one, and scales an unset
+ * request by how much larger it is (memory by the memory ratio, CPU by the
+ * vCPU ratio), so a large box books what it uses; never a request above its
+ * ceiling. A Free or unpaid organization's box, and any box where the large
+ * size is not offered, gets the standard shape. */
 export function computeSandboxShape(
   settings: ComputeShapeSettings,
   size: Settings["sandboxSize"] = settings.sandboxSize,
@@ -15089,11 +15096,15 @@ export function computeSandboxShape(
     ? (settings.computeLargeVcpus ?? settings.computeVcpus)
     : settings.computeVcpus;
   const memoryMib = large ? settings.computeLargeMemoryMib! : settings.computeMemoryMib;
+  const scaled = (request: number | undefined, ratio: number) =>
+    request === undefined ? undefined : Math.round(request * ratio);
   const memoryRequestMib = large
-    ? (settings.computeLargeMemoryRequestMib ?? settings.computeMemoryRequestMib)
+    ? (settings.computeLargeMemoryRequestMib ??
+      scaled(settings.computeMemoryRequestMib, memoryMib / settings.computeMemoryMib))
     : settings.computeMemoryRequestMib;
   const cpuRequestMillis = large
-    ? (settings.computeLargeCpuRequestMillis ?? settings.computeCpuRequestMillis)
+    ? (settings.computeLargeCpuRequestMillis ??
+      scaled(settings.computeCpuRequestMillis, vcpus / settings.computeVcpus))
     : settings.computeCpuRequestMillis;
   const diskMib = large
     ? (settings.computeLargeDiskMib ?? settings.computeDiskMib)
@@ -15121,14 +15132,35 @@ export function settingsForSandboxSize<T extends Pick<Settings, "sandboxSize">>(
   return settings.sandboxSize === sandboxSize ? settings : { ...settings, sandboxSize };
 }
 
-/** How many standard boxes a large compute box counts as: the larger of its
- * processor and memory ratios to the standard shape, never below 1. A large
- * box's warm time is charged at the backend's warm rate times this. */
-export function sandboxSizeWarmRateFactor(settings: ComputeShapeSettings): number {
+/** The standard shape a large create falls back to when the control service
+ * refuses or cannot place the large one. It keeps the large disk when that is
+ * longer, so a workspace saved from a large box still fits. */
+export function computeSandboxFallbackShape(settings: ComputeShapeSettings): ComputeSandboxShape {
   const standard = computeSandboxShape(settings, "standard");
+  const large = computeSandboxShape(settings, "large");
+  return large.diskMib !== undefined &&
+    (standard.diskMib === undefined || large.diskMib > standard.diskMib)
+    ? { ...standard, diskMib: large.diskMib }
+    : standard;
+}
+
+/** How many standard boxes a compute box of `shape` counts as: the larger of
+ * its processor and memory ratios to the standard shape, never below 1. A
+ * box's warm time is metered and priced as that many standard boxes. */
+export function sandboxShapeWarmRateFactor(
+  settings: ComputeShapeSettings,
+  shape: { vcpus: number; memoryMib: number },
+): number {
+  const standard = computeSandboxShape(settings, "standard");
+  const factor = Math.max(1, shape.vcpus / standard.vcpus, shape.memoryMib / standard.memoryMib);
+  return Number.isFinite(factor) ? factor : 1;
+}
+
+/** sandboxShapeWarmRateFactor of the configured large shape (1 when the large
+ * size is not offered). */
+export function sandboxSizeWarmRateFactor(settings: ComputeShapeSettings): number {
   const large = computeSandboxShape({ ...settings, sandboxResourceClass: "standard" }, "large");
-  if (large.size !== "large") return 1;
-  return Math.max(1, large.vcpus / standard.vcpus, large.memoryMib / standard.memoryMib);
+  return large.size === "large" ? sandboxShapeWarmRateFactor(settings, large) : 1;
 }
 
 /**
@@ -16861,6 +16893,17 @@ export function computeSettingsIssues(settings: Settings): string[] {
   ) {
     issues.push(
       "OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_LARGE_VCPUS * 1000",
+    );
+  }
+  if (
+    settings.computeLargeMemoryMib !== undefined &&
+    (settings.computeLargeMemoryMib < settings.computeMemoryMib ||
+      (settings.computeLargeVcpus ?? settings.computeVcpus) < settings.computeVcpus ||
+      (settings.computeLargeMemoryMib === settings.computeMemoryMib &&
+        (settings.computeLargeVcpus ?? settings.computeVcpus) === settings.computeVcpus))
+  ) {
+    issues.push(
+      "the large size (OPENGENI_COMPUTE_LARGE_MEMORY_MIB, OPENGENI_COMPUTE_LARGE_VCPUS) must be bigger than the standard one",
     );
   }
   return issues;

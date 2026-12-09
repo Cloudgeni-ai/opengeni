@@ -324,6 +324,7 @@ import {
 } from "@opengeni/core";
 import {
   recordWorkspaceUsage,
+  organizationPlanAllowsLargeSandbox,
   requireLimit,
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
@@ -1308,7 +1309,7 @@ function buildSessionCreateToolInput(
               .literal("large")
               .optional()
               .describe(
-                "A larger sandbox (more memory and processors) for heavy work such as a full typecheck or database test suites, at a higher cost. Omit to share the creator's box.",
+                "A larger sandbox (more memory and processors) for heavy work such as a full typecheck or database test suites, at a higher cost. Omit to keep the standard size or share the creator's box.",
               ),
           }
         : {}),
@@ -7567,13 +7568,28 @@ function registerWorkspaceOrchestrationTools(
               ...(organizationAuthority ? { organizationAuthority } : {}),
             },
           );
+          // Why a child that asked for a large sandbox did not get one.
+          const largeOffered =
+            "sandboxSize" in request &&
+            request.sandboxSize === "large" &&
+            result.session.sandboxSize !== "large"
+              ? largeSandboxOfferedFor(deps.settings, request.sandboxBackend)
+              : null;
           return json(
             sessionCreateMutationReceipt(
               result,
               Boolean(request.idempotencyKey),
               chatUrlFor(result.session.id),
               "sandboxSize" in request && request.sandboxSize === "large"
-                ? { offered: largeSandboxOfferedFor(deps.settings, request.sandboxBackend) }
+                ? {
+                    offered: largeOffered ?? true,
+                    planAllows: largeOffered
+                      ? await organizationPlanAllowsLargeSandbox(deps.db, deps.settings, {
+                          accountId: grant.accountId,
+                          workspaceId: grant.workspaceId,
+                        })
+                      : true,
+                  }
                 : undefined,
             ),
           );

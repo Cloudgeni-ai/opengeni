@@ -32,6 +32,7 @@ import {
   sandboxLifecycleTransitionWaitMs,
   settingsForSandboxPlanTier,
   settingsForSandboxSize,
+  sandboxSizeOffered,
   sandboxWarmRateMicrosPerSecond,
   type Settings,
 } from "@opengeni/config";
@@ -48,6 +49,7 @@ import {
   failSandboxRematerialization,
   failWarmingToCold,
   beginModalProviderCreate,
+  countOrganizationLargeComputeBoxes,
   getSandboxSessionEnvelope,
   heartbeatLeaseHolderStatus,
   markSandboxRestoreVerifying,
@@ -214,6 +216,30 @@ function bindComputeTurn(
 ): EstablishedSandboxSession {
   if (!turn || !(established.session instanceof ComputeSandboxSession)) return established;
   return { ...established, session: established.session.bindTurn(turn) as never };
+}
+
+/** The size a new box is made at: a large request keeps the large size only
+ * while its organization runs fewer large compute boxes than
+ * OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION, so one organization cannot fill
+ * the fleet. Past the cap, or when the count cannot be read, the box is
+ * standard and the chat is told so (claimSandboxSizeFallbackNote); never an
+ * error. The cap is soft: two creates at once may both pass it. */
+export async function sandboxSizeWithinOrganizationCap(
+  db: Database,
+  settings: Pick<Settings, "computeLargeMemoryMib" | "computeLargeMaxPerOrganization">,
+  ids: Pick<ResumeBoxIds, "accountId" | "backend" | "sandboxSize">,
+  countLargeBoxes: typeof countOrganizationLargeComputeBoxes = countOrganizationLargeComputeBoxes,
+): Promise<ResumeBoxIds["sandboxSize"]> {
+  if (ids.sandboxSize !== "large" || !sandboxSizeOffered(settings, ids.backend, "large")) {
+    return ids.sandboxSize;
+  }
+  if (settings.computeLargeMaxPerOrganization <= 0) return undefined;
+  try {
+    const running = await countLargeBoxes(db, { accountId: ids.accountId });
+    return running < settings.computeLargeMaxPerOrganization ? "large" : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export type ResumeBoxIds = {
@@ -1812,12 +1838,13 @@ async function resumeBoxForTurnOnce(
           ? (hydrateEnvelopeRaw as Record<string, unknown>)
           : null;
       // A Free or unpaid organization's box gets the unpaid resource ceilings;
-      // a session that asked for the large size gets it where it is offered.
+      // a session that asked for the large size gets it where it is offered
+      // and its organization runs fewer large boxes than the cap.
       const boxSettings = settingsForSandboxSize(
         settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
           paidHistory: acquired.sandboxPaidHistory,
         }),
-        ids.sandboxSize,
+        await sandboxSizeWithinOrganizationCap(db, settings, ids),
       );
       const established = await establishSandboxSessionFromEnvelope(boxSettings, hydrateEnvelope, {
         sessionId: ids.sessionId,

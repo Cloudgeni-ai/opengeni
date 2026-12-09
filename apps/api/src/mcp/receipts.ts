@@ -209,8 +209,9 @@ export function sessionCreateMutationReceipt(
   // The new chat's canonical link, when the deployment has a web base URL.
   chatUrl: string | null = null,
   // Set when the caller asked for a large sandbox: whether this deployment
-  // offers one, to say why a standard-size child did not get it.
-  largeSandboxRequest?: { offered: boolean },
+  // offers one and the organization's plan allows it, to say why a
+  // standard-size child did not get it.
+  largeSandboxRequest?: { offered: boolean; planAllows?: boolean },
 ): McpMutationReceiptType {
   const usageRecordingFailed = result.usageRecording === "failed";
   const retryable = usageRecordingFailed && idempotencyKeyRequested;
@@ -225,9 +226,13 @@ export function sessionCreateMutationReceipt(
       : []),
     ...(largeSandboxRequest && !large
       ? [
-          largeSandboxRequest.offered && result.session.sandboxGroupId !== result.session.id
-            ? "The child shares a standard-size box, which keeps its size; pass sandbox 'new' with sandboxSize 'large' for a large one."
-            : "A large sandbox is not available here; the child has the standard size.",
+          !largeSandboxRequest.offered
+            ? "A large sandbox is not available here; the child has the standard size."
+            : largeSandboxRequest.planAllows === false
+              ? "A large sandbox is not available on this organization's plan; the child has the standard size."
+              : result.session.sandboxGroupId !== result.session.id
+                ? "The child shares a standard-size box, which keeps its size; pass sandbox 'new' with sandboxSize 'large' for a large one."
+                : "A large sandbox is not available here; the child has the standard size.",
         ]
       : []),
   ];

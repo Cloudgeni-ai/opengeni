@@ -34,6 +34,7 @@ import {
   deploymentSandboxBackend,
   hostSandboxBackendRefused,
   parseExposedPorts,
+  sandboxShapeWarmRateFactor,
   sandboxSizeWarmRateFactor,
 } from "@opengeni/config";
 export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
@@ -148,7 +149,11 @@ import { normalizeProtocolJsonValue } from "../protocol-json";
 import { sandboxCommandExitCode, sandboxCommandStillRunning } from "./command-result";
 import { parseExecBannerSessionId } from "./exec-banner";
 import type { ExposedPortEndpoint } from "./stream-port";
-import { computeSandboxSizeOf, type ComputeCreateIdentity } from "./compute/session";
+import {
+  computeSandboxShapeOf,
+  computeSandboxSizeOf,
+  type ComputeCreateIdentity,
+} from "./compute/session";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
 // Re-export the config-owned environment/port helpers from the leaf so the
@@ -1505,19 +1510,29 @@ export type EstablishedSandboxSession = {
 };
 
 /** The size of the box a spawner established, and how its warm time is
- * priced: a large compute box counts as `warmRateFactor` standard boxes.
- * Every other box, including a large request that fell back, is standard. */
+ * metered and priced: a large compute box counts as `warmRateFactor` standard
+ * boxes, from the shape it was created with (so it keeps its factor if the
+ * large size is switched off while it runs). Every other box, including a
+ * large request that fell back, is standard. */
 export function establishedSandboxSizeBilling(
-  settings: Parameters<typeof sandboxSizeWarmRateFactor>[0],
+  settings: Parameters<typeof sandboxShapeWarmRateFactor>[0],
   established: Pick<EstablishedSandboxSession, "backendId" | "sessionState" | "session">,
 ): { size: "standard" | "large"; warmRateFactor: number } {
-  const large =
-    established.backendId === "compute" &&
-    (computeSandboxSizeOf(established.sessionState) === "large" ||
-      computeSandboxSizeOf((established.session as { state?: unknown } | null)?.state) === "large");
-  return large
-    ? { size: "large", warmRateFactor: sandboxSizeWarmRateFactor(settings) }
-    : { size: "standard", warmRateFactor: 1 };
+  if (established.backendId !== "compute") return { size: "standard", warmRateFactor: 1 };
+  const states = [
+    established.sessionState,
+    (established.session as { state?: unknown } | null)?.state,
+  ];
+  if (!states.some((state) => computeSandboxSizeOf(state) === "large")) {
+    return { size: "standard", warmRateFactor: 1 };
+  }
+  const shape = states.map(computeSandboxShapeOf).find((found) => found !== null) ?? null;
+  return {
+    size: "large",
+    warmRateFactor: shape
+      ? sandboxShapeWarmRateFactor(settings, shape)
+      : sandboxSizeWarmRateFactor(settings),
+  };
 }
 
 /**

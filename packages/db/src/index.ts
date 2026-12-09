@@ -54136,6 +54136,15 @@ type SandboxWarmBillingSnapshot = {
   sandboxSize?: "large";
   /** The admitted standard rate a large box's rate was scaled from. */
   standardRateMicrosPerSecond?: number;
+  /** How many standard boxes a large box counts as. Its `sandbox.warm_seconds`
+   * are metered as that many standard-box seconds, so every box-time limit and
+   * report weighs it. */
+  warmRateFactor?: number;
+  /** Set once a spawner that knows sizes priced this snapshot for its box;
+   * absent on a box an older worker established. */
+  sizeRecorded?: true;
+  /** Set once a chat that asked for a large box was told its box is standard. */
+  sizeFallbackNoted?: true;
 };
 
 /** How big a box a spawner established, for its warm-billing snapshot. */
@@ -54158,6 +54167,7 @@ export function warmBillingForSandboxSize(
   const {
     sandboxSize: _size,
     standardRateMicrosPerSecond,
+    warmRateFactor: _factor,
     ...admitted
   } = value as Record<string, unknown>;
   const base =
@@ -54165,46 +54175,98 @@ export function warmBillingForSandboxSize(
       ? standardRateMicrosPerSecond
       : admitted.rateMicrosPerSecond;
   if (typeof base !== "number" || !Number.isFinite(base) || base < 0) return value;
-  if (size.size !== "large") return { ...admitted, rateMicrosPerSecond: base };
+  if (size.size !== "large") return { ...admitted, rateMicrosPerSecond: base, sizeRecorded: true };
   const factor =
     Number.isFinite(size.warmRateFactor) && size.warmRateFactor >= 1 ? size.warmRateFactor : 1;
   return {
     ...admitted,
     rateMicrosPerSecond: Math.round(base * factor),
     standardRateMicrosPerSecond: base,
+    warmRateFactor: factor,
     sandboxSize: "large",
+    sizeRecorded: true,
   };
 }
 
-/** The size of a group's warm box, from its warm-billing snapshot: "large"
- * only once a spawner established a large box. Null when the group has no
- * warm box or its box carries no snapshot. */
-export async function warmSandboxSizeForGroup(
+/** The metered quantity of `elapsedS` warm seconds of a box with `snapshot`:
+ * a large box's seconds count as its factor of standard-box seconds. */
+function warmSecondsQuantity(
+  elapsedS: number,
+  snapshot: SandboxWarmBillingSnapshot | null,
+): { quantity: number; factor: number } {
+  const factor =
+    snapshot?.sandboxSize === "large" &&
+    typeof snapshot.warmRateFactor === "number" &&
+    Number.isFinite(snapshot.warmRateFactor) &&
+    snapshot.warmRateFactor > 1
+      ? snapshot.warmRateFactor
+      : 1;
+  return { quantity: factor === 1 ? elapsedS : Math.round(elapsedS * factor), factor };
+}
+
+/** Whether to tell a chat that asked for a large box that its warm box is
+ * standard (the large size was unavailable when it was created): true once
+ * per box, the first time it is asked; false for a large box, a group with no
+ * warm box, and a box an older worker established without recording its size. */
+export async function claimSandboxSizeFallbackNote(
   db: Database,
   input: { accountId: string; workspaceId: string; sandboxGroupId: string },
-): Promise<"standard" | "large" | null> {
+): Promise<boolean> {
   return await withRlsContext(
     db,
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) => {
-      const rows = await (scopedDb as unknown as Database).execute<{
-        liveness: string;
-        billed: boolean;
-        size: string | null;
-      }>(sql`
-        select liveness,
-          coalesce(resume_state ? 'opengeniWarmBilling', false) as billed,
-          resume_state #>> '{opengeniWarmBilling,sandboxSize}' as size
-        from sandbox_leases
+      const rows = await (scopedDb as unknown as Database).execute<{ id: string }>(sql`
+        update sandbox_leases
+        set resume_state = jsonb_set(resume_state, '{opengeniWarmBilling,sizeFallbackNoted}', 'true'::jsonb)
         where workspace_id = ${input.workspaceId}
           and sandbox_group_id = ${input.sandboxGroupId}
-        limit 1
+          and liveness = 'warm'
+          and jsonb_typeof(resume_state -> 'opengeniWarmBilling') = 'object'
+          and resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+          and coalesce(resume_state #>> '{opengeniWarmBilling,sandboxSize}', '') <> 'large'
+          and not coalesce(resume_state -> 'opengeniWarmBilling' ? 'sizeFallbackNoted', false)
+        returning id
       `);
-      const row = rows[0];
-      if (!row || row.liveness !== "warm" || !row.billed) return null;
-      return row.size === "large" ? "large" : "standard";
+      return rows.length > 0;
     },
   );
+}
+
+/** How many large compute boxes `accountId`'s workspaces run: warm or
+ * warming leases whose box was established large, leaving out sleeping boxes
+ * no turn holds (they run nothing, as the running-box limits count). Leases
+ * are workspace-scoped, so each workspace is read in its own context. */
+export async function countOrganizationLargeComputeBoxes(
+  db: Database,
+  input: { accountId: string },
+): Promise<number> {
+  const workspaces = await withAccountRls(db, input.accountId, async (tx) =>
+    rawRows<{ id: string }>(
+      tx,
+      sql`select id from workspaces where account_id = ${input.accountId}::uuid order by id`,
+    ),
+  );
+  let total = 0;
+  for (const workspace of workspaces) {
+    total += await withRlsContext(
+      db,
+      { accountId: input.accountId, workspaceId: workspace.id },
+      async (scopedDb) => {
+        const [row] = await rawRows<{ boxes: string | number }>(
+          scopedDb as unknown as Database,
+          sql`select count(*) as boxes from sandbox_leases lease
+            where lease.workspace_id = ${workspace.id}
+              and lease.backend = 'compute'
+              and lease.liveness in ('warming', 'warm')
+              and lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
+              and not (lease.compute_asleep_since is not null and lease.turn_holders = 0)`,
+        );
+        return Number(row?.boxes ?? 0);
+      },
+    );
+  }
+  return total;
 }
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
@@ -79046,20 +79108,26 @@ export async function accrueWarmSeconds(
 
         // (1) The warm-seconds meter — GROUP+epoch+tick keyed, ON CONFLICT DO
         // NOTHING (the idempotency that makes a shared box one stream + a re-fire a
-        // no-op). sourceResourceId is keyed on (group, epoch).
+        // no-op). sourceResourceId is keyed on (group, epoch). A large box's
+        // seconds are metered as its factor of standard-box seconds, so the
+        // box-time limits, the workspace warm cap and Insights weigh it.
+        const metered = warmSecondsQuantity(elapsedS, snapshot);
         await tx.execute(sql`
         insert into usage_events
           (account_id, workspace_id, subject_id, event_type, quantity, unit,
            source_resource_type, source_resource_id, idempotency_key, initiator_context, occurred_at)
         values
           (${input.accountId}, ${input.workspaceId}, ${input.subjectId ?? null},
-           'sandbox.warm_seconds', ${elapsedS}, 'seconds',
+           'sandbox.warm_seconds', ${metered.quantity}, 'seconds',
            'sandbox_lease', ${`${input.sandboxGroupId}:${input.expectedEpoch}`},
            ${`usage:sandbox.warm_seconds:${input.sandboxGroupId}:${input.expectedEpoch}:${tick}`},
            ${JSON.stringify({
              ...(mode === "shadow" ? { warmCostShadowMicros: costMicros } : {}),
-             // A large box's seconds are told apart from standard ones.
-             ...(snapshot?.sandboxSize === "large" ? { sandboxSize: "large" } : {}),
+             // A large box's seconds are told apart from standard ones, with
+             // the wall-clock seconds its quantity was weighted from.
+             ...(snapshot?.sandboxSize === "large"
+               ? { sandboxSize: "large", boxFactor: metered.factor, wallSeconds: elapsedS }
+               : {}),
            })}::jsonb, now())
         on conflict (idempotency_key) do nothing
       `);

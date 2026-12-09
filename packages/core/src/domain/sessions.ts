@@ -64,6 +64,7 @@ import {
   type ProductUsageMetricsSink,
 } from "../product-usage-metrics";
 import { saveAgentLearningSettings } from "@opengeni/db";
+import { resolveSandboxPlanStandingInWorkspace } from "@opengeni/db";
 import { withSessionRlsActorContext } from "@opengeni/db";
 import { teamsOrganizationAgentIdFromSubject } from "@opengeni/db";
 import {
@@ -108,6 +109,7 @@ import {
   deploymentUnavailableFirstPartyMcpTools,
   sandboxBackendServed,
   sandboxSizeOffered,
+  sandboxResourceClassForPlanTier,
   unservedSandboxBackendMessage,
   resolveFirstPartyMcpToolPolicy,
   policyChargesCreditsForModel,
@@ -2931,6 +2933,28 @@ async function withSessionCreateUsageRecording(input: {
   return { ...input.createOutcome, usageRecording };
 }
 
+/** Whether an organization's plan lets its boxes be large: a Free or unpaid
+ * organization gets the unpaid resource class, whose boxes are always
+ * standard. A failed read counts as not allowed, so a create is never refused
+ * over it and the session is standard. */
+export async function organizationPlanAllowsLargeSandbox(
+  db: ApiRouteDeps["db"],
+  settings: Pick<Settings, "subscriptionPlansEnabled">,
+  input: { accountId: string; workspaceId: string },
+): Promise<boolean> {
+  try {
+    const standing = await resolveSandboxPlanStandingInWorkspace(db, input);
+    return (
+      sandboxResourceClassForPlanTier(standing.tier, {
+        paidHistory: standing.paidHistory,
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      }) !== "unpaid"
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function createSessionForRequestInFileScope(
   unresolvedDeps: ApiRouteDeps,
   grant: AccessGrant,
@@ -4350,10 +4374,20 @@ async function createSessionForRequestInFileScope(
   // The size of the box a shared spawn joins. A box keeps the size it was
   // created with, so every session of a group carries the group's size.
   let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
-  // Whether this deployment can give a session on `backend` the large size.
+  // A Free or unpaid organization's box is never large, so its sessions are
+  // created standard and never split a box over size. Read only when a large
+  // size is asked for where the deployment offers it.
+  const planAllowsLarge =
+    payload.sandboxSize === "large" && sandboxSizeOffered(settings, "compute", "large")
+      ? await organizationPlanAllowsLargeSandbox(db, settings, {
+          accountId: grant.accountId,
+          workspaceId,
+        })
+      : false;
+  // Whether this deployment can give this session on `backend` the large size.
   const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
     const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
-    return managed !== null && sandboxSizeOffered(settings, managed, "large");
+    return managed !== null && sandboxSizeOffered(settings, managed, "large") && planAllowsLarge;
   };
   let inheritedActiveTarget: {
     sandboxId: string;

@@ -2,6 +2,7 @@
 // running the Connected Machine agent. See docs/compute-backend.md.
 
 import {
+  computeSandboxFallbackShape,
   computeSandboxShape,
   computeSettingsIssues,
   type ComputeSandboxShape,
@@ -213,9 +214,9 @@ export const computeProvider: ProviderRegistration = {
     // desktop image when one is configured.
     const desktop = settings.sandboxDesktopEnabled === true;
     // A session that asked for the large size gets the large shape, falling
-    // back to the standard one when the control service cannot place it.
+    // back to the standard one (keeping a longer large disk) when the control
+    // service cannot place it.
     const shape = computeSandboxShape(settings);
-    const standard = computeSandboxShape(settings, "standard");
     return new ComputeSandboxClient({
       control: new ComputeControlClient({
         baseUrl: settings.computeApiUrl!,
@@ -228,7 +229,9 @@ export const computeProvider: ProviderRegistration = {
       ...(settings.computeTemplate ? { template: settings.computeTemplate } : {}),
       desktop,
       ...createShape(shape),
-      ...(shape.size === "large" ? { standardShape: createShape(standard) } : {}),
+      ...(shape.size === "large"
+        ? { standardShape: createShape(computeSandboxFallbackShape(settings)) }
+        : {}),
       readyTimeoutMs: settings.computeAgentReadyTimeoutMs,
       // The first request after idle takes the sandbox's wake: its host holds
       // the message for up to 120 s while the sandbox wakes and its agent
