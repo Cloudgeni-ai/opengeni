@@ -387,7 +387,7 @@ test("the agent page is a job card; its setup sections are one click away in Set
   // Settings, one click away.
   for (const text of [
     "People in Platform",
-    "Remember across chats",
+    "Learn from chats",
     "Can use",
     "Delete agent",
     "First message",
@@ -416,7 +416,7 @@ test("the agent page is a job card; its setup sections are one click away in Set
   );
   for (const text of [
     "Answer metric questions from the dashboards.",
-    "Remember across chats",
+    "Learn from chats",
     "People in Platform",
     "Can use",
     "Skills",
@@ -428,7 +428,7 @@ test("the agent page is a job card; its setup sections are one click away in Set
   expect(slot!.agent.id).toBe(agent.id);
   // Memory saves at the version the page read.
   const memory = container.querySelector<HTMLButtonElement>(
-    "[role='switch'][aria-label='Remember across chats']",
+    "[role='switch'][aria-label='Learn from chats']",
   )!;
   await act(async () => memory.click());
   await flush();
@@ -453,7 +453,7 @@ test("readers who can't edit see no Edit or Delete, and Memory is read-only", as
   expect(
     [...container.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Edit"),
   ).toBe(false);
-  const memory = container.querySelector("[role='switch'][aria-label='Remember across chats']");
+  const memory = container.querySelector("[role='switch'][aria-label='Learn from chats']");
   expect(memory?.getAttribute("aria-disabled")).toBe("true");
 });
 
@@ -765,7 +765,7 @@ test("a new agent remembers by default, with a switch to turn Memory off", async
     </AgentsTestHost>,
   );
   const memory = container.querySelector<HTMLElement>(
-    "[role='switch'][aria-label='Remember across chats']",
+    "[role='switch'][aria-label='Learn from chats']",
   );
   expect(memory?.getAttribute("aria-checked")).toBe("true");
   expect(container.querySelector("[role='checkbox']")).toBeNull();

@@ -801,7 +801,7 @@ whole.
   catalog entry's logo, else one filed under its provider's domain, else the
   name's initial), with its all-tools choice and any tool set on its own;
   **Choose per tool** lists the rest of its tools, and choosing the reset
-  option removes a rule. **Add rule** picks a connection from a searchable
+  option ("Connection's approvals") removes a rule. **Add connection** picks a connection from a searchable
   list with logos (the workspace's enabled connections, one per rule key,
   plus **GitHub** for Opengeni's own GitHub tools, rules on `github.com`,
   unless a connection already covers it), then all its tools or one tool,

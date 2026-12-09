@@ -1,7 +1,7 @@
 /**
  * The agent page's Can use (docs/agents.md): Allow, Ask first or Block per
  * tool in its chats, for any connection. Only connections with a rule are
- * listed, each with its logo; Add rule picks a connection (or one of its
+ * listed, each with its logo; Add connection picks a connection (or one of its
  * tools) and a choice. Each change saves on its own.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -65,7 +65,7 @@ export interface CanUseConnection {
   defaultLabel: string;
 }
 
-const CONNECTION_DEFAULT = "Connection's setting";
+const CONNECTION_DEFAULT = "Connection's approvals";
 
 function canUseTarget(item: CapabilityCatalogItem): boolean {
   return item.enabled && item.kind === "mcp" && item.source !== "built_in";
@@ -241,7 +241,7 @@ function CanUseRuleRow({
 
 const ALL_TOOLS = "*";
 
-/** Add rule: a connection (with its logo), all its tools or one, then the choice. */
+/** Add connection: a connection (with its logo), all its tools or one, then the choice. */
 export function AddCanUseRule({
   connections,
   loadTools,
@@ -429,11 +429,11 @@ export function AgentCanUse({
   return (
     <DetailSection
       title="Can use"
-      description="Make a connection ask first, or block it, in this agent's chats."
+      description="Choose which connections ask first or are blocked in this agent's chats."
       action={
         canEdit && !adding ? (
           <IconButton
-            label="Add rule"
+            label="Add connection"
             disabled={catalog === null}
             onClick={() => setAdding(true)}
             data-agent-can-use-add=""
@@ -445,9 +445,7 @@ export function AgentCanUse({
     >
       {ruled === null ? <SettingRowSkeleton /> : null}
       {ruled?.length === 0 && !adding ? (
-        <p className="m-0 text-sm text-fg-muted">
-          No limits. Each connection works as it is set up.
-        </p>
+        <p className="m-0 text-sm text-fg-muted">Each connection uses its own approvals.</p>
       ) : null}
       {ruled?.map((connection) => (
         <CanUseRuleRow
