@@ -541,6 +541,10 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   "maintenance_claim_checkpoint_gc_inner(uuid, integer, bigint)",
   "maintenance_claim_checkpoint_settle_inner(uuid, uuid, boolean, text, bigint)",
   "maintenance_claim_checkpoint_prune_inner(bigint, integer)",
+  // Migration 1934: the operator's view of and way out of delete_fenced; the
+  // owner alone runs them.
+  "resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[], uuid)",
+  "list_fenced_sandbox_checkpoint_artifacts_v1(uuid, integer)",
   "maintenance_claim_output_release_inner(uuid, integer, bigint, timestamp with time zone)",
   "maintenance_claim_ended_blockers_inner(integer)",
   "maintenance_claim_ended_setup_inner(integer)",
