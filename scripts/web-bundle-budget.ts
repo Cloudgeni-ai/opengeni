@@ -75,7 +75,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
+    measured: { raw: 5_482_162, gzip: 1_620_479, files: 166 },
   },
   {
     name: "sign-in page",
