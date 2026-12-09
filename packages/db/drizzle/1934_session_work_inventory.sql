@@ -107,7 +107,7 @@ BEGIN
         EXECUTE pg_catalog.format($cutover$
 CREATE FUNCTION opengeni_private.session_work_cutover_v1() RETURNS timestamp with time zone
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     AS $body$ SELECT %1$L::pg_catalog.timestamptz $body$;
         $cutover$, cutover);
       ELSE
@@ -250,7 +250,7 @@ CREATE FUNCTION opengeni_private.session_work_cutover_v1() RETURNS timestamp wit
       EXECUTE pg_catalog.format($create$
 CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs_v1(p_limit integer, p_after_workspace_id uuid, p_after_session_id uuid) RETURNS TABLE(account_id uuid, workspace_id uuid, session_id uuid)
     LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog'
+    SET search_path TO 'pg_catalog', 'pg_temp'
     SET plan_cache_mode TO 'force_generic_plan'
     AS $body$
     #variable_conflict use_column
