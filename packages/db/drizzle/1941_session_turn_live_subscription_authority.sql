@@ -70,3 +70,19 @@ ALTER TABLE session_turns
     subscription_authority IS NOT NULL
     OR status IN ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')
   ) NOT VALID;
+
+-- The origin and initiator the creation function requires are checked too: a
+-- known source, a known initiator kind, a non-blank initiator and an object
+-- context. The columns are already NOT NULL with defaults; this refuses
+-- values no creation path writes. Production (read-only, 9 Dec 2026 about
+-- 06:00 UTC): none of 111,429 turns is outside it, and the 22,584 that
+-- truthfully carry the historical 'unattributed-legacy' initiator satisfy it
+-- unchanged. Nothing is derived or rewritten for them. Added NOT VALID, so no
+-- turn is scanned under this file's lock; 1942 validates it.
+ALTER TABLE session_turns
+  ADD CONSTRAINT session_turns_creation_attribution_check CHECK (
+    source IN ('user', 'scheduled_task', 'api', 'goal', 'system', 'compaction')
+    AND initiator_kind IN ('subject', 'service')
+    AND btrim(initiator_subject_id) <> ''
+    AND jsonb_typeof(initiator_context) = 'object'
+  ) NOT VALID;

@@ -2,7 +2,7 @@ export * from "./billing-credit-notifications";
 export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
-import { insertSessionTurn } from "./session-turn-creation";
+import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -88022,6 +88022,7 @@ export async function claimSessionWorkForAttempt(
                   executionContextTurnId: null,
                   scheduledTaskRunId: null,
                 },
+                distinguishAuthorityCopyFailure: true,
               });
             let compactionTurn: Awaited<ReturnType<typeof insertCompactionTurn>> | undefined;
             if (
@@ -88044,6 +88045,10 @@ export async function claimSessionWorkForAttempt(
                     }),
                 );
               } catch (error) {
+                // Only the acceptance triggers' refusal falls back. A failed
+                // authority copy fails the claim, as it did when the copy ran
+                // after the savepoint.
+                if (error instanceof SessionTurnAuthorityCopyError) throw error.cause;
                 compactionTurn = undefined;
                 compactionConnectionAccountMetadata = {
                   connectionAccountsUnresolved: unresolvedConnectionAccountsRecord(

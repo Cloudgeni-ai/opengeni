@@ -78,6 +78,17 @@ export type SessionTurnRowValues = Omit<
 export type SessionTurnRow = typeof schema.sessionTurns.$inferSelect;
 
 /**
+ * The turn row was written but its compatibility copy of the accepted
+ * authority failed: not an acceptance refusal. `cause` is the original error.
+ */
+export class SessionTurnAuthorityCopyError extends Error {
+  constructor(cause: unknown) {
+    super("Failed to record the turn's accepted subscription authority", { cause });
+    this.name = "SessionTurnAuthorityCopyError";
+  }
+}
+
+/**
  * The one way a session turn row is created. Production paths (a session's
  * first message, a human or agent prompt, internal updates and goal
  * continuations, context compaction) and test fixtures all call it.
@@ -93,6 +104,12 @@ export async function insertSessionTurn(
     turn: SessionTurnRowValues;
     origin: SessionTurnOrigin;
     authority: SessionTurnAuthority;
+    /**
+     * Throw a failure to record the compatibility copy as
+     * `SessionTurnAuthorityCopyError`, for a caller that treats a failed
+     * insert as an acceptance refusal and must not treat this one as one.
+     */
+    distinguishAuthorityCopyFailure?: boolean;
   },
 ): Promise<SessionTurnRow> {
   const { turn, origin, authority } = input;
@@ -136,8 +153,13 @@ export async function insertSessionTurn(
     )
     .returning();
   if (!row) throw new Error("Failed to create session turn");
-  await copySubscriptionAuthorityCompatInTransaction(db, [
-    { kind: "session_turn", workspaceId: row.workspaceId, id: row.id },
-  ]);
+  try {
+    await copySubscriptionAuthorityCompatInTransaction(db, [
+      { kind: "session_turn", workspaceId: row.workspaceId, id: row.id },
+    ]);
+  } catch (error) {
+    if (input.distinguishAuthorityCopyFailure) throw new SessionTurnAuthorityCopyError(error);
+    throw error;
+  }
   return row;
 }
