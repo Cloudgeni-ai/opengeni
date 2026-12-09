@@ -60,6 +60,9 @@ export type PageGraph = Readonly<{
  * recordings contract and the desktop app-shot route that sends a shortcut's
  * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
  * on main's 2.32 MB and 2.34 MB raw then.
+ * The Console pages were measured again on 9 Dec 2026, when the shared list
+ * rows learned a desktop column header and page headers a sized ⋯ menu (calm
+ * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
@@ -85,22 +88,22 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
+    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
+    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
+    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
+    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
   },
   {
     name: "Console members or usage opened directly",
