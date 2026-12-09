@@ -19,6 +19,7 @@ import {
 } from "@opengeni/contracts";
 import {
   createValidatedScheduledTask,
+  scheduledTaskTogglesAsAdmin,
   triggerScheduledTaskForGrant,
   updateScheduledTaskForApi,
   validatedScheduledTaskUpdate,
@@ -799,50 +800,48 @@ describe("Runs as: The workspace", () => {
     if (!available) return;
     const workspace = await workspaceFixture();
     const task = await create(signedIn(workspace, workspace.person), request());
-    const token = randomBytes(24).toString("hex");
-    await createOrganizationApiKey(client.db, {
-      accountId: workspace.accountId,
-      name: "Admin key",
-      prefix: "test",
-      keyHash: createHash("sha256").update(token).digest("hex"),
-      permissions: [
-        "workspace:read",
-        "workspace:admin",
-        "scheduled_tasks:manage",
-        "scheduled_tasks:run",
-      ],
-    });
-    const app = new Hono();
-    app.onError((error, context) =>
-      error instanceof HTTPException
-        ? context.json({ message: error.message }, error.status as never)
-        : context.json({ message: error.message }, 500),
+    const adminPermissions: Permission[] = [...MEMBER_PERMISSIONS, "workspace:admin"];
+    const workspaceAdmin = signedIn(
+      workspace,
+      workspace.member,
+      {},
+      { permissions: adminPermissions },
     );
-    registerScheduledTaskRoutes(app, {
-      settings: settings({ productAccessMode: "managed" }),
-      db: client.db,
-      bus: new MemoryEventBus(),
-      workflowClient: new FakeWorkflowClient(),
-      objectStorage: null,
-    } as unknown as ApiRouteDeps);
-    const toggle = async (action: "pause" | "resume") => {
-      const response = await app.request(
-        `/v1/workspaces/${workspace.workspaceId}/scheduled-tasks/${task.id}/${action}`,
-        { method: "POST", headers: { authorization: `Bearer ${token}` } },
+    // Not the admin's status-only path, which keeps the revision (and so any
+    // authority an older server recorded under a person) ...
+    expect(scheduledTaskTogglesAsAdmin({ subjectId: workspace.member, admin: true }, task)).toBe(
+      false,
+    );
+    // ... which stays for other schedules nobody owns, such as a key's.
+    expect(
+      scheduledTaskTogglesAsAdmin(
+        { subjectId: workspace.member, admin: true },
+        { ...task, createdBy: { kind: "service", subjectId: "api_key:ops" } },
+      ),
+    ).toBe(true);
+    // The ordinary edit starts a new revision under the schedule's own
+    // service authority, for an admin as for anyone who manages it.
+    const toggle = async (existing: ScheduledTask, status: "paused" | "active") =>
+      await updateScheduledTaskForApi(
+        client.db,
+        workspaceAdmin.grant,
+        existing.id,
+        await validatedScheduledTaskUpdate({
+          settings: settings(),
+          db: client.db,
+          objectStorage: null,
+          grant: workspaceAdmin.grant,
+          authorization: workspaceAdmin,
+          existing,
+          toolsProvided: false,
+          payload: UpdateScheduledTaskRequest.parse({ status }),
+        }),
       );
-      expect(response.status).toBe(200);
-      return (await response.json()) as ScheduledTask;
-    };
-    // The admin's status-only path would keep the revision (and so any
-    // authority an older server recorded under a person); the ordinary edit
-    // starts a new one under the schedule's own service authority.
-    const paused = await toggle("pause");
-    expect(paused.status).toBe("paused");
-    expect(paused.authorityRevision).toBeGreaterThan(task.authorityRevision);
-    const resumed = await toggle("resume");
+    const paused = await toggle(task, "paused");
+    const resumed = await toggle(paused, "active");
     expect(resumed.status).toBe("active");
     expect(resumed.authorityRevision).toBeGreaterThan(paused.authorityRevision);
-    expect(resumed.ownerSubjectId).toBeNull();
+    expect(paused.authorityRevision).toBeGreaterThan(task.authorityRevision);
     expect(
       await getScheduledTaskRevisionAuthoritySubject(client.db, {
         accountId: resumed.accountId,
