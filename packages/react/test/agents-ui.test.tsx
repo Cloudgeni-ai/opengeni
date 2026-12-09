@@ -738,6 +738,12 @@ test("Settings: name and description change in place; Cancel drops it, Save keep
   expect(container.querySelector("[data-agent-edit]")).toBeNull();
   expect(button(container, "Export")).toBeTruthy();
   const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  // Quiet inline actions: the icon's pencil badge shows only on hover or focus.
+  const badge = button(identity(), "Change icon").querySelector(
+    "span[aria-hidden='true']:last-child",
+  );
+  expect(badge?.className).toContain("opacity-0");
+  expect(badge?.className).toContain("group-hover/avatar:opacity-100");
   const nameInput = () =>
     identity().querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
   expect(identity().textContent).toContain("Release manager");

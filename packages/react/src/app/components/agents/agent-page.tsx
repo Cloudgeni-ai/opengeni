@@ -371,6 +371,7 @@ function InstructionsSection({
   return (
     <DetailSection
       title="Instructions"
+      actionWidth="icon"
       action={
         agent.viewer.canEdit && !editing ? (
           <IconButton
@@ -541,6 +542,7 @@ function AgentIdentitySection({
       {canEdit ? (
         <SessionAvatarPickerButton
           label="Icon"
+          badge="quiet"
           draft={icon}
           onChange={(next) => {
             setIcon(next);
@@ -576,6 +578,7 @@ function AgentIdentitySection({
         className="flex-1 py-0"
         title={editing ? undefined : agent.name}
         description={editing ? undefined : agent.description || undefined}
+        actionWidth="icon"
         action={
           canEdit && !editing ? (
             <IconButton
