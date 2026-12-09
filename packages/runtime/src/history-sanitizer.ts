@@ -341,6 +341,15 @@ export const INTERNAL_RESUME_MESSAGE_MARKER = "opengeni_internal_resume";
  */
 export const RETAINED_REPLY_TURN_FIELD = "opengeni_retained_reply_turn";
 
+/**
+ * Transient field on a copy of a user message with attachments: its history
+ * row, so each sent copy of a message keeps its own decision about pasted
+ * text when compaction measures single messages or a prefix. Set only on
+ * projection copies, never stored. Stripped at the model wire like the other
+ * Opengeni fields.
+ */
+export const MODEL_ATTACHMENT_OCCURRENCE_FIELD = "opengeni_attachment_occurrence";
+
 /** Remove Opengeni-only durable fields before an SDK/provider sees the item. */
 export function stripInternalModelMetadata<T extends HistoryItem>(item: T): T {
   const withoutResume = stripInternalResumeMarker(item);
@@ -351,7 +360,8 @@ export function stripInternalModelMetadata<T extends HistoryItem>(item: T): T {
     !(MODEL_ATTACHMENT_CONVERTED_IMAGE_FORMATS_FIELD in withoutResume) &&
     !(MODEL_ATTACHMENT_REFS_FIELD in withoutResume) &&
     !(MODEL_TIMELINE_ANNOTATIONS_FIELD in withoutResume) &&
-    !(RETAINED_REPLY_TURN_FIELD in withoutResume)
+    !(RETAINED_REPLY_TURN_FIELD in withoutResume) &&
+    !(MODEL_ATTACHMENT_OCCURRENCE_FIELD in withoutResume)
   ) {
     return withoutResume;
   }
@@ -363,6 +373,7 @@ export function stripInternalModelMetadata<T extends HistoryItem>(item: T): T {
   delete clone[MODEL_ATTACHMENT_REFS_FIELD];
   delete clone[MODEL_TIMELINE_ANNOTATIONS_FIELD];
   delete clone[RETAINED_REPLY_TURN_FIELD];
+  delete clone[MODEL_ATTACHMENT_OCCURRENCE_FIELD];
   return clone as T;
 }
 

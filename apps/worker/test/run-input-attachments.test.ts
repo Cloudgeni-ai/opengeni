@@ -36,6 +36,7 @@ import {
   modelAttachmentContentForFiles,
   turnInput,
   withCurrentUserAttachmentRefs,
+  withAttachmentOccurrence,
 } from "../src/activities/run-input";
 
 function activeHistoryRead(
@@ -1903,45 +1904,75 @@ describe("pasted text", () => {
     expect(reads).toBe(1);
   });
 
-  test("a message reading the same as an older one keeps its paste, and every projection agrees", async () => {
+  test("a message reading the same as an older one keeps its paste within the cap, and every projection agrees", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,
       id: `00000000-0000-4000-8000-0000000007${String(at).padStart(2, "0")}`,
     }));
     // The oldest and newest messages read the same; the newest carries a
-    // different paste in one case and the very same paste (a resend) in the other.
-    for (const newestFile of [pastes[5]!, pastes[0]!]) {
-      const history = pastes.map((asset, at) => ({
-        ...user(at === 0 || at === 5 ? "Same" : `Paste ${at}`),
-        [MODEL_ATTACHMENT_REFS_FIELD]: [
-          { kind: "file", fileId: at === 5 ? newestFile.id : asset.id },
-        ],
-      }));
-      const projector = createModelHistoryAttachmentProjector(
-        { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
-        async () => bytes,
-        async () => pastes,
-      );
-      const first = await projector(history);
-      const second = await projector(history);
-      expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
-      expect(second.map((item) => JSON.stringify(item))).toEqual(
-        first.map((item) => JSON.stringify(item)),
-      );
-      // Compaction measuring one message, a prefix, then the full send again.
-      for (const [at, item] of history.entries()) {
-        const alone = await projector([item]);
-        expect(JSON.stringify(alone[0])).toBe(JSON.stringify(first[at]));
+    // different paste in one case and the very same paste (a resend) in the
+    // other. Marked with their rows, as the turn and compaction mark them, or not.
+    for (const marked of [true, false])
+      for (const newestFile of [pastes[5]!, pastes[0]!]) {
+        const history = pastes.map((asset, at) => {
+          const item = {
+            ...user(at === 0 || at === 5 ? "Same" : `Paste ${at}`),
+            [MODEL_ATTACHMENT_REFS_FIELD]: [
+              { kind: "file", fileId: at === 5 ? newestFile.id : asset.id },
+            ],
+          };
+          return marked ? withAttachmentOccurrence(item, `row-${at}`) : item;
+        });
+        const projector = createModelHistoryAttachmentProjector(
+          {
+            supportsImageInput: true,
+            inputFileMediaTypes: [],
+            pastedTextBudgetBytes: bytes.length,
+          },
+          async () => bytes,
+          async () => pastes,
+        );
+        const first = await projector(history);
+        const second = await projector(history);
+        expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
+        expect(second.map((item) => JSON.stringify(item))).toEqual(
+          first.map((item) => JSON.stringify(item)),
+        );
+        // The send stays within four message budgets, each copy counted.
+        const shown = first.filter((item) =>
+          (partTexts(item).at(-1) ?? "").endsWith("[End of pasted text]"),
+        );
+        expect(shown).toHaveLength(4);
+        expect(JSON.stringify(first)).not.toContain("opengeni_attachment_occurrence");
+        if (!marked) continue;
+        // Compaction measuring one message, a prefix, then the full send again.
+        for (const [at, item] of history.entries()) {
+          const alone = await projector([item]);
+          expect(JSON.stringify(alone[0])).toBe(JSON.stringify(first[at]));
+        }
+        const prefix = await projector(history.slice(0, 5));
+        expect(prefix.map((item) => JSON.stringify(item))).toEqual(
+          first.slice(0, 5).map((item) => JSON.stringify(item)),
+        );
+        const again = await projector(history);
+        expect(again.map((item) => JSON.stringify(item))).toEqual(
+          first.map((item) => JSON.stringify(item)),
+        );
       }
-      const prefix = await projector(history.slice(0, 5));
-      expect(prefix.map((item) => JSON.stringify(item))).toEqual(
-        first.slice(0, 5).map((item) => JSON.stringify(item)),
-      );
-      const again = await projector(history);
-      expect(again.map((item) => JSON.stringify(item))).toEqual(
-        first.map((item) => JSON.stringify(item)),
-      );
-    }
+  });
+
+  test("only messages with attachments are marked with their row", () => {
+    const plain = user("No attachments");
+    expect(withAttachmentOccurrence(plain, "row-1")).toBe(plain);
+    const attached = {
+      ...user("With a paste"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    };
+    expect(withAttachmentOccurrence(attached, "row-2")).toEqual({
+      ...attached,
+      opengeni_attachment_occurrence: "row-2",
+    });
+    expect(attached).not.toHaveProperty("opengeni_attachment_occurrence");
   });
 
   test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {

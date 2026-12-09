@@ -1186,6 +1186,7 @@ export {
   sanitizeHistoryItemsForModel,
   stripInternalModelMetadata,
   RETAINED_REPLY_TURN_FIELD,
+  MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   hasOpaqueProviderArtifact,
   projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,

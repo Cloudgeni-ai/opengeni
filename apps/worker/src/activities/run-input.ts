@@ -41,6 +41,7 @@ import {
   projectRejectedProviderArtifactsFromSerializedRunState,
   projectRejectedReasoningArtifact,
   hasOpaqueProviderArtifact,
+  MODEL_ATTACHMENT_OCCURRENCE_FIELD,
   TURN_OPERATIONAL_NOTICE_PREFIX,
   type HistoryProviderApi,
   type OpenGeniRuntime,
@@ -792,20 +793,21 @@ export function createModelHistoryAttachmentProjector(
     MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
     pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
   );
-  // The history budget's decision for each reference this turn, keyed by its
-  // message (its content, which carries when it was sent, survives the copies
-  // history projection makes), its place in it and its file. A part of that
-  // history (compaction measuring one message, a prefix or the kept tail)
-  // repeats the decision without reading anything new: left out stays out,
-  // even when a newer reference to the same file is shown, and shown stays
-  // shown. A message resent unchanged has the same key, so all its copies
-  // follow the newest one and every projection of them agrees.
+  // References the history budget left out this turn, keyed by their message,
+  // their place in it and their file. A part of that history (compaction
+  // measuring one message, a prefix or the kept tail) leaves them out too,
+  // without reading them, even when a newer reference to the same file is
+  // shown. The message is its history row where the caller marks it
+  // (`withAttachmentOccurrence`), so each sent copy of a message keeps its own
+  // decision; otherwise its content, which carries when it was sent.
   const pastedLeftOut = new Set<string>();
-  const pastedShown = new Set<string>();
-  const messageKey = (item: Record<string, unknown>) =>
-    createHash("sha256")
+  const messageKey = (item: Record<string, unknown>) => {
+    const occurrence = item[MODEL_ATTACHMENT_OCCURRENCE_FIELD];
+    if (typeof occurrence === "string" && occurrence.length > 0) return `row:${occurrence}`;
+    return createHash("sha256")
       .update(JSON.stringify([item.role ?? null, item.content ?? null]))
       .digest("hex");
+  };
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -878,22 +880,24 @@ export function createModelHistoryAttachmentProjector(
     // Across the history, newest first, the text shown stays within
     // `pastedHistoryBudget`, each repeat counted; older pastes past it keep
     // their file receipt, so newer pastes can push older ones out. The newest
-    // message's pastes always fit, as one message budget is less. Copies of a
-    // message resent unchanged are shown with its newest copy.
+    // message's pastes always fit, as one message budget is less. Without a
+    // row, copies of a message resent unchanged share a key: one shown newer
+    // is never recorded as left out, so the newest copy keeps its paste.
     const pastedToShow = new Map<string, FileAsset>();
+    const shownReferences = new Set<string>();
     let historyBytes = 0;
     for (const { key, reference, file } of [...pastedFits].reverse()) {
       if (pastedLeftOut.has(reference)) {
         pastedTooLong.add(key);
         continue;
       }
-      if (!pastedShown.has(reference) && historyBytes + file.sizeBytes > pastedHistoryBudget) {
+      if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
         pastedTooLong.add(key);
-        pastedLeftOut.add(reference);
+        if (!shownReferences.has(reference)) pastedLeftOut.add(reference);
         continue;
       }
       historyBytes += file.sizeBytes;
-      pastedShown.add(reference);
+      shownReferences.add(reference);
       pastedToShow.set(file.id, file);
     }
 
@@ -1007,6 +1011,7 @@ export function createModelHistoryAttachmentProjector(
         // Its complete, dated text was frozen when compaction created it.
         const clone: Record<string, unknown> = { ...original };
         delete clone[MODEL_ATTACHMENT_REFS_FIELD];
+        delete clone[MODEL_ATTACHMENT_OCCURRENCE_FIELD];
         projected[index] = clone;
         continue;
       }
@@ -1067,10 +1072,24 @@ export function createModelHistoryAttachmentProjector(
         content: [...existingContent, ...attachmentParts],
       };
       delete clone[MODEL_ATTACHMENT_REFS_FIELD];
+      delete clone[MODEL_ATTACHMENT_OCCURRENCE_FIELD];
       projected[index] = clone;
     }
     return projected;
   };
+}
+
+/**
+ * A projection copy of a user message with attachments, marked with its
+ * history row so the attachment projector tells apart copies of a message
+ * that read the same. Items without attachments are returned unchanged.
+ */
+export function withAttachmentOccurrence<T extends Record<string, unknown>>(
+  item: T,
+  rowId: string,
+): T {
+  if (attachmentRefsFromItem(item).length === 0) return item;
+  return { ...item, [MODEL_ATTACHMENT_OCCURRENCE_FIELD]: rowId };
 }
 
 /** Add current trigger refs only when older/local history predates durable stamping. */
@@ -1397,7 +1416,15 @@ async function messageInput(
    * phases and settle search records; the Repository skills re-projection
    * below repeats only the pure projection of the same rows.
    */
-  const project = async (rows: readonly StoredHistoryRow[], measured: boolean) => {
+  const project = async (storedRows: readonly StoredHistoryRow[], measured: boolean) => {
+    // Each message with attachments carries its row to the attachment
+    // projector, the same way compaction marks it.
+    const rows = projectModelHistory
+      ? storedRows.map((row) => {
+          const item = withAttachmentOccurrence(row.item, row.id);
+          return item === row.item ? row : { ...row, item };
+        })
+      : storedRows;
     const phases = measured ? preparationOptions : {};
     const canonicalView = await measureHistoryPreparationPhase(
       phases,
