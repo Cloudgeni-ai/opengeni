@@ -31,7 +31,7 @@ import { SegmentedControl } from "../../../ui/segmented-control";
 import { SettingRow } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { useAppContext } from "../../app-context";
-import { agentErrorCode, useAgent } from "../../lib/agents";
+import { useAgent } from "../../lib/agents";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { t } from "../../lib/console-text";
 import { githubConnectedOf } from "../../lib/github-connect";
@@ -46,13 +46,14 @@ import {
   sessionAvatarFromDraft,
   sessionAvatarSeedHue,
 } from "../session/session-avatar-picker";
-import { orgName } from "../../lib/org";
-import { canAdministerOrganization } from "../../lib/workspaces";
 import {
-  AGENT_VERSION_CONFLICT,
+  agentSaveErrorText,
   agentViewerCanManage,
-  organizationPeopleLabel,
-  workspacePeopleLabel,
+  agentVisibilityOptions,
+  lengthCount,
+  lengthError,
+  slackNameError,
+  useAgentSharing,
 } from "./agent-page";
 import {
   addAgentSuggestedTrigger,
@@ -64,8 +65,14 @@ import {
 import { AgentRepositoriesField, agentRepositoriesRequest } from "./agent-repositories";
 import { repositoryNameOf } from "./agent-trigger-words";
 
-/** Who can use it stays with whoever made the agent and admins. */
-const SHARING_MANAGERS_ONLY = "Only whoever made it, or a workspace admin, can change this.";
+// Settings changes these in place too, so they live with the agent page.
+export {
+  ONLY_ME_UNAVAILABLE,
+  ORGANIZATION_ACCESS_ADMIN_ONLY,
+  agentSaveErrorText,
+  lengthCount,
+  lengthError,
+} from "./agent-page";
 
 export const INSTRUCTIONS_HINT =
   "What it does and how. Applies in every chat. Put long reference material in Memory.";
@@ -99,26 +106,6 @@ const EMPTY: AgentFormValues = {
 /** A blank new agent starts from short working rules instead of an empty box. */
 const NEW_AGENT: AgentFormValues = { ...EMPTY, instructions: NEW_AGENT_DEFAULT_INSTRUCTIONS };
 
-export const ONLY_ME_UNAVAILABLE = "Only me chats aren't available here.";
-export const ORGANIZATION_ACCESS_ADMIN_ONLY = "Only an organization admin can choose this.";
-
-/** The count beside a field once it is near its limit. */
-export function lengthCount(value: string, max: number): string | undefined {
-  // The same measure as lengthError: what is saved, without outer spaces.
-  const length = value.trim().length;
-  return length >= max * 0.9
-    ? `${length.toLocaleString("en-US")} / ${max.toLocaleString("en-US")}`
-    : undefined;
-}
-
-/** Why a field is too long, in words; undefined when it fits. */
-export function lengthError(value: string, max: number): string | undefined {
-  const length = value.trim().length;
-  return length > max
-    ? `Shorten it to ${max.toLocaleString("en-US")} characters. It has ${length.toLocaleString("en-US")}.`
-    : undefined;
-}
-
 type FormErrors = {
   name?: string;
   description?: string;
@@ -126,18 +113,6 @@ type FormErrors = {
   emoji?: string;
   letters?: string;
 };
-
-/** What a refusal means here, in words; null for errors the form shows as they come. */
-export function agentSaveErrorText(error: unknown): string | null {
-  switch (agentErrorCode(error)) {
-    case "agent_version_conflict":
-      return AGENT_VERSION_CONFLICT;
-    case "agent_limit_reached":
-      return "This workspace has as many agents as it can keep. Delete one, then try again.";
-    default:
-      return null;
-  }
-}
 
 /** Only what changed, at the version the form opened. */
 export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgentRequest {
@@ -207,28 +182,6 @@ function optionalError<K extends keyof FormErrors>(
   return error ? { [key]: error } : {};
 }
 
-/** Whether this workspace can start Only me chats; undefined until known. */
-function usePrivateChatsAvailable(workspaceId: string): boolean | undefined {
-  const { client } = useAppContext();
-  const [available, setAvailable] = useState<boolean | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    client.getSessionTenancyCreateCapabilities(workspaceId).then(
-      (capabilities) => {
-        if (live) setAvailable(capabilities.canCreatePrivate);
-      },
-      // Unknown: the server says so if it refuses.
-      () => {
-        if (live) setAvailable(undefined);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId]);
-  return available;
-}
-
 function AgentForm({
   workspaceId,
   agent,
@@ -250,8 +203,7 @@ function AgentForm({
   onSaved: (agent: Agent, setup?: readonly string[]) => void;
 }) {
   const context = useAppContext();
-  const { client, workspaces, accessContext } = context;
-  const privateChats = usePrivateChatsAvailable(workspaceId);
+  const { client } = context;
   const { productName } = useSimplifiedInterface();
   const seedKey = agent?.id ?? sourceSessionId ?? "new-agent";
   const [name, setName] = useState(initial.name);
@@ -288,7 +240,6 @@ function AgentForm({
   );
   // Someone who may edit the agent but not manage it keeps who can use it.
   const sharingLocked = agent !== undefined && !agentViewerCanManage(agent);
-  const lockedOut = (value: AgentVisibility) => sharingLocked && value !== visibility;
   // An agent's own image (one made for it, in its workspace) stays its icon
   // until another is picked. A new agent starts from a chat's emoji, icon or
   // letters only: a chat's image is that chat's file.
@@ -301,21 +252,8 @@ function AgentForm({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
-  const workspace = workspaces.find((row) => row.id === (agent?.workspaceId ?? workspaceId));
-  const workspaceName = workspace?.name ?? null;
-  // Only shared agents of an organization's workspaces reach its people.
-  const organizationOption = workspace !== undefined && workspace.kind !== "personal";
-  const organizationName = workspace
-    ? orgName(workspace.accountId, accessContext.accountGrants)
-    : null;
-  // The organization's owner or one of its admins, as the API decides it.
-  const organizationAdmin =
-    workspace !== undefined &&
-    canAdministerOrganization({
-      accessContext,
-      clientConfig: context.clientConfig,
-      accountId: workspace.accountId,
-    });
+  const { workspaceName, organizationName, organizationOption, organizationAdmin, privateChats } =
+    useAgentSharing(agent?.workspaceId ?? workspaceId);
   const inSlack = (agent?.slack.length ?? 0) > 0;
   const long = instructions.length > AGENT_INSTRUCTIONS_SOFT_LIMIT;
   // Unchanged Instructions are never sent, so only changed ones must fit.
@@ -381,9 +319,9 @@ function AgentForm({
       return true;
     } catch (error) {
       // Its name is how people ask it in Slack: say so at the name.
-      const code = agentErrorCode(error);
-      if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
-        setErrors((previous) => ({ ...previous, name: userErrorText(error) }));
+      const nameError = slackNameError(error);
+      if (nameError) {
+        setErrors((previous) => ({ ...previous, name: nameError }));
         return false;
       }
       const text = agentSaveErrorText(error);
@@ -604,35 +542,15 @@ function AgentForm({
           <SegmentedControl
             size="sm"
             aria-label="Who can use it"
-            options={[
-              {
-                value: "private",
-                label: "Only me",
-                disabled:
-                  lockedOut("private") || (visibility !== "private" && privateChats === false),
-                disabledReason: lockedOut("private") ? SHARING_MANAGERS_ONLY : ONLY_ME_UNAVAILABLE,
-              },
-              {
-                value: "workspace",
-                label: workspacePeopleLabel(workspaceName),
-                disabled: lockedOut("workspace"),
-                disabledReason: SHARING_MANAGERS_ONLY,
-              },
-              ...(organizationOption || visibility === "organization"
-                ? [
-                    {
-                      value: "organization",
-                      label: organizationPeopleLabel(organizationName),
-                      disabled:
-                        lockedOut("organization") ||
-                        (visibility !== "organization" && !organizationAdmin),
-                      disabledReason: lockedOut("organization")
-                        ? SHARING_MANAGERS_ONLY
-                        : ORGANIZATION_ACCESS_ADMIN_ONLY,
-                    },
-                  ]
-                : []),
-            ]}
+            options={agentVisibilityOptions({
+              visibility,
+              locked: sharingLocked,
+              privateChats,
+              organizationOption,
+              organizationAdmin,
+              workspaceName,
+              organizationName,
+            })}
             value={visibility}
             onValueChange={(next) => setVisibility(next as AgentVisibility)}
           />

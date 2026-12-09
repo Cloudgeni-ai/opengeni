@@ -1173,11 +1173,18 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
 - Agent pages use one look per action: a small, quiet ghost icon (no box)
   with a tooltip and an accessible label, no words beside the icon
   (`IconButton`, `ui/icon-button.tsx`). Add automation and Add rule are a
-  plus, Export a download, Edit agent and editing a Memory entry a pencil,
-  and removing a trigger, Memory entry or repository a trash can. Inline
-  actions sit right of the title they act on, on the same line at every
-  width (`DetailPageHeader` `inlineActions`, `DetailSection`
+  plus, Export a download, editing its name and description, Instructions or
+  a Memory entry a pencil, and removing a trigger, Memory entry or repository
+  a trash can. Inline actions sit right of the title they act on, on the same
+  line at every width (`DetailPageHeader` `inlineActions`, `DetailSection`
   `actionWidth="icon"`), never wrapped under a description.
+- Settings is edited where it is shown, with no separate edit form: its icon
+  (click it; it saves when the picker closes), its name and what it helps
+  with (a pencil turns them into fields with Cancel and Save), Instructions
+  (the same pencil, Cancel and Save) and who can use it (chosen in place;
+  Only me asks first when the agent is in Slack). Cancel drops what was
+  typed; a save that fails keeps it. The form below is for new agents;
+  `/agents/:agentId/edit` still opens it for an existing one.
 - Form: icon, name, what it helps with, Instructions, **Learn from
   chats** (a switch, on for a new agent), **Repositories** (shown when the
   workspace's GitHub shares any; see [Repositories](#repositories)), **Starts
