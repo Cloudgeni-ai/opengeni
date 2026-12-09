@@ -141,6 +141,19 @@ describe("verdict", () => {
     });
   });
 
+  test("a run GitHub never started rebuilds the batch instead of waiting for it", () => {
+    const never = run({ id: 2, status: "queued", conclusion: null, neverStarted: true });
+    expect(verdict(batch([1], { runs: [run(), never] }), NOW, DEFAULT_SETTINGS).kind).toBe(
+      "missing",
+    );
+    // A real failure elsewhere is still judged as one.
+    const final = run({ conclusion: "failure", attempt: 1, final: true });
+    expect(verdict(batch([1], { runs: [final, never] }), NOW, DEFAULT_SETTINGS)).toEqual({
+      kind: "failed",
+      runs: [final],
+    });
+  });
+
   test("a run GitHub cancelled is retried instead of bisected, up to three attempts", () => {
     // A job past its time limit during a GitHub outage cancels the run after
     // its one ordinary retry; the PRs in the batch did nothing wrong.
