@@ -534,7 +534,7 @@
         {
           "refId": "C",
           "expr": "(max by (host_name) (compute_fleet_host_disk_available_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) + (max by (host_name) (compute_fleet_host_disk_reclaimable_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) or max by (host_name) (compute_fleet_host_disk_available_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"}) * 0)) / max by (host_name) (compute_fleet_host_disk_bytes{namespace=\"$namespace\",release=\"$release\",host_name=~\"$host\"} > 0)",
-          "legendFormat": "{{host_name}} · available plus what it frees",
+          "legendFormat": "{{host_name}} · available plus reclaimable",
           "editorMode": "code",
           "range": true
         }

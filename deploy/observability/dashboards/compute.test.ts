@@ -73,7 +73,7 @@ describe("compute dashboard", () => {
     expect(panel.targets![1]!.legendFormat).toBe("{{host_name}} · booking headroom");
     // What OpenGeniComputeHostDiskLow judges: available plus reclaimable.
     expect(panel.targets![2]!.expr).toContain("compute_fleet_host_disk_reclaimable_bytes");
-    expect(panel.targets![2]!.legendFormat).toBe("{{host_name}} · available plus what it frees");
+    expect(panel.targets![2]!.legendFormat).toBe("{{host_name}} · available plus reclaimable");
     expect(panel.description).toContain("unknown, not zero");
     expect(expressions(await dashboard()).join("\n")).not.toContain(
       "compute_fleet_host_disk_free_bytes",
