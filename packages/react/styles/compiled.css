@@ -6631,6 +6631,13 @@
       }
     }
   }
+:where(.og-root).group-hover\/avatar\:opacity-100,:where(.og-root) .group-hover\/avatar\:opacity-100 {
+    &:is(:where(.group\/avatar):hover *) {
+      @media (hover: hover) {
+        opacity: 100%;
+      }
+    }
+  }
 :where(.og-root).group-hover\/copy\:opacity-100,:where(.og-root) .group-hover\/copy\:opacity-100 {
     &:is(:where(.group\/copy):hover *) {
       @media (hover: hover) {
@@ -6794,6 +6801,11 @@
 :where(.og-root).group-focus-visible\:bg-og-accent,:where(.og-root) .group-focus-visible\:bg-og-accent {
     &:is(:where(.group):focus-visible *) {
       background-color: var(--og-color-accent);
+    }
+  }
+:where(.og-root).group-focus-visible\/avatar\:opacity-100,:where(.og-root) .group-focus-visible\/avatar\:opacity-100 {
+    &:is(:where(.group\/avatar):focus-visible *) {
+      opacity: 100%;
     }
   }
 :where(.og-root).group-focus-visible\/role\:opacity-100,:where(.og-root) .group-focus-visible\/role\:opacity-100 {
@@ -6976,6 +6988,11 @@
 :where(.og-root).group-data-\[state\=open\]\/agent\:rotate-90,:where(.og-root) .group-data-\[state\=open\]\/agent\:rotate-90 {
     &:is(:where(.group\/agent)[data-state="open"] *) {
       rotate: 90deg;
+    }
+  }
+:where(.og-root).group-data-\[state\=open\]\/avatar\:opacity-100,:where(.og-root) .group-data-\[state\=open\]\/avatar\:opacity-100 {
+    &:is(:where(.group\/avatar)[data-state="open"] *) {
+      opacity: 100%;
     }
   }
 :where(.og-root).group-data-\[state\=open\]\/disclosure\:hidden,:where(.og-root) .group-data-\[state\=open\]\/disclosure\:hidden {

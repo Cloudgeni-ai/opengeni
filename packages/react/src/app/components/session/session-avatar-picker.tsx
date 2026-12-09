@@ -329,6 +329,8 @@ export function SessionAvatarPicker({
  * The avatar as a button that opens the picker in a popover, for forms where
  * the avatar sits next to the name and the full picker would crowd the fields.
  * Pass `open` and `onOpenChange` to open it when the draft can't be saved.
+ * `badge="quiet"` shows the pencil badge only on hover or keyboard focus, for
+ * read views where an always-on badge would be noise.
  */
 export function SessionAvatarPickerButton({
   draft,
@@ -342,6 +344,7 @@ export function SessionAvatarPickerButton({
   seed,
   open,
   onOpenChange,
+  badge = "always",
 }: Parameters<typeof SessionAvatarPicker>[0] & {
   /** Where an image avatar lives. */
   workspaceId: string;
@@ -349,6 +352,8 @@ export function SessionAvatarPickerButton({
   seed?: string | undefined;
   open?: boolean | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
+  /** When the pencil badge shows: always (default), or only on hover or focus. */
+  badge?: "always" | "quiet" | undefined;
 }) {
   const avatar = sessionAvatarFromDraft(draft, name, image);
   const invalid = Boolean(errors.emoji || errors.letters);
@@ -386,7 +391,11 @@ export function SessionAvatarPickerButton({
         )}
         <span
           aria-hidden="true"
-          className="absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full border border-border bg-surface text-fg-muted shadow-og-sm transition-colors group-hover/avatar:text-fg"
+          className={cn(
+            "absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full border border-border bg-surface text-fg-muted shadow-og-sm transition-colors group-hover/avatar:text-fg",
+            badge === "quiet" &&
+              "opacity-0 transition-opacity group-hover/avatar:opacity-100 group-focus-visible/avatar:opacity-100 group-data-[state=open]/avatar:opacity-100",
+          )}
         >
           <PencilIcon className="size-3" />
         </span>
