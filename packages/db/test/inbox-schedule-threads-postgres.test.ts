@@ -180,8 +180,7 @@ async function turn(
         (select coalesce(max(position), 0) + 1 from session_turns where session_id = ${sessionId}),
         'go', 'scripted-model', 'medium', 'standard', 'none', ${owner.subjectId}, ${runId},
         ${taskId ? "service" : "subject"}, ${taskId ? "scheduler" : owner.subjectId},
-        ${JSON.stringify(taskId ? { scheduledTaskId: taskId, scheduledTaskRunId: runId } : {})}::jsonb,
-        now())`;
+        ${tx.json(taskId ? { scheduledTaskId: taskId, scheduledTaskRunId: runId } : {})}, now())`;
   });
   return turnId;
 }
