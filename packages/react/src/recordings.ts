@@ -7,6 +7,7 @@
  * `@opengeni/sdk/recordings` for hosts without React.
  */
 export {
+  recordingImagesChanged,
   useLiveTranscript,
   useRecorder,
   useRecording,
@@ -55,6 +56,7 @@ export {
   groupTranscriptTurns,
   interleaveAtMoments,
   interleaveUnrecordedMarks,
+  meetingImageCaption,
   languageName,
   meetingHereStatus,
   meetingPhase,

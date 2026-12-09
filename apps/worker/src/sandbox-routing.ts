@@ -110,6 +110,10 @@ import {
 import { sandboxLeaseHolderIdForAttempt } from "./sandbox-resume";
 import type { WakeSessionWorkflowSignal } from "./activities/types";
 
+/** The routing proxy's placeholder backend before a lazy turn's first
+ * operation provisions the real box. */
+export const UNPROVISIONED_BACKEND_KIND = "unprovisioned";
+
 const retainWorkspaceProviderCommand = createProviderCommandRetainer(
   retainWorkspaceMutationProcess,
   (error) => (error instanceof SandboxRetainedProcessPromotionFencedError ? error.process : null),
@@ -209,10 +213,10 @@ export type RoutingWiringIds = {
    * The run's declared sandbox environment — the SAME object the turn passes to
    * `runtime.buildAgent`'s `sandboxEnvironment` and to `resumeBoxForTurn` (so the
    * group box's manifest carries it too). Threaded into a selfhosted swap target's
-   * manifest so its `environment` EQUALS the turn's, making the SDK's per-turn
-   * provided-session manifest-env delta empty (validateNoEnvironmentDelta).
-   * WITHOUT this a pin-to-vm turn throws "Live sandbox sessions cannot change
-   * manifest environment variables." Optional → the resolver defaults to `{}`.
+   * manifest so its `environment` EQUALS the turn's and the agent's manifest
+   * describes the routed box. The SDK no longer refuses a run over an
+   * environment difference (our agents-core patch keeps the live session's).
+   * Optional → the resolver defaults to `{}`.
    */
   environment?: Record<string, string>;
   /** Attempt-local values projected only onto Connected Machine child execs. */
@@ -1149,8 +1153,7 @@ export function wrapTurnBoxWithRouting(
         }
       : {}),
     // The turn's declared environment → a selfhosted swap target's manifest, so the
-    // SDK's per-turn manifest-env delta is empty (no "cannot change manifest
-    // environment variables" throw when the turn pins to a vm). Mirrors the group
+    // agent's manifest describes the routed machine. Mirrors the group
     // box, which is created WITH this same environment (resumeBoxForTurn).
     ...(ids.environment !== undefined ? { environment: ids.environment } : {}),
     ...(ids.transientExecEnvironment !== undefined
@@ -1383,7 +1386,7 @@ export function wrapLazyTurnBoxWithRouting(
   const routedResolver = makeActiveBackendResolver({
     workspaceId: ids.workspaceId,
     defaultBackend: syntheticSession,
-    defaultKind: "unprovisioned",
+    defaultKind: UNPROVISIONED_BACKEND_KIND,
     getSandbox: async (sandboxId): Promise<RoutableSandbox | null> => {
       const sandbox = ids.personalMachineAttempt
         ? await getSandboxForAttempt(
@@ -1499,7 +1502,7 @@ export function wrapLazyTurnBoxWithRouting(
     defaultResolved: {
       session: syntheticSession,
       sandboxId: null,
-      kind: "unprovisioned",
+      kind: UNPROVISIONED_BACKEND_KIND,
     },
     readPointer: async () => {
       const pointer = await readActiveSandbox(db, ids.workspaceId, ids.sessionId);
@@ -1670,8 +1673,7 @@ export type SelfhostedTurnSessionArgs = {
   /** The active pointer's epoch — the control-op fence echoed to the agent. */
   epoch: number;
   /** The run's declared sandbox environment (the SAME object fed to buildAgent +
-   *  the manifest), threaded so the SDK's per-turn provided-session env delta is
-   *  empty. */
+   *  the manifest), threaded so the agent's manifest describes this machine. */
   environment: Record<string, string>;
   /** Attempt-local values projected only onto this machine's child execs. */
   transientExecEnvironment?: () => Readonly<Record<string, string>>;

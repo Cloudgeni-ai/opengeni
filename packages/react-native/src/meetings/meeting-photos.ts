@@ -1,0 +1,181 @@
+/**
+ * Photos from the phone's camera during a meeting: taken with the system
+ * camera, saved in the app's documents (per account, like unsent audio) and
+ * added to the meeting at the moment the button was pressed.
+ */
+import {
+  RECORDING_IMAGE_MAX_BYTES,
+  RECORDING_IMAGE_MIME_TYPES,
+  type RecordingImageMimeType,
+} from "@opengeni/contracts";
+import { recordingImagesChanged, type RecordingsClientLike } from "@opengeni/react/recordings";
+import { addRecordingImage } from "@opengeni/sdk/recordings";
+import * as Crypto from "expo-crypto";
+import { Directory, File, Paths } from "expo-file-system";
+import * as ImagePicker from "expo-image-picker";
+import { fetch as expoFetch } from "expo/fetch";
+import {
+  createMeetingPhotoQueue,
+  type MeetingPhotoQueue,
+  type MeetingPhotoSend,
+  type MeetingPhotoStorage,
+  type PendingMeetingPhoto,
+} from "./meeting-photo-queue";
+
+function photosDirectory(scope?: string): Directory {
+  const base = new Directory(Paths.document, "opengeni-meeting-images");
+  return scope ? new Directory(base, scope.replace(/[^A-Za-z0-9._-]/gu, "_")) : base;
+}
+
+function extension(mimeType: RecordingImageMimeType): string {
+  return mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+}
+
+function expoPhotoStorage(directory: Directory): MeetingPhotoStorage {
+  const details = (imageId: string) => new File(directory, `${imageId}.json`);
+  return {
+    list: () => {
+      if (!directory.exists) return [];
+      const photos: PendingMeetingPhoto[] = [];
+      for (const entry of directory.list()) {
+        if (!(entry instanceof File) || !entry.name.endsWith(".json")) continue;
+        try {
+          const photo = JSON.parse(entry.textSync()) as PendingMeetingPhoto;
+          if (new File(photo.uri).exists) photos.push(photo);
+          else entry.delete();
+        } catch {
+          entry.delete();
+        }
+      }
+      return photos;
+    },
+    save: async (photo, from) => {
+      if (!directory.exists) directory.create({ intermediates: true });
+      const picture = new File(directory, `${photo.imageId}.${extension(photo.mimeType)}`);
+      if (picture.exists) picture.delete();
+      await new File(from).copy(picture);
+      const saved = { ...photo, uri: picture.uri };
+      details(photo.imageId).write(JSON.stringify(saved));
+      return saved;
+    },
+    read: async (photo) => await new File(photo.uri).bytes(),
+    remove: (photo) => {
+      for (const file of [new File(photo.uri), details(photo.imageId)]) {
+        if (file.exists) file.delete();
+      }
+    },
+  };
+}
+
+const queues = new Map<string, MeetingPhotoQueue>();
+
+/** The photos an account has waiting to be added to their meetings. */
+export function meetingPhotoQueue(scope?: string): MeetingPhotoQueue {
+  const key = scope ?? "";
+  let queue = queues.get(key);
+  if (!queue) {
+    queue = createMeetingPhotoQueue(expoPhotoStorage(photosDirectory(scope)));
+    queues.set(key, queue);
+  }
+  return queue;
+}
+
+/** Delete the photos an account that signed out still had waiting. */
+export function forgetMeetingPhotos(scope?: string): void {
+  queues.delete(scope ?? "");
+  const directory = photosDirectory(scope);
+  if (directory.exists) directory.delete();
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await Crypto.digest(Crypto.CryptoDigestAlgorithm.SHA256, bytes as never);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** Send a photo with this client, then show it in every open view of its meeting. */
+export function meetingPhotoSender(client: RecordingsClientLike): MeetingPhotoSend | null {
+  const { createRecordingImage, completeRecordingImage } = client;
+  if (!createRecordingImage || !completeRecordingImage) return null;
+  const images = {
+    createRecordingImage: createRecordingImage.bind(client),
+    completeRecordingImage: completeRecordingImage.bind(client),
+  };
+  return async (photo, bytes) => {
+    await addRecordingImage({
+      client: images,
+      workspaceId: photo.workspaceId,
+      recordingId: photo.recordingId,
+      image: bytes,
+      mimeType: photo.mimeType,
+      positionMilliseconds: photo.positionMilliseconds,
+      source: "camera",
+      imageId: photo.imageId,
+      capturedAt: new Date(photo.capturedAt),
+      ...(photo.width ? { width: photo.width } : {}),
+      ...(photo.height ? { height: photo.height } : {}),
+      fetchImpl: expoFetch as unknown as typeof fetch,
+      sha256: sha256Hex,
+    });
+    await recordingImagesChanged(photo.recordingId).catch(() => undefined);
+  };
+}
+
+export type MeetingPhotoResult =
+  | { kind: "added"; photo: PendingMeetingPhoto }
+  | { kind: "cancelled" }
+  /** Camera access is off; `settings` when only Settings can turn it on again. */
+  | { kind: "camera_denied"; settings: boolean }
+  | { kind: "too_large" }
+  | { kind: "failed" };
+
+/**
+ * Take a photo with the system camera and keep it for the meeting at
+ * `positionMilliseconds` (read when the button was pressed, so the time the
+ * camera was open doesn't move it). Recording goes on meanwhile.
+ */
+export async function takeMeetingPhoto(options: {
+  scope?: string;
+  workspaceId: string;
+  recordingId: string;
+  positionMilliseconds: number;
+}): Promise<MeetingPhotoResult> {
+  try {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) return { kind: "camera_denied", settings: !permission.canAskAgain };
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ["images"],
+      quality: 0.8,
+      exif: false,
+    });
+    const asset = result.canceled ? null : result.assets[0];
+    if (!asset) return { kind: "cancelled" };
+    const mimeType = (RECORDING_IMAGE_MIME_TYPES as readonly string[]).includes(
+      asset.mimeType ?? "",
+    )
+      ? (asset.mimeType as RecordingImageMimeType)
+      : "image/jpeg";
+    const size = asset.fileSize ?? new File(asset.uri).size;
+    if (size > RECORDING_IMAGE_MAX_BYTES) return { kind: "too_large" };
+    const photo = await meetingPhotoQueue(options.scope).add(
+      {
+        imageId: Crypto.randomUUID(),
+        workspaceId: options.workspaceId,
+        recordingId: options.recordingId,
+        positionMilliseconds: Math.max(0, Math.round(options.positionMilliseconds)),
+        capturedAt: new Date().toISOString(),
+        mimeType,
+        width: asset.width || null,
+        height: asset.height || null,
+      },
+      asset.uri,
+    );
+    try {
+      new File(asset.uri).delete();
+    } catch {
+      // The camera's own copy; the system clears it with the cache.
+    }
+    return { kind: "added", photo };
+  } catch {
+    return { kind: "failed" };
+  }
+}

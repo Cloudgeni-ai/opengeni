@@ -13740,11 +13740,10 @@ function prependPathEntry(pathValue: string | undefined, entry: string): string 
  * The STABLE run-scoped sandbox environment: the subset of a run's box-manifest
  * environment that is IDENTICAL whether the box is first warmed by the worker
  * TURN or by an API-direct ATTACH (viewer / Channel-A / desktop / terminal). It
- * is the layered base every cold box must be created with so a later turn's
- * agent-manifest apply finds an EMPTY environment delta in the SDK's
- * `validateNoEnvironmentDelta` (which throws "Live sandbox sessions cannot change
- * manifest environment variables" on ANY key the agent declares that the box's
- * manifest lacks or carries a different value for).
+ * is the layered base every cold box must be created with so the box carries the
+ * environment a later turn's manifest declares: a live box keeps the environment
+ * it was created with (the SDK no longer refuses a run over a difference; it
+ * keeps the box's), so a key missing here would be missing for the box's life.
  *
  * Precedence (lowest → highest): deployment allowlist (`collectSandboxEnvironment`)
  * < git identity (`collectGitIdentityEnvironment`) < the backend-aware HOME default.
@@ -13759,8 +13758,8 @@ function prependPathEntry(pathValue: string | undefined, entry: string): string 
  * FILES inside the box and git/provider CLI auth reads those files. What IS stable
  * and lives here for provisioned boxes are the token directory / GitHub alias
  * FILE PATH and wrapper PATH entries: constants derived from HOME, so they
- * appear IDENTICALLY on BOTH the turn AND every attach manifest (the SDK's
- * per-turn provided-session env delta stays empty even as tokens rotate). These
+ * appear IDENTICALLY on BOTH the turn AND every attach manifest (the manifest
+ * environment stays the same even as tokens rotate). These
  * helper pointers are deliberately not added for selfhosted/local/none because
  * the platform never mints or seeds git provider tokens there. The attach
  * surfaces have only the `Session` (no repo resources) and so never seed a token,
@@ -13874,11 +13873,9 @@ export function hasGitCredentialRepositorySelection(
  * attach-reproducible and MUST be applied identically by the worker turn
  * (sandboxEnvironmentForRun) AND every API-direct attach surface that can
  * cold-create the box (viewer attach, channel-A ops). A box cold-created
- * WITHOUT this layer kills the next repo turn: the turn's manifest declares
- * these keys, the box's env lacks them, and the SDK's provided-session guard
- * throws "Live sandbox sessions cannot change manifest environment variables"
- * (observed live: an open session page's viewer attach won the cold-create race
- * and the first turn died).
+ * WITHOUT this layer lacks keys the next repo turn's manifest declares, for the
+ * box's whole life (observed live: an open session page's viewer attach won the
+ * cold-create race against the first turn).
  *
  * Commit identity is deliberately NOT part of this layer. One session can mix
  * repositories that commit as different identities (the GitHub App bot and the

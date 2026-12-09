@@ -46,8 +46,10 @@ import { forgetSessionAgent } from "../../lib/session-agent";
 import { toast } from "../../lib/toast";
 import { slackLogo } from "../new-session-starter-logos";
 import { SessionAvatar } from "../session/session-avatar";
+import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { useAgentCostText } from "./agent-cost";
+import { AgentModel, agentModelSummary } from "./agent-model";
 import {
   AgentCanUse,
   AgentMemoryEntries,
@@ -486,6 +488,8 @@ export function AgentPage({
   const checked = useAgentsReadiness(workspaceId, agent ? [agent] : undefined).get(agentId);
   const activity = useAgentsActivity(workspaceId, [agentId]).get(agentId);
   const partner = useWorksWellWith(workspaceId, agent?.templateKey ?? null);
+  // Only an agent with its own model needs the catalog, to name that model.
+  const modelCatalog = useWorkspaceModelCatalog(agent?.model ? workspaceId : null);
   if (!agent) return <>{fallback}</>;
   const summary = readiness ?? (checked ? agentReadinessSummary(checked) : null);
   const items = readinessItems ?? (checked ? agentReadinessItems(checked) : undefined);
@@ -576,6 +580,9 @@ export function AgentPage({
                 workspaceName: workspace?.name ?? null,
                 organizationName,
               })}
+            </DetailAsideItem>
+            <DetailAsideItem label="Model">
+              <span data-agent-model-summary="">{agentModelSummary(agent, modelCatalog.rows)}</span>
             </DetailAsideItem>
             {agent.visibility !== "private" ? (
               <DetailAsideItem label="Who can edit">
@@ -685,6 +692,7 @@ export function AgentSettingsPage({
         <DetailSection title="Instructions">
           <Prose text={agent.instructions} empty="None. It works like an ordinary chat." />
         </DetailSection>
+        <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <DetailSection title="Learns">
           <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />

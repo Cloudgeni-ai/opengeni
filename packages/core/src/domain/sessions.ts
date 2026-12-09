@@ -3472,7 +3472,8 @@ async function createSessionForRequestInFileScope(
     false,
   );
   // A top-level create that names no model gets the resolved new-chat default
-  // (saved workspace default, then a usable connected subscription, then the
+  // (the model of the agent it starts with when that agent has one, then the
+  // saved workspace default, then a usable connected subscription, then the
   // credits default while the organization holds credits, then the deployment
   // default). Children still inherit their calling turn, never this default.
   // A keyed retry of a still-uninitialized shell keeps the default that shell
@@ -3489,6 +3490,9 @@ async function createSessionForRequestInFileScope(
               subjectId: grant.subjectId,
               workspaceSettings: workspace.settings,
               billingOrigin,
+              // A chat started with an agent runs on the agent's own model
+              // when it has one.
+              agentId: payload.agentId ?? null,
             }),
           );
   const inheritedModel =

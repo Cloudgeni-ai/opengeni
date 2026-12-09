@@ -942,6 +942,14 @@ function structuredExecResultFromBanner(result: string): {
   };
 }
 
+function backendIdentity(
+  backend: ResolvedActiveBackend | undefined,
+): Readonly<Pick<ResolvedActiveBackend, "session" | "sandboxId" | "kind">> | undefined {
+  return backend
+    ? { session: backend.session, sandboxId: backend.sandboxId, kind: backend.kind }
+    : undefined;
+}
+
 /**
  * ONE stable session-shaped object the SDK binds to. Every method re-reads the
  * pointer, resolves the active backend (cached by epoch), and dispatches. A
@@ -978,6 +986,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   // The last-resolved backend, exposed via the `state` getter (a method-free read
   // of the active backend's `state`). Updated on every resolve.
   private lastResolved: ResolvedActiveBackend | undefined;
+  // The first backend this proxy resolved (a lazy turn's first real box).
+  private firstResolved: ResolvedActiveBackend | undefined;
   /** Claimed synchronously before the first dispatch awaits, so concurrent
    * callers cannot emit duplicate first-operation observations. */
   private firstOperationClaimed = false;
@@ -1053,6 +1063,24 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   get state(): unknown {
     const backendState = (this.lastResolved ?? this.deps.defaultResolved)?.session.state;
     return backendState ?? {};
+  }
+
+  /** @internal The backend whose `state` the getter above returns right now:
+   *  the object the SDK's provided-session manifest check reads when a run
+   *  starts. The worker compares it across runs to tell whether the session
+   *  moved between them; `kind` tells a real backend from a placeholder default. */
+  stateBackend():
+    | Readonly<Pick<ResolvedActiveBackend, "session" | "sandboxId" | "kind">>
+    | undefined {
+    return backendIdentity(this.lastResolved ?? this.deps.defaultResolved);
+  }
+
+  /** @internal The first backend this proxy resolved, if any. A lazy turn's
+   *  proxy starts on a placeholder default, so this is its first real box. */
+  firstResolvedBackend():
+    | Readonly<Pick<ResolvedActiveBackend, "session" | "sandboxId" | "kind">>
+    | undefined {
+    return backendIdentity(this.firstResolved);
   }
 
   /**
@@ -1179,6 +1207,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     this.cachedEpoch = pointer.activeEpoch;
     this.cachedSandboxId = pointer.activeSandboxId;
     this.cached = routed;
+    this.firstResolved ??= routed;
     this.lastResolved = routed;
     this.commandOwnerBackends.add(routed.session);
     this.deps.onTransition?.({

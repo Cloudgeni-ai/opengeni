@@ -661,9 +661,9 @@ export type AddRecordingImageOptions = {
   client: Pick<OpenGeniRecordingsClient, "createRecordingImage" | "completeRecordingImage">;
   workspaceId: string;
   recordingId: string;
-  /** A JPEG, PNG or WebP image. */
-  image: Blob;
-  /** Its type; the blob's own type by default. */
+  /** A JPEG, PNG or WebP image, as a blob or its bytes. */
+  image: Blob | Uint8Array;
+  /** Its type; the blob's own type by default. Required for bytes. */
   mimeType?: RecordingImageMimeType;
   /** Where it belongs, in milliseconds of recorded time (paused time doesn't count). */
   positionMilliseconds: number;
@@ -676,6 +676,11 @@ export type AddRecordingImageOptions = {
   /** The window a screenshot shows: app, title, text and address. */
   context?: RecordingImageContext;
   fetchImpl?: typeof fetch;
+  /**
+   * Lowercase hex SHA-256 of the bytes. Web Crypto's by default; pass one
+   * where it is missing, such as React Native's Hermes.
+   */
+  sha256?: (bytes: Uint8Array) => Promise<string>;
   signal?: AbortSignal;
 };
 
@@ -686,8 +691,11 @@ export type AddRecordingImageOptions = {
 export async function addRecordingImage(
   options: AddRecordingImageOptions,
 ): Promise<RecordingImage> {
-  const mimeType = (options.mimeType ?? options.image.type) as RecordingImageMimeType;
-  const bytes = new Uint8Array(await options.image.arrayBuffer());
+  const { image } = options;
+  const mimeType = (options.mimeType ??
+    (image instanceof Uint8Array ? "" : image.type)) as RecordingImageMimeType;
+  if (!mimeType) throw new TypeError("addRecordingImage needs the image's type.");
+  const bytes = image instanceof Uint8Array ? image : new Uint8Array(await image.arrayBuffer());
   if (bytes.byteLength === 0) throw new TypeError("addRecordingImage needs an image.");
   const imageId = options.imageId ?? crypto.randomUUID();
   const reserved = await options.client.createRecordingImage(
@@ -700,7 +708,7 @@ export async function addRecordingImage(
       source: options.source,
       mimeType,
       byteLength: bytes.byteLength,
-      sha256: await sha256Hex(bytes),
+      sha256: await (options.sha256 ?? sha256Hex)(bytes),
       ...(options.width ? { width: Math.round(options.width) } : {}),
       ...(options.height ? { height: Math.round(options.height) } : {}),
       ...(options.context ? { context: options.context } : {}),

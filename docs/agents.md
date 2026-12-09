@@ -393,6 +393,58 @@ previous one) keeps working: it never wrote or needed the legacy tables,
 reads `open`, which stays equal to the column, and shows the same
 Instructions, since it joined the First message the same way.
 
+### Model
+
+An agent can have its own model and its own reasoning level (`model` and
+`reasoningEffort`; migration `1939_agent_model.sql`). They are two settings:
+either may be set without the other, so an agent can stay on the workspace
+default model and still reason harder. Both are null by default, which
+follows the workspace default as every agent did before the settings.
+`POST /agents` and `PATCH /agents/:id` accept them; anyone who may edit the
+agent may change them. A model must be one the workspace's catalog lists and
+its model policy allows, the same check a chat or an automation that names it
+passes, and is stored under its canonical id; anything else is a 422. A
+reasoning level sent together with, or for, the agent's model must be one
+that model offers (422 otherwise); without a model any level is accepted,
+because the default model differs by person and over time. Changing the model
+keeps the level when the new model offers it and otherwise goes back to that
+model's own default. `model: null` leaves the level, and
+`reasoningEffort: null` leaves the model.
+
+The agent's model is the first step of the default for new work that names
+no model (`resolveDefaultSessionModel` in
+`packages/core/src/default-session-model.ts`): a top-level `POST /sessions`
+with `agentId` and no `model` (the app, Slack and the API alike), and a run of
+an automation whose `agentConfig` has an `agentId` and no `model`, which
+covers every trigger added from the agent page. It applies while whoever the
+work runs as can select the model (the caller, or the automation's owner);
+when the workspace has since dropped it, its provider isn't connected for
+them, or their plan can't run it, the ordinary default applies instead, so a
+chat or a run is never refused for it. The result is frozen on the chat or
+the run like any other default. A new Slack chat normally names the person's
+last model; with an agent that has its own model or reasoning level it names
+none, so the agent's apply (a model the person chose in their new-chat draft
+still wins). The agent's reasoning level goes with
+whichever model that work runs on: its own model, or the ordinary default
+(`withAgentReasoningEffort`). A level the model doesn't offer comes down to
+the highest it offers at or below it, else the level the work would have had
+anyway. An explicit model always wins: a request or an automation that names
+one reads neither the agent's model nor its level. A child chat bound to an
+agent (delegation) still inherits its calling turn's model and level, as
+before.
+
+The agent's Settings page has a **Model** section with two rows. Model lists
+"Workspace default" first. Reasoning lists the levels of the agent's model,
+or of the workspace default model when it has none, with that model's or the
+workspace's own level first; it is hidden only when that model offers no
+choice and the agent has no level. A saved level the model doesn't offer
+stays listed and the row says which level is used. The agent page names the
+model and the level in its side panel. The new-chat composer shows the
+agent's model and level when a chat starts with it, until the person chooses
+another, and returns to the workspace default when they go back to Opengeni.
+An automation that follows the default shows its agent's model and level in
+its form, and its page says "Agent's model".
+
 ### Chats bound to an agent
 
 `POST /sessions` takes `agentId` (an agent the caller can see; Only me agents

@@ -13119,6 +13119,47 @@ describe("Slack agents", () => {
     await drainAll(value.deps);
   }
 
+  test("an agent's own model decides its Slack chat, not the person's last model", async () => {
+    if (!available) return;
+    const { value, ops } = await agentFixture();
+    await createSessionForRequest(value.deps, value.owner, value.owner.workspaceId, {
+      initialMessage: "Previously selected model",
+      model: "gpt-5.6-terra",
+      sandboxBackend: "none",
+    });
+    const chatModels = async () =>
+      await shared!.admin<{ model: string; reasoning_effort: string; agent_id: string | null }[]>`
+        select s.model, s.reasoning_effort, s.agent_id::text
+        from slack_interactions i
+        join sessions s on s.workspace_id = i.workspace_id and s.id = i.session_id
+        where i.workspace_id = ${value.owner.workspaceId}
+        order by i.created_at, i.id`;
+
+    // No model of its own: the chat starts on the person's last model, as before.
+    await mention(value, "C_AGENT_MODEL", "1765000040.000100", "+ops-desk what is on fire?");
+    expect(await chatModels()).toMatchObject([{ model: "gpt-5.6-terra", agent_id: ops.id }]);
+
+    // Its own model and reasoning level: they decide, whatever the person used last.
+    await shared!.admin`
+      update agents set model = 'gpt-5.6-luna', reasoning_effort = 'low'
+      where workspace_id = ${value.owner.workspaceId} and id = ${ops.id}`;
+    await mention(value, "C_AGENT_MODEL", "1765000041.000100", "+ops-desk and now?");
+    expect((await chatModels()).at(-1)).toMatchObject({
+      model: "gpt-5.6-luna",
+      reasoning_effort: "low",
+      agent_id: ops.id,
+    });
+
+    // A reasoning level alone: the workspace default model with that level.
+    await shared!.admin`
+      update agents set model = null, reasoning_effort = 'low'
+      where workspace_id = ${value.owner.workspaceId} and id = ${ops.id}`;
+    await mention(value, "C_AGENT_MODEL", "1765000042.000100", "+ops-desk and again?");
+    const levelOnly = (await chatModels()).at(-1)!;
+    expect(levelOnly.model).not.toBe("gpt-5.6-terra");
+    expect(levelOnly).toMatchObject({ reasoning_effort: "low", agent_id: ops.id });
+  }, 180_000);
+
   test("a named agent starts its own chat in its workspace and posts as itself", async () => {
     if (!available) return;
     const { value, analytics } = await agentFixture();
