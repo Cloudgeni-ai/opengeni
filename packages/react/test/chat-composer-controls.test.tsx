@@ -1156,6 +1156,48 @@ describe("Return on a phone's screen keyboard", () => {
     }
   });
 
+  test("a shorter page at the same width defers to a hardware key; a new width is not guessed", async () => {
+    pointers("coarse", false);
+    const fullHeight = window.innerHeight;
+    const fullWidth = window.innerWidth;
+    const resize = (width: number, height: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+      viewport(0);
+    };
+    try {
+      resize(fullWidth, fullHeight);
+      expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
+      // Split screen on a tablet with a keyboard case: shorter, and it sent an arrow key.
+      resize(fullWidth, fullHeight - 300);
+      expect(await enter({}, ["ArrowLeft"])).toEqual({ sends: ["send"], prevented: true });
+      // Turned sideways with a web view's keyboard already up: this width was
+      // never seen without it, so Return adds a new line, as on any phone.
+      const sideways = async () => {
+        const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
+        mounted = await renderComponent(<ChatComposer composer={composer(spy)} />);
+        const textarea = mounted.container.querySelector("textarea")!;
+        const event = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => {
+          textarea.focus();
+          resize(fullHeight, fullWidth - 300);
+          textarea.dispatchEvent(event);
+          await Promise.resolve();
+        });
+        await mounted.unmount();
+        mounted = null;
+        return { sends: spy.sends, prevented: event.defaultPrevented };
+      };
+      expect(await sideways()).toEqual({ sends: [], prevented: false });
+    } finally {
+      resize(fullWidth, fullHeight);
+    }
+  });
+
   test("where the screen keyboard can't be measured, a key only hardware sends switches Enter to send", async () => {
     pointers("coarse", false);
     delete (window as { visualViewport?: unknown }).visualViewport;

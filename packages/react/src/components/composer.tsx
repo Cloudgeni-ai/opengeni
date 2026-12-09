@@ -179,10 +179,13 @@ export function isHardwareKeyboardKey(event: {
 }
 
 /**
- * Whether a screen keyboard covers or shrinks the page now, or null where that
- * can't be measured (no visual viewport, or inside another page's frame).
+ * Whether a screen keyboard shows now: "covers" when it lies over the page,
+ * "shrinks" when the whole page got shorter than it was at this width (a
+ * keyboard in an app's web view, or a split screen), false when neither, and
+ * null where that can't be measured (no visual viewport, inside another page's
+ * frame, or a width not seen before a keyboard could rise, as after rotating).
  */
-function screenKeyboardShown(): boolean | null {
+function screenKeyboardShown(): "covers" | "shrinks" | false | null {
   const viewport = window.visualViewport;
   if (!viewport) return null;
   try {
@@ -191,15 +194,26 @@ function screenKeyboardShown(): boolean | null {
     return null;
   }
   const visible = viewport.height * viewport.scale;
-  const width = window.innerWidth;
-  const tallest = Math.max(tallestViewportByWidth.get(width) ?? 0, window.innerHeight);
-  tallestViewportByWidth.set(width, tallest);
-  return tallest - visible > SCREEN_KEYBOARD_MIN_HEIGHT;
+  if (window.innerHeight - visible > SCREEN_KEYBOARD_MIN_HEIGHT) return "covers";
+  const tallest = tallestViewportByWidth.get(window.innerWidth);
+  if (tallest === undefined) return null;
+  return tallest - visible > SCREEN_KEYBOARD_MIN_HEIGHT ? "shrinks" : false;
 }
 
-/** Note the page's height before a screen keyboard can shrink it. */
-function noteViewportHeight(): void {
+/**
+ * Note the page's height before a screen keyboard can shrink it: as focus
+ * arrives (the keyboard has not risen yet), or while nothing takes typing.
+ */
+function noteViewportHeight(focusArrived?: Event): void {
   if (typeof window === "undefined") return;
+  const active = document.activeElement;
+  if (
+    !focusArrived &&
+    active instanceof HTMLElement &&
+    (active.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/u.test(active.tagName))
+  ) {
+    return;
+  }
   const width = window.innerWidth;
   const height = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
   if (height > (tallestViewportByWidth.get(width) ?? 0)) tallestViewportByWidth.set(width, height);
@@ -210,7 +224,8 @@ function noteViewportHeight(): void {
  * Return adds a new line and the send button sends, as in the iOS app. A
  * device with a mouse or trackpad keeps Enter to send, and so does a
  * touch-only tablet typing on a hardware keyboard: no screen keyboard shows,
- * or (where that can't be measured) it pressed a key only hardware sends.
+ * or (where the page only got shorter, or nothing can be measured) it pressed
+ * a key only hardware sends.
  */
 export function returnAddsNewLine(hardwareKeyboardSeen = false): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
@@ -220,7 +235,10 @@ export function returnAddsNewLine(hardwareKeyboardSeen = false): boolean {
   ) {
     return false;
   }
-  return screenKeyboardShown() ?? !hardwareKeyboardSeen;
+  const keyboard = screenKeyboardShown();
+  if (keyboard === "covers") return true;
+  if (keyboard === false) return false;
+  return !hardwareKeyboardSeen;
 }
 
 /**
@@ -936,11 +954,44 @@ export function useChatComposerController({
   );
   // A pasted-text chip goes back into the box as text: on request (to edit
   // it), or on its own when its upload fails, so a paste is never stuck.
+  const attachmentListRef = useRef(attachments?.attachments);
+  attachmentListRef.current = attachments?.attachments;
+  // One restore per chip, whether asked for or on a failed upload.
+  const restoringPastes = useRef(new Set<string>());
+  // The caret to settle once the restored text has rendered.
+  const restoredCaretRef = useRef<{
+    start: number;
+    end: number;
+    focus: boolean;
+    value: string;
+  } | null>(null);
+  const settleRestoredCaret = useCallback(() => {
+    const caret = restoredCaretRef.current;
+    const textarea = textareaRef.current;
+    // Only once the restored text is in the box; React may not have drawn it yet.
+    if (!caret || !textarea || textarea.value !== caret.value) return;
+    restoredCaretRef.current = null;
+    if (caret.focus) textarea.focus();
+    textarea.setSelectionRange(caret.start, caret.end);
+  }, []);
+  useLayoutEffect(() => settleRestoredCaret(), [settleRestoredCaret, visibleValue]);
   const editPastedText = useCallback(
     async (attachmentId: string, { focus = true }: { focus?: boolean } = {}) => {
       const file = attachments?.pastedTextFile?.(attachmentId);
-      if (!file) return;
-      const text = await file.text();
+      if (!file || restoringPastes.current.has(attachmentId)) return;
+      restoringPastes.current.add(attachmentId);
+      let text: string;
+      try {
+        text = await file.text();
+      } catch {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
+      // The chip may have been removed, or the draft changed, meanwhile.
+      if (!attachmentListRef.current?.some((attachment) => attachment.id === attachmentId)) {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
       attachments?.remove(attachmentId);
       // Where the paste was: the box keeps its caret while a chip has focus.
       const textarea = textareaRef.current;
@@ -950,17 +1001,21 @@ export function useChatComposerController({
       const caret = focus && textarea !== null && textarea.value === current;
       const start = caret ? textarea.selectionStart : current.length;
       const end = caret ? textarea.selectionEnd : current.length;
-      setComposerValue(current.slice(0, start) + text + current.slice(end));
+      // Appended on its own: the person's caret or selection stays put.
+      const kept = textarea && !focus ? [textarea.selectionStart, textarea.selectionEnd] : null;
+      const next = current.slice(0, start) + text + current.slice(end);
       // A failed upload restores on its own; it must not open a phone's
       // keyboard the person didn't ask for.
       if (textarea && (focus || textarea.ownerDocument.activeElement === textarea)) {
-        requestAnimationFrame(() => {
-          if (focus) textarea.focus();
-          textarea.setSelectionRange(start + text.length, start + text.length);
-        });
+        restoredCaretRef.current = kept
+          ? { start: kept[0]!, end: kept[1]!, focus, value: next }
+          : { start: start + text.length, end: start + text.length, focus, value: next };
+        // Settled when the text renders, or next frame if it already had.
+        requestAnimationFrame(settleRestoredCaret);
       }
+      setComposerValue(next);
     },
-    [attachments, setComposerValue],
+    [attachments, setComposerValue, settleRestoredCaret],
   );
   const restoredFailedPastes = useRef(new Set<string>());
   useEffect(() => {
