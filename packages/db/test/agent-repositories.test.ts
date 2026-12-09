@@ -120,6 +120,30 @@ describe("an agent's repositories in its chats", () => {
       }),
     ).toEqual({ removedRepositories: [], changed: true });
   });
+
+  test("a different repository that reuses a removed one's name is not blocked", () => {
+    // acme/api (id 11) was removed, renamed away, and a new acme/api (id 99) made.
+    const removed = [
+      { resource: agentRepositoryResource(api) },
+    ] as unknown as SessionRemovedRepository[];
+    const reused = { ...api, githubRepositoryId: 99 };
+    const allowedReused = new Set([agentRepositoryAllowKey(reused)]);
+    expect(withAgentRepositoryResources([], [reused], allowedReused, removed)).toEqual([
+      agentRepositoryResource(reused),
+    ]);
+    expect(
+      admitRequestedRepositories({
+        removedRepositories: removed,
+        requested: [agentRepositoryResource(reused)],
+        requester: "agent",
+      }),
+    ).toEqual({ removedRepositories: removed, changed: false });
+    // A record without an id still matches by name.
+    const byName = [
+      { resource: { uri: "https://github.com/acme/api.git" } },
+    ] as unknown as SessionRemovedRepository[];
+    expect(withAgentRepositoryResources([], [reused], allowedReused, byName)).toEqual([]);
+  });
 });
 
 describe("which repositories an agent's GitHub trigger starts in", () => {

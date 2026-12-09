@@ -8010,19 +8010,27 @@ export function findSessionRemovedRepository(
 }
 
 /**
- * The removal record for this repository: the same GitHub repository id when
- * it has one (a renamed repository keeps its id), else the same URI.
+ * Whether a removal record is of this repository: the same GitHub repository
+ * id when both have one (a renamed repository keeps its id; another
+ * repository that reuses the name has a new one), else the same URI.
  */
+export function sessionRemovedRepositoryMatches(
+  entry: SessionRemovedRepository,
+  resource: { uri: string; githubRepositoryId?: number | undefined },
+): boolean {
+  const id = resource.githubRepositoryId;
+  const removedId = entry.resource.githubRepositoryId;
+  if (typeof id === "number" && typeof removedId === "number") return id === removedId;
+  const key = repositoryMembershipKey(resource.uri);
+  return key !== null && repositoryMembershipKey(entry.resource.uri) === key;
+}
+
+/** The removal record of this repository (`sessionRemovedRepositoryMatches`), if any. */
 export function findSessionRemovedRepositoryResource(
   removed: readonly SessionRemovedRepository[],
   resource: { uri: string; githubRepositoryId?: number | undefined },
 ): SessionRemovedRepository | undefined {
-  const id = resource.githubRepositoryId;
-  const byId =
-    typeof id === "number"
-      ? removed.find((entry) => entry.resource.githubRepositoryId === id)
-      : undefined;
-  return byId ?? findSessionRemovedRepository(removed, resource.uri);
+  return removed.find((entry) => sessionRemovedRepositoryMatches(entry, resource));
 }
 
 /**

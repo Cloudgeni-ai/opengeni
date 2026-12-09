@@ -4,6 +4,7 @@ import {
   boundSessionRemovedRepositories,
   findSessionRemovedRepository,
   findSessionRemovedRepositoryResource,
+  sessionRemovedRepositoryMatches,
   parseSessionRemovedRepositories,
   repositoryMembershipKey,
   resourcesIncludeRepository,
@@ -48,16 +49,9 @@ export function admitRequestedRepositories(input: {
     const entry = findSessionRemovedRepositoryResource(input.removedRepositories, resource);
     if (!entry) continue;
     if (input.requester === "agent") throw new SessionRepositoryRemovedError(resource.uri);
-    // A person's re-attach clears every record of it: under its id or its URI.
-    const key = repositoryMembershipKey(resource.uri);
-    const id = resource.githubRepositoryId;
+    // A person's re-attach clears every record of it, under any name.
     for (const removed of input.removedRepositories) {
-      if (
-        (typeof id === "number" && removed.resource.githubRepositoryId === id) ||
-        (key !== null && repositoryMembershipKey(removed.resource.uri) === key)
-      ) {
-        reattached.add(removed);
-      }
+      if (sessionRemovedRepositoryMatches(removed, resource)) reattached.add(removed);
     }
   }
   return {

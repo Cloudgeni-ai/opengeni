@@ -528,7 +528,7 @@ test("Finish later keeps the repositories chosen for an agent added earlier, and
   const request = client.updateAgent.mock.calls[0]![2] as {
     repositories: { fullName: string }[];
   };
-  expect(request.repositories.map((repo) => repo.fullName)).toEqual(["acme/docs"]);
+  expect(request.repositories.map((repository) => repository.fullName)).toEqual(["acme/docs"]);
   expect(client.createAgentFromTemplate).not.toHaveBeenCalled();
   expect(client.resumeScheduledTask).not.toHaveBeenCalled();
   expect(addTrigger).not.toHaveBeenCalled();

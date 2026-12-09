@@ -510,7 +510,8 @@ that spans several repositories needs one trigger, not one per repository.
   same installation authority check the attach uses. One the chat already has
   (any ref, or the same GitHub repository id under another name), one a
   parent chat removed (matched by GitHub repository id, so a rename doesn't
-  bring it back; by URI when there is no id), and one whose folder another
+  bring it back and another repository that reuses the name isn't blocked;
+  by URI when either has no id), and one whose folder another
   resource uses are skipped. Someone can still remove one from a chat.
 - Continued chats: a scheduled or event run that continues a chat of the
   agent attaches the agent's repositories the chat lacks, as the scheduler
