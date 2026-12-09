@@ -1297,10 +1297,10 @@ export function ComposerPill({
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
       disabled={!onPress}
-      style={({ pressed }) => [
-        style,
-        pressed ? { backgroundColor: theme.colors["surface-2"] } : null,
-      ]}
+      style={({ pressed }) => ({
+        ...style,
+        backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
+      })}
     >
       {contents}
     </Pressable>
