@@ -436,6 +436,19 @@ its traffic keeps it awake (the agent counts streams with recent traffic as
 in use). A future preview-port feature would add a gateway route, not a
 change to compute.
 
+## Docker
+
+The headless image (`docker/sandbox.Dockerfile`) ships Docker Engine with
+Compose and Buildx. A sandbox has no service manager, and a daemon an agent
+starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
+(installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
+the first docker command that needs it, in a session of its own with a clean
+environment, and later commands reuse it. Its log is
+`/var/log/opengeni-dockerd.log`. A project's tests that start their own
+containers (Opengeni's PostgreSQL fixtures, `docker compose up`) therefore run
+in a compute sandbox. Images and volumes live on the sandbox's own disk
+(`OPENGENI_COMPUTE_DISK_MIB`). The desktop image does not ship Docker.
+
 ## Configuration
 
 | Setting | Meaning |

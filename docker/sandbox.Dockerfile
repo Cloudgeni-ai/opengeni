@@ -584,6 +584,36 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     gh --version
 
+# Docker Engine, with Compose and Buildx, so an agent can run a project's own
+# containers (test databases, `docker compose up`) inside its box. The box is
+# a microVM on compute, so the engine runs there as on any Linux machine. The
+# engine is not started at boot: docker/opengeni-docker, installed ahead of
+# the CLI as /usr/local/bin/docker, starts it on the first docker command that
+# needs it, so boxes that never use it pay only disk.
+RUN set -eux; \
+    packages="docker.io docker-cli docker-compose docker-buildx"; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update \
+        && apt-get install -y --download-only --no-install-recommends $packages \
+        && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; \
+        sleep $((attempt * 5)); \
+    done; \
+    apt-get install -y --no-install-recommends $packages; \
+    rm -rf /var/lib/apt/lists/*; \
+    dockerd --version; \
+    containerd --version; \
+    runc --version; \
+    /usr/bin/docker --version; \
+    /usr/bin/docker compose version; \
+    /usr/bin/docker buildx version
+COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker
+RUN set -eux; \
+    sh -n /usr/local/bin/docker; \
+    test "$(command -v docker)" = /usr/local/bin/docker; \
+    test "$(docker --version)" = "$(/usr/bin/docker --version)"
+
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \

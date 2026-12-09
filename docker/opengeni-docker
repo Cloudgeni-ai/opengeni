@@ -1,0 +1,104 @@
+#!/bin/sh
+# `docker` on the headless sandbox image (docker/sandbox.Dockerfile), installed
+# as /usr/local/bin/docker ahead of the Docker CLI in /usr/bin.
+#
+# A sandbox has no service manager, so nothing starts the Docker Engine at
+# boot, and a daemon an agent starts with `dockerd &` ends with that command's
+# shell. The first docker command that needs the engine starts it here, in a
+# session of its own so it outlives the command, and every later one finds it
+# running. A box that never runs docker never pays for the engine.
+#
+# The engine starts with a clean environment (PATH and any proxy settings
+# only), so per-command secrets in the caller's environment never reach the
+# long-lived daemon. Nothing is started when the caller names another engine
+# (DOCKER_HOST or DOCKER_CONTEXT), when the CLI only prints its own version or
+# help, or when the caller cannot write the engine's run directory (dockerd
+# needs root); the CLI then runs as it would without this file.
+#
+# Where the engine cannot run (an unprivileged container, a kernel without
+# the features it needs), the command fails at once with the engine's own
+# last log lines instead of the CLI's "Is the docker daemon running?".
+set -u
+
+cli="${OPENGENI_DOCKER_CLI:-/usr/bin/docker}"
+dockerd="${OPENGENI_DOCKERD:-/usr/sbin/dockerd}"
+run_dir="${OPENGENI_DOCKER_RUN_DIR:-/var/run}"
+log="${OPENGENI_DOCKERD_LOG:-/var/log/opengeni-dockerd.log}"
+wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
+socket="$run_dir/docker.sock"
+pidfile="$run_dir/opengeni-dockerd.pid"
+lock="$run_dir/opengeni-dockerd.lock"
+
+run_cli() {
+  exec "$cli" "$@"
+}
+
+[ -x "$cli" ] || {
+  echo "docker: the Docker CLI ($cli) is not installed" >&2
+  exit 127
+}
+
+case "${1:-}" in
+  "" | -v | --version | -h | --help | help | completion) run_cli "$@" ;;
+esac
+if [ -n "${DOCKER_HOST:-}" ] || [ -n "${DOCKER_CONTEXT:-}" ] || [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
+  run_cli "$@"
+fi
+
+engine_alive() {
+  [ -s "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null
+}
+
+# The steady state: the engine this file started is running, or another one
+# (started by hand) already owns the socket.
+if engine_alive || { [ -S "$socket" ] && [ ! -e "$pidfile" ]; }; then
+  run_cli "$@"
+fi
+
+start_engine() {
+  # Another docker command may be starting it right now.
+  if engine_alive; then
+    return 0
+  fi
+  # The engine this file started has stopped: its socket is stale.
+  if [ -e "$pidfile" ]; then
+    rm -f "$pidfile" "$socket"
+  fi
+  : >>"$log" 2>/dev/null || log=/dev/null
+  # The lock's descriptor is closed for the engine, or the engine would hold
+  # the lock for as long as it runs.
+  env -i \
+    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \
+    ${HTTPS_PROXY:+HTTPS_PROXY="$HTTPS_PROXY"} \
+    ${NO_PROXY:+NO_PROXY="$NO_PROXY"} \
+    ${http_proxy:+http_proxy="$http_proxy"} \
+    ${https_proxy:+https_proxy="$https_proxy"} \
+    ${no_proxy:+no_proxy="$no_proxy"} \
+    setsid sh -c 'echo $$ >"$1"; exec "$2" --host "unix://$3"' opengeni-dockerd \
+    "$pidfile" "$dockerd" "$socket" </dev/null >>"$log" 2>&1 9>&- &
+  waited=0
+  while :; do
+    if [ -S "$socket" ] && "$cli" version >/dev/null 2>&1; then
+      return 0
+    fi
+    if [ -s "$pidfile" ] && ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+      rm -f "$pidfile"
+      echo "docker: the Docker Engine could not start in this sandbox. Its last log lines ($log):" >&2
+      tail -n 20 "$log" >&2 2>/dev/null
+      return 1
+    fi
+    if [ "$waited" -ge "$((wait_seconds * 5))" ]; then
+      echo "docker: the Docker Engine did not answer within ${wait_seconds}s; see $log" >&2
+      return 1
+    fi
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+}
+
+(
+  flock 9 || exit 1
+  start_engine
+) 9>>"$lock" || exit 1
+run_cli "$@"
