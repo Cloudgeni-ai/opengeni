@@ -16,6 +16,7 @@ import { useClientConfigFlags } from "./use-client-config-flags";
 import { useComposer, type UseComposerOptions } from "./use-composer";
 import {
   sessionUploadScopeCurrent,
+  pasteUploadsGate,
   uploadScopeForSession,
   useFileAttachments,
   usePasteChips,
@@ -120,7 +121,7 @@ export function useSessionConversation(
     ...scope,
     scope: uploadScope,
     draftKey: sessionId ?? undefined,
-    pasteUploadsReady: uploadScopeCurrent,
+    pasteUploadsReady: pasteUploadsGate(uploadScopeCurrent, Boolean(detail.error)),
   });
   const composerFiles = usePasteChips(files, uploadScopeCurrent);
   const clearFiles = files.clear;

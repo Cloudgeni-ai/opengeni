@@ -74,7 +74,11 @@ import {
   type ProjectAudience,
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
-import { newChatUploadScopeKnown, usePasteChips } from "../../hooks/use-file-attachments";
+import {
+  newChatUploadScopeKnown,
+  pasteUploadsGate,
+  usePasteChips,
+} from "../../hooks/use-file-attachments";
 import {
   PendingFirstMessageView,
   type PendingFirstMessage,
@@ -467,7 +471,7 @@ function SessionsIndexRouteContent({
   const attachments = useDraftAttachments(
     workspaceId,
     draft.visibility === "private" ? "personal" : "workspace",
-    uploadScopeKnown,
+    pasteUploadsGate(uploadScopeKnown, tenancyCapabilities?.reason === "unavailable"),
   );
   // A long paste becomes a file only once this workspace's default for who can
   // see a new chat has loaded, so an Only me chat's paste is never stored for

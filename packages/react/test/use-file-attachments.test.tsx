@@ -18,6 +18,7 @@ import { useDraftAttachments } from "../src/app/components/Composer";
 import { OpenGeniProvider } from "../src";
 import {
   newChatUploadScopeKnown,
+  pasteUploadsGate,
   sessionUploadScopeCurrent,
   useFileAttachments,
   usePasteChips,
@@ -521,6 +522,67 @@ describe("useFileAttachments", () => {
     expect(uploads).toBe(1);
     expect(hook.result.current.attachments).toEqual([]);
     await hook.unmount();
+  });
+
+  test("a kept paste whose chat audience can't be confirmed fails without uploading, its text kept", async () => {
+    let uploads = 0;
+    const client = fakeClient({
+      uploadFile: () => {
+        uploads += 1;
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    type Props = { draftKey: string; ready: boolean | "unavailable" };
+    const hook = await renderHook(
+      ({ draftKey, ready }: Props) =>
+        useFileAttachments({
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftKey,
+          pasteUploadsReady: ready,
+        }),
+      { draftKey: "chat-a", ready: true } as Props,
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Second.txt")], { pastedText: { lines: 40 } }),
+    );
+    // Back while waiting, then reading the chat fails: the waiting paste fails.
+    await hook.rerender({ draftKey: "chat-b", ready: false });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", ready: false });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", ready: "unavailable" });
+    await flush();
+    expect(uploads).toBe(2);
+    expect(hook.result.current.attachments.map((attachment) => attachment.status)).toEqual([
+      "failed",
+      "failed",
+    ]);
+    // Away again and back while the read is already failing: failed at once.
+    await hook.rerender({ draftKey: "chat-b", ready: false });
+    await flush();
+    await hook.rerender({ draftKey: "chat-a", ready: "unavailable" });
+    await flush();
+    expect(uploads).toBe(2);
+    expect(hook.result.current.attachments.map((attachment) => attachment.status)).toEqual([
+      "failed",
+      "failed",
+    ]);
+    const [first] = hook.result.current.attachments;
+    expect(hook.result.current.pastedTextFile?.(first!.id)).toBeInstanceOf(File);
+    // Not retryable while unconfirmed: retry does nothing.
+    await flushing(() => hook.result.current.retry(first!.id));
+    expect(uploads).toBe(2);
+    await hook.unmount();
+  });
+
+  test("pasteUploadsGate: confirmed, waiting, or unavailable after a failed read", () => {
+    expect(pasteUploadsGate(true, true)).toBe(true);
+    expect(pasteUploadsGate(false, false)).toBe(false);
+    expect(pasteUploadsGate(false, true)).toBe("unavailable");
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {

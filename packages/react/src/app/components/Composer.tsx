@@ -23,7 +23,7 @@ import { t } from "../lib/console-text";
 export function useDraftAttachments(
   workspaceId: string,
   scope: "workspace" | "personal" = "workspace",
-  pasteUploadsReady = true,
+  pasteUploadsReady: boolean | "unavailable" = true,
 ): UseFileAttachmentsResult {
   // New Chat's own draft: a paste still uploading when the person leaves comes
   // back when they open New Chat again in this workspace, and uploads again

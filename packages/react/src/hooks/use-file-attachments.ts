@@ -6,6 +6,7 @@ import {
   type EmbeddedFileAttachmentClientOverride,
 } from "../session-context";
 import { useErrorMessage } from "../lib/error-message";
+import { useOpenGeniText } from "../messages/runtime";
 import { readStoredFilePreviewUrl } from "../stored-file-preview";
 import { keepPastes, pastesToken, takePastes } from "./pastes-left-uploading";
 
@@ -32,9 +33,11 @@ export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<Cha
    * `false` while who can see the draft's chat is not yet confirmed. A kept
    * paste that comes back meanwhile shows as its chip but waits to upload,
    * then uploads to the more private of its earlier and the confirmed scope.
-   * Defaults to `true`.
+   * `"unavailable"` when that can't be confirmed on this visit (reading it
+   * failed): such a paste fails without uploading, so the composer puts its
+   * text back in the box. Defaults to `true`.
    */
-  pasteUploadsReady?: boolean | undefined;
+  pasteUploadsReady?: boolean | "unavailable" | undefined;
 };
 
 type UploadScope = "workspace" | "personal" | undefined;
@@ -205,6 +208,15 @@ export function newChatUploadScopeKnown(capabilities: { reason: string } | null)
 }
 
 /**
+ * `useFileAttachments`' `pasteUploadsReady` from whether who can see the chat
+ * is confirmed and whether reading it failed on this visit.
+ */
+export function pasteUploadsGate(confirmed: boolean, readFailed: boolean): boolean | "unavailable" {
+  if (confirmed) return true;
+  return readFailed ? "unavailable" : false;
+}
+
+/**
  * Whether a chat's upload scope can be trusted for an upload nobody asked for
  * (a long paste becoming a file): its detail is a read this visit started
  * itself, not a copy kept from an earlier visit or a read started on hover
@@ -258,6 +270,7 @@ export function useFileAttachments(
 ): UseFileAttachmentsResult {
   const { client, workspaceId } = useEmbeddedFileAttachments(options);
   const formatError = useErrorMessage();
+  const t = useOpenGeniText();
   const pasteFilter = options.pasteFilter ?? isImage;
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
@@ -488,6 +501,25 @@ export function useFileAttachments(
     [client, workspaceId, options.scope, formatError],
   );
 
+  // Kept pastes whose chat audience can't be confirmed: failed, never
+  // uploaded, and not retryable here (no source), so a host shows them as
+  // failed and the composer puts their text back in the box.
+  const failPasteUploads = useCallback(
+    (ids: readonly string[]) => {
+      if (ids.length === 0) return;
+      const failed = new Set(ids);
+      for (const id of failed) sources.current.delete(id);
+      setAttachments((current) =>
+        current.map((attachment) =>
+          failed.has(attachment.id)
+            ? { ...attachment, status: "failed", error: t("composerMessages.uploadFailed") }
+            : attachment,
+        ),
+      );
+    },
+    [t],
+  );
+
   const addFilesIn = useCallback(
     (
       files: Iterable<File>,
@@ -516,11 +548,12 @@ export function useFileAttachments(
             ...(addOptions?.pastedText ? { pastedText: addOptions.pastedText } : {}),
           },
         ]);
-        if (kept && !pasteUploadsReadyRef.current) heldPasteUploads.current.set(id, file);
-        else startUpload(id, file);
+        if (!kept || pasteUploadsReadyRef.current === true) startUpload(id, file);
+        else if (pasteUploadsReadyRef.current === false) heldPasteUploads.current.set(id, file);
+        else failPasteUploads([id]);
       }
     },
-    [startUpload],
+    [failPasteUploads, startUpload],
   );
   const addFiles = useCallback(
     (files: Iterable<File>, addOptions?: { pastedText?: { lines: number } }) =>
@@ -541,14 +574,20 @@ export function useFileAttachments(
     }
   }, [client, draftKey]);
   // Confirmed: the waiting pastes upload, to the more private of their earlier
-  // and the confirmed scope (`startUpload`).
+  // and the confirmed scope (`startUpload`). Unconfirmable: they fail without
+  // uploading, so their text goes back in the box.
   useEffect(() => {
-    if (!pasteUploadsReady) return;
-    for (const [id, file] of heldPasteUploads.current) {
-      heldPasteUploads.current.delete(id);
+    if (pasteUploadsReady === false) return;
+    const waiting = [...heldPasteUploads.current];
+    heldPasteUploads.current.clear();
+    if (pasteUploadsReady === "unavailable") {
+      failPasteUploads(waiting.map(([id]) => id));
+      return;
+    }
+    for (const [id, file] of waiting) {
       if (sources.current.has(id)) startUpload(id, file);
     }
-  }, [pasteUploadsReady, startUpload]);
+  }, [failPasteUploads, pasteUploadsReady, startUpload]);
 
   const addAppShot = useCallback(
     (image: File, appShot: AppShotCapture) => {

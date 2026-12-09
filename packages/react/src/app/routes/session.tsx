@@ -122,7 +122,11 @@ import {
 } from "../../session-status-model";
 import { useSessionSecrets } from "../../hooks/use-vaults";
 import { useQueuedPromptRecall } from "../../hooks/use-queued-prompt-recall";
-import { sessionUploadScopeCurrent, usePasteChips } from "../../hooks/use-file-attachments";
+import {
+  pasteUploadsGate,
+  sessionUploadScopeCurrent,
+  usePasteChips,
+} from "../../hooks/use-file-attachments";
 import type { WorkspaceTab } from "../../components/workspace-dock";
 import { initialWorkspaceTab, WORKBENCH_TAB_CHANGES } from "../../components/sandbox-workspace";
 import {
@@ -1809,6 +1813,7 @@ export function SessionRoute({
         { session: fetchedSession, ownReadRevision: sessionOwnReadRevision },
         events,
       )}
+      pasteScopeReadFailed={Boolean(loadError)}
       historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
       launch={launch}
       realtimeAutostartModel={realtimeAutostartModel}
@@ -2673,6 +2678,8 @@ function SessionChatPane(props: {
    * since, so a long paste may upload as a file; until then it stays text.
    */
   pasteScopeCurrent: boolean;
+  /** Reading the chat on this visit failed, so who can see it isn't confirmed. */
+  pasteScopeReadFailed: boolean;
   historyReloadFailed: boolean;
   launch?: ComposerLaunchSearch | undefined;
   realtimeAutostartModel?: SessionRealtimeModel | undefined;
@@ -3130,7 +3137,7 @@ function SessionChatPane(props: {
     // A paste still uploading when the person opens another chat comes back here.
     draftKey: props.session.id,
     // It uploads again only once this visit has confirmed who can see the chat.
-    pasteUploadsReady: props.pasteScopeCurrent,
+    pasteUploadsReady: pasteUploadsGate(props.pasteScopeCurrent, props.pasteScopeReadFailed),
   });
   const composerAttachments = usePasteChips(attachments, props.pasteScopeCurrent);
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);
