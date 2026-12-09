@@ -102,15 +102,16 @@ async function person(label: string) {
   });
   const grant = access.workspaceGrants[0]!;
   const scope = { accountId: grant.accountId, workspaceId: grant.workspaceId! };
+  const token = crypto.randomUUID().replaceAll("-", "").repeat(2);
   await registerNativePushDevice(db(), {
     authSessionId,
     platform: "ios",
     appId: "ai.opengeni.app",
     environment: "development",
-    token: "f".repeat(64),
+    token,
     rules: ["needs_input", "reply_ready", "failed", "agent"],
   });
-  return { scope, subjectId, authSessionId };
+  return { scope, subjectId, authSessionId, token };
 }
 
 type Person = Awaited<ReturnType<typeof person>>;
@@ -241,6 +242,27 @@ async function storedItem(id: string) {
   >`select status, superseded_by_item_id, thread_key from opengeni_private.inbox_items
     where id = ${id}`;
   return row!;
+}
+
+/** Claims every push due, as the dispatcher does, and returns this person's. */
+async function claimDue(owner: Person) {
+  const claimId = crypto.randomUUID();
+  const mine: Array<{ id: string; title: string }> = [];
+  for (;;) {
+    const rows = await owned!.admin<
+      Array<{ delivery_id: string; token: string; payload: { title?: string } }>
+    >`select delivery_id, token, payload
+      from opengeni_private.claim_native_push_deliveries_v2(${claimId}::uuid, 100, 60)`;
+    if (rows.length === 0) return { claimId, mine };
+    for (const row of rows) {
+      if (row.token === owner.token) mine.push({ id: row.delivery_id, title: row.payload.title! });
+    }
+  }
+}
+
+async function settle(claimId: string, deliveryId: string, outcome: "delivered" | "retry") {
+  await owned!.admin`select opengeni_private.settle_native_push_delivery_v1(
+    ${claimId}::uuid, ${deliveryId}::uuid, ${outcome}, ${outcome === "retry" ? "timeout" : null}, 3600)`;
 }
 
 describe("1936-1938 a schedule's notes collapse to one current note", () => {
@@ -574,6 +596,43 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     const pushes = await agentPushes(owner);
     expect(pushes.map((push) => push.title)).toEqual(["New PR #101", "New PR #102"]);
     expect(pushes.some((push) => "collapseKey" in push)).toBe(false);
+  });
+
+  test("an older run's push retried late never replaces the newer run's alert on the phone", async () => {
+    if (!client) return;
+    const owner = await person("push-retry");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "r", title: "Deploys OK" });
+    // A's push fails for now and waits to be retried.
+    const a = await claimDue(owner);
+    expect(a.mine.map((push) => push.title)).toEqual(["Deploys OK"]);
+    await settle(a.claimId, a.mine[0]!.id, "retry");
+    // B changes the result and its push is delivered first.
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy failed: api" });
+    const b = await claimDue(owner);
+    expect(b.mine.map((push) => push.title)).toEqual(["Deploy failed: api"]);
+    await settle(b.claimId, b.mine[0]!.id, "delivered");
+    // A's retry comes due: it is dropped, not sent over B.
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries set next_attempt_at = now() - interval '1 second'
+      where id = ${a.mine[0]!.id}`;
+    expect((await claimDue(owner)).mine).toEqual([]);
+    const [dropped] = await owned!.admin<
+      Array<{ delivered: boolean; failed: boolean; last_error: string | null }>
+    >`select delivered_at is not null as delivered, failed_at is not null as failed, last_error
+      from opengeni_private.native_push_deliveries where id = ${a.mine[0]!.id}`;
+    expect(dropped).toEqual({ delivered: false, failed: true, last_error: "superseded" });
+    // Two changes queued before either is sent: only the newer one goes out.
+    for (const [label, title] of [
+      ["c", "Deploy fixed"],
+      ["d", "Deploy failed: web"],
+    ] as const) {
+      const next = await run(owner, task.id, label);
+      await note(owner, next.chat.id, next.turnId, { key: "r", title });
+    }
+    expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
   });
 
   test("a person's follow-up in yesterday's run chat leaves today's note alone", async () => {
