@@ -126,11 +126,16 @@ function abortedError(signal: AbortSignal): unknown {
   return error;
 }
 
-/** The prefetched read as this caller's own: its start, its result, its abort. */
+/**
+ * The prefetched read as this caller's own: its start, its result, its abort.
+ * `onAdopted` runs only when the prefetched read succeeds; if it failed, the
+ * fallback is this caller's own fresh read.
+ */
 function adoptPrefetchedDetail(
   entry: PrefetchedDetail,
   options: Omit<GetSessionOptions, "fresh">,
   readNow: () => Promise<Session>,
+  onAdopted: (() => void) | undefined,
 ): Promise<Session> {
   let reported = false;
   const report = (stamp?: number) => {
@@ -143,6 +148,7 @@ function adoptPrefetchedDetail(
     (session) => {
       // A client that never reports a start still read it: report it now.
       report();
+      onAdopted?.();
       return session;
     },
     () => readNow(),
@@ -193,8 +199,9 @@ export function readFreshSessionDetail(
   const { opening, onAdoptedPrefetch, ...readOptions } = options;
   const readNow = () => client.getSession(workspaceId, sessionId, { ...readOptions, fresh: true });
   const ahead = opening ? takePrefetchedSessionDetail(client, workspaceId, sessionId) : null;
-  if (ahead) onAdoptedPrefetch?.();
-  const promise = ahead ? adoptPrefetchedDetail(ahead, readOptions, readNow) : readNow();
+  const promise = ahead
+    ? adoptPrefetchedDetail(ahead, readOptions, readNow, onAdoptedPrefetch)
+    : readNow();
   const read: DetailRead = { promise, ordinal: ++lastOrdinal };
   let scoped = reads.get(client);
   if (!scoped) {

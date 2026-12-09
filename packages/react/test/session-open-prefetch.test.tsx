@@ -65,13 +65,16 @@ describe("session detail read ahead", () => {
     prefetchSessionDetail(source, WORKSPACE_ID, SESSION_ID);
     expect(reads()).toBe(1);
     const starts: Array<number | undefined> = [];
+    let adopted = 0;
     const opened = await readFreshSessionDetail(source, WORKSPACE_ID, SESSION_ID, {
       opening: true,
       onRequestStart: (startedAt) => starts.push(startedAt),
+      onAdoptedPrefetch: () => (adopted += 1),
     });
     expect(opened.lastSequence).toBe(1);
     expect(reads()).toBe(1);
     expect(starts).toEqual([101]);
+    expect(adopted).toBe(1);
     // Taken once: the next open reads anew.
     await readFreshSessionDetail(source, WORKSPACE_ID, SESSION_ID, { opening: true });
     expect(reads()).toBe(2);
@@ -88,11 +91,15 @@ describe("session detail read ahead", () => {
   test("a failed or expired read ahead is read again by the open", async () => {
     const failing = detailSource({ fail: 1 });
     prefetchSessionDetail(failing.source, WORKSPACE_ID, SESSION_ID);
+    let adopted = false;
     const opened = await readFreshSessionDetail(failing.source, WORKSPACE_ID, SESSION_ID, {
       opening: true,
+      onAdoptedPrefetch: () => (adopted = true),
     });
     expect(opened.lastSequence).toBe(2);
     expect(failing.reads()).toBe(2);
+    // The open read the chat itself, so it is its own read, not an adopted one.
+    expect(adopted).toBe(false);
 
     const stale = detailSource();
     const now = Date.now();
