@@ -7,15 +7,14 @@
 -- for every run, so each run-now of a paused sync failed with 42501 ("caller
 -- is not allowed") before anything ran.
 --
--- Admit a manual run of a paused task when the run carries no agent
--- execution (action_kind other than agent_turn). Everything else stays:
--- agent runs and scheduled, event, retry or repair runs still need an active
--- task; deleted tasks and an action kind that differs from the task's are
--- still refused; non-agent runs still can't carry agent execution truth.
--- Run-now of a paused automation or knowledge sync is refused earlier in the
--- application, as before. Old and new binaries insert the same rows, so the
--- previous release is unaffected. Only this condition of the routine body
--- changes; its signature, owner, privileges, search_path and row lock stay.
+-- Admit a manual app_sync run of a paused task, and nothing else. Every other
+-- run still needs an active task: agent runs (a paused automation can't be
+-- started by a manual row), any other action kind, and scheduled, event,
+-- retry or repair runs of a paused sync. Deleted tasks and an action kind that
+-- differs from the task's are still refused. Old and new binaries insert the
+-- same rows, so the previous release is unaffected. Only this condition of
+-- the routine body changes; its signature, owner, privileges, search_path and
+-- row lock stay.
 SET LOCAL lock_timeout = '5s';
 
 DO $migration$
@@ -35,7 +34,7 @@ BEGIN
       USING ERRCODE = '55000';
   END IF;
   definition := replace(definition, lifecycle_anchor, $new$      IF (task_row.status <> 'active'
-          AND NOT (NEW.trigger_type = 'manual' AND NEW.action_kind <> 'agent_turn'))
+          AND NOT (NEW.trigger_type = 'manual' AND NEW.action_kind = 'app_sync'))
         OR task_row.deleted_at IS NOT NULL
         OR NEW.action_kind IS DISTINCT FROM task_row.action ->> 'kind'
       THEN RAISE EXCEPTION 'scheduled run action or task lifecycle changed during admission'

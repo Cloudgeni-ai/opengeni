@@ -535,7 +535,7 @@ test("a paused sync runs when someone runs it now, and its schedule stays off", 
       triggerType,
       producerKey: `test-fire:${crypto.randomUUID()}`,
     }).catch((error: unknown) => error);
-    expect(refused).toBeInstanceOf(Error);
+    expect(refusalMessage(refused)).toContain("lifecycle changed during admission");
   }
   const removed = await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`);
   expect(removed.status, JSON.stringify(removed.json)).toBe(200);
@@ -560,17 +560,30 @@ test("a paused sync runs when someone runs it now, and its schedule stays off", 
     createdBy: { kind: "service", subjectId: "scheduler" },
     metadata: {},
   });
-  const agentRun: unknown = await withWorkspaceRls(f.deps.db, f.workspace.id, (tx) =>
-    tx.execute(dbSql`insert into scheduled_task_runs
-      (account_id, workspace_id, task_id, trigger_type, status, action_kind, accepted_execution_snapshot)
-      values (${f.accountId}::uuid, ${f.workspace.id}::uuid, ${automation.id}::uuid,
-        'manual', 'queued', 'agent_turn', '{}'::jsonb)`),
-  ).catch((error: unknown) => error);
-  const refusal = agentRun as { message?: string; cause?: { message?: string; code?: string } };
-  expect(`${refusal.message} ${refusal.cause?.message}`).toContain(
+  const manualRun = (taskId: string, actionKind: "agent_turn" | "app_sync") =>
+    withWorkspaceRls(f.deps.db, f.workspace.id, (tx) =>
+      tx.execute(dbSql`insert into scheduled_task_runs
+        (account_id, workspace_id, task_id, trigger_type, status, action_kind, accepted_execution_snapshot)
+        values (${f.accountId}::uuid, ${f.workspace.id}::uuid, ${taskId}::uuid,
+          'manual', 'queued', ${actionKind}, '{}'::jsonb)`),
+    ).catch((error: unknown) => error);
+  expect(refusalMessage(await manualRun(automation.id, "agent_turn"))).toContain(
+    "lifecycle changed during admission",
+  );
+  // Only an app sync's own manual run skips the paused check: not a run of
+  // another kind on a paused task, and not a run of a deleted sync.
+  expect(refusalMessage(await manualRun(automation.id, "app_sync"))).toContain(
+    "lifecycle changed during admission",
+  );
+  expect(refusalMessage(await manualRun(syncId, "app_sync"))).toContain(
     "lifecycle changed during admission",
   );
 });
+
+function refusalMessage(error: unknown): string {
+  const refusal = error as { message?: string; cause?: { message?: string } } | undefined;
+  return `${refusal?.message} ${refusal?.cause?.message}`;
+}
 
 test("queued runs from the worker execute; syncs export and install paused", async () => {
   const f = await fixture();
