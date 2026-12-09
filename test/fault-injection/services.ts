@@ -90,13 +90,13 @@ async function createTemporalNamespace(address: string, namespace: string): Prom
         await connection.workflowService.countWorkflowExecutions({ namespace });
         await connection.workflowService.describeWorkflowExecution({
           namespace,
-          execution: { workflowId: "fault-namespace-probe" },
+          execution: { workflowId: "fault-probe" },
         });
         return;
       } catch (error) {
         // A missing workflow means the namespace is served.
         const message = String(error);
-        if (/not found/i.test(message) && !/namespace/i.test(message)) return;
+        if (/workflow not found/i.test(message)) return;
         if (Date.now() > deadline) throw error;
         await Bun.sleep(1_000);
       }
