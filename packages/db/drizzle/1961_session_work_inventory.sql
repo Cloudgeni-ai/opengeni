@@ -26,9 +26,9 @@
 --   * a pending machine input that may wake by itself: not a deferred child
 --     notice, and a background command result only with an open input wait;
 --   * an interruption not yet settled, or whose attempt is not quiesced;
---   * a requested compaction or an open input wait (1953's partial index;
+--   * a requested compaction or an open input wait (1958's partial index;
 --     both are rare at any moment, so it stays small);
---   * an armed goal continuation (1954's partial index): an active goal whose
+--   * an armed goal continuation (1959's partial index): an active goal whose
 --     continuation wake revision is ahead of the observed one.
 -- A session's own direct Pause excludes it, except for DB-only settlement
 -- work (a recovering projection or an open interruption): a direct pause is
@@ -114,7 +114,7 @@
 -- attempt waits at most 300 ms for a
 -- lock and retries a busy catalog after a short random pause. Every table the
 -- three selections read already admits the 'wakes' maintenance claim
--- (1672-1676, 1801-1848, 1955). The cutover function is new and invoker-rights; only
+-- (1672-1676, 1801-1848, 1960). The cutover function is new and invoker-rights; only
 -- the application roles may execute it. No new SECURITY DEFINER routine is
 -- added: the previous release's runtime posture rejects an unknown callable
 -- definer, so the settlement selection is a mode of the existing inventory.

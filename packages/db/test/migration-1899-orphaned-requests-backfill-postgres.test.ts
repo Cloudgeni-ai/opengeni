@@ -139,7 +139,7 @@ beforeAll(async () => {
   await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
   // Today's claim drops schedule fires from before the session-work cutover,
-  // which 1956 records (keeping one that already exists); record it here so
+  // which 1961 records (keeping one that already exists); record it here so
   // the claim runs on the pre-1899 schema. No fixture has a schedule fire.
   await owned.admin`
     create function opengeni_private.session_work_cutover_v1() returns timestamptz
