@@ -29,10 +29,10 @@ import { provisionRoles } from "../src/provision-roles";
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no
 // phone, and every inbox change hints its recipient's open apps.
 
-const COLUMNS = "1945_inbox_schedule_thread_columns.sql";
-const INDEX = "1946_inbox_items_thread_idx.sql";
-const STRANDED_INDEX = "1947_inbox_items_thread_stranded_idx.sql";
-const MIGRATION = "1948_inbox_schedule_threads_and_live_counts.sql";
+const COLUMNS = "1946_inbox_schedule_thread_columns.sql";
+const INDEX = "1947_inbox_items_thread_idx.sql";
+const STRANDED_INDEX = "1948_inbox_items_thread_stranded_idx.sql";
+const MIGRATION = "1949_inbox_schedule_threads_and_live_counts.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -1017,7 +1017,11 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
       await waiting(1);
       // Meanwhile the first run withdraws its failure and posts again.
       const earlier = appendSessionEvents(db(), owner.scope.workspaceId, first.chat.id, [
-        { type: "session.notification.withdrawn", payload: { key: "failed" }, turnId: first.turnId },
+        {
+          type: "session.notification.withdrawn",
+          payload: { key: "failed" },
+          turnId: first.turnId,
+        },
         {
           type: "session.notification.posted",
           payload: { key: "late", title: "Also checked", body: "" },
