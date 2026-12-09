@@ -119,9 +119,13 @@ timeout plus a two-minute recovery allowance, preserving the delivery identity
 and bytes. It subscribes to the exact process's existing `.hello` subject before
 sending a journaled delivery (or its safe negotiation ping). A hello, or recovery
 of the requester's own NATS connection, immediately resends that same delivery to
-the same reply inbox, without waiting for the operation timeout or resetting its
-deadline. The supervisor sends hello only after both transport lanes and its
-subscriptions are established. Resend observers and reply subscriptions are
+the same listener, without waiting for the operation timeout or resetting its
+deadline. Each copy carries its own reply subject under that listener: the agent
+answers each delivery once, and NATS counts every delivery of a reply subject
+against that one answer, so two copies sharing a subject on the same agent
+connection would leave neither answer allowed. The first answer to any copy
+settles the request. The supervisor sends hello only after both transport lanes
+and its subscriptions are established. Resend observers and reply subscriptions are
 removed when the request settles. This continuity requires the runtime deployment
 and agent readiness ordering; older agents remain wire-compatible, and mutations
 without negotiated journal support remain one-shot.
