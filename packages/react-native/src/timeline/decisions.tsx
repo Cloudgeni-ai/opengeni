@@ -52,6 +52,7 @@ import { createOpenGeniText, useOpenGeniText, type OpenGeniText } from "@opengen
 import {
   ActivityIndicator,
   PanResponder,
+  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -939,37 +940,73 @@ export interface ApprovalStripProps {
  * The scrolling part of an approval card. It is as tall as the review and
  * gives up height only when the card would not fit the room it is given (the
  * space between the chat header and the composer, keyboard included); then it
- * scrolls, and the scroll bar shows once (and stays on Android), so a person
- * can see there is more to read before approving.
+ * scrolls. The cue belongs to the scroll frame, not its content: on a short
+ * screen, even a field's "Show all" link can be below the fold.
  */
 function ReviewBody({ children }: { children: ReactNode }) {
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const flashed = useRef(false);
-  const size = useRef({ frame: 0, content: 0 });
-  const flashWhenClipped = () => {
-    const { frame, content } = size.current;
-    if (flashed.current || frame === 0 || content <= frame + 1) return;
-    flashed.current = true;
-    scroll.current?.flashScrollIndicators();
-  };
+  const { colors } = useNativeTimelineTheme();
+  const ios = Platform.OS === "ios";
+  // Android's persistentScrollbar stays visible. UIKit's indicator fades,
+  // so use the measured viewport and content to keep a cue at rest on iOS.
+  const [frame, setFrame] = useState(0);
+  const [content, setContent] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const overflow = content - frame;
+  const showIndicator = ios && frame > 0 && overflow > 1;
+  const thumbHeight = showIndicator ? Math.min(frame, Math.max(14, (frame * frame) / content)) : 0;
+  const thumbTop = showIndicator
+    ? (frame - thumbHeight) * Math.min(1, Math.max(0, offset / overflow))
+    : 0;
   return (
-    <ScrollView
-      ref={scroll}
-      style={{ flexGrow: 0, flexShrink: 1, minHeight: 0 }}
-      contentContainerStyle={{ gap: 12 }}
-      nestedScrollEnabled
-      persistentScrollbar
-      onLayout={(event) => {
-        size.current.frame = event.nativeEvent.layout.height;
-        flashWhenClipped();
-      }}
-      onContentSizeChange={(_width, contentHeight) => {
-        size.current.content = contentHeight;
-        flashWhenClipped();
-      }}
-    >
-      {children}
-    </ScrollView>
+    <View style={SHRINK}>
+      <ScrollView
+        style={SHRINK}
+        contentContainerStyle={{ gap: 12 }}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        persistentScrollbar
+        showsVerticalScrollIndicator={!ios}
+        {...(ios
+          ? {
+              onLayout: ({ nativeEvent }) => setFrame(nativeEvent.layout.height),
+              onContentSizeChange: (_width, height) => setContent(height),
+              onScroll: ({ nativeEvent }) => setOffset(Math.round(nativeEvent.contentOffset.y)),
+              scrollEventThrottle: 16,
+            }
+          : null)}
+      >
+        {children}
+      </ScrollView>
+      {showIndicator ? (
+        <View
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            right: -8,
+            width: 3,
+            borderRadius: 2,
+            backgroundColor: withAlpha(colors.fg, 0.08),
+          }}
+        >
+          <View
+            testID="og-review-scroll-thumb"
+            style={{
+              position: "absolute",
+              top: thumbTop,
+              height: thumbHeight,
+              left: 0,
+              right: 0,
+              borderRadius: 2,
+              backgroundColor: colors["fg-muted"],
+            }}
+          />
+        </View>
+      ) : null}
+    </View>
   );
 }
 
