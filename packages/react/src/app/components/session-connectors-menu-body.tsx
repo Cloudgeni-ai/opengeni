@@ -159,7 +159,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
               value={search}
               aria-label="Search connectors"
               placeholder="Search connectors"
-              className="h-8 min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden placeholder:text-fg-subtle [&::-webkit-search-cancel-button]:hidden"
+              className="og-model-policy-search-input h-8 min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden placeholder:text-fg-subtle [&::-webkit-search-cancel-button]:hidden"
               onChange={(event) => setSearch(event.target.value)}
               // Typing stays in the field: the menu would otherwise jump to
               // the row whose name starts with the typed letter.

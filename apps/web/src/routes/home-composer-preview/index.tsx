@@ -5,6 +5,7 @@
 // Open: http://127.0.0.1:3000/dev/home-composer?state=empty&theme=dark
 //   state = empty | typing | long | plus | repos | connectors | search | runs-on | more
 //           | capabilities | secrets | usage-limit | settings | privacy | voice | running | chat
+//           | chat-typing
 //   theme = dark | light
 //   lines = 5 | 9   (the message box's line cap; 9 is today's height)
 import { ChatComposer, MessageTimeline, type ComposerState } from "@opengeni/react";
@@ -90,6 +91,7 @@ const STATES = [
   "voice",
   "running",
   "chat",
+  "chat-typing",
 ] as const;
 type HomePreviewState = (typeof STATES)[number];
 
@@ -290,7 +292,7 @@ function HomeComposerPreview() {
   const state = previewState();
   const maxLines = new URLSearchParams(window.location.search).get("lines") === "9" ? 9 : 5;
   const running = state === "running";
-  const inChat = running || state === "chat";
+  const inChat = running || state === "chat" || state === "chat-typing";
   // The scenarios moved to now, so their clocks read a couple of minutes.
   const chatEvents = useMemo(() => {
     const events = labScenarios().find(
@@ -304,7 +306,13 @@ function HomeComposerPreview() {
     }));
   }, [running]);
   const [value, setValue] = useState(
-    state === "typing" ? ONE_LINE : state === "long" ? LONG_TEXT : "",
+    state === "typing"
+      ? ONE_LINE
+      : state === "chat-typing"
+        ? "Also add the numbers for Sweden"
+        : state === "long"
+          ? LONG_TEXT
+          : "",
   );
   const composer = useMemo<ComposerState>(
     () =>
@@ -353,23 +361,13 @@ function HomeComposerPreview() {
   } as RunsOnChoices;
 
   // The voice state opens the voice menu the way a person does: right-click
-  // (or a long press) on the voice button. Search types into Connectors.
+  // (or a long press) on the voice button.
   useEffect(() => {
-    if (state !== "voice" && state !== "search") return;
+    if (state !== "voice") return;
     const timer = window.setTimeout(() => {
-      if (state === "voice") {
-        document
-          .querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')
-          ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-        return;
-      }
-      const input = document.querySelector<HTMLInputElement>(
-        'input[aria-label="Search connectors"]',
-      );
-      if (!input) return;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "go");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus();
+      document
+        .querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')
+        ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     }, 600);
     return () => window.clearTimeout(timer);
   }, [state]);
