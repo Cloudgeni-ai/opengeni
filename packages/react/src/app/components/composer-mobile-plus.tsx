@@ -141,6 +141,7 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
     panel !== "root" &&
     (panel === "usage-limit" ||
       (panel !== "tools" &&
+        panel !== "more" &&
         panel !== "capabilities" &&
         panel !== "settings" &&
         panel !== "visibility" &&

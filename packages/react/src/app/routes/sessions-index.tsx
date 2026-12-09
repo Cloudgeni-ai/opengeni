@@ -99,6 +99,8 @@ import {
   visibilitySetupIcon,
   type SessionSetupSetting,
 } from "../components/session/new-session-setup-strip";
+import { ComposerPrivacyButton } from "../components/session/composer-privacy-button";
+import { NewChatLayout } from "../components/new-chat-layout";
 import {
   NO_SESSION_USAGE_LIMIT,
   parseSessionUsageLimitDraft,
@@ -2010,6 +2012,13 @@ function SessionsIndexRouteContent({
         ),
       }
     : null;
+  const changeVisibility = (visibility: "private" | "workspace") => {
+    visibilityChosenRef.current = true;
+    composerAgent.visibilityChosen();
+    // A shared chat can't go in an Only me project.
+    if (visibility === "workspace" && selectedProjectOnlyMe) selectProject(null);
+    setDraft((current) => ({ ...current, visibility }));
+  };
   const visibilitySetup: SessionSetupSetting | null = hasVisibilityChoice({
     personalWorkspace,
     canCreatePrivate: tenancyCapabilities?.canCreatePrivate === true,
@@ -2025,11 +2034,7 @@ function SessionsIndexRouteContent({
             disabled={setupDisabled}
             workspaceUnavailable={composerAgent.onlyMe ? AGENT_ONLY_ME_CHAT : null}
             onChange={(visibility) => {
-              visibilityChosenRef.current = true;
-              composerAgent.visibilityChosen();
-              // A shared chat can't go in an Only me project.
-              if (visibility === "workspace" && selectedProjectOnlyMe) selectProject(null);
-              setDraft((current) => ({ ...current, visibility }));
+              changeVisibility(visibility);
               close();
             }}
           />
@@ -2086,14 +2091,9 @@ function SessionsIndexRouteContent({
   // The canvas parent is overflow-hidden, so this route owns its scrolling —
   // without it the page clips (recent sessions were unreachable below the fold).
   const newChatForm = (
-    <div
-      data-workspace-scroll-owner="self-managed"
-      data-window-top-page
-      className="min-h-0 flex-1 overflow-y-auto"
-    >
-      {githubAppConnect.element}
-      <div className="mx-auto flex w-full max-w-3xl flex-col px-4 pt-10 pb-16 sm:px-6 sm:pt-16">
-        <section className="flex flex-col items-center gap-2 text-center">
+    <NewChatLayout
+      heading={
+        <>
           <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">
             {wording.heading}
           </h1>
@@ -2129,78 +2129,126 @@ function SessionsIndexRouteContent({
               </Suspense>
             </>
           ) : null}
-        </section>
-
-        {launchSkillCapabilityId ? (
-          <div className="mt-6">
-            <Notice tone="info" title="Implementation guidance selected">
-              This installed Skill will be frozen onto this session only. Other workspace sessions
-              will not receive it.
-            </Notice>
-          </div>
-        ) : null}
-
-        {creditGap ? (
-          <div className="mt-6">
-            <CreditRefusalNotice
-              gap={creditGap}
-              message={refusedCreate?.message}
-              refusalCode={refusedCreate?.code}
+          {/* Opengeni's own suggestions are off Home: about 0.1% of chats started
+              from one. A product that embeds Opengeni and supplies its own keeps them. */}
+          {starters && hostStarters && hostStarters.length > 0 ? (
+            <NewSessionStarters
               workspaceId={workspaceId}
-              accountId={workspace?.accountId ?? null}
-              canReadBilling={hasAccountPermission(
-                context.accessContext,
-                workspace?.accountId ?? "",
-                "billing:read",
-              )}
-              canBuyCredits={
-                context.clientConfig.billingMode === "stripe" &&
-                hasAccountPermission(
-                  context.accessContext,
-                  workspace?.accountId ?? "",
-                  "billing:manage",
-                )
-              }
-              canConnectModel={hasWorkspacePermission(
-                context.accessContext,
-                workspaceId,
-                "connections:write",
-              )}
-              onChooseModel={busy ? undefined : chooseCoveredModel}
-              {...(canTopUpCredits ? { onAddCredits: openCreditTopup } : {})}
-              {...(refusedCreate ? { onDismiss: () => setCreateCreditRefusal(null) } : {})}
+              set={starterSet}
+              hostStarters={hostStarters}
+              fileUploads={context.clientConfig.fileUploads.enabled === true}
+              disabled={busy || newSessionDraft.loading}
+              onSelect={(prompt) => {
+                setMessage(prompt);
+                composerRegionRef.current
+                  ?.querySelector("textarea")
+                  ?.focus({ preventScroll: true });
+              }}
             />
-          </div>
-        ) : ownSubscriptionNotice && !ownSubscriptionNotice.dismissible ? (
-          // The chosen model waits for a plan: said before Send.
-          ownSubscriptionNoticeView
-        ) : modelUsesCredits(selectedPolicyRow?.catalog) &&
-          hasAccountPermission(
-            context.accessContext,
-            workspace?.accountId ?? "",
-            "billing:read",
-          ) ? (
-          <div className="mt-6">
-            <Suspense fallback={null}>
-              <EmptyCreditsNotice
-                creditFunding={selectedPolicyRow?.catalog.creditFunding}
+          ) : null}
+        </>
+      }
+      chats={chatList ? <RecentSessions workspaceId={workspaceId} /> : null}
+      notices={
+        <>
+          {launchSkillCapabilityId ? (
+            <div className="mb-3">
+              <Notice tone="info" title="Implementation guidance selected">
+                This installed Skill will be frozen onto this session only. Other workspace sessions
+                will not receive it.
+              </Notice>
+            </div>
+          ) : null}
+
+          {creditGap ? (
+            <div className="mb-3">
+              <CreditRefusalNotice
+                gap={creditGap}
+                message={refusedCreate?.message}
+                refusalCode={refusedCreate?.code}
                 workspaceId={workspaceId}
                 accountId={workspace?.accountId ?? null}
-                canBuyCredits={hasAccountPermission(
+                canReadBilling={hasAccountPermission(
                   context.accessContext,
                   workspace?.accountId ?? "",
-                  "billing:manage",
+                  "billing:read",
                 )}
-                canReadBilling
+                canBuyCredits={
+                  context.clientConfig.billingMode === "stripe" &&
+                  hasAccountPermission(
+                    context.accessContext,
+                    workspace?.accountId ?? "",
+                    "billing:manage",
+                  )
+                }
+                canConnectModel={hasWorkspacePermission(
+                  context.accessContext,
+                  workspaceId,
+                  "connections:write",
+                )}
+                onChooseModel={busy ? undefined : chooseCoveredModel}
                 {...(canTopUpCredits ? { onAddCredits: openCreditTopup } : {})}
+                {...(refusedCreate ? { onDismiss: () => setCreateCreditRefusal(null) } : {})}
               />
-            </Suspense>
-          </div>
-        ) : null}
-        {/* The one-time heads-up is a reminder: below anything about the chosen model. */}
-        {!creditGap && ownSubscriptionNotice?.dismissible ? ownSubscriptionNoticeView : null}
-
-        <div ref={composerRegionRef} className="mt-8 [&_textarea]:min-h-[calc(2lh+1rem)]">
+            </div>
+          ) : ownSubscriptionNotice && !ownSubscriptionNotice.dismissible ? (
+            // The chosen model waits for a plan: said before Send.
+            ownSubscriptionNoticeView
+          ) : modelUsesCredits(selectedPolicyRow?.catalog) &&
+            hasAccountPermission(
+              context.accessContext,
+              workspace?.accountId ?? "",
+              "billing:read",
+            ) ? (
+            <div className="mb-3">
+              <Suspense fallback={null}>
+                <EmptyCreditsNotice
+                  creditFunding={selectedPolicyRow?.catalog.creditFunding}
+                  workspaceId={workspaceId}
+                  accountId={workspace?.accountId ?? null}
+                  canBuyCredits={hasAccountPermission(
+                    context.accessContext,
+                    workspace?.accountId ?? "",
+                    "billing:manage",
+                  )}
+                  canReadBilling
+                  {...(canTopUpCredits ? { onAddCredits: openCreditTopup } : {})}
+                />
+              </Suspense>
+            </div>
+          ) : null}
+          {/* The one-time heads-up is a reminder: below anything about the chosen model. */}
+          {!creditGap && ownSubscriptionNotice?.dismissible ? ownSubscriptionNoticeView : null}
+        </>
+      }
+      setupRow={
+        chatList || agentChip || runsOnSetup ? (
+          <SessionSetupStrip
+            placement="above"
+            disabled={busy || newSessionDraft.loading}
+            agent={agentChip}
+            agentError={composerAgent.blocker}
+            project={
+              chatList
+                ? {
+                    channels: canCreatePrivateChat
+                      ? channelsQuery.channels
+                      : channelsQuery.channels.filter(
+                          (channel) => channel.visibility !== "private",
+                        ),
+                    selectedChannelId,
+                    onChange: selectProject,
+                    onCreate: () => setProjectDialogOpen(true),
+                  }
+                : null
+            }
+            runsOn={runsOnSetup}
+            visibility={null}
+          />
+        ) : undefined
+      }
+      composer={
+        <div ref={composerRegionRef}>
           <ConsoleComposer
             workspaceId={workspaceId}
             composer={createComposer}
@@ -2344,6 +2392,14 @@ function SessionsIndexRouteContent({
                     }
                   />
                 ) : null}
+                {visibilitySetup ? (
+                  <ComposerPrivacyButton
+                    value={draft.visibility}
+                    disabled={setupDisabled}
+                    workspaceUnavailable={composerAgent.onlyMe ? AGENT_ONLY_ME_CHAT : null}
+                    onChange={changeVisibility}
+                  />
+                ) : null}
               </>
             }
             controls={
@@ -2360,7 +2416,7 @@ function SessionsIndexRouteContent({
                 />
               </div>
             }
-            actions={
+            idleAction={
               <>
                 <NewSessionRealtimeControl
                   client={context.client}
@@ -2376,7 +2432,8 @@ function SessionsIndexRouteContent({
                       ? "loading"
                       : voiceSelection.loadState
                   }
-                  modelMenu="split"
+                  modelMenu="context"
+                  primary
                   disabled={busy || voiceSendBlocker !== null || personalMachineSelected}
                   disabledReason={
                     voiceSendBlocker === "upload"
@@ -2400,33 +2457,11 @@ function SessionsIndexRouteContent({
                 />
               </>
             }
-            header={
-              chatList || agentChip || runsOnSetup || visibilitySetup ? (
-                <SessionSetupStrip
-                  disabled={busy || newSessionDraft.loading}
-                  agent={agentChip}
-                  agentError={composerAgent.blocker}
-                  project={
-                    chatList
-                      ? {
-                          channels: canCreatePrivateChat
-                            ? channelsQuery.channels
-                            : channelsQuery.channels.filter(
-                                (channel) => channel.visibility !== "private",
-                              ),
-                          selectedChannelId,
-                          onChange: selectProject,
-                          onCreate: () => setProjectDialogOpen(true),
-                        }
-                      : null
-                  }
-                  runsOn={runsOnSetup}
-                  visibility={visibilitySetup}
-                />
-              ) : undefined
-            }
           />
-
+        </div>
+      }
+      below={
+        <>
           {personalWorkspace ? <PrivateWorkspaceNote /> : null}
           {newSessionDraft.conflict ? <NewSessionDraftSyncNotice /> : null}
 
@@ -2513,23 +2548,10 @@ function SessionsIndexRouteContent({
             selectedChannelId={selectedChannelId}
             selectionHistory={selectionHistory}
           />
-        </div>
-
-        {chatList ? <RecentSessions workspaceId={workspaceId} /> : null}
-        {starters ? (
-          <NewSessionStarters
-            workspaceId={workspaceId}
-            set={starterSet}
-            hostStarters={hostStarters}
-            fileUploads={context.clientConfig.fileUploads.enabled === true}
-            disabled={busy || newSessionDraft.loading}
-            onSelect={(prompt) => {
-              setMessage(prompt);
-              composerRegionRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
-            }}
-          />
-        ) : null}
-      </div>
+        </>
+      }
+    >
+      {githubAppConnect.element}
       <ChannelCreateDialog
         open={projectDialogOpen}
         name={projectNameDraft}
@@ -2549,7 +2571,7 @@ function SessionsIndexRouteContent({
         }}
         onSubmit={() => void createProject()}
       />
-    </div>
+    </NewChatLayout>
   );
   return createElement(
     LightboxProvider,
@@ -2631,7 +2653,7 @@ function RecentSessions({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <section className="mt-12">
+    <section>
       <h2 className="mb-1.5 px-0.5 text-2xs font-semibold uppercase tracking-wider text-fg">
         Recent sessions
       </h2>

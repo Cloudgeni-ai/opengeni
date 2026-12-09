@@ -250,6 +250,7 @@ export function RootRouteComponent() {
     import.meta.env.DEV &&
     (pathname === "/dev/composer-chrome" ||
       pathname === "/dev/composer-stack" ||
+      pathname === "/dev/home-composer" ||
       pathname === "/dev/onboarding" ||
       pathname === "/dev/connect-return" ||
       pathname === "/dev/own-subscription-plan" ||

@@ -755,6 +755,18 @@ const composerStackPreviewRoute = import.meta.env.DEV
       ),
     })
   : null;
+// DEV-only: the proposed Home and composer from production components with
+// sample data, for design review screenshots.
+const homeComposerPreviewRoute = import.meta.env.DEV
+  ? createRoute({
+      getParentRoute: () => rootRoute,
+      path: "dev/home-composer",
+      component: lazyRouteComponent(
+        () => import("@/routes/home-composer-preview"),
+        "HomeComposerPreviewRoute",
+      ),
+    })
+  : null;
 // DEV-only component studio. Created only in development so the kit chunk is
 // never emitted into a production build.
 const uiKitRoute = import.meta.env.DEV
@@ -1528,6 +1540,7 @@ const routeTree = rootRoute.addChildren([
       ]
     : []),
   ...(import.meta.env.DEV && composerStackPreviewRoute ? [composerStackPreviewRoute] : []),
+  ...(import.meta.env.DEV && homeComposerPreviewRoute ? [homeComposerPreviewRoute] : []),
   ...(import.meta.env.DEV && uiKitRoute ? [uiKitRoute] : []),
   consoleRoute.addChildren([
     consoleIndexRoute,

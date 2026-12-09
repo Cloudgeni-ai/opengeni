@@ -61,6 +61,8 @@
   --og-radius-md: 10px;
   --og-radius-lg: 14px;
   --og-radius-xl: 20px;
+  /* The composer: round like a pill, still holding five lines of text. */
+  --og-radius-composer: 24px;
   --og-radius-full: 9999px;
 
   /* Motion — communicates state; never decorates ---------------------------- */

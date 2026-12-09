@@ -3,6 +3,7 @@ import {
   AudioLinesIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
+  EllipsisIcon,
   EyeIcon,
   GaugeIcon,
   GitBranchIcon,
@@ -56,6 +57,7 @@ import { capabilitySummary } from "../lib/agent-capabilities";
 
 export type Panel =
   | "root"
+  | "more"
   | "capabilities"
   | "tools"
   | "repos"
@@ -172,6 +174,8 @@ export function ComposerMobilePlusPanel(
 ) {
   const { triggerRef, panel, setPanel, setOpen, dialogOpen } = props;
   const returnFocusTo = useRef<Panel | null>(null);
+  // Connectors opens from the root or from Capabilities; Back returns there.
+  const toolsFrom = useRef<"root" | "capabilities">("root");
   useEffect(() => {
     const previous = returnFocusTo.current;
     if (!previous || previous === panel) return;
@@ -229,8 +233,19 @@ export function ComposerMobilePlusPanel(
     </ConnectorAction>
   );
   const backButton = backAction("Back", "root");
+  const backToMore = backAction("Back", "more");
   const backToCapabilities = backAction("Back to capabilities", "capabilities");
   const agentCapabilities = props.agentCapabilities;
+  const hasMore = Boolean(
+    agentCapabilities ||
+    props.secrets ||
+    props.runsOn ||
+    props.visibility ||
+    props.usageLimit ||
+    voiceModel ||
+    props.chatSettings ||
+    props.draftChatSettings,
+  );
 
   return (
     <ComposerPanelContent
@@ -242,6 +257,8 @@ export function ComposerMobilePlusPanel(
       className={COMPOSER_MENU_PANEL_CLASS}
     >
       {panel === "root" ? (
+        // Short and flat: what people add to a message. Rarely changed
+        // settings wait one step away under More.
         <>
           {props.fileUploadsEnabled ? (
             <DropdownMenuItem
@@ -258,6 +275,62 @@ export function ComposerMobilePlusPanel(
               Add photos & files
             </DropdownMenuItem>
           ) : null}
+          {repositories ? (
+            <DropdownMenuItem
+              data-composer-panel="repos"
+              className="cursor-pointer"
+              disabled={props.disabled || repositories.disabled}
+              onSelect={(event) => {
+                event.preventDefault();
+                setPanel("repos");
+              }}
+            >
+              <GitBranchIcon className="size-4" />
+              Repositories
+              <DropdownMenuMeta>{repositories.selectedCount || ""}</DropdownMenuMeta>
+              <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            data-composer-panel="tools"
+            className="cursor-pointer"
+            disabled={props.disabled || props.toolsDisabled}
+            onSelect={(event) => {
+              event.preventDefault();
+              toolsFrom.current = "root";
+              setPanel("tools");
+              props.onOpenConnectors?.();
+            }}
+          >
+            <PlugIcon className="size-4" />
+            Connectors
+            <DropdownMenuMeta>
+              {props.toolsSaving ? "Saving…" : toolsSelected || ""}
+            </DropdownMenuMeta>
+            <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
+          </DropdownMenuItem>
+          {hasMore ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                data-composer-panel="more"
+                className="cursor-pointer"
+                disabled={props.disabled}
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setPanel("more");
+                }}
+              >
+                <EllipsisIcon className="size-4" />
+                More
+                <ChevronRightIcon className={`ml-auto ${MENU_CHEVRON_CLASS}`} />
+              </DropdownMenuItem>
+            </>
+          ) : null}
+        </>
+      ) : panel === "more" ? (
+        <>
+          <ComposerMenuHeader title="More" leading={backButton} />
           {agentCapabilities ? (
             <DropdownMenuItem
               data-composer-panel="capabilities"
@@ -281,40 +354,6 @@ export function ComposerMobilePlusPanel(
               </DropdownMenuMeta>
               <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
             </DropdownMenuItem>
-          ) : (
-            <DropdownMenuItem
-              data-composer-panel="tools"
-              className="cursor-pointer"
-              disabled={props.disabled || props.toolsDisabled}
-              onSelect={(event) => {
-                event.preventDefault();
-                setPanel("tools");
-                props.onOpenConnectors?.();
-              }}
-            >
-              <PlugIcon className="size-4" />
-              Connectors
-              <DropdownMenuMeta>
-                {props.toolsSaving ? "Saving…" : toolsSelected || ""}
-              </DropdownMenuMeta>
-              <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
-            </DropdownMenuItem>
-          )}
-          {repositories ? (
-            <DropdownMenuItem
-              data-composer-panel="repos"
-              className="cursor-pointer"
-              disabled={props.disabled || repositories.disabled}
-              onSelect={(event) => {
-                event.preventDefault();
-                setPanel("repos");
-              }}
-            >
-              <GitBranchIcon className="size-4" />
-              Repositories
-              <DropdownMenuMeta>{repositories.selectedCount || ""}</DropdownMenuMeta>
-              <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
-            </DropdownMenuItem>
           ) : null}
           {props.secrets ? (
             <SettingRowItem
@@ -326,7 +365,6 @@ export function ComposerMobilePlusPanel(
               onOpen={() => setPanel("secrets")}
             />
           ) : null}
-          {props.runsOn || props.visibility || props.usageLimit ? <DropdownMenuSeparator /> : null}
           {props.runsOn ? (
             <SettingRowItem
               icon={<ServerIcon className="size-4" />}
@@ -406,10 +444,13 @@ export function ComposerMobilePlusPanel(
         <ComposerCapabilitiesMenuBody
           capabilities={agentCapabilities}
           presentation={dialogOpen ? "dialog" : "menu"}
-          leading={backButton}
+          leading={backToMore}
           connectorsSelected={toolsSelected}
           connectorsTotal={connectors.length}
-          onOpenConnectors={() => setPanel("tools")}
+          onOpenConnectors={() => {
+            toolsFrom.current = "capabilities";
+            setPanel("tools");
+          }}
         />
       ) : panel === "tools" ? (
         <SessionToolsMenuBody
@@ -421,35 +462,35 @@ export function ComposerMobilePlusPanel(
           customizing={props.connectorCustomizing}
           onCustomizingChange={props.onConnectorCustomizingChange}
           onChange={props.onToolSelectionChange}
-          leading={agentCapabilities ? backToCapabilities : backButton}
+          leading={toolsFrom.current === "capabilities" ? backToCapabilities : backButton}
         />
       ) : panel === "repos" && repositories ? (
         withLeading(repositories.panel, backButton)
       ) : panel === "secrets" && props.secrets ? (
         cloneElement(props.secrets.panel, {
-          leading: backButton,
+          leading: backToMore,
           presentation: dialogOpen ? "dialog" : "menu",
         })
       ) : panel === "runs-on" && props.runsOn ? (
         cloneElement(props.runsOn.panel, {
-          leading: backButton,
+          leading: backToMore,
           presentation: dialogOpen ? "dialog" : "menu",
         })
       ) : panel === "visibility" && props.visibility ? (
         cloneElement(props.visibility.panel, {
-          leading: backButton,
+          leading: backToMore,
           presentation: dialogOpen ? "dialog" : "menu",
         })
       ) : panel === "usage-limit" && props.usageLimit ? (
         cloneElement(props.usageLimit.panel, {
-          leading: backButton,
+          leading: backToMore,
           presentation: dialogOpen ? "dialog" : "menu",
         })
       ) : panel === "voice" && voiceModel ? (
-        withLeading(voiceModel.panel, backButton)
+        withLeading(voiceModel.panel, backToMore)
       ) : panel === "settings" && props.draftChatSettings ? (
         <>
-          <ComposerMenuHeader title="Chat settings" leading={backButton} />
+          <ComposerMenuHeader title="Chat settings" leading={backToMore} />
           <div className="min-h-0 overflow-y-auto overscroll-contain px-2.5 pb-1.5">
             <p className="mb-3 text-xs text-fg-muted">
               Agent learning for this chat: whether agents' changes to knowledge, instructions and
@@ -474,6 +515,7 @@ export function ComposerMobilePlusPanel(
 /** The dialog's accessible name for each drill-in (the root is never a dialog). */
 export const PANEL_DIALOG_TITLE: Record<Panel, string> = {
   root: "Composer actions",
+  more: "More",
   capabilities: "Capabilities",
   tools: "Connectors",
   repos: "Repositories",

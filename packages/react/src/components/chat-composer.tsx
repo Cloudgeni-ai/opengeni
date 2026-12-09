@@ -84,6 +84,11 @@ export type ChatComposerProps = {
   controlsStart?: ReactNode | undefined;
   /** App actions beside Pause/Send, ordered before the built-in actions. */
   actionsStart?: ReactNode | undefined;
+  /**
+   * Takes Send's place while there is nothing to send and nothing runs, so the
+   * composer ends in one round primary button (for example voice).
+   */
+  idleAction?: ReactNode | undefined;
   /** Extra classes for the built-in attach control (e.g. `max-sm:hidden`). */
   attachButtonClassName?: string | undefined;
   /** Provider-neutral speech capability. Provider configuration stays in workspace settings. */
@@ -151,6 +156,7 @@ export function ChatComposer({
   controlsLeading,
   controlsStart,
   actionsStart,
+  idleAction,
   attachButtonClassName,
   transcription,
   transcriptionClassName,
@@ -246,15 +252,6 @@ export function ChatComposer({
                     >
                       {controlsLeading}
                       <AttachButton className={attachButtonClassName} />
-                      {transcription ? (
-                        <ComposerTranscriptionControl
-                          {...transcription}
-                          suppressed={transcriptionSuppressed}
-                          className={[transcription.className, transcriptionClassName]
-                            .filter(Boolean)
-                            .join(" ")}
-                        />
-                      ) : null}
                       {models ? (
                         <motion.span
                           layout
@@ -289,10 +286,20 @@ export function ChatComposer({
                     }
                   >
                     {actionsStart}
+                    {/* Dictation sits with the trailing actions, beside the primary button. */}
+                    {transcription ? (
+                      <ComposerTranscriptionControl
+                        {...transcription}
+                        suppressed={transcriptionSuppressed}
+                        className={[transcription.className, transcriptionClassName]
+                          .filter(Boolean)
+                          .join(" ")}
+                      />
+                    ) : null}
                     <PauseButton />
                     <StopButton />
                     <AlternateSendButton />
-                    <SendButton />
+                    <SendButton idleAction={idleAction} />
                   </Actions>
                 </LayoutGroup>
               </Footer>

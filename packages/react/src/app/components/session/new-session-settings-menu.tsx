@@ -508,7 +508,8 @@ export function VisibilityMenuBody(props: {
             disabled={props.disabled || Boolean(props.workspaceUnavailable)}
             icon={<UsersIcon />}
             label="Workspace"
-            meta={props.workspaceUnavailable || "People in this workspace"}
+            // The names say it; a reason shows only when Workspace is unavailable.
+            meta={props.workspaceUnavailable || undefined}
             onSelect={() => props.onChange("workspace")}
           />
           <RadioRow
@@ -516,7 +517,6 @@ export function VisibilityMenuBody(props: {
             disabled={props.disabled}
             icon={<LockIcon />}
             label="Only me"
-            meta="Just you"
             onSelect={() => props.onChange("private")}
           />
         </RadioGroup>
