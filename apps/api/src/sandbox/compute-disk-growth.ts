@@ -12,7 +12,10 @@
 // asked at most once per debounce window on this replica. The target is an
 // absolute length computed from the reported size, so asks repeated by
 // another replica, or before the guest reports its larger size, change
-// nothing.
+// nothing. A file system reports a little less than its disk's length, so
+// each replica remembers the length compute last gave a sandbox: the next
+// step starts from it, a file system that has not grown to it yet is not
+// asked for more, and a sandbox given the cap is not asked again.
 
 import type { Observability } from "@opengeni/observability";
 import type { ComputeControlClient } from "@opengeni/runtime/sandbox";
@@ -29,6 +32,13 @@ export const COMPUTE_DISK_GROWTH = {
   defaultMaxMib: 32 * 1024,
   /** How long the compute control service may take to answer one growth. */
   timeoutMs: 75_000,
+  /** How long finding a sandbox's compute sandbox may take. */
+  lookupTimeoutMs: 5_000,
+  /**
+   * A file system at least this share of the length compute gave its disk
+   * has grown to it: ext4 keeps about 3% for itself.
+   */
+  grownShare: 0.9,
 } as const;
 
 /** How long a sandbox is left alone after each outcome. */
@@ -38,6 +48,7 @@ export const COMPUTE_DISK_GROWTH_RETRY_MS = {
   no_capacity: 5 * 60_000,
   unavailable: 5 * 60_000,
   failed: 2 * 60_000,
+  unchanged: 2 * 60_000,
   at_cap: 30 * 60_000,
   not_found: 30 * 60_000,
   invalid: 30 * 60_000,
@@ -66,12 +77,15 @@ function bytes(value: Bytes | undefined): number {
  * The disk length in MiB to ask for, or null when the sandbox needs no more:
  * enough is free, its size is unknown, or it is at `maxMib` already. Free
  * space is the root file system's size less what is used, else the agent's
- * own disk free reading.
+ * own disk free reading. `grantedMib` is the length compute last gave its
+ * disk, if known: the step starts from it, and while the file system is
+ * still well short of it, nothing more is asked (`unchanged`).
  */
 export function computeDiskGrowthTarget(
   heartbeat: DiskHeartbeat,
   maxMib: number,
-): { targetMib: number } | { atCap: true } | null {
+  grantedMib?: number,
+): { targetMib: number } | { atCap: true } | { unchanged: true } | null {
   const total = bytes(heartbeat.metrics?.diskTotalBytes);
   if (total === 0) return null;
   const used = bytes(heartbeat.metrics?.diskUsedBytes);
@@ -79,8 +93,12 @@ export function computeDiskGrowthTarget(
   if (used === 0 && free === 0) return null;
   if (free >= COMPUTE_DISK_GROWTH.freeBelowBytes) return null;
   const currentMib = Math.ceil(total / MIB);
-  const targetMib = Math.min(currentMib + COMPUTE_DISK_GROWTH.stepMib, maxMib);
-  return targetMib > currentMib ? { targetMib } : { atCap: true };
+  if (grantedMib !== undefined && currentMib < grantedMib * COMPUTE_DISK_GROWTH.grownShare) {
+    return { unchanged: true };
+  }
+  const fromMib = Math.max(currentMib, grantedMib ?? 0);
+  const targetMib = Math.min(fromMib + COMPUTE_DISK_GROWTH.stepMib, maxMib);
+  return targetMib > fromMib ? { targetMib } : { atCap: true };
 }
 
 export type ComputeDiskGrowth = {
@@ -117,8 +135,11 @@ function messageOf(error: unknown): string {
  */
 export function createComputeDiskGrowth(deps: {
   control: Pick<ComputeControlClient, "growDisk">;
-  /** The compute sandbox a sandbox enrollment runs in, or null. */
-  sandboxOf: (agent: { workspaceId: string; enrollmentId: string }) => Promise<string | null>;
+  /** The compute sandbox a sandbox enrollment runs in, or null, by `deadlineAtMs`. */
+  sandboxOf: (
+    agent: { workspaceId: string; enrollmentId: string },
+    bound: { deadlineAtMs: number },
+  ) => Promise<string | null>;
   maxMib: number;
   observability?: Pick<Observability, "info" | "warn" | "incrementCounter"> | undefined;
   now?: () => number;
@@ -127,7 +148,18 @@ export function createComputeDiskGrowth(deps: {
   const now = deps.now ?? Date.now;
   const { observability } = deps;
   const nextAsk = new Map<string, number>();
+  /** The disk length compute last gave each sandbox, by enrollment. */
+  const granted = new Map<string, number>();
   const inFlight = new Map<string, Promise<void>>();
+
+  const remember = (enrollmentId: string, diskMib: number): void => {
+    granted.delete(enrollmentId);
+    granted.set(enrollmentId, diskMib);
+    if (granted.size > REMEMBERED_MAX) {
+      const oldest = granted.keys().next().value;
+      if (oldest !== undefined) granted.delete(oldest);
+    }
+  };
 
   const settle = (enrollmentId: string, outcome: ComputeDiskGrowthOutcome): void => {
     nextAsk.delete(enrollmentId);
@@ -157,10 +189,10 @@ export function createComputeDiskGrowth(deps: {
     const fields = { workspaceId: enrollment.workspaceId, enrollmentId: enrollment.id, targetMib };
     let sandboxId: string | null;
     try {
-      sandboxId = await deps.sandboxOf({
-        workspaceId: enrollment.workspaceId,
-        enrollmentId: enrollment.id,
-      });
+      sandboxId = await deps.sandboxOf(
+        { workspaceId: enrollment.workspaceId, enrollmentId: enrollment.id },
+        { deadlineAtMs: Date.now() + COMPUTE_DISK_GROWTH.lookupTimeoutMs },
+      );
     } catch (error) {
       observability?.warn("Could not find the compute sandbox whose disk is short", {
         ...fields,
@@ -177,10 +209,13 @@ export function createComputeDiskGrowth(deps: {
       const view = await deps.control.growDisk(sandboxId, targetMib, {
         timeoutMs: COMPUTE_DISK_GROWTH.timeoutMs,
       });
+      const given = Number(view?.config?.["disk_mib"]);
+      const diskMib = Number.isFinite(given) && given > 0 ? given : targetMib;
+      remember(enrollment.id, diskMib);
       observability?.info("Grew a compute sandbox's disk where it runs", {
         ...fields,
         sandboxId,
-        diskMib: Number(view?.config?.["disk_mib"] ?? targetMib),
+        diskMib,
       });
       settle(enrollment.id, "grown");
     } catch (error) {
@@ -201,8 +236,20 @@ export function createComputeDiskGrowth(deps: {
       if (inFlight.has(enrollment.id)) return;
       const until = nextAsk.get(enrollment.id);
       if (until !== undefined && until > now()) return;
-      const wanted = computeDiskGrowthTarget(heartbeat, deps.maxMib);
+      const wanted = computeDiskGrowthTarget(heartbeat, deps.maxMib, granted.get(enrollment.id));
       if (!wanted) return;
+      if ("unchanged" in wanted) {
+        observability?.info(
+          "A compute sandbox's file system has not grown to its longer disk yet",
+          {
+            workspaceId: enrollment.workspaceId,
+            enrollmentId: enrollment.id,
+            grantedMib: granted.get(enrollment.id),
+          },
+        );
+        settle(enrollment.id, "unchanged");
+        return;
+      }
       if ("atCap" in wanted) {
         observability?.info("A compute sandbox is short of disk at the growth cap", {
           workspaceId: enrollment.workspaceId,

@@ -4,7 +4,10 @@
 //!
 //! The host's disk book takes the longer disk first: the growth is refused
 //! unless it fits, and once it does, an awake VM books what its guest may
-//! now write before the guest can learn of it. Then, off the agent's loop,
+//! now write before the guest can learn of it. One that fits only once
+//! disk relief frees what the host keeps only to go faster, such as idle
+//! sandboxes' local copies, books that as wanted, so relief frees it, and
+//! waits for the next disk reading, as a create does. Then, off the agent's loop,
 //! the disk's file is lengthened, its new end a hole that takes nothing
 //! until written, and made durable; the record vouches for the length
 //! next, as for a create's longer disk; and only then is a VM it has told
@@ -25,6 +28,7 @@ use std::sync::Arc;
 use compute_core::{CreateRoom, DiskSpace, Input};
 use compute_engine::{Engine, EngineError};
 
+use super::disk::{AfterReading, unwanted};
 use super::{Command, Event, Handle, HostAgent, HostError, Reply};
 use crate::protocol::{Id, MAX_DISK_MIB};
 use crate::state::{Change, Disk, Records};
@@ -93,10 +97,16 @@ impl Growth {
 
 impl<E: Engine, S: Store> HostAgent<E, S> {
     /// Makes sandbox `id`'s disk at least `disk_mib` MiB long where it is,
-    /// answering `reply` once it is and its VM, if it has one, was told.
+    /// answering `reply` once it is and its VM, if it has one, was told. A
+    /// growth that fits only once disk relief is in waits for the next
+    /// disk reading, and is taken up again then.
     pub(super) fn grow_disk(&mut self, id: Id, disk_mib: u32, reply: Reply<()>) {
         let growth = match self.growth(id, disk_mib) {
-            Ok(growth) => growth,
+            Ok(Some(growth)) => growth,
+            Ok(None) => {
+                self.after_reading(AfterReading::Grow(id, disk_mib, reply));
+                return;
+            }
             Err(error) => {
                 let _ = reply.send(Err(error));
                 return;
@@ -141,19 +151,29 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             return Some(HostError::Broken(id));
         }
         // A step, or a dead VM's teardown, holds its disk; or it is being
-        // lengthened already.
+        // lengthened already, or waits for room to be.
         if slot.is_some_and(|slot| slot.op.is_some() || slot.deferred.is_some())
             || self.tearing_down.contains_key(&id.0)
             || self.growing.contains(&id.0)
+            || self.growth_waits(id)
         {
             return Some(HostError::Busy(id));
         }
         None
     }
 
+    /// Whether a growth of sandbox `id`'s disk waits for a disk reading.
+    fn growth_waits(&self, id: Id) -> bool {
+        self.after_reading
+            .iter()
+            .any(|work| matches!(work, AfterReading::Grow(waiting, ..) if *waiting == id))
+    }
+
     /// Books the longer disk of sandbox `id`, if it fits, and makes the
-    /// lengthening that follows.
-    fn growth(&mut self, id: Id, disk_mib: u32) -> Result<Growth, HostError> {
+    /// lengthening that follows. `None` if it fits only once disk relief
+    /// is in: what it needs is booked as wanted meanwhile (see
+    /// [`Input::Wants`]), so relief frees it and nothing else takes it.
+    fn growth(&mut self, id: Id, disk_mib: u32) -> Result<Option<Growth>, HostError> {
         if let Some(error) = self.growth_refused(id, disk_mib) {
             return Err(error);
         }
@@ -178,7 +198,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             };
             match self.core.disk_room_for(self.now(), id.0, disk) {
                 CreateRoom::Fits => {}
-                CreateRoom::AwaitsReading(..) => return Err(HostError::Busy(id)),
+                CreateRoom::AwaitsReading(..) => {
+                    self.want_disk(id.0, disk);
+                    return Ok(None);
+                }
                 CreateRoom::Short(resource, needed, free) => {
                     return Err(HostError::HostFull {
                         id,
@@ -188,41 +211,54 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                     });
                 }
             }
-            self.input(Input::DiskBound {
-                sandbox: id.0,
-                bytes: after,
-            });
+            self.inputs([
+                unwanted(id.0),
+                Input::DiskBound {
+                    sandbox: id.0,
+                    bytes: after,
+                },
+            ]);
         }
         let slot = self.slots.get(&id.0).ok_or(HostError::NotFound(id))?;
         let tell = slot
             .vm
             .as_ref()
             .map(|live| Box::pin(self.engine.resize_drives(&live.vm, &slot.spec)) as Telling);
-        Ok(Growth {
+        Ok(Some(Growth {
             id,
             disk_mib,
             length,
             file,
             records: Arc::clone(&self.records),
             tell,
-        })
+        }))
     }
 
     /// The lengthening of sandbox `id`'s disk ended with `result`: its disk
-    /// book keeps the length its record vouches for, and the steps that
-    /// waited go on.
+    /// book keeps the length its record vouches for, booking all of it
+    /// until its disk is measured again, and the steps that waited go on.
     pub(super) fn disk_grown(&mut self, id: Id, result: Result<(), HostError>, reply: Reply<()>) {
         self.growing.remove(&id.0);
-        if let Some(record) = self.records.get(id) {
+        if self.slots.contains_key(&id.0)
+            && let Some(record) = self.records.get(id)
+        {
+            // Its file is longer, and holds what it held: readings of it so
+            // far, one taken before it grew among them, no longer stand for
+            // it, so it books its whole bound until it is measured again,
+            // as after a capture.
+            self.disks.changed(id.0);
             let bytes = self.record_size(&record).disk;
-            self.input(Input::DiskBound {
-                sandbox: id.0,
-                bytes,
-            });
+            self.inputs([
+                Input::DiskBound {
+                    sandbox: id.0,
+                    bytes,
+                },
+                Input::DiskGrowth {
+                    sandbox: id.0,
+                    bytes,
+                },
+            ]);
         }
-        // Its file is longer, and holds what it held: readings of it so far
-        // no longer stand for it.
-        self.disks.changed(id.0);
         match &result {
             Ok(()) => tracing::info!(%id, "disk lengthened where it is"),
             Err(error) => tracing::warn!(%id, %error, "disk not lengthened"),

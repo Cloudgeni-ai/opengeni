@@ -987,7 +987,7 @@ export async function startApi(options: StartApiOptions = {}) {
       diskGrowth: computeGateway
         ? createComputeDiskGrowth({
             control: computeGateway.control,
-            sandboxOf: (agent) => computeSandboxOfEnrollment(dbClient.db, agent),
+            sandboxOf: (agent, bound) => computeSandboxOfEnrollment(dbClient.db, agent, bound),
             maxMib: settings.computeDiskGrowthMaxMib,
             observability,
           })

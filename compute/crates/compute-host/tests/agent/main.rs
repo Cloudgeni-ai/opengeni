@@ -210,6 +210,10 @@ struct World {
     /// Each time a VM was told its drives grew: which VM, how long its
     /// writable drives' files were then, and whether it was paused.
     drives_resized: Mutex<Vec<(String, Vec<u64>, bool)>>,
+    /// While set, a VMM told its drives grew answers only once it is
+    /// cleared; how many wait so is `resizes_waiting`.
+    resizes_held: AtomicBool,
+    resizes_waiting: AtomicUsize,
     /// Times a guest was asked to write its disks out.
     syncs: AtomicUsize,
     /// While set, a guest asked to write its disks out answers only once
@@ -1210,6 +1214,16 @@ impl Engine for Fake {
             Arc::clone(&self.world),
         );
         async move {
+            if world.resizes_held.load(Ordering::SeqCst) {
+                world.resizes_waiting.fetch_add(1, Ordering::SeqCst);
+                while world.resizes_held.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                world.resizes_waiting.fetch_sub(1, Ordering::SeqCst);
+            }
+            if !world.live.lock().unwrap().contains(&name) {
+                world.violation(format!("{name} was told its drives grew after it ended"));
+            }
             let lengths = drives
                 .iter()
                 .map(|path| std::fs::metadata(path).map_or(0, |found| found.len()))

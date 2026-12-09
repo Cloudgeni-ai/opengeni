@@ -499,8 +499,9 @@ lengthens the disk where it runs and the guest grows its file system
 live; nothing is moved or restarted. The ask never delays heartbeat
 ingestion. Each sandbox is asked at most once at a time, then left alone
 for 1 minute after a growth, 15 seconds after `busy`, 5 minutes after
-`no_capacity` or `unavailable`, and 30 minutes at the cap or for an
-unknown sandbox. Every outcome is logged and counted in
+`no_capacity` or `unavailable`, 2 minutes while its file system has not
+yet grown to the length compute gave it (`unchanged`), and 30 minutes at
+the cap or for an unknown sandbox. Every outcome is logged and counted in
 `opengeni_compute_disk_growth_total{outcome}`. A grown disk keeps its
 length for the sandbox's life; the host books it while the sandbox is
 awake and its archive holds only what was written.

@@ -4,11 +4,12 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use compute_core::{DiskPolicy, DiskSpace, HostPolicy};
-use compute_host::DiskGauge;
 use compute_host::protocol::{ErrorCode, Id, LevelName, MAX_DISK_MIB, Reply, Request};
+use compute_host::{Directory, DiskGauge};
 use tokio::time::{Instant, sleep};
 
 use super::{Delays, Lab, NEVER, World, id};
@@ -162,6 +163,112 @@ async fn a_growth_the_hosts_disk_cannot_take_is_refused_and_one_that_fits_is_boo
         "the longer disk is booked: {booked} then {now}"
     );
     assert_eq!(lab.run(sandbox, &["get"]).await, ["alive"]);
+    lab.assert_clean();
+}
+
+/// A sandbox whose disk is only in the store takes the longer length at
+/// once in its record, with no local file to lengthen, and its next fetch
+/// makes its disk that long.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sandbox_only_in_the_store_takes_its_longer_disk_at_its_fetch() {
+    const LONG: u64 = 96 << 20;
+    let root = Lab::root();
+    let store = Directory::new(root.join("store"));
+    let lab = Lab::start_stored(root, Arc::default(), store).await;
+    let sandbox = id(5);
+    lab.create(sandbox, NEVER).await;
+    lab.run(sandbox, &["set alive"]).await;
+    assert_eq!(lab.sleep_to(sandbox, LevelName::Remote).await, Reply::Done);
+    lab.wait_until("its disk to be only in the store", |status| {
+        let found = Lab::sandbox(status, sandbox);
+        found.level == LevelName::Remote && found.step.is_none()
+    })
+    .await;
+    assert_eq!(lab.record(sandbox)["disk"], "remote");
+
+    assert_eq!(grow(&lab, sandbox, 96).await, Reply::Done);
+    let record = lab.record(sandbox);
+    assert_eq!(record["allocation"]["disk_bytes"], LONG);
+    assert_eq!(record["config"]["disk_mib"], 96);
+    assert!(told(&lab).is_empty(), "no VM to tell");
+    assert_eq!(lab.current(sandbox).await.level, LevelName::Remote);
+
+    assert_eq!(lab.run(sandbox, &["get"]).await, ["alive"]);
+    assert_eq!(disk_len(&lab, sandbox), LONG, "its fetch lengthened it");
+    lab.assert_clean();
+}
+
+/// A lengthening that fails leaves the disk book as its record says,
+/// giving back what the growth booked at the next reading, as any booking
+/// that shrinks does, and the file and record as they were; the next
+/// growth goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_lengthening_gives_back_what_it_booked() {
+    let (lab, gauge) = gauged(Lab::root(), Arc::default()).await;
+    let sandbox = id(6);
+    lab.create(sandbox, NEVER).await;
+    lab.run(sandbox, &["set alive"]).await;
+    let length = disk_len(&lab, sandbox);
+    let booked = read(&lab, &gauge).await;
+    let grown = booked + (1 << 30) - length - (1 << 20);
+
+    // The jail holds a link in the disk's place, which is never followed.
+    let disk = lab.sandbox_dir(sandbox).join("root/disk.ext4");
+    let real = disk.with_extension("real");
+    std::fs::rename(&disk, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &disk).unwrap();
+    let failed = grow(&lab, sandbox, 1024).await;
+    assert!(
+        matches!(&failed, Reply::Error { message, .. } if message.contains("lengthen")),
+        "{failed:?}"
+    );
+    let after = read(&lab, &gauge).await;
+    assert!(
+        after < grown,
+        "the longer disk is no longer booked: {after}"
+    );
+    assert_eq!(std::fs::metadata(&real).unwrap().len(), length);
+    assert_eq!(lab.record(sandbox)["config"].get("disk_mib"), None);
+    assert!(told(&lab).is_empty(), "its VM was not told");
+
+    std::fs::remove_file(&disk).unwrap();
+    std::fs::rename(&real, &disk).unwrap();
+    assert_eq!(grow(&lab, sandbox, 1024).await, Reply::Done);
+    assert_eq!(disk_len(&lab, sandbox), 1 << 30);
+    assert!(lab.status().await.disk.unwrap().booked >= grown);
+    assert_eq!(lab.run(sandbox, &["get"]).await, ["alive"]);
+    lab.assert_clean();
+}
+
+/// A remove while a growth runs, with a save waiting behind it, destroys
+/// the sandbox only once its disk is long and its VM was told: nothing
+/// ends its VM or files under the lengthening.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remove_waits_for_a_growth_under_way() {
+    let lab = Lab::new(Delays::default(), HostPolicy::default()).await;
+    let sandbox = id(7);
+    lab.create(sandbox, NEVER).await;
+    lab.run(sandbox, &["set alive"]).await;
+    lab.world.resizes_held.store(true, Ordering::SeqCst);
+
+    let growing = grow(&lab, sandbox, 64);
+    let rest = async {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lab.world.resizes_waiting.load(Ordering::SeqCst) == 0 {
+            assert!(Instant::now() < deadline, "its VM was never told");
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(lab.sleep_to(sandbox, LevelName::Saved).await, Reply::Done);
+        let release = async {
+            sleep(Duration::from_millis(200)).await;
+            lab.assert_clean();
+            assert_eq!(disk_len(&lab, sandbox), 64 << 20);
+            lab.world.resizes_held.store(false, Ordering::SeqCst);
+        };
+        tokio::join!(lab.remove(sandbox), release);
+    };
+    let (grown, ()) = tokio::join!(growing, rest);
+    assert_eq!(grown, Reply::Done);
     lab.assert_clean();
 }
 

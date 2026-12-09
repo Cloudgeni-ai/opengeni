@@ -93,6 +93,20 @@ describe("computeDiskGrowthTarget", () => {
       ),
     ).toBeNull();
   });
+
+  test("the step starts from the length compute gave, which a file system lagging it waits for", () => {
+    // ext4 on a 15,842 MiB disk reports about 15,390 MiB.
+    expect(computeDiskGrowthTarget(heartbeat(15_390 * MIB, GIB), 32_768, 15_842)).toEqual({
+      targetMib: 15_842 + COMPUTE_DISK_GROWTH.stepMib,
+    });
+    expect(computeDiskGrowthTarget(heartbeat(DEFAULT_DISK, GIB), 32_768, 15_842)).toEqual({
+      unchanged: true,
+    });
+    // ext4 on the 32,768 MiB cap reports about 32,145 MiB.
+    expect(computeDiskGrowthTarget(heartbeat(32_145 * MIB, GIB), 32_768, 32_768)).toEqual({
+      atCap: true,
+    });
+  });
 });
 
 describe("createComputeDiskGrowth", () => {
@@ -173,6 +187,85 @@ describe("createComputeDiskGrowth", () => {
     await growth.whenIdle();
     expect(asks).toEqual([]);
     expect(seen.outcomes()).toEqual(["at_cap"]);
+  });
+
+  test("a sandbox given the cap is not asked again, though its file system reports less", async () => {
+    let clock = 0;
+    const asks: number[] = [];
+    const seen = recorder();
+    const growth = createComputeDiskGrowth({
+      control: {
+        growDisk: async (_id, diskMib) => {
+          asks.push(diskMib);
+          return { config: { disk_mib: 32_768 } } as never;
+        },
+      },
+      sandboxOf: async () => "sbx",
+      maxMib: 32_768,
+      observability: seen.observability,
+      now: () => clock,
+    })!;
+    const atCap = heartbeat(32_145 * MIB, GIB);
+    growth.consider(sandboxAgent, atCap);
+    await growth.whenIdle();
+    for (let minute = 1; minute <= 10; minute += 1) {
+      clock = minute * 60_000;
+      growth.consider(sandboxAgent, atCap);
+      await growth.whenIdle();
+    }
+    expect(asks).toEqual([32_768]);
+    expect(seen.outcomes()).toEqual(["grown", "at_cap"]);
+  });
+
+  test("a file system that has not grown to its longer disk is not asked for more", async () => {
+    let clock = 0;
+    const asks: number[] = [];
+    const seen = recorder();
+    const growth = createComputeDiskGrowth({
+      control: {
+        growDisk: async (_id, diskMib) => {
+          asks.push(diskMib);
+          return { config: { disk_mib: diskMib } } as never;
+        },
+      },
+      sandboxOf: async () => "sbx",
+      maxMib: 32_768,
+      observability: seen.observability,
+      now: () => clock,
+    })!;
+    growth.consider(sandboxAgent, heartbeat(DEFAULT_DISK, GIB));
+    await growth.whenIdle();
+    for (let minute = 1; minute <= 10; minute += 1) {
+      clock = minute * 60_000;
+      growth.consider(sandboxAgent, heartbeat(DEFAULT_DISK, GIB));
+      await growth.whenIdle();
+    }
+    expect(asks).toEqual([15_842]);
+    expect(seen.outcomes()).toEqual(["grown", ...Array(5).fill("unchanged")]);
+    // Once it has grown and fills up, the next step starts from the given length.
+    clock += COMPUTE_DISK_GROWTH_RETRY_MS.unchanged;
+    growth.consider(sandboxAgent, heartbeat(15_390 * MIB, GIB));
+    await growth.whenIdle();
+    expect(asks).toEqual([15_842, 24_034]);
+  });
+
+  test("the sandbox lookup is bounded by a deadline", async () => {
+    const bounds: { deadlineAtMs: number }[] = [];
+    const growth = createComputeDiskGrowth({
+      control: { growDisk: async () => ({}) as never },
+      sandboxOf: async (_agent, bound) => (bounds.push(bound), "sbx"),
+      maxMib: 32_768,
+    })!;
+    const before = Date.now();
+    growth.consider(sandboxAgent, heartbeat(DEFAULT_DISK, GIB));
+    await growth.whenIdle();
+    expect(bounds).toHaveLength(1);
+    expect(bounds[0]!.deadlineAtMs).toBeGreaterThanOrEqual(
+      before + COMPUTE_DISK_GROWTH.lookupTimeoutMs,
+    );
+    expect(bounds[0]!.deadlineAtMs).toBeLessThanOrEqual(
+      Date.now() + COMPUTE_DISK_GROWTH.lookupTimeoutMs,
+    );
   });
 
   test("each refusal is logged, metered and asked again only after its own wait", async () => {

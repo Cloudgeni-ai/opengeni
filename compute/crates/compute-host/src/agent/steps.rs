@@ -891,7 +891,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             self.step_event(id, &running, outcome, &mut report);
         }
         if destroy {
-            if !self.tearing_down.contains_key(&id.0) {
+            // A teardown or a lengthening still holds its files: it is
+            // destroyed once that is done.
+            if !self.tearing_down.contains_key(&id.0) && !self.growing.contains(&id.0) {
                 self.destroy_now(id);
             }
         } else {

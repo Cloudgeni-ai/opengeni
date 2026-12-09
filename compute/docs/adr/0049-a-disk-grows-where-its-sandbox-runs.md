@@ -31,12 +31,17 @@ resize event.
 - **Its owner does it in place** (host request `grow_disk`, under the
   owner's epoch). The host books the longer disk first, in the same check
   a create's disk passes, and refuses `no_capacity` when its disk cannot
-  take it; then lengthens the file, records the longer disk in the
+  take it. One that fits only once disk relief (ADR 30) frees idle
+  sandboxes' local copies or caches books that room as wanted, so relief
+  frees it, and waits for the next disk reading within the request, as a
+  create does. Then it lengthens the file, records the longer disk in the
   sandbox's config and allocation, and, while its VM runs, tells
   Firecracker. The guest grows its file system as it runs. A sandbox that
   sleeps on the host just has the longer file, which its next wake boots
   on. Bookings: an awake sandbox's longer disk is booked the moment it is
-  checked, before the guest can write there.
+  checked, before the guest can write there, and its whole disk stays
+  booked after the growth until the disk is measured again. A capture or
+  a removal waits for a growth under way.
 - **Nothing is handed off.** An owner in the middle of a step for the
   sandbox (a save, a wake, a move) answers `busy`, and the growth waits
   for none: the caller asks again. A host from before this request reads
@@ -53,8 +58,11 @@ resize event.
   5 s. With under 2 GiB free, Opengeni asks for the disk 8 GiB longer,
   up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32 GiB by default; 0
   turns it off). Each sandbox is asked at most once at a time and is
-  left alone for a while after each answer. The default disk of a new
-  sandbox does not change.
+  left alone for a while after each answer. A file system reports a
+  little less than its disk (ext4 keeps about 3%), so Opengeni remembers
+  the length compute gave: the next step starts from it, and a sandbox
+  at the cap, or whose file system has not grown to it yet, is not asked
+  again. The default disk of a new sandbox does not change.
 
 ## Consequences
 

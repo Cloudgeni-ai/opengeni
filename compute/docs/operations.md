@@ -798,8 +798,10 @@ to hosts that offer them; other pools' teams reach none.
   the sandbox off (ADR 49): its host books and lengthens the disk, tells
   a running VM, and the guest grows its file system live; a sleeping
   sandbox wakes on the longer disk, and one with no owner takes it at
-  its next wake. A host busy with a step for it answers `409 busy`, one
-  whose disk cannot take the length `503 no_capacity`, and a host from
+  its next wake. A host busy with a step for it answers `409 busy`; one
+  whose disk fits the length only after disk relief frees idle copies
+  or caches waits for that within the request; one whose disk cannot
+  take the length answers `503 no_capacity`, and a host from
   before this `503 unavailable`; nothing moves, and asking again later is
   safe. Opengeni asks for 8 GiB more whenever a sandbox's agent reports
   under 2 GiB free, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32768
