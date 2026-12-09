@@ -293,6 +293,25 @@ export function SessionComposer(props: SessionComposerProps) {
   // neighbours (Material); iOS keeps 44 pt targets packed edge to edge.
   const touchGap = platformTouchGap();
   const spaced = touchGap > 0;
+  const assignInput = useCallback(
+    (input: ComponentRef<typeof TextInput> | null) => {
+      const cleanFocus = typeof props.focusRef === "function" ? props.focusRef(input) : undefined;
+      if (props.focusRef && typeof props.focusRef !== "function") props.focusRef.current = input;
+      const cleanInput = typeof props.inputRef === "function" ? props.inputRef(input) : undefined;
+      if (props.inputRef && typeof props.inputRef !== "function") props.inputRef.current = input;
+      if (input && (cleanFocus || cleanInput)) {
+        return () => {
+          cleanFocus?.();
+          cleanInput?.();
+          if (!cleanFocus && typeof props.focusRef === "function") props.focusRef(null);
+          if (!cleanInput && typeof props.inputRef === "function") props.inputRef(null);
+          if (props.focusRef && typeof props.focusRef !== "function") props.focusRef.current = null;
+          if (props.inputRef && typeof props.inputRef !== "function") props.inputRef.current = null;
+        };
+      }
+    },
+    [props.focusRef, props.inputRef],
+  );
   const fieldBounds = (inline: boolean) => {
     const { height, minHeight, maxHeight } = composerFieldSize({
       line,
@@ -316,12 +335,7 @@ export function SessionComposer(props: SessionComposerProps) {
     <View>
       <TextInput
         {...textFieldColors}
-        ref={(input) => {
-          if (typeof props.focusRef === "function") props.focusRef(input);
-          else if (props.focusRef) props.focusRef.current = input;
-          if (typeof props.inputRef === "function") return props.inputRef(input);
-          if (props.inputRef) props.inputRef.current = input;
-        }}
+        ref={assignInput}
         testID={pasteInputId}
         accessibilityLabel={messages.inputLabel}
         {...(promptCut ? { accessibilityHint: placeholder } : {})}

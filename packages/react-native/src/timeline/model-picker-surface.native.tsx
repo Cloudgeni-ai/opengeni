@@ -1,5 +1,5 @@
 import { BottomSheet, RNHostView } from "@expo/ui";
-import { useWindowDimensions, View } from "react-native";
+import { Platform, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { ModelPickerSurfaceProps } from "./model-picker-surface";
 import { useNativeTimelineTheme } from "./theme";
@@ -12,7 +12,7 @@ export function SystemModelPickerSurface(props: ModelPickerSurfaceProps) {
     <BottomSheet
       isPresented={props.open}
       onDismiss={props.onClose}
-      snapPoints={[{ fraction: 0.86 }]}
+      snapPoints={Platform.OS === "android" ? ["full"] : [{ fraction: 0.86 }]}
       contentPadding={0}
       containerColor={colors["surface-1"]}
     >
@@ -20,7 +20,11 @@ export function SystemModelPickerSurface(props: ModelPickerSurfaceProps) {
         <View
           accessibilityViewIsModal
           accessibilityLabel={props.accessibilityLabel}
-          style={{ flex: 1, maxHeight: height * 0.86, paddingBottom: bottom + 8 }}
+          style={{
+            flex: 1,
+            ...(Platform.OS === "ios" ? { maxHeight: height * 0.86 } : {}),
+            paddingBottom: (Platform.OS === "ios" ? bottom : 0) + 8,
+          }}
         >
           {props.children}
         </View>
