@@ -5880,6 +5880,11 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The session-work reconciler's inventory finds requested compactions and
+    // open input waits through this; both are rare at any moment.
+    pendingSessionWork: index("sessions_pending_session_work_idx")
+      .on(table.workspaceId, table.id)
+      .where(sql`${table.compactRequested} or ${table.inputWaitTurnId} is not null`),
     importedArchiveInert: check(
       "sessions_imported_archive_inert_check",
       sql`
@@ -10279,6 +10284,13 @@ export const sessionGoals = pgTable(
       table.sessionId,
     ),
     status: index("session_goals_workspace_status_idx").on(table.workspaceId, table.status),
+    // The session-work reconciler's inventory finds armed goal continuations
+    // (a wake revision ahead of the observed one) through this.
+    armedWork: index("session_goals_armed_work_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(
+        sql`${table.status} = 'active' and ${table.continuationWakeRevision} > ${table.continuationObservedRevision}`,
+      ),
     continuationRevisionValid: check(
       "session_goals_continuation_revision_check",
       sql`${table.continuationWakeRevision} >= 0 and ${table.continuationObservedRevision} >= 0 and ${table.continuationObservedRevision} <= ${table.continuationWakeRevision} and ${table.continuationWakeRevision} <= 9007199254740991 and ${table.continuationObservedRevision} <= 9007199254740991`,

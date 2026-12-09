@@ -463,12 +463,25 @@ never fall back to a personal Slack account. See `docs/slack-bot.md`.
 
 ## Pull-request delivery across moving `main`
 
-The workflow-wake reaper repairs authentic pending child terminal results for
-idle goalless parents behind fully acknowledged wake debt. Its bounded global
-identity selector is only discovery: scoped repair revalidates effective Pause,
-child-parent producer linkage, ownership and both writer gates before atomic
-queue/wake registration. Completed/paused goals remain settled; no child work
-or provider operation is replayed. See `docs/durable-agent-inputs.md`.
+Lost session wakes are repaired by one reconciler over one definition.
+`sessionHasWork` (`packages/db`) is what a workflow wake would do for a session
+now: the admission peek plus the producers' own machine-input wake policy
+(`systemUpdateMayWakeSession`). `reconcileSessionWork` wakes a session that has
+work, no pending or recent wake, no live attempt and no attempt closed within
+the grace; its bounded global inventory is only discovery, and every
+candidate is rechecked under the session locks. Do not add a special-case
+wake scanner for a new kind of work: extend the definition (and the inventory's
+sources) instead, and keep a producer's wake policy in
+`systemUpdateMayWakeSession` so a held input stays held. Completed/paused
+goals remain settled; no child work or provider operation is replayed. Work
+already stranded before the reconciler shipped (its recorded cutover) is never
+woken to run: answered approvals and recovering turns are stopped (or marked
+expired while a receipt is owed or an ancestor/workspace Pause holds them),
+pre-cutover schedule fires are superseded even under Pause or after a later
+wake (every claim of this release drops them before admission), queued inputs
+are kept for the person. Only the inventory's settlement
+mode, which the previous release never selects, lists them, and it selects
+only what the reconciler settles so it empties. See `docs/run-lifecycle.md`.
 
 Accepted model policies may tolerate additive latency modes and input modalities
 only by reconstructing the exact historical subset digest. Preserve the frozen
