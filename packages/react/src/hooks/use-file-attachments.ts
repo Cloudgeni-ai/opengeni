@@ -19,7 +19,18 @@ export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<Cha
   /** Retain original uploads in the chat owner’s personal scope when private. */
   scope?: "workspace" | "personal" | undefined;
   pasteFilter?: ((file: File) => boolean) | undefined;
+  /**
+   * The draft these attachments belong to, such as the chat's id. A pasted
+   * text still uploading when this closes (the person opens another chat) is
+   * kept on the page and comes back as its chip when a composer with the same
+   * key opens, so the paste is never lost the way typed text never is.
+   */
+  draftKey?: string | undefined;
 };
+
+// Pasted texts whose upload had not finished when their composer closed, by
+// workspace and draft. Held in page memory only until that draft opens again.
+const pastesLeftUploading = new Map<string, Array<{ file: File; lines: number }>>();
 
 export type FileAttachment = {
   id: string;
@@ -195,6 +206,12 @@ export function useFileAttachments(
   // The person's own pasted text, kept after upload so the composer can put it
   // back in the box. Never used to upload or retry.
   const pastedTextFiles = useRef<Map<string, File>>(new Map());
+  // Pasted texts this hook has shown, so one kept on closing is not added
+  // twice when the same hook opens again (React's development remount).
+  const shownPastes = useRef(new WeakSet<File>());
+  const draftKey = options.draftKey ? `${workspaceId}\u0000${options.draftKey}` : null;
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
   // Object URLs must be owned synchronously: React may discard an attachment
   // state update when its component unmounts in the same batch that minted the
   // preview. The registry remains available to cleanup even before a render.
@@ -267,6 +284,17 @@ export function useFileAttachments(
 
   useEffect(
     () => () => {
+      // A pasted text not yet uploaded is not in the saved draft: keep it.
+      const key = draftKeyRef.current;
+      if (key) {
+        const left = attachmentsRef.current.flatMap((attachment) => {
+          const file = pastedTextFiles.current.get(attachment.id);
+          return attachment.pastedText && attachment.status !== "ready" && file
+            ? [{ file, lines: attachment.pastedText.lines }]
+            : [];
+        });
+        if (left.length > 0) pastesLeftUploading.set(key, left);
+      }
       scopeGeneration.current += 1;
       sources.current.clear();
       pastedTextFiles.current.clear();
@@ -354,6 +382,7 @@ export function useFileAttachments(
         if (addOptions?.pastedText) {
           pastedTexts.current.set(id, addOptions.pastedText);
           pastedTextFiles.current.set(id, file);
+          shownPastes.current.add(file);
         }
         const previewUrl = isImage(file) ? URL.createObjectURL(file) : undefined;
         if (previewUrl) previewUrls.current.set(id, previewUrl);
@@ -374,6 +403,17 @@ export function useFileAttachments(
     },
     [startUpload],
   );
+
+  // The draft opens again: its pastes left uploading come back as chips.
+  useEffect(() => {
+    if (!draftKey) return;
+    const left = pastesLeftUploading.get(draftKey);
+    if (!left) return;
+    pastesLeftUploading.delete(draftKey);
+    for (const { file, lines } of left) {
+      if (!shownPastes.current.has(file)) addFiles([file], { pastedText: { lines } });
+    }
+  }, [addFiles, draftKey]);
 
   const addAppShot = useCallback(
     (image: File, appShot: AppShotCapture) => {

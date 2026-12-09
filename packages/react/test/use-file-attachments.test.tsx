@@ -196,6 +196,48 @@ describe("useFileAttachments", () => {
     await hook.unmount();
   });
 
+  test("a pasted text still uploading when its chat closes comes back when the chat opens again", async () => {
+    let uploads = 0;
+    const client = fakeClient({
+      uploadFile: () => {
+        uploads += 1;
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    const open = async (draftKey: string) =>
+      await renderHook(
+        () => useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey }),
+        undefined,
+      );
+    const first = await open("chat-a");
+    await flushing(() =>
+      first.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await flushing(() => first.result.current.addFiles([textFile("notes.txt")]));
+    // The person opens another chat before the upload finishes.
+    await first.unmount();
+    const other = await open("chat-b");
+    await flush();
+    expect(other.result.current.attachments).toEqual([]);
+    await other.unmount();
+    // Back in the first chat: the paste is there again, uploading afresh.
+    const again = await open("chat-a");
+    await flush();
+    expect(again.result.current.attachments).toHaveLength(1);
+    expect(again.result.current.attachments[0]).toMatchObject({
+      name: "Pasted text.txt",
+      status: "uploading",
+      pastedText: { lines: 31 },
+    });
+    expect(uploads).toBe(3);
+    await again.unmount();
+    // Still uploading when closed again, it comes back once, not twice.
+    const later = await open("chat-a");
+    await flush();
+    expect(later.result.current.attachments).toHaveLength(1);
+    await later.unmount();
+  });
+
   test("remove(id) revokes the attachment's object-URL", async () => {
     const client = fakeClient({ uploadFile: async () => fakeAsset() });
     const hook = await renderHook(

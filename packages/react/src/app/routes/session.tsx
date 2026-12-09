@@ -3113,7 +3113,11 @@ function SessionChatPane(props: {
   );
   // Workspace-scoped: the provider (mounted on the workspace route) supplies
   // the workspaceId, so the hook needs no positional argument.
-  const attachments = useFileAttachments({ scope: uploadScopeForSession(props.session) });
+  const attachments = useFileAttachments({
+    scope: uploadScopeForSession(props.session),
+    // A paste still uploading when the person opens another chat comes back here.
+    draftKey: props.session.id,
+  });
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);
   const firstPartyToolOptions = firstPartySessionToolOptionsFor(
     clientFirstPartyMcpToolPolicy(context.clientConfig).allowed,
