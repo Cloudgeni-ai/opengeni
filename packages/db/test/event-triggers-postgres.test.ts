@@ -23,7 +23,6 @@ import {
   createSession,
   createWorkspace,
   deleteEventSource,
-  enqueueSessionTurn,
   eventOccurrenceProducerKey,
   eventProducerOwnerOnly,
   eventSummariesForReader,
@@ -65,6 +64,7 @@ import {
   type EventTriggerMatcher,
   type StoredEventInput,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { migrate } from "../src/migrate";
 
@@ -1756,7 +1756,7 @@ describe("Opengeni's own events (migration 1105)", () => {
       subjectId: owner,
       createdBy: { kind: "subject", subjectId: owner },
     } as Parameters<typeof createSession>[1]);
-    const turn = await enqueueSessionTurn(client.db, {
+    const turn = await enqueueSessionTurnForTest(client.db, {
       accountId: space.accountId,
       workspaceId: space.workspaceId,
       sessionId: session.id,

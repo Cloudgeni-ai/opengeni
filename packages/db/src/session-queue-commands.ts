@@ -121,7 +121,9 @@ import {
 import {
   copySubscriptionAuthorityCompatInTransaction,
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
+  subscriptionAuthorityV2OrEmpty,
 } from "./subscription-core-acceptance-authority";
+import { insertSessionTurn } from "./session-turn-creation";
 import { assertActiveManagedHumanOrganizationMembership } from "./organization-membership-lifecycle";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
 
@@ -3011,22 +3013,26 @@ export async function submitHumanPromptInTransaction(
   // other actor (service, operator, API key) freezes none. NULL until the
   // account's Codex cutover is enabled. Reads the cutover row on every
   // non-edit prompt (one indexed lookup).
-  const subscriptionAuthority = inheritedSourceTurn
-    ? (inheritedSourceTurn.subscriptionAuthority ?? null)
-    : input.actor.type === "agent_attempt"
-      ? await receiverSubscriptionAuthorityV2InTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
-        })
-      : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          acceptingSubjectId:
-            input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
-        });
+  // A source accepted before v2 authority existed, like any acceptance that
+  // froze none, carries the empty value (shared capacity only).
+  const subscriptionAuthority = subscriptionAuthorityV2OrEmpty(
+    inheritedSourceTurn
+      ? inheritedSourceTurn.subscriptionAuthority
+      : input.actor.type === "agent_attempt"
+        ? await receiverSubscriptionAuthorityV2InTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            causalHumanSubjectId: acceptedInitiatingHumanSubjectId,
+          })
+        : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            acceptingSubjectId:
+              input.actor.type === "human" ? acceptedInitiatingHumanSubjectId : null,
+          }),
+  );
   await input.beforeFreshPromptCommit?.(db, {
     claudeProviderAccountAuthoritySnapshot,
     ...(inheritedSourceTurn
@@ -3146,75 +3152,67 @@ export async function submitHumanPromptInTransaction(
         cause: { kind: "human_prompt", turnId },
         now,
       });
-  const [turn] = await db
-    .insert(schema.sessionTurns)
-    .values(
-      withLosslessContentWriteVersion(
-        {
-          id: turnId,
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          triggerEventId: acceptedEventId,
-          temporalWorkflowId: workflowId,
-          status: "queued",
-          source: input.source,
-          // An edit resubmits the same logical message: keep where it entered.
-          surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
-          billingOrigin: input.billingOrigin ?? null,
-          promptRouting: routing,
-          position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
-          prompt: input.text,
-          annotations,
-          modelContext: effectiveModelContext,
-          resources: input.resources,
-          tools: [],
-          toolsProvided: false,
-          model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
-          reasoningEffort:
-            input.turnExecutionPolicy?.reasoningEffort ??
-            input.reasoningEffort ??
-            (session.reasoningEffort as ReasoningEffort),
-          latencyMode:
-            input.turnExecutionPolicy?.latencyMode ??
-            input.latencyMode ??
-            (session.latencyMode as LatencyMode),
-          sandboxBackend: session.sandboxBackend,
-          metadata: input.turnExecutionPolicy
-            ? metadataWithTurnExecutionPolicyV1(
-                acceptedTurnMetadata ?? {},
-                input.turnExecutionPolicy,
-              )
-            : (acceptedTurnMetadata ?? {}),
-          // An edit names the exact withdrawn turn it copies, so the database
-          // resolves the same source for accepted authority (0716).
-          lineage: inheritedSourceTurn
-            ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
-            : { actor: input.actor.type },
-          ...initiatorColumns(frozenInitiator),
-          initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
-          personalConnectionDelegations: inheritedSourceTurn
-            ? inheritedSourceTurn.personalConnectionDelegations
-            : (input.personalConnectionDelegations ?? []),
-          mcpAccountBindings: acceptedAccounts.bindings,
-          connectionAccountIntent: inheritedSourceTurn
-            ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
-            : parseConnectionAccountIntent(input.connectionAccountIntent),
-          xaiProviderAccountAuthoritySnapshot,
-          claudeProviderAccountAuthoritySnapshot,
-          subscriptionAuthority,
-          createdAt: now,
-          updatedAt: now,
-        },
-        "prompt",
-        "promptCodecVersion",
-      ),
-    )
-    .returning();
-  if (!turn) throw new SessionControlInvariantError("Prompt turn was not inserted");
-  await copySubscriptionAuthorityCompatInTransaction(db, [
-    { kind: "session_turn", workspaceId: input.workspaceId, id: turn.id },
-  ]);
+  const turn = await insertSessionTurn(db, {
+    turn: {
+      id: turnId,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      triggerEventId: acceptedEventId,
+      temporalWorkflowId: workflowId,
+      status: "queued",
+      promptRouting: routing,
+      position: effectiveDelivery === "steer" ? 0 : existingQueued.length + 1,
+      prompt: input.text,
+      annotations,
+      modelContext: effectiveModelContext,
+      resources: input.resources,
+      tools: [],
+      toolsProvided: false,
+      model: input.turnExecutionPolicy?.productModelId ?? input.model ?? session.model,
+      reasoningEffort:
+        input.turnExecutionPolicy?.reasoningEffort ??
+        input.reasoningEffort ??
+        (session.reasoningEffort as ReasoningEffort),
+      latencyMode:
+        input.turnExecutionPolicy?.latencyMode ??
+        input.latencyMode ??
+        (session.latencyMode as LatencyMode),
+      sandboxBackend: session.sandboxBackend,
+      metadata: input.turnExecutionPolicy
+        ? metadataWithTurnExecutionPolicyV1(acceptedTurnMetadata ?? {}, input.turnExecutionPolicy)
+        : (acceptedTurnMetadata ?? {}),
+      // An edit names the exact withdrawn turn it copies, so the database
+      // resolves the same source for accepted authority (0716).
+      lineage: inheritedSourceTurn
+        ? { actor: input.actor.type, editedFromTurnId: inheritedSourceTurn.id }
+        : { actor: input.actor.type },
+      createdAt: now,
+      updatedAt: now,
+    },
+    origin: {
+      source: input.source,
+      // An edit resubmits the same logical message: keep where it entered.
+      surface: sessionTurnSurfaceOrNull(editedSourceTurn?.surface) ?? input.surface ?? null,
+      billingOrigin: input.billingOrigin ?? null,
+    },
+    authority: {
+      initiator: frozenInitiator,
+      initiatingHumanSubjectId: acceptedInitiatingHumanSubjectId,
+      personalConnectionDelegations: inheritedSourceTurn
+        ? inheritedSourceTurn.personalConnectionDelegations
+        : (input.personalConnectionDelegations ?? []),
+      mcpAccountBindings: acceptedAccounts.bindings,
+      connectionAccountIntent: inheritedSourceTurn
+        ? parseConnectionAccountIntent(inheritedSourceTurn.connectionAccountIntent)
+        : parseConnectionAccountIntent(input.connectionAccountIntent),
+      xaiProviderAccountAuthoritySnapshot,
+      claudeProviderAccountAuthoritySnapshot,
+      subscriptionAuthority,
+      executionContextTurnId: null,
+      scheduledTaskRunId: null,
+    },
+  });
   await input.captureTurnAuthority?.(db, turn.id);
   let committedTurn = turn;
   const personalResourceExpectedAuthorityEpoch =

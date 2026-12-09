@@ -3013,11 +3013,18 @@ async function apiKeyAccessContext(
     });
     const linked =
       selection.mode === "linked_native"
-        ? await resolveExternalIdentityLink(deps.db, {
-            identity,
-            linkId: selection.linkId,
-            expectedRevision: selection.expectedLinkRevision,
-          })
+        ? // Its own transaction, which only reads: the fence held shared
+          // orders it against every link and membership change without
+          // queueing the organization's other requests behind it.
+          await resolveExternalIdentityLink(
+            deps.db,
+            {
+              identity,
+              linkId: selection.linkId,
+              expectedRevision: selection.expectedLinkRevision,
+            },
+            { membershipFence: "shared" },
+          )
         : null;
     if (selection.mode === "linked_native" && !linked)
       throw new HTTPException(403, { message: "Native identity link is unavailable or changed" });

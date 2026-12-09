@@ -8,13 +8,13 @@ import {
   createFeedback,
   listOwnFeedback,
   withWorkspaceSubjectRls,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getOrganizationPrivateSessionSettings,
   updateOrganizationPrivateSessionSettings,
   transitionSessionVisibility,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { feedbackSubmissions } from "../../../packages/db/src/schema";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -207,7 +207,7 @@ test("runtime RLS isolates authors and does not permit overwriting feedback", as
 });
 
 test("turn feedback is tied to the exact session", async () => {
-  const turn = await enqueueSessionTurn(client.db, {
+  const turn = await enqueueSessionTurnForTest(client.db, {
     accountId,
     workspaceId,
     sessionId,
@@ -461,7 +461,7 @@ test("feedback keeps its screenshots and app context, and replays only the same 
 });
 
 test("a report records what went on in the app and the state of the chat in view", async () => {
-  const turn = await enqueueSessionTurn(client.db, {
+  const turn = await enqueueSessionTurnForTest(client.db, {
     accountId,
     workspaceId,
     sessionId,

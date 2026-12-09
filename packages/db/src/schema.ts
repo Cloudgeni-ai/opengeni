@@ -8478,6 +8478,21 @@ export const sessionTurns = pgTable(
         'voice', 'site', 'automation', 'mcp', 'system'
       )`,
     ),
+    // A turn that can still run carries its accepted authority (1941/1942);
+    // only settled turns from before v2 authority keep NULL.
+    liveSubscriptionAuthority: check(
+      "session_turns_live_subscription_authority_check",
+      sql`${table.subscriptionAuthority} is not null
+        or ${table.status} in ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')`,
+    ),
+    // The origin and initiator every creation path supplies (1941/1942).
+    creationAttribution: check(
+      "session_turns_creation_attribution_check",
+      sql`${table.source} in ('user', 'scheduled_task', 'api', 'goal', 'system', 'compaction')
+        and ${table.initiatorKind} in ('subject', 'service')
+        and btrim(${table.initiatorSubjectId}) <> ''
+        and jsonb_typeof(${table.initiatorContext}) = 'object'`,
+    ),
   }),
 );
 

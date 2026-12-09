@@ -15,12 +15,12 @@ import {
   createDb,
   createSession,
   createWorkspaceInstructionPolicyDraft,
-  enqueueSessionTurn,
   getActiveSessionHistoryItemsPaged,
   initializeSessionStartAtomically,
   listSessionEvents,
   withSessionRlsActorContext,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
 
@@ -242,7 +242,7 @@ test("governance activated during a turn reaches the next turn, never a request 
     { type: "user.message", payload: { text: "NEXT_QUESTION" } },
   ]);
   await withSessionRlsActorContext({ subjectId: f.subjectId }, () =>
-    enqueueSessionTurn(app.db, {
+    enqueueSessionTurnForTest(app.db, {
       accountId: f.accountId,
       workspaceId: f.workspaceId,
       sessionId: f.session.id,

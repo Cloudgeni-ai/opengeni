@@ -2606,7 +2606,8 @@ invocation boundary also records
 outcome: `success`, `provider_declared_error`, `auth_needed`,
 `outcome_uncertain`, `timeout`, `cancelled`, `thrown_transport_error`, or
 `thrown_protocol_error`, plus `rejected` when the server reports that it
-refused the caller's own arguments. See the
+refused the call as designed (the caller's arguments or the current state do
+not allow it). See the
 [server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
 The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
 and the total. `tool` is bounded (`mcpToolMetricLabel` in
