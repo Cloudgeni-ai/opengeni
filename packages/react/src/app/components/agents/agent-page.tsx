@@ -6,11 +6,12 @@
  * one click away. The host renders the Slack rows (`renderSlack`), which need
  * the Slack integration's pieces.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DownloadIcon, MessageSquareIcon, PencilIcon, SettingsIcon } from "lucide-react";
 import {
   AGENT_DESCRIPTION_MAX_LENGTH,
   AGENT_INSTRUCTIONS_MAX_LENGTH,
+  AGENT_INSTRUCTIONS_SOFT_LIMIT,
   AGENT_NAME_MAX_LENGTH,
   slackAgentOpenDisclosure,
   slackAgentCallText,
@@ -138,6 +139,27 @@ export function lengthError(value: string, max: number): string | undefined {
   return length > max
     ? `Shorten it to ${max.toLocaleString("en-US")} characters. It has ${length.toLocaleString("en-US")}.`
     : undefined;
+}
+
+export const INSTRUCTIONS_HINT =
+  "What it does and how. Applies in every chat. Put long reference material in Memory.";
+export const INSTRUCTIONS_LONG_HINT =
+  "Long instructions slow every reply. Move reference material to Memory.";
+/** An older agent whose First message joined its Instructions can be over the limit. */
+export const INSTRUCTIONS_OVER_LIMIT_HINT = `Over ${AGENT_INSTRUCTIONS_MAX_LENGTH.toLocaleString("en-US")} characters, so they stay as they are until you shorten them. Other changes save as usual.`;
+
+/**
+ * After an in-place editor closes, focus goes back to the pencil that opened
+ * it, so keyboard and screen-reader users keep their place.
+ */
+function useReturnFocus(editing: boolean) {
+  const pencil = useRef<HTMLButtonElement>(null);
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    if (wasEditing.current && !editing) pencil.current?.focus();
+    wasEditing.current = editing;
+  }, [editing]);
+  return pencil;
 }
 
 /** What a refusal means here, in words; null for errors the form shows as they come. */
@@ -343,10 +365,23 @@ function InstructionsSection({
 }) {
   const { client } = useAppContext();
   const [draft, setDraft] = useState<string | null>(null);
+  const [error, setError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const editing = draft !== null;
+  const pencil = useReturnFocus(editing);
+  const hintId = useId();
+  // Unchanged Instructions are never sent, so only changed ones must fit.
+  const changed = draft !== null && draft.trim() !== agent.instructions;
+  const overLimitAsStored =
+    draft !== null && !changed && lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH) !== undefined;
+  const long = draft !== null && draft.length > AGENT_INSTRUCTIONS_SOFT_LIMIT;
   const save = () => {
     if (draft === null) return;
+    const tooLong = lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH);
+    if (tooLong) {
+      setError(tooLong);
+      return;
+    }
     setSaving(true);
     client
       .updateAgent(workspaceId, agent.id, {
@@ -360,14 +395,12 @@ function InstructionsSection({
         },
         (error: unknown) =>
           toast.error("Couldn't save Instructions", {
-            description:
-              agentErrorCode(error) === "agent_version_conflict"
-                ? AGENT_VERSION_CONFLICT
-                : userErrorText(error),
+            description: agentSaveErrorText(error) ?? userErrorText(error),
           }),
       )
       .finally(() => setSaving(false));
   };
+  const count = draft === null ? undefined : lengthCount(draft, AGENT_INSTRUCTIONS_MAX_LENGTH);
   return (
     <DetailSection
       title="Instructions"
@@ -375,9 +408,13 @@ function InstructionsSection({
       action={
         agent.viewer.canEdit && !editing ? (
           <IconButton
+            ref={pencil}
             label="Edit instructions"
             data-agent-instructions-edit=""
-            onClick={() => setDraft(agent.instructions)}
+            onClick={() => {
+              setError(undefined);
+              setDraft(agent.instructions);
+            }}
           >
             <PencilIcon />
           </IconButton>
@@ -386,19 +423,45 @@ function InstructionsSection({
     >
       {editing ? (
         <div className="flex flex-col gap-3" data-agent-instructions-editor="">
-          <TextArea
-            aria-label="Instructions"
-            rows={8}
-            autoFocus
-            value={draft}
-            maxLength={AGENT_INSTRUCTIONS_MAX_LENGTH}
-            placeholder="What it does and how. Applies in every chat."
-            onChange={(event) => setDraft(event.target.value)}
-          />
+          <div className="flex flex-col gap-1.5">
+            <TextArea
+              aria-label="Instructions"
+              aria-describedby={hintId}
+              aria-invalid={error ? true : undefined}
+              rows={8}
+              autoFocus
+              value={draft}
+              placeholder="What it does and how. Applies in every chat."
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setError(undefined);
+              }}
+            />
+            <div className="flex items-start justify-between gap-3 text-sm">
+              <p
+                id={hintId}
+                className={error ? "text-danger" : "text-fg-muted"}
+                data-agent-instructions-hint={
+                  error ? "error" : overLimitAsStored ? "over-limit" : long ? "long" : undefined
+                }
+              >
+                {error ??
+                  (overLimitAsStored
+                    ? INSTRUCTIONS_OVER_LIMIT_HINT
+                    : long
+                      ? INSTRUCTIONS_LONG_HINT
+                      : INSTRUCTIONS_HINT)}
+              </p>
+              {count ? <span className="shrink-0 text-fg-muted tabular-nums">{count}</span> : null}
+            </div>
+          </div>
           <InlineEditActions
             saving={saving}
-            unchanged={draft.trim() === agent.instructions}
-            onCancel={() => setDraft(null)}
+            unchanged={!changed}
+            onCancel={() => {
+              setDraft(null);
+              setError(undefined);
+            }}
             onSave={save}
           />
         </div>
@@ -481,9 +544,13 @@ function AgentIdentitySection({
   const [icon, setIcon] = useState(() => agentIconDraft(agent));
   const [iconErrors, setIconErrors] = useState<{ emoji?: string; letters?: string }>({});
   const [iconOpen, setIconOpen] = useState(false);
+  const [iconSaving, setIconSaving] = useState(false);
   // What the picker showed when it opened: closing it unchanged saves nothing.
   const iconAtOpen = useRef(icon);
   const editing = draft !== null;
+  const pencil = useReturnFocus(editing);
+  // One save at a time here, so two of your own never look like someone else's.
+  const busy = saving || iconSaving;
 
   const update = (change: Omit<UpdateAgentRequest, "expectedVersion">) =>
     client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change });
@@ -516,7 +583,7 @@ function AgentIdentitySection({
           // The text stays, so nothing typed is lost.
           const atName = slackNameError(error);
           if (atName) setErrors({ name: atName });
-          else failed("Couldn't save its name", error);
+          else failed("Couldn't save", error);
         },
       )
       .finally(() => setSaving(false));
@@ -524,17 +591,24 @@ function AgentIdentitySection({
 
   const closeIcon = () => {
     const problems = sessionAvatarDraftErrors(icon, agent.name, image);
-    setIconErrors(problems);
-    // Stays open on what to fix, as the form's picker does.
-    if (problems.emoji || problems.letters) return;
     setIconOpen(false);
+    setIconErrors({});
+    // Nothing else to back out to here: an icon that can't be saved is
+    // dropped and the saved one stays.
+    if (problems.emoji || problems.letters) {
+      setIcon(agentIconDraft(agent));
+      return;
+    }
     const avatar = sessionAvatarFromDraft(icon, agent.name, image);
     const before = sessionAvatarFromDraft(iconAtOpen.current, agent.name, image);
     if (JSON.stringify(avatar) === JSON.stringify(before)) return;
-    update({ avatar }).then(onSaved, (error: unknown) => {
-      setIcon(agentIconDraft(agent));
-      failed("Couldn't change its icon", error);
-    });
+    setIconSaving(true);
+    update({ avatar })
+      .then(onSaved, (error: unknown) => {
+        setIcon(agentIconDraft(agent));
+        failed("Couldn't change its icon", error);
+      })
+      .finally(() => setIconSaving(false));
   };
 
   return (
@@ -543,7 +617,8 @@ function AgentIdentitySection({
         <SessionAvatarPickerButton
           label="Icon"
           badge="quiet"
-          draft={icon}
+          // Closed, it shows the saved icon, never a draft that is still saving.
+          draft={iconOpen ? icon : agentIconDraft(agent)}
           onChange={(next) => {
             setIcon(next);
             setIconErrors({});
@@ -556,6 +631,7 @@ function AgentIdentitySection({
           open={iconOpen}
           onOpenChange={(open) => {
             if (open) {
+              if (busy) return;
               const current = agentIconDraft(agent);
               iconAtOpen.current = current;
               setIcon(current);
@@ -582,8 +658,10 @@ function AgentIdentitySection({
         action={
           canEdit && !editing ? (
             <IconButton
+              ref={pencil}
               label="Edit name and description"
               data-agent-identity-edit=""
+              disabled={busy}
               onClick={() => {
                 setErrors({});
                 setDraft({ name: agent.name, description: agent.description });

@@ -47,6 +47,9 @@ import {
   sessionAvatarSeedHue,
 } from "../session/session-avatar-picker";
 import {
+  INSTRUCTIONS_HINT,
+  INSTRUCTIONS_LONG_HINT,
+  INSTRUCTIONS_OVER_LIMIT_HINT,
   agentSaveErrorText,
   agentViewerCanManage,
   agentVisibilityOptions,
@@ -67,19 +70,15 @@ import { repositoryNameOf } from "./agent-trigger-words";
 
 // Settings changes these in place too, so they live with the agent page.
 export {
+  INSTRUCTIONS_HINT,
+  INSTRUCTIONS_LONG_HINT,
+  INSTRUCTIONS_OVER_LIMIT_HINT,
   ONLY_ME_UNAVAILABLE,
   ORGANIZATION_ACCESS_ADMIN_ONLY,
   agentSaveErrorText,
   lengthCount,
   lengthError,
 } from "./agent-page";
-
-export const INSTRUCTIONS_HINT =
-  "What it does and how. Applies in every chat. Put long reference material in Memory.";
-export const INSTRUCTIONS_LONG_HINT =
-  "Long instructions slow every reply. Move reference material to Memory.";
-/** An older agent whose First message joined its Instructions can be over the limit. */
-export const INSTRUCTIONS_OVER_LIMIT_HINT = `Over ${AGENT_INSTRUCTIONS_MAX_LENGTH.toLocaleString("en-US")} characters, so they stay as they are until you shorten them. Other changes save as usual.`;
 
 export type AgentFormValues = {
   name: string;

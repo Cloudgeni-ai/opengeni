@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
 import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
   agentInitialsAvatar,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
@@ -821,6 +822,162 @@ test("an Only me agent has no Who can edit", async () => {
     </AgentsTestHost>,
   );
   expect(container.querySelector("[data-agent-edit-access]")).toBeNull();
+});
+
+test("Settings: focus goes back to the pencil after Cancel and after Save", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => button(container, "Cancel").click());
+  expect(document.activeElement).toBe(button(container, "Edit instructions"));
+
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(document.activeElement).toBe(button(identity(), "Edit name and description"));
+});
+
+test("Settings: Instructions say what the form says, and too-long text is refused before saving", async () => {
+  const long = "x".repeat(AGENT_INSTRUCTIONS_MAX_LENGTH + 5);
+  const agent = makeAgent({ instructions: long });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  const hint = () => container.querySelector<HTMLElement>("[data-agent-instructions-hint]");
+  const area = () =>
+    container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!;
+  // Saved over the limit: it says so, with the count, and nothing is cut off.
+  expect(hint()?.dataset.agentInstructionsHint).toBe("over-limit");
+  expect(area().hasAttribute("maxlength")).toBe(false);
+  expect(container.textContent).toContain(
+    `${(AGENT_INSTRUCTIONS_MAX_LENGTH + 5).toLocaleString("en-US")} / `,
+  );
+  await act(async () => setValue(area(), `${long}y`));
+  await act(async () => button(container, "Save").click());
+  await flush();
+  expect(hint()?.dataset.agentInstructionsHint).toBe("error");
+  expect(hint()?.textContent).toContain("Shorten it to");
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+});
+
+test("Settings: the icon saves when its picker closes, and only if it changed", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const escape = () =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  // Opened and closed unchanged: nothing is saved.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  await escape();
+  await flush();
+  expect(document.querySelector("[role='dialog'][aria-label='Icon']")).toBeNull();
+  expect(updates()).toHaveLength(0);
+  // Another colour: one save when it closes.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await escape();
+  await flush();
+  expect(updates()).toHaveLength(1);
+  expect(updates()[0]![3]).toMatchObject({ expectedVersion: 1 });
+  expect((updates()[0]![3] as { avatar?: unknown }).avatar).toBeTruthy();
+});
+
+test("Settings: Slack refusing the name says so at the name and keeps the text", async () => {
+  const agent = makeAgent({ slack: [slackAvailability()] });
+  const client = fakeAgentsClient([agent]);
+  client.updateAgent = async () => {
+    throw Object.assign(new Error("taken"), {
+      details: { code: "agent_slack_name_taken" },
+    });
+  };
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  const name = () => identity().querySelector<HTMLInputElement>("input")!;
+  await act(async () => setValue(name(), "Data team"));
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(name().value).toBe("Data team");
+  expect(name().getAttribute("aria-invalid")).toBe("true");
+});
+
+test("Settings: Only me asks first while the agent is in Slack", async () => {
+  const agent = makeAgent({ slack: [slackAvailability()] });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const choice = container.querySelector<HTMLElement>("[data-agent-visibility]")!;
+  await act(async () => button(choice, "Only me").click());
+  await flush();
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+  expect(document.body.textContent).toContain("stops answering in Slack");
+  await act(async () => button(document.body, "Make it Only me").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, visibility: "private" },
+  ]);
+});
+
+test("Settings: someone who can edit but not manage sees Who can use it locked", async () => {
+  const agent = makeAgent({
+    viewer: { canEdit: true, canManage: false, canManageSlack: false, canOpenInSlack: false },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const radios = [
+    ...container.querySelectorAll<HTMLElement>("[data-agent-visibility] [role='radio']"),
+  ];
+  const others = radios.filter((radio) => radio.getAttribute("aria-checked") !== "true");
+  expect(others.length).toBeGreaterThan(0);
+  for (const radio of others)
+    expect(radio.hasAttribute("disabled") || radio.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+  // The pencils still show: they can edit what it does.
+  expect(button(container, "Edit instructions")).toBeTruthy();
 });
 
 // --- Form ----------------------------------------------------------------------
