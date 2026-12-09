@@ -45,7 +45,7 @@ export const IconButton = /* @__PURE__ */ forwardRef<
           {props.disabled ? (
             <span
               tabIndex={0}
-              className="inline-flex rounded-[10px]"
+              className="inline-flex rounded-[10px] outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
               data-slot="icon-button-disabled"
             >
               {button}
