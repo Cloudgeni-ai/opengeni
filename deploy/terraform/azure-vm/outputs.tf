@@ -17,9 +17,9 @@ output "stack_identity" {
   value       = local.stack ? { client_id = azurerm_user_assigned_identity.stack[0].client_id, principal_id = azurerm_user_assigned_identity.stack[0].principal_id } : null
 }
 
-output "access_key_command" {
-  description = "Prints the access key the web app and API ask for (x-opengeni-access-key)."
-  value       = local.stack ? "az keyvault secret show --vault-name ${azurerm_key_vault.main.name} --name ${azurerm_key_vault_secret.access_key[0].name} --query value -o tsv" : null
+output "setup_code_command" {
+  description = "Prints the setup code that creating the first account (for admin_email) asks for."
+  value       = local.stack ? "az keyvault secret show --vault-name ${azurerm_key_vault.main.name} --name ${azurerm_key_vault_secret.setup_code[0].name} --query value -o tsv" : null
 }
 
 output "host_names" {

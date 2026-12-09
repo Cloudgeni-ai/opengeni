@@ -54,6 +54,7 @@ export { isConnectedMachineOutcomeUnknownOutput } from "./connected-machine-outp
 export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type {
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
 } from "./types";
@@ -2021,6 +2022,8 @@ export type {
   ProposeRigChangeRequest,
   WorkspaceMember,
   WorkspaceMemberCandidate,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   PreviewSkillImportRequest,
   ApiIntegrationAuthPreview,
   ApiIntegrationInstallationSummary,

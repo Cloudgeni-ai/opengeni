@@ -1373,7 +1373,7 @@ and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-
 The reviewed code catalog currently ships one v1 starter:
 
 ```text
-openrouter/nvidia/nemotron-3-super-120b-a12b:free
+openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
@@ -1384,6 +1384,14 @@ function calling and structured output runnable. On September 8, 2026, OpenRoute
 `GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
 with `medium` as default. Both are runnable; the Chat Completions adapter sends
 the selected value as `reasoning_effort`. Higher levels are not exposed.
+
+On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
+(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
+slug). The starter moved to its free successor,
+`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
+function call, a strict JSON-schema response and `low` and `medium` reasoning.
+The old id stays an alias, so chats and settings that name it keep working.
+The context figures above are kept as the starter's limits.
 
 OpenRouter membership is curated and production never mirrors `GET /models`.
 The v1 database schema accepts reviewed `:free` slugs only; a key does not make
@@ -1640,7 +1648,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.2-astra
-- openrouter/nvidia/nemotron-3-super-120b-a12b:free | Nemotron 3 Super 120B | free | Good for bounded tool-driven work.
+- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 

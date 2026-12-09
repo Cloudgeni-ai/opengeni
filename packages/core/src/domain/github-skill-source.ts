@@ -1,6 +1,7 @@
 import type { Settings } from "@opengeni/config";
 import { HTTPException } from "hono/http-exception";
 import type { GitHubSkillSourceClient, GitHubSkillTreeEntry } from "./skill-imports";
+import { PublicSkillSourcesDisabledError, publicSkillSourcesEnabled } from "./public-skill-sources";
 import { pinnedFetch, readResponseJsonBounded, readResponseTextBounded } from "@opengeni/network";
 import {
   PORTABLE_SKILL_MAX_FILES,
@@ -24,6 +25,14 @@ export function createGitHubSkillSourceClient(
   requestJson: GitHubJsonRequest = (path, maxBytes, label) =>
     githubJson(settings, path, maxBytes, label),
 ): GitHubSkillSourceClient {
+  // Turned off for the deployment: every read refuses before anything is sent
+  // to api.github.com or skills.sh, whichever transport the caller supplied.
+  if (!publicSkillSourcesEnabled(settings)) {
+    const refuse = async (): Promise<never> => {
+      throw new PublicSkillSourcesDisabledError();
+    };
+    return { downloadSnapshot: refuse, resolveCommit: refuse, listTree: refuse, readBlob: refuse };
+  }
   const readJson = requestJson;
   const cache = new Map<string, { expires: number; payload: unknown }>();
   const pending = new Map<string, Promise<unknown>>();

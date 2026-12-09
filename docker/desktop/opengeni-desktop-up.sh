@@ -40,9 +40,10 @@ if [ ! -S /run/dbus/system_bus_socket ]; then
 fi
 desktop_stage session_environment_ready
 
-# (d) Re-assert the DEFAULT BROWSER config for THIS session's HOME. The image bakes the
-#     config system-wide (/etc/xdg) and into the /workspace skel, but a fresh /workspace
-#     volume mount can shadow the skel — so write the user copies too. This makes the
+# (d) Write the DEFAULT BROWSER config for THIS session's HOME. The image bakes the
+#     config system-wide (/etc/xdg) only and leaves /workspace empty (a restored or
+#     mounted /workspace replaces whatever an image put there), so write the user
+#     copies here. This makes the
 #     XFCE panel/menu "Web Browser" (exo-open --launch WebBrowser) resolve to the
 #     container-safe wrapper instead of the stock chrome-no-flags helper that I/O-errors.
 HOME="${HOME:-/workspace}"

@@ -265,6 +265,12 @@ export type RecordingDiarizer = {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
       speakers?: number | undefined;
+      /**
+       * The audio came through a call (the computer's sound, a browser tab)
+       * rather than a microphone in the room, which changes how much one
+       * person's voice drifts over the recording.
+       */
+      callAudio?: boolean | undefined;
       /** Windows `scan` already went through, reused rather than scanned again. */
       cache?: Uint8Array | null | undefined;
       /** How long the audio is, for setting aside the memory it takes. */

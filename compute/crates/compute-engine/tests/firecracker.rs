@@ -261,20 +261,31 @@ async fn assert_trimmed_space_returns(uds: &Path, disk: &Path) {
 /// A VM's spec in the jail layout the jailer expects, with its own copy of
 /// the base disk and a hard link to the lab kernel.
 fn jailed_spec(lab: &Path, name: &str, uid: u32) -> VmSpec {
-    let dir = lab.join("rust-test/vm/firecracker").join(name);
+    jailed_spec_in(lab, &lab.join("rust-test/vm/firecracker"), name, uid)
+}
+
+/// [`jailed_spec`] with the VM's directory under `root`, which must end in
+/// `firecracker` as the jail expects and may be on another file system
+/// than the lab: the base disk is then copied block by block and the
+/// kernel copied too.
+fn jailed_spec_in(lab: &Path, root: &Path, name: &str, uid: u32) -> VmSpec {
+    let dir = root.join(name);
     let jail = dir.join("root");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&jail).unwrap();
     let rootfs = jail.join("rootfs.ext4");
     let copied = std::process::Command::new("cp")
         .arg("--reflink=auto")
+        .arg("--sparse=always")
         .arg(lab.join("base.ext4"))
         .arg(&rootfs)
         .status()
         .unwrap();
     assert!(copied.success());
     let kernel = jail.join("vmlinux");
-    std::fs::hard_link(lab.join("vmlinux"), &kernel).unwrap();
+    std::fs::hard_link(lab.join("vmlinux"), &kernel)
+        .or_else(|_| std::fs::copy(lab.join("vmlinux"), &kernel).map(drop))
+        .unwrap();
     VmSpec {
         name: name.to_owned(),
         dir: jail,
@@ -293,6 +304,7 @@ fn jailed_spec(lab: &Path, name: &str, uid: u32) -> VmSpec {
             path: rootfs,
             root: true,
             read_only: false,
+            scratch: false,
         }],
         network: None,
         free_page_reporting: true,
@@ -315,6 +327,240 @@ fn owner_and_name(pid: i32) -> (u32, String) {
     let owner = std::fs::metadata(format!("/proc/{pid}")).unwrap().uid();
     let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap();
     (owner, name.trim().to_owned())
+}
+
+/// Runs `program` with `args`, failing the test unless it succeeds, and
+/// returns its output.
+fn run(program: &str, args: &[&str]) -> String {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .unwrap_or_else(|error| panic!("{program}: {error}"));
+    assert!(
+        output.status.success(),
+        "{program} {args:?}: {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// An XFS file system on a device-mapper target over a loop device, whose
+/// power can be cut: [`PowerCut::cut`] swaps the target for one that fails
+/// every request, without flushing anything first, so whatever the host
+/// had not yet made durable never reaches the device, as when a host loses
+/// power; [`PowerCut::restore`] mounts again what the device holds.
+struct PowerCut {
+    image: PathBuf,
+    mount: PathBuf,
+    target: String,
+    device: String,
+    sectors: String,
+}
+
+impl PowerCut {
+    fn new(lab: &Path, name: &str) -> Self {
+        let dir = lab.join("rust-test/power-cut");
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join(format!("{name}.img"));
+        let mount = dir.join(name);
+        std::fs::create_dir_all(&mount).unwrap();
+        let image_path = image.to_str().unwrap();
+        run("truncate", &["--size=16G", image_path]);
+        let device = run("losetup", &["--find", "--show", image_path])
+            .trim()
+            .to_owned();
+        let sectors = run("blockdev", &["--getsz", &device]).trim().to_owned();
+        let disk = Self {
+            image,
+            mount,
+            target: format!("compute-test-{name}"),
+            device,
+            sectors,
+        };
+        run(
+            "dmsetup",
+            &["create", &disk.target, "--table", &disk.table("linear")],
+        );
+        run("mkfs.xfs", &["-q", &disk.mapped()]);
+        disk.mount();
+        disk
+    }
+
+    fn mapped(&self) -> String {
+        format!("/dev/mapper/{}", self.target)
+    }
+
+    fn table(&self, kind: &str) -> String {
+        if kind == "linear" {
+            format!("0 {} linear {} 0", self.sectors, self.device)
+        } else {
+            format!("0 {} error", self.sectors)
+        }
+    }
+
+    fn mount(&self) {
+        run("mount", &[&self.mapped(), self.mount.to_str().unwrap()]);
+    }
+
+    fn swap(&self, kind: &str, flush: bool) {
+        let mut suspend = vec!["suspend"];
+        if !flush {
+            // Neither waits for nor freezes the file system: a freeze
+            // would write back the very data the cut is to lose.
+            suspend.extend(["--noflush", "--nolockfs"]);
+        }
+        suspend.push(&self.target);
+        run("dmsetup", &suspend);
+        run(
+            "dmsetup",
+            &["load", &self.target, "--table", &self.table(kind)],
+        );
+        run("dmsetup", &["resume", &self.target]);
+    }
+
+    fn cut(&self) {
+        self.swap("error", false);
+    }
+
+    /// Unmounts what the cut left, dropping the host's page cache of it,
+    /// gives the device back and mounts it again: the file system recovers
+    /// from its log, as after a reboot.
+    fn restore(&self) {
+        let mount = self.mount.to_str().unwrap();
+        let unmounted = std::process::Command::new("umount")
+            .arg(mount)
+            .status()
+            .unwrap();
+        if !unmounted.success() {
+            run("umount", &["--lazy", mount]);
+        }
+        self.swap("linear", true);
+        self.mount();
+    }
+}
+
+impl Drop for PowerCut {
+    fn drop(&mut self) {
+        let check = self.mount.with_extension("check");
+        let _ = std::process::Command::new("umount")
+            .arg(&check)
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::fs::remove_dir(&check);
+        let _ = std::process::Command::new("umount")
+            .arg("--lazy")
+            .arg(&self.mount)
+            .status();
+        let _ = std::process::Command::new("dmsetup")
+            .args(["remove", &self.target])
+            .status();
+        let _ = std::process::Command::new("losetup")
+            .args(["--detach", &self.device])
+            .status();
+        let _ = std::fs::remove_file(&self.image);
+        let _ = std::fs::remove_dir(&self.mount);
+    }
+}
+
+/// What the guest writes before its host's power is cut: each line of a
+/// log, each file and its directory entry is made durable with `fsync`
+/// before the next, and the count is printed only once the last returned.
+const DURABLE_WRITES: &str = r#"python3 - <<'PY'
+import os
+os.makedirs("/root/power-cut", exist_ok=True)
+log = os.open("/root/power-cut.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+files = os.open("/root/power-cut", os.O_RDONLY)
+for i in range(1, 201):
+    os.write(log, b"%d\n" % i)
+    os.fsync(log)
+    f = os.open("/root/power-cut/%d" % i, os.O_WRONLY | os.O_CREAT, 0o644)
+    os.write(f, os.urandom(8192))
+    os.fsync(f)
+    os.close(f)
+    os.fsync(files)
+print("durable", i)
+PY"#;
+
+/// What a guest made durable survives its host losing power: the drive
+/// passes the guest's flushes on to the host's disk, so every `fsync` that
+/// returned before the cut finds its data there after it, and the guest's
+/// file system needs nothing beyond replaying its journal. With
+/// Firecracker's default drives (`Unsafe`) the same run lost every write
+/// since the boot (`compute/docs/measurements.md`, "Disk flushes").
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_guest_made_durable_survives_its_host_losing_power() {
+    let Some(lab) = lab() else { return };
+    let name = format!("power-cut-test-{}", std::process::id());
+    let disk = PowerCut::new(&lab, &name);
+    let spec = jailed_spec_in(&lab, &disk.mount.join("vm/firecracker"), &name, 3_900_005);
+    let rootfs = spec.drives[0].path.clone();
+    let uds = spec.vsock_path();
+    let engine = engine(&lab);
+    let vm = engine.boot(&spec).await.unwrap();
+    wait_for_shell(&uds, Duration::from_secs(60)).await;
+    // What the boot wrote is made durable outside the guest too, so only
+    // the writes below are at stake.
+    exec(&uds, "sync").await.unwrap();
+    run("sync", &["--file-system", rootfs.to_str().unwrap()]);
+    let (output, _) = exec(&uds, DURABLE_WRITES).await.unwrap();
+    assert!(
+        output.contains("durable 200"),
+        "the guest's writes: {output}"
+    );
+
+    disk.cut();
+    // The VMM ends either way; releasing what it held may meet the cut.
+    if let Err(error) = engine.stop(vm).await {
+        eprintln!("power cut: stopping the VM after the cut: {error}");
+    }
+    disk.restore();
+
+    // Mounting replays the guest's journal, as the guest's kernel would.
+    let check = disk.mount.with_extension("check");
+    std::fs::create_dir_all(&check).unwrap();
+    run(
+        "mount",
+        &[
+            "-o",
+            "loop",
+            rootfs.to_str().unwrap(),
+            check.to_str().unwrap(),
+        ],
+    );
+    let log = std::fs::read_to_string(check.join("root/power-cut.log")).unwrap_or_default();
+    let files = std::fs::read_dir(check.join("root/power-cut")).map_or(0, |entries| {
+        entries
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.metadata().is_ok_and(|meta| meta.len() == 8192))
+            })
+            .count()
+    });
+    run("umount", &[check.to_str().unwrap()]);
+    let fsck = std::process::Command::new("e2fsck")
+        .args(["-f", "-n"])
+        .arg(&rootfs)
+        .output()
+        .unwrap();
+    eprintln!(
+        "power cut: {} of 200 log lines and {files} of 200 files survived; e2fsck {}",
+        log.lines().count(),
+        fsck.status
+    );
+    assert_eq!(
+        log.lines().map(str::to_owned).collect::<Vec<_>>(),
+        (1..=200).map(|i| i.to_string()).collect::<Vec<_>>(),
+        "durable log lines were lost"
+    );
+    assert_eq!(files, 200, "durable files were lost");
+    assert!(
+        fsck.status.success(),
+        "the guest's file system needs repair after its journal's replay: {}",
+        String::from_utf8_lossy(&fsck.stdout)
+    );
+    drop(disk);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,6 +3,7 @@ name_prefix   = "opengeni"
 region        = "europe-west4"
 zone          = "europe-west4-a"
 allowed_cidrs = ["203.0.113.10/32"] # your office or VPN
+admin_email   = "you@example.com"   # your account; see README, Sign-in
 
 host_bundle = {
   path   = "./compute-host-0.0.0-sha.c33fc017f73d-x86_64-linux.tar.gz"
@@ -10,9 +11,9 @@ host_bundle = {
 }
 
 # The chart and the images must come from matching commits.
-opengeni_ref = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
+opengeni_ref = "0c0b9a03a6b79c2a249b079fd1812b8ddff02a78"
 images = {
-  opengeni_tag        = "canary-sha-9c7a53250764babc178d31eb90f50c14f2d2bd73"
+  opengeni_tag        = "canary-sha-0c0b9a03a6b79c2a249b079fd1812b8ddff02a78"
   compute_control_tag = "sha-c33fc017f73d6b5235e3423c62b5b70283215880"
   sandbox             = "ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:bb88ef9194117ac2f00d1c04686aef8453dc42506391693e94013140bc703db8"
   desktop             = "ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:4b8ccee1aa5d87019e7e6bc5d1af00cec59795d474b0922b106985a71d54873e"

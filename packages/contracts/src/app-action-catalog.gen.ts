@@ -2460,6 +2460,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "dismissBillingCreditNotification",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
+  },
+  {
     "id": "downloadEditableArtifactMaterialization",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/editable-artifacts/:artifactId/materializations/:jobId/download",
@@ -4373,6 +4383,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "SlackAgentUpdateSettings"
     ],
     "permission": "workspace:read"
+  },
+  {
+    "id": "getOpenGeniSlackAppSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/connections/slack-bot/app-setup",
+    "request": [],
+    "response": [
+      "OpenGeniSlackAppSetup"
+    ],
+    "permission": "connections:read"
   },
   {
     "id": "getOpenGeniSlackBotOrganizationAccess",
@@ -7410,8 +7430,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces",
     "request": [],
+    "query": [
+      "cursor",
+      "limit",
+      "view"
+    ],
     "response": [
-      "Workspace"
+      "Workspace",
+      "WorkspaceListPage"
     ]
   },
   {

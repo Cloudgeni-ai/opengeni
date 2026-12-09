@@ -19,6 +19,28 @@ describe("workspace environment value encryption", () => {
     expect(decryptEnvironmentValue(key, encryptEnvironmentValue(key, plaintext))).toBe(plaintext);
   });
 
+  test("round-trips the empty value, whose payload is only the tag", () => {
+    const stored = encryptEnvironmentValue(key, "");
+    expect(Buffer.from(stored.split(":")[2]!, "base64")).toHaveLength(16);
+    expect(decryptEnvironmentValue(key, stored)).toBe("");
+    expect(() => decryptEnvironmentValue(otherKey, stored)).toThrow(
+      "environment value decryption failed",
+    );
+    const iv = Buffer.alloc(12, 9);
+    const cipher = createCipheriv("aes-256-gcm", key, iv);
+    const legacy = Buffer.concat([cipher.update("", "utf8"), cipher.final(), cipher.getAuthTag()]);
+    expect(
+      decryptEnvironmentValue(key, `v1:${iv.toString("base64")}:${legacy.toString("base64")}`),
+    ).toBe("");
+    // Shorter than a tag is still malformed.
+    expect(() =>
+      decryptEnvironmentValue(
+        key,
+        `v2:${iv.toString("base64")}:${Buffer.alloc(15).toString("base64")}`,
+      ),
+    ).toThrow("unsupported environment value format");
+  });
+
   test("round-trips every UTF-16 code unit exactly", () => {
     const plaintext =
       `nul:${String.fromCharCode(0)}:` +

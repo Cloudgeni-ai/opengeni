@@ -1894,10 +1894,24 @@ function AutomationNew() {
   );
 }
 
-/** Add trigger's note and chat choice from history state, when well formed. */
+/** Add trigger's note, chat choice and repositories from history state, when well formed. */
 function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { note, chat } = value as { note?: unknown; chat?: unknown };
+  const { note, chat, repositories } = value as {
+    note?: unknown;
+    chat?: unknown;
+    repositories?: unknown;
+  };
+  const names = Array.isArray(repositories)
+    ? [
+        ...new Set(
+          repositories.filter(
+            (name): name is string =>
+              typeof name === "string" && /^[^\s/]+\/[^\s/]+$/u.test(name) && name.length <= 200,
+          ),
+        ),
+      ]
+    : [];
   const mode = (chat as { mode?: unknown } | null | undefined)?.mode;
   const sessionId = (chat as { sessionId?: unknown } | null | undefined)?.sessionId;
   return {
@@ -1907,6 +1921,7 @@ function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
       : mode === "existing_session" && typeof sessionId === "string"
         ? { chat: { mode, sessionId } }
         : {}),
+    ...(names.length > 0 ? { repositories: names } : {}),
   };
 }
 

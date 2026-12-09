@@ -80,6 +80,7 @@ export {
   recordManagedAuthLoggedFailure,
   withManagedAuthSessionLookup,
   configureManagedUserAdmission,
+  configureManagedUserDomainAdmission,
   assertManagedUserAdmission,
   ManagedAuthActorLeaseOutcomeUnknownError,
   markManagedAuthRequestActorTransitionApplied,
@@ -144,6 +145,7 @@ export * from "./domain/native-mcp-connection-admission";
 export * from "./domain/skill-imports";
 export * from "./domain/skill-search";
 export * from "./domain/github-skill-source";
+export * from "./domain/public-skill-sources";
 export * from "./domain/encryption-key";
 export * from "./domain/vaults";
 export * from "./domain/credential-profiles";
@@ -170,6 +172,7 @@ export * from "./domain/scheduled-tasks";
 export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
+export * from "./domain/scheduled-task-clock";
 export * from "./domain/automation-templates";
 export * from "./domain/agents";
 export * from "./agent-templates";

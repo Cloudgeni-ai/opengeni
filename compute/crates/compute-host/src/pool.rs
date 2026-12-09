@@ -88,9 +88,10 @@ use crate::rootfs::Cache;
 use crate::step::{DiskWatch, take_written};
 
 /// Version of the template layout; a change rebuilds every template. 3:
-/// drives take discards, which a template's clones get only from a
-/// template booted with them, since a restore keeps its device's features.
-const FORMAT: u32 = 3;
+/// drives take discards. 4: writable drives pass the guest's flushes on
+/// (ADR 47). A template's clones get either only from a template booted
+/// with it, since a restore keeps its device's features.
+const FORMAT: u32 = 4;
 /// The inputs file in a template's directory.
 const INPUTS: &str = "template.json";
 /// The file in a template VM's directory naming the ordinal it runs as.
@@ -767,6 +768,9 @@ fn template_vm(
         cpu_weight: shape.cpu_weight(),
         boot_args: sources.boot_args.clone(),
         network: sources.networked.then(|| Isolated::new(name).vm_network()),
+        // What a template's VM writes becomes the image every sandbox
+        // made from it starts with.
+        scratch_disk: false,
     }
     .spec();
     (paths, spec)

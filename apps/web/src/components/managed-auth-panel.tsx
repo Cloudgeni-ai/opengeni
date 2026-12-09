@@ -100,6 +100,8 @@ export function ManagedAuthPanel(props: {
   signInChallengeRequired?: boolean;
   /** Email sign-up for the first account needs the install's setup code. */
   setupCodeRequired?: boolean;
+  /** New accounts are created only with Microsoft; Sign up then offers just that. */
+  signUpMicrosoftOnly?: boolean;
   /** Heedeo signup scoring's script, loaded on this page while scoring is on. */
   heedeo?: HeedeoClientConfig | undefined;
   /** An expired or invalid email-verification link returned the person here. */
@@ -193,6 +195,16 @@ export function ManagedAuthPanel(props: {
     !signupClosedView &&
     !passkeySignupView &&
     (props.setupCodeRequired === true || setupCodeAskedByServer);
+  // Microsoft-only sign-up offers just the Microsoft button. The first
+  // account, made with the setup code, still uses the email form.
+  const microsoftOnlySignupView =
+    mode === "signup" &&
+    !emailOnlyMode &&
+    !signupClosedView &&
+    props.signUpMicrosoftOnly === true &&
+    props.setupCodeRequired !== true &&
+    !setupCodeAskedByServer &&
+    props.socialProviders?.includes("microsoft") === true;
   const offerPasskeySignIn =
     mode === "signin" && !emailOnlyMode && passkeysOffered && props.passkeySignIn === true;
   const offerPasskeySignUp =
@@ -200,6 +212,7 @@ export function ManagedAuthPanel(props: {
     !emailOnlyMode &&
     !signupClosedView &&
     !passkeySignupView &&
+    !microsoftOnlySignupView &&
     !invitation &&
     passkeysOffered &&
     props.passkeySignUp === true;
@@ -562,7 +575,7 @@ export function ManagedAuthPanel(props: {
     !signupClosedView &&
     !emailOnlyMode &&
     !passkeySignupView &&
-    !invitation &&
+    (!invitation || microsoftOnlySignupView) &&
     Boolean(props.socialProviders?.length) &&
     Boolean(props.onSocialSubmit);
   const resendVerificationControl = verificationEmail ? (
@@ -721,7 +734,7 @@ export function ManagedAuthPanel(props: {
               {passkeyButton}
               {showSocial ? (
                 <ManagedSocialAuthButtons
-                  providers={props.socialProviders!}
+                  providers={microsoftOnlySignupView ? ["microsoft"] : props.socialProviders!}
                   busyProvider={socialLocked ? socialBusy : null}
                   disabled={busy || resendBusy || passkeyBusy}
                   onSelect={(provider) => void submitSocial(provider)}
@@ -729,10 +742,10 @@ export function ManagedAuthPanel(props: {
               ) : null}
             </div>
             {showSocial ? socialChallenge.element : null}
-            <ManagedAuthDivider />
+            {microsoftOnlySignupView ? null : <ManagedAuthDivider />}
           </>
         ) : null}
-        {mode === "signup" && !signupClosedView ? (
+        {mode === "signup" && !signupClosedView && !microsoftOnlySignupView ? (
           <div className="mb-3">
             <Label htmlFor="managed-auth-name">Name</Label>
             <Input
@@ -761,7 +774,7 @@ export function ManagedAuthPanel(props: {
             ) : null}
           </div>
         ) : null}
-        {signupClosedView || passkeySignupView ? null : (
+        {signupClosedView || passkeySignupView || microsoftOnlySignupView ? null : (
           <div className="mb-3">
             <Label htmlFor="managed-auth-email">Email</Label>
             <Input
@@ -788,7 +801,7 @@ export function ManagedAuthPanel(props: {
             ) : null}
           </div>
         )}
-        {!emailOnlyMode && !signupClosedView && !passkeySignupView ? (
+        {!emailOnlyMode && !signupClosedView && !passkeySignupView && !microsoftOnlySignupView ? (
           <div>
             <Label htmlFor="managed-auth-password">Password</Label>
             <Input
@@ -895,7 +908,7 @@ export function ManagedAuthPanel(props: {
             {resendVerificationControl}
           </Notice>
         ) : null}
-        {signupClosedView ? null : (
+        {signupClosedView || microsoftOnlySignupView ? null : (
           <Button type="submit" className="mt-4 w-full" disabled={formInteractionBusy}>
             {busy || (passkeySignupView && passkeyBusy) ? (
               <Loader2Icon className="size-4 animate-spin" />
@@ -952,11 +965,15 @@ export function ManagedAuthPanel(props: {
             Your browser or password manager keeps the passkey. Add a second one later under
             Security so you can't get locked out.
           </p>
+        ) : microsoftOnlySignupView ? (
+          <p className="mt-3 text-center text-xs text-fg-subtle">
+            New accounts here are created with Microsoft.
+          </p>
         ) : mode === "signup" && !signupClosedView ? (
           <p className="mt-2 text-center text-xs text-fg-subtle">
             {emailVerificationRequired
               ? "We'll email you a link before you can sign in."
-              : "This local stack signs you in immediately; no verification email is sent."}
+              : "You're signed in right away; no verification email is sent."}
           </p>
         ) : null}
       </form>

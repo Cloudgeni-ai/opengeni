@@ -31,11 +31,39 @@ test("a ready result names each computer the person can use with its state", () 
     opengeniBrowser,
   );
   expect(message).toBe(
-    "The Connected Machine card is in this chat. The person's connected computers: Mac mini (personal, online); Build box (shared in this workspace, offline, this chat runs on it). This doesn't show which computer the person is using right now. If they mean that one and it isn't listed, it isn't connected: say so and name the computers that are, instead of quietly using another one. Do not describe the card's buttons or steps. Chrome on a connected computer also needs the Opengeni Browser extension (https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch).",
+    'The Connected Machine card is in this chat. The person\'s connected computers: Mac mini (personal, online, placement {"kind":"connected_machine","sandboxId":"s"}); Build box (shared in this workspace, offline, this chat runs on it). To work on a computer listed with a placement, call computer_open or browser_open with that placement; this chat then runs there. This doesn\'t show which computer the person is using right now. If they mean that one and it isn\'t listed, it isn\'t connected: say so and name the computers that are, instead of quietly using another one. Do not describe the card\'s buttons or steps. Chrome on a connected computer also needs the Opengeni Browser extension (https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch).',
   );
   // Whether this app can connect another computer depends on the app and the
   // device, so the result doesn't promise it.
   expect(message).not.toContain("connect another");
+});
+
+test("a computer set up again is named once, with the placement that reaches it", () => {
+  // A reinstall enrolls the same computer as a new machine; the old entry
+  // stays behind offline under the same name.
+  const message = connectedMachineCardReadyMessage(
+    [
+      machine({ name: "Desk PC", sandboxId: "new-pc", os: "windows" }),
+      machine({ name: "Old laptop", sandboxId: "laptop-1", state: "offline" }),
+      machine({ name: "Desk PC", sandboxId: "old-pc", os: "windows", state: "offline" }),
+      machine({ name: "Old laptop", sandboxId: "laptop-2", state: "offline" }),
+      machine({ name: "Mac mini", sandboxId: "mini", state: "display_unavailable" }),
+    ],
+    opengeniBrowser,
+  );
+  expect(message).toContain(
+    'The person\'s connected computers: Desk PC (personal, online, placement {"kind":"connected_machine","sandboxId":"new-pc"}); Old laptop (personal, offline); Mac mini (personal, online, no screen, placement {"kind":"connected_machine","sandboxId":"mini"}).',
+  );
+  expect(message).not.toContain("old-pc");
+  expect(message).toContain("call computer_open or browser_open with that placement");
+
+  // Nothing reachable: no placement and no instruction to open one.
+  const offline = connectedMachineCardReadyMessage(
+    [machine({ state: "offline" }), machine({ state: "offline", sandboxId: "t" })],
+    opengeniBrowser,
+  );
+  expect(offline).toContain("The person's connected computer: Mac mini (personal, offline).");
+  expect(offline).not.toContain("placement");
 });
 
 test("without any computer of the person's, nothing is ready for them", () => {

@@ -659,6 +659,7 @@ import { ensureSessionGroupReady as ensureViewerSessionGroupReady } from "../san
 import {
   createOpenGeniSlackBotClient,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   resolveSlackBotConnectionForTool,
   sendSlackBotPost,
   slackBotToolsAvailable,
@@ -3346,14 +3347,15 @@ function registerSlackBotTools(
   sessionId: string | null,
   json: JsonResult,
 ): void {
-  const clientFor = async (connectionId?: string) => {
-    const resolved = await resolveSlackBotConnectionForTool({
+  const connectionFor = (connectionId?: string) =>
+    resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
-    return createOpenGeniSlackBotClient(
+  const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
+    createOpenGeniSlackBotClient(
       {
         ...deps,
         authorizeProviderRequest: async () => {
@@ -3369,6 +3371,21 @@ function registerSlackBotTools(
       },
       resolved,
     );
+  const clientFor = async (connectionId?: string) => clientOf(await connectionFor(connectionId));
+  /** A conversation this chat may read, and the Slack channel that holds it. */
+  const readerFor = async (
+    connectionId: string | undefined,
+    conversation: { channelId: string; threadTimestamp?: string },
+  ) => {
+    const resolved = await connectionFor(connectionId);
+    const channelId = await requireReadableSlackBotConversation({
+      db: deps.db,
+      grant,
+      sessionId,
+      target: resolved,
+      ...conversation,
+    });
+    return { client: clientOf(resolved), channelId };
   };
 
   server.registerTool(
@@ -3408,16 +3425,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).channelHistory({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.channelHistory({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3433,17 +3450,22 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).threadReplies({
-          channelId,
-          threadTimestamp,
-          ...(cursor ? { cursor } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        }),
-      ),
+    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId, threadTimestamp });
+      const thread = await reader.client.threadReplies({
+        channelId: reader.channelId,
+        threadTimestamp,
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      // A thread asked for by the person's id is named by it, never by the
+      // direct message's conversation id.
+      return json(
+        reader.channelId === channelId
+          ? thread
+          : { ...thread, channel: { ...thread.channel, id: channelId } },
+      );
+    },
   );
 
   server.registerTool(
@@ -3479,16 +3501,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(200).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).listFiles({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.listFiles({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3503,16 +3525,16 @@ function registerSlackBotTools(
         parentFileId: z4.string().min(1).max(64).optional(),
       },
     },
-    async ({ connectionId, channelId, fileId, parentFileId }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).fileInfo({
-          channelId,
+    async ({ connectionId, channelId, fileId, parentFileId }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.fileInfo({
+          channelId: reader.channelId,
           fileId,
           ...(parentFileId ? { parentFileId } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3537,10 +3559,9 @@ function registerSlackBotTools(
       },
     },
     async ({ connectionId, channelId, fileId, parentFileId, offset }) => {
-      const result = await (
-        await clientFor(connectionId)
-      ).fileContent({
-        channelId,
+      const reader = await readerFor(connectionId, { channelId });
+      const result = await reader.client.fileContent({
+        channelId: reader.channelId,
         fileId,
         ...(parentFileId ? { parentFileId } : {}),
         ...(offset !== undefined ? { offset } : {}),
@@ -3667,12 +3688,15 @@ function registerSlackBotTools(
     "slack_bot_prepare_message",
     {
       description:
-        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
+        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
       inputSchema: {
         connectionId: z4.string().uuid().optional(),
+        // Person ids share channelId so that a server on the previous release,
+        // which allows only C/G here, refuses a direct message instead of
+        // dropping an unknown field and using a schedule's saved channel.
         channelId: z4
           .string()
-          .regex(/^[CG][A-Z0-9]{2,63}$/)
+          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
           .optional(),
         text: z4.string().min(1).max(40_000),
         threadTimestamp: z4
@@ -3683,13 +3707,23 @@ function registerSlackBotTools(
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
+      const userId = channelId && /^[UW]/.test(channelId) ? channelId : undefined;
       return json(
         await prepareSlackBotPost({
           db: deps.db,
           grant,
           sessionId,
           text,
-          ...(channelId ? { channelId } : {}),
+          ...(userId
+            ? {
+                userId,
+                settings: deps.settings,
+                ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+                authorizeProviderRequest: authorizeBotPost,
+              }
+            : channelId
+              ? { channelId }
+              : {}),
           ...(connectionId ? { connectionId } : {}),
           ...(threadTimestamp ? { threadTimestamp } : {}),
         }),
@@ -3705,17 +3739,18 @@ function registerSlackBotTools(
     },
     async ({ messageId }) => {
       await authorizeBotPost();
-      return json(
-        await sendSlackBotPost({
-          db: deps.db,
-          settings: deps.settings,
-          grant,
-          sessionId,
-          messageId,
-          ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
-          authorizeProviderRequest: authorizeBotPost,
-        }),
-      );
+      const { channelId, ...sent } = await sendSlackBotPost({
+        db: deps.db,
+        settings: deps.settings,
+        grant,
+        sessionId,
+        messageId,
+        ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+        authorizeProviderRequest: authorizeBotPost,
+      });
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
+      return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );
 
@@ -8428,7 +8463,9 @@ function registerCapabilityDiscoveryTools(
         : {}),
     });
   // Indexed marketplace plugins: a person installs one from its card.
-  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId);
+  // Without public Skill sources, a plugin that imports Skills is offered only
+  // once installed: its install would be refused.
+  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId, deps.settings);
   // Connections that exist but stopped working: the workspace's shared ones
   // and those of the person this agent acts for. Read only for MCP entries and
   // never used to select credentials; a failed read just names none.
@@ -8829,7 +8866,12 @@ function registerCapabilityDiscoveryTools(
       let namedSource: CapabilitySource | undefined;
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
-        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+        (await marketplacePluginCapabilityItem(
+          deps.db,
+          grant.workspaceId,
+          capabilityId,
+          deps.settings,
+        ));
       if (!item) {
         namedSource = await capabilitySource(capabilityId, listed);
         item = namedSource?.item;

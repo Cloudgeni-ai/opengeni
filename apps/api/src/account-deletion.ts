@@ -12,7 +12,11 @@ import {
   sessionListChangesFor,
 } from "@opengeni/db";
 import { OrganizationRetentionDeletionClaim } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import type {
+  ApiRouteDeps,
+  ManagedEmailDeliveryResult,
+  ManagedEmailTransport,
+} from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { revokeManagedAppleTokens } from "./auth/apple-sign-in";
@@ -68,6 +72,25 @@ class DeletionBlocked extends Error {
   ) {
     super(reason);
   }
+}
+
+/**
+ * Whether the confirmation email step is finished. A failed step is retried,
+ * and the retry sends again under the same delivery key. A provider that keeps
+ * the key collapses those sends into one message. Plain SMTP keeps none, so an
+ * ambiguous send, which the relay may already have queued, ends the step
+ * instead of being repeated: deletion must not wait on a notice that may have
+ * been delivered, and does not knowingly resend it. A crash between a sent
+ * message and the step's progress record can still send it twice; the stable
+ * Message-ID lets many receiving systems drop the copy. A send the relay
+ * definitely refused is retried.
+ */
+export function accountDeletionConfirmationSettled(
+  result: ManagedEmailDeliveryResult,
+  idempotency: ManagedEmailTransport["idempotency"],
+): boolean {
+  if (result.status === "sent") return true;
+  return result.status === "outcome_unknown" && idempotency.unkeyed === true;
 }
 
 export async function dispatchAccountDeletion(deps: ApiRouteDeps, id: string) {
@@ -354,7 +377,9 @@ export async function runAccountDeletionStep(
           html: `<p>${text}</p>`,
           idempotencyKey: `account-deletion-confirmation:${row.id}`,
         });
-        if (result.status !== "sent") throw new Error("Confirmation email was not sent");
+        if (!accountDeletionConfirmationSettled(result, deps.managedEmailTransport.idempotency)) {
+          throw new Error("Confirmation email was not sent");
+        }
       }
       await progress(step);
       return { done: false, waitMs: 0 };

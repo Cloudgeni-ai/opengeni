@@ -22,7 +22,9 @@ import { readFileSync } from "node:fs";
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const NKEY_PREFIX_SEED = 18 << 3;
 const NKEY_PREFIX_ACCOUNT = 0;
+const NKEY_PREFIX_CURVE = 23 << 3;
 const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const X25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
 
 function base32(bytes) {
   let bits = 0;
@@ -117,6 +119,48 @@ export function natsAccountPublicKey(encodedSeed) {
   }
   const publicKey = ed25519PublicKey(body.subarray(2));
   return base32(withChecksum(Buffer.concat([Buffer.from([NKEY_PREFIX_ACCOUNT]), publicKey])));
+}
+
+/**
+ * A NATS curve (xkey) key pair in nkey encoding (seed `SX…`, public key `X…`):
+ * nats-server seals auth-callout requests to the public key, and the responder
+ * opens them with the seed.
+ */
+export function natsCurveKeyPair(seed = randomBytes(32)) {
+  const encodedSeed = base32(
+    withChecksum(
+      Buffer.concat([
+        Buffer.from([NKEY_PREFIX_SEED | (NKEY_PREFIX_CURVE >> 5), (NKEY_PREFIX_CURVE & 31) << 3]),
+        seed,
+      ]),
+    ),
+  );
+  return { seed: encodedSeed, publicKey: natsCurvePublicKey(encodedSeed) };
+}
+
+/** The public key of an nkey curve seed; throws on anything else. */
+export function natsCurvePublicKey(encodedSeed) {
+  const raw = unbase32(encodedSeed.trim());
+  const body = raw.subarray(0, raw.length - 2);
+  const checksum = raw[raw.length - 2] | (raw[raw.length - 1] << 8);
+  if (
+    raw.length !== 36 ||
+    checksum !== crc16(body) ||
+    body[0] !== (NKEY_PREFIX_SEED | (NKEY_PREFIX_CURVE >> 5)) ||
+    body[1] !== (NKEY_PREFIX_CURVE & 31) << 3
+  ) {
+    throw new Error("not a NATS curve seed");
+  }
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([X25519_PKCS8_PREFIX, body.subarray(2)]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const publicKey = Buffer.from(
+    createPublicKey(privateKey).export({ format: "jwk" }).x,
+    "base64url",
+  );
+  return base32(withChecksum(Buffer.concat([Buffer.from([NKEY_PREFIX_CURVE]), publicKey])));
 }
 
 const randomSecret = () => randomBytes(32).toString("base64url");
@@ -419,8 +463,31 @@ export function planSecretWrites(plan, existing) {
       } else {
         want(name, "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY", () => natsAccountPublicKey(seed));
       }
-      want(name, "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD", randomSecret);
+      // The shared control login of earlier releases is never generated: an
+      // existing deployment keeps its value while it upgrades.
       want(name, "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD", randomSecret);
+      // One NATS login per component, each limited to its own subjects.
+      want(name, "OPENGENI_NATS_API_PASSWORD", randomSecret);
+      want(name, "OPENGENI_NATS_WORKER_PASSWORD", randomSecret);
+      want(name, "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD", randomSecret);
+      const xkeySeed = current(name).OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED;
+      if (xkeySeed === undefined) {
+        if (current(name).OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY !== undefined) {
+          throw new Error(
+            `Secret ${name} has OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY but no OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED. Add the seed that belongs to that key, or remove the key to have a new pair generated.`,
+          );
+        }
+        const pair = natsCurveKeyPair();
+        want(name, "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED", pair.seed);
+        want(name, "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY", pair.publicKey);
+      } else {
+        want(name, "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY", () =>
+          natsCurvePublicKey(xkeySeed),
+        );
+      }
+      want(name, "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY", () =>
+        pkcs8(generateKeyPairSync("ed25519").privateKey),
+      );
     }
   }
 

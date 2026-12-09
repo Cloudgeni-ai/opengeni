@@ -6,15 +6,15 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { OWNER_ROUTINES_TEMP_PATH_PENDING } from "./fixtures/owner-rls-definers-reviewed";
 
-// The owner routines on OWNER_ROUTINES_TEMP_PATH_PENDING keep exactly
-// `search_path=pg_catalog` for older readiness, so PostgreSQL still searches
-// the calling session's temporary schema first for the types they name. A
-// runtime session (it keeps PUBLIC's TEMPORARY privilege) could put a domain
-// named `uuid` or `text`, whose CHECK runs any function, in place of one, and
-// have the owner run it. 1867_owner_definer_bodies_name_types_by_schema names
-// those types by schema in the bodies instead. Checked on a dedicated data
+// Until 1931_owner_routines_catalog_path_temp_last, 27 owner routines kept
+// exactly `search_path=pg_catalog` for older readiness, so PostgreSQL still
+// searched the calling session's temporary schema first for the types they
+// name. A runtime session (it keeps PUBLIC's TEMPORARY privilege) could put a
+// domain named `uuid` or `text`, whose CHECK runs any function, in place of
+// one, and have the owner run it. 1867_owner_definer_bodies_name_types_by_schema
+// names those types by schema in the bodies; 1931 then lists pg_temp last on
+// their paths, which closes it on its own too. Checked on a dedicated data
 // schema and on a standalone `public` install. The SQL policy and constraint
 // helpers that pin no path resolve names with their caller's, so the
 // migration qualifies theirs too: on installs whose owner does not bypass row
@@ -39,12 +39,24 @@ const POLICY_MIGRATION = readFileSync(
   "utf8",
 );
 const WORK_INVENTORY = "opengeni_private.list_pending_child_terminal_wake_repairs_v1";
+const PIN_MIGRATION = readFileSync(
+  resolve(import.meta.dir, "../drizzle/1931_owner_routines_catalog_path_temp_last.sql"),
+  "utf8",
+);
+// The 27 routines 1931 moves from exactly `pg_catalog` to `pg_catalog, pg_temp`.
+const CATALOG_ONLY: ReadonlySet<string> = new Set(
+  [
+    ...PIN_MIGRATION.split("catalog_only constant text[] := ARRAY[")[1]!
+      .split("];")[0]!
+      .matchAll(/'([^']+)'/g),
+  ].map((match) => match[1]!.replace("{{schema}}.", "<data>.")),
+);
 // (routine, original, replacement, count) rows from the migration.
 const EDITS = [...MIGRATION.matchAll(/^ {4}\['([^']+)', '([^']+)', '([^']+)', '(\d+)'\],?$/gm)].map(
   (match) => ({ signature: match[1]!, original: match[2]!, replacement: match[3]! }),
 );
 const EDITED = new Set(EDITS.map((edit) => edit.signature.replace("{{schema}}.", "<data>.")));
-const HELPERS = new Set([...EDITED].filter((name) => !OWNER_ROUTINES_TEMP_PATH_PENDING.has(name)));
+const HELPERS = new Set([...EDITED].filter((name) => !CATALOG_ONLY.has(name)));
 const DOMAINS = ["jsonb", "oid", "regclass", "regnamespace", "text", "timestamptz", "uuid"];
 const SOME_ID = "'00000000-0000-4000-8000-00000000f0f0'";
 const ARGUMENT: Record<string, string> = {
@@ -96,7 +108,7 @@ for (const schema of ["og_data", "public"]) {
       await database?.release();
     }, 180_000);
 
-    // The pending routines and the helpers the migration changes, how the
+    // The 27 routines and the helpers the migration changes, how the
     // runtime role would call each, and everything about them but the body.
     async function routines(): Promise<Routine[]> {
       const rows = await owner!<(Omit<Routine, "call"> & { name: string; arguments: string[] })[]>`
@@ -119,14 +131,21 @@ for (const schema of ["og_data", "public"]) {
         where n.nspname in (${schema}, 'opengeni_private')
         order by 2`;
       return rows
-        .filter(
-          (row) =>
-            OWNER_ROUTINES_TEMP_PATH_PENDING.has(row.signature) || HELPERS.has(row.signature),
-        )
+        .filter((row) => CATALOG_ONLY.has(row.signature) || HELPERS.has(row.signature))
         .map(({ name, arguments: types, ...row }) => ({
           ...row,
           call: `${name}(${types.map((type) => ARGUMENT[type]!).join(", ")})`,
         }));
+    }
+
+    // Sets the path of each of the 27 routines to exactly this, keeping
+    // their other settings.
+    async function setCatalogOnlyPaths(path: string): Promise<void> {
+      for (const signature of CATALOG_ONLY) {
+        const [routine] = await owner!<{ name: string }[]>`
+          select ${signature.replace("<data>.", `${schema}.`)}::regprocedure::text as name`;
+        await owner!.unsafe(`alter routine ${routine!.name} set search_path = ${path}`);
+      }
     }
 
     // Calls each routine from a fresh runtime session that first put a
@@ -192,11 +211,24 @@ for (const schema of ["og_data", "public"]) {
     }
 
     realTest(
-      "a runtime session's temporary domain never runs as the owner in a routine that keeps exactly pg_catalog",
+      "a runtime session's temporary domain never runs as the owner in a routine that kept exactly pg_catalog",
       async () => {
+        // As migrated, with pg_temp last. Back to the path these routines had
+        // when 1867 ran, to check its bodies on their own.
+        const pinned = await routines();
+        expect(pinned.length).toBe(CATALOG_ONLY.size + HELPERS.size);
+        expect(
+          new Set(
+            pinned
+              .filter((routine) => !HELPERS.has(routine.signature))
+              .map((routine) => routine.searchPath),
+          ),
+        ).toEqual(new Set(["search_path=pg_catalog, pg_temp"]));
+        await setCatalogOnlyPaths("pg_catalog");
         const fixed = await routines();
+        expect(CATALOG_ONLY.size).toBe(27);
         expect(HELPERS.size).toBe(13);
-        expect(fixed.length).toBe(OWNER_ROUTINES_TEMP_PATH_PENDING.size + HELPERS.size);
+        expect(fixed.length).toBe(CATALOG_ONLY.size + HELPERS.size);
         const calls = fixed
           .filter((routine) => routine.executable && !HELPERS.has(routine.signature))
           .map((routine) => routine.call);
@@ -261,6 +293,16 @@ for (const schema of ["og_data", "public"]) {
         // A rerun changes nothing.
         await owner!.unsafe(MIGRATION);
         expect(await routines()).toEqual(fixed);
+
+        // 1931 lists pg_temp last again, changing nothing else.
+        await owner!.unsafe(PIN_MIGRATION);
+        expect(await routines()).toEqual(pinned);
+        // That alone keeps the temporary schema out, even with the bodies
+        // these routines had before 1867.
+        await restoreOldBodies(CATALOG_ONLY);
+        expect(await hijacked(calls)).toEqual([]);
+        await owner!.unsafe(MIGRATION);
+        expect(await routines()).toEqual(pinned);
       },
       180_000,
     );

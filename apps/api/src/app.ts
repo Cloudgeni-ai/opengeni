@@ -104,6 +104,7 @@ import {
   type Settings,
   type FirstPartyMcpToolPolicySettings,
 } from "@opengeni/config";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   AGENT_CAPABILITY_IDS,
   ClientConfig,
@@ -149,6 +150,7 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
   setConnectAttemptTransitionObserver,
@@ -681,6 +683,12 @@ export function createAppComposition(
   configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
   // Internal accounts on the billing terms from before the app/API split.
   configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+  configureStoredCommandOutputRedaction({
+    enabled: deps.settings.storedCommandOutputRedactionEnabled,
+  });
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
@@ -2048,6 +2056,8 @@ export function createAppComposition(
           ? { azureOpenAIDeploymentIdentity: true }
           : {}),
         connectedMachines: deps.settings.sandboxSelfhostedEnabled,
+        publicSkillSources: deps.settings.publicSkillSourcesEnabled,
+        remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
         browserExtension: browserExtension(deps.settings),
@@ -3507,6 +3517,7 @@ function clientAuthConfig(
         : {}),
       ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
       ...(setupCodeRequired ? { setupCodeRequired: true } : {}),
+      ...(settings.managedAuthSignUpMicrosoftOnly ? { signUpMicrosoftOnly: true } : {}),
       ...(heedeo ? { heedeo } : {}),
       socialProviders: ManagedSignInProvider.options.filter((provider) =>
         managedSocialClientId(settings, provider),

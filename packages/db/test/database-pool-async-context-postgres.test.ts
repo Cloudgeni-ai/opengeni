@@ -69,3 +69,38 @@ test("pooled connections do not retain the async context of finished callers", a
     await client.close();
   }
 }, 60_000);
+
+test("pooled connections do not retain the last finished transaction's callback", async () => {
+  // postgres.js armed each connection's close handler with a closure over
+  // the transaction (and so its callback and everything that callback
+  // captures) and left it there after the transaction ended, so every pooled
+  // connection held its last transaction's state until its next transaction.
+  const client = createDb(shared.appUrl, {
+    max: 3,
+    idleTimeoutSeconds: 600,
+    maxLifetimeSeconds: 600,
+  });
+  const finalized = new Set<string>();
+  const registry = new FinalizationRegistry<string>((label) => finalized.add(label));
+  const labels = ["first", "second", "third"];
+  try {
+    // Concurrent transactions, so each one runs on its own connection.
+    await Promise.all(
+      labels.map((label) => {
+        const captured = { label, payload: new Uint8Array(1024 * 1024) };
+        registry.register(captured, label);
+        return client.db.transaction(async (tx) => {
+          await rawRows(tx, sql`select pg_sleep(0.05)`);
+          return captured.payload.length;
+        });
+      }),
+    );
+    for (let round = 0; round < 10 && finalized.size < labels.length; round += 1) {
+      Bun.gc(true);
+      await Bun.sleep(50);
+    }
+    expect(labels.filter((label) => !finalized.has(label))).toEqual([]);
+  } finally {
+    await client.close();
+  }
+}, 60_000);

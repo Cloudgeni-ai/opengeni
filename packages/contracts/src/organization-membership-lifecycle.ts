@@ -574,6 +574,7 @@ export const OrganizationRetentionDeletionObject = /* @__PURE__ */ defineSchema(
       "site_sql",
       "recording_chunk",
       "app_package_export",
+      "recording_image",
     ]),
     sourceId: z.string().min(1).max(2048),
     objectBucket: z.string().min(1).max(1024),

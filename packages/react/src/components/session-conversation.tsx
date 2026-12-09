@@ -497,14 +497,17 @@ function ConversationView({
     feed.connectionState,
     feed.initialLoading,
   );
+  const queueRecallAllowed = !hostChrome.queueReadOnly && composer.draftPersistence !== "local";
   const builtInQueuedRecall = useQueuedPromptRecall({
     queue,
     composer,
     subjectId: viewerSubjectId,
-    enabled: sessionId !== null && !terminal && Boolean(viewerSubjectId),
+    enabled: queueRecallAllowed && sessionId !== null && !terminal && Boolean(viewerSubjectId),
   });
   // One recall drives both the composer key and the queue row's ↑ hint.
-  const queuedRecall = composerProps?.queuedRecall ?? builtInQueuedRecall;
+  const queuedRecall = queueRecallAllowed
+    ? (composerProps?.queuedRecall ?? builtInQueuedRecall)
+    : undefined;
   const formatError = useErrorMessage();
   useLiveSessionEvents(sessionId, feed.events, feed.initialHistoryReady, onEvent);
   const region = useRef<HTMLDivElement>(null);

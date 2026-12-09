@@ -1,6 +1,7 @@
 import {
   SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE,
   SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE,
+  SIGNUP_MICROSOFT_ONLY_MESSAGE,
   SIGNUPS_PAUSED_MESSAGE,
   SSO_REQUIRED_MESSAGE,
 } from "@/lib/signups-paused";
@@ -30,6 +31,8 @@ export function signInCallbackError(code: string | null | undefined): string | n
       return `${SIGNUPS_PAUSED_MESSAGE} If you already have an account, sign in with the method you used before.`;
     case "signup_email_not_allowed":
       return `${SIGNUP_EMAIL_NOT_ALLOWED_MESSAGE} If you already have an account, sign in with the method you used before.`;
+    case "signup_microsoft_only":
+      return `${SIGNUP_MICROSOFT_ONLY_MESSAGE} If you already have an account, sign in with the method you used before.`;
     case "sign_in_email_not_allowed":
       return SIGN_IN_EMAIL_NOT_ALLOWED_MESSAGE;
     case "sso_required":

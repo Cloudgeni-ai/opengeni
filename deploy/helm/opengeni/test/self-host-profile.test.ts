@@ -4,9 +4,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { createControlRequestSigner, nkeys } from "@opengeni/events";
+
 import {
   natsAccountKeyPair,
   natsAccountPublicKey,
+  natsCurveKeyPair,
+  natsCurvePublicKey,
   planSecretWrites,
 } from "../files/generate-secrets.mjs";
 
@@ -101,6 +105,8 @@ describe("self-host profile", () => {
     expect(config.OPENGENI_MANAGED_EMAIL_DELIVERY).toBe("disabled");
     expect(config.OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS).toBe("false");
     expect(config.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBe("true");
+    expect(config.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBe("true");
+    expect(config.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBe("true");
 
     const api = find(manifests, "Deployment", "t-opengeni-api");
     const env = api.spec!.template!.spec!.containers!.flatMap((container) => container.env ?? []);
@@ -266,6 +272,23 @@ describe("self-host profile", () => {
     expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
   });
 
+  test("a company domain can stand in for the address list", async () => {
+    const manifests = await render([
+      ...selfHost,
+      "--set",
+      "publicUrl=https://opengeni.example.com",
+      "--set",
+      "config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS=example.com",
+      "--set-string",
+      "config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY=true",
+    ]);
+    const config = find(manifests, "ConfigMap", "t-opengeni-config").data!;
+    expect(config.OPENGENI_ALLOWED_USER_EMAIL_DOMAINS).toBe("example.com");
+    expect(config.OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY).toBe("true");
+    // Left out rather than empty: the API refuses an empty address list.
+    expect(config).not.toHaveProperty("OPENGENI_ALLOWED_USER_EMAILS");
+  });
+
   test("publicUrl without the Ingress derives no routed service URLs", async () => {
     const manifests = await render([
       "-f",
@@ -391,6 +414,8 @@ describe("self-host profile", () => {
         (m) => m.kind === "ConfigMap" && m.metadata.name === "t-opengeni-config",
       );
       expect(config?.data?.OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).toBeUndefined();
+      expect(config?.data?.OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
+      expect(config?.data?.OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED).toBeUndefined();
       const ingress = manifests.find(
         (m) => m.kind === "Ingress" && m.metadata.name === "t-opengeni",
       );
@@ -452,6 +477,70 @@ describe("generated secrets", () => {
       expect(writes.runtime![key]?.length).toBeGreaterThanOrEqual(32);
     }
     expect(writes.runtime!.OPENGENI_FIRST_ACCOUNT_SETUP_CODE).toMatch(/^[0-9a-f]{24}$/u);
+    // One NATS login per component, a callout xkey pair and the control
+    // signing key; never the shared control login of earlier releases.
+    const runtime = writes.runtime!;
+    const componentPasswords = [
+      runtime.OPENGENI_NATS_API_PASSWORD,
+      runtime.OPENGENI_NATS_WORKER_PASSWORD,
+      runtime.OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD,
+      runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD,
+    ];
+    for (const password of componentPasswords) expect(password?.length).toBeGreaterThanOrEqual(32);
+    expect(new Set(componentPasswords).size).toBe(4);
+    expect(runtime.OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD).toBeUndefined();
+    const curve = nkeys.fromCurveSeed(
+      new TextEncoder().encode(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED!),
+    );
+    expect(curve.getPublicKey()).toBe(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY!);
+    expect(
+      createControlRequestSigner(runtime.OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY!).verificationKey,
+    ).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  });
+
+  test("NATS curve keys match the nkeys encoding", () => {
+    for (let index = 0; index < 8; index += 1) {
+      const { seed, publicKey } = natsCurveKeyPair();
+      expect(nkeys.fromCurveSeed(new TextEncoder().encode(seed)).getPublicKey()).toBe(publicKey);
+    }
+    const reference = nkeys.createCurve();
+    expect(natsCurvePublicKey(new TextDecoder().decode(reference.getSeed()))).toBe(
+      reference.getPublicKey(),
+    );
+    expect(() => natsCurvePublicKey(natsAccountKeyPair().seed)).toThrow("not a NATS curve seed");
+  });
+
+  test("an existing deployment's runtime Secret gains the new NATS keys and keeps the rest", () => {
+    const old = planSecretWrites(plan, {});
+    const runtime = { ...old.runtime!, OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD: "kept control" };
+    for (const key of [
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+    ])
+      delete runtime[key];
+    const writes = planSecretWrites(plan, { ...old, runtime });
+    expect(Object.keys(writes.runtime!).sort()).toEqual([
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+    ]);
+  });
+
+  test("an xkey public key without its seed is an error", () => {
+    expect(() =>
+      planSecretWrites(plan, {
+        runtime: {
+          OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY: natsCurveKeyPair().publicKey,
+        },
+      }),
+    ).toThrow("OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED");
   });
 
   test("existing values are never replaced, and missing keys reuse them", () => {

@@ -2,6 +2,7 @@ subscription_id = "<subscription id>"         # az account show --query id -o ts
 name_prefix     = "opengeni"
 region          = "norwayeast"
 allowed_cidrs   = ["203.0.113.10/32"] # your office or VPN
+admin_email     = "you@example.com"   # your account; see README, Sign-in
 
 # One VM for everything (a pilot): the Opengeni VM also runs the sandboxes.
 opengeni_vm_runs_sandboxes = true
@@ -17,9 +18,9 @@ host_bundle = {
 }
 
 # The chart and the images must come from matching commits.
-opengeni_ref = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
+opengeni_ref = "92930e6e22bfa338253bbc5d75f80047484215a5"
 images = {
-  opengeni_tag        = "canary-sha-9c7a53250764babc178d31eb90f50c14f2d2bd73"
+  opengeni_tag        = "canary-sha-92930e6e22bfa338253bbc5d75f80047484215a5"
   compute_control_tag = "sha-fe333fa9d9ac82eb3fdcf8eeb0f9d0e96c23a733"
   sandbox             = "ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:bb88ef9194117ac2f00d1c04686aef8453dc42506391693e94013140bc703db8"
   desktop             = "ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:4b8ccee1aa5d87019e7e6bc5d1af00cec59795d474b0922b106985a71d54873e"

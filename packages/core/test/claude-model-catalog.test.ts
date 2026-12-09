@@ -401,6 +401,7 @@ test("Claude Fable 5.2 is a full native model on API keys and subscriptions", ()
     autoCompactTokenLimit: 300_000,
     prefixBoundThinking: true,
     progressUpdates: true,
+    conversationSystemMessages: true,
   });
   const settings = withClaudeConnectionCatalog(testSettings({ claudeSubscriptionEnabled: true }), {
     anthropic: { active: true, models: [{ upstreamModelId: "claude-fable-5-2" }] },

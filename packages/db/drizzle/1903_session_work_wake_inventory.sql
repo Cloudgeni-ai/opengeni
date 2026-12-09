@@ -2,6 +2,7 @@
 -- Extend the existing identity-only dispatcher capability, preserving its
 -- owner, grants and signature. Only the new caller requests the broader
 -- inventory; old workers keep their exact child-only inventory while rolling.
+-- Keep pg_temp explicitly last even on installs that already applied 1931.
 SET LOCAL lock_timeout = '300ms';
 SET LOCAL statement_timeout = '1min';
 
@@ -12,7 +13,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_pending_child_terminal_wake_rep
   p_limit integer, p_after_workspace_id uuid, p_after_session_id uuid
 ) RETURNS TABLE(account_id uuid, workspace_id uuid, session_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER
-SET search_path TO 'pg_catalog'
+SET search_path TO 'pg_catalog', 'pg_temp'
 SET plan_cache_mode TO 'force_generic_plan'
 SET join_collapse_limit TO '1'
 AS $body$

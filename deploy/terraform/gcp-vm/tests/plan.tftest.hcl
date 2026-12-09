@@ -14,6 +14,7 @@ variables {
   region        = "europe-west4"
   zone          = "europe-west4-a"
   allowed_cidrs = ["203.0.113.10/32"]
+  admin_email   = "admin@example.com"
   host_count    = 2
   host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
   opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
@@ -65,7 +66,7 @@ run "stack_takes_config_from_the_bucket" {
     error_message = "a stack that runs no sandboxes has no state disk and no nested virtualization"
   }
   assert {
-    condition     = google_storage_bucket_object.stack_env.name == "stack/opengeni-vm.env" && strcontains(google_storage_bucket_object.stack_env.content, "export ACCESS_SECRET='${google_secret_manager_secret.access_key.id}'") && google_storage_bucket_object.opengeni_vm_script.name == "bootstrap/opengeni-vm.sh"
+    condition     = google_storage_bucket_object.stack_env.name == "stack/opengeni-vm.env" && strcontains(google_storage_bucket_object.stack_env.content, "export SETUP_CODE_SECRET='${google_secret_manager_secret.setup_code.id}'") && google_storage_bucket_object.opengeni_vm_script.name == "bootstrap/opengeni-vm.sh"
     error_message = "the stack's configuration and install script are delivered through the bucket"
   }
   assert {
@@ -73,13 +74,48 @@ run "stack_takes_config_from_the_bucket" {
     error_message = "the stack archives to the bucket and serves under its address's sslip.io name"
   }
   assert {
-    condition     = length(google_secret_manager_secret_iam_member.stack) == 6 && alltrue([for m in google_secret_manager_secret_iam_member.stack : contains(concat(google_secret_manager_secret.host[*].id, google_secret_manager_secret.access_key[*].id), m.secret_id)])
-    error_message = "the stack reads and replaces exactly the hosts' certificates and the access key"
+    condition     = length(google_secret_manager_secret_iam_member.stack) == 6 && alltrue([for m in google_secret_manager_secret_iam_member.stack : contains(concat(google_secret_manager_secret.host[*].id, google_secret_manager_secret.setup_code[*].id), m.secret_id)])
+    error_message = "the stack reads and replaces exactly the hosts' certificates and the setup code"
   }
   assert {
-    condition     = output.access_key_command == "gcloud secrets versions access latest --project my-project --secret opengeni-access-key"
-    error_message = "the operator can read the access key"
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ADMIN_EMAIL='admin@example.com'")
+    error_message = "the stack lets admin_email create the first account"
   }
+  assert {
+    condition     = output.setup_code_command == "gcloud secrets versions access latest --project my-project --secret opengeni-setup-code"
+    error_message = "the operator can read the setup code"
+  }
+}
+
+run "refuses_more_than_one_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = "a@example.com,b@example.com"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+# The app refuses internationalized addresses at startup, so Terraform does.
+run "refuses_an_admin_email_the_app_refuses" {
+  command = plan
+
+  variables {
+    admin_email = "ädmin@example.com"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+run "refuses_no_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = ""
+  }
+
+  expect_failures = [var.admin_email]
 }
 
 run "each_machine_reads_only_its_own_settings" {
@@ -161,6 +197,48 @@ run "a_changed_model_key_is_known_at_plan" {
     condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MODEL_SECRET_VERSION='${parseint(substr(sha256("k2"), 0, 8), 16)}'")
     error_message = "a new key's settings are known at plan, so one apply converges"
   }
+}
+
+run "company_domain_and_microsoft_sign_up_reach_the_stack" {
+  command = apply
+
+  variables {
+    allowed_email_domains = ["example.com"]
+    microsoft_sign_in     = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", only_microsoft_sign_up = true }
+  }
+
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export ALLOWED_EMAIL_DOMAINS='example.com'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_CLIENT_ID='00000000-0000-0000-0000-000000000001'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_TENANT_ID=''") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SIGNUP_ONLY='true'")
+    error_message = "the domains and Microsoft settings are in the stack's settings"
+  }
+  assert {
+    condition     = strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SECRET='${google_secret_manager_secret.microsoft[0].id}'") && strcontains(google_storage_bucket_object.stack_env.content, "export MICROSOFT_SECRET_VERSION='${google_secret_manager_secret_version.microsoft[0].secret_data_wo_version}'")
+    error_message = "the client secret stays in its secret; its version is in the settings, so a new one is applied"
+  }
+  assert {
+    condition     = google_secret_manager_secret_iam_member.stack_microsoft[0].role == "roles/secretmanager.secretAccessor"
+    error_message = "the stack reads the Microsoft client secret"
+  }
+}
+
+run "refuses_a_wildcard_domain" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["*.example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
+}
+
+run "refuses_a_domain_without_microsoft_sign_in" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
 }
 
 run "a_shell_without_a_public_ssh_port" {

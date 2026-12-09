@@ -11,6 +11,7 @@ import {
   isSiteSqlPrincipalParam,
   isSiteSqlTableName,
   quoteSiteSqlIdentifier,
+  SITE_DB_LEGACY_ERASE_HEADER,
   SITE_SQL_HARD_LIMITS,
   SITE_SQL_IDENTIFIER,
   SITE_SQL_NAME,
@@ -53,7 +54,6 @@ import {
   getWorkspaceSiteLimitProfile,
   listSiteSqlMigrations,
   listSiteSqlQueries,
-  listSiteSqlSiteIds,
   markSiteSqlRebuilt,
   recordSitePlatformUsageInTransaction,
   recordSiteSqlUsage,
@@ -1916,27 +1916,6 @@ export async function importSiteSql(
   });
 }
 
-/**
- * The Sites of a workspace that have a Site SQL database, read before the
- * workspace is deleted (its Postgres rows cascade with it; the Durable
- * Objects do not). Empty when no gateway is configured or the read fails.
- */
-export async function siteSqlSitesOfWorkspace(
-  deps: Pick<ApiRouteDeps, "db"> & { settings?: SiteSqlDeps["settings"] | undefined },
-  scope: { accountId: string; workspaceId: string },
-): Promise<string[]> {
-  if (!deps.settings || !siteSqlGatewayConfig(deps.settings)) return [];
-  try {
-    return await listSiteSqlSiteIds(deps.db, scope);
-  } catch (error) {
-    console.warn("[site-sql] could not list a workspace's app databases before deleting it", {
-      workspaceId: scope.workspaceId,
-      error: errorMessage(error),
-    });
-    return [];
-  }
-}
-
 /** Workspace deletion drops this many Site databases at a time. */
 const DROP_CONCURRENCY = 4;
 /** Each drop call gets at most this long. */
@@ -1949,18 +1928,25 @@ export type SiteSqlDropResult = {
   dropped: string[];
   failed: string[];
   skipped: string[];
+  /** Why each failed id failed. */
+  errors: Record<string, string>;
 };
 
 /**
- * Drop the data of Site databases whose workspace was deleted, best effort:
- * a few at a time, each call bounded, none started after a deadline. Ids
- * that failed or were not tried are logged in one structured line (the data
- * stays in its Durable Object until a later sweep; see docs/site-data.md).
+ * Drop the data of Site databases whose workspace was deleted: a few at a
+ * time, each call bounded, none started after a deadline. Ids that failed or
+ * were not tried are logged in one structured line and returned, so the
+ * caller keeps its cleanup record and retries them (docs/site-data.md,
+ * "Workspace deletion"). A reset counts as dropped only when the gateway
+ * confirms no copy is left (`SITE_DB_LEGACY_ERASE_HEADER: erased`); one whose
+ * frozen legacy (pre-EU) copy could not be erased yet, or from an earlier
+ * gateway release that does not say, has failed. `signal` stops the drops:
+ * none starts after it, and calls in flight are abandoned as not tried.
  */
 export async function dropSiteSqlDatabases(
   deps: { settings?: SiteSqlDeps["settings"] | undefined },
   siteIds: readonly string[],
-  context: { workspaceId?: string } = {},
+  context: { workspaceId?: string; signal?: AbortSignal; deadline?: number } = {},
 ): Promise<SiteSqlDropResult> {
   const configured = deps.settings ? siteSqlGatewayConfig(deps.settings) : null;
   const result: SiteSqlDropResult = {
@@ -1968,27 +1954,52 @@ export async function dropSiteSqlDatabases(
     dropped: [],
     failed: [],
     skipped: [],
+    errors: {},
   };
   if (!configured || siteIds.length === 0) return result;
   const gateway = {
     ...configured,
     timeoutMs: Math.min(configured.timeoutMs, DROP_CALL_TIMEOUT_MS),
   };
-  const deadline = Date.now() + DROP_DEADLINE_MS;
-  const errors: Record<string, string> = {};
+  const deadline = Math.min(Date.now() + DROP_DEADLINE_MS, context.deadline ?? Infinity);
+  const signal = context.signal;
+  const errors = result.errors;
   let next = 0;
   const worker = async () => {
     while (next < siteIds.length) {
       const siteId = siteIds[next]!;
       next += 1;
-      if (Date.now() >= deadline) {
+      if (Date.now() >= deadline || signal?.aborted) {
         result.skipped.push(siteId);
         continue;
       }
       try {
-        await callSiteDb<SiteDbMeter>(gateway, siteId, "reset", {}, siteSqlTransport.fetch);
-        result.dropped.push(siteId);
+        let erasure = null as string | null;
+        await callSiteDb<SiteDbMeter>(gateway, siteId, "reset", {}, async (input, init) => {
+          const response = await siteSqlTransport.fetch(
+            input,
+            signal && init.signal
+              ? { ...init, signal: AbortSignal.any([init.signal, signal]) }
+              : init,
+          );
+          erasure = response.headers.get(SITE_DB_LEGACY_ERASE_HEADER);
+          return response;
+        });
+        if (erasure === "erased") {
+          result.dropped.push(siteId);
+        } else {
+          result.failed.push(siteId);
+          errors[siteId] =
+            erasure === "pending"
+              ? "The legacy copy of the app database is not erased yet"
+              : "The Site gateway did not confirm that every copy is erased (an earlier release?)";
+        }
       } catch (error) {
+        if (signal?.aborted) {
+          // Abandoned, not failed: a reset is idempotent and is simply tried again.
+          result.skipped.push(siteId);
+          continue;
+        }
         result.failed.push(siteId);
         errors[siteId] = errorMessage(error).slice(0, 200);
       }

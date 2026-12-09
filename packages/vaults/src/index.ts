@@ -6,3 +6,4 @@ export * from "./remote-provider";
 export * from "./splice/index";
 export * from "./item-types";
 export * from "./ssh-keys";
+export * from "./output-redaction";

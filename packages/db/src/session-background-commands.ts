@@ -13,6 +13,7 @@ import * as schema from "./schema";
 import { lockSessionEventWriteRows } from "./session-control";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import { commandOutputClientEventIdPrefix } from "./session-command-output";
+import { sessionSecretRedactorInTransaction } from "./session-secret-output-redactions";
 
 export type ConnectedMachineBackgroundCommandProof = {
   outcome: "exited" | "lost";
@@ -2444,8 +2445,8 @@ export async function backgroundCommandResultOutputInTransaction(
   input: SessionCommandIdentity,
 ): Promise<string | null> {
   try {
-    const text = await tx.transaction(async (savepoint) =>
-      commandOutputWindowText(
+    const text = await tx.transaction(async (savepoint) => {
+      const window = commandOutputWindowText(
         await readCommandOutputWindowInTransaction(
           savepoint,
           {
@@ -2457,8 +2458,12 @@ export async function backgroundCommandResultOutputInTransaction(
           },
           { sequence: 0, offset: 0 },
         ),
-      ),
-    );
+      );
+      // Stored parts hide whole matches; a value split across two stored
+      // chunks is only whole once they are joined here.
+      const redactor = await sessionSecretRedactorInTransaction(savepoint, input);
+      return redactor ? redactor.redactText(window) : window;
+    });
     return Buffer.byteLength(text, "utf8") <= BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES
       ? text
       : null;

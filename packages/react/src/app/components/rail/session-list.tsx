@@ -228,6 +228,11 @@ import {
   groupSessionsForRail,
   mergeSessionForRail,
   parseSiteRowKey,
+  parseScheduledRunsBranchKey,
+  compareScheduledRuns,
+  scheduledRunsBranchKey,
+  scheduledRunsOf,
+  scheduledTaskIdOf,
   relativeTimeLabel,
   siteRowKey,
   sessionBrowseResultCount,
@@ -236,6 +241,8 @@ import {
   sessionCreatorLabelMap,
   visibleForestRows,
   visibleTreeRows,
+  expandedRowChildren,
+  SCHEDULED_RUNS_STEP,
   summarizeRailNodes,
   summarizeRailRow,
   summarizeRailStatusCounts,
@@ -288,7 +295,7 @@ import {
 } from "../../lib/session-branch-cache";
 import { cn } from "../../lib/utils";
 import type { Channel, Session as SessionDetails } from "../../types";
-import type { UpdateChannelRequest } from "@opengeni/sdk";
+import type { SessionListPageOptions, UpdateChannelRequest } from "@opengeni/sdk";
 import type { RailSession as Session } from "../../lib/session-list-entry";
 import { useUiEventTarget } from "../../lib/ui-events";
 import { useActionShortcut } from "../../lib/actions/actions-provider";
@@ -304,6 +311,7 @@ import { rememberSidebarSites } from "../../lib/actions/site-directory";
 import { useChatOperations } from "../../lib/actions/chat-operations";
 import { TooltipWithKeys } from "../command-menu/keycaps";
 import { userErrorText } from "../../../ui/api-error";
+import { formatAbsoluteTime } from "../../../ui/time-format";
 
 /** True when the browser should own navigation (new tab / window / modified click). */
 function isModifiedNavigationClick(
@@ -540,6 +548,9 @@ export function SessionList() {
     // arrive as complete Site rows. Search and Archived list them as rows.
     siteConversations:
       appRows && hierarchyMode && browseStatus !== "archived" ? "group" : "include",
+    // Runs of one automation are one row; the server folds them so a page is
+    // a page of rows. Archived and all-status lists keep every run.
+    ...(browseStatus === "active" ? { scheduledRuns: "group" as const } : {}),
     archiveStatus: browseStatus,
     ...(browseStatus === "archived" ? {} : { sortBy: browseSortBy }),
     pollIntervalMs: listHintsAvailable ? undefined : 15_000,
@@ -866,6 +877,8 @@ export function SessionList() {
   const childLoadEpoch = useRef(0);
   const childRequestSequence = useRef(0);
   const branchSummaryKeys = useRef(new Map<string, string>());
+  // The row each automation's runs branch hangs from, by branch key.
+  const scheduledRunsHeads = useRef(new Map<string, Session>());
   const activeBranchHydration = useRef<string | null>(null);
   useEffect(() => {
     childLoadEpoch.current += 1;
@@ -1846,8 +1859,8 @@ export function SessionList() {
   const appsSectionNodes = useMemo(() => {
     if (!appNodes) return null;
     const all = [...appNodes.pinned, ...appNodes.rest];
-    if (all.length <= APPS_SECTION_ROWS) return { shown: all, hidden: 0, more: false };
-    if (appsShowAll) return { shown: all, hidden: 0, more: true };
+    if (all.length <= APPS_SECTION_ROWS)
+      return { shown: all, hidden: 0, more: false, collapsible: false };
     const shown = all.slice(0, APPS_SECTION_ROWS);
     const open = all
       .slice(APPS_SECTION_ROWS)
@@ -1857,7 +1870,9 @@ export function SessionList() {
           findSessionTreeNode([node], activeSessionId) !== null,
       );
     const hidden = all.length - shown.length - (open ? 1 : 0);
-    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0 };
+    // Expanded, Show less is offered only when collapsing would hide apps.
+    if (appsShowAll) return { shown: all, hidden: 0, more: false, collapsible: hidden > 0 };
+    return { shown: open ? [...shown, open] : shown, hidden, more: hidden > 0, collapsible: false };
   }, [appNodes, appsShowAll, activeSessionId, openSiteId]);
   // ⌘1 to ⌘9 and next/previous chat open chats; a pinned Site row is not one.
   const pinnedChatNodes = useMemo(
@@ -2564,6 +2579,16 @@ export function SessionList() {
   // Polls can therefore never reopen a branch the user explicitly collapsed.
   const [manualExpanded, setManualExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [manualCollapsed, setManualCollapsed] = useState<ReadonlySet<string>>(() => new Set());
+  // How many older runs each expanded automation row shows; closing the row forgets it.
+  const [runsRevealed, setRunsRevealed] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const scheduledRunsReveal = useMemo(
+    () => ({
+      revealed: runsRevealed,
+      reveal: (sessionId: string, count: number) =>
+        setRunsRevealed((current) => new Map(current).set(sessionId, count)),
+    }),
+    [runsRevealed],
+  );
   const parentOf = useMemo(() => {
     const map = new Map<string, string>();
     const byId = new Set(allSessions.map((session) => session.id));
@@ -2597,6 +2622,25 @@ export function SessionList() {
         : rootReadRevision,
     [listHintsAvailable, dirtyScopes, rootReadRevision],
   );
+  // The root page counts a folded row under its own filters; a group window
+  // under the group's, which travel with the count they produced.
+  const rootSiteConversations =
+    appRows && hierarchyMode && browseStatus !== "archived" ? "group" : "include";
+  const scheduledRunsReadFilters = useCallback(
+    (branchKey: string): ScheduledRunsReadFilters => {
+      const head = scheduledRunsHeads.current.get(branchKey);
+      const recorded = head ? scheduledRunsReadFiltersOf(head) : undefined;
+      if (recorded) return recorded;
+      return {
+        ...(needsYouOnly ? { needsYouOnly: true } : {}),
+        ...(mineOnly ? { mineOnly: true } : {}),
+        ...(search ? { search } : {}),
+        // `group` and the default list the same rows; only `include` adds.
+        ...(rootSiteConversations === "include" ? { siteConversations: "include" as const } : {}),
+      };
+    },
+    [needsYouOnly, mineOnly, search, rootSiteConversations],
+  );
   const loadChildPage = useCallback(
     async (
       parentSessionId: string,
@@ -2627,6 +2671,8 @@ export function SessionList() {
         const readGeneration = context.sessionChannelProjectionAuthority.beginRead();
         // A Site row's "children" are the Site's own root conversations.
         const siteRow = parseSiteRowKey(parentSessionId);
+        // An automation row's older runs are roots too.
+        const runsOf = parseScheduledRunsBranchKey(parentSessionId);
         const page = await readLoadedSessionBranchWindow(
           (pageCursor) =>
             context.client.listSessionSummaryPage(rail.workspaceId, {
@@ -2641,11 +2687,21 @@ export function SessionList() {
                     ...(needsYouOnly ? { needsYouOnly: true } : {}),
                     ...(mineOnly ? { mineOnly: true } : {}),
                   }
-                : // Work spawned by a Site conversation runs inside the Site too.
-                  { parentSessionId, siteConversations: "include" as const }),
+                : runsOf
+                  ? {
+                      parentSessionId: null,
+                      scheduledTaskId: runsOf,
+                      // Exactly the set the row's count covers.
+                      ...scheduledRunsReadFilters(parentSessionId),
+                    }
+                  : // Work spawned by a Site conversation runs inside the Site too.
+                    { parentSessionId, siteConversations: "include" as const }),
               ...(pageCursor ? { cursor: pageCursor } : {}),
-              archiveStatus: browseStatus,
-              sortBy: browseSortBy,
+              // Only active lists fold runs (see the root page).
+              archiveStatus: runsOf ? "active" : browseStatus,
+              // Runs are listed by when they started in every sort, so read
+              // them in that order, the one their index serves.
+              sortBy: runsOf ? "createdAt" : browseSortBy,
             }),
           cursor === undefined
             ? Math.max(50, childPagesRef.current.get(parentSessionId)?.channelGenerations.size ?? 0)
@@ -2684,6 +2740,7 @@ export function SessionList() {
       browseStatus,
       needsYouOnly,
       mineOnly,
+      scheduledRunsReadFilters,
     ],
   );
   // The active route supplies exact child + ancestor detail even before the
@@ -2819,6 +2876,76 @@ export function SessionList() {
       return next;
     });
   }, [childPages, expanded, loadChildPage, nodesById, browseSortBy]);
+  // A loaded runs branch follows its automation row: a new run, a changed
+  // count or other filters reload an open row's older runs (the row stays
+  // open when a new run takes its place) and mark a closed one stale.
+  const scheduledRunsSummaryKeys = useRef(new Map<string, string>());
+  useEffect(() => {
+    // The same row groupScheduledRuns keeps as the umbrella.
+    const heads = new Map<string, Session>();
+    for (const node of nodesById.values()) {
+      const taskId = scheduledRunsOf(node.session) ? scheduledTaskIdOf(node.session) : null;
+      if (!taskId) continue;
+      const key = scheduledRunsBranchKey(taskId);
+      const current = heads.get(key);
+      if (!current || compareScheduledRuns(node.session, current) < 0) heads.set(key, node.session);
+    }
+    scheduledRunsHeads.current = heads;
+    const newlyStale = new Set<string>();
+    const reopened: Array<[string, string]> = [];
+    for (const [key, page] of childPages) {
+      if (!parseScheduledRunsBranchKey(key) || page.loading) continue;
+      const head = heads.get(key);
+      const runs = head ? scheduledRunsOf(head) : null;
+      const next =
+        head && runs
+          ? JSON.stringify([
+              head.id,
+              runs.count,
+              runs.truncated === true,
+              scheduledRunsReadFilters(key),
+            ])
+          : "";
+      const previous = scheduledRunsSummaryKeys.current.get(key);
+      scheduledRunsSummaryKeys.current.set(key, next);
+      if (previous === undefined || previous === next) continue;
+      const previousHead = previous ? (JSON.parse(previous) as [string])[0] : null;
+      const open = head && (expanded.has(head.id) || (previousHead && expanded.has(previousHead)));
+      if (head && open) {
+        if (previousHead && previousHead !== head.id && !expanded.has(head.id))
+          reopened.push([previousHead, head.id]);
+        void loadChildPage(key, undefined, { feedbackVisible: false });
+      } else if (!page.stale) newlyStale.add(key);
+    }
+    if (reopened.length > 0)
+      setManualExpanded((current) => {
+        const next = new Set(current);
+        for (const [previousHead, head] of reopened) {
+          next.delete(previousHead);
+          next.add(head);
+        }
+        return next;
+      });
+    // The runs shown stay shown: the previous head is now the newest of them.
+    if (reopened.length > 0)
+      setRunsRevealed((current) => {
+        const next = new Map(current);
+        for (const [previousHead, head] of reopened) {
+          next.set(head, (next.get(previousHead) ?? SCHEDULED_RUNS_STEP) + 1);
+          next.delete(previousHead);
+        }
+        return next;
+      });
+    if (newlyStale.size === 0) return;
+    setChildPages((current) => {
+      const next = new Map(current);
+      for (const key of newlyStale) {
+        const page = next.get(key);
+        if (page) next.set(key, { ...page, stale: true });
+      }
+      return next;
+    });
+  }, [childPages, expanded, loadChildPage, nodesById, scheduledRunsReadFilters]);
   const toggleExpand = useCallback(
     (sessionId: string) => {
       const opening = !expanded.has(sessionId);
@@ -2834,6 +2961,13 @@ export function SessionList() {
         else next.add(sessionId);
         return next;
       });
+      if (!opening)
+        setRunsRevealed((current) => {
+          if (!current.has(sessionId)) return current;
+          const next = new Map(current);
+          next.delete(sessionId);
+          return next;
+        });
       const node = nodesById.get(sessionId);
       const knownDirectChildren = node?.siteGroup
         ? siteRowConversationCount(node)
@@ -2847,6 +2981,21 @@ export function SessionList() {
           childPages.get(sessionId)?.stale === true)
       ) {
         void loadChildPage(sessionId);
+      }
+      // A folded automation row also stands for its older runs.
+      const runsTaskId =
+        node && (scheduledRunsOf(node.session)?.count ?? 1) > 1
+          ? scheduledTaskIdOf(node.session)
+          : null;
+      const runsKey = runsTaskId ? scheduledRunsBranchKey(runsTaskId) : null;
+      if (
+        opening &&
+        runsKey &&
+        (!childPages.has(runsKey) ||
+          childPages.get(runsKey)?.failed === true ||
+          childPages.get(runsKey)?.stale === true)
+      ) {
+        void loadChildPage(runsKey);
       }
     },
     [childPages, expanded, hierarchyMode, loadChildPage, nodesById],
@@ -2882,13 +3031,14 @@ export function SessionList() {
                 ),
                 expanded,
                 activeSessionId,
+                runsRevealed,
               )
             : (() => {
                 const selected = findSessionTreeNode(section.sessions, activeSessionId);
                 return selected ? [{ node: selected, depth: 0 }] : [];
               })(),
         )
-      : visibleForestRows(visibleForest, expanded, activeSessionId);
+      : visibleForestRows(visibleForest, expanded, activeSessionId, runsRevealed);
     const archiveRows =
       browseStatus === "active"
         ? []
@@ -2897,6 +3047,7 @@ export function SessionList() {
               visibleNodesForGroup("archived", archivedNodes),
               expanded,
               activeSessionId,
+              runsRevealed,
             )
           : (() => {
               const selected = findSessionTreeNode(archivedNodes, activeSessionId);
@@ -2904,10 +3055,10 @@ export function SessionList() {
             })();
     // The Apps section comes after the list.
     const appSectionRows = appsSectionNodes
-      ? visibleTreeRows(appsSectionNodes.shown, expanded, activeSessionId)
+      ? visibleTreeRows(appsSectionNodes.shown, expanded, activeSessionId, runsRevealed)
       : [];
     return [
-      ...visibleTreeRows(pinnedNodes, expanded, activeSessionId),
+      ...visibleTreeRows(pinnedNodes, expanded, activeSessionId, runsRevealed),
       ...ordinaryRows,
       ...archiveRows,
       ...appSectionRows,
@@ -2929,6 +3080,7 @@ export function SessionList() {
     visibleForest,
     visibleNodesForGroup,
     pinnedNodes,
+    runsRevealed,
   ]);
   const flat = useMemo<Session[]>(() => visibleRows.map((row) => row.node.session), [visibleRows]);
 
@@ -3189,6 +3341,7 @@ export function SessionList() {
       const requestedAt = new Date();
       const groupQuery = sessionPaginationGroupQuery(group, paginationBrowseFilter, requestedAt);
       if (!groupQuery) return;
+      const { archivedOnly: _archivedOnly, ...groupFilters } = groupQuery;
 
       const attempt = (groupLoadAttempts.current.get(group.key) ?? 0) + 1;
       groupLoadAttempts.current.set(group.key, attempt);
@@ -3222,6 +3375,8 @@ export function SessionList() {
       const continuationLimit = Math.min(50, Math.max(pageSize, minimumAdditional));
       const listPage = async (pageCursor?: string, limit = pageSize) => {
         const readGeneration = context.sessionChannelProjectionAuthority.beginRead();
+        const archiveStatus =
+          group.kind === "archived" ? "archived" : browseStatus === "all" ? "active" : browseStatus;
         const page = await context.client.listSessionSummaryPage(rail.workspaceId, {
           // Server-filtered projects fetch only the displayed step. Client-only
           // discovery groups retain larger pages to avoid empty-match reads.
@@ -3233,15 +3388,29 @@ export function SessionList() {
           ...(group.kind !== "archived" && search ? { search } : {}),
           ...(group.kind === "archived" || hierarchyMode ? { parentSessionId: null } : {}),
           ...groupQuery,
-          archiveStatus:
-            group.kind === "archived"
-              ? "archived"
-              : browseStatus === "all"
-                ? "active"
-                : browseStatus,
+          archiveStatus,
+          // As on the root page: active lists read an automation's runs as one row.
+          ...(archiveStatus === "active" ? { scheduledRuns: "group" as const } : {}),
           ...(group.kind === "archived" ? {} : { sortBy: browseSortBy }),
         });
-        return { page, readGeneration };
+        if (page.scheduledRuns !== "group") return { page, readGeneration };
+        // Each folded row keeps the filters its count was taken under, so
+        // whichever read's count the rail shows also scopes its older runs.
+        const filters: ScheduledRunsReadFilters = {
+          ...(needsYouOnly && group.kind !== "archived" ? { needsYouOnly: true } : {}),
+          ...(mineOnly ? { mineOnly: true } : {}),
+          ...(group.kind !== "archived" && search ? { search } : {}),
+          ...groupFilters,
+        };
+        return {
+          page: {
+            ...page,
+            sessions: page.sessions.map((session) =>
+              withScheduledRunsReadFilters(session, filters),
+            ),
+          },
+          readGeneration,
+        };
       };
       const filterPage = (page: SessionListResponse): SessionListResponse => ({
         ...page,
@@ -3335,12 +3504,13 @@ export function SessionList() {
             : [...received.keys()].filter((id) => !loadedIds.has(id)).length;
         let scanned = pageRead.page.sessions.length;
         let continuationFailed = false;
+        // A server that folds runs pages by rows; one older than that lists
+        // every run, so a page of runs can add no row and is read in larger pages.
+        const unfoldedRuns = pageRead.page.scheduledRuns !== "group";
         // Client-only groups (running/creator discovery), overlapping
-        // discovery pages and folded runs can add no new row. One disclosure
-        // action continues, in larger pages, until its display step is filled,
-        // the cursor ends or the scan bound is reached. Quiet refreshes re-read
-        // everything clicks loaded, so the bound is per click; folding runs on
-        // the server would remove that cost.
+        // discovery pages and an automation already shown in another group can
+        // add no new row. One disclosure action continues until its display
+        // step is filled, the cursor ends or the scan bound is reached.
         while (
           reads.at(-1)!.page.nextCursor &&
           newlyLoadedCount() < minimumAdditional &&
@@ -3350,7 +3520,7 @@ export function SessionList() {
           try {
             read = await listPage(
               reads.at(-1)!.page.nextCursor!,
-              deepScan
+              deepScan && unfoldedRuns
                 ? Math.max(continuationLimit, SESSION_GROUP_FOLDED_PAGE_SIZE)
                 : continuationLimit,
             );
@@ -4212,6 +4382,9 @@ export function SessionList() {
     onArchive,
     onRequestDelete: setSessionPendingDelete,
   };
+  // Show less is in the Apps title's context menu, so the section keeps one
+  // visible control.
+  const appsShowLess = appsSectionNodes?.collapsible ? () => setAppsShowAll(false) : undefined;
   const appsSectionView =
     appsSectionShown && appsSectionNodes ? (
       <section
@@ -4220,12 +4393,16 @@ export function SessionList() {
         className="min-w-0 shrink-0"
       >
         <div className="mb-1 flex min-w-0 items-center gap-1 pl-[18px] pr-3 pt-1">
-          <span
-            id={`${appsSectionId}-title`}
-            className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
-          >
-            Apps
-          </span>
+          <ShowLessContextMenu onShowLess={appsShowLess}>
+            <span
+              id={`${appsSectionId}-title`}
+              // Reachable by Tab only while its menu has something to offer.
+              tabIndex={appsShowLess ? 0 : -1}
+              className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label"
+            >
+              Apps
+            </span>
+          </ShowLessContextMenu>
         </div>
         <div ref={appsListRef} onKeyDown={onKeyDown} className="min-w-0 pl-2 pr-3">
           <SessionGroup
@@ -4239,11 +4416,12 @@ export function SessionList() {
             <div className="px-2 text-center">
               <button
                 type="button"
-                aria-expanded={appsShowAll}
-                onClick={() => setAppsShowAll((current) => !current)}
+                aria-expanded={false}
+                aria-label={`Show ${appsSectionNodes.hidden} more apps`}
+                onClick={() => setAppsShowAll(true)}
                 className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:min-h-11"
               >
-                {appsShowAll ? "Show less" : `Show ${appsSectionNodes.hidden} more`}
+                {`Show ${appsSectionNodes.hidden} more`}
               </button>
             </div>
           ) : null}
@@ -4254,7 +4432,7 @@ export function SessionList() {
 
   return (
     <SiteRowActionsContext.Provider value={siteRowActions}>
-      <WorkstreamRootsContext.Provider value={workstreamRoots}>
+      <WorkstreamRowContexts roots={workstreamRoots} runsReveal={scheduledRunsReveal}>
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="mb-1 flex min-w-0 shrink-0 items-center gap-1 pl-[18px] pr-3 pt-1">
             <span className="min-w-0 flex-1 truncate text-sm font-normal text-fg-label">
@@ -4762,13 +4940,34 @@ export function SessionList() {
             onConfirm={onShareProject}
           />
         </div>
-      </WorkstreamRootsContext.Provider>
+      </WorkstreamRowContexts>
     </SiteRowActionsContext.Provider>
   );
 }
 
 /** Top-level sessions by id, so a spawned row can act on its workstream. */
 const WorkstreamRootsContext = createContext<ReadonlyMap<string, Session> | null>(null);
+/** How many older runs each expanded automation row shows, kept by the list. */
+type ScheduledRunsRevealValue = {
+  revealed: ReadonlyMap<string, number>;
+  reveal: (sessionId: string, count: number) => void;
+};
+const ScheduledRunsReveal = createContext<ScheduledRunsRevealValue | null>(null);
+
+/** The contexts rows read from the list: workstream roots and revealed runs. */
+function WorkstreamRowContexts(props: {
+  roots: ReadonlyMap<string, Session>;
+  runsReveal: ScheduledRunsRevealValue;
+  children: ReactNode;
+}) {
+  return (
+    <WorkstreamRootsContext.Provider value={props.roots}>
+      <ScheduledRunsReveal.Provider value={props.runsReveal}>
+        {props.children}
+      </ScheduledRunsReveal.Provider>
+    </WorkstreamRootsContext.Provider>
+  );
+}
 
 type SessionGroupPaginationProps = {
   group: SessionPaginationGroup;
@@ -5428,17 +5627,29 @@ function SessionTreeRow(props: {
   onRequestDelete: RequestDeleteFn;
   /** Listed under its Site row: opens in that Site's view, which names the Site. */
   nestedInSiteId?: string | undefined;
+  /** Listed among the runs of this automation, under its newest run. */
+  nestedInRunsOf?: string | null | undefined;
 }) {
   const { node } = props;
   if (node.siteGroup) return <SiteSessionGroupRow {...props} />;
   const index = props.flat.indexOf(node.session);
   const directChildCount = node.session.treeStats?.directChildren ?? node.children.length;
-  // Server treeStats only counts spawned descendants. Repeat runs of a scheduled
-  // task are folded in client-side, so take whichever is larger or a grouped
-  // entry renders with no child region at all.
-  const childCount = Math.max(node.session.treeStats?.totalDescendants ?? 0, node.children.length);
-  const childCountTruncated = node.session.treeStats?.truncated ?? false;
-  const hasChildren = directChildCount > 0 || node.children.length > 0;
+  // An automation row stands for its older runs too: those a folded list read
+  // counted, and those folded in client-side (take whichever is larger).
+  const taskId = scheduledTaskIdOf(node.session);
+  const scheduledRuns =
+    taskId !== null && taskId === props.nestedInRunsOf ? null : scheduledRunsOf(node.session);
+  const olderRuns = Math.max(0, (scheduledRuns?.count ?? 1) - 1);
+  const runsKey = olderRuns > 0 && taskId ? scheduledRunsBranchKey(taskId) : null;
+  const runsPage = runsKey ? props.childPages.get(runsKey) : undefined;
+  // Server treeStats only counts spawned descendants.
+  const childCount = Math.max(
+    (node.session.treeStats?.totalDescendants ?? 0) + olderRuns,
+    node.children.length,
+  );
+  const childCountTruncated =
+    (node.session.treeStats?.truncated ?? false) || scheduledRuns?.truncated === true;
+  const hasChildren = directChildCount > 0 || node.children.length > 0 || olderRuns > 0;
   const aggregateStatus = summarizeRailRow(node, props.localDeliveryAttention);
   const isExpanded = props.expanded.has(node.session.id);
   const childPage = props.childPages.get(node.session.id);
@@ -5450,10 +5661,63 @@ function SessionTreeRow(props: {
     : null;
   const title = sessionDisplayTitle(node.session);
   const hasVisibleChildRegion = Boolean(collapsedSelectedNode || (isExpanded && childCount > 0));
+  // Its own spawned sessions, then the older runs revealed so far; keyboard
+  // order walks the same rows.
+  const runsReveal = useContext(ScheduledRunsReveal);
+  const {
+    spawned: spawnedChildren,
+    runs: runChildren,
+    shownRuns,
+  } = expandedRowChildren(
+    node,
+    props.nestedInRunsOf ?? null,
+    runsReveal?.revealed.get(node.session.id) ?? SCHEDULED_RUNS_STEP,
+    props.activeSessionId,
+  );
+  // Show less, in the row's and the control's context menus, goes back to the
+  // first step, and is offered only when that hides runs: the open run always
+  // stays shown, and with every run shown the control is gone.
+  const runsShowLess =
+    isExpanded &&
+    runsKey &&
+    runsReveal &&
+    expandedRowChildren(
+      node,
+      props.nestedInRunsOf ?? null,
+      SCHEDULED_RUNS_STEP,
+      props.activeSessionId,
+    ).shownRuns.length < shownRuns.length
+      ? () => runsReveal.reveal(node.session.id, SCHEDULED_RUNS_STEP)
+      : undefined;
+  const renderChild = (child: SessionTreeNode) => (
+    <SessionTreeRow
+      key={child.session.id}
+      node={child}
+      localDeliveryAttention={props.localDeliveryAttention}
+      depth={props.depth + 1}
+      flat={props.flat}
+      activeSessionId={props.activeSessionId}
+      focusIndex={props.focusIndex}
+      onFocusSession={props.onFocusSession}
+      expanded={props.expanded}
+      onToggleExpand={props.onToggleExpand}
+      childPages={props.childPages}
+      onLoadMoreChildren={props.onLoadMoreChildren}
+      onRename={props.onRename}
+      onPin={props.onPin}
+      channels={props.channels}
+      onMoveToChannel={props.onMoveToChannel}
+      onUpdateAttention={props.onUpdateAttention}
+      onArchive={props.onArchive}
+      onRequestDelete={props.onRequestDelete}
+      nestedInRunsOf={taskId}
+    />
+  );
   return (
     <div role="listitem" className="min-w-0">
       <SessionRow
         session={node.session}
+        runOfAutomation={taskId !== null && taskId === props.nestedInRunsOf}
         index={index}
         depth={props.depth}
         childCount={childCount}
@@ -5473,6 +5737,7 @@ function SessionTreeRow(props: {
         onArchive={props.onArchive}
         onRequestDelete={props.onRequestDelete}
         nestedInSiteId={props.nestedInSiteId}
+        onShowLessRuns={runsShowLess}
       />
       {hasVisibleChildRegion ? (
         <div role="list" aria-label={`Spawned sessions from ${title}`}>
@@ -5496,33 +5761,10 @@ function SessionTreeRow(props: {
               onUpdateAttention={props.onUpdateAttention}
               onArchive={props.onArchive}
               onRequestDelete={props.onRequestDelete}
+              nestedInRunsOf={taskId}
             />
           ) : null}
-          {childCount > 0 && isExpanded
-            ? node.children.map((child) => (
-                <SessionTreeRow
-                  key={child.session.id}
-                  node={child}
-                  localDeliveryAttention={props.localDeliveryAttention}
-                  depth={props.depth + 1}
-                  flat={props.flat}
-                  activeSessionId={props.activeSessionId}
-                  focusIndex={props.focusIndex}
-                  onFocusSession={props.onFocusSession}
-                  expanded={props.expanded}
-                  onToggleExpand={props.onToggleExpand}
-                  childPages={props.childPages}
-                  onLoadMoreChildren={props.onLoadMoreChildren}
-                  onRename={props.onRename}
-                  onPin={props.onPin}
-                  channels={props.channels}
-                  onMoveToChannel={props.onMoveToChannel}
-                  onUpdateAttention={props.onUpdateAttention}
-                  onArchive={props.onArchive}
-                  onRequestDelete={props.onRequestDelete}
-                />
-              ))
-            : null}
+          {childCount > 0 && isExpanded ? spawnedChildren.map(renderChild) : null}
           {isExpanded && childPage?.loading && childPage.feedbackVisible ? (
             <TreeLoadRow depth={props.depth + 1} text="Loading sessions…" />
           ) : null}
@@ -5542,9 +5784,129 @@ function SessionTreeRow(props: {
               onClick={() => void props.onLoadMoreChildren(node.session.id, childPage.nextCursor!)}
             />
           ) : null}
+          {isExpanded && runsKey ? (
+            <ScheduledRunsBranch
+              depth={props.depth + 1}
+              title={title}
+              runs={runChildren}
+              shown={shownRuns}
+              onReveal={(count) => runsReveal?.reveal(node.session.id, count)}
+              onShowLess={runsShowLess}
+              page={runsPage}
+              olderRuns={scheduledRuns?.truncated ? undefined : olderRuns}
+              onLoad={(cursor) => void props.onLoadMoreChildren(runsKey, cursor)}
+              renderRun={renderChild}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The filters a folded automation row was counted under. Its older runs are
+ * read with exactly these, so the count and the expanded runs are one set.
+ */
+type ScheduledRunsReadFilters = Pick<
+  SessionListPageOptions,
+  | "needsYouOnly"
+  | "mineOnly"
+  | "search"
+  | "siteConversations"
+  | "channelId"
+  | "createdBy"
+  | "updatedFrom"
+  | "updatedBefore"
+  | "createdFrom"
+  | "createdBefore"
+>;
+
+/** A folded row whose count carries the filters it was taken under. */
+function withScheduledRunsReadFilters<T extends Session>(
+  session: T,
+  readFilters: ScheduledRunsReadFilters,
+): T {
+  const runs = scheduledRunsOf(session);
+  return runs ? { ...session, scheduledRuns: { ...runs, readFilters } } : session;
+}
+
+function scheduledRunsReadFiltersOf(session: Session): ScheduledRunsReadFilters | undefined {
+  return (scheduledRunsOf(session) as { readFilters?: ScheduledRunsReadFilters } | null)
+    ?.readFilters;
+}
+
+/**
+ * The older runs of an expanded automation row, revealed a group step at a
+ * time under the group's "Show N more" control, indented under the run and
+ * saying "Loading…" and "Retry" in place. Runs are read fifty at a time behind
+ * it. The list keeps how many are shown (`expandedRowChildren`), so keyboard
+ * order matches; closing the row with its chevron forgets it.
+ */
+function ScheduledRunsBranch(props: {
+  depth: number;
+  title: string;
+  /** Every loaded older run, in listed order. */
+  runs: readonly SessionTreeNode[];
+  /** The runs revealed so far: a prefix of `runs`. */
+  shown: readonly SessionTreeNode[];
+  onReveal: (count: number) => void;
+  /** Back to the first step; absent when that would hide nothing. */
+  onShowLess: (() => void) | undefined;
+  page: ChildPageState | undefined;
+  /** Older runs the row's count stands for, unless the count is a lower bound. */
+  olderRuns: number | undefined;
+  onLoad: (cursor?: string) => void;
+  renderRun: (run: SessionTreeNode) => ReactNode;
+}) {
+  const { page, shown } = props;
+  // A quiet refresh keeps the control as it was.
+  const loading = page?.loading === true && page.feedbackVisible;
+  const failed = !loading && page?.failed === true && page.feedbackVisible;
+  const moreListed = props.runs.length > shown.length;
+  // A row opened without a click (an active route below it) has read nothing yet.
+  const moreToRead = !page || Boolean(page.nextCursor);
+  const remaining =
+    props.olderRuns !== undefined ? Math.max(0, props.olderRuns - shown.length) : undefined;
+  const offered = loading || failed || moreListed || (moreToRead && remaining !== 0);
+  // Never promise more than the count, or the loaded runs, can still add.
+  const count = Math.min(
+    SCHEDULED_RUNS_STEP,
+    remaining === undefined
+      ? SCHEDULED_RUNS_STEP
+      : Math.max(remaining, props.runs.length - shown.length),
+  );
+  return (
+    <>
+      {shown.map(props.renderRun)}
+      {offered ? (
+        <div role="listitem" style={{ paddingLeft: 20 + visualTreeDepth(props.depth) * 12 }}>
+          {/* Show less, back to the first step, is in its context menu. */}
+          <ShowLessContextMenu onShowLess={props.onShowLess} disabled={loading}>
+            <button
+              type="button"
+              disabled={loading}
+              aria-label={
+                loading
+                  ? `Loading runs of ${props.title}`
+                  : failed
+                    ? `Retry runs of ${props.title}`
+                    : `Show ${count} more runs of ${props.title}`
+              }
+              onClick={() => {
+                if (failed) return props.onLoad(page?.retryCursor ?? undefined);
+                props.onReveal(shown.length + count);
+                if (props.runs.length < shown.length + count && moreToRead)
+                  props.onLoad(page?.nextCursor ?? undefined);
+              }}
+              className="min-h-8 rounded-md px-2 text-xs font-normal text-fg-muted hover:bg-hover hover:text-fg disabled:opacity-60 pointer-coarse:min-h-11"
+            >
+              {loading ? "Loading…" : failed ? "Retry" : `Show ${count} more`}
+            </button>
+          </ShowLessContextMenu>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -5622,10 +5984,15 @@ function SessionRow(props: {
   onArchive: ArchiveFn;
   onRequestDelete: RequestDeleteFn;
   nestedInSiteId?: string | undefined;
+  /** Listed among its automation's runs: named by when it ran, not the automation. */
+  runOfAutomation?: boolean | undefined;
+  /** Back to the first step of the automation's revealed runs, when that hides any. */
+  onShowLessRuns?: (() => void) | undefined;
 }) {
   const rail = useRail();
   const context = useAppContext();
   const title = sessionDisplayTitle(props.session);
+  const runLabel = props.runOfAutomation ? formatAbsoluteTime(props.session.createdAt) : null;
   const archiveTarget = useWorkstreamArchiveTarget(props.session);
   const rename = useInlineRename(props.session, props.onRename);
   const canEditProfile = useCanEditSessionProfile();
@@ -5813,7 +6180,11 @@ function SessionRow(props: {
                 tabIndex={props.focused ? 0 : -1}
                 aria-current={props.active ? "page" : undefined}
                 aria-label={sessionRowAccessibleName({
-                  title: parentTitle ? `${title}, in ${parentTitle}` : title,
+                  title: runLabel
+                    ? `${runLabel}, ${title}`
+                    : parentTitle
+                      ? `${title}, in ${parentTitle}`
+                      : title,
                   stateLabel,
                   pinned: Boolean(props.session.pinned),
                   statusLabel: props.aggregateStatus.label,
@@ -5890,7 +6261,7 @@ function SessionRow(props: {
                 <SessionRowContent
                   quickActionSlots={Number(!props.session.archived) + 1}
                   leading={<ChatAvatar chat={props.session} name={title} className="mr-0.5" />}
-                  title={title}
+                  title={runLabel ?? title}
                   parentTitle={parentTitle}
                   stateLabel={stateLabel}
                   depthLabel={depthLabel}
@@ -5899,7 +6270,8 @@ function SessionRow(props: {
                   summary={props.aggregateStatus}
                   automationWait={automationWait?.kind ?? null}
                   automationWaitLabel={automationWait?.label}
-                  relativeTime={rail.isMobile ? undefined : relativeTime}
+                  // A run is already named by when it ran.
+                  relativeTime={rail.isMobile || runLabel ? undefined : relativeTime}
                   jumpKey={jumpKey}
                   creator={creator}
                 />
@@ -5953,6 +6325,15 @@ function SessionRow(props: {
           contextPinSelection.current = false;
         }}
       >
+        {props.onShowLessRuns ? (
+          <>
+            <ContextMenuItem onSelect={props.onShowLessRuns}>
+              <ChevronsDownUpIcon aria-hidden="true" />
+              Show less
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        ) : null}
         <ContextMenuItem onSelect={rename.startEditing}>
           <PencilIcon className="size-4" />
           Rename

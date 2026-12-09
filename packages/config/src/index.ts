@@ -21,7 +21,11 @@ export {
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
 } from "./defaults";
-export { managedUserEmailAllowed } from "./managed-user-admission";
+export {
+  managedUserEmailDomainAllowed,
+  managedUserEmailAdmission,
+  managedUserEmailAllowed,
+} from "./managed-user-admission";
 export * from "./realtime-voice-pricing";
 export * from "./web-search";
 export * from "./side-feature-residency";
@@ -149,7 +153,7 @@ import {
   XAI_RESPONSE_STREAM_IDLE_TIMEOUT_MS,
 } from "@opengeni/xai-subscription";
 export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
@@ -191,6 +195,180 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
   "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
+
+/** Every environment variable that configures the SMTP relay. */
+export const SMTP_DELIVERY_ENV_NAMES = [
+  "OPENGENI_SMTP_HOST",
+  "OPENGENI_SMTP_PORT",
+  "OPENGENI_SMTP_TLS_MODE",
+  "OPENGENI_SMTP_ALLOW_PLAINTEXT",
+  "OPENGENI_SMTP_TLS_VERIFY",
+  "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64",
+  "OPENGENI_SMTP_USERNAME",
+  "OPENGENI_SMTP_PASSWORD",
+  "OPENGENI_SMTP_CONNECT_TIMEOUT_MS",
+  "OPENGENI_SMTP_SOCKET_TIMEOUT_MS",
+  "OPENGENI_SMTP_SEND_TIMEOUT_MS",
+] as const;
+
+export type SmtpTlsMode = "implicit" | "starttls" | "none";
+
+/** The effective, validated SMTP relay of OPENGENI_MANAGED_EMAIL_DELIVERY=smtp. */
+export type SmtpDeliverySettings = {
+  host: string;
+  port: number;
+  tlsMode: SmtpTlsMode;
+  /** Verify the relay's certificate. Meaningless for `none`. */
+  tlsVerify: boolean;
+  /** PEM of a private CA: when set, the only authority trusted for the relay. */
+  tlsCaPem: string | null;
+  auth: { username: string; password: string } | null;
+  /** Bare address of OPENGENI_EMAIL_FROM, sent as the SMTP envelope sender. */
+  envelopeFrom: string;
+  connectTimeoutMs: number;
+  socketTimeoutMs: number;
+  sendTimeoutMs: number;
+};
+
+const SMTP_DEFAULT_PORT: Record<SmtpTlsMode, number> = { implicit: 465, starttls: 587, none: 25 };
+const SMTP_HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}))*\.?$/;
+const SMTP_IPV6_PATTERN = /^[0-9A-Fa-f:.]{2,45}$/;
+const EMAIL_ADDRESS_PATTERN = /^[^\s<>@"(),:;[\]\\]{1,64}@[A-Za-z0-9.-]{1,253}$/;
+
+/**
+ * The bare address of a `Name <local@domain>` or `local@domain` sender, or
+ * null when it is neither. Line breaks and a second address are refused, so
+ * the value is safe as an SMTP envelope sender.
+ */
+export function managedEmailSenderAddress(sender: string): string | null {
+  if (/[\r\n\0]/.test(sender)) return null;
+  const trimmed = sender.trim();
+  const bracketed = /^[^<>]*<([^<>]+)>$/.exec(trimmed);
+  const address = bracketed ? bracketed[1]! : trimmed;
+  return EMAIL_ADDRESS_PATTERN.test(address) ? address : null;
+}
+
+function parsesAsX509Certificate(pem: string): boolean {
+  try {
+    return new X509Certificate(pem).raw.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve and validate the SMTP relay settings. Throws a message naming the
+ * offending variable; the password is never part of any message.
+ */
+export function resolveSmtpDeliverySettings(
+  settings: Pick<
+    Settings,
+    | "emailFrom"
+    | "smtpHost"
+    | "smtpPort"
+    | "smtpTlsMode"
+    | "smtpAllowPlaintext"
+    | "smtpTlsVerify"
+    | "smtpTlsCaCertificateBase64"
+    | "smtpUsername"
+    | "smtpPassword"
+    | "smtpConnectTimeoutMs"
+    | "smtpSocketTimeoutMs"
+    | "smtpSendTimeoutMs"
+  >,
+): SmtpDeliverySettings {
+  const host = settings.smtpHost?.trim() ?? "";
+  if (!host) {
+    throw new Error("OPENGENI_SMTP_HOST is required when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp");
+  }
+  if (!SMTP_HOSTNAME_PATTERN.test(host) && !(host.includes(":") && SMTP_IPV6_PATTERN.test(host))) {
+    throw new Error(
+      "OPENGENI_SMTP_HOST must be a hostname or IP address, without a scheme, port or brackets",
+    );
+  }
+  const tlsMode: SmtpTlsMode = settings.smtpTlsMode ?? "starttls";
+  if (tlsMode === "none" && !settings.smtpAllowPlaintext) {
+    throw new Error(
+      "OPENGENI_SMTP_TLS_MODE=none sends email unencrypted and requires OPENGENI_SMTP_ALLOW_PLAINTEXT=true",
+    );
+  }
+  if (tlsMode !== "none" && settings.smtpAllowPlaintext) {
+    throw new Error(
+      "OPENGENI_SMTP_ALLOW_PLAINTEXT=true applies only to OPENGENI_SMTP_TLS_MODE=none; unset it",
+    );
+  }
+  let tlsCaPem: string | null = null;
+  if (settings.smtpTlsCaCertificateBase64) {
+    if (tlsMode === "none") {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 has no effect with OPENGENI_SMTP_TLS_MODE=none; unset it",
+      );
+    }
+    if (!settings.smtpTlsVerify) {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 has no effect with OPENGENI_SMTP_TLS_VERIFY=false; unset one of them",
+      );
+    }
+    const compact = settings.smtpTlsCaCertificateBase64.replace(/\s+/g, "");
+    const decoded = /^[A-Za-z0-9+/]+={0,2}$/.test(compact)
+      ? Buffer.from(compact, "base64").toString("utf8")
+      : "";
+    // Every certificate in the bundle must parse: a truncated or corrupted PEM
+    // that keeps its markers would otherwise boot and then fail every send.
+    const certificates =
+      decoded.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+    if (certificates.length === 0 || !certificates.every(parsesAsX509Certificate)) {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 must be the base64 of a PEM CA certificate (base64 -w0 ca.pem)",
+      );
+    }
+    tlsCaPem = decoded;
+  }
+  const username = settings.smtpUsername ?? "";
+  const password = settings.smtpPassword ?? "";
+  if (Boolean(username) !== Boolean(password)) {
+    throw new Error("OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must be set together");
+  }
+  if (password && tlsMode === "none") {
+    throw new Error(
+      "OPENGENI_SMTP_PASSWORD cannot be used with OPENGENI_SMTP_TLS_MODE=none: credentials are never sent unencrypted",
+    );
+  }
+  if (/[\r\n\0]/.test(username) || /[\r\n\0]/.test(password)) {
+    throw new Error(
+      "OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must not contain line breaks",
+    );
+  }
+  if (settings.emailFrom === DEFAULT_MANAGED_EMAIL_FROM) {
+    throw new Error(
+      "OPENGENI_EMAIL_FROM must be set to a sender your SMTP relay accepts when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  }
+  const envelopeFrom = managedEmailSenderAddress(settings.emailFrom);
+  if (!envelopeFrom) {
+    throw new Error(
+      "OPENGENI_EMAIL_FROM must be `Name <local@domain>` or `local@domain` when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  }
+  if (settings.smtpConnectTimeoutMs > settings.smtpSendTimeoutMs) {
+    throw new Error(
+      "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must not exceed OPENGENI_SMTP_SEND_TIMEOUT_MS",
+    );
+  }
+  return {
+    host,
+    port: settings.smtpPort ?? SMTP_DEFAULT_PORT[tlsMode],
+    tlsMode,
+    tlsVerify: settings.smtpTlsVerify,
+    tlsCaPem,
+    auth: username ? { username, password } : null,
+    envelopeFrom,
+    connectTimeoutMs: settings.smtpConnectTimeoutMs,
+    socketTimeoutMs: settings.smtpSocketTimeoutMs,
+    sendTimeoutMs: settings.smtpSendTimeoutMs,
+  };
+}
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -1009,6 +1187,10 @@ const SettingsSchema = z.object({
     .trim()
     .regex(/^\/[a-z0-9_-]{1,31}$/u)
     .default("/opengeni"),
+  // Lets a workspace admin create this deployment's Slack app from the app
+  // (Slack's create-from-manifest page) while none is configured.
+  // Self-hosted installs set it; the hosted service configures its app.
+  slackAppManifestSetupEnabled: EnvBoolean.default(false),
   fikenClientId: z.string().optional(),
   fikenClientSecret: z.string().optional(),
   googleDriveWorkspaceEventsEnabled: EnvBoolean.optional(),
@@ -1058,6 +1240,16 @@ const SettingsSchema = z.object({
   // at boot.
   // Env: OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED.
   childLifecycleNoticesEnabled: EnvBoolean.default(true),
+  // Saved secret values in stored command output (docs/secrets.md, "Secret
+  // values in tool output"): when on, `sandbox.command.output.delta` events
+  // are stored with saved secret values replaced. Tool results the model and
+  // the timeline receive are redacted either way. Off by default for one
+  // release: an image from before redaction rejects a replayed frame that a
+  // newer image stored redacted ("retry changed the captured chunk"), so
+  // enable it only once no such image can run or be rolled back to. The API
+  // and both workers install the value into @opengeni/db once at boot.
+  // Env: OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED.
+  storedCommandOutputRedactionEnabled: EnvBoolean.default(false),
   // Per-task (root session) API-equivalent usage limits: producer
   // flag only. Off (default) rejects NEW non-null limits on create and on the
   // usage-limit route and hides the editor; limits already persisted are still
@@ -1138,9 +1330,6 @@ const SettingsSchema = z.object({
   // rest by offset. The request-time safety truncation adds Codex's 1.2x
   // serialization allowance on top, so it never cuts a result within this.
   modelToolOutputTruncationTokens: z.coerce.number().int().positive().default(25_000),
-  // Deployment default for earlier turns' tool output in the model's copy of a
-  // chat (see EarlierTurnToolOutputMode); a workspace setting overrides it.
-  earlierTurnToolOutput: z.enum(["keep", "clear"]).default("keep"),
   authRequired: EnvBoolean.default(false),
   accessKey: z.string().optional(),
   authAllowHealth: EnvBoolean.default(true),
@@ -2133,7 +2322,8 @@ const SettingsSchema = z.object({
   // presenting its `oge_` enrollment bearer as the connect auth-token; the server
   // issues an authorization request on $SYS.REQ.USER.AUTH to our responder, which
   // validates the bearer, claims one daemon generation, and returns a SIGNED NATS
-  // user JWT scoped to that exact process subtree (+ `_INBOX.>`). The exact scope
+  // user JWT scoped to that exact process subtree, answering requests only through
+  // a one-reply response permission. The exact scope
   // provides both workspace isolation and single-daemon routing authority. These
   // are deployment-level secrets in the opengeni-runtime secret
   // (Helm-clobbered configmap avoided), all OPTIONAL: when the callout plane is not
@@ -2147,7 +2337,7 @@ const SettingsSchema = z.object({
   // The TARGET ACCOUNT NAME the minted user is placed into (the server-config-mode
   // `auth_callout.account`, e.g. "APP"). The responder writes it as the minted user
   // JWT `aud` so nats-server binds the agent to this account — the SAME account the
-  // privileged control plane connects into, so exact process request/reply
+  // API and workers connect into, so exact process request/reply
   // routes. Optional; resolveNatsCalloutConfig defaults it to "APP".
   selfhostedNatsCalloutAccountName: z.string().optional(),
   // The callout RESPONDER's own NATS login (one of the `auth_callout.auth_users`
@@ -2155,12 +2345,31 @@ const SettingsSchema = z.object({
   // $SYS.REQ.USER.AUTH. Username/password.
   selfhostedNatsCalloutUser: z.string().optional(),
   selfhostedNatsCalloutPassword: z.string().optional(),
-  // The PRIVILEGED control-plane login (api/worker): a static account user that may
-  // request exact process RPC subjects + receive their inbox replies. The event bus + the
-  // selfhosted control RPC ride THIS connection. Username/password; when unset the
-  // bus connects anonymously (local dev / a NATS with no auth_callout).
+  // The responder's curve seed (`SX...`) when nats-server runs auth callout with
+  // an `xkey`: authorization requests (which carry agent bearers) and responses
+  // are sealed to it. Its public key (`X...`) is the server's `auth_callout.xkey`.
+  // Optional: without it the responder answers only unencrypted requests. NEVER logged.
+  selfhostedNatsCalloutXkeySeed: z.string().optional(),
+  // The shared control-plane login of releases before per-component NATS users.
+  // Still read as the fallback for any component whose own login below is unset,
+  // so a deployment keeps working until it adds the per-component logins.
   selfhostedNatsControlUser: z.string().optional(),
   selfhostedNatsControlPassword: z.string().optional(),
+  // Per-component NATS logins (packages/events/src/nats-permissions.ts lists what
+  // each may publish and subscribe). The API and the workers each sign in as their
+  // own user; the artifact outbox dispatcher reads its own in getArtifactOutboxSettings.
+  natsApiUser: z.string().optional(),
+  natsApiPassword: z.string().optional(),
+  natsWorkerUser: z.string().optional(),
+  natsWorkerPassword: z.string().optional(),
+  // The Ed25519 private key (PKCS#8 PEM, or its base64 body) the API and workers sign Connected
+  // Machine control requests with. Agents verify the signature once
+  // selfhostedControlSignaturesEnforced hands them the verification key. NEVER logged.
+  selfhostedControlSigningKey: z.string().optional(),
+  // Hand agents the control verification key at enrollment and credential
+  // renewal, so they refuse unsigned control requests. Turn on only once every
+  // API and worker process signs (it holds the signing key above).
+  selfhostedControlSignaturesEnforced: EnvBoolean.default(false),
   // --- selfhosted (Connected Machine) control/exec op deadlines ---------------
   // CONTROL ops (ping / fs / git / desktop / pty) keep a short request timeout so
   // liveness failures surface promptly. EXEC duration is a different concern: by
@@ -2610,6 +2819,10 @@ const SettingsSchema = z.object({
   gitCommitterName: z.string().optional(),
   gitCommitterEmail: z.string().optional(),
   githubAppManifestBaseUrl: z.string().optional(),
+  // Lets an organization admin create this deployment's GitHub App from the
+  // app (GitHub's manifest flow) in managed mode while none is configured.
+  // Self-hosted installs set it; the hosted service configures its App.
+  githubAppManifestSetupEnabled: EnvBoolean.default(false),
   githubAppManifestStateSecret: z.string().optional(),
   /** The browser-state secret being retired: still accepted when reading a
    * signed state, never used to sign. Unset outside a rotation. */
@@ -2645,6 +2858,19 @@ const SettingsSchema = z.object({
    * it are still refused for any repository that isn't public.
    */
   skillImportGithubToken: z.string().min(1).optional(),
+  // Whether people and agents may search and import public Skills: the
+  // skills.sh search, and Skill preview, install and repository sync, which
+  // read skills.sh and api.github.com. Off, the API and worker never contact
+  // either host and those requests are refused; Skills uploaded directly and
+  // the built-in library are unaffected.
+  publicSkillSourcesEnabled: EnvBoolean.default(true),
+  // Whether the API may fetch images from hosts outside the deployment for the
+  // console: the image proxy (pictures a chat links to, logos, site icons),
+  // the icon of a link in the sidebar, and the icon a custom MCP server
+  // advertises. Off, the API never makes those requests and the console shows
+  // its own fallback; the browser still loads images only from the origins
+  // its Content-Security-Policy lists.
+  remoteImageFetchEnabled: EnvBoolean.default(true),
   signupChallengeEnabled: EnvBoolean.default(false),
   /**
    * Email sign-in also requires the signup challenge (credential stuffing).
@@ -2739,6 +2965,26 @@ const SettingsSchema = z.object({
     .array(z.email().transform((email) => email.toLowerCase()))
     .min(1)
     .optional(),
+  // Addresses at these domains may also sign up, once the address is proven:
+  // a verified email, or Microsoft vouching for it. An exact match, so
+  // `example.com` does not admit `team.example.com`.
+  allowedUserEmailDomains: z
+    .array(
+      z
+        .string()
+        .trim()
+        .toLowerCase()
+        .regex(
+          /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/u,
+          "OPENGENI_ALLOWED_USER_EMAIL_DOMAINS lists domains such as example.com, separated by commas (no @ and no wildcards)",
+        ),
+    )
+    .min(1)
+    .optional(),
+  // New accounts may be created only with Microsoft sign-in (the first
+  // account, made with the setup code, excepted). Existing accounts keep
+  // signing in as before. Needs Microsoft sign-in configured.
+  managedAuthSignUpMicrosoftOnly: EnvBoolean.default(false),
   // While no account exists yet, email sign-up needs this code, so nobody who
   // learns an allowed address and the URL can create that account first. The
   // Helm self-host profile generates it. Unset asks for no code.
@@ -2815,7 +3061,10 @@ const SettingsSchema = z.object({
   // those deliveries settle as failed with errorClass "delivery_disabled".
   // "ses" sends through Amazon SES with the AWS SDK default credential chain
   // (instance role, IRSA, Pod Identity), so no email key is stored.
-  managedEmailDelivery: z.enum(["resend", "ses", "disabled"]).default("resend"),
+  // "smtp" sends the same emails through the operator's own SMTP relay (the
+  // OPENGENI_SMTP_* settings below) instead of Resend, so no message leaves for
+  // a third-party email service.
+  managedEmailDelivery: z.enum(["resend", "ses", "smtp", "disabled"]).default("resend"),
   resendApiKey: z.string().optional(),
   // Amazon SES region for managed email ("ses" delivery only).
   sesRegion: z
@@ -2834,6 +3083,59 @@ const SettingsSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/u, "must be an SES configuration set name")
     .optional(),
   emailFrom: z.string().default(DEFAULT_MANAGED_EMAIL_FROM),
+  // SMTP relay for OPENGENI_MANAGED_EMAIL_DELIVERY=smtp. Every OPENGENI_SMTP_*
+  // value is rejected at boot unless that mode is selected, so a relay that was
+  // configured but not selected can never silently fall back to Resend.
+  smtpHost: z.string().optional(),
+  // Default by TLS mode: 465 (implicit), 587 (starttls), 25 (none).
+  smtpPort: z.coerce
+    .number({ message: "OPENGENI_SMTP_PORT must be a TCP port (1-65535)" })
+    .int("OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .min(1, "OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .max(65_535, "OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .optional(),
+  // implicit: TLS from the first byte. starttls: the session must upgrade with
+  // STARTTLS before anything else is sent, and a server that does not offer it
+  // is refused. none: never encrypted; needs OPENGENI_SMTP_ALLOW_PLAINTEXT=true
+  // and cannot carry a password.
+  smtpTlsMode: z
+    .enum(["implicit", "starttls", "none"], {
+      message: "OPENGENI_SMTP_TLS_MODE must be implicit, starttls or none",
+    })
+    .optional(),
+  smtpAllowPlaintext: EnvBoolean.default(false),
+  // The relay's certificate is verified against the process trust store.
+  // false accepts any certificate and is logged as a warning at startup.
+  smtpTlsVerify: EnvBoolean.default(true),
+  // Base64 of a PEM CA certificate (or bundle) the relay's certificate chains
+  // to, for a relay behind a private CA. When set it is the only CA trusted
+  // for the SMTP connection (the system roots are not), and it applies to that
+  // connection only.
+  smtpTlsCaCertificateBase64: z.string().optional(),
+  smtpUsername: z.string().optional(),
+  smtpPassword: z.string().optional(),
+  // Connecting covers DNS, TCP, the greeting and the TLS upgrade; the socket
+  // timeout is the longest silence tolerated afterwards; the send timeout
+  // bounds one whole delivery and stays below the two-minute invitation
+  // delivery claim, so a send can never outlive the claim that settles it.
+  smtpConnectTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .int("OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .min(1_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .max(60_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .default(10_000),
+  smtpSocketTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .int("OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .min(1_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .max(60_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .default(30_000),
+  smtpSendTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)" })
+    .int("OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .min(5_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .max(90_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .default(60_000),
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
   billingAutoTopUpEnabled: EnvBoolean.default(false),
@@ -2957,6 +3259,8 @@ const ArtifactOutboxSettingsSchema = ArtifactServiceSettingsSchema.extend({
   natsUrl: SettingsSchema.shape.natsUrl,
   selfhostedNatsControlUser: SettingsSchema.shape.selfhostedNatsControlUser,
   selfhostedNatsControlPassword: SettingsSchema.shape.selfhostedNatsControlPassword,
+  natsArtifactOutboxUser: z.string().optional(),
+  natsArtifactOutboxPassword: z.string().optional(),
 });
 const ObjectStorageSettingsSchema = SettingsSchema.pick({
   objectStorageBackend: true,
@@ -3021,12 +3325,22 @@ export function getArtifactOutboxSettings(
       "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
       source,
     ),
+    natsArtifactOutboxUser: optionalEnvironmentValue("OPENGENI_NATS_ARTIFACT_OUTBOX_USER", source),
+    natsArtifactOutboxPassword: optionalEnvironmentValue(
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      source,
+    ),
   });
   dbSearchPath(settings);
   if (
     Boolean(settings.selfhostedNatsControlUser) !== Boolean(settings.selfhostedNatsControlPassword)
   ) {
     throw new Error("Artifact outbox NATS control user and password must be configured together");
+  }
+  if (Boolean(settings.natsArtifactOutboxUser) !== Boolean(settings.natsArtifactOutboxPassword)) {
+    throw new Error(
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_USER and OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD must be configured together",
+    );
   }
   return settings;
 }
@@ -4703,10 +5017,80 @@ export function parseModelNotesJson(raw: string): Record<string, string> {
   return z.record(z.string().min(1), ModelNote).parse(parsed);
 }
 
+/** Alias → canonical id per effective OpenRouter catalog, keyed by its source text. */
+const openRouterAliasRenames = new Map<string, Map<string, string>>();
+
+function openRouterAliasRenamesFor(settings: Settings): Map<string, string> {
+  const sourceKey =
+    settings.resolvedOpenRouterModelsJson !== undefined
+      ? `resolved:${settings.resolvedOpenRouterModelsJson}`
+      : `managed:${settings.modelCatalogSource === "code" ? (settings.managedModelsJson ?? "") : ""}`;
+  const known = openRouterAliasRenames.get(sourceKey);
+  if (known) return known;
+  const models = configuredOpenRouterCatalogModels(settings);
+  const canonical = new Set(
+    models.flatMap((model) => [
+      `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`,
+      workspaceOpenRouterProductId(model.upstreamModelId),
+    ]),
+  );
+  const renames = new Map<string, string>();
+  for (const model of models) {
+    for (const alias of model.aliases) {
+      const pairs = [
+        [alias, `${OPENROUTER_MODEL_ID_PREFIX}${model.upstreamModelId}`],
+        [workspaceOpenRouterProductId(alias), workspaceOpenRouterProductId(model.upstreamModelId)],
+      ] as const;
+      // An id the catalog still lists as a model of its own keeps its entries.
+      for (const [from, to] of pairs) if (!canonical.has(from)) renames.set(from, to);
+    }
+  }
+  if (openRouterAliasRenames.size >= 16) openRouterAliasRenames.clear();
+  openRouterAliasRenames.set(sourceKey, renames);
+  return renames;
+}
+
+/**
+ * Saved per-model settings keep working when the catalog replaces a model: an
+ * entry under an alias of a model in the effective OpenRouter catalog applies
+ * to that model, and an entry under the model's own id wins.
+ */
+function withCatalogAliasesResolved<T>(
+  settings: Settings,
+  entries: Record<string, T>,
+): Record<string, T> {
+  if (!Object.keys(entries).some((key) => key.includes(OPENROUTER_MODEL_ID_PREFIX))) {
+    return entries;
+  }
+  const renamed = openRouterAliasRenamesFor(settings);
+  if (!Object.keys(entries).some((key) => renamed.has(key))) return entries;
+  const out: Record<string, T> = Object.create(null);
+  for (const [key, value] of Object.entries(entries)) if (!renamed.has(key)) out[key] = value;
+  for (const [key, value] of Object.entries(entries)) {
+    const successor = renamed.get(key);
+    if (successor && !Object.hasOwn(out, successor)) out[successor] = value;
+  }
+  return { ...out };
+}
+
+/** The deployment's cost policy, with entries under catalog aliases moved to their model. */
+export function configuredModelCostPolicy(settings: Settings): Record<string, ModelCostClass> {
+  return withCatalogAliasesResolved(
+    settings,
+    parseModelCostPolicyJson(settings.modelCostPolicyJson),
+  );
+}
+
+/**
+ * The deployment's model notes. Given the full settings, entries under
+ * catalog aliases move to their model; given only `modelNotesJson`, they are
+ * returned as saved.
+ */
 export function configuredModelNotes(
-  settings: Pick<Settings, "modelNotesJson">,
+  settings: Pick<Settings, "modelNotesJson"> | Settings,
 ): Record<string, string> {
-  return parseModelNotesJson(settings.modelNotesJson);
+  const notes = parseModelNotesJson(settings.modelNotesJson);
+  return "modelCatalogSource" in settings ? withCatalogAliasesResolved(settings, notes) : notes;
 }
 
 export const GatewayCatalogModel = z
@@ -5684,10 +6068,12 @@ export const OPENGENI_GATEWAY_MODELS = {
 
 export const OPENGENI_OPENROUTER_MODELS: readonly OpenRouterCatalogModel[] = [
   OpenRouterCatalogModel.parse({
-    upstreamModelId: "nvidia/nemotron-3-super-120b-a12b:free",
-    label: "Nemotron 3 Super 120B",
-    shortLabel: "Nemotron 3 Super",
-    aliases: [],
+    upstreamModelId: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    label: "Nemotron 3 Ultra",
+    shortLabel: "Nemotron 3 Ultra",
+    // OpenRouter retired the free Nemotron 3 Super (it answers 404), so chats
+    // and defaults that still name it run on its successor.
+    aliases: ["openrouter/nvidia/nemotron-3-super-120b-a12b:free"],
     capabilities: {
       reasoning: {
         upstream: "supported",
@@ -6605,6 +6991,59 @@ export function servedSandboxBackends(settings: Settings): z.infer<typeof Sandbo
   return SandboxBackend.options.filter((backend) => sandboxBackendServed(settings, backend));
 }
 
+/**
+ * Whether this deployment offers its admins "Create Slack app": only when it
+ * opted in and none of the Slack app's settings is configured yet, so a
+ * configured app is never replaced from the browser.
+ */
+export function slackAppManifestSetupOpen(
+  settings: Pick<
+    Settings,
+    "slackAppManifestSetupEnabled" | "slackClientId" | "slackClientSecret" | "slackSigningSecret"
+  >,
+): boolean {
+  return (
+    settings.slackAppManifestSetupEnabled === true &&
+    !settings.slackClientId?.trim() &&
+    !settings.slackClientSecret?.trim() &&
+    !settings.slackSigningSecret?.trim()
+  );
+}
+
+/**
+ * The deployment settings the Opengeni Slack app still needs, in setup order.
+ * The integrations state secret is not listed: startup already refuses
+ * integrations without one, and the chart generates it.
+ */
+export function slackAppMissingSettings(
+  settings: Pick<
+    Settings,
+    "slackClientId" | "slackClientSecret" | "slackSigningSecret" | "integrationsEnabled"
+  >,
+): string[] {
+  return [
+    ...(settings.slackClientId?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_ID"]),
+    ...(settings.slackClientSecret?.trim() ? [] : ["OPENGENI_SLACK_CLIENT_SECRET"]),
+    ...(settings.slackSigningSecret?.trim() ? [] : ["OPENGENI_SLACK_SIGNING_SECRET"]),
+    ...(settings.integrationsEnabled ? [] : ["OPENGENI_INTEGRATIONS_ENABLED"]),
+  ];
+}
+
+/**
+ * Whether a managed deployment lets its organization admins create its GitHub
+ * App in the app: only when it opted in and no App is configured yet, so a
+ * configured App can never be replaced from the browser.
+ */
+export function githubAppManifestSetupOpen(
+  settings: Pick<Settings, "githubAppManifestSetupEnabled" | "githubAppId" | "githubAppPrivateKey">,
+): boolean {
+  return (
+    settings.githubAppManifestSetupEnabled === true &&
+    !settings.githubAppId?.trim() &&
+    !settings.githubAppPrivateKey?.trim()
+  );
+}
+
 /** The actionable create-time error for a backend this deployment does not serve. */
 export function unservedSandboxBackendMessage(
   settings: Settings,
@@ -6811,6 +7250,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     slackAccessMode: optional("OPENGENI_SLACK_ACCESS_MODE"),
     slackBotDisplayName: optional("OPENGENI_SLACK_BOT_DISPLAY_NAME"),
     slackCommand: optional("OPENGENI_SLACK_COMMAND"),
+    slackAppManifestSetupEnabled: optional("OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED"),
     fikenClientId: optional("OPENGENI_FIKEN_OAUTH_CLIENT_ID"),
     fikenClientSecret: optional("OPENGENI_FIKEN_OAUTH_CLIENT_SECRET"),
     googleDriveWorkspaceEventsEnabled: optional("OPENGENI_GOOGLE_DRIVE_WORKSPACE_EVENTS_ENABLED"),
@@ -6823,6 +7263,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     goalIdleBackoffMs: optional("OPENGENI_GOAL_IDLE_BACKOFF_MS"),
     goalIdleBackoffMaxMs: optional("OPENGENI_GOAL_IDLE_BACKOFF_MAX_MS"),
     childLifecycleNoticesEnabled: optional("OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED"),
+    storedCommandOutputRedactionEnabled: optional(
+      "OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED",
+    ),
     sessionUsageLimitsEnabled: optional("OPENGENI_SESSION_USAGE_LIMITS_ENABLED"),
     slackWorkspaceRoutingEnabled: optional("OPENGENI_SLACK_WORKSPACE_ROUTING_ENABLED"),
     eventTriggersEnabled: optional("OPENGENI_EVENT_TRIGGERS_ENABLED"),
@@ -6835,7 +7278,6 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     contextReservedOutputTokens: optional("OPENGENI_CONTEXT_RESERVED_OUTPUT_TOKENS"),
     contextAutoCompactThresholdTokens: optional("OPENGENI_CONTEXT_AUTO_COMPACT_THRESHOLD_TOKENS"),
     modelToolOutputTruncationTokens: optional("OPENGENI_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS"),
-    earlierTurnToolOutput: optional("OPENGENI_EARLIER_TURN_TOOL_OUTPUT"),
     authRequired: optional("OPENGENI_AUTH_REQUIRED"),
     accessKey: optional("OPENGENI_ACCESS_KEY"),
     authAllowHealth: optional("OPENGENI_AUTH_ALLOW_HEALTH"),
@@ -7156,6 +7598,15 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     selfhostedNatsCalloutPassword: optional("OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD"),
     selfhostedNatsControlUser: optional("OPENGENI_SELFHOSTED_NATS_CONTROL_USER"),
     selfhostedNatsControlPassword: optional("OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD"),
+    selfhostedNatsCalloutXkeySeed: optional("OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED"),
+    natsApiUser: optional("OPENGENI_NATS_API_USER"),
+    natsApiPassword: optional("OPENGENI_NATS_API_PASSWORD"),
+    natsWorkerUser: optional("OPENGENI_NATS_WORKER_USER"),
+    natsWorkerPassword: optional("OPENGENI_NATS_WORKER_PASSWORD"),
+    selfhostedControlSigningKey: optional("OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY"),
+    selfhostedControlSignaturesEnforced: optional(
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED",
+    ),
     sandboxSelfhostedExecTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_EXEC_TIMEOUT_MS"),
     sandboxSelfhostedControlTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_CONTROL_TIMEOUT_MS"),
     sandboxLeaseReaperPeriodMs: optional("OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS"),
@@ -7342,6 +7793,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     gitCommitterName: optional("OPENGENI_GIT_COMMITTER_NAME"),
     gitCommitterEmail: optional("OPENGENI_GIT_COMMITTER_EMAIL"),
     githubAppManifestBaseUrl: optional("OPENGENI_GITHUB_APP_MANIFEST_BASE_URL"),
+    githubAppManifestSetupEnabled: optional("OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED"),
     githubAppManifestStateSecret: optional("OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET"),
     githubAppManifestStateSecretPrevious: optional(
       "OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS",
@@ -7361,6 +7813,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
     skillImportGithubToken: optional("OPENGENI_SKILL_IMPORT_GITHUB_TOKEN"),
+    publicSkillSourcesEnabled: optional("OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED"),
+    remoteImageFetchEnabled: optional("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED"),
     signupChallengeEnabled: optional("OPENGENI_SIGNUP_CHALLENGE_ENABLED"),
     signInChallengeEnabled: optional("OPENGENI_SIGN_IN_CHALLENGE_ENABLED"),
     signupChallengeSiteKey: optional("OPENGENI_SIGNUP_CHALLENGE_SITE_KEY"),
@@ -7400,9 +7854,16 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     managedAuthMicrosoftTenantId: optional("OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID"),
     entraSsoForAllOrganizations: optional("OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS"),
     allowedUserEmails:
-      source.OPENGENI_ALLOWED_USER_EMAILS === undefined
+      source.OPENGENI_ALLOWED_USER_EMAILS === undefined ||
+      (!source.OPENGENI_ALLOWED_USER_EMAILS.trim() &&
+        optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS") !== undefined)
         ? undefined
         : source.OPENGENI_ALLOWED_USER_EMAILS.split(",").map((email) => email.trim()),
+    allowedUserEmailDomains: optional("OPENGENI_ALLOWED_USER_EMAIL_DOMAINS")
+      ?.split(",")
+      .map((domain) => domain.trim())
+      .filter(Boolean),
+    managedAuthSignUpMicrosoftOnly: optional("OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY"),
     firstAccountSetupCode: optional("OPENGENI_FIRST_ACCOUNT_SETUP_CODE"),
     managedAuthSessionSetMode: optional("OPENGENI_MANAGED_AUTH_SESSION_SET_MODE"),
     adminPasskeyStepUp: optional("OPENGENI_ADMIN_PASSKEY_STEP_UP"),
@@ -7445,6 +7906,17 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sesEndpointUrl: optional("OPENGENI_SES_ENDPOINT_URL"),
     sesConfigurationSet: optional("OPENGENI_SES_CONFIGURATION_SET"),
     emailFrom: optional("OPENGENI_EMAIL_FROM"),
+    smtpHost: optional("OPENGENI_SMTP_HOST"),
+    smtpPort: optional("OPENGENI_SMTP_PORT"),
+    smtpTlsMode: optional("OPENGENI_SMTP_TLS_MODE"),
+    smtpAllowPlaintext: optional("OPENGENI_SMTP_ALLOW_PLAINTEXT"),
+    smtpTlsVerify: optional("OPENGENI_SMTP_TLS_VERIFY"),
+    smtpTlsCaCertificateBase64: optional("OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64"),
+    smtpUsername: optional("OPENGENI_SMTP_USERNAME"),
+    smtpPassword: optional("OPENGENI_SMTP_PASSWORD"),
+    smtpConnectTimeoutMs: optional("OPENGENI_SMTP_CONNECT_TIMEOUT_MS"),
+    smtpSocketTimeoutMs: optional("OPENGENI_SMTP_SOCKET_TIMEOUT_MS"),
+    smtpSendTimeoutMs: optional("OPENGENI_SMTP_SEND_TIMEOUT_MS"),
     stripeSecretKey: optional("OPENGENI_STRIPE_SECRET_KEY"),
     stripeAccountDeletionOtherModeSecretKey: optional(
       "OPENGENI_STRIPE_ACCOUNT_DELETION_OTHER_MODE_SECRET_KEY",
@@ -7464,6 +7936,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
   const parsed = SettingsSchema.parse(raw);
   const settings = {
     ...parsed,
+    // Listed domains restrict accounts like listed addresses do, so every
+    // "is the address list set" check also covers a domain-only list.
+    allowedUserEmails:
+      parsed.allowedUserEmails ?? (parsed.allowedUserEmailDomains === undefined ? undefined : []),
     deploymentSandboxBackend: parsed.sandboxBackend,
     sandboxIdleGraceMs:
       raw.sandboxIdleGraceMs === undefined && parsed.sandboxBackend === "modal"
@@ -10278,7 +10754,7 @@ function configuredCostForModel(
   if (credentialSource.kind === "workspace_connection") return "workspace";
   if (credentialSource.kind === "organization_connection") return "organization";
   if (credentialSource.kind === "connected_subscription") return "subscription";
-  return parseModelCostPolicyJson(settings.modelCostPolicyJson)[productModelId] ?? "credits";
+  return configuredModelCostPolicy(settings)[productModelId] ?? "credits";
 }
 
 function builtinCredentialSource(settings: Settings): CredentialSourceV1 {
@@ -11351,10 +11827,7 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
   ) {
     return false;
   }
-  return (
-    (parseModelCostPolicyJson(settings.modelCostPolicyJson)[canonicalModelId] ?? "credits") ===
-    "credits"
-  );
+  return (configuredModelCostPolicy(settings)[canonicalModelId] ?? "credits") === "credits";
 }
 
 function resolvedExecutionLimits(
@@ -14353,14 +14826,22 @@ export function findIntegrationsOauthClient(
   configured: Readonly<Record<string, IntegrationOAuthClientConfig>>,
   candidates: readonly string[],
 ): IntegrationOAuthClientConfig | null {
+  return findIntegrationsOauthClientEntry(configured, candidates)?.entry ?? null;
+}
+
+/** `findIntegrationsOauthClient`, with the configured key it matched. */
+export function findIntegrationsOauthClientEntry(
+  configured: Readonly<Record<string, IntegrationOAuthClientConfig>>,
+  candidates: readonly string[],
+): { key: string; entry: IntegrationOAuthClientConfig } | null {
   const normalize = (value: string) => value.replace(/\/+$/, "");
   for (const key of new Set(candidates.flatMap((candidate) => [candidate, normalize(candidate)]))) {
     const entry = configured[key];
-    if (entry) return entry;
+    if (entry) return { key, entry };
   }
   const normalizedCandidates = new Set(candidates.map(normalize));
   for (const [key, entry] of Object.entries(configured)) {
-    if (normalizedCandidates.has(normalize(key))) return entry;
+    if (normalizedCandidates.has(normalize(key))) return { key, entry };
   }
   return null;
 }
@@ -14866,6 +15347,25 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   interactionViewerOriginEntries(settings.interactionViewerOrigins);
   landingOriginEntries(settings.landingOrigins);
   validateSitesDomain(settings);
+  if (settings.managedEmailDelivery === "smtp") {
+    resolveSmtpDeliverySettings(settings);
+    if (settings.resendApiKey) {
+      throw new Error(
+        "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+      );
+    }
+  } else {
+    // A relay that is configured but not selected must never fall back to
+    // another provider without the operator noticing.
+    const stray = SMTP_DELIVERY_ENV_NAMES.find(
+      (name) => optionalEnvironmentValue(name, source) !== undefined,
+    );
+    if (stray) {
+      throw new Error(
+        `${stray} is set but OPENGENI_MANAGED_EMAIL_DELIVERY is ${settings.managedEmailDelivery}; set OPENGENI_MANAGED_EMAIL_DELIVERY=smtp to send through the SMTP relay, or unset the OPENGENI_SMTP_* settings`,
+      );
+    }
+  }
   if (
     settings.organizationUserSetupEmailTokenTransport === "query" &&
     !settings.organizationUserSetupQueryEdgeSanitizationConfirmed
@@ -15030,6 +15530,14 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
     throw new Error(
       "OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID needs either OPENGENI_MANAGED_AUTH_MICROSOFT_PRIVATE_KEY with OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT, or OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET (not both)",
     );
+  }
+  if (settings.managedAuthSignUpMicrosoftOnly && !microsoftConfigured) {
+    throw new Error(
+      "OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY needs Microsoft sign-in: set OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID and its client secret or certificate",
+    );
+  }
+  if (settings.allowedUserEmailDomains !== undefined && settings.allowedUserEmails === undefined) {
+    throw new Error("allowedUserEmailDomains needs allowedUserEmails (an empty list lists none)");
   }
   const managedSocialAuthConfigured = Boolean(
     settings.managedAuthGoogleClientId ||
@@ -15664,8 +16172,8 @@ export function validateModelCatalogSettings(
   settings: Settings,
   source: NodeJS.ProcessEnv = process.env,
 ): ConfiguredModel[] {
-  const costPolicy = parseModelCostPolicyJson(settings.modelCostPolicyJson);
-  const notes = parseModelNotesJson(settings.modelNotesJson);
+  const costPolicy = configuredModelCostPolicy(settings);
+  const notes = configuredModelNotes(settings);
   const registryProviders = parseModelProvidersJson(settings.modelProvidersJson);
   const builtinId = builtinProviderId(settings);
   // A Bedrock application profile chosen as a default or allowed model must
@@ -16000,6 +16508,8 @@ export interface NatsCalloutConfig {
   /** The responder's NATS login (an `auth_callout.auth_users` user). */
   user: string;
   password: string;
+  /** The responder's curve seed (`SX...`) when the server seals requests to it. */
+  xkeySeed?: string;
 }
 
 export function resolveNatsCalloutConfig(settings: Settings): NatsCalloutConfig | null {
@@ -16007,10 +16517,11 @@ export function resolveNatsCalloutConfig(settings: Settings): NatsCalloutConfig 
   const accountName = settings.selfhostedNatsCalloutAccountName?.trim() || "APP";
   const user = settings.selfhostedNatsCalloutUser?.trim();
   const password = settings.selfhostedNatsCalloutPassword?.trim();
+  const xkeySeed = settings.selfhostedNatsCalloutXkeySeed?.trim();
   if (!accountSeed || !user || !password) {
     return null;
   }
-  return { accountSeed, accountName, user, password };
+  return { accountSeed, accountName, user, password, ...(xkeySeed ? { xkeySeed } : {}) };
 }
 
 function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
@@ -16116,16 +16627,16 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
 }
 
 /**
- * The PRIVILEGED control-plane NATS login (api/worker). Present only when BOTH a
- * user and password are set; otherwise null and the bus connects anonymously (local
- * dev / a NATS without auth_callout). When the callout plane is on, this is the
- * static account user permitted to request exact generation-fenced agent RPC subjects.
+ * A static NATS login. Present only when BOTH a user and password are set;
+ * otherwise null and the connection is anonymous (local dev / a NATS without
+ * auth_callout).
  */
 export interface NatsControlPlaneAuth {
   user: string;
   password: string;
 }
 
+/** The shared login of releases before per-component users; see resolveNatsComponentAuth. */
 export function resolveNatsControlPlaneAuth(
   settings: Pick<Settings, "selfhostedNatsControlUser" | "selfhostedNatsControlPassword">,
 ): NatsControlPlaneAuth | null {
@@ -16135,6 +16646,72 @@ export function resolveNatsControlPlaneAuth(
     return null;
   }
   return { user, password };
+}
+
+function natsLogin(
+  user: string | undefined,
+  password: string | undefined,
+): NatsControlPlaneAuth | null {
+  const name = user?.trim();
+  const secret = password?.trim();
+  return name && secret ? { user: name, password: secret } : null;
+}
+
+/**
+ * The NATS login a component signs in with: its own user (limited to its own
+ * subjects, packages/events/src/nats-permissions.ts) when configured, otherwise
+ * the shared login of earlier releases, otherwise none (anonymous).
+ */
+export function resolveNatsComponentAuth(
+  settings: Pick<
+    Settings,
+    | "selfhostedNatsControlUser"
+    | "selfhostedNatsControlPassword"
+    | "natsApiUser"
+    | "natsApiPassword"
+    | "natsWorkerUser"
+    | "natsWorkerPassword"
+  >,
+  component: "api" | "worker",
+): NatsControlPlaneAuth | null {
+  const own =
+    component === "api"
+      ? natsLogin(settings.natsApiUser, settings.natsApiPassword)
+      : natsLogin(settings.natsWorkerUser, settings.natsWorkerPassword);
+  return own ?? resolveNatsControlPlaneAuth(settings);
+}
+
+/** The artifact outbox dispatcher's NATS login, with the same fallback. */
+export function resolveArtifactOutboxNatsAuth(
+  settings: Pick<
+    ArtifactOutboxSettings,
+    | "selfhostedNatsControlUser"
+    | "selfhostedNatsControlPassword"
+    | "natsArtifactOutboxUser"
+    | "natsArtifactOutboxPassword"
+  >,
+): NatsControlPlaneAuth | null {
+  return (
+    natsLogin(settings.natsArtifactOutboxUser, settings.natsArtifactOutboxPassword) ??
+    resolveNatsControlPlaneAuth(settings)
+  );
+}
+
+/**
+ * The Connected Machine control signing configuration: the PEM private key the
+ * API and workers sign with, and whether agents are handed its verification key.
+ */
+export function resolveControlSigning(
+  settings: Pick<Settings, "selfhostedControlSigningKey" | "selfhostedControlSignaturesEnforced">,
+): { privateKeyPem: string; enforced: boolean } | null {
+  const raw = settings.selfhostedControlSigningKey?.trim();
+  if (!raw) return null;
+  // Env files and secret stores often carry a PEM on one line with literal \n,
+  // or only its base64 body (shell-sourced .env files cannot hold spaces).
+  const privateKeyPem = raw.startsWith("-----BEGIN")
+    ? raw.replaceAll("\\n", "\n")
+    : `-----BEGIN PRIVATE KEY-----\n${raw}\n-----END PRIVATE KEY-----\n`;
+  return { privateKeyPem, enforced: settings.selfhostedControlSignaturesEnforced };
 }
 
 function splitCsv(raw: string): string[] {
@@ -16205,6 +16782,13 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
        * summary; its signature tells it apart from reasoning.
        */
       progressUpdates?: boolean;
+      /**
+       * The model accepts `role: "system"` messages inside `messages`
+       * (mid-conversation system messages). Others, and models without a
+       * profile, refuse them with HTTP 400 on every platform.
+       * https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages
+       */
+      conversationSystemMessages?: boolean;
     }>
   >
 > = Object.fromEntries([
@@ -16235,6 +16819,10 @@ const CLAUDE_NATIVE_MODEL_PROFILES: Readonly<
       ...(id === "claude-fable-5-2" || id === "claude-opus-5-5" || id === "claude-sonnet-5-5"
         ? { progressUpdates: true }
         : {}),
+      // Every model in this group except Sonnet 5 and Opus 4.7.
+      ...(id === "claude-sonnet-5" || id === "claude-opus-4-7"
+        ? {}
+        : { conversationSystemMessages: true }),
       ...(id === "claude-haiku-5-5"
         ? { autoCompactTokenLimit: 95_000 }
         : id === "claude-opus-5-5" || id === "claude-fable-5-2"

@@ -20,6 +20,8 @@ import type {
   CompleteRecordingChunksRequest,
   CompleteRecordingChunksResponse,
   CreateRecordingLiveSessionRequest,
+  CreateRecordingImageRequest,
+  CreateRecordingImageResponse,
   CreateRecordingPersonRequest,
   CreateRecordingRequest,
   UpcomingMeetingsResponse,
@@ -30,6 +32,7 @@ import type {
   FinalizeRecordingRequest,
   FinalizeRecordingResponse,
   ImportRecordingTranscriptRequest,
+  ListRecordingImagesResponse,
   ListRecordingModelsResponse,
   ListRecordingLiveSegmentsResponse,
   ListRecordingNotesResponse,
@@ -44,6 +47,11 @@ import type {
   RecordingCapturePurpose,
   RecordingClientTimings,
   RecordingCaptureSource,
+  RecordingImage,
+  RecordingImageContext,
+  RecordingImageMimeType,
+  RecordingImageResponse,
+  RecordingImageSource,
   RecordingTrackAudio,
   RecordingTranscriptPage,
   RecordingTranscriptionRequest,
@@ -589,6 +597,134 @@ export class OpenGeniRecordingsClient {
       request,
     );
   }
+
+  // Images pinned to a moment of a meeting. Reserve one to get a presigned PUT
+  // URL, upload its bytes, then confirm; addRecordingImage below does all three.
+
+  /**
+   * Reserve an image of a meeting. Sending the same `imageId` again returns
+   * the same image (with `upload.uploaded` once its bytes are stored).
+   */
+  async createRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    request: CreateRecordingImageRequest,
+  ): Promise<CreateRecordingImageResponse> {
+    return await this.client.requestJson<CreateRecordingImageResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images`,
+      request,
+    );
+  }
+
+  /** The image's bytes were PUT: show it in the meeting. */
+  async completeRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    imageId: string,
+  ): Promise<RecordingImage> {
+    const response = await this.client.requestJson<RecordingImageResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images/${encodeURIComponent(imageId)}/complete`,
+    );
+    return response.image;
+  }
+
+  /** The meeting's images, in the order they appear in the recording, with short-lived links. */
+  async listRecordingImages(
+    workspaceId: string,
+    recordingId: string,
+  ): Promise<ListRecordingImagesResponse> {
+    return await this.client.requestJson<ListRecordingImagesResponse>(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images`,
+    );
+  }
+
+  /** Remove an image from its meeting. Only the person who recorded it can. */
+  async deleteRecordingImage(
+    workspaceId: string,
+    recordingId: string,
+    imageId: string,
+  ): Promise<void> {
+    await this.client.requestJson<void>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/images/${encodeURIComponent(imageId)}`,
+      undefined,
+      {},
+      { responseType: "void" },
+    );
+  }
+}
+
+export type AddRecordingImageOptions = {
+  client: Pick<OpenGeniRecordingsClient, "createRecordingImage" | "completeRecordingImage">;
+  workspaceId: string;
+  recordingId: string;
+  /** A JPEG, PNG or WebP image. */
+  image: Blob;
+  /** Its type; the blob's own type by default. */
+  mimeType?: RecordingImageMimeType;
+  /** Where it belongs, in milliseconds of recorded time (paused time doesn't count). */
+  positionMilliseconds: number;
+  source: RecordingImageSource;
+  /** A new id by default. Keep it to retry the same image after a failure. */
+  imageId?: string;
+  capturedAt?: Date;
+  width?: number;
+  height?: number;
+  /** The window a screenshot shows: app, title, text and address. */
+  context?: RecordingImageContext;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+};
+
+/**
+ * Add an image to a meeting: reserve it, PUT its bytes straight to storage
+ * and confirm. Safe to call again with the same `imageId` after a failure.
+ */
+export async function addRecordingImage(
+  options: AddRecordingImageOptions,
+): Promise<RecordingImage> {
+  const mimeType = (options.mimeType ?? options.image.type) as RecordingImageMimeType;
+  const bytes = new Uint8Array(await options.image.arrayBuffer());
+  if (bytes.byteLength === 0) throw new TypeError("addRecordingImage needs an image.");
+  const imageId = options.imageId ?? crypto.randomUUID();
+  const reserved = await options.client.createRecordingImage(
+    options.workspaceId,
+    options.recordingId,
+    {
+      imageId,
+      positionMilliseconds: Math.max(0, Math.round(options.positionMilliseconds)),
+      capturedAt: (options.capturedAt ?? new Date()).toISOString(),
+      source: options.source,
+      mimeType,
+      byteLength: bytes.byteLength,
+      sha256: await sha256Hex(bytes),
+      ...(options.width ? { width: Math.round(options.width) } : {}),
+      ...(options.height ? { height: Math.round(options.height) } : {}),
+      ...(options.context ? { context: options.context } : {}),
+    },
+  );
+  if (!reserved.upload.uploaded && reserved.upload.url) {
+    const response = await (options.fetchImpl ?? fetch)(reserved.upload.url, {
+      method: "PUT",
+      headers: reserved.upload.headers,
+      body: bytes as unknown as BodyInit,
+      ...(options.signal ? { signal: options.signal } : {}),
+    });
+    if (!response.ok) {
+      throw new StorageUploadError(
+        `Storage refused an image upload (HTTP ${response.status}).`,
+        response.status,
+      );
+    }
+  }
+  return await options.client.completeRecordingImage(
+    options.workspaceId,
+    options.recordingId,
+    imageId,
+  );
 }
 
 /**
@@ -2197,6 +2333,8 @@ type TrackCapture = {
   silent?: true;
   /** Settles once the recorder stopped when its device went away has saved its last chunk. */
   stopped?: Promise<void>;
+  /** When its recorder last handed over audio, or started (performance.now()). */
+  lastDataAt?: number;
   /** What feeds the level meter and the live transcript from `stream`. */
   taps?: MediaStreamAudioSourceNode[];
   recorder: MediaRecorder;
@@ -2300,6 +2438,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
   let pausedAt: number | null = null;
   let pausedTotal = 0;
   let ticker: ReturnType<typeof setInterval> | null = null;
+  const timeslice = options.timesliceMilliseconds ?? DEFAULT_TIMESLICE_MILLISECONDS;
   const elapsed = () => Math.max(0, (pausedAt ?? performance.now()) - startedAt - pausedTotal);
   const onHidden = () => {
     if (globalThis.document?.visibilityState === "hidden") {
@@ -2550,16 +2689,54 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
 
   /** Save the capture's chunks in order, and notice when its device goes away. */
   const record = (capture: TrackCapture, recordingId: string) => {
-    capture.recorder.ondataavailable = (event) => {
+    const recorder = capture.recorder;
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) capture.lastDataAt = performance.now();
       // Chain writes so chunks of a track are stored in order.
       capture.writes = capture.writes
         .then(() => saveChunk(capture, event.data, recordingId))
         .catch((error: unknown) => fail("capture_failed", errorMessage(error)));
     };
+    // A recorder that fails stops for good while its device may still be
+    // there: the track is lost like one whose device went away.
+    recorder.addEventListener("error", () => {
+      if (capture.recorder !== recorder) return;
+      void lose(capture, recordingId, { letGo: capture.source === "microphone" });
+    });
     for (const track of capture.stream.getAudioTracks()) {
       track.addEventListener("ended", () => void lose(capture, recordingId), { once: true });
     }
-    capture.recorder.start(options.timesliceMilliseconds ?? 5_000);
+    capture.lastDataAt = performance.now();
+    recorder.start(timeslice);
+  };
+
+  /**
+   * A microphone recorder that hands over no audio for
+   * {@link STALLED_RECORDER_TIMESLICES} timeslices (of at least the default
+   * 5 seconds) has stopped capturing
+   * although nothing said so (no `ended`, no `error`). It is let go and opened
+   * again like a microphone that went away, and records on in the same track.
+   */
+  const watchRecorders = (recordingId: string) => {
+    // Without a timeslice a recorder hands over audio only when it stops.
+    if (snapshot.state !== "recording" || !(timeslice > 0)) return;
+    const now = performance.now();
+    // Short timeslices still get the default grace: a stall is long silence
+    // from the recorder, not one late chunk.
+    const stalledAfter =
+      Math.max(timeslice, DEFAULT_TIMESLICE_MILLISECONDS) * STALLED_RECORDER_TIMESLICES;
+    for (const capture of captures) {
+      if (
+        capture.source === "microphone" &&
+        capture.reopen &&
+        !capture.lost &&
+        capture.recorder.state === "recording" &&
+        capture.lastDataAt !== undefined &&
+        now - capture.lastDataAt > stalledAfter
+      ) {
+        void lose(capture, recordingId, { letGo: true });
+      }
+    }
   };
 
   /**
@@ -2580,10 +2757,27 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
     emit({ tracks: trackList() });
     const recorder = capture.recorder;
     if (recorder.state !== "inactive") {
-      // Its last chunk is saved before it reports stopped.
+      // Its last chunk is saved before it reports stopped. A stalled recorder
+      // may never report it: after a bound it is given up on, and anything it
+      // hands over later is dropped rather than saved out of order.
       capture.stopped = new Promise<void>((done) => {
-        recorder.addEventListener("stop", () => done(), { once: true });
-        recorder.stop();
+        const timer = setTimeout(() => {
+          recorder.ondataavailable = null;
+          done();
+        }, RECORDER_STOP_WAIT_MILLISECONDS);
+        recorder.addEventListener(
+          "stop",
+          () => {
+            clearTimeout(timer);
+            done();
+          },
+          { once: true },
+        );
+        try {
+          recorder.stop();
+        } catch {
+          // Already stopped by its failure; the bound settles it.
+        }
       });
       await capture.stopped;
     }
@@ -2784,6 +2978,7 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       }
       ticker = setInterval(() => {
         watchMicrophones(recordingId);
+        watchRecorders(recordingId);
         emit({ elapsedMilliseconds: elapsed() });
       }, 250);
       emit({ state: "recording", recordingId, tracks: trackList() });
@@ -2810,8 +3005,12 @@ export function createBrowserRecorder(options: RecorderOptions): Recorder {
       for (const capture of captures)
         if (capture.recorder.state === "paused") capture.recorder.resume();
       for (const capture of captures) capture.live?.setPaused(false);
-      // Silence is timed afresh from here: a pause isn't the microphone's silence.
-      for (const capture of captures) delete capture.listeningSince;
+      // Silence and stalls are timed afresh from here: a pause is neither.
+      const now = performance.now();
+      for (const capture of captures) {
+        delete capture.listeningSince;
+        capture.lastDataAt = now;
+      }
       emit({ state: "recording", pauseReason: null });
     },
 
@@ -2937,6 +3136,13 @@ function analyserLevel(analyser: AnalyserNode): number {
 /** How soon a microphone that went away is looked for again, doubling up to the most. */
 const MICROPHONE_RETRY_FIRST_MILLISECONDS = 500;
 const MICROPHONE_RETRY_MAX_MILLISECONDS = 8_000;
+
+/** How often a recorder cuts a chunk unless told otherwise. */
+const DEFAULT_TIMESLICE_MILLISECONDS = 5_000;
+/** A microphone recorder that hands over no audio for this many timeslices has stalled. */
+const STALLED_RECORDER_TIMESLICES = 6;
+/** How long a recorder that is let go may take to report that it stopped. */
+const RECORDER_STOP_WAIT_MILLISECONDS = 5_000;
 
 /** Wait until the devices change (one was plugged in) or `milliseconds` pass. */
 function deviceChangeOr(milliseconds: number): Promise<void> {

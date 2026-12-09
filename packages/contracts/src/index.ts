@@ -978,6 +978,8 @@ export const ErrorCode = /* @__PURE__ */ defineSchema(() =>
     "action_timeout",
     "tab_not_responding",
     "tab_crashed",
+    /** A person's own Chrome can't be reached now (HTTP 409): the profile is disconnected or its computer is offline. The person reconnects it; agents show them the Chrome setup card. */
+    "attached_browser_unavailable",
     /** EU-only refusal (HTTP 422): content from an EU-only workspace may only reach other EU-only workspaces, and EU-only inference refuses a model-backed feature with no EU route (details.code "region_restricted"). */
     "region_restricted",
     /** The resource or route no longer exists (HTTP 410). */
@@ -1641,8 +1643,9 @@ export const SESSION_ADMIN_ACCESS_TOOL_NAMES = SESSION_APP_ACTION_TOOL_NAMES;
 export const SESSION_ADMIN_ACCESS_TOOL_NAME_SET = SESSION_APP_ACTION_TOOL_NAME_SET;
 
 /**
- * Connector-wide tools are explicit-only except prepared bot sending. Ordinary
- * chats may select the bot's explicit channel without borrowing a personal
+ * Connector-wide tools are explicit-only except prepared bot sending and the
+ * channel and people lists it needs to choose a destination. Ordinary chats may
+ * select the bot's explicit channel or person without borrowing a personal
  * account; accepted turn/task policies and permission ceilings remain fixed.
  * The first-party MCP lists the selected bot tools only while the workspace has
  * a Slack bot available, and an attended bot send follows the person's own
@@ -1659,6 +1662,7 @@ export const DEFAULT_FIRST_PARTY_MCP_TOOLS = FIRST_PARTY_MCP_TOOL_NAMES.filter(
     !name.startsWith("reddit_") &&
     (!name.startsWith("slack_bot_") ||
       name === "slack_bot_list_channels" ||
+      name === "slack_bot_list_users" ||
       name === "slack_bot_prepare_message" ||
       name === "slack_bot_send_prepared_message") &&
     // Only chats started from Slack in an installation with Slack agents get these.
@@ -2522,6 +2526,19 @@ export const Workspace = /* @__PURE__ */ defineSchema(() =>
 );
 export type Workspace = z.infer<typeof Workspace>;
 
+/**
+ * One page of `GET /v1/workspaces?view=page`: the caller's workspaces, newest
+ * first. `nextCursor` is opaque; pass it back as `cursor` for the next page,
+ * and stop at null.
+ */
+export const WorkspaceListPage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    workspaces: z.array(Workspace),
+    nextCursor: z.string().min(1).nullable(),
+  }),
+);
+export type WorkspaceListPage = z.infer<typeof WorkspaceListPage>;
+
 export const WorkspaceTranscriptionTarget = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -2986,10 +3003,8 @@ export const CodexCompactionMode = /* @__PURE__ */ defineSchema(() =>
 export type CodexCompactionMode = z.infer<typeof CodexCompactionMode>;
 
 /**
- * What the model's copy of a chat keeps of earlier turns' tool output:
- * `keep` (the default) keeps every output; `clear` replaces larger outputs of
- * earlier turns with a note on how to read them again, at turn starts where
- * the prompt cache has likely expired. Stored history is never changed.
+ * @deprecated No longer has any effect: chats always keep every earlier
+ * turn's tool output. Still accepted so existing callers keep working.
  */
 export const EarlierTurnToolOutputMode = /* @__PURE__ */ defineSchema(() =>
   z.enum(["keep", "clear"]),
@@ -3641,9 +3656,9 @@ export const WorkspaceSettingsSchema = /* @__PURE__ */ defineSchema(() =>
       codexCompactionDefault: CodexCompactionMode.optional(),
       // Read leniently; each exact-model preference is resolved independently.
       modelCompactionThresholds: z.unknown().optional(),
-      // Earlier turns' tool output in the model's copy of a chat. Absent or
-      // null follows the deployment default (keep). Read leniently so a value
-      // a newer release wrote never fails the bag.
+      // Deprecated and ignored: chats always keep every earlier turn's tool
+      // output. A stored value is left as is and read leniently so it never
+      // fails the bag.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional().catch(undefined),
       // Whether agents may expose and invoke the built-in structured human-input
       // tool. Absent preserves the historical enabled behavior.
@@ -3776,8 +3791,8 @@ export function resolveWorkspaceCodexCompactionDefault(settings: unknown): Codex
 }
 
 /**
- * The workspace's choice for earlier turns' tool output, or `fallback` (the
- * deployment default) when unset, null or unreadable.
+ * @deprecated The `earlierTurnToolOutput` setting no longer has any effect;
+ * nothing reads it. Kept so existing imports keep compiling.
  */
 export function resolveWorkspaceEarlierTurnToolOutput(
   settings: unknown,
@@ -3890,7 +3905,7 @@ export const UpdateWorkspaceSettingsRequest = /* @__PURE__ */ defineSchema(() =>
       maxNestedAgentDepth: NestedAgentDepthValue.nullable().optional(),
       codexCompactionDefault: CodexCompactionMode.optional(),
       modelCompactionThresholds: WorkspaceModelCompactionThresholdsPatch.optional(),
-      // null returns the workspace to the deployment default.
+      // Deprecated: accepted (keep, clear or null) and stored, but ignored.
       earlierTurnToolOutput: EarlierTurnToolOutputMode.nullable().optional(),
       agentHumanInputEnabled: primitives.optionalBoolean,
       // null returns the workspace to the deployment default.
@@ -5262,6 +5277,9 @@ export async function verifyEnrollmentBearer(
 export const OPENGENI_BROWSER_EXTENSION_URL =
   "https://chromewebstore.google.com/detail/opengeni-browser/phpmmcbeelfkcinjfbbggegjdcdmnnch";
 
+/** The refusal code for a person's own Chrome that isn't connected now. */
+export const ATTACHED_BROWSER_UNAVAILABLE_CODE = "attached_browser_unavailable";
+
 /**
  * A tool refusal the person can fix themselves, such as a missing machine,
  * extension or permission. Every tool that hits one posts the same setup card
@@ -5286,10 +5304,10 @@ export type UserSetupBlocker = {
 
 export const USER_SETUP_BLOCKERS: readonly UserSetupBlocker[] = [
   {
-    code: "attached_browser_unavailable",
+    code: ATTACHED_BROWSER_UNAVAILABLE_CODE,
     capabilityId: "api:connected-machine",
     purpose: "chrome",
-    problem: "Their own Chrome isn't connected yet, so you can't use it.",
+    problem: "Their own Chrome isn't connected right now, so you can't use it.",
     rationale: "Connect your Chrome so the agent can use it.",
     nextStep: "connect their computer for agents, then add the browser extension to their Chrome",
   },
@@ -16233,6 +16251,18 @@ export const AvailableOpenGeniSlackBots = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type AvailableOpenGeniSlackBots = z.infer<typeof AvailableOpenGeniSlackBots>;
+/** "Create Slack app" for a self-hosted install's admins. `open` only while
+ * the deployment opted in and has no Slack app: `createUrl` opens Slack's
+ * create-from-manifest page with this deployment's manifest. */
+export const OpenGeniSlackAppSetup = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    open: primitives.boolean,
+    createUrl: z.string().url().nullable(),
+    manifest: z.string().nullable(),
+    missingSettings: z.array(z.string()),
+  }),
+);
+export type OpenGeniSlackAppSetup = z.infer<typeof OpenGeniSlackAppSetup>;
 export const UpdateOpenGeniSlackBotOrganizationAccess = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -18311,6 +18341,21 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
      */
     requiresActionSince: z.string().nullable().optional(),
     /**
+     * Only on rows of a list read with `scheduledRuns: "group"`: this row is
+     * the first, in the list's order, of `count` runs of its automation
+     * (chats the scheduler started for `metadata.scheduledTaskId`) that match
+     * the same filters and the caller's access, itself included. The others are not listed; read them
+     * with the `scheduledTaskId` filter. `truncated` makes `count` a lower
+     * bound (counting stops at 100). Omitted by older servers and on rows of
+     * no automation.
+     */
+    scheduledRuns: z
+      .object({
+        count: z.number().int().positive(),
+        truncated: z.literal(true).optional(),
+      })
+      .optional(),
+    /**
      * When the agent started waiting on a connection card (connect, reconnect
      * or more access) in this chat that is still open; null when none is.
      * While the session is idle it needs the person, as an approval does.
@@ -18422,6 +18467,8 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     sortBy: z.enum(["updatedAt", "createdAt", "name", "archivedAt"]).optional(),
     archiveStatus: z.enum(["active", "archived", "all"]).optional(),
     originSiteId: primitives.optionalUuid,
+    /** Receipt for the `scheduledTaskId` filter; older servers ignore the filter. */
+    scheduledTaskId: z.string().optional(),
     /**
      * Receipt for `siteConversations`. `include` lists Site conversations as
      * ordinary rows; `group` keeps them out of the rows and returns
@@ -18432,6 +18479,14 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     siteGroups: z.array(SiteConversationGroup).optional(),
     /** True when Site rows beyond the server bound were omitted. */
     siteGroupsTruncated: z.literal(true).optional(),
+    /**
+     * Receipt for `scheduledRuns: "group"`: runs of one automation that match
+     * the page's filters are one row (its first run in the page's order,
+     * placed by its own sort key, with `scheduledRuns` set), and the cursor
+     * pages by those rows. Absent: every run is its own row, as before (and
+     * from older servers).
+     */
+    scheduledRuns: z.literal("group").optional(),
     /** True when older matching pins were omitted from this bounded page. */
     pinnedTruncated: primitives.optionalBoolean,
     sessions: z.array(Session),
@@ -18495,6 +18550,7 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     archiveVersion: true,
     treeStats: true,
     requiresActionSince: true,
+    scheduledRuns: true,
     awaitingConnectionSince: true,
     admissionBlock: true,
     createdAt: true,
@@ -18502,6 +18558,11 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
   }).extend({
     displayTitle: primitives.string,
     renameSeed: primitives.string,
+    /**
+     * The automation named in `metadata.scheduledTaskId`. On a
+     * `scheduledRuns: "group"` page, set only for chats the scheduler started
+     * for that automation (its runs); null for any other chat.
+     */
     scheduledTaskId: primitives.nullableString,
     siteOrigin: z.object({ siteId: primitives.uuid, title: primitives.string }).nullable(),
     /**
@@ -22955,6 +23016,12 @@ export const GitHubAppInfo = /* @__PURE__ */ defineSchema(() =>
     appId: primitives.nullableString,
     clientId: primitives.nullableString,
     appSlug: primitives.nullableString,
+    /**
+     * What to write in a pull request or issue comment to mention the GitHub
+     * App ("@opengeni-ai"). GitHub neither suggests nor links an App's handle,
+     * so clients show it. Null without a configured App. Older servers omit it.
+     */
+    mentionHandle: primitives.nullableString.optional(),
     installUrl: primitives.nullableString,
     linkUrl: primitives.nullableString,
     installations: z.array(GitHubInstallationBinding),
@@ -23112,6 +23179,8 @@ export const ClientAuthConfig = /* @__PURE__ */ defineModelContractSchema(() =>
       signInChallengeRequired: primitives.boolean.optional(),
       /** Email sign-up for the first account needs the install's setup code; omitted means no. */
       setupCodeRequired: primitives.boolean.optional(),
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly: primitives.boolean.optional(),
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo: z
         .object({ publishableKey: z.string(), scriptUrl: z.string() })
@@ -23140,6 +23209,13 @@ export const MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE = "NEW_SIGNUPS_PAUSED" as cons
  * OAuth sign-up refusals redirect with `error=signup_email_not_allowed` instead.
  */
 export const MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE = "SIGNUP_EMAIL_NOT_ALLOWED" as const;
+
+/**
+ * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
+ * creates new accounts only with Microsoft sign-in refuses another sign-up
+ * method. OAuth sign-up refusals redirect with `error=signup_microsoft_only`.
+ */
+export const MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE = "SIGNUP_MICROSOFT_ONLY" as const;
 
 /**
  * Error code returned (HTTP 403, `{ code, message }`) when a deployment that
@@ -23558,6 +23634,10 @@ export const EnrollmentCredentialsResponse = /* @__PURE__ */ defineSchema(() =>
     natsAccountCreds: primitives.string,
     // The minisign public key the agent pins for self-update verification.
     updatePublicKey: primitives.string,
+    // Ed25519 keys (base64url, raw 32 bytes) control requests are signed with.
+    // When present, the agent refuses control requests without a valid
+    // signature from one of them. Absent while the deployment does not sign.
+    controlVerificationKeys: z.array(primitives.string).optional(),
     consentedWholeMachine: primitives.boolean,
     consentedScreenControl: primitives.boolean,
   }),
@@ -25018,6 +25098,15 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     browserExtension: z
       .object({ name: primitives.string, installUrl: z.string().url() })
       .optional(),
+    // Whether this deployment offers public Skill search and import
+    // (skills.sh and GitHub). False when the operator turned it off; absent
+    // on older servers: clients then treat it as available.
+    publicSkillSources: primitives.optionalBoolean,
+    // Whether the API fetches images from other hosts for the console (the
+    // image proxy and sidebar link icons). False when the operator turned it
+    // off: clients show their own fallback instead of asking. Absent on older
+    // servers: clients then treat it as available.
+    remoteImageFetch: primitives.optionalBoolean,
     defaultModel: primitives.string,
     // Legacy parsers require a nonempty list. If models is empty, this contains
     // only the explicitly unavailable legacyModelFallback hint, not admission.

@@ -180,6 +180,7 @@ impl CreateArgs {
         settings.keep_memory |= self.keep_memory;
         SandboxConfig {
             disk_mib: None,
+            scratch_disk: false,
             reach: Vec::new(),
             image: self.image,
             vcpus: self.vcpus,
