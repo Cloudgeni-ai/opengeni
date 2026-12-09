@@ -870,6 +870,19 @@ describe("1945-1947 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
+  test("a note its run posted again unchanged still counts as a repeat", async () => {
+    if (!client) return;
+    const owner = await person("repost-unchanged");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "status", title: "Deploys OK" });
+    // The run sends the same note again: the phone still shows exactly that.
+    await note(owner, first.chat.id, first.turnId, { key: "status", title: "Deploys OK" });
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "status", title: "Deploys OK" });
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploys OK"]);
+  });
+
   test("runs posting at the same time still leave one open note", async () => {
     if (!client) return;
     const owner = await person("concurrent");

@@ -92,6 +92,9 @@ DECLARE
   v_item record;
   v_repeat boolean;
   v_push boolean;
+  v_prior_title text;
+  v_prior_body text;
+  v_prior_alerted boolean;
   v_urgent boolean;
   v_snooze timestamptz;
   v_replaced integer;
@@ -504,6 +507,15 @@ BEGIN
       IF v_thread IS NOT NULL THEN
         PERFORM pg_advisory_xact_lock(hashtextextended(
           'inbox-thread:' || NEW.account_id::text || ':' || v_target || ':' || v_thread, 0));
+        -- What this key's note said, and whether the phone showed it, before
+        -- this post updates it in place (null when there is none).
+        SELECT item.title, item.body,
+            item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
+          INTO v_prior_title, v_prior_body, v_prior_alerted
+        FROM opengeni_private.inbox_items item
+        WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+          AND item.source_key = NEW.payload ->> 'key'
+          AND item.recipient_subject_id = v_target;
       END IF;
       v_new := opengeni_private.open_inbox_item_v1(
         NEW.account_id, NEW.workspace_id, NEW.session_id, v_target, 'notification',
@@ -700,9 +712,11 @@ BEGIN
       -- another replaces the thread's earlier notification on the phone.
       v_push := v_new AND NOT v_late AND NOT (v_repeat AND NOT v_urgent) AND v_snooze IS NULL;
       -- A thread's note that alerts, or silently repeats notes the phone
-      -- shows, is what the phone shows now; a later update in place moves
-      -- past it.
-      IF v_thread IS NOT NULL AND (v_push OR (v_new AND NOT v_late AND v_repeat)) THEN
+      -- shows, is what the phone shows now. An update in place moves past
+      -- it unless it leaves the title and message as the phone shows them.
+      IF v_thread IS NOT NULL AND (v_push OR (v_new AND NOT v_late AND v_repeat)
+          OR (NOT v_new AND coalesce(v_prior_alerted, false)
+            AND v_item.title = v_prior_title AND v_item.body = v_prior_body)) THEN
         UPDATE opengeni_private.inbox_items item
         SET thread_alerted_version = item.content_version
         WHERE item.id = v_item.id;
