@@ -48,6 +48,7 @@ mod config;
 mod disk;
 mod disk_meter;
 mod fetch;
+mod grow;
 mod handle;
 mod holds;
 mod link;
@@ -348,6 +349,12 @@ enum Command {
         id: Id,
         reply: Reply<()>,
     },
+    /// See [`crate::protocol::Request::GrowDisk`].
+    GrowDisk {
+        id: Id,
+        disk_mib: u32,
+        reply: Reply<()>,
+    },
     /// See [`crate::protocol::Request::Capture`]: copies the disk of the
     /// saved sandbox to `into`, answering its length.
     Capture {
@@ -560,6 +567,12 @@ enum Event<V> {
         config: SandboxConfig,
         reply: Reply<()>,
         claimed: Box<ready::Claimed<V>>,
+    },
+    /// The lengthening of `id`'s disk where it is ended (see [`grow`]).
+    DiskGrown {
+        id: Id,
+        result: Result<(), HostError>,
+        reply: Reply<()>,
     },
 }
 
@@ -896,6 +909,9 @@ pub struct HostAgent<E: Engine, S: Store> {
     hand_off_unwakeable: Duration,
     /// Restarts under way, with who waits for each (see [`restart`]).
     restarting: restart::Restarts,
+    /// Sandboxes whose disk is being made longer where they are: steps
+    /// wait for that (see [`grow`]).
+    growing: HashSet<SandboxId>,
     /// Adopts that wait for an earlier ownership's copy to go.
     then_adopt: owners::Adopts,
     guest_ports: Arc<[GuestPort]>,
@@ -1041,6 +1057,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             ready: ready::Ready::new(ready),
             handing_off: HashMap::new(),
             restarting: HashMap::new(),
+            growing: HashSet::new(),
             then_adopt: HashMap::new(),
             pager: config.pager,
             core,

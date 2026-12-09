@@ -2250,6 +2250,11 @@ const SettingsSchema = z.object({
   // length. Its host books the whole length while it runs, and a disk at rest
   // holds only what its files use. The control service accepts up to 1 TiB.
   computeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // The longest a compute sandbox's disk grows to on demand, in MiB. A
+  // running sandbox whose agent reports less than 2 GiB free has its disk made
+  // 8 GiB longer where it runs, up to this. 0 turns growth off. New sandboxes
+  // still start with the disk above.
+  computeDiskGrowthMaxMib: z.coerce.number().int().min(0).max(1_048_576).default(32_768),
   // The agent gateway's public WebSocket URL (wss://). Compute hosts dial it,
   // and it is the exact audience of their host tokens and sandbox tickets, so
   // it must equal the URL the control service is configured with for Opengeni's team.
@@ -7608,6 +7613,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     computeMemoryRequestMib: optional("OPENGENI_COMPUTE_MEMORY_REQUEST_MIB"),
     computeCpuRequestMillis: optional("OPENGENI_COMPUTE_CPU_REQUEST_MILLIS"),
     computeDiskMib: optional("OPENGENI_COMPUTE_DISK_MIB"),
+    computeDiskGrowthMaxMib: optional("OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB"),
     computeLinkUrl: optional("OPENGENI_COMPUTE_LINK_URL"),
     computeAgentReadyTimeoutMs: optional("OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS"),
     sandboxOwnershipEnabled: optional("OPENGENI_SANDBOX_OWNERSHIP_ENABLED"),

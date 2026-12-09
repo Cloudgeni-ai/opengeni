@@ -52,6 +52,7 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 reply,
             } => self.copy_claimed(*record, *claimed, reply),
             Event::OwnerTaken { id, result, reply } => self.owner_taken(id, result, reply),
+            Event::DiskGrown { id, result, reply } => self.disk_grown(id, result, reply),
             Event::StepDone {
                 id,
                 op,
@@ -312,7 +313,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             Action::Destroy { sandbox } => {
                 if let Some(slot) = self.slots.get_mut(&sandbox) {
                     slot.destroy = true;
-                    if slot.op.is_none() && !self.tearing_down.contains_key(&sandbox) {
+                    if slot.op.is_none()
+                        && !self.tearing_down.contains_key(&sandbox)
+                        && !self.growing.contains(&sandbox)
+                    {
                         self.destroy_now(Id(sandbox));
                     }
                 }
@@ -559,9 +563,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             before,
         });
         self.stats[step.index()].started += 1;
-        if self.tearing_down.contains_key(&id.0) {
-            // A dead VM's teardown still owns this sandbox's jail; the step
-            // starts once it is done.
+        if self.tearing_down.contains_key(&id.0) || self.growing.contains(&id.0) {
+            // A dead VM's teardown still owns this sandbox's jail, or its
+            // disk is being made longer; the step starts once that is done.
             slot.deferred = Some(step);
             return;
         }
