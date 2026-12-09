@@ -883,6 +883,8 @@ export function NativeInboxList({
                   borderRadius: 10,
                   backgroundColor: c["surface-3"],
                   opacity: keyboardMenu === item.id ? 1 : 0,
+                  // Unfocused, a tap there opens the row as before.
+                  pointerEvents: keyboardMenu === item.id ? "auto" : "none",
                 }}
               >
                 <Icon name="ellipsis" size={16} color={c.fg} />
