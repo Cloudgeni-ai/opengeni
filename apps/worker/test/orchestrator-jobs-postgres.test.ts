@@ -647,10 +647,16 @@ describe("job engine on PostgreSQL", () => {
     const monitorIntervalSeconds = 30;
     const schema = orchestratorJobsSchema(shared!.schema);
     const workflowId = unique("recording-transcript");
-    const dead = createOrchestratorPgBoss({ db: client!.db, dbSchema: shared!.schema, role: "api" });
+    const dead = createOrchestratorPgBoss({
+      db: client!.db,
+      dbSchema: shared!.schema,
+      role: "api",
+    });
     await dead.start();
-    const { OrchestratorJobs } = await import("@opengeni/orchestrator/jobs");
-    await new OrchestratorJobs(dead, client!.db, { dbSchema: shared!.schema }).startWorkflow({
+    await new OrchestratorJobs(dead, client!.db, {
+      dbSchema: shared!.schema,
+      workflows: ORCHESTRATOR_WORKFLOWS,
+    }).startWorkflow({
       workflowType: "recordingTranscriptWorkflow",
       workflowId,
       input: {
