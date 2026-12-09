@@ -921,7 +921,7 @@ does not consume those updates, but a successful checkpoint supplies newer
 finished-turn truth so the existing pending batch can run next. Every reader
 of runnable work applies the same hold: work peek, claim, pre-claim failure,
 goal materialization, final idle settlement, the workflow-wake delivery ACK and
-the child-result wake repair. Held-only input therefore neither keeps a wake
+the session-work reconciler. Held-only input therefore neither keeps a wake
 revision open (the dispatcher would otherwise re-signal a closed workflow
 forever) nor wakes a session, while a sender's new message after the failure
 always wakes it. A further compaction failure starts a new hold at its own

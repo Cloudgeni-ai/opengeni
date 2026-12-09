@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { Database } from "@opengeni/db";
 import { repairMissedSessionWorkflowWakes } from "../src/activities/parent-wake";
 
-test("each failed quiescence repair row logs its error class and SQLSTATE only", async () => {
+test("each failed session-work reconciliation row logs its error class and SQLSTATE only", async () => {
   const logs: Array<{ message: string; attributes: Record<string, unknown> }> = [];
   const observability = {
     error: (message: string, attributes: Record<string, unknown> = {}) =>
@@ -12,13 +12,7 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
     { db: {} as Database, observability: observability as never, settings: {} as never },
     100,
     {
-      repairPendingChildTerminalResultWakes: async () => ({
-        examined: 0,
-        registered: 0,
-        failed: 0,
-        cursor: null,
-      }),
-      repairMissingQuiescenceReceiptWakes: async () => ({
+      reconcileSessionWork: async () => ({
         examined: 3,
         registered: 1,
         stopped: 0,
@@ -33,15 +27,15 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
   );
   expect(logs).toEqual([
     {
-      message: "Missing quiescence-receipt wake repair failed",
+      message: "Session work reconciliation failed",
       attributes: { examined: 3, registered: 1, failed: 2 },
     },
     {
-      message: "Missing quiescence-receipt wake repair row failed",
+      message: "Session work reconciliation row failed",
       attributes: { errorName: "DrizzleQueryError", sqlState: "40P01", sqlStateClass: "40" },
     },
     {
-      message: "Missing quiescence-receipt wake repair row failed",
+      message: "Session work reconciliation row failed",
       attributes: { errorName: "TypeError", sqlState: null, sqlStateClass: null },
     },
   ]);

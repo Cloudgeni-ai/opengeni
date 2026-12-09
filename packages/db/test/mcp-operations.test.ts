@@ -22,13 +22,13 @@ import {
   initializeSessionStartAtomically,
   withRlsContext,
   applySessionTurnSettlement,
-  enqueueSessionTurn,
   appendSessionEvents,
   ensureExternalIdentity,
   grantWorkspaceAccess,
   createWorkspace,
   createScheduledTask,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { createScheduledTaskActivities } from "../../../apps/worker/src/activities/scheduled-tasks";
 import type { ActivityServices } from "../../../apps/worker/src/activities/types";
 import { assertRuntimeDatabasePosture } from "../src/runtime-posture";
@@ -397,7 +397,7 @@ async function successor(scope: Scope, principal: string): Promise<Scope> {
   const [trigger] = await appendSessionEvents(client.db, scope.workspaceId, scope.sessionId, [
     { type: "user.message", payload: { text: "read" } },
   ]);
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: scope.accountId,
     workspaceId: scope.workspaceId,
     sessionId: scope.sessionId,

@@ -8,6 +8,7 @@ import { t } from "../../lib/console-text";
 import { appViewerKey } from "../../lib/viewer-key";
 import { useSessionListHintRefresh } from "../../lib/use-session-list-hint-refresh";
 import { useSiteOpenedListener } from "../../lib/site-opened";
+import { useSessionOpenPrefetch } from "../../lib/session-open-prefetch";
 import { SessionShellSlotsContext } from "./session-shell-slots";
 import { publishSiteSidebarBridge } from "../../lib/site-sidebar-bridge";
 import { useOpenGeni } from "../../../session-context";
@@ -6005,6 +6006,13 @@ function SessionRow(props: {
   const focusEvents = useUiEventTarget("window");
   const creator = useResolvedCreator(props.session.workspaceId, railRowCreator(props.session));
   const jumpKey = usePinnedJumpKey(props.session.id, props.depth, rail.isMobile);
+  // Resting on the row reads the chat ahead, so it opens with its content.
+  const openPrefetch = useSessionOpenPrefetch(
+    context.client,
+    rail.workspaceId,
+    props.session.id,
+    !props.active && !props.nestedInSiteId,
+  );
   const pinnedParentTitles = useContext(PinnedParentTitles);
   const parentTitle =
     props.depth === 0 ? (pinnedParentTitles?.get(props.session.id) ?? null) : null;
@@ -6174,6 +6182,7 @@ function SessionRow(props: {
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData(SESSION_DRAG_TYPE, props.session.id);
                 }}
+                {...openPrefetch}
                 data-session-index={props.index}
                 data-session-focus
                 data-session-row={props.session.id}

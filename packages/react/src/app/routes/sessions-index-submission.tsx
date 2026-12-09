@@ -13,6 +13,12 @@ export type CreatedSessionRouteAuthority = Readonly<{
   sessionId: string;
   /** Null once draft settlement is durable; navigation may still need retrying. */
   settleDraft: (() => Promise<boolean>) | null;
+  /**
+   * True when nothing on this page changed since Send, so settling the draft
+   * has nothing here to keep: the chat opens first and the draft settles
+   * behind it.
+   */
+  settlesAfterOpening?: (() => boolean) | undefined;
 }>;
 
 type CreatedSessionRouteAttempt = Readonly<{
@@ -22,6 +28,7 @@ type CreatedSessionRouteAttempt = Readonly<{
    * must not discard the durable authority of the already-created session.
    */
   settleDraft: () => Promise<boolean>;
+  settlesAfterOpening?: (() => boolean) | undefined;
 }>;
 
 export type RunNewSessionRouteSubmissionOptions = {
@@ -38,6 +45,8 @@ export type RunNewSessionRouteSubmissionOptions = {
  * exact ID until navigation succeeds. Draft settlement remains attached to that
  * authority until it is durable; a later retry must settle, then navigate to the
  * same session rather than issuing another create with a fresh idempotency key.
+ * When nothing on the page changed since Send, the chat opens first and the
+ * draft settles behind it, so opening never waits on that read.
  */
 export async function runNewSessionRouteSubmission(
   options: RunNewSessionRouteSubmissionOptions,
@@ -48,6 +57,16 @@ export async function runNewSessionRouteSubmission(
     if (!created) return false;
     authority = created;
     options.onAuthorityChange(authority);
+  }
+
+  if (authority.settleDraft && authority.settlesAfterOpening?.()) {
+    const settleDraft = authority.settleDraft;
+    await options.navigate(authority.sessionId);
+    options.onAuthorityChange(null);
+    // The server already consumed the draft with the create. This only brings
+    // the page's own copy in step; the next visit reads the saved draft.
+    void settleDraft().catch(() => false);
+    return true;
   }
 
   if (authority.settleDraft) {

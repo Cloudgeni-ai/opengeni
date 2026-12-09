@@ -13,7 +13,6 @@ import {
   createSession,
   completeSelfServiceOrganizationSetup,
   ensureWorkspaceByExternalIdentity,
-  enqueueSessionTurn,
   failOrganizationRetentionDeletion,
   finalizeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
@@ -25,6 +24,7 @@ import {
   withRlsContext,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import {
   getCanonicalHumanIdentityProjection,
   synchronizeCanonicalHumanLoginBindings,
@@ -270,7 +270,7 @@ test("cookie and native preview; admission is idempotent, revokes all sessions a
     latencyMode: "standard",
     sandboxBackend: "none",
   });
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: person.organizationId,
     workspaceId: workspace.id,
     sessionId: serviceSession.id,

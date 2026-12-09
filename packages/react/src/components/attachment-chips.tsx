@@ -56,6 +56,7 @@ export function storedFileAttachment(
     status: "ready",
     file,
     ...(file.appShot ? { appShot: file.appShot } : {}),
+    ...(file.pastedText ? { pastedText: file.pastedText } : {}),
   };
 }
 

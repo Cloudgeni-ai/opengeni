@@ -5,6 +5,7 @@ import {
   type CommitSummary,
   type GitHub,
   type PullFile,
+  type RunSummary,
 } from "./github";
 import { MIGRATIONS_DIR } from "../migration-ordinals";
 import {
@@ -38,6 +39,7 @@ import {
   takenNumbers,
   type Action,
   type Batch,
+  type BatchRun,
   type Manifest,
   type Member,
   type NumberedFile,
@@ -287,7 +289,14 @@ async function observe(ctx: Context): Promise<Observation> {
       tip: branch.sha,
       manifest,
       createdAt: commit.date,
-      runs: (await withFailedJobs(ctx, await gh.runs(branch.name, branch.sha))).map((summary) =>
+      runs: (
+        await withFailedJobs(
+          ctx,
+          await Promise.all(
+            (await gh.runs(branch.name, branch.sha)).map((summary) => stuckRun(ctx, now, summary)),
+          ),
+        )
+      ).map((summary) =>
         ctx.unretryable.has(summary.id) ? { ...summary, final: true as const } : summary,
       ),
     };
@@ -318,6 +327,44 @@ async function parentLanded(gh: GitHub, manifest: Manifest, mainSha: string): Pr
     sha = commit.parents[0];
   }
   return sha === manifest.base;
+}
+
+/**
+ * A batch run GitHub has left queued without a single job for longer than a
+ * run takes to start. GitHub sometimes accepts a rerun and then never starts
+ * it: the run reads as queued forever, still showing the attempt before it,
+ * and refuses both cancelling ("not yet queued") and running again ("already
+ * running"). Waiting for it would hold the queue for good. When the attempt
+ * before it finished, that attempt's result is the run's last word and GitHub
+ * will not run it again, so it counts as final, as for a refused retry. When
+ * the run never ran at all, it is marked as never started and the batch is
+ * built again. A run that has jobs is only waiting for a runner and is left
+ * alone, however long it waits, as is one waiting for its concurrency group
+ * ("pending").
+ */
+async function stuckRun(ctx: Context, now: number, summary: RunSummary): Promise<BatchRun> {
+  if (
+    summary.status !== "queued" ||
+    summary.updatedAt === undefined ||
+    now - summary.updatedAt <= ctx.settings.startTimeoutMs
+  )
+    return summary;
+  try {
+    if ((await ctx.gh.jobCount(summary.id)) > 0) return summary;
+    const last = await ctx.gh.runAttempt(summary.id, summary.attempt);
+    if (last.status !== "completed") {
+      ctx.log(`GitHub never started ${summary.url}; building its batch again`);
+      return { ...summary, neverStarted: true };
+    }
+    ctx.log(
+      `GitHub never started the retry of ${summary.url}, so the ${last.conclusion ?? "unknown"} result of attempt ${summary.attempt} is final`,
+    );
+    const finished = { ...summary, status: "completed", conclusion: last.conclusion };
+    return failedRun(finished) ? { ...finished, final: true } : finished;
+  } catch (error) {
+    ctx.log(`Could not tell whether GitHub will start ${summary.url}: ${String(error)}`);
+    return summary;
+  }
 }
 
 /**

@@ -13,14 +13,14 @@ import {
   type RecordingTranscriptSegment,
   type RecordingTranscriptionModel,
   type RecordingTranscriptVersion,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/recordings";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
 import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
 
 /** Whether a version is a transcript imported as text: the meeting has no audio. */
-export { recordingTranscriptImported } from "@opengeni/contracts";
+export { recordingTranscriptImported } from "@opengeni/contracts/recordings";
 
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
@@ -348,6 +348,8 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "speaker_models_unavailable":
+      return msg("meetings.recordings.errorSpeakerModelsUnavailable");
     case "superseded":
       return msg("meetings.recordings.errorSuperseded");
     default:

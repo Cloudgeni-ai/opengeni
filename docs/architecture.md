@@ -640,10 +640,10 @@ at the database boundary, including SQL lifecycle writers. Nonterminal approval,
 recovery and capacity waits retain them; later turns use paired canonical history,
 not a terminal turn's control snapshots.
 
-The wake reaper repairs already-pending authentic terminal results for idle
-goalless parents through bounded identity-only discovery and scoped, fenced
-queue/wake registration. It never replays child work; see
-[durable inputs](durable-agent-inputs.md).
+One session-work reconciler repairs lost wakes for every session that has work
+by one definition (`sessionHasWork`), through bounded identity-only discovery
+and scoped, fenced wake registration. It never replays child work; see
+[run lifecycle](run-lifecycle.md).
 
 [Archived imports](../packages/core/src/application/archived-session-imports.ts)
 use server-only `@opengeni/sdk/session-history-import` for idempotent

@@ -26,3 +26,34 @@ spec:
   ingress: []
   {{- end }}
 {{- end }}
+{{- $speakerModelsEgress := .Values.worker.control.speakerModelsEgress | default dict }}
+{{- $speakerModelsArtifact := default "" (index .Values.config "OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT") | trim }}
+{{- if and .Values.networkPolicy.enabled .Values.networkPolicy.egress.enabled .Values.worker.enabled $speakerModelsEgress.enabled $speakerModelsEgress.cidrs (ne $speakerModelsArtifact "none") }}
+---
+# Control workers without baked speaker models fetch them from the registry
+# (worker.control.speakerModelsEgress). Egress rules of all policies that
+# select a pod add up, so this only adds HTTPS to these addresses.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "opengeni.fullname" . }}-worker-control-speaker-models
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker-control
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "opengeni.selectorLabels" . | nindent 6 }}
+      opengeni.ai/worker-role: control
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        {{- range $speakerModelsEgress.cidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 443
+{{- end }}

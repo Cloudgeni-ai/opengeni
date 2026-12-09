@@ -24,6 +24,7 @@ import type { TimelineItem, TurnStepsItem } from "../timeline/types";
 import type { EmbeddedSessionClientLike } from "../client";
 import { normalizeError } from "../lib/error-message";
 import { joinSessionDetailRead, sessionDetailReadMark } from "../lib/session-detail-read";
+import { releaseAfter, SESSION_OPEN_PREFETCH_TTL_MS } from "../lib/session-detail-read";
 import {
   DEFAULT_TRANSIENT_READ_RETRY,
   transientReadRetryStep,
@@ -952,6 +953,8 @@ export function useSessionEvents(
       return "joined";
     };
 
+    // Only this effect's first window may take one read ahead of the open.
+    let firstWindow = true;
     // Replace the browser window with the newest conversation window. The
     // previous window stays on screen until the replacement is installed.
     const loadLatestWindow = async (scope: RejoinScope = effectScope): Promise<boolean> => {
@@ -959,17 +962,18 @@ export function useSessionEvents(
       // window, revealed at the bottom in a few hundred ms. Deeper history
       // loads only when the reader scrolls up (the sentinel drives
       // loadOlder); a turn's steps load when the reader opens it.
-      const window = await loadEventWindow(t, client, workspaceId, sessionId, {
-        before: Number.MAX_SAFE_INTEGER,
-        pageSize: SESSION_FIRST_WINDOW_PAGE_SIZE,
-        targetGroups: Number.POSITIVE_INFINITY,
-        maxFetches: INITIAL_FETCH_CAP,
-        boundaryPageCap: BOUNDARY_PAGE_CAP,
-        boundaryPageSize: SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE,
-        signal: scope.signal,
-        ...(scope.progress ? { progress: scope.progress } : {}),
-        filter: CONVERSATION_FILTER,
-      });
+      // A window read ahead of this open (a pointer resting on the chat's
+      // link) is taken once instead; the live stream then replays anything
+      // written since it was read, from its newest sequence.
+      const ahead = firstWindow ? takePrefetchedLatestWindow(client, workspaceId, sessionId) : null;
+      firstWindow = false;
+      const window =
+        (ahead ? await ahead.catch(() => null) : null) ??
+        (await loadEventWindow(t, client, workspaceId, sessionId, {
+          ...LATEST_WINDOW_OPTIONS,
+          signal: scope.signal,
+          ...(scope.progress ? { progress: scope.progress } : {}),
+        }));
       if (!scope.isCurrent()) {
         return false;
       }
@@ -2770,6 +2774,98 @@ const COMPAT_EXCLUDED_TYPES: ReadonlySet<string> = new Set(
 );
 /** History reads of the conversation (see {@link readConversationPage}). */
 const CONVERSATION_FILTER: HistoryFilter = "conversation";
+
+/** The newest conversation window an open reads first. */
+const LATEST_WINDOW_OPTIONS = {
+  before: Number.MAX_SAFE_INTEGER,
+  pageSize: SESSION_FIRST_WINDOW_PAGE_SIZE,
+  targetGroups: Number.POSITIVE_INFINITY,
+  maxFetches: INITIAL_FETCH_CAP,
+  boundaryPageCap: BOUNDARY_PAGE_CAP,
+  boundaryPageSize: SESSION_FIRST_WINDOW_BOUNDARY_PAGE_SIZE,
+  filter: CONVERSATION_FILTER,
+} as const;
+
+// Newest conversation windows read ahead of an open, per client object, taken
+// once by the open within SESSION_OPEN_PREFETCH_TTL_MS. A failed read is not kept.
+const SESSION_OPEN_PREFETCH_LIMIT = 8;
+const prefetchedWindows = new WeakMap<
+  object,
+  Map<string, { at: number; promise: Promise<LoadedEventWindow> }>
+>();
+// When each conversation's open last read its first window, per client
+// object: a read ahead that arrives after the open has nothing left to do.
+const openedWindows = new WeakMap<object, Map<string, number>>();
+
+/**
+ * Read the conversation's newest window now, for an open that may follow (a
+ * pointer resting on the chat's link). The open's first window load takes it
+ * instead of reading the same rows again. Held in memory for a few seconds.
+ * `signal` cancels a read nobody needs any more; the open then reads its own.
+ */
+export function prefetchLatestSessionWindow(
+  t: OpenGeniText,
+  client: EmbeddedSessionClientLike<ChatClient>,
+  workspaceId: string,
+  sessionId: string,
+  options: { signal?: AbortSignal | undefined } = {},
+): void {
+  if (options.signal?.aborted) return;
+  const now = Date.now();
+  let scoped = prefetchedWindows.get(client);
+  if (!scoped) {
+    scoped = new Map();
+    prefetchedWindows.set(client, scoped);
+  }
+  for (const [key, entry] of scoped) {
+    if (now - entry.at > SESSION_OPEN_PREFETCH_TTL_MS) scoped.delete(key);
+  }
+  const key = `${workspaceId}\u0000${sessionId}`;
+  const opened = openedWindows.get(client)?.get(key);
+  if (scoped.has(key) || (opened !== undefined && now - opened <= SESSION_OPEN_PREFETCH_TTL_MS)) {
+    return;
+  }
+  const promise = loadEventWindow(t, client, workspaceId, sessionId, {
+    ...LATEST_WINDOW_OPTIONS,
+    ...(options.signal ? { signal: options.signal } : {}),
+  });
+  const entry = { at: now, promise };
+  scoped.set(key, entry);
+  const forget = () => {
+    if (scoped.get(key) === entry) scoped.delete(key);
+  };
+  promise.catch(forget);
+  // Released when it expires, not only when the next read ahead sweeps.
+  releaseAfter(SESSION_OPEN_PREFETCH_TTL_MS, forget);
+  while (scoped.size > SESSION_OPEN_PREFETCH_LIMIT) {
+    const oldest = scoped.keys().next().value;
+    if (oldest === undefined) break;
+    scoped.delete(oldest);
+  }
+}
+
+function takePrefetchedLatestWindow(
+  client: object,
+  workspaceId: string,
+  sessionId: string,
+): Promise<LoadedEventWindow> | null {
+  const now = Date.now();
+  const key = `${workspaceId}\u0000${sessionId}`;
+  let opened = openedWindows.get(client);
+  if (!opened) {
+    opened = new Map();
+    openedWindows.set(client, opened);
+  }
+  for (const [openedKey, at] of opened) {
+    if (now - at > SESSION_OPEN_PREFETCH_TTL_MS) opened.delete(openedKey);
+  }
+  opened.set(key, now);
+  const scoped = prefetchedWindows.get(client);
+  const entry = scoped?.get(key);
+  if (!scoped || !entry) return null;
+  scoped.delete(key);
+  return now - entry.at <= SESSION_OPEN_PREFETCH_TTL_MS ? entry.promise : null;
+}
 // One opened page of a turn's steps, newest first. Inside the server's
 // single-query interactive page so opening a turn is one indexed read.
 export const SESSION_TURN_STEP_PAGE_SIZE = 200;

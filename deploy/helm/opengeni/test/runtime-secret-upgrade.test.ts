@@ -142,14 +142,25 @@ export function requiredSecretKeys(stdout: string): string[] {
   return [...found].sort();
 }
 
-/** A previous release's client Deployment, rolled out, from before any of this release's annotations. */
-function previousRelease(name: string) {
+/**
+ * A previous release's client Deployment, rolled out: from before any of this
+ * release's annotations, or `marked` by a chart that stamped
+ * nats-least-privilege on every client without checking any key.
+ */
+function previousRelease(name: string, marked = false) {
+  const annotations = marked
+    ? { "opengeni.ai/nats-component-users": "true", "opengeni.ai/nats-least-privilege": "true" }
+    : {};
   return {
     metadata: { name: `t-opengeni-${name}`, generation: 3 },
-    spec: { template: { metadata: { annotations: {} } } },
+    spec: { template: { metadata: { annotations } } },
     status: { observedGeneration: 3, replicas: 2, updatedReplicas: 2, availableReplicas: 2 },
   };
 }
+
+// Profiles that charts before nats-control-keys could mark least privilege
+// without any of its keys: they checked the keys only for the chart's own NATS.
+const MARKED_WITHOUT_KEYS = new Set(["external-nats"]);
 
 export async function checkUpgrade(chart: string = CHART) {
   const problems: string[] = [];
@@ -161,16 +172,24 @@ export async function checkUpgrade(chart: string = CHART) {
         ...keys.map((key) => `${secret}:${key}`),
       ]),
     );
-    const workloads = ["api", "worker-control", "worker-turns", "artifact-outbox-dispatcher"].map(
-      previousRelease,
-    );
-    for (const live of [{ workloads }, { workloads: [] }]) {
+    const clients = ["api", "worker-control", "worker-turns", "artifact-outbox-dispatcher"];
+    const lives = [
+      { label: "previous pods running", workloads: clients.map((name) => previousRelease(name)) },
+      { label: "no live client Deployments", workloads: [] },
+    ];
+    if (MARKED_WITHOUT_KEYS.has(profile)) {
+      lives.push({
+        label: "previous pods marked least privilege without its keys",
+        workloads: clients.map((name) => previousRelease(name, true)),
+      });
+    }
+    for (const { label: state, workloads } of lives) {
       const { stdout, stderr, exitCode } = await helmTemplate(
         [...args, "--is-upgrade"],
-        { ...live, secrets: before },
+        { workloads, secrets: before },
         chart,
       );
-      const label = `${profile}, ${live.workloads.length ? "previous pods running" : "no live client Deployments"}`;
+      const label = `${profile}, ${state}`;
       if (exitCode !== 0) {
         problems.push(`${label}: upgrade fails: ${stderr.trim()}`);
         continue;

@@ -16,6 +16,23 @@ function repositoryIdentityBlock(context: AgentPromptContext): string | null {
   const personal = identities.some((repository) => repository.identity === "personal");
   if (!personal) return null;
   const app = identities.some((repository) => repository.identity === "app");
+  if (context.resources.connectedMachine && !context.resources.managedSandbox) {
+    return blocks(
+      "GitHub identity per repository on this machine:",
+      bullets(
+        ...identities.map(
+          (repository) =>
+            `\`${repository.path}\`: git over this https remote (or its .git spelling) acts as the person${repository.login ? ` (@${repository.login})` : ""}, through Your GitHub.`,
+        ),
+      ),
+      sentences(
+        'So that commits to these repositories appear under the person\'s name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): `git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...` (in PowerShell, `$env:OPENGENI_PERSONAL_GIT_NAME` and `$env:OPENGENI_PERSONAL_GIT_EMAIL`). Don\'t write it to a clone\'s config, which other worktrees of that clone share.',
+        "Before pushing one, check that `git remote get-url --push --all <remote>` for the remote you push to shows only `/v1/git/personal/` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity.",
+        "Other remotes use the machine's own Git credentials.",
+        "For pull requests, reviews and other GitHub API work on these repositories, use the github_personal__* tools; gh and raw GitHub API calls on this machine use its own login, not the person's.",
+      ),
+    );
+  }
   return blocks(
     "GitHub identity per mounted repository:",
     bullets(

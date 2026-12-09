@@ -9617,6 +9617,7 @@ export class OpenGeniClient {
             sizeBytes,
             ...(sha256 ? { sha256 } : {}),
             ...(input.appShot ? { appShot: input.appShot } : {}),
+            ...(input.pastedText ? { pastedText: input.pastedText } : {}),
           },
           { signal },
         ),

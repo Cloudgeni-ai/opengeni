@@ -172,13 +172,20 @@ describe("compute alerts", () => {
     const bookingMetrics = new Set([
       "compute_fleet_host_disk_free_bytes",
       "compute_fleet_host_disk_booking_headroom_bytes",
-      "compute_fleet_host_disk_reclaimable_bytes",
     ]);
     expect(
       [...rules].filter(([, rule]) =>
         selectedMetrics(rule.expr).some((metric) => bookingMetrics.has(metric)),
       ),
     ).toEqual([]);
+    // Reclaimable disk counts only toward the physical-space alert.
+    expect(
+      [...rules]
+        .filter(([, rule]) =>
+          selectedMetrics(rule.expr).includes("compute_fleet_host_disk_reclaimable_bytes"),
+        )
+        .map(([name]) => name),
+    ).toEqual(["OpenGeniComputeHostDiskLow"]);
     expect(rules.has("OpenGeniComputeNoCapacity")).toBe(true);
     expect(rules.has("OpenGeniComputeHostAlarm")).toBe(true);
     expect(rules.has("OpenGeniComputeSandboxesUnhealthy")).toBe(true);
@@ -217,15 +224,47 @@ describe("compute alerts", () => {
     }
   }, 60_000);
 
-  test("fire on what they describe, for this release's hosts only", async () => {
+  // Hosts keep idle copies, unused templates and cached images as cache and
+  // free them when a booking runs short (ADR 30), so a disk full of cache is
+  // not low. DiskLow judges available plus reclaimable against 10%, with a
+  // 3% floor on available alone (under the hosts' default 5% reserve) for
+  // relief that does not keep up. Its value is available plus reclaimable.
+  test("disk low counts what the host frees on its own, with a floor on raw space", async () => {
     const groups = await render([...enabled, hostsTo]);
-    await evaluate(groups, [
-      ...[
-        { name: "low filesystem space", available: 5, fires: true },
-        { name: "zero filesystem space is real", available: 0, fires: true },
-        { name: "booked disk with ample physical space", available: 70, fires: false },
-        { name: "older host has unknown filesystem space", available: null, fires: false },
-      ].map(({ name, available, fires }) => ({
+    const cases: {
+      name: string;
+      available: number | null;
+      reclaimable: number | null;
+      fires: number | null;
+    }[] = [
+      { name: "low raw space, much reclaimable", available: 5, reclaimable: 60, fires: null },
+      { name: "low raw space, little reclaimable", available: 5, reclaimable: 3, fires: 0.08 },
+      {
+        name: "low raw space, no reclaimable reported",
+        available: 5,
+        reclaimable: null,
+        fires: 0.05,
+      },
+      {
+        name: "raw space under the floor despite reclaimable",
+        available: 2,
+        reclaimable: 80,
+        fires: 0.82,
+      },
+      { name: "zero raw space is real", available: 0, reclaimable: 0, fires: 0 },
+      { name: "exactly at both thresholds", available: 3, reclaimable: 7, fires: null },
+      { name: "healthy", available: 70, reclaimable: 10, fires: null },
+      { name: "healthy, no reclaimable reported", available: 70, reclaimable: null, fires: null },
+      {
+        name: "older host has unknown filesystem space",
+        available: null,
+        reclaimable: 0,
+        fires: null,
+      },
+    ];
+    await evaluate(
+      groups,
+      cases.map(({ name, available, reclaimable, fires }) => ({
         name,
         series: [
           { series: `compute_fleet_host_disk_bytes{${own},host_name="h1"}`, values: "100x60" },
@@ -233,9 +272,14 @@ describe("compute alerts", () => {
             series: `compute_fleet_host_disk_booking_headroom_bytes{${own},host_name="h1"}`,
             values: "0x60",
           },
+          // Another release's readings of the same host name never count.
           {
             series: `compute_fleet_host_disk_available_bytes{${other},host_name="h1"}`,
             values: "0x60",
+          },
+          {
+            series: `compute_fleet_host_disk_reclaimable_bytes{${other},host_name="h1"}`,
+            values: "100000x60",
           },
           { series: `compute_fleet_host_disk_bytes{${other},host_name="h1"}`, values: "100000x60" },
           ...(available === null
@@ -246,11 +290,25 @@ describe("compute alerts", () => {
                   values: `${available}x60`,
                 },
               ]),
+          ...(reclaimable === null
+            ? []
+            : [
+                {
+                  series: `compute_fleet_host_disk_reclaimable_bytes{${own},host_name="h1"}`,
+                  values: `${reclaimable}x60`,
+                },
+              ]),
         ],
         alert: "OpenGeniComputeHostDiskLow",
         at: "20m",
-        fires: fires ? [{ labels: { host_name: "h1" }, value: available! / 100 }] : [],
+        fires: fires === null ? [] : [{ labels: { host_name: "h1" }, value: fires }],
       })),
+    );
+  }, 60_000);
+
+  test("fire on what they describe, for this release's hosts only", async () => {
+    const groups = await render([...enabled, hostsTo]);
+    await evaluate(groups, [
       {
         name: "control down",
         series: [

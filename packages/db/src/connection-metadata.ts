@@ -13,7 +13,7 @@ import {
 import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
 import * as schema from "./schema";
-import type { ConnectedModelListPricing } from "./schema";
+import type { ConnectedModelAzureDeployment, ConnectedModelListPricing } from "./schema";
 
 /** Server-owned verification facts; public schemas expose them read-only and nullable. */
 export type ConnectionMetadataWithVerification = ConnectionMetadata & {
@@ -43,6 +43,7 @@ export const connectionMetadataColumns = {
   label: schema.connections.label,
   priceBasisModelId: schema.connections.priceBasisModelId,
   listPricing: schema.connections.listPricing,
+  priceBasisAzureDeployment: schema.connections.priceBasisAzureDeployment,
   createdBySubjectId: schema.connections.createdBySubjectId,
   updatedBySubjectId: schema.connections.updatedBySubjectId,
   createdAt: schema.connections.createdAt,
@@ -178,9 +179,15 @@ export async function getProviderConnectionHomeWorkspace(
 export function connectionListPrice(row: {
   priceBasisModelId?: string | null;
   listPricing?: ConnectedModelListPricing | null;
+  priceBasisAzureDeployment?: ConnectedModelAzureDeployment | null;
 }): ConnectedModelListPrice | null {
   if (row.listPricing) return { basis: "custom", pricing: row.listPricing };
-  if (row.priceBasisModelId) return { basis: "model", modelId: row.priceBasisModelId };
+  if (row.priceBasisModelId)
+    return {
+      basis: "model",
+      modelId: row.priceBasisModelId,
+      ...(row.priceBasisAzureDeployment ? { azureDeployment: row.priceBasisAzureDeployment } : {}),
+    };
   return null;
 }
 
@@ -206,6 +213,7 @@ export function mapConnectionMetadata(row: {
   label?: string | null;
   priceBasisModelId?: string | null;
   listPricing?: ConnectedModelListPricing | null;
+  priceBasisAzureDeployment?: ConnectedModelAzureDeployment | null;
   createdBySubjectId: string | null;
   updatedBySubjectId: string | null;
   createdAt: Date;
