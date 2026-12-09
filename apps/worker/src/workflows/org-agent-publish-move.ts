@@ -1,4 +1,5 @@
 import { proxyActivities, sleep } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import type {
   OrgAgentPublishMoveCursor,
@@ -15,15 +16,7 @@ const moveActivity = proxyActivities<
     typeof activities,
     "beginOrgAgentPublishMove" | "moveOrgAgentChatsBatch" | "finishOrgAgentPublishMove"
   >
->({
-  startToCloseTimeout: "10 minutes",
-  retry: {
-    initialInterval: "5 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "2 minutes",
-    maximumAttempts: 10,
-  },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.orgAgentPublishMove);
 
 /**
  * A publish that moves running chats (started by the API with the publish

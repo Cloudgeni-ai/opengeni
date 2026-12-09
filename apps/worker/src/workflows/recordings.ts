@@ -7,6 +7,7 @@ import {
   sleep,
   TimeoutFailure,
 } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import type { BrowserRecordingVideoInput } from "../activities/browser-recordings";
 
@@ -66,21 +67,13 @@ export function browserRecordingVideoWorkflowId(recordingId: string): string {
  * the activity enforces by failing the version as timed_out, so a long
  * meeting isn't cut off and started over every two hours.
  */
-const transcriptActivity = proxyActivities<Pick<typeof activities, "transcribeRecordingVersion">>({
-  startToCloseTimeout: "12 hours",
-  heartbeatTimeout: "3 minutes",
-  retry: {
-    initialInterval: "30 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "15 minutes",
-    maximumAttempts: 6,
-  },
-});
+const transcriptActivity = proxyActivities<Pick<typeof activities, "transcribeRecordingVersion">>(
+  WORKFLOW_ACTIVITY_OPTIONS.transcribeRecordingVersion,
+);
 
-const settleActivity = proxyActivities<Pick<typeof activities, "failRecordingTranscript">>({
-  startToCloseTimeout: "1 minute",
-  retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
-});
+const settleActivity = proxyActivities<Pick<typeof activities, "failRecordingTranscript">>(
+  WORKFLOW_ACTIVITY_OPTIONS.failRecordingTranscript,
+);
 
 /**
  * Starting a summary chat takes seconds (choosing its model may ask Codex
@@ -88,72 +81,34 @@ const settleActivity = proxyActivities<Pick<typeof activities, "failRecordingTra
  */
 const importedSummaryActivity = proxyActivities<
   Pick<typeof activities, "summarizeImportedRecording">
->({
-  startToCloseTimeout: "5 minutes",
-  heartbeatTimeout: "2 minutes",
-  retry: {
-    initialInterval: "10 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "5 minutes",
-    maximumAttempts: 5,
-  },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.summarizeImportedRecording);
 
 const deletionActivity = proxyActivities<
   Pick<
     typeof activities,
     "deleteRecordingMedia" | "expireDictation" | "archiveDeletedMeetingSummaries"
   >
->({
-  startToCloseTimeout: "10 minutes",
-  heartbeatTimeout: "2 minutes",
-  retry: {
-    initialInterval: "30 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "1 hour",
-    maximumAttempts: 50,
-  },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.recordingMedia);
 
-const stopChatActivity = proxyActivities<Pick<typeof activities, "stopArchivedSessionWork">>({
-  startToCloseTimeout: "2 minutes",
-  retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "2 minutes" },
-});
+const stopChatActivity = proxyActivities<Pick<typeof activities, "stopArchivedSessionWork">>(
+  WORKFLOW_ACTIVITY_OPTIONS.stopArchivedSessionWork,
+);
 
 /**
  * A scan goes through a few minutes of new audio: seconds of CPU. Missing
  * one only leaves more for the final transcript, so it isn't retried long.
  */
-const speakerScanActivity = proxyActivities<Pick<typeof activities, "scanRecordingSpeakers">>({
-  startToCloseTimeout: "20 minutes",
-  heartbeatTimeout: "2 minutes",
-  retry: {
-    initialInterval: "30 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "5 minutes",
-    maximumAttempts: 3,
-  },
-});
+const speakerScanActivity = proxyActivities<Pick<typeof activities, "scanRecordingSpeakers">>(
+  WORKFLOW_ACTIVITY_OPTIONS.scanRecordingSpeakers,
+);
 
 /** Encoding an hour of mostly still pages takes seconds; a long busy one, minutes. */
 const browserVideoActivity = proxyActivities<
   Pick<typeof activities, "createBrowserRecordingFromBundle" | "encodeBrowserRecordingVideo">
->({
-  startToCloseTimeout: "30 minutes",
-  heartbeatTimeout: "10 minutes",
-  retry: {
-    initialInterval: "10 seconds",
-    backoffCoefficient: 2,
-    maximumInterval: "5 minutes",
-    maximumAttempts: 6,
-  },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.browserRecordingVideo);
 
 const browserVideoSettleActivity = proxyActivities<Pick<typeof activities, "failBrowserRecording">>(
-  {
-    startToCloseTimeout: "1 minute",
-    retry: { initialInterval: "5 seconds", backoffCoefficient: 2, maximumInterval: "5 minutes" },
-  },
+  WORKFLOW_ACTIVITY_OPTIONS.failBrowserRecording,
 );
 
 function failureCode(error: unknown): string {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { SESSION_WORKFLOW_WAKE_DISPATCHER_PERIOD_MS } from "@opengeni/core";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import {
   FILE_UPLOAD_REAPER_PERIOD_MS,
   KNOWLEDGE_INDEXING_PERIOD_MS,
@@ -96,16 +97,19 @@ function durationMs(value: string): number | undefined {
 
 type ProxyTimeouts = { name: string; lostWorkerDetectionMs: number | undefined };
 
-/** The options object literal passed to the proxyActivities call at `from`. */
-function optionsLiteral(text: string, from: number): string {
-  const open = text.indexOf("{", text.indexOf(">(", from));
+/** The argument text of the proxyActivities call at `from`. */
+function optionsArgument(text: string, from: number): string {
+  const open = text.indexOf(">(", from) + 1;
   let depth = 0;
   for (let index = open; index < text.length; index++) {
-    if (text[index] === "{") depth++;
-    if (text[index] === "}" && --depth === 0) return text.slice(open, index + 1);
+    if (text[index] === "(") depth++;
+    if (text[index] === ")" && --depth === 0) return text.slice(open, index + 1);
   }
   throw new Error("unterminated proxyActivities options");
 }
+
+const detectionMs = (options: { heartbeatTimeout?: number; startToCloseTimeout: number }) =>
+  options.heartbeatTimeout ?? options.startToCloseTimeout;
 
 function activityProxies(file: string): ProxyTimeouts[] {
   const text = source(file);
@@ -113,13 +117,20 @@ function activityProxies(file: string): ProxyTimeouts[] {
   const pattern = /(?:const (\w+) =|function (\w+)\([^)]*\)\s*\{\s*return)\s*proxyActivities</g;
   for (const match of text.matchAll(pattern)) {
     const name = match[1] ?? match[2] ?? "";
-    const options = optionsLiteral(text, match.index);
+    const options = optionsArgument(text, match.index);
+    // Shared options (both engines use them): the slowest any branch picks.
+    const shared = [...options.matchAll(/WORKFLOW_ACTIVITY_OPTIONS\.(\w+)/g)].map((ref) =>
+      detectionMs(WORKFLOW_ACTIVITY_OPTIONS[ref[1] as keyof typeof WORKFLOW_ACTIVITY_OPTIONS]),
+    );
     const option = (key: string) => new RegExp(`${key}:\\s*([^,\\n]+),`).exec(options)?.[1];
     const heartbeat = option("heartbeatTimeout");
     const startToClose = option("startToCloseTimeout");
     proxies.push({
       name,
-      lostWorkerDetectionMs: durationMs((heartbeat ?? startToClose ?? "").trim()),
+      lostWorkerDetectionMs:
+        shared.length > 0
+          ? Math.max(...shared)
+          : durationMs((heartbeat ?? startToClose ?? "").trim()),
     });
   }
   if (proxies.length === 0) throw new Error(`no activity proxies parsed in ${file}`);

@@ -5,24 +5,16 @@ import {
   proxyActivities,
   setHandler,
 } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 
-const wakeActivity = proxyActivities<Pick<typeof activities, "dispatchSessionWorkflowWakes">>({
-  startToCloseTimeout: "5 minutes",
-  heartbeatTimeout: "15 seconds",
-  retry: { initialInterval: "1 second", maximumInterval: "30 seconds" },
-});
+const wakeActivity = proxyActivities<Pick<typeof activities, "dispatchSessionWorkflowWakes">>(
+  WORKFLOW_ACTIVITY_OPTIONS.dispatchSessionWorkflowWakes,
+);
 
 const maintenanceActivity = proxyActivities<
   Pick<typeof activities, "maintainSessionWorkflowWakes">
->({
-  startToCloseTimeout: "5 minutes",
-  // Heartbeats per pause timer and per title fanout delivery: a lost worker's
-  // attempt is retried within a minute instead of holding the fixed-id
-  // maintenance execution, and with it every cadence tick, for five minutes.
-  heartbeatTimeout: "1 minute",
-  retry: { initialInterval: "1 second", maximumInterval: "30 seconds" },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.maintainSessionWorkflowWakes);
 
 export async function sessionWorkflowWakeMaintenanceWorkflow() {
   await maintenanceActivity.maintainSessionWorkflowWakes();

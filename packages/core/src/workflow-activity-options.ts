@@ -1,0 +1,244 @@
+/**
+ * Temporal activity options of the background workflows the Postgres
+ * orchestrator also runs as jobs (docs/postgres-orchestrator.md §2.3), by
+ * step name. Both engines read these: the Temporal workflows in
+ * apps/worker/src/workflows pass them to proxyActivities, and
+ * ORCHESTRATOR_STEP_POLICIES (orchestrator-workflows.ts) converts them to
+ * pg-boss units, so one edit changes both. Pure data, in milliseconds: the
+ * Temporal workflow bundle imports this file.
+ */
+
+const SECOND = 1_000;
+const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
+
+/** The activity options both engines support (Temporal's backoff coefficient is always 2). */
+export type WorkflowActivityOptions = {
+  readonly startToCloseTimeout: number;
+  readonly heartbeatTimeout?: number;
+  readonly retry?: {
+    readonly initialInterval?: number;
+    readonly backoffCoefficient?: 2;
+    readonly maximumInterval?: number;
+    readonly maximumAttempts?: number;
+  };
+};
+
+// The sandbox reaper's timing contract (apps/worker/src/sandbox-reaper-contract.ts re-exports it).
+export const SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
+export const SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS = 5 * MINUTE;
+export const SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS = 65 * MINUTE;
+export const SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS = 20 * SECOND;
+
+const once = { maximumAttempts: 1 } as const;
+const shortBackoff = {
+  initialInterval: SECOND,
+  backoffCoefficient: 2,
+  maximumInterval: 30 * SECOND,
+} as const;
+const recordingSettle = {
+  startToCloseTimeout: MINUTE,
+  retry: { initialInterval: 5 * SECOND, backoffCoefficient: 2, maximumInterval: 5 * MINUTE },
+} as const;
+const sandboxSweep = (
+  startToCloseTimeout: number,
+  maximumAttempts?: number,
+): WorkflowActivityOptions => ({
+  startToCloseTimeout,
+  heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
+  retry: maximumAttempts === undefined ? shortBackoff : { ...shortBackoff, maximumAttempts },
+});
+
+export const WORKFLOW_ACTIVITY_OPTIONS = {
+  // document-index.ts (workflows/activities.ts documentActivity)
+  indexDocument: { startToCloseTimeout: 30 * MINUTE, retry: once },
+  // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
+  // worker does not hold the fixed-id execution, and every cadence tick, for
+  // five minutes.
+  indexKnowledge: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  // account-deletion.ts
+  advanceAccountDeletion: {
+    startToCloseTimeout: 90 * SECOND,
+    retry: { initialInterval: 10 * SECOND, maximumInterval: 5 * MINUTE },
+  },
+  // site-auth-maintenance.ts (heartbeats as indexKnowledge does)
+  maintainSiteAuth: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  // session-storage.ts; archiving keeps its own soft budget below its bound.
+  maintainSessionStorage: {
+    startToCloseTimeout: 15 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: once,
+  },
+  archiveIdleSessions: { startToCloseTimeout: 60 * MINUTE, heartbeatTimeout: MINUTE, retry: once },
+  // session-title.ts (turn queue)
+  reconcileSessionTitle: {
+    startToCloseTimeout: MINUTE,
+    retry: { maximumAttempts: 3, initialInterval: SECOND, maximumInterval: 10 * SECOND },
+  },
+  // transient-object-deletion.ts
+  deleteTransientObjects: {
+    startToCloseTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: HOUR,
+      maximumAttempts: 50,
+    },
+  },
+  // rig-verification.ts
+  verifyRig: { startToCloseTimeout: 15 * MINUTE, heartbeatTimeout: 10 * SECOND, retry: once },
+  // video-generation.ts (workflows/activities.ts, turn queue)
+  reconcileVideoGeneration: {
+    startToCloseTimeout: 20 * MINUTE,
+    retry: { ...shortBackoff, maximumAttempts: 3 },
+  },
+  // file-upload-reaper.ts: each sweep is one attempt of at most five minutes
+  fileUploadSweep: { startToCloseTimeout: 5 * MINUTE, retry: once },
+  // browser-deadline-checkpoint.ts
+  listDueBrowserCheckpoints: { startToCloseTimeout: 5 * MINUTE, heartbeatTimeout: 20 * SECOND },
+  checkpointBrowserBeforeDeadline: {
+    startToCloseTimeout: 25 * MINUTE,
+    heartbeatTimeout: 20 * SECOND,
+    retry: { initialInterval: SECOND, maximumInterval: 30 * SECOND },
+  },
+  // workflow-wake.ts; maintenance heartbeats per pause timer and per title
+  // fanout delivery, so a lost worker's attempt is retried within a minute.
+  dispatchSessionWorkflowWakes: {
+    startToCloseTimeout: 5 * MINUTE,
+    heartbeatTimeout: 15 * SECOND,
+    retry: { initialInterval: SECOND, maximumInterval: 30 * SECOND },
+  },
+  maintainSessionWorkflowWakes: {
+    startToCloseTimeout: 5 * MINUTE,
+    heartbeatTimeout: MINUTE,
+    retry: { initialInterval: SECOND, maximumInterval: 30 * SECOND },
+  },
+  // scheduled-tasks.ts (workflows/activities.ts). Pacing is best effort: a
+  // timeout just starts the run now. One occurrence's dispatch is bounded;
+  // the next occurrence re-evaluates. The failure receipt retries until
+  // Postgres is back and never re-dispatches.
+  reserveScheduledTaskStartSlot: {
+    startToCloseTimeout: 10 * SECOND,
+    retry: { initialInterval: SECOND, maximumAttempts: 2 },
+  },
+  dispatchScheduledTaskRun: {
+    startToCloseTimeout: 2 * MINUTE,
+    retry: { ...shortBackoff, maximumAttempts: 5 },
+  },
+  recordScheduledTaskDispatchFailure: { startToCloseTimeout: 2 * MINUTE },
+  // session-archive-request.ts and recordings.ts. Cancelled work takes a
+  // moment to settle; after about two hours the maintenance pass, which
+  // stores archived chats first, takes over. A failed restore leaves the chat
+  // stored; the maintenance pass also finishes a restore given up on.
+  stopArchivedSessionWork: {
+    startToCloseTimeout: 2 * MINUTE,
+    retry: { initialInterval: 5 * SECOND, backoffCoefficient: 2, maximumInterval: 2 * MINUTE },
+  },
+  storeArchivedSession: {
+    startToCloseTimeout: 30 * MINUTE,
+    retry: {
+      initialInterval: 15 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: 30,
+    },
+  },
+  restoreArchivedSessions: {
+    startToCloseTimeout: 30 * MINUTE,
+    retry: {
+      initialInterval: 15 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: 20,
+    },
+  },
+  // org-agent-publish-move.ts
+  orgAgentPublishMove: {
+    startToCloseTimeout: 10 * MINUTE,
+    retry: {
+      initialInterval: 5 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 2 * MINUTE,
+      maximumAttempts: 10,
+    },
+  },
+  // recordings.ts. Starting a summary chat takes seconds and is keyed by the
+  // version, so a retry never starts a second. A speaker scan is seconds of
+  // CPU and missing one only leaves more for the final transcript. Encoding
+  // an hour of mostly still pages takes seconds; a long busy one, minutes.
+  transcribeRecordingVersion: {
+    startToCloseTimeout: 12 * HOUR,
+    heartbeatTimeout: 3 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 15 * MINUTE,
+      maximumAttempts: 6,
+    },
+  },
+  failRecordingTranscript: recordingSettle,
+  recordingMedia: {
+    startToCloseTimeout: 10 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: HOUR,
+      maximumAttempts: 50,
+    },
+  },
+  summarizeImportedRecording: {
+    startToCloseTimeout: 5 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 10 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: 5,
+    },
+  },
+  scanRecordingSpeakers: {
+    startToCloseTimeout: 20 * MINUTE,
+    heartbeatTimeout: 2 * MINUTE,
+    retry: {
+      initialInterval: 30 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: 3,
+    },
+  },
+  browserRecordingVideo: {
+    startToCloseTimeout: 30 * MINUTE,
+    heartbeatTimeout: 10 * MINUTE,
+    retry: {
+      initialInterval: 10 * SECOND,
+      backoffCoefficient: 2,
+      maximumInterval: 5 * MINUTE,
+      maximumAttempts: 6,
+    },
+  },
+  failBrowserRecording: recordingSettle,
+  // sandbox-reaper.ts (each also on the lifecycle task queue). Inventory is
+  // the admission edge for every per-box child, so a crash must not consume
+  // the only scheduled sweep. Maintenance is ancillary: one attempt, the next
+  // tick retries. The idle-checkpoint inventory and checkpoints are bounded
+  // so the fixed-id sweep closes. Each drain retry is a new exact capture
+  // attempt under one operation. The legacy reaper keeps its exact
+  // pre-refactor ScheduleActivity command.
+  prepareSandboxLeaseSweep: sandboxSweep(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS),
+  drainSandboxLeaseFast: sandboxSweep(SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS),
+  drainSandboxLeaseExtended: sandboxSweep(SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS),
+  maintainSandboxLeaseSweep: {
+    startToCloseTimeout: SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS,
+    heartbeatTimeout: SANDBOX_REAPER_ACTIVITY_HEARTBEAT_TIMEOUT_MS,
+    retry: once,
+  },
+  listIdleSandboxCheckpoints: sandboxSweep(SANDBOX_REAPER_SCAN_ACTIVITY_TIMEOUT_MS, 3),
+  checkpointIdleSandboxLeaseFast: sandboxSweep(SANDBOX_DRAIN_FAST_ACTIVITY_TIMEOUT_MS, 3),
+  checkpointIdleSandboxLeaseExtended: sandboxSweep(SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS, 3),
+  reapSandboxLeases: {
+    startToCloseTimeout: SANDBOX_DRAIN_EXTENDED_ACTIVITY_TIMEOUT_MS,
+    retry: once,
+  },
+} as const satisfies Record<string, WorkflowActivityOptions>;
+export type WorkflowActivityName = keyof typeof WORKFLOW_ACTIVITY_OPTIONS;

@@ -5,6 +5,7 @@ import {
   proxyActivities,
   type ActivityOptions,
 } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 
 type WorkflowControlActivities = Pick<
@@ -75,30 +76,19 @@ export const sessionPeekActivity = proxyActivities<Pick<typeof activities, "peek
  * is an independent workflow and will re-evaluate current state. */
 export const scheduledTaskActivity = proxyActivities<
   Pick<typeof activities, "dispatchScheduledTaskRun">
->({
-  startToCloseTimeout: "2 minutes",
-  retry: {
-    initialInterval: "1 second",
-    backoffCoefficient: 2,
-    maximumInterval: "30 seconds",
-    maximumAttempts: 5,
-  },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.dispatchScheduledTaskRun);
 
 /** Keep retrying the idempotent receipt even if Postgres outlasts the dispatch
  * retry window. This activity never re-dispatches the run. */
 export const scheduledTaskFailureActivity = proxyActivities<
   Pick<typeof activities, "recordScheduledTaskDispatchFailure">
->({ startToCloseTimeout: "2 minutes" });
+>(WORKFLOW_ACTIVITY_OPTIONS.recordScheduledTaskDispatchFailure);
 
 /** Start pacing is best effort: the activity itself never throws, and a
  * timeout just starts the run now. */
 export const scheduledTaskPacingActivity = proxyActivities<
   Pick<typeof activities, "reserveScheduledTaskStartSlot">
->({
-  startToCloseTimeout: "10 seconds",
-  retry: { initialInterval: "1 second", maximumAttempts: 2 },
-});
+>(WORKFLOW_ACTIVITY_OPTIONS.reserveScheduledTaskStartSlot);
 
 /** Goal continuation evaluates a durable Postgres obligation at an idle
  * boundary. A transient failure gets a short retry window, then records an
@@ -141,20 +131,13 @@ export function turnActivityForTaskQueue(baseTaskQueue: string) {
 export function videoGenerationActivityForTaskQueue(baseTaskQueue: string) {
   return proxyActivities<Pick<typeof activities, "reconcileVideoGenerationOperation">>({
     taskQueue: turnTaskQueue(baseTaskQueue),
-    startToCloseTimeout: "20 minutes",
-    retry: {
-      initialInterval: "1 second",
-      backoffCoefficient: 2,
-      maximumInterval: "30 seconds",
-      maximumAttempts: 3,
-    },
+    ...WORKFLOW_ACTIVITY_OPTIONS.reconcileVideoGeneration,
   });
 }
 
-export const documentActivity = proxyActivities<Pick<typeof activities, "indexDocument">>({
-  startToCloseTimeout: "30 minutes",
-  retry: { maximumAttempts: 1 },
-});
+export const documentActivity = proxyActivities<Pick<typeof activities, "indexDocument">>(
+  WORKFLOW_ACTIVITY_OPTIONS.indexDocument,
+);
 
 /**
  * Turn failures whose fixed, secret-free message tells the person what is

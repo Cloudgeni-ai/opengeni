@@ -1,4 +1,5 @@
 import { continueAsNew, proxyActivities, sleep } from "@temporalio/workflow";
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import type * as activities from "../activities";
 import { turnTaskQueue } from "./activities";
 
@@ -13,8 +14,7 @@ export type SessionTitleWorkflowInput = {
 export async function sessionTitleWorkflow(input: SessionTitleWorkflowInput): Promise<void> {
   const activity = proxyActivities<Pick<typeof activities, "reconcileSessionTitleOperation">>({
     taskQueue: turnTaskQueue(input.baseTaskQueue),
-    startToCloseTimeout: "1 minute",
-    retry: { maximumAttempts: 3, initialInterval: "1 second", maximumInterval: "10 seconds" },
+    ...WORKFLOW_ACTIVITY_OPTIONS.reconcileSessionTitle,
   });
   for (let iteration = 0; iteration < 100; iteration++) {
     const result = await activity.reconcileSessionTitleOperation({

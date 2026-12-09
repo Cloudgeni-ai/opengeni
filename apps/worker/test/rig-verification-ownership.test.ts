@@ -1,3 +1,4 @@
+import { WORKFLOW_ACTIVITY_OPTIONS } from "@opengeni/core/workflow-activity-options";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
@@ -510,8 +511,11 @@ describe("rig verification workflow cancellation contract", () => {
       fileURLToPath(new URL("../src/workflows/rig-verification.ts", import.meta.url)),
       "utf8",
     );
-    expect(source).toContain('heartbeatTimeout: "10 seconds"');
+    expect(source).toContain("...WORKFLOW_ACTIVITY_OPTIONS.verifyRig,");
     expect(source).toContain("ActivityCancellationType.WAIT_CANCELLATION_COMPLETED");
-    expect(source).toContain('startToCloseTimeout: "15 minutes"');
+    expect(WORKFLOW_ACTIVITY_OPTIONS.verifyRig).toMatchObject({
+      heartbeatTimeout: 10_000,
+      startToCloseTimeout: 15 * 60_000,
+    });
   });
 });

@@ -264,7 +264,12 @@ turn must never run twice and pg-boss has no fencing token (§6).
 - **Steps.** A workflow is a chain of step jobs sharing a `pg:` run id
   (`apps/worker/src/orchestrator/jobs/definitions.ts`). Each step calls the
   same activity function in the activity Context with that call's Temporal
-  options (`ORCHESTRATOR_STEP_POLICIES` in `@opengeni/core`), and completes its job and sends the
+  options: both engines read one definition, `WORKFLOW_ACTIVITY_OPTIONS`
+  (`@opengeni/core/workflow-activity-options`), which the Temporal workflows
+  pass to `proxyActivities` and `ORCHESTRATOR_STEP_POLICIES` converts to
+  pg-boss units. `apps/worker/test/orchestrator-job-workflow-pin.test.ts`
+  fails when a workflow sets options inline or a ported workflow file
+  changes without its port. Each step completes its job and sends the
   next in one transaction fenced on job id and attempt. The last job carries
   the outcome that `describe()` reads.
 - **Id reuse.** The singleton key is the workflow id. `ALLOW_DUPLICATE`

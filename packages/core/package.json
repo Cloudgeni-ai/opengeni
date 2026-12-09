@@ -22,6 +22,10 @@
       "types": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./workflow-activity-options": {
+      "types": "./src/workflow-activity-options.ts",
+      "default": "./src/workflow-activity-options.ts"
+    },
     "./editable-artifacts": {
       "types": "./src/editable-artifacts.ts",
       "default": "./src/editable-artifacts.ts"
