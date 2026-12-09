@@ -34,7 +34,16 @@ test("PR CI reserves a bounded PR lane without cancelling main or batch", () => 
   expect(
     pr.jobs.plan.steps.some((s: any) => /github-pr-ci.ts (priority|admit-fast)/.test(s.run ?? "")),
   ).toBe(false);
-  expect(Object.keys(pr.jobs).sort()).toEqual(["agent", "browser", "e2e", "fast", "plan", "ready"]);
+  expect(Object.keys(pr.jobs).sort()).toEqual([
+    "agent",
+    "browser",
+    "e2e",
+    "fast",
+    "plan",
+    "react",
+    "ready",
+    "shared",
+  ]);
   expect(pr.jobs.fast.needs).toBe("plan");
   expect(pr.jobs.fast["timeout-minutes"]).toBe(15);
   expect(pr.jobs.fast.strategy).toBeUndefined();
@@ -68,23 +77,30 @@ test("required aggregate covers docs and every selected job at exact head", () =
   const { jobs } = workflow("pr-ci");
   expect(jobs.fast.steps.some((s: any) => s.run === "bun run lint")).toBe(true);
   expect(jobs.ready.name).toBe("PR CI");
-  expect(jobs.ready.needs).toEqual(["plan", "fast", "e2e", "browser", "agent"]);
+  expect(jobs.ready.needs).toEqual(["plan", "fast", "shared", "react", "e2e", "browser", "agent"]);
   expect(jobs.ready.if).toBe("${{ always() }}");
   const aggregate = jobs.ready.steps[0].run;
   for (const required of [
     'test "$PLAN" = success',
     'test "$FAST" = success',
+    'if [ "$SHARED_SELECTED" = true ]; then test "$SHARED" = success; else test "$SHARED" = skipped; fi',
+    'if [ "$REACT_SELECTED" = true ]; then test "$REACT" = success; else test "$REACT" = skipped; fi',
     'if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi',
     'if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi',
     'if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi',
   ])
     expect(aggregate).toContain(required);
+  expect(jobs.ready.steps[0].env.REACT_SELECTED).toBe(
+    "${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}",
+  );
+  expect(jobs.ready.steps[0].env.SHARED_SELECTED).toBe(jobs.shared.if);
+  expect(jobs.ready.steps[0].env.REACT_SELECTED).toBe(jobs.react.if);
   expect(jobs.fast.if).toBeUndefined();
   const commands = jobs.fast.steps.map((s: any) => s.run ?? "").join("\n");
   expect(commands).toContain("run-typecheck-plan.ts");
   expect(commands).not.toContain("--exclude generated-fonts");
   expect(readFileSync("scripts/ci/impact.ts", "utf8")).toContain('"generated-fonts"');
-  for (const name of ["fast"]) {
+  for (const name of ["fast", "shared", "react"]) {
     expect(jobs[name]["runs-on"]).toBe("ubuntu-24.04");
     const checkout = jobs[name].steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
     expect(checkout.with.ref).toBe("${{ needs.plan.outputs.head }}");
@@ -97,6 +113,59 @@ test("required aggregate covers docs and every selected job at exact head", () =
   expect(units.env.OPENGENI_REQUIRE_REAL_DB).toBe("1");
   expect(units.run).toContain("batch-setup.ts postgres");
   expect(units.run).toContain("run-unit-shard.ts");
+});
+
+test("PR shared-module tests run the plan's shards through the fast checks' unit runner", () => {
+  const { jobs } = workflow("pr-ci");
+  const job = jobs.shared;
+  expect(job.needs).toBe("plan");
+  expect(job.if).toBe(
+    "${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}",
+  );
+  expect(job["timeout-minutes"]).toBe(15);
+  expect(job.strategy["fail-fast"]).toBe(false);
+  expect(job.strategy.matrix.include).toBe("${{ fromJSON(needs.plan.outputs.shared_matrix) }}");
+  const plan = jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
+  expect(plan.indexOf("pr-fast-plan.ts")).toBeLessThan(plan.indexOf("shared_count="));
+  expect(plan).toContain(`jq '.prSharedUnitTests // [] | length' "$RUNNER_TEMP/pr-plan.json"`);
+  expect(plan).toContain(
+    `jq -c 'if (.prSharedMatrix // [] | length) == 0 then [{index:0,number:1,total:1}] else .prSharedMatrix end' "$RUNNER_TEMP/pr-plan.json"`,
+  );
+  expect(jobs.plan.outputs.shared_count).toBe("${{ steps.plan.outputs.shared_count }}");
+  expect(jobs.plan.outputs.shared_matrix).toBe("${{ steps.plan.outputs.shared_matrix }}");
+  // What ran and what was deferred to Batch shows in the run summary.
+  expect(plan).toContain(`jq '.prSharedUnits // null' "$RUNNER_TEMP/pr-plan.json"`);
+  // The fast checks' full-history checkout: unit files such as
+  // migration-1007-signup-use-case-current.test.ts read origin/main.
+  const checkout = (j: any) => j.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
+  expect(checkout(job).with).toEqual(checkout(jobs.fast).with);
+  expect(checkout(job).with["fetch-depth"]).toBe(0);
+  expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
+    "prSharedUnitTests: shared.unitTests",
+  );
+  // The fast checks' own unit setup and runner, over the shared selection.
+  const fast = jobs.fast.steps.find((s: any) => s.name === "Test every selected unit file");
+  const units = job.steps.find((s: any) => s.name === "Test the shared modules' direct unit files");
+  expect(units.env.OPENGENI_REQUIRE_REAL_DB).toBe(fast.env.OPENGENI_REQUIRE_REAL_DB);
+  expect(units.env.SHARD_INDEX).toBe("${{ matrix.index }}");
+  expect(units.env.SHARD_TOTAL).toBe("${{ matrix.total }}");
+  expect(units.run).toContain(
+    `jq '{schemaVersion, unitTests: .prSharedUnitTests}' "$RUNNER_TEMP/pr-plan/pr-plan.json" > "$RUNNER_TEMP/pr-shared-plan.json"`,
+  );
+  expect(units.run).toContain("bun scripts/ci/batch-setup.ts postgres");
+  expect(units.run).toContain(
+    'bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL"',
+  );
+  const tools = (j: any) => j.steps.find((s: any) => s.name === "Install pinned test tools");
+  expect(tools(job).uses).toBe(tools(jobs.fast).uses);
+  expect(tools(job).with).toEqual(tools(jobs.fast).with);
+  // Batch's unit shards set no concurrency: resource-budget.ts's default.
+  expect(job.env).toEqual({ OPENGENI_TEST_MAX_CONCURRENCY: "4" });
+  expect(workflow("ci").jobs["unit-shards"].env?.OPENGENI_TEST_MAX_CONCURRENCY).toBeUndefined();
+  expect(workflow("ci").env?.OPENGENI_TEST_MAX_CONCURRENCY).toBeUndefined();
+  expect(readFileSync("scripts/ci/resource-budget.ts", "utf8")).toContain(
+    "const DEFAULT_MAX_CONCURRENCY = 4;",
+  );
 });
 
 test("PR fast checks run Batch's cheap source contracts before they can cost a batch", () => {
@@ -158,6 +227,51 @@ test("PR fast checks build the production web bundle whenever the plan selects i
   expect(pr["continue-on-error"]).toBeUndefined();
   expect(steps.indexOf(pr)).toBeLessThan(
     steps.findIndex((step) => step.name === "Test every selected unit file"),
+  );
+});
+
+test("PR runs Batch's whole React warning-free gate whenever a React test is impacted", () => {
+  const pr = workflow("pr-ci");
+  const batchJob = workflow("ci").jobs["test-suite"];
+  const batch = batchJob.steps.find((s: any) => s.name === "React warning-free test gate");
+  const job = pr.jobs.react;
+  const gate = job.steps.find((s: any) => s.name === "React warning-free test gate");
+  // The same command as Batch over every React unit file, never a subset.
+  expect(batch.run).toBe("bun run test:react:clean");
+  expect(gate.run).toBe(batch.run);
+  expect(gate.if).toBeUndefined();
+  expect(gate["continue-on-error"]).toBeUndefined();
+  // Batch runs it at the default test concurrency; the PR workflow's lower
+  // default would change which React tests share a process's timing.
+  expect(batchJob.env?.OPENGENI_TEST_MAX_CONCURRENCY).toBeUndefined();
+  expect(workflow("ci").env?.OPENGENI_TEST_MAX_CONCURRENCY).toBeUndefined();
+  expect(readFileSync("scripts/ci/resource-budget.ts", "utf8")).toContain(
+    "const DEFAULT_MAX_CONCURRENCY = 4;",
+  );
+  expect(job.env).toEqual({ OPENGENI_TEST_MAX_CONCURRENCY: "4" });
+  expect(job.needs).toBe("plan");
+  expect(job["runs-on"]).toBe(batchJob["runs-on"]);
+  expect(job.if).toBe(
+    "${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}",
+  );
+  const checkout = job.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
+  expect(checkout.with.ref).toBe("${{ needs.plan.outputs.head }}");
+  expect(checkout.with["persist-credentials"]).toBe(false);
+  // Selection reads the full impacted set, not the capped PR unit sample, or
+  // the PR plan's import graph (pr-fast-plan.ts) for React tests that import
+  // a package React does not declare.
+  const plan = pr.jobs.plan.steps.find((step: any) => step.id === "plan").run as string;
+  expect(plan).toContain(
+    `react_clean=$(jq -n --slurpfile impact "$RUNNER_TEMP/pr-impact.json" --slurpfile pr "$RUNNER_TEMP/pr-plan.json" 'any($impact[0].unitTests[]?; startswith("packages/react/")) or $pr[0].prReactTestReachesChange == true')`,
+  );
+  expect(plan.indexOf("pr-fast-plan.ts")).toBeLessThan(plan.indexOf("react_clean="));
+  expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
+    "prReactTestReachesChange: reactTestReachesChange(reactCleanUnitFiles(), signals)",
+  );
+  expect(pr.jobs.plan.outputs.react_clean).toBe("${{ steps.plan.outputs.react_clean }}");
+  // The impact selection prefix is the gate's own discovery prefix.
+  expect(readFileSync("scripts/test-react-clean.ts", "utf8")).toContain(
+    '.filter((path) => path.startsWith("packages/react/"))',
   );
 });
 

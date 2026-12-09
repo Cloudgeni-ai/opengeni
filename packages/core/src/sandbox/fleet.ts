@@ -1741,6 +1741,26 @@ export async function runOnSandbox(
   return { ...result, targetName: sandbox.name };
 }
 
+/** What an agent or operator reads when the deployment cannot name its own address. */
+export const CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE =
+  "This deployment has no public address configured, so it cannot build a Connected Machine install command. Ask the operator to set OPENGENI_PUBLIC_BASE_URL to the address machines reach this deployment at (for example https://opengeni.example.com). A person can still connect a machine from the Connected Machine card in the web app, which uses the address in their browser.";
+
+/**
+ * The address the install and enrollment commands the server builds point at:
+ * the configured public base URL, or an error naming the setting. There is no
+ * fallback. These commands are built in MCP tool calls, whose request arrives
+ * on a worker or sandbox route (often an in-cluster name a person's machine
+ * cannot reach), and the hosted service's address would enroll a self-hosted
+ * deployment's machine there. The install scripts themselves are served to the
+ * machine that asks, so `apps/api/src/routes/install.ts` uses that request's
+ * own address instead.
+ */
+export function connectedMachineCommandBaseUrl(settings: Pick<Settings, "publicBaseUrl">): string {
+  const base = settings.publicBaseUrl?.replace(/\/+$/, "");
+  if (!base) throw new Error(CONNECTED_MACHINE_BASE_URL_UNSET_MESSAGE);
+  return base;
+}
+
 export type ProvisionResult =
   | {
       kind: "selfhosted";
@@ -1767,7 +1787,7 @@ export async function provisionSandbox(
   input: { kind: "selfhosted" | "modal"; name?: string },
 ): Promise<ProvisionResult> {
   if (input.kind === "selfhosted") {
-    const base = (services.settings.publicBaseUrl ?? "https://app.opengeni.ai").replace(/\/+$/, "");
+    const base = connectedMachineCommandBaseUrl(services.settings);
     const unixEnvironment = `OPENGENI_API_URL=${base} OPENGENI_WORKSPACE_ID=${ctx.workspaceId}`;
     const windowsEnvironment = `$env:OPENGENI_API_URL='${base}'; $env:OPENGENI_WORKSPACE_ID='${ctx.workspaceId}';`;
     return {

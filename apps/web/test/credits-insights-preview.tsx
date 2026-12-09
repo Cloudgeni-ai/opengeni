@@ -17,6 +17,7 @@ import type { BillingCreditNotification } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { SectionVariantProvider } from "@opengeni/react/ui/section";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
+import { groupBillingNotices } from "@opengeni/react/app/lib/inbox-billing";
 import { BillingInboxSection } from "../src/components/billing-inbox";
 import { OrganizationInsightsPage } from "../src/components/organization/insights-page";
 import {
@@ -320,12 +321,13 @@ function Inbox() {
       <h1 className="mb-6 text-xl font-semibold">Inbox</h1>
       <SectionVariantProvider variant="group">
         <BillingInboxSection
-          notifications={notices}
+          groups={groupBillingNotices(notices)}
           workspaces={context.workspaces}
-          markRead={async (notice) => {
-            notice.read = true;
+          onOpen={(path, opened) => {
+            for (const notice of opened) notice.read = true;
+            void navigate({ href: path });
           }}
-          onOpen={(path) => void navigate({ href: path })}
+          onDismiss={() => {}}
         />
       </SectionVariantProvider>
     </div>

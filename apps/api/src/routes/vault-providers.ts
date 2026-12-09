@@ -30,6 +30,7 @@ import {
   ONEPASSWORD_CREDENTIAL_ROLE,
   ONEPASSWORD_PROVIDER_DOMAIN,
   createWorkspaceVaultProviderRegistry,
+  cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   externalActorContinuationForAuthorization,
   hasPermission,
@@ -88,6 +89,7 @@ import {
   type VaultProviderRegistry,
   type VaultProviderAuthority,
   createProviderCallBudget,
+  isCloudSecretStoreKind,
   listProviderVaults,
   providerOperations,
 } from "@opengeni/vaults";
@@ -195,6 +197,7 @@ export function externalVaultFactoriesFor(deps: ApiRouteDeps): ExternalVaultProv
     factories = {
       ...createRemoteExternalVaultFactories(deps.settings),
       ...createNativeExternalVaultFactories(deps.settings),
+      ...cloudSecretStoreFactories(deps.db, deps.settings),
     };
     defaultExternalVaultFactories.set(deps, factories);
   }
@@ -995,7 +998,16 @@ export function registerVaultProviderRoutes(
         ];
       });
     const providers = (
-      ["onepassword", "external", "protonpass", "keeper", "bitwarden"] as const
+      [
+        "onepassword",
+        "external",
+        "protonpass",
+        "keeper",
+        "bitwarden",
+        "awssecretsmanager",
+        "azurekeyvault",
+        "gcpsecretmanager",
+      ] as const
     ).map((provider) => {
       const available =
         provider === "onepassword"
@@ -1012,6 +1024,14 @@ export function registerVaultProviderRoutes(
     const { grant } = authorization;
     const payload = await parseRequestJson(c, InstallVaultProviderRequest);
     requireOwnership(authorization, payload.ownership);
+    // A cloud store reads with its home workspace's cloud identity, which
+    // belongs to the workspace, not to one person.
+    if (payload.ownership === "user" && isCloudSecretStoreKind(payload.credentials.provider)) {
+      throw new HTTPException(422, {
+        message:
+          "Cloud secret stores use the workspace's cloud identity, so connect them for the workspace or the organization, not as a personal connection.",
+      });
+    }
     const key = requireEnvironmentEncryption(settings);
     if (!externalVaultFactoriesFor(deps)[payload.credentials.provider]) {
       return vaultRouteError(
@@ -1374,6 +1394,7 @@ export function registerVaultProviderRoutes(
         authorization,
         workspaceId,
         connection.id,
+        connection.subjectId !== null,
         persist,
       );
       const sameAccount =
@@ -1381,7 +1402,12 @@ export function registerVaultProviderRoutes(
           ? checked.accountId === details.accountId
           : linked.length === 0 ||
             linked.every((row) =>
-              checked.vaults.some((vault) => vault.externalVaultId === row.providerVaultRef),
+              checked.vaults.some((vault) =>
+                // Key vault names are DNS labels: capitalization never makes another vault.
+                input.credentials.provider === "azurekeyvault"
+                  ? vault.externalVaultId.toLowerCase() === row.providerVaultRef.toLowerCase()
+                  : vault.externalVaultId === row.providerVaultRef,
+              ),
             );
       if (!sameAccount) {
         rejectedAccount = new VaultProviderError(
@@ -1471,6 +1497,7 @@ export function registerVaultProviderRoutes(
     authorization: AccessGrantAuthorization,
     workspaceId: string,
     connectionId: string | null,
+    personal: boolean,
     persistCredentials: (credentials: StoredVaultProviderCredentials) => Promise<void>,
   ) {
     const factory = externalVaultFactoriesFor(deps)[credentials.provider];
@@ -1484,6 +1511,7 @@ export function registerVaultProviderRoutes(
     const prepared = await factory({
       credentials,
       ...(connectionId ? { connectionId } : {}),
+      scope: { accountId: authorization.grant.accountId, workspaceId, personal },
       signal,
       persistCredentials: async (next) => {
         const parsed = StoredVaultProviderCredentials.safeParse(next);
@@ -1507,7 +1535,12 @@ export function registerVaultProviderRoutes(
         "provider_unavailable",
         "The provider returned invalid connection state.",
       );
-    if (!rotated) await persistCredentials(preparedCredentials.data);
+    // A bound one-time key is saved before validation so it is never lost.
+    // Cloud secret stores bind nothing: a refused identity fails the connect
+    // with the cloud's own message and leaves no connection behind.
+    if (!rotated && !isCloudSecretStoreKind(credentials.provider)) {
+      await persistCredentials(preparedCredentials.data);
+    }
     const ctx: VaultProviderContext = {
       connectionId,
       budget: createProviderCallBudget(50),

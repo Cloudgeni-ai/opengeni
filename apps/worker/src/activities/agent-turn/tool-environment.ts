@@ -111,9 +111,8 @@ import {
   createWebSearchBilling,
   pendingSessionRepositoryCleanup,
   withoutRemovedRepositories,
-  connectionReconnectDay,
-  connectionsNeedingReconnectFor,
   listConnectionsNeedingReconnect,
+  mcpAccountsNeedingReconnect,
   nangoBackendsFor,
   postConnectionNeedsReauthNotice,
   connectionNeedsReauthNoticeKey,
@@ -121,7 +120,6 @@ import {
   addSessionLink,
   agentToolPermissionSetsForEnforcement,
   serviceConnectionCredentialReferences,
-  type ConnectionNeedingReconnect,
 } from "@opengeni/core";
 import { withFirstPartyTools } from "../goals";
 import type { TurnActivityServices as ActivityServices, RunAgentTurnInput } from "../types";
@@ -159,7 +157,6 @@ import {
 import {
   unavailableMcpConnectorReasonText,
   unavailableMcpOperationalContext,
-  type McpConnectorAccountNeedingReconnect,
   type UnavailableMcpConnector,
 } from "./errors";
 import { runtimeResourcesForTurn } from "./file-resources";
@@ -193,6 +190,7 @@ import { codeSearchToolDefinitions, codeSearchWorkspaceFromChannel } from "./cod
 import { turnWebSearchPlan, webSearchToolDefinitions } from "./web-search";
 import {
   createWorkspaceSkillTools,
+  selectedSkillContentDigest,
   sessionShadowedSkillNames,
   withoutSessionShadowedSkills,
 } from "./skill-tools";
@@ -511,40 +509,6 @@ export function unavailableMcpConnectorsForPolicy(input: {
     connectors: [...connectors.values()],
     omittedCount: Math.max(0, input.droppedCount - input.droppedIds.length),
   };
-}
-
-/**
- * Pair this chat's connection-backed connectors with the accounts of theirs
- * that stopped working. Matched by provider: a connector's address can be a
- * bridge to the same provider rather than the endpoint it was connected for.
- */
-export function mcpAccountsNeedingReconnect(
-  servers: readonly {
-    id: string;
-    name?: string | undefined;
-    connectionRef?: { providerDomain: string } | undefined;
-  }[],
-  inventory: readonly ConnectionNeedingReconnect[],
-): McpConnectorAccountNeedingReconnect[] {
-  const accounts: McpConnectorAccountNeedingReconnect[] = [];
-  const seen = new Set<string>();
-  for (const server of servers) {
-    if (!server.connectionRef) continue;
-    for (const connection of connectionsNeedingReconnectFor(inventory, {
-      providerDomain: server.connectionRef.providerDomain,
-    })) {
-      if (seen.has(connection.connectionId)) continue;
-      seen.add(connection.connectionId);
-      accounts.push({
-        connector: { id: server.id, name: server.name },
-        account: connection.account,
-        ownership: connection.ownership,
-        stoppedWorkingOn: connectionReconnectDay(connection.since),
-        reconnectHere: connection.addedHere,
-      });
-    }
-  }
-  return accounts;
 }
 
 export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
@@ -1128,13 +1092,18 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
               name: entry.title,
               description: entry.description,
               ...(instructions ? { instructions } : {}),
+              version: entry.revisionId,
             };
           }),
-          ...selectedSkills.map((entry) => ({
-            id: entry.id,
-            name: entry.artifact.name,
-            description: entry.artifact.description || entry.artifact.name,
-          })),
+          ...selectedSkills.map((entry) => {
+            const digest = selectedSkillContentDigest(entry.artifact);
+            return {
+              id: entry.id,
+              name: entry.artifact.name,
+              description: entry.artifact.description || entry.artifact.name,
+              ...(digest ? { version: digest } : {}),
+            };
+          }),
         ];
   const skillTools = createWorkspaceSkillTools({
     db,

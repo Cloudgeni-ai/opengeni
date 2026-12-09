@@ -153,7 +153,7 @@ import {
   XAI_RESPONSE_STREAM_IDLE_TIMEOUT_MS,
 } from "@opengeni/xai-subscription";
 export { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
-import { createHash } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { errorMessage, SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS } from "@opengeni/contracts/values";
@@ -195,6 +195,180 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
   "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
+
+/** Every environment variable that configures the SMTP relay. */
+export const SMTP_DELIVERY_ENV_NAMES = [
+  "OPENGENI_SMTP_HOST",
+  "OPENGENI_SMTP_PORT",
+  "OPENGENI_SMTP_TLS_MODE",
+  "OPENGENI_SMTP_ALLOW_PLAINTEXT",
+  "OPENGENI_SMTP_TLS_VERIFY",
+  "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64",
+  "OPENGENI_SMTP_USERNAME",
+  "OPENGENI_SMTP_PASSWORD",
+  "OPENGENI_SMTP_CONNECT_TIMEOUT_MS",
+  "OPENGENI_SMTP_SOCKET_TIMEOUT_MS",
+  "OPENGENI_SMTP_SEND_TIMEOUT_MS",
+] as const;
+
+export type SmtpTlsMode = "implicit" | "starttls" | "none";
+
+/** The effective, validated SMTP relay of OPENGENI_MANAGED_EMAIL_DELIVERY=smtp. */
+export type SmtpDeliverySettings = {
+  host: string;
+  port: number;
+  tlsMode: SmtpTlsMode;
+  /** Verify the relay's certificate. Meaningless for `none`. */
+  tlsVerify: boolean;
+  /** PEM of a private CA: when set, the only authority trusted for the relay. */
+  tlsCaPem: string | null;
+  auth: { username: string; password: string } | null;
+  /** Bare address of OPENGENI_EMAIL_FROM, sent as the SMTP envelope sender. */
+  envelopeFrom: string;
+  connectTimeoutMs: number;
+  socketTimeoutMs: number;
+  sendTimeoutMs: number;
+};
+
+const SMTP_DEFAULT_PORT: Record<SmtpTlsMode, number> = { implicit: 465, starttls: 587, none: 25 };
+const SMTP_HOSTNAME_PATTERN =
+  /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]{0,62}))*\.?$/;
+const SMTP_IPV6_PATTERN = /^[0-9A-Fa-f:.]{2,45}$/;
+const EMAIL_ADDRESS_PATTERN = /^[^\s<>@"(),:;[\]\\]{1,64}@[A-Za-z0-9.-]{1,253}$/;
+
+/**
+ * The bare address of a `Name <local@domain>` or `local@domain` sender, or
+ * null when it is neither. Line breaks and a second address are refused, so
+ * the value is safe as an SMTP envelope sender.
+ */
+export function managedEmailSenderAddress(sender: string): string | null {
+  if (/[\r\n\0]/.test(sender)) return null;
+  const trimmed = sender.trim();
+  const bracketed = /^[^<>]*<([^<>]+)>$/.exec(trimmed);
+  const address = bracketed ? bracketed[1]! : trimmed;
+  return EMAIL_ADDRESS_PATTERN.test(address) ? address : null;
+}
+
+function parsesAsX509Certificate(pem: string): boolean {
+  try {
+    return new X509Certificate(pem).raw.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve and validate the SMTP relay settings. Throws a message naming the
+ * offending variable; the password is never part of any message.
+ */
+export function resolveSmtpDeliverySettings(
+  settings: Pick<
+    Settings,
+    | "emailFrom"
+    | "smtpHost"
+    | "smtpPort"
+    | "smtpTlsMode"
+    | "smtpAllowPlaintext"
+    | "smtpTlsVerify"
+    | "smtpTlsCaCertificateBase64"
+    | "smtpUsername"
+    | "smtpPassword"
+    | "smtpConnectTimeoutMs"
+    | "smtpSocketTimeoutMs"
+    | "smtpSendTimeoutMs"
+  >,
+): SmtpDeliverySettings {
+  const host = settings.smtpHost?.trim() ?? "";
+  if (!host) {
+    throw new Error("OPENGENI_SMTP_HOST is required when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp");
+  }
+  if (!SMTP_HOSTNAME_PATTERN.test(host) && !(host.includes(":") && SMTP_IPV6_PATTERN.test(host))) {
+    throw new Error(
+      "OPENGENI_SMTP_HOST must be a hostname or IP address, without a scheme, port or brackets",
+    );
+  }
+  const tlsMode: SmtpTlsMode = settings.smtpTlsMode ?? "starttls";
+  if (tlsMode === "none" && !settings.smtpAllowPlaintext) {
+    throw new Error(
+      "OPENGENI_SMTP_TLS_MODE=none sends email unencrypted and requires OPENGENI_SMTP_ALLOW_PLAINTEXT=true",
+    );
+  }
+  if (tlsMode !== "none" && settings.smtpAllowPlaintext) {
+    throw new Error(
+      "OPENGENI_SMTP_ALLOW_PLAINTEXT=true applies only to OPENGENI_SMTP_TLS_MODE=none; unset it",
+    );
+  }
+  let tlsCaPem: string | null = null;
+  if (settings.smtpTlsCaCertificateBase64) {
+    if (tlsMode === "none") {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 has no effect with OPENGENI_SMTP_TLS_MODE=none; unset it",
+      );
+    }
+    if (!settings.smtpTlsVerify) {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 has no effect with OPENGENI_SMTP_TLS_VERIFY=false; unset one of them",
+      );
+    }
+    const compact = settings.smtpTlsCaCertificateBase64.replace(/\s+/g, "");
+    const decoded = /^[A-Za-z0-9+/]+={0,2}$/.test(compact)
+      ? Buffer.from(compact, "base64").toString("utf8")
+      : "";
+    // Every certificate in the bundle must parse: a truncated or corrupted PEM
+    // that keeps its markers would otherwise boot and then fail every send.
+    const certificates =
+      decoded.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? [];
+    if (certificates.length === 0 || !certificates.every(parsesAsX509Certificate)) {
+      throw new Error(
+        "OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64 must be the base64 of a PEM CA certificate (base64 -w0 ca.pem)",
+      );
+    }
+    tlsCaPem = decoded;
+  }
+  const username = settings.smtpUsername ?? "";
+  const password = settings.smtpPassword ?? "";
+  if (Boolean(username) !== Boolean(password)) {
+    throw new Error("OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must be set together");
+  }
+  if (password && tlsMode === "none") {
+    throw new Error(
+      "OPENGENI_SMTP_PASSWORD cannot be used with OPENGENI_SMTP_TLS_MODE=none: credentials are never sent unencrypted",
+    );
+  }
+  if (/[\r\n\0]/.test(username) || /[\r\n\0]/.test(password)) {
+    throw new Error(
+      "OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must not contain line breaks",
+    );
+  }
+  if (settings.emailFrom === DEFAULT_MANAGED_EMAIL_FROM) {
+    throw new Error(
+      "OPENGENI_EMAIL_FROM must be set to a sender your SMTP relay accepts when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  }
+  const envelopeFrom = managedEmailSenderAddress(settings.emailFrom);
+  if (!envelopeFrom) {
+    throw new Error(
+      "OPENGENI_EMAIL_FROM must be `Name <local@domain>` or `local@domain` when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  }
+  if (settings.smtpConnectTimeoutMs > settings.smtpSendTimeoutMs) {
+    throw new Error(
+      "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must not exceed OPENGENI_SMTP_SEND_TIMEOUT_MS",
+    );
+  }
+  return {
+    host,
+    port: settings.smtpPort ?? SMTP_DEFAULT_PORT[tlsMode],
+    tlsMode,
+    tlsVerify: settings.smtpTlsVerify,
+    tlsCaPem,
+    auth: username ? { username, password } : null,
+    envelopeFrom,
+    connectTimeoutMs: settings.smtpConnectTimeoutMs,
+    socketTimeoutMs: settings.smtpSocketTimeoutMs,
+    sendTimeoutMs: settings.smtpSendTimeoutMs,
+  };
+}
 
 const envName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const registryId = /^[A-Za-z0-9_-]+$/;
@@ -673,6 +847,16 @@ const SettingsSchema = z.object({
   // private network, with just the signed webhook paths published. Absent
   // means publicBaseUrl.
   webhookBaseUrl: z.string().url().optional(),
+  // Where clouds fetch the organizations' identity issuer documents
+  // (discovery and public keys) when this deployment's own URL is private:
+  // the public URL of an S3 bucket, Azure Blob container or GCS bucket.
+  // Workspace and auto-connect tokens then name it as their issuer. Absent
+  // means publicBaseUrl.
+  identityIssuerUrl: PublicHttpUrl.optional(),
+  // The bucket (or container) at identityIssuerUrl that Opengeni writes those
+  // documents to, with the file store's backend and credentials. Absent: the
+  // operator copies them there.
+  identityIssuerBucket: z.string().trim().min(1).max(222).optional(),
   // Product documentation the web console links from its Help menu. Absent
   // means the public Opengeni docs; `none` hides the link for deployments that
   // publish no documentation of their own.
@@ -2694,6 +2878,19 @@ const SettingsSchema = z.object({
    * it are still refused for any repository that isn't public.
    */
   skillImportGithubToken: z.string().min(1).optional(),
+  // Whether people and agents may search and import public Skills: the
+  // skills.sh search, and Skill preview, install and repository sync, which
+  // read skills.sh and api.github.com. Off, the API and worker never contact
+  // either host and those requests are refused; Skills uploaded directly and
+  // the built-in library are unaffected.
+  publicSkillSourcesEnabled: EnvBoolean.default(true),
+  // Whether the API may fetch images from hosts outside the deployment for the
+  // console: the image proxy (pictures a chat links to, logos, site icons),
+  // the icon of a link in the sidebar, and the icon a custom MCP server
+  // advertises. Off, the API never makes those requests and the console shows
+  // its own fallback; the browser still loads images only from the origins
+  // its Content-Security-Policy lists.
+  remoteImageFetchEnabled: EnvBoolean.default(true),
   signupChallengeEnabled: EnvBoolean.default(false),
   /**
    * Email sign-in also requires the signup challenge (credential stuffing).
@@ -2884,7 +3081,10 @@ const SettingsSchema = z.object({
   // those deliveries settle as failed with errorClass "delivery_disabled".
   // "ses" sends through Amazon SES with the AWS SDK default credential chain
   // (instance role, IRSA, Pod Identity), so no email key is stored.
-  managedEmailDelivery: z.enum(["resend", "ses", "disabled"]).default("resend"),
+  // "smtp" sends the same emails through the operator's own SMTP relay (the
+  // OPENGENI_SMTP_* settings below) instead of Resend, so no message leaves for
+  // a third-party email service.
+  managedEmailDelivery: z.enum(["resend", "ses", "smtp", "disabled"]).default("resend"),
   resendApiKey: z.string().optional(),
   // Amazon SES region for managed email ("ses" delivery only).
   sesRegion: z
@@ -2903,6 +3103,59 @@ const SettingsSchema = z.object({
     .regex(/^[A-Za-z0-9_-]{1,64}$/u, "must be an SES configuration set name")
     .optional(),
   emailFrom: z.string().default(DEFAULT_MANAGED_EMAIL_FROM),
+  // SMTP relay for OPENGENI_MANAGED_EMAIL_DELIVERY=smtp. Every OPENGENI_SMTP_*
+  // value is rejected at boot unless that mode is selected, so a relay that was
+  // configured but not selected can never silently fall back to Resend.
+  smtpHost: z.string().optional(),
+  // Default by TLS mode: 465 (implicit), 587 (starttls), 25 (none).
+  smtpPort: z.coerce
+    .number({ message: "OPENGENI_SMTP_PORT must be a TCP port (1-65535)" })
+    .int("OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .min(1, "OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .max(65_535, "OPENGENI_SMTP_PORT must be a TCP port (1-65535)")
+    .optional(),
+  // implicit: TLS from the first byte. starttls: the session must upgrade with
+  // STARTTLS before anything else is sent, and a server that does not offer it
+  // is refused. none: never encrypted; needs OPENGENI_SMTP_ALLOW_PLAINTEXT=true
+  // and cannot carry a password.
+  smtpTlsMode: z
+    .enum(["implicit", "starttls", "none"], {
+      message: "OPENGENI_SMTP_TLS_MODE must be implicit, starttls or none",
+    })
+    .optional(),
+  smtpAllowPlaintext: EnvBoolean.default(false),
+  // The relay's certificate is verified against the process trust store.
+  // false accepts any certificate and is logged as a warning at startup.
+  smtpTlsVerify: EnvBoolean.default(true),
+  // Base64 of a PEM CA certificate (or bundle) the relay's certificate chains
+  // to, for a relay behind a private CA. When set it is the only CA trusted
+  // for the SMTP connection (the system roots are not), and it applies to that
+  // connection only.
+  smtpTlsCaCertificateBase64: z.string().optional(),
+  smtpUsername: z.string().optional(),
+  smtpPassword: z.string().optional(),
+  // Connecting covers DNS, TCP, the greeting and the TLS upgrade; the socket
+  // timeout is the longest silence tolerated afterwards; the send timeout
+  // bounds one whole delivery and stays below the two-minute invitation
+  // delivery claim, so a send can never outlive the claim that settles it.
+  smtpConnectTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .int("OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .min(1_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .max(60_000, "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)")
+    .default(10_000),
+  smtpSocketTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)" })
+    .int("OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .min(1_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .max(60_000, "OPENGENI_SMTP_SOCKET_TIMEOUT_MS must be 1000-60000 (ms)")
+    .default(30_000),
+  smtpSendTimeoutMs: z.coerce
+    .number({ message: "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)" })
+    .int("OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .min(5_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .max(90_000, "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)")
+    .default(60_000),
   stripeSecretKey: z.string().optional(),
   stripeAccountDeletionOtherModeSecretKey: z.string().optional(),
   billingAutoTopUpEnabled: EnvBoolean.default(false),
@@ -6937,6 +7190,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     legalSubprocessorsUrl: optional("OPENGENI_LEGAL_SUBPROCESSORS_URL"),
     publicBaseUrl: optional("OPENGENI_PUBLIC_BASE_URL"),
     webhookBaseUrl: optional("OPENGENI_WEBHOOK_BASE_URL"),
+    identityIssuerUrl: optional("OPENGENI_IDENTITY_ISSUER_URL"),
+    identityIssuerBucket: optional("OPENGENI_IDENTITY_ISSUER_BUCKET"),
     documentationUrl: optional("OPENGENI_DOCUMENTATION_URL"),
     mcpOauthEnabled: optional("OPENGENI_MCP_OAUTH_ENABLED"),
     apiTrustedProxyHops: optional("OPENGENI_API_TRUSTED_PROXY_HOPS"),
@@ -7582,6 +7837,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     githubWebhookSecret: optional("OPENGENI_GITHUB_WEBHOOK_SECRET"),
     githubAppPrivateKey: optional("OPENGENI_GITHUB_APP_PRIVATE_KEY"),
     skillImportGithubToken: optional("OPENGENI_SKILL_IMPORT_GITHUB_TOKEN"),
+    publicSkillSourcesEnabled: optional("OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED"),
+    remoteImageFetchEnabled: optional("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED"),
     signupChallengeEnabled: optional("OPENGENI_SIGNUP_CHALLENGE_ENABLED"),
     signInChallengeEnabled: optional("OPENGENI_SIGN_IN_CHALLENGE_ENABLED"),
     signupChallengeSiteKey: optional("OPENGENI_SIGNUP_CHALLENGE_SITE_KEY"),
@@ -7673,6 +7930,17 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sesEndpointUrl: optional("OPENGENI_SES_ENDPOINT_URL"),
     sesConfigurationSet: optional("OPENGENI_SES_CONFIGURATION_SET"),
     emailFrom: optional("OPENGENI_EMAIL_FROM"),
+    smtpHost: optional("OPENGENI_SMTP_HOST"),
+    smtpPort: optional("OPENGENI_SMTP_PORT"),
+    smtpTlsMode: optional("OPENGENI_SMTP_TLS_MODE"),
+    smtpAllowPlaintext: optional("OPENGENI_SMTP_ALLOW_PLAINTEXT"),
+    smtpTlsVerify: optional("OPENGENI_SMTP_TLS_VERIFY"),
+    smtpTlsCaCertificateBase64: optional("OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64"),
+    smtpUsername: optional("OPENGENI_SMTP_USERNAME"),
+    smtpPassword: optional("OPENGENI_SMTP_PASSWORD"),
+    smtpConnectTimeoutMs: optional("OPENGENI_SMTP_CONNECT_TIMEOUT_MS"),
+    smtpSocketTimeoutMs: optional("OPENGENI_SMTP_SOCKET_TIMEOUT_MS"),
+    smtpSendTimeoutMs: optional("OPENGENI_SMTP_SEND_TIMEOUT_MS"),
     stripeSecretKey: optional("OPENGENI_STRIPE_SECRET_KEY"),
     stripeAccountDeletionOtherModeSecretKey: optional(
       "OPENGENI_STRIPE_ACCOUNT_DELETION_OTHER_MODE_SECRET_KEY",
@@ -13484,11 +13752,10 @@ function prependPathEntry(pathValue: string | undefined, entry: string): string 
  * The STABLE run-scoped sandbox environment: the subset of a run's box-manifest
  * environment that is IDENTICAL whether the box is first warmed by the worker
  * TURN or by an API-direct ATTACH (viewer / Channel-A / desktop / terminal). It
- * is the layered base every cold box must be created with so a later turn's
- * agent-manifest apply finds an EMPTY environment delta in the SDK's
- * `validateNoEnvironmentDelta` (which throws "Live sandbox sessions cannot change
- * manifest environment variables" on ANY key the agent declares that the box's
- * manifest lacks or carries a different value for).
+ * is the layered base every cold box must be created with so the box carries the
+ * environment a later turn's manifest declares: a live box keeps the environment
+ * it was created with (the SDK no longer refuses a run over a difference; it
+ * keeps the box's), so a key missing here would be missing for the box's life.
  *
  * Precedence (lowest → highest): deployment allowlist (`collectSandboxEnvironment`)
  * < git identity (`collectGitIdentityEnvironment`) < the backend-aware HOME default.
@@ -13503,8 +13770,8 @@ function prependPathEntry(pathValue: string | undefined, entry: string): string 
  * FILES inside the box and git/provider CLI auth reads those files. What IS stable
  * and lives here for provisioned boxes are the token directory / GitHub alias
  * FILE PATH and wrapper PATH entries: constants derived from HOME, so they
- * appear IDENTICALLY on BOTH the turn AND every attach manifest (the SDK's
- * per-turn provided-session env delta stays empty even as tokens rotate). These
+ * appear IDENTICALLY on BOTH the turn AND every attach manifest (the manifest
+ * environment stays the same even as tokens rotate). These
  * helper pointers are deliberately not added for selfhosted/local/none because
  * the platform never mints or seeds git provider tokens there. The attach
  * surfaces have only the `Session` (no repo resources) and so never seed a token,
@@ -13618,11 +13885,9 @@ export function hasGitCredentialRepositorySelection(
  * attach-reproducible and MUST be applied identically by the worker turn
  * (sandboxEnvironmentForRun) AND every API-direct attach surface that can
  * cold-create the box (viewer attach, channel-A ops). A box cold-created
- * WITHOUT this layer kills the next repo turn: the turn's manifest declares
- * these keys, the box's env lacks them, and the SDK's provided-session guard
- * throws "Live sandbox sessions cannot change manifest environment variables"
- * (observed live: an open session page's viewer attach won the cold-create race
- * and the first turn died).
+ * WITHOUT this layer lacks keys the next repo turn's manifest declares, for the
+ * box's whole life (observed live: an open session page's viewer attach won the
+ * cold-create race against the first turn).
  *
  * Commit identity is deliberately NOT part of this layer. One session can mix
  * repositories that commit as different identities (the GitHub App bot and the
@@ -15103,6 +15368,25 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   interactionViewerOriginEntries(settings.interactionViewerOrigins);
   landingOriginEntries(settings.landingOrigins);
   validateSitesDomain(settings);
+  if (settings.managedEmailDelivery === "smtp") {
+    resolveSmtpDeliverySettings(settings);
+    if (settings.resendApiKey) {
+      throw new Error(
+        "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+      );
+    }
+  } else {
+    // A relay that is configured but not selected must never fall back to
+    // another provider without the operator noticing.
+    const stray = SMTP_DELIVERY_ENV_NAMES.find(
+      (name) => optionalEnvironmentValue(name, source) !== undefined,
+    );
+    if (stray) {
+      throw new Error(
+        `${stray} is set but OPENGENI_MANAGED_EMAIL_DELIVERY is ${settings.managedEmailDelivery}; set OPENGENI_MANAGED_EMAIL_DELIVERY=smtp to send through the SMTP relay, or unset the OPENGENI_SMTP_* settings`,
+      );
+    }
+  }
   if (
     settings.organizationUserSetupEmailTokenTransport === "query" &&
     !settings.organizationUserSetupQueryEdgeSanitizationConfirmed

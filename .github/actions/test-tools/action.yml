@@ -1,0 +1,26 @@
+name: Install pinned test tools
+description: >-
+  Installs the test tools pinned in deploy/helm/opengeni/test/test-tools.json
+  from the Actions cache, or on a cache miss once from their official release
+  checked against the pinned sha256, and exports the variables that name them.
+  Tests on a CI runner never download a tool themselves.
+inputs:
+  tools:
+    description: Space-separated tool ids from test-tools.json.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Restore pinned test tools
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/opengeni-test-tools
+        key: opengeni-test-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/helm/opengeni/test/test-tools.json') }}-${{ inputs.tools }}
+    - name: Install pinned test tools
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        set -euo pipefail
+        read -r -a tools <<< "$TOOLS"
+        bun scripts/ci/prepare-test-tools.ts --root "$HOME/.cache/opengeni-test-tools" "${tools[@]}"

@@ -85,6 +85,9 @@ import {
 import {
   freezeSessionRealtimeConnectionAccounts,
   managedSessionGroupBackend,
+  readSessionDetails,
+  SessionDetailsCache,
+  sessionDetailsContextUnpaired,
 } from "@opengeni/core";
 import {
   createRealtimeVoiceBilling,
@@ -604,6 +607,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       workflowClient.wakeSessionWorkflow(input),
   };
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
+  const sessionDetailsCache = new SessionDetailsCache();
+  const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -1321,6 +1326,10 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
+          ...(query.scheduledRuns ? { scheduledRuns: query.scheduledRuns } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           ...(query.createdBy ? { createdBy: query.createdBy } : {}),
           ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
           ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
@@ -1399,6 +1408,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorateEntry),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorateEntry),
@@ -1422,6 +1434,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ...page,
           ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
           ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
           pinned: page.pinned.map(decorate),
           ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
           sessions: page.sessions.map(decorate),
@@ -1730,6 +1745,53 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessionId,
       }),
     );
+  });
+
+  // The chat's Details panel: a cheap summary from stored data, no model calls.
+  app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/details", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const sessionId = c.req.param("sessionId");
+    if (!z.string().uuid().safeParse(sessionId).success) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    const session = await getSessionForSubject(
+      db,
+      workspaceId,
+      sessionId,
+      grant.subjectId,
+      relatedSessionAccessFor(c),
+      "omit",
+    );
+    if (!session) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    c.header("Cache-Control", "private, no-store");
+    const input = {
+      accountId: grant.accountId,
+      workspaceId,
+      subjectId: grant.subjectId,
+      session,
+    };
+    const cacheKey = sessionDetailsCache.key(input);
+    const cached = sessionDetailsCache.get(cacheKey);
+    if (cached) return c.json(cached);
+    let complete = true;
+    const details = await readSessionDetails(deps, input, (part, error) => {
+      complete = false;
+      deps.observability?.warn("session details part unavailable", {
+        part,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    // A part that failed, or a context whose summary has not landed yet, is
+    // retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(
+      cacheKey,
+      details,
+      complete && !sessionDetailsContextUnpaired(details) ? undefined : PARTIAL_DETAILS_TTL_MS,
+    );
+    return c.json(details);
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/background-commands", async (c) => {
@@ -3679,7 +3741,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
                 payload.capabilityId,
               )
             : plugin
-              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId)
+              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId, settings)
               : buildCapabilityCatalog({
                   db,
                   workspaceId,
@@ -4512,33 +4574,35 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           mode === "monitoring" ? 40 : 500,
         );
     const dbPayloadMode = resultMode === "compact" ? ("full" as const) : payloadMode;
-    const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
-      after,
-      ...(before !== undefined ? { before } : {}),
-      limit,
-      direction,
-      payloadMode: dbPayloadMode,
-      includeTypes,
-      excludeTypes,
-      includeClasses: latestClass ? [latestClass] : includeClasses,
-      excludeClasses,
-      ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
-      ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
-      ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
-      ...(latestClass ? { authoritativeLatest: true } : {}),
-    });
     const retainsPresented =
       retainPresentedToolCalls &&
       !latestClass &&
       !!excludeTypes?.includes("agent.toolCall.created");
     // A conversation read that also excludes turn bookkeeping keeps the rows
     // its startup phases draw and those of turns without other steps.
-    const bookkeeping =
+    const keepsBookkeeping =
       retainsPresented &&
       !includeTypes?.length &&
       !includeClasses?.length &&
       !excludeClasses?.length &&
-      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type))
+      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type));
+    const readPage = async () => {
+      const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
+        after,
+        ...(before !== undefined ? { before } : {}),
+        limit,
+        direction,
+        payloadMode: dbPayloadMode,
+        includeTypes,
+        excludeTypes,
+        includeClasses: latestClass ? [latestClass] : includeClasses,
+        excludeClasses,
+        ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
+        ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
+        ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
+        ...(latestClass ? { authoritativeLatest: true } : {}),
+      });
+      const bookkeeping = keepsBookkeeping
         ? await conversationBookkeeping(db, workspaceId, sessionId, dbPage, {
             after,
             before,
@@ -4546,6 +4610,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             payloadMode: dbPayloadMode,
           })
         : [];
+      return { dbPage, bookkeeping };
+    };
+    // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
+    // statements (the driver joins the protocol cancel before the connection
+    // returns to the pool) and answer 499 with an empty body, as the session
+    // list does for a superseded request.
+    const signal = c.req.raw.signal;
+    let read: Awaited<ReturnType<typeof readPage>>;
+    try {
+      signal.throwIfAborted();
+      read = await withDatabaseQueryCancellation(db, signal, readPage);
+    } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+    if (signal.aborted) return new Response(null, { status: 499 });
+    const { dbPage, bookkeeping } = read;
     const events =
       bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
     if (resultMode === "compact") {
@@ -6793,6 +6874,7 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/lineage" && verb === "GET") return "session.lineage.read";
   if (suffix === "/background-commands" && verb === "GET") return "session.read";
   if (suffix === "/model-context" && verb === "GET") return "session.read";
+  if (suffix === "/details" && verb === "GET") return "session.read";
   if (suffix === "/configuration" && verb === "GET") return "session.tool_policy.write";
   if (/^\/tool-reviews\/[^/]+(?:\/details)?$/.test(suffix) && verb === "GET") return "session.read";
   if (suffix === "/codex-accounts" && verb === "GET") return "session.read";
@@ -7101,6 +7183,8 @@ export function sessionListQuery(
   originSiteId: string | undefined;
   siteAccessId: string | undefined;
   siteConversations: "include" | "group" | undefined;
+  scheduledRuns: "group" | undefined;
+  scheduledTaskId: string | undefined;
   limit: string | undefined;
   parentSessionId: string | null | undefined;
   cursor: ReturnType<typeof decodeSessionListCursor> | undefined;
@@ -7210,6 +7294,18 @@ export function sessionListQuery(
     throw new HTTPException(400, { message: 'needsYouOnly requires view="page"' });
   if (mineOnly && !allowCursor)
     throw new HTTPException(400, { message: 'mineOnly requires view="page"' });
+  // Folding is a page shape: only a page can say it folded (its receipt).
+  if (query.scheduledRuns !== undefined && query.scheduledRuns !== "group")
+    throw new HTTPException(400, { message: 'scheduledRuns must be "group"' });
+  const scheduledRuns = query.scheduledRuns === "group" ? ("group" as const) : undefined;
+  if (scheduledRuns && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledRuns requires view="page"' });
+  const scheduledTaskId = query.scheduledTaskId;
+  // Only a page echoes the filter, which tells a caller it was applied.
+  if (scheduledTaskId !== undefined && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledTaskId requires view="page"' });
+  if (scheduledTaskId !== undefined && !z.string().uuid().safeParse(scheduledTaskId).success)
+    throw new HTTPException(400, { message: "scheduledTaskId must be an automation id" });
   if (pinsOnly && !includePinned) {
     throw new HTTPException(400, { message: "pinsOnly requires includePinned" });
   }
@@ -7340,7 +7436,8 @@ export function sessionListQuery(
     updatedBefore !== undefined ||
     createdFrom !== undefined ||
     createdBefore !== undefined ||
-    scopeSubjectId !== undefined;
+    scopeSubjectId !== undefined ||
+    scheduledTaskId !== undefined;
   if (pinsOnly && !allowCursor) {
     throw new HTTPException(400, { message: 'pinsOnly requires view="page"' });
   }
@@ -7357,6 +7454,8 @@ export function sessionListQuery(
     originSiteId,
     siteAccessId,
     siteConversations,
+    scheduledRuns,
+    scheduledTaskId,
     parentSessionId:
       parentSessionId === undefined
         ? undefined

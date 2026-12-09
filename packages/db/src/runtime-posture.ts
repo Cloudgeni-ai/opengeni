@@ -541,6 +541,10 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   "maintenance_claim_checkpoint_gc_inner(uuid, integer, bigint)",
   "maintenance_claim_checkpoint_settle_inner(uuid, uuid, boolean, text, bigint)",
   "maintenance_claim_checkpoint_prune_inner(bigint, integer)",
+  // Migration 1934: the operator's view of and way out of delete_fenced; the
+  // owner alone runs them.
+  "resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[], uuid)",
+  "list_fenced_sandbox_checkpoint_artifacts_v1(uuid, integer)",
   "maintenance_claim_output_release_inner(uuid, integer, bigint, timestamp with time zone)",
   "maintenance_claim_ended_blockers_inner(integer)",
   "maintenance_claim_ended_setup_inner(integer)",
@@ -2479,6 +2483,8 @@ export const FORCE_RLS_TABLES = [
   "promotion_machine_proofs",
   "recording_chunks",
   "recording_events",
+  // 1918_recording_images: images pinned to a moment of a meeting.
+  "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
   "recording_notes",
@@ -2559,6 +2565,7 @@ export const FORCE_RLS_TABLES = [
   "session_opening_search",
   "session_pending_tool_calls",
   "session_pins",
+  "session_prompt_epochs",
   "session_realtime_connections",
   "session_realtime_context_projections",
   "session_realtime_entries",
@@ -2643,6 +2650,8 @@ export const FORCE_RLS_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1922_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",
@@ -2732,6 +2741,8 @@ export const FORCE_RLS_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1936_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
@@ -2957,6 +2968,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
   "recording_chunks",
+  // 1918_recording_images: images of a meeting (the recorder adds and removes them).
+  "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
   "recording_notes",
@@ -3008,6 +3021,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_mcp_servers",
   "session_pending_tool_calls",
   "session_pins",
+  // 1938_session_prompt_epochs: the prompt each live history of a session sends.
+  "session_prompt_epochs",
   "session_realtime_connections",
   "session_realtime_context_projections",
   "session_realtime_entries",
@@ -3081,6 +3096,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1922_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",
@@ -3145,6 +3162,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1936_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",

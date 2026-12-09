@@ -259,6 +259,7 @@ jobs:
       id-token: write
       packages: write
       actions: read
+      attestations: write
     steps:
       - name: Check out evidence-bound source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -792,6 +793,19 @@ jobs:
             echo 'RELEASE_CHART_JSON'
             echo "manifest_digest=$resolved_manifest"
           } >> "$GITHUB_OUTPUT"
+
+      # Sigstore keyless build provenance for the exact chart OCI manifest. It
+      # runs on the converged digest whether this attempt pushed the chart or
+      # reconciled an earlier push, and before the BOM or any image tag, so a
+      # failure here leaves tags and the BOM untouched and a rerun reconciles
+      # the same immutable chart and attests it again. The release images were
+      # attested by the candidate run that built them, by the same digests.
+      - name: Attest the exact official Helm chart artifact
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/charts/opengeni/opengeni
+          subject-digest: ${{ steps.release-chart.outputs.manifest_digest }}
+          push-to-registry: true
 
       - name: Write complete source-bound BOM
         id: release-bom

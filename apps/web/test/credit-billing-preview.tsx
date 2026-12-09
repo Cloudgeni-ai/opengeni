@@ -16,6 +16,7 @@ import {
   type CreditRequired,
 } from "@opengeni/react/app/components/credit-required-gate";
 import { OrganizationBillingPage } from "../src/components/organization/billing-page";
+import { groupBillingNotices } from "@opengeni/react/app/lib/inbox-billing";
 import { BillingInboxSection } from "../src/components/billing-inbox";
 import { OrganizationDirectoryProvider } from "../src/components/organization/organization-directory";
 import { previewPlan, previewPlans, previewReceipts } from "../src/dev/subscription-plans-preview";
@@ -59,7 +60,7 @@ const identity = {
   principalGeneration: 0,
 };
 const calls: { url: string; method: string }[] = [];
-let threshold = 10_000_000;
+let alerts = { lowBalanceThresholdMicros: 10_000_000, unusualSpendAlertsEnabled: true };
 let topUp = {
   accountId,
   enabled: scenario !== "failed",
@@ -124,8 +125,11 @@ const client = new OpenGeniBrowserClient({
       });
     }
     if (url.pathname === "/v1/billing/alerts") {
-      if (method === "PUT") threshold = JSON.parse(String(init?.body)).lowBalanceThresholdMicros;
-      return Response.json({ accountId, lowBalanceThresholdMicros: threshold });
+      if (method === "PUT") {
+        const { accountId: _account, ...changes } = JSON.parse(String(init?.body));
+        alerts = { ...alerts, ...changes };
+      }
+      return Response.json({ accountId, ...alerts });
     }
     if (url.pathname === "/v1/billing/auto-top-up") {
       if (scenario === "unavailable")
@@ -224,10 +228,10 @@ const rootRoute = createRootRoute({
                   <RefusedRequestPreview />
                 ) : inbox ? (
                   <BillingInboxSection
-                    notifications={inboxNotices}
+                    groups={groupBillingNotices(inboxNotices)}
                     workspaces={[{ id: workspaceId, accountId }]}
-                    markRead={async () => {}}
                     onOpen={() => {}}
+                    onDismiss={() => {}}
                   />
                 ) : composer ? (
                   <EmptyCreditsNotice

@@ -48,7 +48,9 @@ export function capabilityLogoFallback(item: LogoFallbackItem): string | null {
  */
 export function capabilitySiteIcon(item: LogoFallbackItem): string | null {
   if (item.logoAssetPath || curatedWithoutLogo(item)) return null;
-  if (!contentHosting().imageProxy) return null;
+  const proxy = contentHosting().imageProxy;
+  // No proxy, or one the deployment turned off: no site icon is guessed.
+  if (!proxy || proxy.unavailable) return null;
   return capabilityDomainIcon(item);
 }
 

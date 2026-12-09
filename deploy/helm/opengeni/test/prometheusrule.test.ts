@@ -256,6 +256,32 @@ describe("turn-capacity Prometheus alerts", () => {
     expect(alert).toContain("warned every group member");
   });
 
+  test("shows fenced checkpoint growth at info level, separate from deletion failures", async () => {
+    const template = await readFile(
+      new URL("../templates/prometheusrule.yaml", import.meta.url),
+      "utf8",
+    );
+    const failed = alertExpression(template, "OpenGeniSandboxCheckpointDeletionFailed");
+    expect(failed).toContain('state="delete_failed"');
+    expect(failed).not.toContain("delete_fenced");
+    const expression = alertExpression(template, "OpenGeniSandboxCheckpointDeletionFenced");
+    const fenced = `opengeni:sandbox_checkpoint_artifacts:fresh_max{${DEPLOYMENT_SCOPE},state="delete_fenced"}`;
+    // First sample (the backfill, or the first fence after a release that
+    // reported no series) or growth over the last hour.
+    const normalized = expression.replace(/\s+/g, " ");
+    expect(normalized).toContain(
+      `( ${fenced} > 0 unless max_over_time(${fenced}[1h] offset 1h) ) or`,
+    );
+    expect(normalized).toContain(`or ( ${fenced} > ${fenced} offset 1h )`);
+    for (const selector of metricSelectors(expression)) {
+      expect(selector).toContain(DEPLOYMENT_SCOPE);
+    }
+    const alert = ruleBlock(template, "alert", "OpenGeniSandboxCheckpointDeletionFenced");
+    expect(alert).toContain("severity: info");
+    expect(alert).toContain("list_fenced_sandbox_checkpoint_artifacts_v1");
+    expect(alert).toContain("resolve_fenced_sandbox_checkpoint_artifacts_v1");
+  });
+
   test("alerts on bounded runtime, tool, lifecycle, API, and recovery failures", async () => {
     const template = await readFile(
       new URL("../templates/prometheusrule.yaml", import.meta.url),

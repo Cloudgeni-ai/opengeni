@@ -1,6 +1,7 @@
 import type { Settings } from "@opengeni/config";
 import { pinnedFetch, readResponseJsonBounded } from "@opengeni/network";
 import { isRecord } from "@opengeni/contracts/values";
+import { requirePublicSkillSources } from "./public-skill-sources";
 
 export type PublicSkillSearchInput = Readonly<{
   query: string;
@@ -62,6 +63,8 @@ export function createPublicSkillSearchClient(
 ): PublicSkillSearchClient {
   return {
     async search(input) {
+      // Turned off for the deployment: refuse before anything is sent.
+      requirePublicSkillSources(settings);
       const query = input.query.trim();
       const limit = input.limit ?? maxResults;
       const owner = input.owner?.trim().toLowerCase();

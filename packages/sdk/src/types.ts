@@ -2445,6 +2445,12 @@ export type Session = {
    */
   requiresActionSince?: string | null | undefined;
   /**
+   * Only on rows of a `scheduledRuns: "group"` page: this row stands for
+   * `count` runs of its automation (itself included) that match the page and
+   * the caller's access. `truncated` makes `count` a lower bound.
+   */
+  scheduledRuns?: { count: number; truncated?: true | undefined } | undefined;
+  /**
    * When the agent started waiting on a still-open connection card (connect,
    * reconnect or more access) in this chat; null or absent when none is open.
    * While the session is idle it needs the person, as an approval does.
@@ -2517,6 +2523,7 @@ export type SessionListEntry = Pick<
   | "archiveVersion"
   | "treeStats"
   | "requiresActionSince"
+  | "scheduledRuns"
   | "awaitingConnectionSince"
   | "admissionBlock"
   | "createdAt"
@@ -2524,6 +2531,11 @@ export type SessionListEntry = Pick<
 > & {
   displayTitle: string;
   renameSeed: string;
+  /**
+   * The automation named in `metadata.scheduledTaskId`. On a
+   * `scheduledRuns: "group"` page, set only for chats the scheduler started
+   * for that automation (its runs); null for any other chat.
+   */
   scheduledTaskId: string | null;
   siteOrigin: { siteId: string; title: string } | null;
   /**
@@ -2631,6 +2643,13 @@ export type SessionListResponse<S extends ChatSession = Session> = {
   siteGroups?: SiteConversationGroup[];
   /** True when Site rows beyond the server bound were omitted. */
   siteGroupsTruncated?: true;
+  /**
+   * Receipt for `scheduledRuns: "group"`: runs of one automation are one row
+   * and the cursor pages by rows. Absent from older servers, which list every run.
+   */
+  scheduledRuns?: "group";
+  /** Receipt for the `scheduledTaskId` filter; absent from older servers. */
+  scheduledTaskId?: string;
   sessions: S[];
   nextCursor: string | null;
 };
@@ -6589,6 +6608,18 @@ export type ClientConfig = {
   azureOpenAIDeploymentIdentity?: boolean | undefined;
   /** Whether people can connect their own computers; absent on older servers. */
   connectedMachines?: boolean | undefined;
+  /**
+   * Whether this deployment offers public Skill search and import (skills.sh
+   * and GitHub); false when the operator turned it off, absent on older
+   * servers (available).
+   */
+  publicSkillSources?: boolean | undefined;
+  /**
+   * Whether the API fetches images from other hosts for the console (the image
+   * proxy and sidebar link icons); false when the operator turned it off,
+   * absent on older servers (available).
+   */
+  remoteImageFetch?: boolean | undefined;
   /**
    * Whether this deployment can export an editable artifact as an Office file;
    * absent on older servers.

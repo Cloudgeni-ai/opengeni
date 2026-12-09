@@ -74,6 +74,7 @@
           "guides/connect-coding-agents",
           "guides/developer-plugin",
           "guides/self-host",
+          "guides/self-host-requirements",
           "run-locally",
           "guides/connect-a-machine",
           "guides/webhooks-and-credentials",

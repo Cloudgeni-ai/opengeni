@@ -88,6 +88,13 @@ Otherwise run hosts as separate machines.
    `/v1/organizations/*/identity/.well-known/oauth-authorization-server`,
    `/v1/organizations/*/identity/jwks.json` and
    `/.well-known/oauth-authorization-server/v1/organizations/*/identity`).
+   A private cluster install that can't serve those paths publishes the
+   documents to a public bucket or container instead (S3 readable by
+   everyone, an Azure blob-level public container, or GCS `allUsers` object
+   viewer): set `OPENGENI_IDENTITY_ISSUER_URL` on the API and worker (Helm
+   `config`), plus `OPENGENI_IDENTITY_ISSUER_BUCKET` when Opengeni's object
+   storage is that cloud's storage, or copy the two documents there by hand;
+   see `docs/credentials.md#private-installs-a-static-issuer`.
 8. **Which address?** Their own DNS name (`domain`, records pointing at the
    Opengeni VM) or `<ip>.sslip.io`; and who may reach it (`allowed_cidrs`).
 

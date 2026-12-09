@@ -518,3 +518,37 @@ describe("connected MCP server icons", () => {
     }
   }, 60_000);
 });
+
+describe("Plugin discovery API", () => {
+  async function discover(target: Hono, query: string) {
+    const bearer = await signDelegatedAccessToken(DELEGATION_SECRET, {
+      accountId,
+      workspaceId,
+      subjectId,
+      principalKind: "human_session",
+      permissions: ["workspace:read"],
+      exp: Math.floor(Date.now() / 1_000) + 3_600,
+    });
+    const response = await target.request(
+      `http://x/v1/workspaces/${workspaceId}/capabilities/discovery/plugins?query=${encodeURIComponent(query)}`,
+      { headers: { authorization: `Bearer ${bearer}` } },
+    );
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { items: { id: string }[] }).items.map((item) => item.id);
+  }
+
+  test("without public Skill sources, plugins that import Skills are not offered", async () => {
+    if (!available || !client) return;
+    expect(await discover(app!, "sentry")).toContain("anthropic:sentry");
+    expect(await discover(app!, "gmail")).toContain("openai:gmail");
+
+    const off = new Hono();
+    registerCapabilityRoutes(off, {
+      db: client.db,
+      settings: { ...settings, publicSkillSourcesEnabled: false },
+    } as ApiRouteDeps);
+    expect(await discover(off, "sentry")).not.toContain("anthropic:sentry");
+    // A plugin with only MCP servers installs without them.
+    expect(await discover(off, "gmail")).toContain("openai:gmail");
+  }, 60_000);
+});

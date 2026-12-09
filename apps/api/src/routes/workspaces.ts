@@ -11,7 +11,7 @@ import {
   settingsWithInferenceResidency,
   realtimeVoiceOfferProblem,
   resolveMemberExecutionDefault,
-  MissingPermissionRefusal,
+  organizationPermissionRefusal,
 } from "@opengeni/core";
 import {
   creditBillingActive,
@@ -2193,6 +2193,6 @@ function requireAccountPermission(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
 }

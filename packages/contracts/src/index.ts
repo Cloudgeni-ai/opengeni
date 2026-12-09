@@ -6818,6 +6818,14 @@ export type RunCredentialFile = {
   path: string;
   content: string;
   mode?: "0400" | "0600";
+  /**
+   * Renewed in place: its path stays the same across renewals, so a
+   * long-running process that re-reads it gets the new content, and
+   * `${OPENGENI_RUN_CREDENTIAL_FILES}` in its content names the directory of
+   * the renewable files. Other files are pinned to their generation and
+   * written byte for byte.
+   */
+  renewable?: boolean;
 };
 
 export type RunCredentialAuthNeeded = {
@@ -18341,6 +18349,21 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
      */
     requiresActionSince: z.string().nullable().optional(),
     /**
+     * Only on rows of a list read with `scheduledRuns: "group"`: this row is
+     * the first, in the list's order, of `count` runs of its automation
+     * (chats the scheduler started for `metadata.scheduledTaskId`) that match
+     * the same filters and the caller's access, itself included. The others are not listed; read them
+     * with the `scheduledTaskId` filter. `truncated` makes `count` a lower
+     * bound (counting stops at 100). Omitted by older servers and on rows of
+     * no automation.
+     */
+    scheduledRuns: z
+      .object({
+        count: z.number().int().positive(),
+        truncated: z.literal(true).optional(),
+      })
+      .optional(),
+    /**
      * When the agent started waiting on a connection card (connect, reconnect
      * or more access) in this chat that is still open; null when none is.
      * While the session is idle it needs the person, as an approval does.
@@ -18452,6 +18475,8 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     sortBy: z.enum(["updatedAt", "createdAt", "name", "archivedAt"]).optional(),
     archiveStatus: z.enum(["active", "archived", "all"]).optional(),
     originSiteId: primitives.optionalUuid,
+    /** Receipt for the `scheduledTaskId` filter; older servers ignore the filter. */
+    scheduledTaskId: z.string().optional(),
     /**
      * Receipt for `siteConversations`. `include` lists Site conversations as
      * ordinary rows; `group` keeps them out of the rows and returns
@@ -18462,6 +18487,14 @@ export const SessionListResponse = /* @__PURE__ */ defineSkillContractSchema(() 
     siteGroups: z.array(SiteConversationGroup).optional(),
     /** True when Site rows beyond the server bound were omitted. */
     siteGroupsTruncated: z.literal(true).optional(),
+    /**
+     * Receipt for `scheduledRuns: "group"`: runs of one automation that match
+     * the page's filters are one row (its first run in the page's order,
+     * placed by its own sort key, with `scheduledRuns` set), and the cursor
+     * pages by those rows. Absent: every run is its own row, as before (and
+     * from older servers).
+     */
+    scheduledRuns: z.literal("group").optional(),
     /** True when older matching pins were omitted from this bounded page. */
     pinnedTruncated: primitives.optionalBoolean,
     sessions: z.array(Session),
@@ -18525,6 +18558,7 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
     archiveVersion: true,
     treeStats: true,
     requiresActionSince: true,
+    scheduledRuns: true,
     awaitingConnectionSince: true,
     admissionBlock: true,
     createdAt: true,
@@ -18532,6 +18566,11 @@ export const SessionListEntry = /* @__PURE__ */ defineSkillContractSchema(() =>
   }).extend({
     displayTitle: primitives.string,
     renameSeed: primitives.string,
+    /**
+     * The automation named in `metadata.scheduledTaskId`. On a
+     * `scheduledRuns: "group"` page, set only for chats the scheduler started
+     * for that automation (its runs); null for any other chat.
+     */
     scheduledTaskId: primitives.nullableString,
     siteOrigin: z.object({ siteId: primitives.uuid, title: primitives.string }).nullable(),
     /**
@@ -25075,6 +25114,15 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     browserExtension: z
       .object({ name: primitives.string, installUrl: z.string().url() })
       .optional(),
+    // Whether this deployment offers public Skill search and import
+    // (skills.sh and GitHub). False when the operator turned it off; absent
+    // on older servers: clients then treat it as available.
+    publicSkillSources: primitives.optionalBoolean,
+    // Whether the API fetches images from other hosts for the console (the
+    // image proxy and sidebar link icons). False when the operator turned it
+    // off: clients show their own fallback instead of asking. Absent on older
+    // servers: clients then treat it as available.
+    remoteImageFetch: primitives.optionalBoolean,
     defaultModel: primitives.string,
     // Legacy parsers require a nonempty list. If models is empty, this contains
     // only the explicitly unavailable legacyModelFallback hint, not admission.
@@ -25405,6 +25453,9 @@ export * from "./personal-instructions";
 export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";
+export * from "./session-instructions-context";
+export * from "./skill-updates-context";
+export * from "./prompt-epoch";
 export * from "./repository-skills-context";
 export * from "./prompt-cache-diagnostics";
 export * from "./sandbox-recovery";

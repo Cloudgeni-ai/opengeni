@@ -1145,6 +1145,20 @@ governance applies, no governance item is written.
 
 ### Agent instructions
 
+The system prompt these layers build is fixed for the session's prompt epoch
+([prompt epochs](prompt-epochs.md)): later requests of the same live history
+and model send the stored bytes. The session's own instructions
+(`sessions.instructions`) follow the same channel pattern as agent edits: a
+change since the epoch's system prompt is written once as an
+`<opengeni_session_instructions>` developer item before the turn's first
+input (`opengeniSessionInstructionsHistoryId` in the turn's metadata freezes
+it for retries), and compaction drops these items so the next epoch's system
+prompt carries the current text. The item is a line diff against the epoch's
+instructions, or the full text when that is not larger. Skills whose content
+version changed since the model was last told are named the same way in an
+`<opengeni_skill_updates>` item (`opengeniSkillUpdatesHistoryId`). Every turn
+kind, scheduled turns included, takes this path.
+
 A chat started for an agent ([`agents.md`](agents.md)) may be bound to one of its
 revisions: `sessions.agent_prompt_revision` names the `agent_revisions` row
 whose Instructions are in the chat's system prompt. NULL is every other chat,
@@ -1594,7 +1608,9 @@ compatible/proxy routes, nonreasoning and other model families retain their
 existing settings. Effort, tools, instructions, history and admission do not
 change, and no extra startup publication or await is introduced.
 
-Retryable provider connectivity and 5xx failures recover the same accepted turn
+Retryable provider connectivity and 5xx failures, and an HTTP 408 with which the
+provider says it timed out before answering (recorded with `timeoutClass:
+"provider_request"` and `responseObserved: false`), recover the same accepted turn
 after a durable 2 s, 5 s, 15 s, 30 s, then 60 s capped delay, indexed by that
 turn's durable consecutive provider-recovery count rather than unrelated
 execution attempts. A fenced current-attempt `agent.model.request` completion
@@ -1603,6 +1619,17 @@ the worker clear its in-memory copy. Failed requests and late/zombie completion
 events cannot reset the streak. Successful inference between transient outages
 therefore starts the next outage at the first backoff step instead of consuming
 a lifetime budget for a long-running turn.
+
+The provider boundary, not the worker, decides what kind of failure a model
+request had. `classifyModelProviderFailure` in `@opengeni/runtime` returns one
+closed class (`safety_refusal`, `context_overflow`, `rate_limited`,
+`request_timeout`, `unavailable`, `unreachable`, `connection_lost` or
+`rejected`) with the kind of evidence that decided it. A real HTTP status is
+authoritative; wording is read only when no status survived, and only in the
+formats that boundary owns (the OpenAI-compatible error body, the runtime
+fetch's exact statusless messages and the SDK's opaque connection error), behind
+fixture tests. The worker maps the class to its recovery policy and does not read
+error text. MCP timeouts are recognized by the MCP boundary the same way.
 OpenAI/Azure HTTP-200 Responses `response.failed` / `response.error` / `error`
 terminals are intercepted before the SDK flattens their diagnostic. Closed
 server-error and overload codes (including Azure's CamelCase service codes and
@@ -2151,13 +2178,13 @@ dispatch is not counted as an executed retry. Exhaustion retains the public
 `provider_unavailable` classification, selected maximum, actual retry count and
 `providerRecoveryExhaustedReason` (`deadline`, `retry_limit` or `invalid_clock`).
 
-**An unreachable model provider waits for the connection to return.** When the
-machine running the turn loses its internet connection, five quick retries
-cannot outlast it, and every running turn used to fail within about two
-minutes. A retryable `provider_unavailable` or `upstream_connectivity_unavailable`
-failure with no HTTP status, no request timeout and no function-tool origin
-selects the internal durable reason `provider_unreachable` when its cause chain
-shows the provider was never reached: a temporary name-resolution failure
+**An offline machine waits for its connection to return.** When the machine
+running the turn loses its internet connection, five quick retries cannot
+outlast it, and every running turn used to fail within about two minutes. A
+retryable `provider_unavailable` or `upstream_connectivity_unavailable` failure
+with no HTTP status, no request timeout and no function-tool origin is an
+unreachable endpoint when its cause chain shows the provider was never reached:
+a temporary name-resolution failure
 (`EAI_AGAIN`), no route (`ENETUNREACH`, `EHOSTUNREACH`, `ENETDOWN`), a refused
 connection (`ECONNREFUSED`, `ConnectionRefused`, `FailedToOpenSocket`, or the
 runtime's exact "Unable to connect" message), or the OpenAI SDK's opaque
@@ -2165,6 +2192,16 @@ runtime's exact "Unable to connect" message), or the OpenAI SDK's opaque
 connection (`ECONNRESET`, `ETIMEDOUT`), a name that does not exist
 (`ENOTFOUND`), TLS failures and every HTTP status keep their existing policy.
 No-route codes are now retryable at all; before, they failed the turn at once.
+
+An unreachable endpoint alone does not say the machine is offline: a
+misconfigured or stopped custom endpoint looks the same. The worker therefore
+asks its own connectivity signal, a TCP connection to well-known anycast
+addresses by IP (no name lookup, no data sent, at most one probe per 15 seconds).
+Only when none connects does the failure select the internal durable reason
+`provider_unreachable`. An online machine that cannot reach one endpoint keeps
+the ordinary short budget, so a misconfigured endpoint fails within about two
+minutes instead of parking the turn. A network that blocks every probe target
+reads as offline and keeps the longer wait.
 
 `provider_unreachable` allows at most **90 consecutive replacement attempts
 within six hours** of the first durable recovery checkpoint, with delays of
@@ -2174,9 +2211,9 @@ first failure was ordinary keeps that first clock. A failing model socket still
 switches to HTTP at the fifth recovery, as for ordinary failures. The public
 code stays `provider_unavailable`, a new message from the person ends the wait
 as for every recovery, and a completed model response clears the streak. A
-misconfigured local endpoint that refuses connections also waits up to six
-hours instead of failing within two minutes. Workers older than this policy
-treat the reason as an ordinary recovery and exhaust at five.
+recovery that started offline and finds the machine online again counts its
+earlier attempts against the short budget. Workers older than this policy treat
+the reason as an ordinary recovery and exhaust at five.
 
 **A full sandbox fleet is not a model outage.** The compute control service's
 typed `ComputeControlError` (for example `503 no_capacity`, "no host can take
@@ -5201,6 +5238,33 @@ not replayed; normal attempt authority and machine establishment checks still
 apply. Native-capable attempts and deployments with routing disabled do not
 perform this additional pointer check.
 
+The Agents SDK checks a live provided session's manifest against the agent's
+once per SDK run, at run start. One attempt can start several runs (after
+in-turn compaction, a final-reply nudge or a withdrawn handover), and a swap or
+home rebound between them leaves the attempt's agent built for the previous
+route. The pinned SDK is patched so a different declared environment never
+refuses a run: a provided session keeps the environment it was started with
+(the SDK never applied an environment delta to one), and Opengeni's manifest
+environment holds only deployment constants. The SDK's other run-start
+refusals (root, users, groups, mounts, existing entries) carry the code
+`provided_session_manifest_refused`. When one refuses a later run of the
+attempt on a real backend other than the attempt's baseline (the first real
+box it reached), the session moved under the attempt: the stream loop raises
+`provided_session_changed_this_attempt` and the route recovery boundary
+continues the same logical turn in a fresh attempt built for the committed
+route. The move is proven by the backend object the check reads, not by run
+count: before a lazy turn's first operation the routing proxy answers from a
+placeholder whose manifest is the agent's own, so that check passes vacuously
+and proves nothing about the box. Such an attempt's baseline is therefore the
+first box its routing proxy resolves, which covers a lazy turn that provisions
+its home box and moves to a Connected Machine within its first run. A refusal
+of a first run, or on the baseline (even after the session moved away and
+back), is the agent's own conflict with the box and still fails the turn. A
+fresh attempt's baseline is the committed route, so each recovery needs a new
+move and a fresh attempt never repeats it. A root that differs after a move to
+a Connected Machine is already a route fence of its own
+(`workspace_root_changed_this_turn`).
+
 Approval-gated MCP execution has an additional provider-side-effect fence.
 Connection-backed actions and legacy per-session MCP servers configured with
 `requireApproval` both create a durable action request keyed by the logical turn
@@ -6249,6 +6313,59 @@ captured content. Detail views read continuously, virtualize large text internal
 Find, and preserve full content for copying. New captures wait for an
 explicit Load latest action while a user inspects an existing request. This is the
 last captured model request, not an archive of the entire session.
+
+### Chat details summary
+
+`GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` (SDK
+`getSessionDetails`) feeds the chat Details panel from stored data, with no
+model calls, and is readable by exactly those who can read the chat. Each value
+the server cannot know honestly is null.
+
+- `context.usedTokens` is the session's `lastInputTokens`: the provider-reported
+  input tokens (cached included) of the latest terminal model response. Null
+  before the first response and after a context transition clears it.
+- When the worker captures a provider request it keeps a content-free summary
+  of it (`ModelContextUsageSummary`): the run's context window, its effective
+  auto-compaction threshold and the request's local estimates by part
+  (instructions, tools, skills, conversation, tool results, files, other),
+  from the one parse the snapshot already makes. Items the text estimate
+  cannot measure get a nominal size (images and documents a typical size,
+  on every provider's block types, encrypted reasoning by its length).
+  Reasoning from turns before the latest user message is left out when the
+  model does not render it (`reasoning.context: "current_turn"`, or OpenAI
+  reasoning models before GPT-5.6 without `all_turns`). Tool definitions
+  loaded by tool search count as tools, and a Chat Completions system
+  message's skill catalog counts as skills. Parts are stored as a number array in a fixed id order
+  (`SESSION_CONTEXT_PART_IDS`); readers ignore trailing values they don't
+  know. The summary is recorded on that response's
+  `model_call_facts.context_summary` together with the provider-reported input
+  tokens that become `lastInputTokens`, in the same usage write.
+- The read takes the latest fact row with a summary, one small row by the
+  (workspace, session, occurred) index. Window, threshold, parts and
+  `capturedAt` come from it only when its recorded input tokens equal
+  `usedTokens`, so they never describe another request or model; parts are
+  then scaled to `usedTokens` exactly, every part by the same ratio, and
+  listed largest first. An unpaired result (its summary lands just after the
+  count) is cached for 2 seconds only. A body that continues server-side state
+  (`previous_response_id`, `conversation`), an unavailable body and calls
+  recorded before migration 1943 have no parts.
+- `connections` counts the chat's effective connectors (built-in Opengeni
+  servers excluded) and those with an account of the reader, or a shared one,
+  that needs reconnecting, using the same pairing as the turn's reconnect
+  notice (`mcpAccountsNeedingReconnect`).
+- `instructions.active` counts the workspace instruction-policy layers (or the
+  legacy workspace instructions) the latest recorded model call applied, plus
+  the chat's own instructions.
+- `knowledge.scopes` lists what the chat's agent can search: none without
+  `knowledge_search` among its resolved tools (through the opengeni server with
+  the documents:search permission, or the docs server, as a new chat is given
+  it), otherwise organization and workspace Knowledge, plus the owner's
+  personal Knowledge in an Only me chat. `knowledge.active` is the number of
+  scopes.
+
+The API memoizes a computed summary per reader for ten seconds, keyed also by
+the latest input tokens and tool-policy version; authorization is checked on
+every request before the memo is consulted.
 
 ### Operational notice and attachment replay stability
 

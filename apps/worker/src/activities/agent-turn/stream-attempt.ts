@@ -144,7 +144,7 @@ import { programmaticApproval, programmaticContinuationNote } from "../programma
 import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
-import { ownedTurnSandboxForAgent } from "./turn-sandbox-access";
+import { createProvidedSessionMoveTracker, ownedTurnSandboxForAgent } from "./turn-sandbox-access";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -162,6 +162,7 @@ import {
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
+  encodeContextParts,
   resolveWorkspaceAgentHumanInputEnabled,
   withPublicApprovalFields,
   type RetainedArtifactMetadata,
@@ -199,6 +200,8 @@ import {
   PostCompactionContinuationEmptyError,
   shouldRecoverCompactionProviderFailure,
   classifyContextWindowOverflowError,
+  isProvidedSessionManifestRefusal,
+  ProvidedSandboxSessionChangedError,
 } from "./errors";
 import {
   pendingToolCallFromSdkEvent,
@@ -219,6 +222,7 @@ import {
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
   settleRecordedModelUsage,
+  type ModelCallContextSummaryDraft,
   type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
@@ -270,6 +274,7 @@ import type {
 } from "./turn-context";
 import { sdkResponseHasMeaningfulOutput } from "./meaningful-output";
 import { subscriptionCoreTurnOf } from "./turn-context";
+import type { PromptEpochBinding } from "./prompt-epoch";
 import { admitIndependentSessionTitle } from "../independent-session-title";
 import {
   requestIdleCompactionAfterCompletedTurn,
@@ -375,6 +380,8 @@ export type TurnStreamAttemptDeps = {
   humanInputResume: Awaited<ReturnType<typeof getHumanInputResumeForEvent>>;
   attachPendingUpdatesAfterOpenSuffix: () => Promise<boolean>;
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
+  /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
+  promptEpoch?: PromptEpochBinding;
   resolvedModel: ReturnType<ActivityServices["runtime"]["resolveTurnModel"]>;
   providerApi: HistoryProviderApi;
   runSettings: Settings;
@@ -531,6 +538,7 @@ export async function runTurnStreamAttempt(
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
+    promptEpoch,
     resolvedModel,
     providerApi,
     runSettings,
@@ -1039,6 +1047,9 @@ export async function runTurnStreamAttempt(
     // again, or every later request would be cut short at once.
     if (checkSteer && steerWatch?.signal().aborted) steerWatch.rearm();
   };
+  const providedSessionMoves = createProvidedSessionMoveTracker(
+    () => ownedTurnSandboxForAgent(sandboxState)?.session,
+  );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
   }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
@@ -1177,6 +1188,9 @@ export async function runTurnStreamAttempt(
     // for the previous response's settlement, so the response being settled
     // always belongs to the latest dispatched request (as for streamTiming).
     let latestPromptCacheRequest: Promise<PromptCacheRequestFingerprint | null> | null = null;
+    // Content-free summary of the latest main request, recorded with its
+    // response's usage (same pairing as latestPromptCacheRequest).
+    let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
@@ -1352,6 +1366,7 @@ export async function runTurnStreamAttempt(
         attempt.modelRequestStarted = true;
         // Consecutive snapshots of this run repeat nearly all their content.
         const modelContextContentCache = new ModelContextSnapshotContentCache();
+        providedSessionMoves.runStarting();
         return await runtime.runStream(agent, runInput!, eventing.modelRunSettings, {
           onCompactionHandover: (error) => {
             compactionHandover = error;
@@ -1394,11 +1409,24 @@ export async function runTurnStreamAttempt(
             contentlessResponseHandover = true;
           },
           ...(steerWatch ? { modelPreemption: () => steerWatch?.signal() } : {}),
+          // One resolver per model run: a run after compaction settles the
+          // epoch of the new live history.
+          ...(promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {}),
           signal: runtimeCancellationSignal,
           sandboxEnvironment,
           // Settled by turn input above; the same for every model call of the run.
           searchRecordForm: searchRecords.form,
-          onModelVisibleContext: async (snapshot) => {
+          onModelVisibleContext: async (snapshot, capture) => {
+            const requestSettings = eventing.modelRunSettings;
+            latestContextSummary = {
+              v: 1,
+              windowTokens:
+                requestSettings.contextWindowTokens > 0
+                  ? requestSettings.contextWindowTokens
+                  : null,
+              compactAtTokens: compactionThresholdTokens(requestSettings) || null,
+              parts: capture?.contextParts ? encodeContextParts(capture.contextParts) : null,
+            };
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
@@ -1796,6 +1824,11 @@ export async function runTurnStreamAttempt(
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
           responseTiming: () => streamTiming.completeResponse(),
+          contextSummary: () => {
+            const summary = latestContextSummary;
+            latestContextSummary = null;
+            return summary;
+          },
           promptCacheRequest: () => {
             const request = latestPromptCacheRequest;
             latestPromptCacheRequest = null;
@@ -3401,6 +3434,16 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
+        // Only a refusal on a real backend other than the first one this
+        // attempt reached is a move. Any other refusal is the agent's own
+        // conflict with the box and fails the turn as before, so each recovery
+        // needs a new move and a fresh attempt never repeats it.
+        if (
+          isProvidedSessionManifestRefusal(attemptError) &&
+          providedSessionMoves.movedUnderAttempt()
+        ) {
+          throw new ProvidedSandboxSessionChangedError(attemptError);
+        }
         const requestSizeError = findAnthropicRequestSizeError(attemptError);
         const overflow = classifyContextWindowOverflowError(attemptError);
         const compactionNeeded = findCompactionNeededError(attemptError);

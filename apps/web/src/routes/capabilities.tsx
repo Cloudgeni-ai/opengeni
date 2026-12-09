@@ -337,6 +337,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const client = context.client;
   // Where event triggers run, pull-request review is an automation.
   const eventTriggersEnabled = context.clientConfig.eventTriggers?.enabled === true;
+  // Public Skill search and import (skills.sh and GitHub), unless this
+  // deployment's operator turned them off.
+  const publicSkillSources = context.clientConfig.publicSkillSources !== false;
   const onRuntimeChanged = useCallback(
     () => void context.refreshWorkspaceMcpServers(workspaceId),
     [context, workspaceId],
@@ -2512,15 +2515,21 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       workspaceId={workspaceId}
                       query={query}
                       owner={skillOwner}
-                      onImportSkill={() => importSkillRef.current?.()}
-                      onFindSkill={() => {
-                        const search =
-                          capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
-                            'input[type="search"]',
-                          );
-                        search?.scrollIntoView({ block: "center", behavior: "smooth" });
-                        search?.focus({ preventScroll: true });
-                      }}
+                      onImportSkill={
+                        publicSkillSources ? () => importSkillRef.current?.() : undefined
+                      }
+                      onFindSkill={
+                        publicSkillSources
+                          ? () => {
+                              const search =
+                                capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(
+                                  'input[type="search"]',
+                                );
+                              search?.scrollIntoView({ block: "center", behavior: "smooth" });
+                              search?.focus({ preventScroll: true });
+                            }
+                          : undefined
+                      }
                     />
                   </div>
                   {activeTab === "ready-made" ? (
@@ -2572,6 +2581,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                           },
                         }))}
                       discoveryEnabled={activeTab === "skills" || activeTab === "ready-made"}
+                      publicSkillSources={publicSkillSources}
                       onSearchSkills={() => {
                         const search =
                           capabilityFocusFallbackRef.current?.querySelector<HTMLInputElement>(

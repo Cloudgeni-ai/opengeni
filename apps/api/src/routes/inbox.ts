@@ -246,6 +246,7 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
                   listBillingCreditNotifications(deps.db, {
                     accountId: grant.accountId,
                     subjectId,
+                    currentOnly: true,
                   }),
                 ),
             )

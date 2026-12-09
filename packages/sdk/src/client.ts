@@ -318,7 +318,7 @@ import {
   type SessionEventStreamTransport,
   type StreamSessionEventsOptions,
 } from "./stream";
-import type { SessionModelContextResponse } from "./model-context";
+import type { SessionDetailsResponse, SessionModelContextResponse } from "./model-context";
 import {
   abortableReadRetryDelay,
   isSafeReadMethod,
@@ -1148,6 +1148,18 @@ export type SessionListPageOptions = {
    * Pass `archiveStatus: "all"` to include archived sessions.
    */
   sessionIds?: readonly string[];
+  /**
+   * Only runs of this automation: sessions whose `scheduledTaskId` is it.
+   * Older servers ignore the filter, so the read fails on them.
+   */
+  scheduledTaskId?: string;
+  /**
+   * `group`: runs of one automation that match the page are one row (its
+   * newest run by activity, with `scheduledRuns.count`), and the cursor pages
+   * by rows. Older servers list every run and omit the `scheduledRuns`
+   * receipt; check it before relying on the folding.
+   */
+  scheduledRuns?: "group";
   /** Return only the complete personal pinned projection. */
   pinsOnly?: boolean;
   /** Skip pinned details when the pinned section is loaded separately. Defaults to true. */
@@ -1171,6 +1183,7 @@ const SESSION_PAGE_FILTER_KEYS = [
   "createdFrom",
   "createdBefore",
   "sessionIds",
+  "scheduledTaskId",
 ] as const;
 const SESSION_PAGE_STRING_QUERY_KEYS = [
   "updatedFrom",
@@ -1179,6 +1192,8 @@ const SESSION_PAGE_STRING_QUERY_KEYS = [
   "createdBefore",
   "sortBy",
   "archiveStatus",
+  "scheduledTaskId",
+  "scheduledRuns",
 ] as const;
 
 function hasSessionPageFilters(options: SessionListPageOptions): boolean {
@@ -2088,6 +2103,17 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * A cheap summary of one chat for its Details panel: context usage,
+   * connectors needing reconnect, instruction layers and Knowledge scopes.
+   */
+  async getSessionDetails(workspaceId: string, sessionId: string): Promise<SessionDetailsResponse> {
+    return await this.requestJson<SessionDetailsResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/details`,
+    );
+  }
+
   async updateSession(
     workspaceId: string,
     sessionId: string,
@@ -2629,6 +2655,11 @@ export class OpenGeniClient {
     if (filtered && response.filtersApplied !== true) {
       throw unsupportedSessionPage("filtered session lists");
     }
+    if (
+      options.scheduledTaskId !== undefined &&
+      response.scheduledTaskId !== options.scheduledTaskId
+    )
+      throw unsupportedSessionPage("automation-filtered session lists");
     if (
       options.originSiteId &&
       (!response.originSiteId ||
@@ -13749,6 +13780,19 @@ export class OpenGeniClient {
     return this.requestJson(
       "POST",
       `/v1/billing/notifications/${encodeURIComponent(notificationId)}/read`,
+      undefined,
+      options,
+    );
+  }
+
+  /** Dismisses the notice for the signed-in person, with earlier notices of its kind and the earlier blocking notices it resolved. */
+  async dismissBillingCreditNotification(
+    notificationId: string,
+    options: { accountId?: string } = {},
+  ): Promise<{ ok: boolean }> {
+    return this.requestJson(
+      "POST",
+      `/v1/billing/notifications/${encodeURIComponent(notificationId)}/dismiss`,
       undefined,
       options,
     );

@@ -243,7 +243,13 @@ Inline visualizations receive the shared visualization stylesheet and helper scr
 with frame-scoped resize messages and theme updates; ordinary Sites are unchanged.
 The CSS/helpers under packages/react are canonical. generate-visualization-assets.ts
 generates both the renderer constants and the visualization skill’s preview/export
-assets from them. The default visualize skill owns detailed inline design
+assets from them. The helpers' libraries (Floating UI for tooltips, Lucide for
+icons) are inlined from exact versions pinned in `@opengeni/react`'s
+devDependencies, never loaded from a CDN: the stock visualization document makes
+no third-party browser request. Lucide (about 400 KB) is inlined only into
+documents whose fragment mentions `lucide`; the Skill ships it as
+`assets/lucide.html` beside `assets/helpers.html`. HTML the agent writes may
+still name a CDN library itself. The default visualize skill owns detailed inline design
 guidance; the main operational prompt only routes to it and to sites.
 Markdown image references use artifact:<uuid>. The native chat resolves metadata
 through the current workspace API and reuses the retained-artifact image loader
