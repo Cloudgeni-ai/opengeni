@@ -458,6 +458,48 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
+  // Regression (UX re-review, PR #8574): every restart while the marker
+  // existed logged "cutover marker appeared" as a warning. Found at startup it
+  // is the normal state (info); a marker that appears later still warns.
+  test("the engine started for a marker found at startup logs at info; one that appears later warns", async () => {
+    if (!client) return;
+    await clear();
+    const lines: string[] = [];
+    const observability = {
+      info: (message: string) => void lines.push(`info ${message}`),
+      warn: (message: string) => void lines.push(`warn ${message}`),
+    };
+    const start = (marker: boolean) =>
+      startOrchestratorActivation({
+        db: client!.db,
+        mode: "marker",
+        recheckMs: 50,
+        marker,
+        where: "this test",
+        observability,
+        open: async () => ({ close: async () => undefined }),
+      });
+    const atStartup = await start(true);
+    await atStartup.close();
+    expect(lines).toEqual([
+      "info Postgres orchestrator cutover marker present: started the Postgres engine in this test",
+    ]);
+    lines.length = 0;
+    const later = await start(false);
+    try {
+      await recordOrchestratorCutoverMarker(client!.db);
+      const deadline = Date.now() + 5_000;
+      while (!later.active && Date.now() < deadline) await Bun.sleep(20);
+      expect(lines).toContain(
+        "warn Postgres orchestrator cutover marker appeared: started the Postgres engine in this test",
+      );
+    } finally {
+      await later.close();
+      await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_cutover_marker`);
+      await clear();
+    }
+  });
+
   test("a dormant process re-reads a stale list before fencing, and fences every workspace only while that read fails", async () => {
     if (!client) return;
     await clear();

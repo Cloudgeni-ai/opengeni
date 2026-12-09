@@ -141,7 +141,10 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     consecutiveFailures = 0;
   };
 
-  const activate = (by: "marker" | "workspaces") =>
+  // Found by the startup read: the normal state of a restart while the marker
+  // exists or workspaces are listed (info). Found by a later check: a change
+  // the operator should see (warning).
+  const activate = (by: "marker" | "workspaces", atStartup = false) =>
     guarded(async () => {
       try {
         const runtime = await input.open(by);
@@ -151,8 +154,13 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         }
         active = runtime;
         reportSuccess();
-        observability?.warn?.(
-          `${by === "marker" ? "Postgres orchestrator cutover marker appeared" : "Workspaces are listed to run on the Postgres orchestrator"}: started it in ${where}`,
+        const found =
+          by === "marker"
+            ? `Postgres orchestrator cutover marker ${atStartup ? "present" : "appeared"}`
+            : `Workspaces are listed to run on the Postgres orchestrator`;
+        (atStartup ? observability?.info : observability?.warn)?.call(
+          observability,
+          `${found}: started the Postgres engine in ${where}`,
           { surface: SURFACE },
         );
         input.started?.(runtime);
@@ -240,7 +248,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   };
   if (input.mode === "drain_disabled") await recheck();
   else if (markerSeen || listed.size > 0) {
-    await activate(markerSeen ? "marker" : "workspaces");
+    await activate(markerSeen ? "marker" : "workspaces", true);
     reportNotRunning();
   }
   // One check at a time: a check slower than the interval (a slow database)

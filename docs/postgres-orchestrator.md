@@ -52,7 +52,9 @@ target.
   Postgres engine in place: the Temporal peek fence, ownership
   routing of signals, the coordinator or turn runner, the pg-boss lanes and
   the schedule tick. A listed workspace starts the same engine. A marker or
-  listed workspace found at startup starts it the same way, at once. An
+  listed workspace found at startup starts it the same way, at once, and
+  logs that at info (a restart in that state is normal); one that appears
+  later logs a warning. An
   engine started this way never writes the marker, and the process stops it
   again once the marker is gone, the list is empty and Postgres owns nothing
   (§3 Rollback, §3.1). A failed start is retried at the next

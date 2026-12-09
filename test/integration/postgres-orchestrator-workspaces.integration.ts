@@ -411,8 +411,15 @@ suite("per-workspace engine selection", () => {
       logger: log,
     });
     try {
-      // Started at once from the startup read.
+      // Started at once from the startup read: the normal state of a
+      // restart while the marker exists, logged at info, not as a warning
+      // that the marker appeared.
       expect(runtime!.engines.postgres).toBe(true);
+      for (const where of ["this process", "this API"])
+        expect(lines).toContain(
+          `info Postgres orchestrator cutover marker present: started the Postgres engine in ${where}`,
+        );
+      expect(lines.filter((line) => line.includes("cutover marker appeared"))).toEqual([]);
       await runtime!.check();
       expect(await clearOrchestratorCutoverMarker(operator!.db)).toEqual({ cleared: true });
       // Each stops at its next check, and nothing writes the marker again.
