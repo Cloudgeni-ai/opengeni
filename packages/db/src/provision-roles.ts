@@ -2325,7 +2325,7 @@ BEGIN
     END LOOP;
     -- A trigger fires its function whatever the writing role holds; EXECUTE
     -- would only let the runtime role attach it to a table of its own
-    -- (migration 1958). Older readiness still requires the pending ones,
+    -- (migration 1965). Older readiness still requires the pending ones,
     -- each SECURITY DEFINER one of which must check its table's owner first.
     FOR routine_signature IN
       SELECT p.oid::pg_catalog.regprocedure::text

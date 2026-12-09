@@ -560,7 +560,7 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
 ];
 
 /**
- * How every owner SECURITY DEFINER trigger function begins after 1958: a
+ * How every owner SECURITY DEFINER trigger function begins after 1965: a
  * check that refuses to run for a table whose owner lacks the function
  * owner's rights (the owner itself, a member of it, or a superuser has them).
  */
@@ -580,12 +580,12 @@ export const OWNER_TRIGGER_GUARD_PREFIX = [
 
 /**
  * Private trigger functions the runtime role still holds EXECUTE on, only
- * because readiness in releases before 1958 requires the grant (a trigger
+ * because readiness in releases before 1965 requires the grant (a trigger
  * fires its function whatever the writing role holds). Role provisioning
  * revokes EXECUTE on every other private trigger function. Each SECURITY
- * DEFINER one first refuses a table whose owner lacks its rights (1958). Revoke
+ * DEFINER one first refuses a table whose owner lacks its rights (1965). Revoke
  * these too, and drop this list, once the runtime posture baseline includes
- * 1958; never add to it.
+ * 1965; never add to it.
  */
 export const RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE: readonly string[] = [
   "advance_session_execution_context()",
@@ -842,7 +842,7 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "plan_period_usage(plan_credit_periods, timestamp with time zone)",
   "plan_general_balance(uuid)",
   "expire_refunded_plan_credit()",
-  // Migration 1958: only the activity revision trigger calls it, as the owner.
+  // Migration 1965: only the activity revision trigger calls it, as the owner.
   // Older readiness still requires the runtime grant; a later release revokes it.
   "ensure_workspace_session_activity_revision(text, uuid, uuid)",
   "enforce_organization_plan_seats()",
@@ -3782,7 +3782,7 @@ const DEFERRED_PRIVATE_ROUTINE_NAMES = new Set<string>(DEFERRED_RUNTIME_PRIVATE_
  * declared one except owner-internal, retired and deferred routines, and
  * trigger functions. A trigger fires its function whatever the writing role
  * holds; EXECUTE would only let the runtime role attach it to a table of its
- * own (1958 revokes it). A retired routine still present is reported once, as
+ * own (1965 revokes it). A retired routine still present is reported once, as
  * retired (it is never granted again, so its missing EXECUTE is not a second
  * finding).
  */
@@ -6036,7 +6036,7 @@ export function evaluateRuntimeDatabasePosture(
           `automatic session title policy trigger ${routine.name} owner ${routine.owner} does not match table owner ${automaticTitleFanoutOutbox.owner}`,
         );
       }
-      // A trigger fires whatever the writing role holds (1958); older
+      // A trigger fires whatever the writing role holds (1965); older
       // readiness alone needs the grant.
       if (!routine.execute && routine.triggerCallable !== true) {
         violations.push(
