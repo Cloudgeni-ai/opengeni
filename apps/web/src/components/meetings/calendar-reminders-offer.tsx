@@ -1,5 +1,5 @@
 // In the desktop app, once: a quiet line above Meetings offering to connect a
-// calendar, so a minute before each meeting a card can offer to join it and
+// calendar, so 30 seconds before each meeting a card can offer to join it and
 // start recording. Connecting, or closing the line, ends the offer for good on
 // this computer; the switch under This computer > Microphone and calls stays for later.
 import { CalendarIcon } from "lucide-react";
@@ -81,7 +81,7 @@ export function CalendarRemindersNotice({
       onDismiss={onDismiss}
       dismissLabel="Don't show again"
     >
-      Get a reminder a minute before each meeting, with one click to join and start recording.
+      Get a reminder 30 seconds before each meeting, with one click to join and start recording.
     </Notice>
   );
 }

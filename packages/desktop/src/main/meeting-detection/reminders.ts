@@ -1,4 +1,4 @@
-// Reminders before calendar meetings: about a minute before a meeting on the
+// Reminders before calendar meetings: 30 seconds before a meeting on the
 // signed-in person's own calendar starts, the card in the corner of the
 // screen offers to join it and start its recording in one click, the way a
 // meeting notes app does. Only the active account's calendar is read (from
@@ -32,21 +32,30 @@ export interface UpcomingMeetings {
   meetings: CalendarMeeting[];
 }
 
-/** The card shows this long before a meeting starts. */
-export const REMIND_BEFORE_MS = 60_000;
+/** The card shows this long before a meeting starts, on time: its own timer puts it up. */
+export const REMIND_BEFORE_MS = 30_000;
 /** A meeting that started this long ago is no longer offered, and its card goes away then. */
 export const JOIN_LATE_MS = 5 * 60_000;
 /** How often the calendar is read. */
 export const POLL_MS = 5 * 60_000;
-/** How often once a meeting is about to be offered, so a moved or cancelled one isn't. */
+/** How often once a meeting is about to start, so a moved or cancelled one isn't offered. */
 export const POLL_SOON_MS = 60_000;
-/** A meeting is "about to be offered" when its card is due within this long. */
-const SOON_MS = 3 * 60_000;
+/** A meeting is "about to start", for reading the calendar, when it starts within this long. */
+const SOON_MS = 4 * 60_000;
 /** A recording started this long before a meeting's start is of that meeting, joined early. */
 export const EARLY_JOIN_MS = 10 * 60_000;
+/**
+ * A recording started this long before the next meeting's start, while the
+ * one before it is still on, is of the next meeting: joined from its
+ * reminder, or a little early.
+ */
+export const JOINED_NEXT_MS = 2 * 60_000;
 /** A calendar entry longer than this is a block of time, not the call going on. */
 export const LONGEST_CALL_MS = 4 * 60 * 60_000;
-/** Run about this often: the cards depend on the time. */
+/**
+ * Run about this often: the cards depend on the time. A card due before the
+ * next run gets a timer of its own, so it shows on time, not at the next run.
+ */
 export const REMINDER_TICK_MS = 15_000;
 /** The shortest a card stays up, however late it shows. */
 const MIN_CARD_MS = 30_000;
@@ -112,7 +121,7 @@ function key(accountId: string, meeting: CalendarMeeting): string {
   return `${accountId}|${meeting.provider}|${meeting.id}|${meeting.startsAt}`;
 }
 
-/** Whether `meeting`'s card is due at `now`: within a minute of its start, and not long started. */
+/** Whether `meeting`'s card is due at `now`: within {@link REMIND_BEFORE_MS} of its start, and not long started. */
 export function reminderDue(meeting: CalendarMeeting, now: number): boolean {
   return (
     meeting.startsAt - now <= REMIND_BEFORE_MS &&
@@ -127,7 +136,7 @@ export interface JoinReminder {
   meeting: CalendarMeeting;
   /** A recording of an earlier meeting is going on: joining stops it and starts this one's. */
   replace: boolean;
-  /** When the card showed, for "starts in 1 min". */
+  /** When the card showed, for "Starting now". */
   shownAt: number;
   /** How long the card stays up: until a few minutes after the meeting started. */
   timeoutMs: number;
@@ -170,6 +179,8 @@ export interface CalendarReminderOptions {
  */
 export class CalendarReminders {
   private timer: NodeJS.Timeout | null = null;
+  /** Wakes the reminders the moment the next card is due, between runs. */
+  private dueTimer: NodeJS.Timeout | null = null;
   private accountId: string | null = null;
   private upcoming: UpcomingMeetings | null = null;
   private fetchedAt = 0;
@@ -202,6 +213,7 @@ export class CalendarReminders {
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.clearDueTimer();
     // A read still on its way is for reminders that are off now.
     this.generation += 1;
     this.close();
@@ -240,6 +252,7 @@ export class CalendarReminders {
   tick(): void {
     const now = this.now();
     if (!this.options.enabled()) {
+      this.clearDueTimer();
       this.close();
       return;
     }
@@ -252,6 +265,11 @@ export class CalendarReminders {
 
   /** Show, keep or take back the card for what the calendar says at `now`. */
   evaluate(now: number): void {
+    this.decide(now);
+    this.scheduleDue(now);
+  }
+
+  private decide(now: number): void {
     const accountId = this.accountId;
     if (!this.timer || !this.options.enabled() || !accountId || !this.upcoming) {
       this.close();
@@ -372,12 +390,12 @@ export class CalendarReminders {
 
   /**
    * The calendar meeting a recording started at `since` is of: one starting
-   * within {@link REMIND_BEFORE_MS} or so (joined from its reminder, though
-   * the one before hasn't ended), else as {@link meetingDuring}.
+   * within {@link JOINED_NEXT_MS} (joined from its reminder, though the one
+   * before hasn't ended), else as {@link meetingDuring}.
    */
   meetingRecorded(since: number): CalendarMeeting | null {
     const next = this.meetingsAround(since).filter(
-      (meeting) => meeting.startsAt > since && meeting.startsAt - since <= 2 * REMIND_BEFORE_MS,
+      (meeting) => meeting.startsAt > since && meeting.startsAt - since <= JOINED_NEXT_MS,
     );
     return next[0] ?? this.meetingDuring(since);
   }
@@ -399,10 +417,36 @@ export class CalendarReminders {
       (meeting) =>
         accountId !== null &&
         !this.offered.has(key(accountId, meeting)) &&
-        meeting.startsAt - REMIND_BEFORE_MS - now <= SOON_MS &&
+        meeting.startsAt - now <= SOON_MS &&
         now - meeting.startsAt < JOIN_LATE_MS,
     );
     return soon ? POLL_SOON_MS : POLL_MS;
+  }
+
+  /**
+   * A card due before the next run: look again at that moment, so it shows
+   * then rather than up to a tick later. Further off, a later run sets it.
+   */
+  private scheduleDue(now: number): void {
+    this.clearDueTimer();
+    const accountId = this.accountId;
+    if (!this.timer || !accountId || !this.upcoming || this.shown) return;
+    let dueAt = Number.POSITIVE_INFINITY;
+    for (const meeting of this.upcoming.meetings) {
+      const at = meeting.startsAt - REMIND_BEFORE_MS;
+      if (at > now && at < dueAt && !this.offered.has(key(accountId, meeting))) dueAt = at;
+    }
+    if (dueAt - now > REMINDER_TICK_MS) return;
+    this.dueTimer = setTimeout(() => {
+      this.dueTimer = null;
+      this.tick();
+    }, dueAt - now);
+    this.dueTimer.unref?.();
+  }
+
+  private clearDueTimer(): void {
+    if (this.dueTimer) clearTimeout(this.dueTimer);
+    this.dueTimer = null;
   }
 
   private read(accountId: string): Promise<void> {
