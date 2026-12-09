@@ -127,12 +127,23 @@ function hasInlineLink(body: string): boolean {
 }
 
 /**
+ * The inbox keeps a reply's first 600 characters (after its title line); the
+ * whole reply is in its session. Counted in characters, as the database does.
+ */
+const REPLY_BODY_LIMIT = 600;
+
+function replyIsCut(item: InboxEntry): boolean {
+  return item.kind === "reply" && [...item.body].length >= REPLY_BODY_LIMIT;
+}
+
+/**
  * An agent's whole note or reply: its message (short paragraphs and bullets)
  * and the facts it chose to show, as a quiet two-column list. The row shows
- * two lines of it until the person asks for the rest.
+ * two lines of it until the person asks for the rest. A `cut` reply ends in
+ * "…": the rest is in its session, which the row opens.
  */
-function NotificationContent({ item }: { item: InboxEntry }) {
-  const blocks = parseNotificationText(item.body);
+function NotificationContent({ item, cut = false }: { item: InboxEntry; cut?: boolean }) {
+  const blocks = parseNotificationText(cut ? `${item.body.trimEnd()}…` : item.body);
   if (blocks.length === 0 && item.facts.length === 0) return null;
   return (
     <div className="mt-0.5 flex min-w-0 flex-col gap-2">
@@ -281,7 +292,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   useEffect(() => {
     // An agent's note is read once its row is shown: its title and first lines
     // say what it is, and a row of repeats stands for all of its notes. A reply
-    // is read once opened (here or in its session).
+    // is read once opened: in full here (More) or in its session.
     const unseen = items.filter((item) => item.unread && item.kind !== "reply");
     if (unseen.length === 0) return;
     for (const item of unseen) unreadThisVisit.current.add(item.id);
@@ -299,13 +310,16 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   }, [items, context.client, patchItems]);
 
   // Opens on the moment the item was raised, not just the latest message.
+  const markSeen = (item: InboxEntry) => {
+    if (!item.unread) return;
+    patchItems((current) =>
+      current.map((each) => (each.id === item.id ? { ...each, unread: false } : each)),
+    );
+    void context.client.updateInboxItem(item.id, { seen: true }).catch(() => undefined);
+  };
+
   const openSession = (item: InboxEntry) => {
-    if (item.unread) {
-      patchItems((current) =>
-        current.map((each) => (each.id === item.id ? { ...each, unread: false } : each)),
-      );
-      void context.client.updateInboxItem(item.id, { seen: true }).catch(() => undefined);
-    }
+    markSeen(item);
     if (item.sessionId === null) {
       // A notice about something other than a chat opens its link.
       if (!item.link) return;
@@ -393,78 +407,64 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       );
     });
 
-  const snooze = (item: InboxEntry, until: Date | null) =>
-    void run(item, "snooze", async () => {
-      const snoozedUntil = until ? until.toISOString() : null;
-      inbox.patchItems((current) =>
-        current.map((candidate) =>
-          candidate.id === item.id ? { ...candidate, snoozedUntil } : candidate,
-        ),
-      );
-      await context.client.updateInboxItem(item.id, { snoozedUntil });
-    });
-
-  const dismiss = (item: InboxEntry) =>
-    void run(item, "dismiss", async () => {
-      leave(item);
-      await context.client.updateInboxItem(item.id, { dismissed: true });
-    });
-
-  // A row of repeated notes leaves at once and is dismissed or snoozed
-  // together, a few requests at a time. A note the server refused comes back
-  // right away, and the toast says how many.
-  const updateEach = async (
+  /**
+   * Writes one change to every note of a row (or to one item), a few requests
+   * at a time, and shows it at once. A read already on its way may have
+   * started before the writes: once it lands, the change is put back over it,
+   * and `run` then reads anew. A note the server refused comes back with that
+   * read, and the toast says how many.
+   */
+  const writeNotes = (
     notes: InboxEntry[],
+    label: string,
     update: Parameters<typeof context.client.updateInboxItem>[1],
+    change: (ids: ReadonlySet<string>) => (items: InboxEntry[]) => InboxEntry[],
   ) => {
-    let failed = 0;
-    let firstError: unknown;
-    for (let start = 0; start < notes.length; start += 6) {
-      const results = await Promise.allSettled(
-        notes
-          .slice(start, start + 6)
-          .map((note) => context.client.updateInboxItem(note.id, update)),
-      );
-      for (const result of results) {
-        if (result.status === "fulfilled") continue;
-        failed += 1;
-        firstError ??= result.reason;
+    if (notes.length === 0) return;
+    void run(notes, label, async () => {
+      inbox.patchItems(change(new Set(notes.map((note) => note.id))));
+      const done = new Set<string>();
+      let firstError: unknown;
+      for (let start = 0; start < notes.length; start += 6) {
+        const batch = notes.slice(start, start + 6);
+        const results = await Promise.allSettled(
+          batch.map((note) => context.client.updateInboxItem(note.id, update)),
+        );
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled") done.add(batch[index]!.id);
+          else firstError ??= result.reason;
+        });
       }
-    }
-    if (failed === notes.length) throw firstError;
-    if (failed > 0) {
-      throw userFacingError(
-        firstError,
-        `${failed} of ${notes.length} notes didn't go through. Try again.`,
-      );
-    }
-  };
-
-  const dismissNotes = (notes: InboxEntry[]) => {
-    const [latest] = notes;
-    if (!latest) return;
-    if (notes.length === 1) return dismiss(latest);
-    const ids = new Set(notes.map((note) => note.id));
-    void run(notes, "dismiss", async () => {
-      inbox.patchItems((current) => current.filter((candidate) => !ids.has(candidate.id)));
-      await updateEach(notes, { dismissed: true });
+      await inbox.refresh();
+      inbox.patchItems(change(done));
+      const failed = notes.length - done.size;
+      if (failed === notes.length) throw firstError;
+      if (failed > 0) {
+        throw userFacingError(
+          firstError,
+          `${failed} of ${notes.length} notes didn't go through. Try again.`,
+        );
+      }
     });
   };
+
+  const dismissNotes = (notes: InboxEntry[]) =>
+    writeNotes(
+      notes,
+      "dismiss",
+      { dismissed: true },
+      (ids) => (current) => current.filter((item) => !ids.has(item.id)),
+    );
 
   const snoozeNotes = (notes: InboxEntry[], until: Date | null) => {
-    const [latest] = notes;
-    if (!latest) return;
-    if (notes.length === 1) return snooze(latest, until);
-    const ids = new Set(notes.map((note) => note.id));
     const snoozedUntil = until ? until.toISOString() : null;
-    void run(notes, "snooze", async () => {
-      inbox.patchItems((current) =>
-        current.map((candidate) =>
-          ids.has(candidate.id) ? { ...candidate, snoozedUntil } : candidate,
-        ),
-      );
-      await updateEach(notes, { snoozedUntil });
-    });
+    writeNotes(
+      notes,
+      "snooze",
+      { snoozedUntil },
+      (ids) => (current) =>
+        current.map((item) => (ids.has(item.id) ? { ...item, snoozedUntil } : item)),
+    );
   };
 
   // One tap on an offered option answers the question, exactly as the form would.
@@ -626,8 +626,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         full={
           item.kind === "notification" || item.kind === "reply"
             ? {
-                content: <NotificationContent item={item} />,
+                content: <NotificationContent item={item} cut={replyIsCut(item)} />,
                 addsMore: item.facts.length > 0 || hasInlineLink(item.body),
+                // A reply read in full here is read, as if opened.
+                onOpen: item.kind === "reply" ? () => markSeen(item) : undefined,
               }
             : undefined
         }

@@ -45,9 +45,17 @@ function item(index: number, fields: Partial<InboxItem> = {}): InboxItem {
   };
 }
 
-type Update = { dismissed?: true; snoozedUntil?: string | null };
+type Update = { dismissed?: true; snoozedUntil?: string | null; seen?: true };
 
-function fixture(items: InboxItem[], options: { refuse?: Set<string>; hold?: Promise<void> } = {}) {
+function fixture(
+  items: InboxItem[],
+  options: {
+    refuse?: Set<string>;
+    hold?: Promise<void>;
+    /** While set, a list read answers with the list as it was when it started, once this settles. */
+    holdRead?: { current: Promise<void> | null };
+  } = {},
+) {
   const updates: [string, unknown][] = [];
   let listed = items;
   let reads = 0;
@@ -55,10 +63,12 @@ function fixture(items: InboxItem[], options: { refuse?: Set<string>; hold?: Pro
     client: {
       listInbox: async (): Promise<ListInboxResponse> => {
         reads += 1;
+        const then = listed;
+        await options.holdRead?.current;
         return {
-          items: listed,
-          unreadCount: listed.filter((each) => each.unread).length,
-          needsYouCount: listed.filter((each) => each.kind === "question").length,
+          items: then,
+          unreadCount: then.filter((each) => each.unread).length,
+          needsYouCount: then.filter((each) => each.kind === "question").length,
         };
       },
       updateInboxItem: async (id: string, update: Update) => {
@@ -238,6 +248,46 @@ test("while a row's notes are being snoozed, its menu offers nothing that could 
   }
 });
 
+test("a read that started before a row's dismiss can't bring the row back", async () => {
+  const daily = Array.from({ length: 14 }, (_, index) => item(index + 1));
+  const holdRead: { current: Promise<void> | null } = { current: null };
+  const { context, updates, reads } = fixture(daily, { holdRead });
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    let release!: () => void;
+    holdRead.current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A poll starts and reads the fourteen notes, then waits.
+    void inboxStoreFor(context).refresh();
+    const before = reads();
+    const grouped = rows(view.container, "From your agents")[0]!;
+    await actRun(() =>
+      grouped.querySelector<HTMLButtonElement>('button[aria-label^="Dismiss all 14"]')!.click(),
+    );
+    await settle();
+    expect(updates).toHaveLength(14);
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    // The old read lands after the writes, while the next read still waits:
+    // the row stays gone.
+    let releaseNext!: () => void;
+    holdRead.current = new Promise<void>((resolve) => {
+      releaseNext = resolve;
+    });
+    await actRun(() => release());
+    await settle();
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    expect(reads()).toBeGreaterThan(before);
+    holdRead.current = null;
+    await actRun(() => releaseNext());
+    await settle();
+    expect(rows(view.container, "From your agents")).toHaveLength(0);
+    expect(inboxStoreFor(context).snapshot.data?.items).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("snoozed notes that come back at different times wait in separate rows", async () => {
   const soon = new Date(Date.now() + 3_600_000).toISOString();
   const later = new Date(Date.now() + 2 * DAY).toISOString();
@@ -347,7 +397,11 @@ test("a long reply opens in place; a short one offers nothing more", async () =>
     kind: "reply",
     sessionTitle: "Landing page copy",
     title: "Landing page copy",
-    body: `Here are three shorter hero lines. ${"I'd pick the second one. ".repeat(8)}`,
+    // The inbox keeps a reply's first 600 characters; this one was longer.
+    body: `Here are three shorter hero lines. ${"I'd pick the second one. ".repeat(30)}`.slice(
+      0,
+      600,
+    ),
   });
   const short = item(2, {
     kind: "reply",
@@ -355,7 +409,7 @@ test("a long reply opens in place; a short one offers nothing more", async () =>
     title: "Q4 board deck",
     body: "I tightened the deck to 12 slides.",
   });
-  const { context } = fixture([long, short]);
+  const { context, updates } = fixture([long, short]);
   const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
   try {
     const [longRow, shortRow] = rows(view.container, "Replies");
@@ -365,6 +419,11 @@ test("a long reply opens in place; a short one offers nothing more", async () =>
     await actRun(() => more!.click());
     expect(longRow!.querySelector('[data-inbox-clamp="2"]')).toBeNull();
     expect(longRow!.textContent).toContain("I'd pick the second one.");
+    // Cut by the inbox: it says so, and the row opens the whole reply.
+    expect(longRow!.textContent).toContain(`${long.body.trimEnd()}…`);
+    // Read in full here, it is read.
+    expect(updates).toContainEqual([long.id, { seen: true }]);
+    expect(updates.some(([id]) => id === short.id)).toBe(false);
   } finally {
     await view.unmount();
     for (const [name, descriptor] of Object.entries(heights)) {

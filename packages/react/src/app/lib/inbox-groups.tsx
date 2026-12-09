@@ -7,11 +7,11 @@ import {
 } from "@opengeni/contracts";
 import type { InboxEntry } from "@opengeni/sdk";
 
-/** Open notes that read as one: the newest first, then the earlier ones. */
+/** Open notes that read as one: the latest post first, then the earlier ones. */
 export type InboxNoteGroup = {
   key: string;
   latest: InboxEntry;
-  /** Every note of the row, newest first; `latest` is the first. */
+  /** Every note of the row: `latest` (the one that stands for it), then newest created first. */
   notes: InboxEntry[];
 };
 
@@ -48,12 +48,35 @@ export function inboxNoteGroupKey(item: InboxEntry): string {
   ].join("\u0000");
 }
 
-/**
- * Newest posted first. Not `updatedAt`: snoozing, unsnoozing and reading touch
- * every note of a row, and must not change which one stands for it.
- */
-function newestPostedFirst(a: InboxEntry, b: InboxEntry): number {
+/** Newest created first, by when each note was first posted. */
+function newestCreatedFirst(a: InboxEntry, b: InboxEntry): number {
   return b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
+}
+
+/**
+ * A row's notes with the one that stands for it first, then newest created
+ * first. Not by `updatedAt`: snoozing and dismissing touch every note of a
+ * row and must not change which one shows. The newest chat's latest post
+ * stands for the row: across chats that is the note created last; inside one
+ * chat a note reposted under a stable key is updated in place (its createdAt
+ * stays, its event moves on), so there the event sequence decides. Sequences
+ * are only compared within one chat.
+ */
+function standingFirst(notes: InboxEntry[]): InboxEntry[] {
+  const ordered = [...notes].sort(newestCreatedFirst);
+  const newest = ordered[0]!;
+  if (newest.eventSequence === null) return ordered;
+  let latest = newest;
+  for (const note of ordered) {
+    if (
+      note.sessionId === newest.sessionId &&
+      note.eventSequence !== null &&
+      note.eventSequence > latest.eventSequence!
+    ) {
+      latest = note;
+    }
+  }
+  return latest === newest ? ordered : [latest, ...ordered.filter((note) => note !== latest)];
 }
 
 /**
@@ -74,8 +97,8 @@ export function groupInboxNotes(
     if (notes) notes.push(item);
     else groups.set(key, [item]);
   }
-  return [...groups].map(([key, notes]) => {
-    notes.sort(newestPostedFirst);
+  return [...groups].map(([key, members]) => {
+    const notes = standingFirst(members);
     return { key, latest: notes[0]!, notes };
   });
 }

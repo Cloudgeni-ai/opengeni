@@ -56,6 +56,19 @@ describe("groupInboxNotes", () => {
     expect(group!.latest.id).toBe(daily[0]!.id);
   });
 
+  test("a note reposted under its stable key stands for its chat's row", () => {
+    // One chat posts progress (seq 10), then a summary (seq 20), then reposts the
+    // progress note in place as "10 of 10 done" (seq 30, created when first posted).
+    const progress = note(3, { sessionId: "run", title: "10 of 10 done", eventSequence: 30 });
+    const summary = note(2, { sessionId: "run", title: "Summary", eventSequence: 20 });
+    const [row] = groupInboxNotes([summary, progress]);
+    expect(row!.latest.title).toBe("10 of 10 done");
+    expect(row!.notes.map((each) => each.title)).toEqual(["10 of 10 done", "Summary"]);
+    // Sequences of different chats are never compared: there the newest created stands.
+    const other = note(1, { sessionId: "next-run", title: "Next run", eventSequence: 5 });
+    expect(groupInboxNotes([summary, progress, other])[0]!.latest.title).toBe("Next run");
+  });
+
   test("apart keeps otherwise joined notes in separate rows", () => {
     const soon = "2026-12-09T10:00:00.000Z";
     const tomorrow = "2026-12-10T07:00:00.000Z";

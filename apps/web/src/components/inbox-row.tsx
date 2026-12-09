@@ -71,7 +71,7 @@ export function InboxRow(props: {
    * the meta line. Offered when `body` is cut, or always when `full` adds
    * something `body` can't show (an agent's facts, or a link).
    */
-  full?: { content: ReactNode; addsMore: boolean };
+  full?: { content: ReactNode; addsMore: boolean; onOpen?: (() => void) | undefined };
   meta: string[];
   when: string;
   actions?: ReactNode;
@@ -174,7 +174,10 @@ export function InboxRow(props: {
                   type="button"
                   aria-expanded={open}
                   aria-label={`${open ? "Less" : "More"}: ${props.title}`}
-                  onClick={() => setOpen((value) => !value)}
+                  onClick={() => {
+                    if (!open) full?.onOpen?.();
+                    setOpen(!open);
+                  }}
                   className="pointer-events-auto relative z-10 shrink-0 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
                 >
                   {open ? "Less" : "More"}
