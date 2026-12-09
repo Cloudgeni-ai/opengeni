@@ -62,9 +62,12 @@ async function cli(): Promise<string> {
       `  try { return "unix://" + join(realpathSync(dirname(path)), basename(path)); } catch { return host; }\n` +
       `};\n` +
       `const local = canonical(${JSON.stringify(`unix://${join(runDir, "docker.sock")}`)});\n` +
-      `const flag = args.findIndex((arg) => /^(-H|--host|-c|--context)/.test(arg));\n` +
-      `const host = canonical(args[args.indexOf("--host") + 1]);\n` +
-      `const remote = (flag >= 0 && host !== local) || (process.env.DOCKER_HOST && canonical(process.env.DOCKER_HOST) !== local) || process.env.DOCKER_CONTEXT;\n` +
+      `const isLocal = (target) => target === "default" || canonical(target) === local;\n` +
+      `const named = args.flatMap((arg, i) => {\n` +
+      `  const match = /^(-H|--host|-c|--context)(=?)(.*)$/.exec(arg);\n` +
+      `  return match ? [match[2] || match[3] ? match[3] : args[i + 1]] : [];\n` +
+      `});\n` +
+      `const remote = named.some((target) => !isLocal(target)) || (process.env.DOCKER_HOST && !isLocal(process.env.DOCKER_HOST)) || process.env.DOCKER_CONTEXT;\n` +
       `if (!args.includes("version")) {\n` +
       `  require("node:fs").appendFileSync(${JSON.stringify(join(dir, "cli-calls"))}, args.join(" ") + "\\n");\n` +
       `}\n` +
@@ -139,7 +142,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   const pid = await enginePid().catch(() => 0);
-  if (pid > 0 && alive(pid)) process.kill(pid, "SIGKILL");
+  // Never the test runner itself, whatever a broken wrapper left behind.
+  if (pid > 0 && pid !== process.pid && alive(pid)) process.kill(pid, "SIGKILL");
   for (const child of handStarted) child.kill("SIGKILL");
   await rm(dir, { recursive: true, force: true });
 });
@@ -229,10 +233,13 @@ describe("docker on the headless sandbox image", () => {
 
   test("a recorded engine whose pid now belongs to another process is started again", async () => {
     const dockerd = await engine();
-    await writeFile(join(runDir, "opengeni-dockerd.pid"), `${process.pid}\n`);
+    const other = Bun.spawn(["sleep", "60"]);
+    handStarted.push(other);
+    await writeFile(join(runDir, "opengeni-dockerd.pid"), `${other.pid}\n`);
     expect((await docker(["ps"], dockerd)).code).toBe(0);
     expect(await lines("engine-starts")).toEqual(["started"]);
-    expect(await enginePid()).not.toBe(process.pid);
+    expect(await enginePid()).not.toBe(other.pid);
+    expect(alive(other.pid)).toBe(true);
   });
 
   test("an engine started by hand after ours stopped keeps its socket", async () => {
@@ -296,6 +303,19 @@ describe("docker on the headless sandbox image", () => {
     const linked = { DOCKER_HOST: `unix://${join(dir, "run-link", "docker.sock")}` };
     expect(await docker(["ps"], dockerd, linked)).toEqual({ code: 0, stderr: "" });
     expect(await lines("engine-starts")).toEqual(["started", "started"]);
+    // Options naming the local engine are the local engine too.
+    for (const args of [
+      ["--context", "default", "ps"],
+      ["-c", "default", "ps"],
+      ["--context=default", "ps"],
+      ["-H", `unix://${join(runDir, "docker.sock")}`, "ps"],
+      [`--host=unix://${join(dir, "run-link", "docker.sock")}`, "ps"],
+    ]) {
+      process.kill(await enginePid(), "SIGKILL");
+      await Bun.sleep(100);
+      expect(await docker(args, dockerd), args.join(" ")).toEqual({ code: 0, stderr: "" });
+    }
+    expect((await lines("engine-starts")).length).toBe(7);
   });
 
   test("a caller that cannot start the engine runs the CLI as it is", async () => {

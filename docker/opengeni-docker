@@ -54,15 +54,18 @@ esac
 if [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
   run_cli "$@"
 fi
-case "${DOCKER_HOST:-}" in
-  "" | "unix://$socket") ;;
-  # The same socket by another path (/run is /var/run on these images).
-  unix://*)
-    [ "$(readlink -f -- "${DOCKER_HOST#unix://}" 2>/dev/null)" = "$(readlink -f -- "$socket" 2>/dev/null)" ] ||
-      run_cli "$@"
-    ;;
-  *) run_cli "$@" ;;
-esac
+# Whether a host or context names the local engine: the default context or
+# the local socket by any path (/run is /var/run on these images).
+is_local() {
+  case "$1" in
+    default | "unix://$socket") return 0 ;;
+    unix://*)
+      [ "$(readlink -f -- "${1#unix://}" 2>/dev/null)" = "$(readlink -f -- "$socket" 2>/dev/null)" ]
+      ;;
+    *) return 1 ;;
+  esac
+}
+[ -z "${DOCKER_HOST:-}" ] || is_local "$DOCKER_HOST" || run_cli "$@"
 case "${DOCKER_CONTEXT:-}" in
   "" | default) ;;
   *) run_cli "$@" ;;
@@ -71,7 +74,13 @@ esac
 names_other_engine() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      -H* | --host | --host=* | -c* | --context | --context=*) return 0 ;;
+      -H | --host | -c | --context)
+        [ "$#" -gt 1 ] && is_local "$2" || return 0
+        shift
+        ;;
+      --host=* | --context=* | -H=* | -c=*) is_local "${1#*=}" || return 0 ;;
+      -H?*) is_local "${1#-H}" || return 0 ;;
+      -c?*) is_local "${1#-c}" || return 0 ;;
       # Global options whose value is the next argument.
       --config | -l | --log-level | --tlscacert | --tlscert | --tlskey) shift ;;
       -*) ;;
