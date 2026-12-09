@@ -176,7 +176,7 @@ export function InboxRow(props: {
                 <button
                   type="button"
                   aria-expanded={open}
-                  aria-label={open ? `Show less of ${props.title}` : `Show all of ${props.title}`}
+                  aria-label={`${open ? "Less" : "More"}: ${props.title}`}
                   onClick={() => setOpen((value) => !value)}
                   className="pointer-events-auto relative z-10 shrink-0 rounded-[4px] font-medium text-fg-muted underline decoration-border-strong underline-offset-4 transition-colors duration-[120ms] hover:text-fg hover:decoration-current focus-visible:outline-2 focus-visible:outline-brand/55 pointer-coarse:after:absolute pointer-coarse:after:-inset-x-2 pointer-coarse:after:-inset-y-3"
                 >

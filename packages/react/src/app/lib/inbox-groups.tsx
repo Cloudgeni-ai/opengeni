@@ -1,7 +1,10 @@
 // Repeated notes are one row: a schedule that reports every day, or a chat
 // that posts note after note, shows its newest note with how many there are.
 // Counts are untouched: the rail still counts items, not rows.
-import { CONNECTION_CARD_NOTICE_PREFIX } from "@opengeni/contracts";
+import {
+  AUTOMATIC_SESSION_TITLE_FALLBACK,
+  CONNECTION_CARD_NOTICE_PREFIX,
+} from "@opengeni/contracts";
 import type { InboxEntry } from "@opengeni/sdk";
 
 /** Open notes that read as one: the newest first, then the earlier ones. */
@@ -17,8 +20,10 @@ export type InboxNoteGroup = {
  * same title in the same workspace, from the same sender, as urgent as each
  * other) are one row. Each run of a schedule that starts a new chat per run
  * carries the schedule's name, so its runs join too. An untitled chat only
- * joins its own notes. Questions, approvals, paused goals, replies, notices
- * and connection cards stay on their own: each asks or says something else.
+ * joins its own notes, and so does one still called "New conversation": that
+ * placeholder names no chat in particular. Questions, approvals, paused goals,
+ * replies, notices and connection cards stay on their own: each asks or says
+ * something else.
  */
 export function inboxNoteGroupKey(item: InboxEntry): string {
   if (
@@ -29,7 +34,10 @@ export function inboxNoteGroupKey(item: InboxEntry): string {
     return `item:${item.id}`;
   }
   const title = item.sessionTitle?.trim();
-  const chat = title ? `title:${title}` : `session:${item.sessionId}`;
+  const chat =
+    title && title !== AUTOMATIC_SESSION_TITLE_FALLBACK
+      ? `title:${title}`
+      : `session:${item.sessionId}`;
   return [
     "notes",
     item.workspaceId,

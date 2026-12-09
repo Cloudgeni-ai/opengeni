@@ -47,7 +47,7 @@ import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { Skeleton } from "@opengeni/react/ui/skeleton";
 import { Toolbar } from "@opengeni/react/ui/toolbar";
 import { useAppContext } from "@opengeni/react/app/app-context";
-import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
+import { apiErrorFacts, userErrorText, userFacingError } from "@opengeni/react/ui/api-error";
 import { secretSaveTargets } from "@opengeni/react/app/lib/secrets-ui";
 import {
   hasInbox,
@@ -239,6 +239,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const fromAgents = groupInboxNotes(awake.filter((item) => item.kind === "notification"));
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
+  // Snoozed together, they wait together: the same rows as above.
+  const snoozedRows = groupInboxNotes(snoozed);
   const billingNotifications = useMemo(
     () => (scope === "all" ? allBillingNotifications : []),
     [scope, allBillingNotifications],
@@ -267,8 +269,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   }, [billingNotifications, markBillingRead]);
 
   useEffect(() => {
-    // An agent's note is read once shown in full; a reply shows only its start,
-    // so it is read once opened (here or in its session).
+    // An agent's note is read once its row is shown: its title and first lines
+    // say what it is, and a row of repeats stands for all of its notes. A reply
+    // is read once opened (here or in its session).
     const unseen = items.filter((item) => item.unread && item.kind !== "reply");
     if (unseen.length === 0) return;
     for (const item of unseen) unreadThisVisit.current.add(item.id);
@@ -344,6 +347,8 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       await action();
       void inbox.refresh();
     } catch (error) {
+      // Whatever the optimistic change hid comes back as it really is.
+      void inbox.refresh();
       toast.error(userErrorText(error, "That didn't go through. Try again."));
     } finally {
       setBusy(({ [item.id]: _done, ...rest }) => rest);
@@ -384,8 +389,36 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       await context.client.updateInboxItem(item.id, { dismissed: true });
     });
 
-  // A row of repeated notes leaves at once and is dismissed together. Any
-  // note the server refused comes back with the next read.
+  // A row of repeated notes leaves at once and is dismissed or snoozed
+  // together, a few requests at a time. A note the server refused comes back
+  // right away, and the toast says how many.
+  const updateEach = async (
+    notes: InboxEntry[],
+    update: Parameters<typeof context.client.updateInboxItem>[1],
+  ) => {
+    let failed = 0;
+    let firstError: unknown;
+    for (let start = 0; start < notes.length; start += 6) {
+      const results = await Promise.allSettled(
+        notes
+          .slice(start, start + 6)
+          .map((note) => context.client.updateInboxItem(note.id, update)),
+      );
+      for (const result of results) {
+        if (result.status === "fulfilled") continue;
+        failed += 1;
+        firstError ??= result.reason;
+      }
+    }
+    if (failed === notes.length) throw firstError;
+    if (failed > 0) {
+      throw userFacingError(
+        firstError,
+        `${failed} of ${notes.length} notes didn't go through. Try again.`,
+      );
+    }
+  };
+
   const dismissNotes = (notes: InboxEntry[]) => {
     const [latest] = notes;
     if (!latest) return;
@@ -393,11 +426,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     const ids = new Set(notes.map((note) => note.id));
     void run(latest, "dismiss", async () => {
       inbox.patchItems((current) => current.filter((candidate) => !ids.has(candidate.id)));
-      const results = await Promise.allSettled(
-        notes.map((note) => context.client.updateInboxItem(note.id, { dismissed: true })),
-      );
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
+      await updateEach(notes, { dismissed: true });
     });
   };
 
@@ -413,11 +442,7 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
           ids.has(candidate.id) ? { ...candidate, snoozedUntil } : candidate,
         ),
       );
-      const results = await Promise.allSettled(
-        notes.map((note) => context.client.updateInboxItem(note.id, { snoozedUntil })),
-      );
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) throw failed.reason;
+      await updateEach(notes, { snoozedUntil });
     });
   };
 
@@ -710,8 +735,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
         ) : null}
         {snoozed.length > 0 ? (
           <div>
-            <Disclosure title="Snoozed" summary={String(snoozed.length)}>
-              <InboxList label="Snoozed">{snoozed.map((item) => row(item))}</InboxList>
+            <Disclosure title="Snoozed" summary={String(snoozedRows.length)}>
+              <InboxList label="Snoozed">
+                {snoozedRows.map((group) => row(group.latest, group.notes))}
+              </InboxList>
             </Disclosure>
           </div>
         ) : null}

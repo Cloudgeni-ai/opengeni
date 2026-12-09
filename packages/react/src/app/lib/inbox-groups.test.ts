@@ -69,6 +69,16 @@ describe("groupInboxNotes", () => {
     expect(groups.map((group) => group.notes.length)).toEqual([2, 1, 1, 1, 1]);
   });
 
+  test('chats still called "New conversation" are different chats, each its own row', () => {
+    const groups = groupInboxNotes([
+      note(1, { sessionTitle: "New conversation" }),
+      note(2, { sessionTitle: "New conversation" }),
+      note(3, { sessionTitle: "New conversation", sessionId: "run-1" }),
+    ]);
+    expect(groups.map((group) => group.notes.length)).toEqual([2, 1]);
+    expect(groups[0]!.notes.map((each) => each.sessionId)).toEqual(["run-1", "run-1"]);
+  });
+
   test("only agents' notes group: other kinds, notices and connection cards stand alone", () => {
     const items: InboxEntry[] = [
       note(1, { kind: "question", sourceKey: "q1" }),
