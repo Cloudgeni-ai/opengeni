@@ -1,4 +1,4 @@
-import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
+import { isMcpSetupConnectionError, MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
 import {
   CONNECTION_LABEL_MAX_LENGTH,
   connectionAccountIdentityLabel,
@@ -16,6 +16,7 @@ import { Field, TextInput } from "@opengeni/react/ui/field";
 import { FormDialog } from "@opengeni/react/ui/form-dialog";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
+import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { StatusBadge, type ProductStatus } from "@opengeni/react/ui/status-badge";
 import type { CapabilityCatalogItem } from "@opengeni/react/app/types";
 import { matchingConnectionAccounts } from "@opengeni/react/app/components/capabilities/session-connection-accounts";
@@ -48,6 +49,13 @@ export function mcpDestinationConnectionError(account: ConnectionMetadata | null
     ? Object.values(MCP_DESTINATION_CONNECTION_ERRORS).find(
         (message) => message === account.lastError,
       )
+    : undefined;
+}
+
+/** What the connector's server answered the last time its tools were loaded, when it failed. */
+export function savedMcpSetupError(account: ConnectionMetadata | null) {
+  return account?.status === "active" && isMcpSetupConnectionError(account.lastError)
+    ? account.lastError
     : undefined;
 }
 
@@ -327,6 +335,7 @@ export function CatalogConnectedAccounts({
               const label = row.label;
               const unfinished = connectedAccountSignInUnfinished(account);
               const destinationError = mcpDestinationConnectionError(account);
+              const setupError = savedMcpSetupError(account);
               // Re-signing in refreshes the same row wherever it was added. An
               // account from before its service could be identified offers it too.
               const reconnect =
@@ -352,6 +361,16 @@ export function CatalogConnectedAccounts({
                     {destinationError ? (
                       <p className="m-0 mt-1 text-xs leading-4.5 text-fg-muted">
                         {destinationError}
+                      </p>
+                    ) : setupError ? (
+                      <p className="m-0 mt-1 text-xs leading-4.5 text-status-waiting">
+                        {setupError}
+                        {account.lastUsedAt ? (
+                          <>
+                            {" Last tried "}
+                            <RelativeTime date={account.lastUsedAt} focusable={false} />.
+                          </>
+                        ) : null}
                       </p>
                     ) : null}
                   </div>

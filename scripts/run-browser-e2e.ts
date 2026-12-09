@@ -52,6 +52,7 @@ const testFiles =
         "./test/e2e/project-profile.browser.e2e.ts",
         "./test/e2e/project-rename.browser.e2e.ts",
         "./test/e2e/session-sidebar.browser.e2e.ts",
+        "./test/e2e/sidebar-context-menu.browser.e2e.ts",
         "./test/e2e/session-usage-limit.browser.e2e.ts",
         "./test/e2e/session-search.browser.e2e.ts",
         "./test/e2e/skill-review.browser.e2e.ts",

@@ -9,9 +9,10 @@
 // validates the bearer and answers with a SIGNED authorization-response JWT that
 // embeds a SIGNED user JWT scoping the connection to publish/subscribe ONLY its
 // generation-fenced process subtree
-// `agent.<workspaceId>.<agentId>.connection.<instanceId>.>` (+ reply
-// `_INBOX.>`). That exact scope prevents both cross-workspace access and a stale
-// process sharing credentials with its live successor.
+// `agent.<workspaceId>.<agentId>.connection.<instanceId>.>`, plus a response
+// permission to answer the requests delivered to it. That exact scope prevents
+// both cross-workspace access and a stale process sharing credentials with its
+// live successor.
 //
 // WHY HAND-ROLL THE JWT ENCODING (vs a dep): the NATS JWT v2 wire format is small,
 // stable, and fully specified (ADR-26 + nats-io/jwt): a base64url header
@@ -21,9 +22,9 @@
 // validates the seed and derives its public identity once; native Node `crypto`
 // supplies Ed25519 signing and SHA-512/256. So we own
 // the encoding in a few well-tested functions rather than pull an alpha
-// `@nats-io/jwt` (0.0.x) whose nkeys-version compat is uncertain. No `xkey`
-// encryption is used (the bearer is already an authenticated identity claim and
-// the wire is TLS — encryption is an optional ADR-26 hardening, off here).
+// `@nats-io/jwt` (0.0.x) whose nkeys-version compat is uncertain. When the
+// server is configured with an `xkey`, the authorization request and response
+// are additionally sealed to the responder's curve key (auth-callout.ts).
 //
 // SECURITY: the account SIGNING SEED never leaves this process and is NEVER logged.
 // Callers pass it as a `string` seed; the current seed's imported native key is
@@ -51,10 +52,19 @@ export interface NatsPermission {
   deny?: string[];
 }
 
+/** NATS response permission (`resp`): the user may publish to the reply subject
+ *  of a message delivered to it, at most `max` times within `ttl` nanoseconds of
+ *  the delivery, even when that reply subject is outside its `pub` allow-list. */
+export interface NatsResponsePermission {
+  max: number;
+  ttl: number;
+}
+
 /** The pub/sub permissions embedded in a user JWT. */
 export interface NatsPermissions {
   pub: NatsPermission;
   sub: NatsPermission;
+  resp?: NatsResponsePermission;
 }
 
 type AccountSigner = { seed: string; publicKey: string; privateKey: KeyObject };
@@ -193,6 +203,7 @@ export function mintUserJwt(input: MintUserJwtInput): string {
     version: NATS_CLAIM_VERSION,
     pub: input.permissions.pub,
     sub: input.permissions.sub,
+    ...(input.permissions.resp ? { resp: input.permissions.resp } : {}),
     // Unlimited subscriptions / data / payload (the workspace subject scope, NOT
     // a connection-resource quota, is the boundary here).
     subs: -1,
@@ -268,7 +279,7 @@ export function mintAuthResponse(input: MintAuthResponseInput): string {
     // The response `aud` MUST be the SERVER public key in server-config mode
     // (nats-server validates "Audience must be a server public key"). The
     // authenticated user is placed into the configured `auth_callout.account` (the
-    // SAME account the responder + the privileged control plane connect into), so
+    // SAME account the responder and the component logins connect into), so
     // exact generation-fenced agent request/reply routes; workspace isolation is carried
     // entirely by the user JWT's pub/sub subject permissions (NOT by cross-account
     // placement, which server-config-mode nats does not support — nats-io#4335).
@@ -365,28 +376,45 @@ export function parseAgentConnectionName(name: string | undefined): string | nul
  * Build the exact process-scoped permission set for an authenticated agent. In
  * production agentId + connectionInstanceId are mandatory, restricting both
  * directions to that claimed daemon's RPC/event/hello/op subtree. It may publish
- * to `_INBOX.>` only to answer control-plane requests; it never needs to read
- * another connection's reply inbox.
+ * nowhere else: it answers a control-plane request through the NATS response
+ * permission, which lets it publish one reply to the reply subject of a request
+ * delivered to it, within `responseTtlMs` of the delivery. It can neither read
+ * nor write any other reply inbox.
  * The workspace-only fallback exists solely for legacy isolated callers/tests.
  *
  * THE isolation assertion (§17): with workspace A, agent B, instance C, the
- * production allow lists name only `agent.A.B.connection.C.>` and `_INBOX.>`.
- * NATS rejects every other workspace, agent, or process generation.
+ * production allow lists name only `agent.A.B.connection.C.>`. NATS rejects
+ * every other workspace, agent, process generation and reply inbox.
  */
 export function workspaceAgentPermissions(
   workspaceId: string,
   agentId?: string,
   connectionInstanceId?: string,
+  responseTtlMs: number = AGENT_RESPONSE_TTL_MS,
 ): NatsPermissions {
   const agentScope =
     agentId && connectionInstanceId
       ? `agent.${workspaceId}.${agentId}.connection.${connectionInstanceId}.>`
       : `agent.${workspaceId}.>`;
-  // The reply-inbox subtree must be reachable for request/reply (the control plane
-  // requests on the exact process RPC subject with a reply inbox; the agent responds there).
-  const inboxScope = "_INBOX.>";
   return {
-    pub: { allow: [agentScope, inboxScope] },
+    pub: { allow: [agentScope] },
     sub: { allow: [agentScope] },
+    // One reply per delivered request. An agent answers every request once, on
+    // the connection that received it; a replayed request is a new delivery.
+    resp: { max: 1, ttl: Math.max(1, Math.round(responseTtlMs)) * 1_000_000 },
   };
+}
+
+/**
+ * How long after a request's delivery the agent may still answer it. Longer
+ * than any control request waits (the control timeout plus reply recovery), so
+ * a slow but valid answer is never refused; see agentResponseTtlMs.
+ */
+export const AGENT_RESPONSE_TTL_MS = 10 * 60_000;
+
+/** The response window for a deployment's control timeout: at least
+ *  AGENT_RESPONSE_TTL_MS, and always longer than a request can wait. */
+export function agentResponseTtlMs(controlTimeoutMs: number | undefined): number {
+  const timeout = Number.isFinite(controlTimeoutMs) ? Number(controlTimeoutMs) : 0;
+  return Math.max(AGENT_RESPONSE_TTL_MS, timeout + 5 * 60_000);
 }

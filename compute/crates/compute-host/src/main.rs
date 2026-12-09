@@ -180,6 +180,7 @@ impl CreateArgs {
         settings.keep_memory |= self.keep_memory;
         SandboxConfig {
             disk_mib: None,
+            scratch_disk: false,
             reach: Vec::new(),
             image: self.image,
             vcpus: self.vcpus,
@@ -615,8 +616,12 @@ async fn guard(config: GuardConfig, log: Option<&Lossy>) -> anyhow::Result<()> {
             }
         })?;
     // Asked to stop, the guard stops at its first step that may feed the
-    // watchdog (see `run_guard`), not where the signal finds it.
-    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // watchdog (see `run_guard`), not where the signal finds it; as its
+    // machine goes down, once the VMs are stopped, lengthening the
+    // watchdog. Whether it is going down is asked of systemd here, so the
+    // guard never waits on systemd, and not for long: one that does not
+    // say leaves the guard as it is asked to stop at any other time.
+    let stop = Arc::new(compute_host::fleet::Stop::new());
     let mut terminate = tokio::signal::unix::signal(SignalKind::terminate())?;
     let mut interrupt = tokio::signal::unix::signal(SignalKind::interrupt())?;
     let asked = Arc::clone(&stop);
@@ -625,7 +630,13 @@ async fn guard(config: GuardConfig, log: Option<&Lossy>) -> anyhow::Result<()> {
             _ = terminate.recv() => {}
             _ = interrupt.recv() => {}
         }
-        asked.store(true, std::sync::atomic::Ordering::Relaxed);
+        let going_down = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(compute_host::fleet::machine_going_down),
+        )
+        .await
+        .is_ok_and(|asked| asked.unwrap_or(false));
+        asked.ask(going_down);
     });
     let guarded =
         tokio::task::spawn_blocking(move || compute_host::fleet::run_guard(&config, &stop)).await?;

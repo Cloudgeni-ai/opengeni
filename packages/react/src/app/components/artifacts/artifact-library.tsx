@@ -902,8 +902,16 @@ function SiteStillFrame({
   // Loads of the frame: a srcdoc page loads once, so a second load is it
   // navigating away; a frame host frame counts only loads after its page's
   // own (the first of those may be the page itself, so leaving is a second).
+  // A new window is the browser re-creating the frame (the card moved in the
+  // DOM): its page loads again, so counting starts over.
   const loadsRef = useRef(0);
+  const loadsWindowRef = useRef<Window | null>(null);
   const onFrameLoad = (afterPage: boolean) => {
+    const frameWindow = frameRef.current?.contentWindow ?? null;
+    if (frameWindow !== loadsWindowRef.current) {
+      loadsWindowRef.current = frameWindow;
+      loadsRef.current = 0;
+    }
     if (afterPage && ++loadsRef.current > 1) onLeftRef.current();
   };
   const settle = useCallback(

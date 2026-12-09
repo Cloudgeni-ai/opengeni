@@ -437,7 +437,9 @@ describe("session control surface architecture", () => {
     expect(list).toMatch(
       /sessionGroupWindowNodes\(\s*nodes,\s*visibleCountForGroup\(key\),\s*activeSessionId,/,
     );
-    expect(list).toContain("visibleForestRows(visibleForest, expanded, activeSessionId)");
+    expect(list).toContain(
+      "visibleForestRows(visibleForest, expanded, activeSessionId, runsRevealed)",
+    );
     expect(list).toContain("visibleNodes={visibleNodesForGroup(");
     expect(list).toContain("Show ${revealCount} more");
   });
@@ -446,12 +448,12 @@ describe("session control surface architecture", () => {
     const list = await source("../../../packages/react/src/app/components/rail/session-list.tsx");
     // The window is the manual step plus a measured fill, and fill loads stay quiet.
     expect(list).toContain("baseCountForGroup(key) + fillCountForGroup(key)");
-    expect(list).toContain(
-      "planSessionGroupFill(fillTargetsRef.current, counts, freeRows, shrink)",
-    );
+    expect(list).toContain("planSessionGroupFill(targets, counts, freeRows, shrink)");
     expect(list).toContain('list?.closest<HTMLElement>("[data-rail-scroll-viewport]")');
+    // Fill counts sessions; only a restored window still loading reads past folded runs.
+    expect(list).toContain("const deepScan = restored && target.loaded < target.base;");
     expect(list).toContain(
-      "void loadMoreInGroup(target.group, false, visible - target.loaded, false);",
+      "void loadMoreInGroup(target.group, false, visible - target.loaded, false, deepScan);",
     );
   });
 

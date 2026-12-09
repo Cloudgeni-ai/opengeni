@@ -700,6 +700,12 @@ export const RecordingClientTimings = /* @__PURE__ */ defineSchema(() => {
       transcriptWaitMs: duration.optional(),
       stopToTranscriptMs: duration.optional(),
       stopToComposerMs: duration.optional(),
+      /**
+       * The microphone sent no sound at all up to Stop (it is muted, or the
+       * system never connected it). Lets an empty transcript be told apart
+       * from one where speech went unheard.
+       */
+      microphoneSilent: z.boolean().optional(),
     })
     .strict();
 });
@@ -1431,10 +1437,35 @@ export const RecordingNote = /* @__PURE__ */ defineSchema(() =>
 );
 export type RecordingNote = z.infer<typeof RecordingNote>;
 
+/**
+ * The built-in summary chat that writes a meeting's `notes`: still writing,
+ * finished (it may have found nothing worth noting) or failed.
+ */
+export const RECORDING_NOTES_CHAT_STATES = ["writing", "finished", "failed"] as const;
+
+/** What writes a meeting's notes automatically, for the meeting's page. */
+export const RecordingNotesSummary = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The workspace writes notes once a transcript is ready (`autoSummary` not turned off). */
+    automatic: z.boolean(),
+    /** The newest built-in summary chat of this meeting you can see; null before one starts. */
+    chat: z
+      .object({
+        sessionId: z.string().uuid(),
+        state: z.enum(RECORDING_NOTES_CHAT_STATES),
+        startedAt: z.string(),
+      })
+      .nullable(),
+  }),
+);
+export type RecordingNotesSummary = z.infer<typeof RecordingNotesSummary>;
+
 export const ListRecordingNotesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** The notes saved so far; a kind nobody has written yet is absent. */
     notes: z.array(RecordingNote),
+    /** The built-in summary's progress. Absent from servers older than this field. */
+    summary: RecordingNotesSummary.optional(),
   }),
 );
 export type ListRecordingNotesResponse = z.infer<typeof ListRecordingNotesResponse>;
@@ -1458,6 +1489,123 @@ export const SaveRecordingNoteRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type SaveRecordingNoteRequest = z.infer<typeof SaveRecordingNoteRequest>;
 
+/**
+ * Images pinned to a moment of a meeting (docs/recordings.md, "Images"): a
+ * photo from a phone's camera, a screenshot of the window someone was looking
+ * at, or a picture added afterwards. Each image is stored once, uploaded
+ * straight to storage like audio, and follows the meeting's sharing and
+ * deletion.
+ */
+export const RECORDING_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+/** The most images one meeting can hold. */
+export const RECORDING_IMAGES_MAX = 500;
+/** Images are kept as JPEG, PNG or WebP, which every app and browser shows. */
+export const RECORDING_IMAGE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const RecordingImageMimeType = /* @__PURE__ */ defineSchema(() =>
+  z.enum(RECORDING_IMAGE_MIME_TYPES),
+);
+export type RecordingImageMimeType = z.infer<typeof RecordingImageMimeType>;
+/** Most characters of a screenshot's window text kept with it. */
+export const RECORDING_IMAGE_TEXT_MAX_CHARS = 32_000;
+
+/** Where an image came from: a camera, a window's screenshot, or a file added. */
+export const RecordingImageSource = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["camera", "screenshot", "upload"]),
+);
+export type RecordingImageSource = z.infer<typeof RecordingImageSource>;
+
+/** What a screenshot shows besides its picture: the app, its window and the window's text. */
+export const RecordingImageContext = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** The app's name as the system shows it, e.g. "Safari". */
+      app: z.string().trim().min(1).max(200).optional(),
+      /** The window's title. */
+      title: z.string().max(1_000).optional(),
+      /** Text read from the window, including parts scrolled out of view. */
+      text: z.string().max(RECORDING_IMAGE_TEXT_MAX_CHARS).optional(),
+      /** Not all of the window's text was kept. */
+      textTruncated: z.boolean().optional(),
+      /** The page's address, when the window was a web browser's. */
+      url: z.string().url().max(4_096).optional(),
+    })
+    .strict(),
+);
+export type RecordingImageContext = z.infer<typeof RecordingImageContext>;
+
+/**
+ * Add an image to a meeting. `imageId` is chosen by the device, so sending
+ * the same request again (after a lost connection) returns the same image.
+ * The response carries a presigned URL to PUT the bytes to; then confirm
+ * with `POST …/images/{imageId}/complete`.
+ */
+export const CreateRecordingImageRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      imageId: z.string().uuid(),
+      /**
+       * Where in the recording the image belongs, in milliseconds of recorded
+       * time: paused time doesn't count, so it lines up with the transcript.
+       */
+      positionMilliseconds: z.number().int().min(0).max(RECORDING_MAX_DURATION_MILLISECONDS),
+      /** When the image was taken; now when absent. */
+      capturedAt: z.string().datetime({ offset: true }).optional(),
+      source: RecordingImageSource,
+      mimeType: RecordingImageMimeType,
+      byteLength: z.number().int().positive().max(RECORDING_IMAGE_MAX_BYTES),
+      sha256: sha256Hex,
+      width: z.number().int().positive().max(100_000).optional(),
+      height: z.number().int().positive().max(100_000).optional(),
+      context: RecordingImageContext.optional(),
+    })
+    .strict(),
+);
+export type CreateRecordingImageRequest = z.infer<typeof CreateRecordingImageRequest>;
+
+export const RecordingImage = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    id: z.string().uuid(),
+    positionMilliseconds: z.number().int(),
+    capturedAt: z.string(),
+    source: RecordingImageSource,
+    mimeType: RecordingImageMimeType,
+    byteLength: z.number().int(),
+    width: z.number().int().nullable(),
+    height: z.number().int().nullable(),
+    context: RecordingImageContext.nullable(),
+    /** `pending` until its bytes are uploaded and confirmed; lists show only `uploaded` ones. */
+    state: z.enum(["pending", "uploaded"]),
+    createdBy: z.string(),
+    createdAt: z.string(),
+    /** A short-lived link to the image's bytes; null while it is pending. */
+    url: z.string().nullable(),
+    urlExpiresAt: z.string().nullable(),
+  }),
+);
+export type RecordingImage = z.infer<typeof RecordingImage>;
+
+export const CreateRecordingImageResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    image: RecordingImage,
+    /** Where to PUT the bytes; `uploaded` when they are already stored. */
+    upload: RecordingChunkUpload.omit({ chunkNumber: true }),
+  }),
+);
+export type CreateRecordingImageResponse = z.infer<typeof CreateRecordingImageResponse>;
+
+export const RecordingImageResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({ image: RecordingImage }),
+);
+export type RecordingImageResponse = z.infer<typeof RecordingImageResponse>;
+
+export const ListRecordingImagesResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The meeting's uploaded images, in the order they appear in the recording. */
+    images: z.array(RecordingImage),
+  }),
+);
+export type ListRecordingImagesResponse = z.infer<typeof ListRecordingImagesResponse>;
+
 export const RECORDING_EVENT_TYPES = [
   "recording.started",
   "recording.finished",
@@ -1466,6 +1614,7 @@ export const RECORDING_EVENT_TYPES = [
   "recording.transcript.current_changed",
   "recording.speakers.updated",
   "recording.notes.updated",
+  "recording.images.updated",
   "recording.deleted",
 ] as const;
 export type RecordingEventType = (typeof RECORDING_EVENT_TYPES)[number];
@@ -1494,6 +1643,10 @@ export type RecordingEventData = {
   noteKind?: RecordingNoteKind;
   noteRevision?: number;
   sessionId?: string | null;
+  /** `recording.images.updated`: the image added or removed, and how many the meeting now has. */
+  imageId?: string;
+  imageChange?: "added" | "removed";
+  imageCount?: number;
 };
 
 /** Limits of durable (chunked, resumable) dictation, advertised in client config. */

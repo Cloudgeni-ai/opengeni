@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   SESSION_GROUP_VISIBLE_STEP,
+  newSessionGroupRows,
   sessionGroupDisclosurePlan,
   sessionGroupWindowNodes,
   planSessionGroupFill,
@@ -128,6 +129,16 @@ describe("session group fill", () => {
     expect(plan([group("a", 3, false), group("b", 4, false)], {}, 10)).toEqual({});
   });
 
+  test("a held group keeps its fill and the spare rows move on to the next group", () => {
+    const held = (fill: number, hasMore: boolean) => ({
+      ...group("a", 40, hasMore),
+      maxFill: fill,
+    });
+    expect(plan([held(0, true), group("b", 30, true)], {}, 10)).toEqual({ b: 10 });
+    expect(plan([held(2, true), group("b", 30, true)], { a: 2 }, 10)).toEqual({ a: 2, b: 10 });
+    expect(plan([held(1, false), group("b", 30, true)], {}, 10)).toEqual({ a: 1, b: 9 });
+  });
+
   test("counts planned rows that are still loading against spare space", () => {
     // 12 rows are planned, 4 + 2 are rendered, so 10 are still on the way.
     expect(plan([group("a", 6, true)], { a: 12 }, 10)).toEqual({ a: 12 });
@@ -178,4 +189,45 @@ test("archiving does not reveal a replacement row or invent a selected row in an
   );
   expect(after).toEqual(before.filter((node) => node.session.id !== "session-1"));
   expect(sessionGroupWindowNodes(rows, 0, "session-7", 0)).toEqual([]);
+});
+
+describe("rows a disclosure page adds", () => {
+  const chat = (id: string, scheduledTaskId: string | null = null, parentSessionId?: string) =>
+    ({
+      id,
+      metadata: scheduledTaskId ? { scheduledTaskId } : {},
+      createdBy: { kind: "service", subjectId: "scheduler" },
+      createdByContext: scheduledTaskId ? { scheduledTaskId } : {},
+      parentSessionId,
+    }) as Session;
+
+  test("runs of an automation already in the rail add no row", () => {
+    const loaded = [chat("run-1", "reviewer"), chat("chat-1")];
+    const page = [chat("run-2", "reviewer"), chat("run-3", "reviewer"), chat("run-4", "reviewer")];
+    expect(newSessionGroupRows(page, loaded)).toBe(0);
+  });
+
+  test("counts each new automation once and each new chat, never already-loaded sessions", () => {
+    const loaded = [chat("run-1", "reviewer"), chat("chat-1")];
+    const page = [
+      chat("chat-1"),
+      chat("chat-2"),
+      chat("digest-1", "digest"),
+      chat("digest-2", "digest"),
+      chat("run-2", "reviewer"),
+    ];
+    expect(newSessionGroupRows(page, loaded)).toBe(2);
+  });
+
+  test("a loaded child of an automation run does not stand for its row", () => {
+    expect(
+      newSessionGroupRows([chat("run-2", "reviewer")], [chat("worker", "reviewer", "x")]),
+    ).toBe(1);
+  });
+
+  test("a pinned run shows in Pinned, so the group's first unpinned run is a new row", () => {
+    const pinned = { ...chat("run-1", "reviewer"), pinned: true } as Session;
+    expect(newSessionGroupRows([chat("run-2", "reviewer")], [pinned])).toBe(1);
+    expect(newSessionGroupRows([pinned], [])).toBe(0);
+  });
 });

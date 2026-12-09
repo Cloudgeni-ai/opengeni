@@ -8,7 +8,8 @@
 //! ```text
 //! opengeni-speakers diarize --models DIR [--threads N] [--min-speakers N]
 //!     [--max-speakers N] [--threshold D] [--merge-threshold D] [--step S]
-//!     < audio.f32
+//!     [--clustering vbx|ahc] [--plda DIR] [--vbx-init D] [--fa F] [--fb F]
+//!     [--audio room|call] < audio.f32
 //! opengeni-speakers embed --models DIR --segments FILE < audio.f32
 //! opengeni-speakers align --models DIR --words FILE [--threads N] < audio.f32
 //! opengeni-speakers align-serve --models DIR [--threads N] [--sessions N]
@@ -18,6 +19,12 @@
 //! `--models DIR` holds `segmentation.onnx` (pyannote segmentation 3.0) and
 //! `embedding.onnx` (a speaker-embedding model exported for sherpa-onnx);
 //! `--segmentation` and `--embedding` name the files directly instead.
+//! When it also holds the PLDA trained for that embedding model
+//! (`xvec_transform.npz` and `plda.npz`), `diarize` clusters with VBx;
+//! otherwise, or with `--clustering ahc`, it cuts the dendrogram at
+//! `--threshold`.
+//! `--audio call` says the audio came through a call (the computer's sound),
+//! which VBx weighs differently from a microphone in the room (the default).
 //! `align` reads `alignment.onnx` (Omnilingual ASR CTC) and
 //! `alignment-tokens.txt` from the same directory, and a JSON array of the
 //! transcript's words from `--words`.
@@ -33,6 +40,7 @@ mod cluster;
 mod diarize;
 mod fbank;
 mod models;
+mod vbx;
 
 use diarize::{Options, SAMPLE_RATE};
 use models::{Embedder, Result, Segmentation, normalized};
@@ -93,6 +101,22 @@ impl Args {
             .ok_or(format!("give --models DIR or --{name} FILE"))?;
         Ok(PathBuf::from(dir).join(format!("{name}.onnx")))
     }
+    /// `--plda DIR`, else the models directory when it holds the PLDA.
+    fn plda_dir(&self) -> Option<PathBuf> {
+        if let Some(path) = self.values.get("plda") {
+            return Some(PathBuf::from(path));
+        }
+        let plda = PathBuf::from(
+            self.values
+                .get("models")
+                .cloned()
+                .or_else(|| std::env::var("OPENGENI_SPEAKER_MODELS").ok())?,
+        );
+        vbx::PLDA_FILES
+            .iter()
+            .all(|name| plda.join(name).is_file())
+            .then_some(plda)
+    }
     /// `--threads`, else `default` capped at the machine's cores.
     fn threads(&self, default: usize) -> Result<usize> {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -150,12 +174,22 @@ fn decode_pcm(mut input: impl Read) -> Result<Vec<f32>> {
 fn embedders(
     env: &ort::environment::Environment,
     args: &Args,
+    name: &str,
     threads: usize,
 ) -> Result<Vec<Embedder>> {
-    let path = args.model("embedding")?;
+    let path = args.model(name)?;
     (0..threads)
         .map(|_| Embedder::load(env, &path, 1))
         .collect()
+}
+
+/// The model that tells speakers apart: `diarization-embedding.onnx` when
+/// the models include one, else the voice model `embedding.onnx` itself.
+fn scan_model(args: &Args) -> &'static str {
+    match args.model("diarization-embedding") {
+        Ok(path) if path.is_file() => "diarization-embedding",
+        _ => "embedding",
+    }
 }
 
 #[derive(Serialize)]
@@ -179,9 +213,14 @@ fn run_diarize(args: &Args) -> Result<String> {
         .build()
         .map_err(|e| e.to_string())?;
     let mut segmentation = Segmentation::load(&env, &args.model("segmentation")?, threads)?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let mut embedders = embedders(&env, args, scan_model(args), threads)?;
     let audio = read_audio(args)?;
     let defaults = Options::default();
+    let call_audio = match args.values.get("audio").map(String::as_str) {
+        Some("call") => true,
+        Some("room") | None => false,
+        Some(other) => return Err(format!("--audio: no kind {other:?}")),
+    };
     let options = Options {
         step_seconds: args.get("step")?.unwrap_or(defaults.step_seconds),
         threshold: args.get("threshold")?.unwrap_or(defaults.threshold),
@@ -196,6 +235,29 @@ fn run_diarize(args: &Args) -> Result<String> {
         min_clean_seconds: args.get("min-clean")?.unwrap_or(defaults.min_clean_seconds),
         min_turn_seconds: args.get("min-turn")?.unwrap_or(defaults.min_turn_seconds),
         min_gap_seconds: args.get("min-gap")?.unwrap_or(defaults.min_gap_seconds),
+        vbx_init_threshold: args.get("vbx-init")?.unwrap_or(defaults.vbx_init_threshold),
+        vbx: vbx::VbxOptions {
+            fa: args.get("fa")?.unwrap_or(if call_audio {
+                vbx::CALL_FA
+            } else {
+                defaults.vbx.fa
+            }),
+            fb: args.get("fb")?.unwrap_or(defaults.vbx.fb),
+            max_iters: defaults.vbx.max_iters,
+        },
+    };
+    // VBx when a PLDA for the scan model is at hand (`--plda DIR`, or in the
+    // models directory); `--clustering ahc` keeps the cut.
+    let plda = match args.values.get("clustering").map(String::as_str) {
+        Some("ahc") => None,
+        Some("vbx") | None => match args.plda_dir() {
+            Some(dir) => Some(vbx::Plda::load(&dir)?),
+            None if args.values.get("clustering").is_some() => {
+                return Err("--clustering vbx needs a PLDA: give --plda DIR".into());
+            }
+            None => None,
+        },
+        Some(other) => return Err(format!("--clustering: no method {other:?}")),
     };
     // A growing recording is scanned as it arrives (`--scan-only`), keeping
     // its windows in `--cache-out`; a later run takes them from `--cache-in`
@@ -232,7 +294,14 @@ fn run_diarize(args: &Args) -> Result<String> {
         })
         .map_err(|e| e.to_string());
     }
-    let result = diarize::diarize_scanned(&segmentation, &audio, &options, scanned)?;
+    let mut result =
+        diarize::diarize_scanned(&segmentation, &audio, &options, plda.as_ref(), scanned)?;
+    if scan_model(args) != "embedding" {
+        // Voices are recognised across recordings in the voice model's space.
+        drop(embedders);
+        let mut voices = crate::embedders(&env, args, "embedding", threads)?;
+        diarize::voice_vectors(&mut voices, &audio, &mut result)?;
+    }
     let output = DiarizeOutput {
         result: &result,
         audio_ms,
@@ -257,7 +326,8 @@ struct ScanOutput {
 /// What a window's scan depends on: both models and the settings that shape
 /// windows and embeddings. A cache made under anything else is not reused.
 fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options) -> Result<u64> {
-    const VERSION: u64 = 1;
+    // 2: embeddings are kept as the model gives them, not unit length.
+    const VERSION: u64 = 2;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut add = |bytes: &[u8]| {
         for byte in bytes {
@@ -266,7 +336,7 @@ fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options
         }
     };
     add(&VERSION.to_le_bytes());
-    for name in ["segmentation", "embedding"] {
+    for name in ["segmentation", scan_model(args)] {
         let path = args.model(name)?;
         let bytes =
             std::fs::read(&path).map_err(|error| format!("reading {}: {error}", path.display()))?;
@@ -322,7 +392,7 @@ fn run_embed(args: &Args) -> Result<String> {
         .with_name("opengeni-speakers")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let mut embedders = embedders(&env, args, "embedding", threads)?;
     let audio = read_audio(args)?;
     let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio.len());
     let mut labels: Vec<String> = Vec::new();
@@ -360,6 +430,7 @@ fn run_embed(args: &Args) -> Result<String> {
         }
         let weights: Vec<f32> = jobs.iter().map(|piece| piece.len() as f32).collect();
         let vectors = diarize::embed_all(&mut embedders, jobs.len(), |index| &jobs[index])?;
+        let vectors: Vec<Vec<f32>> = vectors.into_iter().map(normalized).collect();
         let mut sum = vec![0f32; vectors[0].len()];
         for (vector, weight) in vectors.iter().zip(&weights) {
             for (total, value) in sum.iter_mut().zip(vector) {

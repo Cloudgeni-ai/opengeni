@@ -1656,6 +1656,7 @@ export function buildTimeline(
           tone: "waiting",
           text: t("timeline.projection.approvalNeededTheTurnIs"),
           approval: true,
+          ...(askedIn ? { approvalTurnId: askedIn } : {}),
           ...(approvalActions.length > 0 ? { approvalActions } : {}),
           occurredAt: event.occurredAt,
         };
@@ -3473,14 +3474,16 @@ function groupReadableTurns(
         steeredTurn = currentTurn;
       }
     }
-    // A capacity wait belongs to the turn it blocks, even before that turn's
-    // first step.
+    // A capacity or approval wait belongs to the turn it blocks, even before
+    // that turn's first step.
     const itemTurnId =
       item.kind === "notice" && item.capacityWait
         ? item.capacityWait.turnId
-        : "turnId" in item
-          ? item.turnId
-          : null;
+        : item.kind === "notice" && item.approvalTurnId
+          ? item.approvalTurnId
+          : "turnId" in item
+            ? item.turnId
+            : null;
     const key = itemTurnId || legacyTurn;
     if (
       steeredTurn !== undefined &&
@@ -3642,18 +3645,21 @@ function groupReadableTurns(
       // call: it folds into its turn's work details, never the person's side.
       workForTurn().work!.details.push({ kind: "item", item });
     } else {
-      const current = turns.get(currentTurn)?.work;
       // A live approval wait is carried by the turn header ("Waiting for you")
       // and decided in the host's approval surface; a second in-timeline banner
       // only repeats it. Once resolved it returns as the quiet recorded marker.
-      const liveApprovalWait =
+      const openApproval =
         item.kind === "notice" &&
         item.tone === "waiting" &&
         !item.recordedOutcome &&
         !item.resolvedAt &&
-        item.approval === true &&
-        current !== undefined &&
-        !current.endedAt;
+        item.approval === true;
+      // A turn can pause for approval before its first step (no tool call or
+      // text yet). It still gets its work row, so the wait is carried in the
+      // same place as any other turn's instead of falling back to the banner.
+      if (openApproval && key === currentTurn && !settlements.has(key)) workForTurn();
+      const current = turns.get(currentTurn)?.work;
+      const liveApprovalWait = openApproval && current !== undefined && !current.endedAt;
       // Likewise the live "waiting on you" divider: the open turn's header
       // already reads "Waiting for you · <elapsed>". It returns, resolved, as
       // the "work resumed" divider once the session runs again.
@@ -5065,6 +5071,7 @@ function capacityWaitPresentation(
     ACTION_CAPACITY_WAIT_REASONS.has(stringValue(payload.waitReason)) ||
     payload.waitReason === "pinned_account_unavailable" ||
     payload.waitReason === "codex_rate_limited" ||
+    payload.waitReason === "api_key_credits_exhausted" ||
     ACTION_CAPACITY_WAIT_CODE.test(stringValue(payload.code))
   ) {
     // Claude/SuperGrok waits record the readable sentence as `error` and an

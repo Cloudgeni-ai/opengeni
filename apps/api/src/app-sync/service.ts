@@ -69,7 +69,9 @@ import {
   listAppSyncSubscriptions,
   listAppSyncTaskIds,
   listDueAppSyncRuns,
+  QUEUE_DUE_WAKE_TRIGGERS,
   recordAppSyncSubscriptionRun,
+  sessionListChangesFor,
   setAppSyncSubscription,
   SiteDataError,
   subjectHasLiveWorkspaceAuthorityInScope,
@@ -98,6 +100,7 @@ import {
   upsertSiteSqlRowsForSync,
 } from "../site-sql/service";
 import { processTemporalScheduleCleanupClaims } from "../temporal-schedule-cleanup";
+import { queueWakeTriggersReady, startWakeablePump } from "../queue-wake-pump";
 import {
   callWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
@@ -1165,12 +1168,15 @@ export async function executeQueuedAppSyncRun(
   return await settle(result.status, result.error, result.summary);
 }
 
+/** Due runs one executor pass looks at; a full page means more may be due. */
+const APP_SYNC_DRAIN_PAGE = 8;
+
 /** One executor pass: claim and run due sync runs, one at a time. */
 export async function drainAppSyncRuns(
   deps: AppSyncDeps,
   options: { limit?: number; callTool?: AppSyncToolCaller } = {},
-): Promise<{ claimed: number }> {
-  const due = await listDueAppSyncRuns(deps.db, options.limit ?? 8);
+): Promise<{ claimed: number; due: number }> {
+  const due = await listDueAppSyncRuns(deps.db, options.limit ?? APP_SYNC_DRAIN_PAGE);
   let claimed = 0;
   for (const run of due) {
     try {
@@ -1183,35 +1189,37 @@ export async function drainAppSyncRuns(
       });
     }
   }
-  return { claimed };
+  return { claimed, due: due.length };
 }
 
-/** One non-overlapping executor loop per API replica; queue leases coordinate replicas. */
+/**
+ * One non-overlapping executor loop per API replica; queue leases coordinate
+ * replicas. A queued run hints (migration 1714), so an idle executor waits
+ * for it instead of polling; it looks every `intervalMs` while it finds work
+ * or can't hear hints. A lease left by a crashed replica waits for the idle cap.
+ */
 export function startAppSyncPump(
   deps: AppSyncDeps,
-  options: { intervalMs?: number } = {},
+  options: { intervalMs?: number; idleMaxMs?: number } = {},
 ): () => Promise<void> {
   const intervalMs = Math.max(250, options.intervalMs ?? 5_000);
-  let stopped = false;
-  let running: Promise<void> | undefined;
-  const tick = () => {
-    if (stopped || running) return;
-    running = drainAppSyncRuns(deps)
-      .then(() => undefined)
-      .catch((error: unknown) => {
+  return startWakeablePump({
+    name: "app_sync",
+    queues: ["app_sync"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs,
+    idleMaxMs: options.idleMaxMs ?? 60_000,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.app_sync),
+    observability: deps.observability,
+    pass: async () => {
+      try {
+        return (await drainAppSyncRuns(deps)).due >= APP_SYNC_DRAIN_PAGE;
+      } catch (error) {
         deps.observability?.warn?.("App data sync pass failed", { error: errorText(error) });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-  const timer = setInterval(tick, intervalMs);
-  timer.unref?.();
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return "failed";
+      }
+    },
+  });
 }
 
 // --- managing syncs ----------------------------------------------------------------
@@ -2150,6 +2158,10 @@ export async function listAppSyncDefinitions(
               })),
               maxRunsPerHour: task.events.maxRunsPerHour,
               once: task.events.once,
+              ...(task.events.runPerSubject ? { runPerSubject: true } : {}),
+              ...(task.events.quietSeconds !== null
+                ? { quietSeconds: task.events.quietSeconds }
+                : {}),
             },
           }
         : {}),

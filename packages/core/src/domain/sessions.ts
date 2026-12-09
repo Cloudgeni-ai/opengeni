@@ -7,7 +7,10 @@ import type {
   TeamsConversationProof,
 } from "@opengeni/db";
 import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
-import { sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
+import {
+  sessionAgentFieldNamesOrgAgent,
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+} from "@opengeni/contracts";
 import {
   assertOrgAgentApprovalPolicyNarrows,
   prepareOrgAgentSessionCreate,
@@ -29,6 +32,8 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  hasLiteralPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
 import { acceptSessionFileAttachments } from "@opengeni/db";
@@ -325,6 +330,7 @@ import {
   resolveDefaultSessionModel,
   resolveCallerWorkspaceModelSelections,
   admissibleWorkspaceModel,
+  fitInheritedReasoningEffort,
 } from "../default-session-model";
 import { settingsWithEnabledCapabilityMcpServers } from "./capabilities";
 import {
@@ -766,6 +772,7 @@ function mcpServerConfigFromInput(server: SessionMcpServerInput): Settings["mcpS
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval !== undefined ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -781,6 +788,7 @@ function mcpServerConfigFromStoredInput(
     cacheToolsList: server.cacheToolsList ?? false,
     ...(server.requireApproval != null ? { requireApproval: server.requireApproval } : {}),
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -794,6 +802,7 @@ function mcpServerConfigFromMetadata(
     cacheToolsList: false,
     requireApproval: server.requireApproval,
     ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
+    origin: "customer",
   };
 }
 
@@ -1100,6 +1109,13 @@ export type SessionCreateRequestOptions = {
    * entry points only; not part of the public create request.
    */
   agentAccessSubjectId?: string;
+  /**
+   * The caller's resolved authorization, for entry points that create without
+   * passing it as the request authorization (the first-party MCP tool). Used
+   * only to prove organization powers the new chat's agent receives; it
+   * changes nothing else about the create. Trusted entry points only.
+   */
+  organizationAuthority?: AccessGrantAuthorization;
 };
 
 const AGENT_CHILD_AUTOMATIC_TITLE_CONTEXT_KEY = "agentChildAutomaticTitle" as const;
@@ -1150,6 +1166,10 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
+  /** `beforeCreateCommit` reauthorizes external continuation authority, which
+   * holds the organization membership lock exclusively; the create takes it
+   * exclusively up front instead of shared. */
+  organizationMembershipFence?: "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -1560,6 +1580,9 @@ export async function createAndStartSessionWithOutcome(input: {
           allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
           subjectId: input.subjectId ?? null,
           ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+          ...(input.organizationMembershipFence
+            ? { organizationMembershipFence: input.organizationMembershipFence }
+            : {}),
         }),
     ).catch((error: unknown) => {
       throw repositoryRemovedHttpError(error);
@@ -1687,6 +1710,9 @@ export async function createAndStartSessionWithOutcome(input: {
         allowNestedAgentDepthIncrease: input.allowNestedAgentDepthIncrease ?? false,
         subjectId: input.subjectId ?? null,
         ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+        ...(input.organizationMembershipFence
+          ? { organizationMembershipFence: input.organizationMembershipFence }
+          : {}),
       }),
     );
   } catch (error) {
@@ -3446,7 +3472,8 @@ async function createSessionForRequestInFileScope(
     false,
   );
   // A top-level create that names no model gets the resolved new-chat default
-  // (saved workspace default, then a usable connected subscription, then the
+  // (the model of the agent it starts with when that agent has one, then the
+  // saved workspace default, then a usable connected subscription, then the
   // credits default while the organization holds credits, then the deployment
   // default). Children still inherit their calling turn, never this default.
   // A keyed retry of a still-uninitialized shell keeps the default that shell
@@ -3463,6 +3490,9 @@ async function createSessionForRequestInFileScope(
               subjectId: grant.subjectId,
               workspaceSettings: workspace.settings,
               billingOrigin,
+              // A chat started with an agent runs on the agent's own model
+              // when it has one.
+              agentId: payload.agentId ?? null,
             }),
           );
   const inheritedModel =
@@ -3980,11 +4010,16 @@ async function createSessionForRequestInFileScope(
       }
     }
   });
-  const inheritedReasoningEffort =
+  // An inherited effort belongs to another model (the parent's) or to no model
+  // (the deployment default), so fit it to the model this session runs.
+  const inheritedReasoningEffort = fitInheritedReasoningEffort(
+    settings,
+    model,
     parentCallingTurn?.reasoningEffort ??
-    parentSession?.reasoningEffort ??
-    resolvedDefault?.reasoningEffort ??
-    settings.openaiReasoningEffort;
+      parentSession?.reasoningEffort ??
+      resolvedDefault?.reasoningEffort ??
+      settings.openaiReasoningEffort,
+  );
   const reasoningEffort = payload.reasoningEffort ?? inheritedReasoningEffort;
   // A fresh session never implicitly opts into a faster, higher-cost tier.
   // This is a fresh-creation default only: replay/repair preserves persisted
@@ -4061,12 +4096,16 @@ async function createSessionForRequestInFileScope(
   // A worker-signed creator may itself carry less authority than its parent
   // session (for example a narrowly delegated spawn token). Inherit the
   // intersection in the shared canonical default order so null/default parent
-  // policies cannot expand when runtime signing resolves them.
+  // policies cannot expand when runtime signing resolves them. Organization
+  // powers are inherited only when the token carries them literally, so a
+  // narrowed token leaves them out instead of refusing the child.
   let firstPartyMcpPermissions =
     payload.firstPartyMcpPermissions ??
     (parentFirstPartyMcpPermissions
       ? parentFirstPartyMcpPermissions.filter((permission) =>
-          hasPermission(grant.permissions, permission),
+          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
+            ? hasLiteralPermission(grant.permissions, permission)
+            : hasPermission(grant.permissions, permission),
         )
       : grant.permissionMode === "explicit"
         ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
@@ -4082,6 +4121,19 @@ async function createSessionForRequestInFileScope(
     });
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
+  // A child keeps what its parent's agent literally holds (that was checked
+  // when the parent got it) and the token creating it still carries literally;
+  // anything else needs the caller's own grant. A token narrowed below its
+  // chat's set never hands a child back what it lacks.
+  requireAgentOrganizationPermissionsHeld(
+    authorization ?? requestOptions.organizationAuthority,
+    grant,
+    (firstPartyMcpPermissions ?? []).filter(
+      (permission) =>
+        !parentFirstPartyMcpPermissions?.includes(permission) ||
+        !hasLiteralPermission(grant.permissions, permission),
+    ),
+  );
   for (const permission of firstPartyMcpPermissions ?? []) {
     if (!hasPermission(grant.permissions, permission)) {
       throw new HTTPException(403, {
@@ -4644,6 +4696,8 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
+      // External continuation reauthorizes under the exclusive lock.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -6157,6 +6211,7 @@ export async function updateSessionToolPolicy(
   grant: AccessGrant,
   sessionId: string,
   request: UpdateSessionToolPolicyRequest,
+  authorization?: AccessGrantAuthorization,
 ): Promise<Session> {
   await requireSessionAuthorization(deps, grant, {
     sessionId,
@@ -6526,6 +6581,16 @@ export async function updateSessionToolPolicy(
       const currentFirstPartyMcpPermissions = [
         ...(session.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS),
       ];
+      // What the chat already holds may stay; an organization power it gains
+      // needs the caller's own organization grant.
+      if (requestedFirstPartyMcpPermissions)
+        requireAgentOrganizationPermissionsHeld(
+          authorization,
+          grant,
+          requestedFirstPartyMcpPermissions.filter(
+            (permission) => !currentFirstPartyMcpPermissions.includes(permission),
+          ),
+        );
       if (requestedFirstPartyMcpPermissions && session.parentSessionId) {
         const parent = await context.getLockedSession(session.parentSessionId);
         if (!parent) {

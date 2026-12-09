@@ -16,6 +16,8 @@ import { createObservability, turnExecutionTelemetryKey } from "@opengeni/observ
 import {
   declareRejectionReason,
   declaredRejectionReason,
+  delegatedRequestLogAttributes,
+  delegatedTokenMinter,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   normalizeRejectionMessage,
@@ -113,6 +115,86 @@ describe("rejected caller identity", () => {
       ).toEqual({});
     }
     expect(await rejectedCallerLogAttributes(new Headers(), delegationSecret)).toEqual({});
+  });
+});
+
+describe("delegated request facts", () => {
+  const retiredSecret = "rejected-caller-test-retired-delegation-secret";
+
+  test("name the principal kind, the minter and which secret verified the token", async () => {
+    const current = await expiredAttemptBearer();
+    expect(
+      await delegatedRequestLogAttributes(callerHeaders(current), [
+        delegationSecret,
+        retiredSecret,
+      ]),
+    ).toEqual({
+      delegatedPrincipalKind: "agent_attempt",
+      delegatedMintedBy: "sandbox",
+      delegatedEnvelope: "standard",
+      delegatedKey: "current",
+    });
+    const retired = await expiredAttemptBearer(retiredSecret);
+    const attributes = await delegatedRequestLogAttributes(callerHeaders(retired), [
+      delegationSecret,
+      retiredSecret,
+    ]);
+    expect(attributes?.delegatedKey).toBe("previous");
+    const logged = JSON.stringify(attributes);
+    for (const raw of [retired, workspaceId, sessionId, attemptId]) {
+      expect(logged).not.toContain(raw);
+    }
+    // Outside a rotation the retired secret verifies nothing.
+    expect(await delegatedRequestLogAttributes(callerHeaders(retired), delegationSecret)).toEqual({
+      delegatedKey: "none",
+    });
+  });
+
+  test("service and developer-setup envelopes, and subjects from outside Opengeni", async () => {
+    const base = {
+      accountId: "00000000-0000-4000-8000-0000000000d4",
+      workspaceId,
+      permissions: ["workspace:read" as const],
+      exp: Math.floor(Date.now() / 1000) + 60,
+    };
+    const service = await signDelegatedAccessToken(delegationSecret, {
+      ...base,
+      subjectId: `customer-${sentinel}@example.test`,
+      principalKind: "service",
+      serviceInitiator: { kind: "service", subjectId: "host:billing" },
+    });
+    expect(service.startsWith("ogd2_")).toBe(true);
+    const serviceFacts = await delegatedRequestLogAttributes(
+      callerHeaders(service),
+      delegationSecret,
+    );
+    expect(serviceFacts).toEqual({
+      delegatedPrincipalKind: "service",
+      delegatedMintedBy: "other",
+      delegatedEnvelope: "service_initiator",
+      delegatedKey: "current",
+    });
+    expect(JSON.stringify(serviceFacts)).not.toContain(sentinel);
+    const setup = await signDelegatedAccessToken(delegationSecret, {
+      ...base,
+      subjectId: "user:00000000-0000-4000-8000-0000000000f6",
+      principalKind: "human_session",
+      credentialRestriction: "developer_setup",
+    });
+    expect(
+      (await delegatedRequestLogAttributes(callerHeaders(setup), delegationSecret))
+        ?.delegatedEnvelope,
+    ).toBe("developer_setup");
+    expect(delegatedTokenMinter("worker:first-party-mcp")).toBe("worker");
+    expect(delegatedTokenMinter("site:00000000-0000-4000-8000-0000000000f6")).toBe("site");
+    expect(delegatedTokenMinter("workerish")).toBe("other");
+  });
+
+  test("nothing for requests without a delegated bearer", async () => {
+    expect(await delegatedRequestLogAttributes(new Headers(), delegationSecret)).toBeUndefined();
+    expect(
+      await delegatedRequestLogAttributes(callerHeaders(`og_${sentinel}`), delegationSecret),
+    ).toBeUndefined();
   });
 });
 
@@ -586,6 +668,10 @@ describe("HTTP rejection telemetry", () => {
         callerAgent: "opengeni-agent/0.1.171",
         rejectionTargetKey: `tgt_${"c".repeat(32)}`,
         rejectionWorkspaceKey: `wsk_${"d".repeat(32)}`,
+        delegatedPrincipalKind: "agent_attempt",
+        delegatedMintedBy: "worker",
+        delegatedEnvelope: "standard",
+        delegatedKey: "previous",
       });
       observability.info("HTTP request completed", {
         status: 403,
@@ -598,6 +684,10 @@ describe("HTTP rejection telemetry", () => {
         callerCorrelationId: sentinel,
         callerCredentialKey: `cred_${sentinel}`,
         callerAgent: `agent ${sentinel}`,
+        delegatedPrincipalKind: sentinel,
+        delegatedMintedBy: sentinel,
+        delegatedEnvelope: sentinel,
+        delegatedKey: sentinel,
       });
     } finally {
       console.log = original;
@@ -612,6 +702,10 @@ describe("HTTP rejection telemetry", () => {
       callerAgent: "opengeni-agent/0.1.171",
       rejectionTargetKey: `tgt_${"c".repeat(32)}`,
       rejectionWorkspaceKey: `wsk_${"d".repeat(32)}`,
+      delegatedPrincipalKind: "agent_attempt",
+      delegatedMintedBy: "worker",
+      delegatedEnvelope: "standard",
+      delegatedKey: "previous",
     });
     expect(lines[1]).not.toContain(sentinel);
   });

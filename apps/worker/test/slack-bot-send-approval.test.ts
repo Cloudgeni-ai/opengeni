@@ -56,7 +56,14 @@ function sendCall(approvalId = "call-1"): ConnectorActionToolCall {
 function wrapped(input: {
   interactive: boolean | (() => Promise<boolean>);
   personal: "allow" | "ask" | "block" | null | Error;
-  message?: { channelId: string; threadTimestamp?: string | null; text: string } | Error;
+  message?:
+    | {
+        channelId: string;
+        threadTimestamp?: string | null;
+        text: string;
+        recipientName?: string | null;
+      }
+    | Error;
 }) {
   const { prepared, begun, policy } = ledger();
   let reads = 0;
@@ -109,6 +116,47 @@ test("a reply names its thread on the card", async () => {
     { label: "Reply in thread", value: "1730563200.000100" },
     { label: "Message", value: "Done." },
   ]);
+});
+
+test("a message to a person is named as a direct message to them on the card", async () => {
+  const { prepared, hooks } = wrapped({
+    interactive: true,
+    personal: "ask",
+    message: { channelId: "U0MEMBER1", text: "The nightly import failed." },
+  });
+  await hooks.prepare(sendCall());
+  expect(prepared[0]!.call.reviewContext?.targetFacts).toEqual([
+    { label: "Direct message to", value: "U0MEMBER1" },
+    { label: "Message", value: "The nightly import failed." },
+  ]);
+});
+
+test("a message to a person names them on the card when their name was recorded", async () => {
+  const { prepared, hooks } = wrapped({
+    interactive: true,
+    personal: "ask",
+    message: {
+      channelId: "U0MEMBER1",
+      text: "The nightly import failed.",
+      recipientName: "Ada Lovelace",
+    },
+  });
+  await hooks.prepare(sendCall());
+  expect(prepared[0]!.call.reviewContext?.targetFacts).toEqual([
+    { label: "Direct message to", value: "Ada Lovelace (U0MEMBER1)" },
+    { label: "Message", value: "The nightly import failed." },
+  ]);
+  // A message prepared before names were recorded shows the user id.
+  const older = wrapped({
+    interactive: true,
+    personal: "ask",
+    message: { channelId: "U0MEMBER1", text: "Hi", recipientName: null },
+  });
+  await older.hooks.prepare(sendCall());
+  expect(older.prepared[0]!.call.reviewContext?.targetFacts?.[0]).toEqual({
+    label: "Direct message to",
+    value: "U0MEMBER1",
+  });
 });
 
 test("Block on the person's Slack sends blocks the bot send too", async () => {

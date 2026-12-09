@@ -226,6 +226,13 @@ pub async fn until(within: Duration, what: &str, mut check: impl AsyncFnMut() ->
     }
 }
 
+/// The value of the one sample `series` names, if it is there.
+pub fn value(text: &str, series: &str) -> Option<f64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .map(|value| value.parse().unwrap())
+}
+
 /// Whether the service counts `host`'s renewals: it has not given up on
 /// the host.
 pub async fn counted(fleet: &Fleet, host: &FakeHost) -> bool {

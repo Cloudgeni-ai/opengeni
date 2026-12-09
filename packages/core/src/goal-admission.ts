@@ -21,6 +21,7 @@ import {
   readSessionBillingOrigin,
   type Database,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE } from "@opengeni/db/account-denial";
 import { resolveWorkspaceCatalogSettings } from "./model-catalog";
 import { agentRunAdmissionDenial } from "./billing/agent-run-admission";
 
@@ -127,6 +128,8 @@ export async function goalRunBudgetBlocked(
   const denial = await agentRunAdmissionDenial(services, { ...input, requestedAgentRuns: 1 });
   if (denial === null) return null;
   const blocks: Record<NonNullable<typeof denial>, GoalAdmissionBlock> = {
+    // Reversing the decision restores work; the goal waits for a person's Resume.
+    account_denied: { pausedReason: "usage_policy", message: ACCOUNT_DENIED_MESSAGE },
     subscription_api_unavailable: {
       pausedReason: "model_unavailable",
       message: SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,

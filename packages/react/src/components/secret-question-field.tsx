@@ -14,6 +14,7 @@ import {
   secretConcealed,
   secretFieldLabel,
   secretInputMode,
+  secretLabelRepeatsTitle,
   secretPatternMismatch,
   secretSaveToChange,
   secretUsernameLabel,
@@ -25,7 +26,7 @@ import {
 import { cn } from "../lib/cn";
 import { useSecretsUi } from "../secrets-ui";
 import { useOpenGeniText } from "../messages/runtime";
-import { ChoiceIndicator, choiceRowClass } from "./choice-row";
+import { SegmentedControl } from "../ui/segmented-control";
 
 /** Read and clear one secret field at submit time; the value never enters React state. */
 export type SecretFieldHandle = {
@@ -35,7 +36,7 @@ export type SecretFieldHandle = {
 };
 
 const INPUT_CLASS =
-  "h-10 w-full min-w-0 rounded-og-md border border-og-border bg-og-surface-1 px-3 text-og-sm text-og-fg outline-hidden placeholder:text-og-fg-subtle focus:border-og-accent disabled:opacity-50 pointer-coarse:h-11";
+  "h-9 w-full min-w-0 rounded-og-md border border-og-border bg-og-surface-1 px-3 text-og-sm text-og-fg outline-hidden placeholder:text-og-fg-subtle focus:border-og-accent disabled:opacity-50 pointer-coarse:h-11";
 
 export type SecretQuestionFieldProps = {
   question: HumanInputQuestion & { secret: HumanInputSecretSpec };
@@ -47,6 +48,13 @@ export type SecretQuestionFieldProps = {
   error?: string | undefined;
   /** Question prompt chrome rendered by the form (multi-question cards). */
   describedBy?: string | undefined;
+  /**
+   * The card's heading asks this question and names its site: the field
+   * leaves the site out and hides a label that only repeats the heading.
+   */
+  inHeader?: boolean | undefined;
+  /** Sending: Save to can't change (the form's fieldset disables the inputs). */
+  disabled?: boolean | undefined;
   register: (handle: SecretFieldHandle | null) => void;
   /** The person changed the field: clears a stale validation error. */
   onEdited: () => void;
@@ -64,6 +72,9 @@ export type SecretQuestionFieldProps = {
  * stored password there), the username is "off" and not named like a
  * username, and every field carries the extensions' opt-outs. The card names
  * the site instead, so the person knows whose login to type or paste.
+ *
+ * Compact by design: the format hint is the placeholder, Save to is one
+ * segmented control with the chosen target's line (and a named vault) under it.
  */
 export function SecretQuestionField({
   question,
@@ -73,6 +84,8 @@ export function SecretQuestionField({
   allowedSaveTo,
   error,
   describedBy,
+  inHeader = false,
+  disabled = false,
   register,
   onEdited,
 }: SecretQuestionFieldProps) {
@@ -106,13 +119,18 @@ export function SecretQuestionField({
   const inputId = `${fieldId}-secret`;
   const usernameId = `${fieldId}-ident`;
   const saveToId = `${fieldId}-save-to`;
+  const saveToLabelId = `${saveToId}-label`;
+  const saveToDescriptionId = `${saveToId}-description`;
+  // The form's heading names the site under this id when it carries the question.
   const siteId = `${fieldId}-site`;
-  const hintId = `${fieldId}-looks-like`;
   const warningId = `${fieldId}-pattern`;
   const errorId = `${fieldId}-error`;
-  const vaultHintId = `${fieldId}-vault`;
   const saveToNoteId = `${fieldId}-save-to-note`;
   const vault = secretVaultForTarget(spec, saveTo);
+  // A label that only repeats the heading ("AWS access key ID" over "Access
+  // key ID") stays for assistive tech; a username beside it keeps it visible.
+  const labelHidden =
+    inHeader && !spec.username && secretLabelRepeatsTitle(label, question.label ?? question.prompt);
   // Saving anywhere but where the agent asked is always said on the card.
   const saveToChanged = secretSaveToChange(saveToChoice, saveTo);
   const showWarning = patternMismatch && touched && !serverGenerate;
@@ -189,34 +207,53 @@ export function SecretQuestionField({
   };
 
   const inputDescribedBy =
-    [
-      describedBy,
-      site ? siteId : null,
-      spec.looksLike ? hintId : null,
-      showWarning ? warningId : null,
-      error ? errorId : null,
-    ]
+    [describedBy, site ? siteId : null, showWarning ? warningId : null, error ? errorId : null]
       .filter(Boolean)
       .join(" ") || undefined;
   const focusUsername = autoFocus && Boolean(spec.username) && !spec.username?.value;
   const singleTarget = saveToChoice.options.length === 1;
+  const suggested = saveTo === saveToChoice.requested && !saveToChoice.downgraded;
+  const saveToDescription = (
+    <p
+      id={saveToDescriptionId}
+      data-secret-save-to-description=""
+      className="m-0 text-og-xs leading-[1.125rem] text-og-fg-muted [overflow-wrap:anywhere]"
+    >
+      {singleTarget ? (
+        <>
+          {messages.secretSaveTo}:{" "}
+          <span className="font-medium text-og-fg">{messages.secretSaveToOptions[saveTo]}</span>
+          {" · "}
+        </>
+      ) : suggested ? (
+        <>
+          <span data-secret-save-to-requested="" className="font-medium text-og-accent">
+            {messages.secretSaveToRequested}
+          </span>
+          {" · "}
+        </>
+      ) : null}
+      {messages.secretSaveToDescriptions[saveTo]}
+      {vault ? <span data-secret-vault=""> {messages.secretVaultHint(saveTo, vault)}.</span> : null}
+    </p>
+  );
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-secret-question={question.id}>
-      {site ? (
+    <div className="flex min-w-0 flex-col gap-2.5" data-secret-question={question.id}>
+      {site && !inHeader ? (
         <p
           id={siteId}
           data-secret-site=""
-          className="m-0 flex min-w-0 items-center gap-1.5 text-og-sm text-og-fg"
+          className="m-0 flex min-w-0 items-center gap-1.5 text-og-xs text-og-fg-muted"
         >
-          <GlobeIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
-          <span className="min-w-0 font-medium [overflow-wrap:anywhere]">
+          <GlobeIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">
             {messages.secretForSite(site, (spec.itemType ?? "login") === "login")}
           </span>
         </p>
       ) : null}
       {spec.username ? (
-        <div className="flex min-w-0 flex-col gap-1.5">
+        <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor={usernameId} className="text-og-sm font-medium text-og-fg">
             {secretUsernameLabel(t, spec.username.prompt)}
           </label>
@@ -238,16 +275,16 @@ export function SecretQuestionField({
         </div>
       ) : null}
 
-      <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1">
         <label
           htmlFor={serverGenerate ? undefined : inputId}
-          className="text-og-sm font-medium text-og-fg"
+          className={labelHidden ? "sr-only" : "text-og-sm font-medium text-og-fg"}
         >
           {label}
         </label>
         {serverGenerate ? (
           <div
-            className="flex min-h-10 items-center gap-2 rounded-og-md border border-dashed border-og-border px-3 text-og-sm text-og-fg pointer-coarse:min-h-11"
+            className="flex min-h-9 items-center gap-2 rounded-og-md border border-dashed border-og-border px-3 text-og-sm text-og-fg pointer-coarse:min-h-11"
             data-secret-server-generate=""
           >
             <span role="status" className="min-w-0 flex-1">
@@ -256,7 +293,7 @@ export function SecretQuestionField({
             <button
               type="button"
               onClick={undoServerGenerate}
-              className="og-link inline-flex min-h-10 shrink-0 items-center text-og-sm pointer-coarse:min-h-11"
+              className="og-link inline-flex min-h-9 shrink-0 items-center text-og-sm pointer-coarse:min-h-11"
             >
               {messages.secretUndo}
             </button>
@@ -275,6 +312,7 @@ export function SecretQuestionField({
                 autoCorrect="off"
                 spellCheck={false}
                 autoFocus={autoFocus && !focusUsername}
+                placeholder={spec.looksLike ? messages.secretLooksLike(spec.looksLike) : undefined}
                 aria-invalid={Boolean(error)}
                 aria-describedby={inputDescribedBy}
                 aria-required={question.required || undefined}
@@ -301,7 +339,7 @@ export function SecretQuestionField({
                   aria-controls={inputId}
                   title={revealed ? messages.secretHide : messages.secretShow}
                   onClick={() => setRevealed((value) => !value)}
-                  className="absolute inset-y-0 right-0 inline-flex w-10 items-center justify-center rounded-r-og-md text-og-fg-muted transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55 pointer-coarse:w-11"
+                  className="absolute inset-y-0 right-0 inline-flex w-9 items-center justify-center rounded-r-og-md text-og-fg-muted transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55 pointer-coarse:w-11"
                 >
                   {revealed ? (
                     <EyeOffIcon aria-hidden="true" className="size-4" />
@@ -315,18 +353,13 @@ export function SecretQuestionField({
               <button
                 type="button"
                 onClick={generate}
-                className="inline-flex h-10 shrink-0 items-center rounded-og-md border border-og-border bg-og-surface-1 px-3 text-og-sm font-medium text-og-fg transition-colors hover:bg-og-hover disabled:opacity-50 pointer-coarse:h-11"
+                className="inline-flex h-9 shrink-0 items-center rounded-og-md border border-og-border bg-og-surface-1 px-3 text-og-sm font-medium text-og-fg transition-colors hover:bg-og-hover disabled:opacity-50 pointer-coarse:h-11"
               >
                 {messages.secretGenerate}
               </button>
             ) : null}
           </div>
         )}
-        {spec.looksLike && !serverGenerate ? (
-          <p id={hintId} className="text-og-xs text-og-fg-muted">
-            {messages.secretLooksLike(spec.looksLike)}
-          </p>
-        ) : null}
         {showWarning ? (
           <p id={warningId} className="flex items-start gap-1.5 text-og-xs text-og-fg">
             <TriangleAlertIcon
@@ -343,87 +376,39 @@ export function SecretQuestionField({
         ) : null}
       </div>
 
-      {singleTarget && !vault ? (
+      {singleTarget ? (
         <div className="flex min-w-0 flex-col gap-1.5">
-          <p className="m-0 text-og-sm text-og-fg-muted">
-            {messages.secretSaveTo}: {messages.secretSaveToOptions[saveTo]}
-          </p>
+          {saveToDescription}
           {saveToNote}
         </div>
       ) : (
-        <fieldset
-          id={saveToId}
-          data-secret-save-to=""
-          aria-describedby={
-            [vault ? vaultHintId : null, saveToChanged ? saveToNoteId : null]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
-          className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0"
-        >
-          <legend className="mb-1.5 p-0 text-og-sm font-medium text-og-fg">
-            {messages.secretSaveTo}
-          </legend>
-          {saveToChoice.options.map((option) => {
-            const checked = saveTo === option;
-            const descriptionId = `${saveToId}-${option}`;
-            const optionLabelId = `${saveToId}-${option}-label`;
-            return (
-              <label
-                key={option}
-                data-secret-save-to-option={option}
-                className={cn(choiceRowClass(checked, true), "py-2.5")}
-              >
-                <input
-                  type="radio"
-                  name={saveToId}
-                  value={option}
-                  checked={checked}
-                  onChange={(event) => {
-                    if (event.target.checked) setSaveTo(option);
-                  }}
-                  autoComplete="off"
-                  aria-labelledby={optionLabelId}
-                  aria-describedby={descriptionId}
-                  {...SECRET_AUTOFILL_OPT_OUT}
-                  className="sr-only"
-                />
-                <ChoiceIndicator multiple={false} checked={checked} />
-                <span className="min-w-0 flex-1">
-                  <span
-                    id={optionLabelId}
-                    className="block text-og-sm font-medium leading-5 [overflow-wrap:anywhere]"
-                  >
-                    {messages.secretSaveToOptions[option]}
-                    {option === saveToChoice.requested && !saveToChoice.downgraded ? (
-                      <>
-                        {" "}
-                        <span
-                          data-secret-save-to-requested=""
-                          className="ml-1.5 inline-flex -translate-y-px items-center rounded-full bg-og-accent/12 px-2 align-middle text-og-xs font-medium leading-[1.125rem] text-og-accent"
-                        >
-                          {messages.secretSaveToRequested}
-                        </span>
-                      </>
-                    ) : null}
-                  </span>
-                  <span
-                    id={descriptionId}
-                    className="mt-0.5 block text-og-xs leading-[1.125rem] text-og-fg-muted [overflow-wrap:anywhere]"
-                  >
-                    {messages.secretSaveToDescriptions[option]}
-                  </span>
-                </span>
-              </label>
-            );
-          })}
-          {vault ? (
-            <p id={vaultHintId} className="m-0 text-og-xs text-og-fg-muted">
-              {messages.secretVaultHint(saveTo, vault)}
-            </p>
-          ) : null}
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+            <span id={saveToLabelId} className="text-og-sm font-medium text-og-fg">
+              {messages.secretSaveTo}
+            </span>
+            <SegmentedControl<HumanInputSecretSaveTo>
+              id={saveToId}
+              data-secret-save-to=""
+              size="sm"
+              disabled={disabled}
+              aria-labelledby={saveToLabelId}
+              aria-describedby={
+                [saveToDescriptionId, saveToChanged ? saveToNoteId : null]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              value={saveTo}
+              onValueChange={setSaveTo}
+              options={saveToChoice.options.map((option) => ({
+                value: option,
+                label: messages.secretSaveToOptions[option],
+              }))}
+            />
+          </div>
+          {saveToDescription}
           {saveToNote}
-        </fieldset>
+        </div>
       )}
     </div>
   );

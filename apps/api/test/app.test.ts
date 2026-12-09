@@ -493,6 +493,54 @@ describe("API helpers", () => {
     });
   });
 
+  test("a calendar time the clocks skip runs at the first minute after the skip", () => {
+    const now = new Date("2027-01-01T00:00:00.000Z");
+    // 02:30 does not exist in Oslo on the last Sunday of March: it runs at 03:00.
+    expect(
+      temporalScheduleSpec({ type: "calendar", timeZone: "Europe/Oslo", hour: 2, minute: 30 }, now),
+    ).toEqual({
+      calendars: [
+        { hour: 2, minute: 30, second: 0 },
+        { year: 2027, month: "MARCH", dayOfMonth: 28, hour: 3, minute: 0, second: 0 },
+        { year: 2028, month: "MARCH", dayOfMonth: 26, hour: 3, minute: 0, second: 0 },
+        { year: 2029, month: "MARCH", dayOfMonth: 25, hour: 3, minute: 0, second: 0 },
+      ],
+      timezone: "Europe/Oslo",
+    });
+    // Only on days the schedule runs: the skip is on a Sunday.
+    expect(
+      temporalScheduleSpec(
+        {
+          type: "calendar",
+          timeZone: "America/New_York",
+          hour: 2,
+          minute: 15,
+          daysOfWeek: ["MONDAY", "SUNDAY"],
+        },
+        now,
+      ).calendars?.slice(1, 2),
+    ).toEqual([{ year: 2027, month: "MARCH", dayOfMonth: 14, hour: 3, minute: 0, second: 0 }]);
+    expect(
+      temporalScheduleSpec(
+        {
+          type: "calendar",
+          timeZone: "America/New_York",
+          hour: 2,
+          minute: 15,
+          daysOfWeek: ["MONDAY"],
+        },
+        now,
+      ).calendars,
+    ).toEqual([{ hour: 2, minute: 15, second: 0, dayOfWeek: ["MONDAY"] }]);
+    // A time that always exists, or a zone without daylight saving, is unchanged.
+    for (const schedule of [
+      { type: "calendar", timeZone: "Europe/Oslo", hour: 3, minute: 0 },
+      { type: "calendar", timeZone: "UTC", hour: 2, minute: 30 },
+    ] as const) {
+      expect(temporalScheduleSpec(schedule, now).calendars).toHaveLength(1);
+    }
+  });
+
   test("maps scheduled task overlap policies into Temporal policies", () => {
     expect(temporalOverlapPolicy("allow_concurrent")).toBe(ScheduleOverlapPolicy.ALLOW_ALL);
     expect(temporalOverlapPolicy("skip")).toBe(ScheduleOverlapPolicy.SKIP);
@@ -2635,6 +2683,17 @@ describe("GET /v1/config/client", () => {
     expect(deployed.artifactExport).toBe(true);
     const absent = await fetchClientConfig(testSettings({ artifactMaterializerDeployed: false }));
     expect(absent.artifactExport).toBe(false);
+  });
+
+  test("tells clients whether public Skill sources and remote images are offered", async () => {
+    const offered = await fetchClientConfig(testSettings());
+    expect(offered.publicSkillSources).toBe(true);
+    expect(offered.remoteImageFetch).toBe(true);
+    const off = await fetchClientConfig(
+      testSettings({ publicSkillSourcesEnabled: false, remoteImageFetchEnabled: false }),
+    );
+    expect(off.publicSkillSources).toBe(false);
+    expect(off.remoteImageFetch).toBe(false);
   });
 });
 

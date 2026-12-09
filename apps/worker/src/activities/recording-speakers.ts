@@ -18,6 +18,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
+import { speakerModelsDirFor } from "../speaker-models/provision";
 import {
   ALIGNER_BYTES,
   alignerThreads,
@@ -89,14 +90,20 @@ type RawDiarization = {
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
 
-/** The configured speaker models, or null when this worker has none. */
+/**
+ * The configured speaker models, or null when this worker has none. The
+ * image's baked directory wins; a fetched copy fills in when it is absent.
+ */
 export function recordingSpeakersConfig(settings: {
   recordingSpeakersBinaryPath?: string | undefined;
   recordingSpeakerModelsDir?: string | undefined;
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "segmentation.onnx",
+    "embedding.onnx",
+  ]);
   if (!binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
@@ -119,7 +126,10 @@ export function recordingAlignerConfig(settings: {
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = settings.recordingSpeakerModelsDir;
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
+    "alignment.onnx",
+    "alignment-tokens.txt",
+  ]);
   if (!settings.recordingWordAlignment || !binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
@@ -129,6 +139,22 @@ export function recordingAlignerConfig(settings: {
     return null;
   }
   return { binaryPath, modelsDir, ffmpegPath: settings.voiceInputFfmpegPath };
+}
+
+/**
+ * Build once per settings object. While there is nothing to build (no models
+ * yet), look again on the next call: a fetched copy may have arrived since.
+ */
+export function memoizeWhenAvailable<S, T>(
+  build: (settings: S) => T | null,
+): (settings: S) => T | null {
+  let memo: { settings: S; value: T } | null = null;
+  return (settings) => {
+    if (memo?.settings === settings) return memo.value;
+    const value = build(settings);
+    memo = value === null ? null : { settings, value };
+    return value;
+  };
 }
 
 /** ffmpeg decoding `input` to the models' 16 kHz mono float PCM on its stdout. */
@@ -603,6 +629,7 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
             : options.maxSpeakers
               ? ["--max-speakers", String(options.maxSpeakers)]
               : []),
+          ...(options.callAudio ? ["--audio", "call"] : []),
         ],
         options.signal,
         // Windows scanned while the meeting was recorded are not scanned again.

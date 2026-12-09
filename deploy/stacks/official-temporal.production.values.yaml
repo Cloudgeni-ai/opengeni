@@ -1,0 +1,94 @@
+# Production overlay for the upstream Temporal chart (reviewed with chart
+# 1.6.0, https://go.temporal.io/helm-charts). Apply it after your Temporal
+# persistence values (bun run deployment:temporal-values, or
+# official-temporal-postgres.values.example.yaml):
+#
+#   helm upgrade --install opengeni-temporal temporal/temporal \
+#     --namespace opengeni-platform \
+#     -f official-temporal-postgres.values.yaml \
+#     -f official-temporal.production.values.yaml
+#
+# It sizes each Temporal service, lets node drains move one pod of a service
+# at a time, and spreads a service's pods across nodes. The label selectors
+# assume the release name opengeni-temporal; change them if yours differs.
+#
+# Set server.replicaCount yourself from your PostgreSQL connection budget:
+# every Temporal pod opens up to 2 x maxConns (20 by default) = 40 database
+# connections, so raise the server's max_connections before adding replicas.
+server:
+  frontend:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+    podDisruptionBudget:
+      maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/instance: opengeni-temporal
+            app.kubernetes.io/component: frontend
+  history:
+    resources:
+      requests:
+        cpu: 250m
+        memory: 768Mi
+      limits:
+        cpu: "1"
+        memory: 1280Mi
+    podDisruptionBudget:
+      maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/instance: opengeni-temporal
+            app.kubernetes.io/component: history
+  matching:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    podDisruptionBudget:
+      maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/instance: opengeni-temporal
+            app.kubernetes.io/component: matching
+  worker:
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    podDisruptionBudget:
+      maxUnavailable: 1
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: temporal
+            app.kubernetes.io/instance: opengeni-temporal
+            app.kubernetes.io/component: worker

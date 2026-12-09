@@ -1,3 +1,7 @@
+import {
+  classifyInsightsUsageSource,
+  type InsightsUsageSource,
+} from "@opengeni/contracts/insights-usage";
 import { canonicalizeConfiguredModelId } from "@opengeni/config";
 import {
   modelCallProcessingResidency,
@@ -52,6 +56,7 @@ import {
 import {
   type LatencyMode,
   type ModelContextContributionSummary,
+  type ModelContextUsageSummary,
   type SessionEvent,
 } from "@opengeni/contracts";
 import { safeErrorDiagnostic } from "./errors";
@@ -70,6 +75,9 @@ import {
   type ModelUsageSettlementInput,
 } from "@opengeni/core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
+
+/** A request's context summary before its response reports the input tokens. */
+export type ModelCallContextSummaryDraft = Omit<ModelContextUsageSummary, "inputTokens">;
 
 export function modelUsageSourceKey(input: {
   responseId?: string | null | undefined;
@@ -364,6 +372,11 @@ export async function processModelResponseTerminalEvent(input: {
     persist: (history: SessionEventMutation<"event">) => Promise<boolean>,
   ) => Promise<unknown>;
   contextContributions?: readonly ModelContextContributionSummary[] | null;
+  /**
+   * Content-free summary of the request this response completes, recorded
+   * with its provider-reported input tokens; read once per claimed response.
+   */
+  contextSummary?: () => ModelCallContextSummaryDraft | null;
   /** Timing of the call this terminal response completes; read once per claimed response. */
   responseTiming?: () => ModelCallTiming | null;
   /** Wire fingerprint of the request this response completes; read once per claimed response. */
@@ -438,6 +451,7 @@ export async function processModelResponseTerminalEvent(input: {
   };
   const timing = input.responseTiming?.() ?? null;
   const promptCacheRequest = input.promptCacheRequest?.() ?? null;
+  const contextSummaryDraft = input.contextSummary?.() ?? null;
 
   const responseUsage = terminal.usage;
 
@@ -454,6 +468,11 @@ export async function processModelResponseTerminalEvent(input: {
   const finalInputTokens = finalRequest?.inputTokens ?? normalizedUsage.telemetry.inputTokens;
   const lastInputTokens =
     finalInputTokens !== null && finalInputTokens > 0 ? finalInputTokens : null;
+  // Paired with the count that becomes the chat's latest input tokens.
+  const contextSummary: ModelContextUsageSummary | null =
+    contextSummaryDraft && lastInputTokens !== null
+      ? { ...contextSummaryDraft, inputTokens: lastInputTokens }
+      : null;
   let signalsCommitted = false;
   // Response metering is serial; these split `response_usage` so the slow
   // part (lease, billing, cache observation or checkpoint) is visible.
@@ -541,10 +560,11 @@ export async function processModelResponseTerminalEvent(input: {
               ...(input.contextContributions !== undefined
                 ? { contextContributions: input.contextContributions }
                 : {}),
+              contextSummary,
               promptCache: cacheObservation,
               processingResidency: input.processingResidency,
             })
-          : Promise.resolve();
+          : Promise.resolve(undefined);
       const cacheObservation = await timedUsagePhase("response_usage_cache", () =>
         promptCacheObservation(
           responseUsage,
@@ -671,7 +691,7 @@ export async function processModelResponseTerminalEvent(input: {
       // (settleRecordedModelUsage) exactly once.
       // The best-effort call fact (analytics only; it catches its own
       // failures) is written alongside them, off the commit the tools wait on.
-      await Promise.all([
+      const [, usageSource] = await Promise.all([
         timedUsagePhase("response_usage_billing", () =>
           recordModelUsageAndDebitCredits(input.settings, input.db, settlementInput),
         ),
@@ -700,6 +720,7 @@ export async function processModelResponseTerminalEvent(input: {
           model: input.model,
           externallyBilled: input.externallyBilled,
           billing,
+          usageSource,
           webSearchRequests: responseUsage?.webSearchRequests,
         });
       }
@@ -884,7 +905,7 @@ export async function processCompactionModelUsageEvent(input: {
         processingResidency: input.processingResidency,
       });
       if (authoritative && billing) {
-        await recordAuthoritativeModelCallFact({
+        const usageSource = await recordAuthoritativeModelCallFact({
           db: input.db,
           observability: input.observability,
           accountId: input.accountId,
@@ -915,6 +936,7 @@ export async function processCompactionModelUsageEvent(input: {
           model: input.model,
           externallyBilled: input.externallyBilled,
           billing,
+          usageSource,
         });
       }
     },
@@ -1557,6 +1579,7 @@ export function recordAuthoritativeModelUsageMetrics(input: {
   model: string;
   externallyBilled: boolean;
   billing: ModelUsageBillingRecord;
+  usageSource?: InsightsUsageSource | undefined;
   /** Provider-run web searches this response billed, when the provider reports them. */
   webSearchRequests?: number | undefined;
 }): void {
@@ -1569,6 +1592,7 @@ export function recordAuthoritativeModelUsageMetrics(input: {
       tokens: telemetry,
       estimatedProviderCostMicros: input.billing.estimatedProviderCostMicros,
       pricingSource: input.billing.pricingSource,
+      source: input.usageSource ?? "other",
       ...(input.webSearchRequests ? { webSearchRequests: input.webSearchRequests } : {}),
     });
   } catch {
@@ -1599,12 +1623,14 @@ export async function recordAuthoritativeModelCallFact(input: {
   /** The shared-core subscription connection that served the call, if any. */
   subscriptionConnectionId?: string | null;
   contextContributions?: readonly ModelContextContributionSummary[] | null;
+  /** Content-free summary of the call's request, paired with its input tokens. */
+  contextSummary?: ModelContextUsageSummary | null;
   timing?: ModelCallTiming | null;
   /** Prompt-cache observation; the fact write classifies a warm miss from it. */
   promptCache?: PromptCacheObservation | null;
   /** Processing residency of the route that served the call. */
   processingResidency: ModelCallProcessingResidencyV1;
-}): Promise<void> {
+}): Promise<InsightsUsageSource> {
   try {
     const telemetry = input.billing.normalizedUsage.telemetry;
     const fact = (connectionId: string | null) => ({
@@ -1635,6 +1661,7 @@ export async function recordAuthoritativeModelCallFact(input: {
       ...(input.contextContributions !== undefined
         ? { contextContributions: input.contextContributions }
         : {}),
+      contextSummary: input.contextSummary ?? null,
       promptCache: input.promptCache ?? null,
       processingResidency: input.processingResidency,
     });
@@ -1653,10 +1680,12 @@ export async function recordAuthoritativeModelCallFact(input: {
       diagnostics: recorded?.promptCacheDiagnostics ?? null,
       cachedTokens: telemetry.cachedTokens,
     });
+    return classifyInsightsUsageSource(recorded?.turnSurface, recorded?.scheduledTaskId != null);
   } catch (error) {
     input.observability.warn("model call fact persist failed", {
       ...safeErrorDiagnostic(error),
     });
+    return "other";
   }
 }
 

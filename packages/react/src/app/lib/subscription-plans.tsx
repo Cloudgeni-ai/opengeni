@@ -37,7 +37,7 @@ export function planDate(value: string | null): string | null {
 export function planSeats(plan: BillingPlanBalance): string {
   return plan.seatLimit === null
     ? `${plan.seatsUsed} seats used · Unlimited`
-    : `${plan.seatsUsed} / ${plan.seatLimit} seats used`;
+    : `${plan.seatsUsed} of ${plan.seatLimit} seats used`;
 }
 
 /** True when the plan has no seat left for another invitation. */

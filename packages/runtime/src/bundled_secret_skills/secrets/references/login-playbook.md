@@ -61,7 +61,9 @@ CAPTCHAs are always yours to solve; never hand one to the user.
 - Wrong password: the password may have changed. Try
   `{{secret:Item#previous}}` once, then reset it through the site's email
   flow if you can read the mail: save the new password with `secret_save`
-  (`generate`, `mode: "update"`) before submitting the reset form.
+  (`generate`, `mode: "update"`) before submitting the reset form. If the user
+  typed it into a secret card just now, ask again with the same card instead
+  (see "When the answered login fails" in `ask-card.md`).
 - Locked or rate-limited account: wait as the site says; do not hammer it.
 - A push approval on the user's phone or a hardware key: this is the only
   case for `interaction_request_human` (headed browser, concise reason).

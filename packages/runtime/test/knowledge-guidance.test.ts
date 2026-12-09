@@ -149,7 +149,7 @@ describe("knowledge retrieval guidance", () => {
     "before acting on a correction or forget request",
     "skip general-knowledge questions",
     "a forget request archives it with knowledge_archive, never blanks it",
-    'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with skill_save, or instruction_policy_save for a workspace rule, without asking first; Review first saves it as pending.',
+    'A "from now on" or "always" request about how to respond is a standing preference: save it in the same turn with instruction_policy_save, target "personal" for the person\'s own preference, without asking first; Review first saves it as pending.',
   ];
 
   function modular(

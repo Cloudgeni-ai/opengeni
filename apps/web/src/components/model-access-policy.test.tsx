@@ -624,6 +624,24 @@ describe("Use Opengeni credits", () => {
     }
   });
 
+  test("hidden and ignored where the deployment bills no credits, even when saved off", async () => {
+    getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
+      allowedProviders: null,
+      allowedModels: null,
+      allowCreditModels: false,
+      creditBilling: false,
+    }));
+    getWorkspaceModelCatalog.mockImplementation(async () => ({ models: creditCatalog }));
+    const view = await render(<DefaultsRows />);
+    try {
+      expect(view.container.textContent).toContain("All models");
+      expect(view.container.textContent).not.toContain("Use Opengeni credits");
+      expect(view.container.textContent).not.toContain("All except credits");
+    } finally {
+      await view.cleanup();
+    }
+  });
+
   test("the organization's provider list can't be turned into an exact list from a workspace with credits off", async () => {
     // The hosting workspace has credits off, so its catalog verdicts block credit models.
     getWorkspaceModelAccessPolicy.mockImplementation(async () => ({

@@ -390,8 +390,8 @@ describe("native ask card: secret question", () => {
       "Only this chat and the agents it starts can use it.",
     );
     expect(changedNote(view.container)).toBeNull();
-    await press("Whole workspace");
-    expect(button("Whole workspace").getAttribute("data-checked")).toBe("true");
+    await press("Workspace");
+    expect(button("Workspace").getAttribute("data-checked")).toBe("true");
     expect(view.container.textContent).not.toContain("Saves to the Deploys vault");
     expect(changedNote(view.container)?.textContent).toBe(
       "The agent suggested this chat. This will be saved to this workspace instead.",
@@ -443,13 +443,13 @@ describe("native ask card: secret question", () => {
     );
     expect(button("Only me, Suggested").getAttribute("data-checked")).toBe("true");
     expect(changedNote(view.container)).toBeNull();
-    await press("Whole workspace");
+    await press("Workspace");
     expect(changedNote(view.container)?.textContent).toBe(
       "The agent suggested Only me. This will be saved to this workspace instead.",
     );
     await press("Only me, Suggested");
     expect(changedNote(view.container)).toBeNull();
-    await press("Whole workspace");
+    await press("Workspace");
     await type("secret-input-pw", "k");
     await press("Send answer");
     expect(submitted[0]).toMatchObject({

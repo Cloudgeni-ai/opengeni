@@ -82,6 +82,9 @@ function setupCredentials<P extends VaultProviderCredentials["provider"]>(provid
 export const StoredVaultProviderCredentials = z.union([
   setupCredentials("external"),
   setupCredentials("protonpass"),
+  setupCredentials("awssecretsmanager"),
+  setupCredentials("azurekeyvault"),
+  setupCredentials("gcpsecretmanager"),
   z
     .object({
       provider: z.literal("keeper"),
@@ -131,6 +134,11 @@ export type ExternalVaultProviderFactory = (input: {
   persistCredentials?: (credentials: StoredVaultProviderCredentials) => Promise<void>;
   /** Verified setup capabilities; the adapter may narrow, never widen them. */
   operations?: VaultProviderOperations;
+  /**
+   * The connection's home workspace. Cloud secret stores authenticate with
+   * that workspace's cloud identity; `personal` marks one person's connection.
+   */
+  scope?: { accountId: string; workspaceId: string; personal?: boolean };
 }) => Promise<{ provider: VaultProvider; credentials: StoredVaultProviderCredentials }>;
 
 export type ExternalVaultProviderFactories = Partial<
@@ -356,6 +364,11 @@ export async function externalVaultProviderForConnection(input: {
   const prepared = await input.factory({
     credentials: loaded.credentials,
     connectionId: connection.id,
+    scope: {
+      accountId: connection.accountId,
+      workspaceId: connection.workspaceId,
+      personal: connection.subjectId !== null,
+    },
     signal: AbortSignal.timeout(30_000),
     ...(frozen ? { operations: frozen } : {}),
     persistCredentials: async (next) => {

@@ -523,7 +523,7 @@ function Frame() {
   );
 }
 
-/** The organization settings frame, reduced to the People and Workspaces pages. */
+/** The organization settings frame, reduced to the Members and Workspaces pages. */
 function OrganizationSettings() {
   const search = organizationRoute.useSearch();
   const navigate = useNavigate();
@@ -548,7 +548,7 @@ function OrganizationSettings() {
                 aria-current={section === "people" ? "page" : undefined}
                 onClick={() => open({ section: "people" })}
               >
-                People
+                Members
               </Button>
               <Button
                 type="button"

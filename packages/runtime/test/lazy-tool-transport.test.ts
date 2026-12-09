@@ -27,7 +27,7 @@ import {
 import { boundModelToolOutputItem } from "@opengeni/codex";
 import { MCP_MAX_TOOL_SEARCH_DISCLOSURE_BYTES } from "../src/mcp-network";
 import { modelTerminalResponseFromSdkEvent, normalizeSdkEvent } from "../src/run-events";
-import { restoreInterruptedRunState } from "../src/index";
+import { mcpUnavailableReason, restoreInterruptedRunState } from "../src/index";
 import { formatSkillCatalog } from "../src/skill-catalog";
 import { loadSkillManagementSkill, readSkillFiles } from "../src/skill-library";
 
@@ -583,6 +583,68 @@ describe("query-independent tool discovery", () => {
     expect(JSON.stringify(healthyModel.requests.map((request) => request.input))).not.toContain(
       "unavailableSources",
     );
+  });
+
+  test("an address failure reason is new result text only; later requests extend earlier ones", async () => {
+    // Prompt-cache guardrail for the unreachable-address reason: it reaches the
+    // model only inside the tool result produced while it held, and when the
+    // address recovers before the next request, no text already sent changes.
+    const addressFailure = mcpUnavailableReason(new Error("fetch failed"), "connect", undefined, {
+      destinationPolicyReason: "dns_not_found",
+    });
+    let reads = 0;
+    const live = () =>
+      reads++ === 0 ? new Map([["calendar", addressFailure]]) : new Map<string, string>();
+    const agent = new Agent({
+      name: "recovering",
+      tools: [firstPartyTool("records__search", "Search records")],
+      model: "scripted",
+    });
+    const runtime = installLazyToolRuntime(
+      agent,
+      "generic_dispatch",
+      new Set(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      live,
+    );
+    const model = new ScriptedStreamingModel([
+      [
+        {
+          type: "function_call",
+          callId: "search",
+          name: "tool_search",
+          arguments: '{"query":"list my calendar events"}',
+        },
+      ],
+      [{ type: "function_call", callId: "list", name: "tool_list", arguments: "{}" }],
+      [finalMessage("done")],
+    ]);
+    await runStreamed(agent, model, runtime);
+    const [, afterSearch, afterList] = model.requests.map((request) =>
+      JSON.parse(JSON.stringify(request)),
+    );
+    expect(JSON.stringify(afterSearch.input)).toContain(
+      JSON.stringify(addressFailure).slice(1, -1),
+    );
+    // Same tools and instructions, and the earlier history byte for byte.
+    expect(afterSearch.tools.length).toBeGreaterThan(0);
+    expect(afterList.tools).toEqual(afterSearch.tools);
+    expect(afterList.systemInstructions).toEqual(afterSearch.systemInstructions);
+    expect(afterList.input.slice(0, afterSearch.input.length)).toEqual(afterSearch.input);
+    // The recovered state is reported only in the new result.
+    const listResult = afterList.input
+      .slice(afterSearch.input.length)
+      .find((item: { type?: string }) => item.type === "function_call_result");
+    expect(JSON.stringify(listResult)).not.toContain("unavailableSources");
   });
 
   test("a short name several servers share loads one tool and suggests the others", async () => {

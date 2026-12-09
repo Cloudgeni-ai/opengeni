@@ -5,7 +5,10 @@
 // both make the same choices. No DOM, styles or assets.
 import type { Permission } from "@opengeni/sdk";
 import type { InChatConnectSupport } from "./components/conversation-capability-connect";
-import { isAgentCapabilityRequest } from "./components/conversation-capability-connect";
+import {
+  isAgentCapabilityRequest,
+  isServerAddRequest,
+} from "./components/conversation-capability-connect";
 import { isPreparedMcpSetup } from "./components/prepared-mcp-setup-flow";
 import {
   useClientConfigFlags,
@@ -14,8 +17,10 @@ import {
 import type { AuthNeededItem } from "./timeline/types";
 
 export {
+  addedSetupServer,
   inChatConnectDecision,
   isAgentCapabilityRequest,
+  isServerAddRequest,
   useInChatConnectSupport,
   type InChatConnectDecision,
   type InChatConnectSource,
@@ -58,7 +63,7 @@ export {
 
 /** Whether the chat shows a request this person might finish in the chat. */
 export function isInChatConnectRequest(item: AuthNeededItem): boolean {
-  return isAgentCapabilityRequest(item) || isPreparedMcpSetup(item);
+  return isAgentCapabilityRequest(item) || isServerAddRequest(item) || isPreparedMcpSetup(item);
 }
 
 /**

@@ -5,6 +5,7 @@ const sourceSha = "a".repeat(40);
 const integrity = `sha512-${Buffer.from("release-integrity").toString("base64")}`;
 const images = [
   { name: "ghcr.io/cloudgeni-ai/opengeni-api", digest: `sha256:${"1".repeat(64)}` },
+  { name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: `sha256:${"8".repeat(64)}` },
   {
     name: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer",
     digest: `sha256:${"6".repeat(64)}`,
@@ -71,6 +72,7 @@ describe("release BOM", () => {
       ],
       images: [
         { name: "ghcr.io/cloudgeni-ai/opengeni-api", digest: `sha256:${"1".repeat(64)}` },
+        { name: "ghcr.io/cloudgeni-ai/opengeni-app-runtime", digest: `sha256:${"8".repeat(64)}` },
         {
           name: "ghcr.io/cloudgeni-ai/opengeni-artifact-materializer",
           digest: `sha256:${"6".repeat(64)}`,
@@ -202,8 +204,15 @@ describe("release BOM", () => {
     ).toThrow("invalid release BOM package identity");
     expect(() => buildReleaseBom({ ...valid, images: [] })).toThrow("images must not be empty");
     expect(() => buildReleaseBom({ ...valid, images: valid.images.slice(0, -1) })).toThrow(
-      "must contain exactly",
+      "missing required image",
     );
+    // A hotfix of a source that predates the self-hosted app runtime omits it.
+    expect(() =>
+      buildReleaseBom({
+        ...valid,
+        images: valid.images.filter((image) => !image.name.endsWith("/opengeni-app-runtime")),
+      }),
+    ).not.toThrow();
     expect(() =>
       buildReleaseBom({
         ...valid,
@@ -215,7 +224,7 @@ describe("release BOM", () => {
           },
         ],
       }),
-    ).toThrow("must contain exactly");
+    ).toThrow("unknown image");
     expect(() =>
       buildReleaseBom({
         ...valid,

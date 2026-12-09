@@ -297,7 +297,8 @@ export function MachineAudienceDialog({
 
   const ownerOptions = useMemo(() => {
     const others = (members ?? [])
-      .filter((member) => member.subjectId !== subjectId)
+      // People only: not product users (`external_user:`) or service principals.
+      .filter((member) => member.subjectId !== subjectId && member.subjectId.startsWith("user:"))
       .map((member) => ({
         value: member.subjectId,
         label: member.subjectLabel?.trim() || "Workspace member",

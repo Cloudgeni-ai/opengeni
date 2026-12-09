@@ -1,6 +1,6 @@
 import { defineConfig } from "tsup";
 
-// @opengeni/runtime has thirteen public entry points:
+// @opengeni/runtime has fourteen public entry points:
 //   .             -> the full agent loop
 //   ./sandbox     -> the API-safe sandbox leaf
 //   ./skill-library -> immutable bundled skill metadata
@@ -8,6 +8,7 @@ import { defineConfig } from "tsup";
 //   ./calling-workspace -> the EU-only calling-workspace header leaf
 //   ./model-call  -> stateless single model calls (no tools, no agent loop)
 //   ./bedrock     -> Amazon Bedrock signing, attribution and model discovery
+//   ./aws-ses     -> Amazon SES (SESv2) email delivery signed with the AWS credential chain
 //   ./gmail-rest-mcp -> the bounded API-safe Gmail transport adapter
 //   ./google-calendar-rest-mcp -> the bounded API-safe Google Calendar transport adapter
 //   ./github-rest-mcp -> the bounded dual-authority GitHub REST transport adapter
@@ -26,6 +27,7 @@ export default defineConfig({
     "calling-workspace": "src/calling-workspace.ts",
     "model-call": "src/model-call.ts",
     bedrock: "src/bedrock.ts",
+    "aws-ses": "src/aws-ses.ts",
     "gmail-rest-mcp": "src/gmail-rest-mcp.ts",
     "google-calendar-rest-mcp": "src/google-calendar-rest-mcp.ts",
     "github-rest-mcp": "src/github-rest-mcp.ts",

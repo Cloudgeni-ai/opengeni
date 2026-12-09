@@ -53,6 +53,13 @@ function savedReview(title = "Update project"): ToolActionReview {
   };
 }
 
+/** Whether an Approve the person could press is on screen. */
+function approveEnabled(root: ParentNode): boolean {
+  return [...root.querySelectorAll("button")].some(
+    (button) => button.textContent?.includes("Approve action") && !button.disabled,
+  );
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (error: unknown) => void;
@@ -174,14 +181,17 @@ describe("ApprovalSurface", () => {
     mounted = await renderComponent(render(approval));
     expect(mounted.container.textContent).toContain("Approve action");
     let textAtLayout = "";
+    let approveAtLayout = true;
     await mounted.rerender(
       render(changed, () => {
         textAtLayout = mounted!.container.textContent ?? "";
+        approveAtLayout = approveEnabled(mounted!.container);
       }),
     );
     expect(calls).toBe(2);
+    // The new facts show at once, with Approve waiting for their review.
     expect(textAtLayout).toContain("Loading action details");
-    expect(textAtLayout).not.toContain("Approve action");
+    expect(approveAtLayout).toBe(false);
     await act(async () => next.resolve(savedReview("Review changed action")));
     expect(mounted.container.textContent).toContain("Review changed action");
   });
@@ -227,15 +237,17 @@ describe("ApprovalSurface", () => {
     mounted = await renderComponent(render(legacy));
     expect(mounted.container.textContent).toContain("Approve action");
     let textAtLayout = "";
+    let approveAtLayout = true;
     await mounted.rerender(
       render(
         () => denied.promise,
         () => {
           textAtLayout = mounted!.container.textContent ?? "";
+          approveAtLayout = approveEnabled(mounted!.container);
         },
       ),
     );
-    expect(textAtLayout).not.toContain("Approve action");
+    expect(approveAtLayout).toBe(false);
     expect(textAtLayout).toContain("Loading action details");
     await act(async () => denied.reject(new OpenGeniApiError(403, "Access denied")));
     expect(mounted.container.textContent).not.toContain("Approve action");
@@ -774,8 +786,8 @@ describe("ApprovalSurface: an action whose account lacks access", () => {
       }),
     );
     await settle();
-    // No decision is offered until the review says what access it needs.
-    expect(approveButton()).toBeUndefined();
+    // Approve waits until the review says what access it needs.
+    expect(approveButton()?.hasAttribute("disabled")).toBe(true);
     review.resolve({ ...savedReview(), accessNeeded } as ToolActionReview);
     await settle();
     expect(approveButton()?.hasAttribute("disabled")).toBe(false);

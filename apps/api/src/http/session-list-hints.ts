@@ -26,6 +26,15 @@ export type DraftsChangedHint = {
   newSession: boolean;
 };
 
+/**
+ * An app the viewer sees may show a different sidebar badge: re-read the
+ * viewer's badges. It names no app and carries no count.
+ */
+export type AppBadgesChangedHint = {
+  type: "workspace.apps.badges.changed";
+  workspaceId: string;
+};
+
 /** Authorized hint IDs; a plain array has no Site conversations. */
 export type SessionListHintIds = string[] | { sessionIds: string[]; siteSessionIds: string[] };
 
@@ -35,7 +44,13 @@ export function subscribeSessionListHints(options: {
   workspaceId: string;
   subjectId: string;
   authorizeIds: (ids: string[]) => Promise<SessionListHintIds>;
-  write: (hint: SessionListHint | DraftsChangedHint) => Promise<unknown>;
+  /**
+   * Whether the viewer sees any of these apps (Sites), or (null, past
+   * {@link BADGE_HINT_MAX_APPS}) may read app badges at all. Without it, app
+   * badge changes send no hint.
+   */
+  authorizeBadgeApps?: (appIds: string[] | null) => Promise<boolean>;
+  write: (hint: SessionListHint | DraftsChangedHint | AppBadgesChangedHint) => Promise<unknown>;
   fail: (error: unknown) => void;
   intervalMs: number;
   /**
@@ -44,6 +59,12 @@ export function subscribeSessionListHints(options: {
    * the older draft.
    */
   draftFlushDelayMs?: number;
+  /** How long app badge changes coalesce before one hint. */
+  badgeFlushDelayMs?: number;
+  /** The least time between two badge hints to one viewer. */
+  badgeMinIntervalMs?: number;
+  /** Up to this much random delay, so viewers don't all re-read at once. */
+  badgeJitterMs?: number;
 }): () => void {
   let stopped = false;
   let connected = false;
@@ -55,6 +76,10 @@ export function subscribeSessionListHints(options: {
   const draftIds = new Set<string>();
   let newSessionDraft = false;
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
+  const badgeAppIds = new Set<string>();
+  let badgeAppsOverflow = false;
+  let badgeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastBadgeFlushAt = Number.NEGATIVE_INFINITY;
   let tail = Promise.resolve();
   const emit = (available: boolean, sessionIds: string[] | null, siteSessionIds: string[] = []) =>
     options.write({
@@ -84,6 +109,8 @@ export function subscribeSessionListHints(options: {
       ids.clear();
       draftIds.clear();
       newSessionDraft = false;
+      badgeAppIds.clear();
+      badgeAppsOverflow = false;
       // LISTEN has committed: reconciliation now covers any missed history.
       // A disconnected source immediately restores the legacy polling path.
       enqueue(() => emit(available, null));
@@ -96,6 +123,28 @@ export function subscribeSessionListHints(options: {
       (change.subjectId !== null && change.subjectId !== options.subjectId)
     )
       return;
+    if (change.appBadges !== undefined) {
+      if (!options.authorizeBadgeApps) return;
+      if (badgeAppIds.size < BADGE_HINT_MAX_APPS) badgeAppIds.add(change.appBadges);
+      else if (!badgeAppIds.has(change.appBadges)) badgeAppsOverflow = true;
+      if (!badgeTimer) {
+        const delay =
+          Math.max(
+            options.badgeFlushDelayMs ?? BADGE_HINT_FLUSH_DELAY_MS,
+            lastBadgeFlushAt +
+              (options.badgeMinIntervalMs ?? BADGE_HINT_MIN_INTERVAL_MS) -
+              Date.now(),
+          ) +
+          Math.random() * (options.badgeJitterMs ?? BADGE_HINT_JITTER_MS);
+        badgeTimer = setTimeout(() => {
+          badgeTimer = null;
+          if (stopped) return;
+          lastBadgeFlushAt = Date.now();
+          flushBadges();
+        }, delay);
+      }
+      return;
+    }
     if (change.draft) {
       // Only the author's own draft, never a colleague's.
       if (change.subjectId !== options.subjectId) return;
@@ -134,6 +183,25 @@ export function subscribeSessionListHints(options: {
         workspaceId: options.workspaceId,
         sessionIds,
         newSession,
+      });
+    });
+  };
+  const flushBadges = () => {
+    const authorize = options.authorizeBadgeApps;
+    if (!authorize || (!badgeAppIds.size && !badgeAppsOverflow)) return;
+    const observedGeneration = generation;
+    const pendingIds = [...badgeAppIds];
+    // Past the cap, re-reading is cheaper than checking every app.
+    const unchecked = badgeAppsOverflow;
+    badgeAppIds.clear();
+    badgeAppsOverflow = false;
+    enqueue(async () => {
+      if (observedGeneration !== generation || !connected) return;
+      if (!(await authorize(unchecked ? null : pendingIds))) return;
+      if (stopped || observedGeneration !== generation || !connected) return;
+      await options.write({
+        type: "workspace.apps.badges.changed",
+        workspaceId: options.workspaceId,
       });
     });
   };
@@ -176,6 +244,9 @@ export function subscribeSessionListHints(options: {
     clearInterval(timer);
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = null;
+    if (badgeTimer) clearTimeout(badgeTimer);
+    badgeTimer = null;
+    badgeAppIds.clear();
     unsubscribe();
     ids.clear();
     draftIds.clear();
@@ -184,3 +255,14 @@ export function subscribeSessionListHints(options: {
 
 /** Coalesces a burst of autosaves into one hint without the list's cadence. */
 export const DRAFT_HINT_FLUSH_DELAY_MS = 200;
+
+/**
+ * Coalesces a burst of app badge changes into one hint per viewer, at most one
+ * per {@link BADGE_HINT_MIN_INTERVAL_MS}, so a busy agent costs each open
+ * sidebar one visibility check and one badge read every few seconds at most.
+ */
+export const BADGE_HINT_FLUSH_DELAY_MS = 250;
+export const BADGE_HINT_MIN_INTERVAL_MS = 5_000;
+export const BADGE_HINT_JITTER_MS = 1_000;
+/** App ids checked per badge hint; past it the viewer's read access is checked instead. */
+export const BADGE_HINT_MAX_APPS = 256;

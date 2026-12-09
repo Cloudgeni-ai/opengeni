@@ -15,6 +15,7 @@ import {
   stableJson,
   type AccessGrant,
   type AppPackage,
+  type AppPackageCollection,
   type AppPackageDemoFile,
   type AppPackageDemoRecord,
   type AppPackageExportRequest,
@@ -222,6 +223,8 @@ export async function exportAppPackage(
         jsonSchema: collection.jsonSchema,
         indexedFields: collection.indexedFields,
         uniqueFields: collection.uniqueFields,
+        // Stored rules were validated as definitions when they were defined.
+        ...(collection.badge ? { badge: collection.badge as AppPackageCollection["badge"] } : {}),
       })),
     },
     sql: {

@@ -69,6 +69,7 @@ export type BundledSkillId =
   | "builtin:opengeni-client"
   | "builtin:visualize"
   | "builtin:document-parsing"
+  | "builtin:code-review"
   | "builtin:skill-management"
   | "builtin:projects"
   | "builtin:schedules"
@@ -999,11 +1000,13 @@ export type UpdateSessionToolPolicyRequest =
  * that needed the capability. Name the capability from an agent's
  * recommendation card, or the connected account from that account's own card
  * (for example after allowing more access); the account continues only once
- * it is active and holds the access the card asked for.
+ * it is active and holds the access the card asked for. `alreadyDone`: the
+ * card found setup already finished when it loaded while its chat still waited
+ * on it; only the person the card asked can settle that wait.
  */
 export type ContinueAfterCapabilitySetupRequest =
-  | { capabilityId: string }
-  | { connectionId: string };
+  | { capabilityId: string; alreadyDone?: boolean | undefined }
+  | { connectionId: string; alreadyDone?: boolean | undefined };
 
 /** Why no continuation was sent. Each is a normal outcome, not an error. */
 export type CapabilitySetupContinuationSkipReason =
@@ -1012,7 +1015,8 @@ export type CapabilitySetupContinuationSkipReason =
   | "not_ready"
   | "not_applicable"
   | "not_requester"
-  | "session_closed";
+  | "session_closed"
+  | "not_waiting";
 
 export type ContinueAfterCapabilitySetupResponse =
   | { outcome: "queued" | "already_queued"; updateId: string }
@@ -1451,6 +1455,17 @@ export type OpenGeniSlackBotInstallRequest = {
 export type AvailableOpenGeniSlackBots = {
   connections: ConnectionMetadata[];
   organizationSharedConnectionIds: string[];
+};
+/** "Create Slack app" for a self-hosted install's admins; `open` only while
+ * the deployment has no Slack app and opted in. */
+export type OpenGeniSlackAppSetup = {
+  open: boolean;
+  /** Slack's create-from-manifest page with this deployment's manifest. */
+  createUrl: string | null;
+  /** The same manifest as JSON text, to paste into Slack by hand. */
+  manifest: string | null;
+  /** Deployment settings still to set, such as OPENGENI_SLACK_CLIENT_ID. */
+  missingSettings: string[];
 };
 export type UpdateOpenGeniSlackBotOrganizationAccess = {
   enabled: boolean;
@@ -2430,6 +2445,12 @@ export type Session = {
    */
   requiresActionSince?: string | null | undefined;
   /**
+   * Only on rows of a `scheduledRuns: "group"` page: this row stands for
+   * `count` runs of its automation (itself included) that match the page and
+   * the caller's access. `truncated` makes `count` a lower bound.
+   */
+  scheduledRuns?: { count: number; truncated?: true | undefined } | undefined;
+  /**
    * When the agent started waiting on a still-open connection card (connect,
    * reconnect or more access) in this chat; null or absent when none is open.
    * While the session is idle it needs the person, as an approval does.
@@ -2502,6 +2523,7 @@ export type SessionListEntry = Pick<
   | "archiveVersion"
   | "treeStats"
   | "requiresActionSince"
+  | "scheduledRuns"
   | "awaitingConnectionSince"
   | "admissionBlock"
   | "createdAt"
@@ -2509,6 +2531,11 @@ export type SessionListEntry = Pick<
 > & {
   displayTitle: string;
   renameSeed: string;
+  /**
+   * The automation named in `metadata.scheduledTaskId`. On a
+   * `scheduledRuns: "group"` page, set only for chats the scheduler started
+   * for that automation (its runs); null for any other chat.
+   */
   scheduledTaskId: string | null;
   siteOrigin: { siteId: string; title: string } | null;
   /**
@@ -2616,6 +2643,13 @@ export type SessionListResponse<S extends ChatSession = Session> = {
   siteGroups?: SiteConversationGroup[];
   /** True when Site rows beyond the server bound were omitted. */
   siteGroupsTruncated?: true;
+  /**
+   * Receipt for `scheduledRuns: "group"`: runs of one automation are one row
+   * and the cursor pages by rows. Absent from older servers, which list every run.
+   */
+  scheduledRuns?: "group";
+  /** Receipt for the `scheduledTaskId` filter; absent from older servers. */
+  scheduledTaskId?: string;
   sessions: S[];
   nextCursor: string | null;
 };
@@ -5596,6 +5630,11 @@ export type WorkspaceModelAccessPolicy = {
    * whichever allowlist applies. Absent from older servers; treat as true.
    */
   allowCreditModels?: boolean | undefined;
+  /**
+   * Whether this deployment bills Opengeni credits. When false nothing spends
+   * credits, so the switch blocks nothing. Absent from older servers.
+   */
+  creditBilling?: boolean | undefined;
 };
 
 /**
@@ -6489,6 +6528,10 @@ export type ClientAuthConfig =
       signupChallengeSiteKey?: string | undefined;
       /** Email sign-in also needs the challenge (same site key); omitted means no. */
       signInChallengeRequired?: boolean | undefined;
+      /** Email sign-up for the first account needs the install's setup code; omitted means no. */
+      setupCodeRequired?: boolean | undefined;
+      /** New accounts are created only with Microsoft sign-in; omitted means no. */
+      signUpMicrosoftOnly?: boolean | undefined;
       /** Heedeo signup scoring's browser script; present only while scoring is on. */
       heedeo?: { publishableKey: string; scriptUrl: string } | undefined;
       /** Sign in with a passkey, and add passkeys in Security; omitted (false) by older deployments. */
@@ -6565,6 +6608,18 @@ export type ClientConfig = {
   azureOpenAIDeploymentIdentity?: boolean | undefined;
   /** Whether people can connect their own computers; absent on older servers. */
   connectedMachines?: boolean | undefined;
+  /**
+   * Whether this deployment offers public Skill search and import (skills.sh
+   * and GitHub); false when the operator turned it off, absent on older
+   * servers (available).
+   */
+  publicSkillSources?: boolean | undefined;
+  /**
+   * Whether the API fetches images from other hosts for the console (the image
+   * proxy and sidebar link icons); false when the operator turned it off,
+   * absent on older servers (available).
+   */
+  remoteImageFetch?: boolean | undefined;
   /**
    * Whether this deployment can export an editable artifact as an Office file;
    * absent on older servers.
@@ -7058,6 +7113,40 @@ export type OrganizationAdministrationMember = {
   createdAt: string;
   updatedAt: string;
 };
+/**
+ * An end user an embedding product manages through the API (`asUser`). Not an
+ * organization member: never in the member list, seats or people pickers.
+ * Suspend or remove one with `updateOrganizationMember` and its `id`.
+ */
+export type OrganizationProductUser = {
+  /** The organization membership id. */
+  id: string;
+  organizationId: string;
+  subjectId: string;
+  /** The product's namespace for its ids (`identity.source`). */
+  source: string | null;
+  /** The product's own id for the user (`asUser(id)`), when known. */
+  externalId: string | null;
+  /** The name the product sent; display only. */
+  displayName: string | null;
+  /** The email the product sent, as given; display only. */
+  email: string | null;
+  status: "provisioning" | "active" | "suspended";
+  authorizationRevision: number;
+  /** The first shared-workspace grants in name order (at most 50). */
+  sharedWorkspaceAccess: OrganizationAdministrationMemberWorkspaceAccess[];
+  /** How many shared workspaces the product user can use; may exceed the preview. */
+  sharedWorkspaceCount: number;
+  createdAt: string;
+  updatedAt: string;
+};
+/** One page of product users, by source and then name. */
+export type ListOrganizationProductUsersResponse = {
+  productUsers: OrganizationProductUser[];
+  nextCursor: string | null;
+  /** Every product user the query matches, across pages. */
+  total: number;
+};
 export type OrganizationSummary = {
   id: string;
   name: string;
@@ -7392,6 +7481,21 @@ export type Workspace = {
   updatedAt: string;
 };
 
+/**
+ * One page of the caller's workspaces, newest first. Pass `nextCursor` back
+ * as `cursor` for the next page; null means there are no more.
+ */
+export type WorkspaceListPage = {
+  workspaces: Workspace[];
+  nextCursor: string | null;
+};
+
+export type WorkspaceListPageOptions = {
+  /** Workspaces per page, 1 to 200; the API's default is 100. */
+  limit?: number;
+  cursor?: string;
+};
+
 export type WorkspaceDefaultExecutionTarget =
   | { kind: "managed" }
   | { kind: "machine"; targetSandboxId: string };
@@ -7405,6 +7509,45 @@ export type WorkspaceDefaultExecutionTarget =
 export type MemberDefaultExecutionTarget = {
   target: WorkspaceDefaultExecutionTarget | null;
   usable: boolean;
+};
+
+/**
+ * `/v1/workspaces/:id/personal-instructions`: the caller's own standing
+ * instruction text in the workspace (Knowledge > Instructions > Personal).
+ * Only they can read or change it.
+ */
+export type PersonalInstructionRevision = {
+  id: string;
+  content: string;
+  source: "human" | "agent" | "undo";
+  status: "applied" | "pending" | "dismissed";
+  baseRevisionId: string | null;
+  sessionId: string | null;
+  reason: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+};
+
+export type PersonalInstructions = {
+  content: string;
+  revisionId: string | null;
+  /** Compare-and-set version for the next save. */
+  version: number;
+  changedAt: string | null;
+  /** Agent suggestions waiting for Apply or Dismiss, newest first. */
+  pending: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionHistory = {
+  currentRevisionId: string | null;
+  revisions: PersonalInstructionRevision[];
+};
+
+export type PersonalInstructionChange = {
+  revision: PersonalInstructionRevision;
+  state: "applied" | "pending" | "dismissed" | "undone" | "superseded";
+  /** The text this change replaced (or would replace, while pending). */
+  previousContent: string;
 };
 
 export type WorkspaceSettings = {
@@ -7426,6 +7569,11 @@ export type WorkspaceSettings = {
   maxNestedAgentDepth?: number | null | undefined;
   /** Default for new Codex sessions; absent ⇒ remote_v2. */
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /**
+   * @deprecated No longer has any effect: chats always keep every earlier
+   * turn's tool output.
+   */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   /** Whether agents may invoke the built-in structured human-input tool. */
   agentHumanInputEnabled?: boolean | undefined;
   /**
@@ -7549,6 +7697,8 @@ export type UpdateWorkspaceSettingsRequest = {
   transcription?: WorkspaceTranscriptionPolicy | undefined;
   maxNestedAgentDepth?: number | null | undefined;
   codexCompactionDefault?: "remote_v2" | "portable" | undefined;
+  /** @deprecated Accepted but ignored; chats always keep every earlier turn's tool output. */
+  earlierTurnToolOutput?: "keep" | "clear" | null | undefined;
   agentHumanInputEnabled?: boolean | undefined;
   busySend?: "queue" | "steer" | undefined;
   codeSearchEnabled?: boolean | null | undefined;
@@ -11015,6 +11165,8 @@ export type ApiIntegrationInstallationSummary = {
   connected: boolean;
   requiresConnection: boolean;
   connectionId: string | null;
+  /** True when the bound connection was revoked. */
+  connectionRevoked?: true;
   /** When the bound connection was last used, or null when never or unbound. */
   connectionLastUsedAt?: string | null;
   ownership: "workspace" | "personal" | "none";
@@ -11283,6 +11435,11 @@ export type GitHubAppInfo = {
   appId: string | null;
   clientId: string | null;
   appSlug: string | null;
+  /**
+   * What to write in a pull request or issue comment to mention the GitHub
+   * App ("@opengeni-ai"). Null without a configured App. Older servers omit it.
+   */
+  mentionHandle?: string | null | undefined;
   /** Fresh OAuth-first existing-installation discovery and install entry point. */
   installUrl: string | null;
   /** Compatibility alias for installUrl. */
@@ -12676,6 +12833,12 @@ export type VaultPolicy = { mode: "all" } | { mode: "selected"; vaultIds: string
 
 export type WorkspaceAgentDefaults = {
   capabilities?: AgentCapabilities | undefined;
+  /**
+   * @deprecated Accepted but ignored: new chats no longer take a workspace
+   * agent identity. Put standing guidance in workspace instructions, and give a
+   * distinct agent its own identity through Agents or the per-chat
+   * `agent.identity`.
+   */
   identity?: string | null | undefined;
   renderer?: AgentRenderer | undefined;
 };

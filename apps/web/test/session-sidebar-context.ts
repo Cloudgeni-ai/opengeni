@@ -162,6 +162,66 @@ if (previewParameters.get("scenario") === "keyboard-focus") {
   );
 }
 
+if (previewParameters.get("scenario") === "automation-runs") {
+  // Default is flooded by two automations, as in a workspace whose PR reviewer
+  // runs every few minutes. Their runs fold into one row each, so the next
+  // page of Default holds no new row until the runs end; the person's own
+  // chats are older than every run. `?runCount=` floods it further.
+  const run = (number: number, title: string, taskId: string, age: number): Session => ({
+    ...session(number, title, null, age, { kind: "service", subjectId: "scheduler" }),
+    metadata: { scheduledTaskId: taskId },
+    createdByContext: { scheduledTaskId: taskId },
+  });
+  const runCount = Number(previewParameters.get("runCount") ?? 140);
+  rows.splice(
+    rows.findIndex((row) => row.channelId === null),
+    1,
+    ...Array.from({ length: runCount }, (_, index) =>
+      index % 2 === 0
+        ? run(10_000 + index, "PR reviewer: When a pull request opens", "pr-reviewer", index + 1)
+        : run(10_000 + index, "Shadow PR reviewer", "shadow-reviewer", index + 1),
+    ),
+    ...Array.from({ length: 10 }, (_, index) =>
+      session(3200 + index, `Planning chat ${index + 1}`, null, runCount + 260 + index * 10),
+    ),
+  );
+}
+
+/** `?runs=unfolded` serves like a server older than run folding. */
+const foldsRuns = previewParameters.get("runs") !== "unfolded";
+const previewScheduledTaskId = (row: Session): string | null => {
+  const value = row.metadata?.scheduledTaskId;
+  return typeof value === "string" && value.length > 0 ? value : null;
+};
+/** Like the server: one row per automation, its newest run, with the run count. */
+function foldPreviewRuns(selected: Session[]): Session[] {
+  const runs = new Map<string, { head: Session; count: number }>();
+  for (const row of selected) {
+    const taskId = previewScheduledTaskId(row);
+    if (!taskId) continue;
+    const current = runs.get(taskId);
+    runs.set(taskId, {
+      head: !current || row.updatedAt > current.head.updatedAt ? row : current.head,
+      count: (current?.count ?? 0) + 1,
+    });
+  }
+  return selected.flatMap((row) => {
+    const taskId = previewScheduledTaskId(row);
+    const folded = taskId ? runs.get(taskId) : undefined;
+    if (!folded) return [row];
+    if (folded.head !== row) return [];
+    return [
+      {
+        ...row,
+        scheduledRuns: {
+          count: Math.min(folded.count, 100),
+          ...(folded.count > 100 ? { truncated: true as const } : {}),
+        },
+      },
+    ];
+  });
+}
+
 const siteConversationId = (number: number) =>
   `00000000-0000-4000-9000-${String(number).padStart(12, "0")}`;
 const usageSiteHtml = `<!doctype html><html><head><style>
@@ -727,6 +787,12 @@ function filteredRows(options: SessionListPageOptions): Session[] {
       return false;
     if (options.channelId !== undefined && row.channelId !== options.channelId) return false;
     if (
+      foldsRuns &&
+      options.scheduledTaskId !== undefined &&
+      previewScheduledTaskId(row) !== options.scheduledTaskId
+    )
+      return false;
+    if (
       options.createdBy &&
       // Like the server: no kind matches every session the subject created.
       ((options.createdBy.kind !== undefined && row.createdBy.kind !== options.createdBy.kind) ||
@@ -839,7 +905,7 @@ export const client = {
   listChannels: async () =>
     [
       { id: redesignId, name: "Website redesign", position: 0 },
-      { id: bugfixesId, name: "Bugfixes", position: 1 },
+      { id: bugfixesId, name: "Bugfixes", position: 1, description: "Fixes for reported bugs." },
     ].map((project) => ({
       ...project,
       workspaceId,
@@ -897,7 +963,9 @@ export const client = {
         filtersApplied: true,
       };
     // Pinned rows are returned separately, never as ordinary rows.
-    const selected = filteredRows(options).filter((row) => !row.pinned);
+    const unfolded = filteredRows(options).filter((row) => !row.pinned);
+    const folding = foldsRuns && options.scheduledRuns === "group";
+    const selected = folding ? foldPreviewRuns(unfolded) : unfolded;
     const offset = Number(options.cursor ?? 0);
     const limit = options.limit ?? 50;
     if (!Number.isInteger(offset) || offset < 0) throw new Error("Invalid preview cursor");
@@ -910,6 +978,10 @@ export const client = {
       pinned: [],
       nextCursor,
       filtersApplied: true,
+      ...(folding ? { scheduledRuns: "group" as const } : {}),
+      ...(foldsRuns && options.scheduledTaskId !== undefined
+        ? { scheduledTaskId: options.scheduledTaskId }
+        : {}),
       ...(options.siteConversations === "group" && options.cursor === undefined
         ? { siteConversations: "group" as const, siteGroups: previewSiteGroups(options) }
         : {}),

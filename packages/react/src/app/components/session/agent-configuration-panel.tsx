@@ -14,7 +14,6 @@ import {
   AGENT_IDENTITY_MAX_CHARACTERS,
   legacyEffectiveAgentCapabilities,
   resolveWorkspaceAgentDefaults,
-  resolveWorkspaceDefaultAgentIdentity,
 } from "@opengeni/contracts";
 import { PencilIcon } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
@@ -227,10 +226,6 @@ export function AgentConfigurationPanel(props: {
       }),
     [workspace?.settings],
   );
-  const workspaceIdentity = resolveWorkspaceDefaultAgentIdentity(
-    workspace?.settings,
-    workspace?.agentInstructions,
-  ).identity;
   const capabilitiesSource = !config
     ? "Set when this chat started"
     : draftsEqual(current, workspaceDefaults)
@@ -238,7 +233,15 @@ export function AgentConfigurationPanel(props: {
       : config.source === "workspace_default" || config.source === "deployment_default"
         ? "Defaults when this chat started"
         : "Changed for this chat";
-  const identitySource = config?.identity ? "Set for this chat" : "Workspace default";
+  // Without its own identity, a chat takes the earlier-settings workspace
+  // persona (workspace agentInstructions, set through the API) while no
+  // workspace instructions replace it, else Opengeni's own.
+  const legacyPersona = workspace?.agentInstructions?.split("{{core}}").join("").trim() || null;
+  const identitySource = config?.identity
+    ? "Set for this chat"
+    : legacyPersona
+      ? "Workspace default"
+      : "Opengeni's default";
   const defaultsHref = workspaceAgentDefaultsHref(session.workspaceId);
   // Composer + > Chat settings: open the editor on what the agent can do.
   const focusRequest = props.learningFocusRequest ?? 0;
@@ -326,13 +329,12 @@ export function AgentConfigurationPanel(props: {
                       ? `Use ${AGENT_IDENTITY_MAX_CHARACTERS.toLocaleString()} characters or fewer.`
                       : undefined
                   }
-                  hint="Empty uses the workspace default, or Opengeni's own."
+                  hint="Empty uses the default."
                 >
                   <TextArea
                     rows={3}
                     value={identity}
                     disabled={saving}
-                    placeholder={workspaceIdentity ?? undefined}
                     onChange={(event) => setIdentity(event.target.value)}
                   />
                 </Field>
@@ -373,18 +375,14 @@ export function AgentConfigurationPanel(props: {
                   You can see these settings. Changing them needs permission to run this session.
                 </p>
               ) : null}
-              <PanelSection
-                id={`${sectionId}-identity`}
-                title="Identity"
-                source={<SourceLine label={identitySource} href={defaultsHref} />}
-              >
+              <PanelSection id={`${sectionId}-identity`} title="Identity" source={identitySource}>
                 <p
                   className={cn(
                     "text-sm leading-5 break-words whitespace-pre-wrap",
-                    config?.identity || workspaceIdentity ? "text-fg" : "text-fg-muted",
+                    config?.identity || legacyPersona ? "text-fg" : "text-fg-muted",
                   )}
                 >
-                  {config?.identity ?? workspaceIdentity ?? "Opengeni's general assistant."}
+                  {config?.identity ?? legacyPersona ?? "Opengeni's general assistant."}
                 </p>
               </PanelSection>
               <PanelSection

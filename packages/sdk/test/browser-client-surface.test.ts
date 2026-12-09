@@ -31,6 +31,11 @@ const legacyBrowserUnusedMethods = [
   "diffWorkspaceInstructionPolicyRevisions",
   "exportWorkspaceState",
   "getCompanyProfileRevision",
+  // The retired organization identity: the web app no longer reads or edits it.
+  "getCompanyProfileAgentPolicy",
+  "listCompanyProfile",
+  "updateCompanyProfile",
+  "updateCompanyProfileAgentPolicy",
   "getDocumentBase",
   "getDocumentOriginalFile",
   "getLatestEventResult",
@@ -198,6 +203,7 @@ const retiredSettingsMethods = [
   "listPreferenceRegistry",
   "listWorkspaceInstructionPolicyOnboardingProposals",
   "rejectPreferenceRegistryProposal",
+  "removeOrganizationSkill",
   "supersedePreferenceRegistry",
   // The personal-fallback opt-in is retired (a person turns their own
   // subscription on per workspace instead); the read stays for SDK callers.
@@ -225,6 +231,10 @@ const pendingBillingAlertMethods = ["listBillingCreditNotifications"];
 // by SDK callers. Remove the entry when a browser consumer lands.
 const pendingAgentsMethods = ["listAgentRevisions"];
 
+// The chat Details panel's summary lands as a backend/SDK slice before its
+// separately owned web panel. Remove the entry when that browser consumer lands.
+const pendingChatDetailsMethods = ["getSessionDetails"];
+
 // A shared agent is in every linked Slack workspace, so the web neither places
 // it in one Slack workspace nor takes it out of one; the methods stay for
 // existing callers (put places it, delete answers why it cannot leave).
@@ -247,6 +257,7 @@ const retiredLegacyAgentScreenMethods = [
   "postOpenGeniSlackAgentIntro",
   "updateBotTemplate",
   "updateOpenGeniSlackAgent",
+  "updateOrganizationSkillReach",
 ];
 
 // Chat share links: the public share page reads a link without the SDK (no
@@ -269,7 +280,12 @@ const retiredDeadWebComponentMethods = [
   // dialog; these routes now answer 410 for existing callers.
   "browseGoogleDriveFacetSource",
   "saveGoogleDriveFacetSource",
+  "saveOrganizationSkill",
 ];
+
+// SDK callers read one page of the workspace list; the web reads the whole
+// list through listWorkspaces(). Remove it when a browser consumer lands.
+const workspacePageMethods = ["listWorkspacesPage"];
 
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -351,11 +367,13 @@ describe("browser client runtime surface", () => {
         ...pendingModelAccountMethods,
         ...pendingBillingAlertMethods,
         ...pendingAgentsMethods,
+        ...pendingChatDetailsMethods,
         ...alwaysAvailableAgentSlackMethods,
         ...retiredLegacyAgentScreenMethods,
         ...chatShareLinkMethods,
         ...sessionLinkApiMethods,
         ...retiredDeadWebComponentMethods,
+        ...workspacePageMethods,
       ].sort(),
     );
   });

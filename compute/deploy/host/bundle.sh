@@ -59,7 +59,7 @@ fi
 chmod 755 "$dir/guest/compute-guest" "$dir/guest/envd" "$dir/guest/bash"
 chmod 644 "$dir/guest/VERSIONS"
 
-install -m 755 "$here/install.sh" "$here/check-host" "$here/host-setup" \
+install -m 755 "$here/install.sh" "$here/check-host" "$here/host-setup" "$here/console-log" \
   "$here/compute-host-certificate" "$here/agent-inputs" "$here/state-volume" "$dir/"
 install -m 644 "$here/pins.env" "$here/host.env.example" "$here/compute-host.service" \
   "$here/compute-guard.service" "$here/compute-guard-shared.conf" "$here/compute-host-setup.service" \

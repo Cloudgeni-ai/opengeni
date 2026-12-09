@@ -19,9 +19,6 @@ const adminSource = [directorySource, peopleSource, workspacesSource, securitySo
 const peopleModelSource = await Bun.file(
   `${import.meta.dir}/components/organization/organization-people-model.ts`,
 ).text();
-const identitySource = await Bun.file(
-  `${import.meta.dir}/components/organization/identity-page.tsx`,
-).text();
 // Accepting incoming invitations moved to the rail/account menu.
 const incomingInvitationsSource = await Bun.file(
   `${import.meta.dir}/components/organization-invitations.tsx`,
@@ -113,7 +110,7 @@ describe("organization administration surface", () => {
     expect(providerPageSource).toContain("<ConfirmDialog");
   });
 
-  test("routes accessible general (with the identity), people, workspaces, security, developer, and billing sections", () => {
+  test("routes accessible general, people, workspaces, security, developer, and billing sections", () => {
     // The route renders inside the shared settings shell, under its Organization section.
     expect(routeSource).not.toContain("SettingsShell");
     expect(routeSource).toContain("<PageHeader");
@@ -138,11 +135,11 @@ describe("organization administration surface", () => {
     }
     // Pages this person can't use are hidden from the nav.
     expect(shellSource).toContain("access?.visibleSections.has(section)");
-    // The organization identity is part of General: no page of its own.
+    // The organization identity is retired: no page and no General section.
     expect(shellSource).not.toContain('"organization:identity"');
     expect(routeSource).toContain('section === "general"');
     expect(routeSource).not.toContain('section === "identity"');
-    expect(routeSource).toContain("<OrganizationIdentityPage");
+    expect(routeSource).not.toContain("OrganizationIdentityPage");
     expect(routeSource).toContain('section === "integrations"');
     expect(routeSource).toContain("<OrganizationIntegrationsSection");
     // Retention, private chats and recovery live on the Security & data page.
@@ -150,8 +147,6 @@ describe("organization administration surface", () => {
     expect(routeSource).toContain("<OrganizationSecurityPage");
     expect(securitySource).toContain("<OrganizationRecoverySection");
     expect(securitySource).toContain("<RetentionRow");
-    expect(identitySource).toContain("<OrganizationKnowledgePrompt");
-    expect(identitySource).toContain("<AgentChangesSection");
     expect(accessSource).toContain('input.clientConfig.productAccessMode === "local"');
     expect(routeSource).toContain("organizationAdministratorSession");
     expect(routeSource).toContain("singleUser={singleUser}");
@@ -171,15 +166,8 @@ describe("organization administration surface", () => {
     expect(workspaceCodexSource).not.toContain("CodexPoolNotice");
     expect(workspaceCodexSource).not.toContain("Manage in organization settings");
     expect(workspaceCodexSource).toContain("organization.openAccount(account.id)");
-    expect(routeSource).toContain("canManageOrganizationKnowledge");
     expect(accessSource).toContain('accountGrant?.role === "owner"');
     expect(accessSource).toContain("canAdministerOrganization(input)");
-    // Identity sets its agent policy right there, with the same row and the same
-    // modes as Agent learning used to show (one shared hook, no second copy).
-    expect(identitySource).toContain("useIdentityLearningPolicy(workspaceId, true)");
-    expect(identitySource).toContain("<IdentityRow policy={policy} />");
-    expect(identitySource).not.toContain("updateCompanyProfileAgentPolicy(");
-    expect(identitySource).toContain("Organization identity is read-only for you");
     expect(recoverySource).toContain("overview.eligibleMembers");
     expect(recoverySource).not.toContain("listOrganizationAdministrationMembers");
     // Recovery names exactly what it grants (ownership, nothing else) and why it's unavailable.

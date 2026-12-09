@@ -8,7 +8,45 @@ export const PERSONAL_GITHUB_PROVIDER_DOMAIN = "github.com" as const;
 export const PERSONAL_GITHUB_PROVIDER_FAMILY = "github" as const;
 export const PERSONAL_GITHUB_CREDENTIAL_ROLE = "opengeni_github_personal" as const;
 export const PERSONAL_GITHUB_CONNECTION_SURFACE_ID = "github:personal" as const;
+/**
+ * The scope every Your GitHub connection asks for, and the authority Opengeni
+ * records and checks (`grantedScopes` stays exactly this list).
+ */
 export const PERSONAL_GITHUB_REQUESTED_SCOPES = ["repo"] as const;
+/**
+ * Scopes allowed besides `repo`: `workflow` lets pushes as the person change
+ * `.github/workflows/*`. Connects ask for it when the deployment's scopes
+ * include it (the default). GitHub keeps a granted scope for the OAuth App,
+ * so later tokens carry it too until the person revokes the app on GitHub.
+ */
+export const PERSONAL_GITHUB_OPTIONAL_SCOPES = ["workflow"] as const;
+
+/** GitHub's scope list as one sorted set (GitHub separates with commas or spaces). */
+export function normalizePersonalGitHubScopes(scopes: readonly string[]): string[] {
+  return [...new Set(scopes.flatMap((scope) => scope.split(/[\s,]+/u)).filter(Boolean))].sort();
+}
+
+/**
+ * Whether a Your GitHub token's scopes are acceptable: `repo`, plus only
+ * `workflow`. Anything broader is refused.
+ */
+export function personalGitHubTokenScopesAccepted(scopes: readonly string[]): boolean {
+  const normalized = normalizePersonalGitHubScopes(scopes);
+  const allowed = new Set<string>([
+    ...PERSONAL_GITHUB_REQUESTED_SCOPES,
+    ...PERSONAL_GITHUB_OPTIONAL_SCOPES,
+  ]);
+  return (
+    PERSONAL_GITHUB_REQUESTED_SCOPES.every((scope) => normalized.includes(scope)) &&
+    normalized.every((scope) => allowed.has(scope))
+  );
+}
+
+/** Whether the connection's token may change GitHub Actions workflow files. */
+export function personalGitHubHasWorkflowScope(metadata: Record<string, unknown>): boolean {
+  const scopes = metadata.oauthScopes;
+  return Array.isArray(scopes) && scopes.includes("workflow");
+}
 export const PERSONAL_GITHUB_AUTHORIZATION_URL =
   "https://github.com/login/oauth/authorize" as const;
 export const PERSONAL_GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token" as const;
@@ -36,6 +74,12 @@ export const PERSONAL_GITHUB_CAPABILITY_ID = "api:github-personal" as const;
 export const PERSONAL_GITHUB_SETUP_QUERY_VALUE = "personal" as const;
 
 /**
+ * Query parameter, next to `github=personal`, that offers adding the
+ * `workflow` scope with one reconnect ("Allow workflow changes").
+ */
+export const PERSONAL_GITHUB_ACCESS_QUERY_KEY = "githubAccess" as const;
+
+/**
  * Console path that lands on the personal GitHub connect action. A link
  * target only: it grants nothing, and the person still confirms on GitHub.
  */
@@ -43,6 +87,15 @@ export function personalGitHubSetupPath(workspaceId: string): string {
   return `/workspaces/${encodeURIComponent(workspaceId)}/plugins?open=${encodeURIComponent(
     "integration:github",
   )}&github=${PERSONAL_GITHUB_SETUP_QUERY_VALUE}`;
+}
+
+/**
+ * Console path that offers the person to allow workflow changes: their
+ * GitHub sheet with an "Allow workflow changes" reconnect. A link target
+ * only: the person still clicks and confirms on GitHub.
+ */
+export function personalGitHubWorkflowAccessPath(workspaceId: string): string {
+  return `${personalGitHubSetupPath(workspaceId)}&${PERSONAL_GITHUB_ACCESS_QUERY_KEY}=workflow`;
 }
 
 export const PersonalGitHubRepositoryId = /* @__PURE__ */ defineSchema(() =>
@@ -332,6 +385,12 @@ export const PersonalGitHubConnectionMetadata = /* @__PURE__ */ defineSchema(() 
       lastVerifiedAt: primitives.string.datetime({ offset: true }),
       disconnectedAt: primitives.string.datetime({ offset: true }).nullable().optional(),
       refreshTokenExpiresAt: primitives.string.datetime({ offset: true }).nullable().optional(),
+      /**
+       * Every scope GitHub granted the stored token, sorted: `repo`, plus
+       * `workflow` once the person allowed workflow changes. Absent on
+       * connections made before it was recorded (`repo` only).
+       */
+      oauthScopes: z.array(z.string().min(1).max(100)).max(16).optional().catch(undefined),
     })
     .passthrough(),
 );

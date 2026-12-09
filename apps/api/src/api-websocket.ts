@@ -4,6 +4,9 @@ export type ApiWebSocketConnection = Readonly<{
   transportClosed(): void;
   /** A ping or pong arrived (connections that watch their peer's liveness). */
   heard?(): void;
+  /** The socket can take more after it held more than it could send
+   * (connections that queue their own sends). */
+  drain?(): void;
 }>;
 
 export type ApiWebSocketLike = Readonly<{

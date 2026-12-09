@@ -28,7 +28,7 @@ pub use error::{EngineError, ErrorKind};
 pub use profile::{MemoryProfile, PageSize, ProfileError, SaveMode};
 pub use spec::{
     Drive, GuestMemory, MemorySource, Network, PagerSpec, Region, RestoreFiles, SnapshotFiles,
-    SnapshotKind, VmSpec,
+    SnapshotKind, VMM_OVERHEAD, VmSpec, memory_ceiling,
 };
 pub use tokio_util::sync::CancellationToken;
 
@@ -413,8 +413,9 @@ pub trait Engine: Send + Sync + 'static {
     }
 
     /// Sets the most host memory the VM may hold from now on, as
-    /// [`VmSpec::memory_limit`] sets it for a new one, or lifts the limit
-    /// for `None`. Engines that cannot change it report an error.
+    /// [`VmSpec::memory_limit`] sets it for a new one, or for `None` lifts
+    /// it to the VM's [`VmSpec::memory_ceiling`], which no limit exceeds.
+    /// Engines that cannot change it report an error.
     fn set_memory_limit(&self, vm: &Self::Vm, bytes: Option<u64>) -> Result<(), EngineError> {
         let _ = (vm, bytes);
         Err(EngineError::new(

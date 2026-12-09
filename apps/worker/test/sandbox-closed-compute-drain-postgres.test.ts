@@ -99,7 +99,11 @@ async function box(
       holderId: `${kind}-${crypto.randomUUID()}`,
       backend: "modal",
       leaseTtlMs: 90_000,
-      sandboxPlanLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+      computePolicy: {
+        planLimits: DEFAULT_SANDBOX_PLAN_LIMITS,
+        subscriptionPlansEnabled: true,
+        fleetLimits: {},
+      },
       ...(subjectId
         ? {
             actingSubjectId: subjectId,

@@ -1,6 +1,11 @@
 import type { ScheduledTask } from "@opengeni/contracts";
 import { ScheduledTaskScheduleUnavailableError } from "@opengeni/core";
-import { getScheduledTaskIncludingDeleted, nestedErrorRecords, type Database } from "@opengeni/db";
+import {
+  getScheduledTaskIncludingDeleted,
+  markScheduledTaskTemporalSpecSynced,
+  nestedErrorRecords,
+  type Database,
+} from "@opengeni/db";
 import { isGrpcServiceError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 
@@ -82,6 +87,15 @@ export function createTemporalScheduleSynchronizer(deps: TemporalScheduleSyncDep
             }
             const { deletedAt: _deletedAt, ...latest } = current;
             await deps.upsert(latest);
+            // Fires of this task read when its spec was written: a spec from
+            // a release without spring-forward fires, or a year old, is
+            // written again (docs/scheduled-task-access.md). Temporal already
+            // has the spec, so failing to record it only means a later fire
+            // asks for it again; it never undoes the write (own savepoint).
+            await markScheduledTaskTemporalSpecSynced(tx, {
+              workspaceId: latest.workspaceId,
+              taskId: latest.id,
+            }).catch(() => undefined);
           });
           return { ok: true as const };
         } catch (error) {

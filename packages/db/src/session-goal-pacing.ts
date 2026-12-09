@@ -1,4 +1,5 @@
 import { and, eq } from "drizzle-orm";
+import { GOAL_CONTINUATION_FAILURE_PAUSED_REASONS } from "@opengeni/contracts";
 import type { Database } from "./database";
 import * as schema from "./schema";
 
@@ -8,6 +9,18 @@ export const SESSION_GOAL_SUPPRESSION_CLEARED = {
 } as const;
 /** The pause reason written when a per-goal or deployment continuation ceiling is reached. */
 export const SESSION_GOAL_CAP_PAUSED_REASON = "max_auto_continuations";
+
+/**
+ * Input kinds that are a person or Agent directing the session. Besides the
+ * ceiling, they resume a goal paused by a failed continuation: the failure
+ * needed someone to act, and a directed message is that act. Automated input
+ * (child results, scheduled occurrences, media and command results) does not.
+ */
+const DIRECTED_INPUT_KINDS: readonly string[] = [
+  "human_prompt",
+  "agent_message",
+  "agent_steer_instruction",
+];
 
 /**
  * Column reset applied when a goal re-arms: a fresh continuation epoch starts
@@ -46,12 +59,15 @@ export type SessionGoalAutoResumedByExternalInput = {
 
 /**
  * Resume a goal that the continuation ceiling paused, because new external
- * input arrived. The ceiling (`max_auto_continuations`) is pacing for
- * consecutive no-input continuations, never user intent: a `user_pause`,
- * `api`, `agent`, or `limits` pause is deliberately left alone and is never
- * resumed here. Every producer of external input calls this: child results,
- * scheduled occurrences, and media results (`addSessionSystemUpdate*`), Agent
- * messages (`sendAgentMessageInTransaction`), Agent Steer
+ * input arrived, or that a failed continuation paused, because a person or
+ * Agent directed the session (`DIRECTED_INPUT_KINDS`). The ceiling
+ * (`max_auto_continuations`) is pacing for consecutive no-input
+ * continuations, and a failure pause waits for someone to act; neither is
+ * user intent. A `user_pause`, `api`, `agent`, or `limits` pause is
+ * deliberately left alone and is never resumed here. Every producer of
+ * external input calls this: child results, scheduled occurrences, and media
+ * results (`addSessionSystemUpdate*`), Agent messages
+ * (`sendAgentMessageInTransaction`), Agent Steer
  * (`steerAgentSessionInTransaction`), and human/API Send/Steer
  * (`submitHumanPromptInTransaction`).
  *
@@ -61,7 +77,7 @@ export type SessionGoalAutoResumedByExternalInput = {
  * goal head and returns the `goal.resumed` payload; the caller must append
  * that event at its next session sequence inside the SAME transaction so the
  * goal mutation and its timeline fact remain one session-sequenced commit.
- * Returns null when the session has no goal or its pause is not the ceiling.
+ * Returns null when the session has no goal or this input does not resume its pause.
  */
 export async function autoResumeGoalPausedByCapInTransaction(
   tx: Database,
@@ -86,7 +102,12 @@ export async function autoResumeGoalPausedByCapInTransaction(
   if (
     !existing ||
     existing.status !== "paused" ||
-    existing.pausedReason !== SESSION_GOAL_CAP_PAUSED_REASON
+    !(
+      existing.pausedReason === SESSION_GOAL_CAP_PAUSED_REASON ||
+      (existing.pausedReason !== null &&
+        GOAL_CONTINUATION_FAILURE_PAUSED_REASONS.includes(existing.pausedReason) &&
+        DIRECTED_INPUT_KINDS.includes(input.cause.kind))
+    )
   ) {
     return null;
   }

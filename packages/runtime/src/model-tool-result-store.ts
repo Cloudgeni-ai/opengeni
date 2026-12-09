@@ -1,3 +1,4 @@
+import { registerAgentToolDecorator } from "./agent-tool-view";
 import type { AttemptToolDefinition, AttemptToolExecutionContext } from "@opengeni/codemode";
 import {
   DEFAULT_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS,
@@ -577,6 +578,7 @@ export function installModelToolResultStore(
 ): void {
   if (agentStores.has(agent)) return;
   agentStores.set(agent, store);
+  registerAgentToolDecorator(agent, (tool) => modelToolResultStoringTool(tool, store));
   const getAllTools = agent.getAllTools.bind(agent);
   agent.getAllTools = async (runContext: unknown) =>
     (await getAllTools(runContext)).map((tool) => modelToolResultStoringTool(tool, store));

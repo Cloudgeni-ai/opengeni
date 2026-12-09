@@ -350,9 +350,9 @@ async function prepareRunCredentialsObserved(
   // (resumeBoxForTurn -> establishSandboxSessionFromEnvelope, below) AND the
   // agent (runtime.buildAgent, below). sandboxEnvironmentForRun mints a FRESH
   // run-scoped git provider tokens on every call, so a second call would
-  // yield DIFFERENT token values and re-introduce the manifest-env delta the
-  // SDK's provided-session guard throws on — the box and the agent MUST share
-  // this same object. A machine-primary turn skips the (inert) token mint entirely
+  // yield DIFFERENT token values and the agent's manifest would no longer
+  // describe the box — the box and the agent MUST share this same object.
+  // A machine-primary turn skips the (inert) token mint entirely
   // (the machine uses its own git creds); the SAME base env still feeds the box +
   // the agent, so env-parity holds.
   // TOKEN-BROKER (B1): sandboxEnvironmentForRun now returns the STABLE manifest
@@ -455,8 +455,14 @@ async function prepareRunCredentialsObserved(
       })
     : undefined;
 
+  // This attempt's own file: it seeds and renews only this one, so a process
+  // an earlier attempt started keeps that attempt's (now refused) bearer and
+  // never reads this attempt's bearer.
   const sandboxCodemodeTokenFile = sandboxCodemodeToken
-    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, input.sessionId)
+    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, {
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+      })
     : undefined;
 
   const initialGitCredentials: MintedRunGitCredentials | undefined = sandboxGitCredentialBindings
@@ -869,10 +875,11 @@ async function prepareRunCredentialsObserved(
     if (renewals.runCredentialRenewalClosed) return softFailure;
     const controller = startRunCredentialRenewalLoop({
       initialExpiresAt: runCredentialRenewalExpiry(initialMaterial),
-      resolve: async () =>
+      resolve: async ({ scheduled }) =>
         await runCredentialResolver.resolve({
           purpose: "renewal",
           forceRefresh: true,
+          scheduled,
         }),
       write: async (material) => await write(material),
       onSuccess: ({ authNeeded }) => {

@@ -21,17 +21,16 @@
 
 import { createHash } from "node:crypto";
 import {
+  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   resolveStreamTokenSecret,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
   sandboxLifecycleTransitionWaitMs,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
 } from "@opengeni/config";
-import type { SandboxPlanLimit, Settings } from "@opengeni/config";
+import type { SandboxComputePolicy, SandboxPlanLimit, Settings } from "@opengeni/config";
 import { type AccessGrant, type Session, type StreamUrlRotatedPayload } from "@opengeni/contracts";
 import {
   acquireLease,
@@ -148,9 +147,11 @@ export type ViewerAttachResult = {
  * declares for a turn. Without this, an attach-warmed box was created with the
  * BASE allowlist env only (establishSandboxSessionFromEnvelope's
  * collectSandboxEnvironment default), so the next turn's fuller env (git identity
- * + workspace environment + HOME) introduced a delta and the SDK's
- * `validateNoEnvironmentDelta` threw "Live sandbox sessions cannot change manifest
- * environment variables" — the BLOCKING error this fixes.
+ * + workspace environment + HOME) was missing from the box for its whole life (a
+ * live box keeps the environment it was created with). The SDK used to refuse the
+ * turn over that difference; Opengeni's agents-core patch now keeps the live
+ * box's environment instead, so the parity below is what gives the box the
+ * turn's environment.
  *
  * Mirrors the worker turn's STABLE env (config.stableSandboxEnvironmentForRun +
  * the session's attached, decrypted workspace environment + — for a repo-attached
@@ -158,9 +159,8 @@ export type ViewerAttachResult = {
  * GIT_ASKPASS / GIT_TERMINAL_PROMPT / bot identity). The pointers carry NO rotating
  * value (the token lives in the box FILE the clone hook seeds), so they are
  * attach-reproducible; omitting them cold-created a box whose env lacked keys the
- * next repo turn's manifest declares → the SDK guard threw "Live sandbox sessions
- * cannot change manifest environment variables" whenever a viewer attach (an open
- * session page) won the cold-create race against the first turn.
+ * next repo turn's manifest declares whenever a viewer attach (an open session
+ * page) won the cold-create race against the first turn.
  */
 export async function sessionAttachEnvironment(
   services: ViewerServices,
@@ -320,11 +320,9 @@ export async function attachViewer(
         : settings.sandboxMaxViewerOnlyBoxesPerWorkspace,
       // Operation-scoped holds still count toward and respect the running-box
       // limit; only the viewer-only limits exempt them.
-      sandboxPlanLimits: input.operationScoped
-        ? runningLimitsOnly(sandboxPlanLimits(settings))
-        : sandboxPlanLimits(settings),
-      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(settings),
+      computePolicy: input.operationScoped
+        ? runningLimitsOnly(sandboxComputePolicy(settings))
+        : sandboxComputePolicy(settings),
       ...(input.waitSignal ? { waitSignal: input.waitSignal } : {}),
       ...(!input.operationScoped && settings.sandboxViewerIdleDrainMs > 0
         ? { viewerIdleReattachRefusalMs: settings.sandboxViewerIdleDrainMs }
@@ -367,9 +365,8 @@ export async function attachViewer(
       const envelope = await getSandboxSessionEnvelope(db, workspaceId, session.id);
       // Create a cold box with the SAME stable run-environment the worker turn
       // will declare (config base + git identity + decrypted workspace env + HOME)
-      // so the next turn's agent-manifest apply finds an EMPTY environment delta in
-      // the SDK's validateNoEnvironmentDelta (otherwise: "Live sandbox sessions
-      // cannot change manifest environment variables").
+      // so the box carries the environment the next turn's manifest declares (a
+      // live box keeps the environment it was created with).
       const environment = await sessionAttachEnvironment(
         services,
         workspaceId,
@@ -400,6 +397,7 @@ export async function attachViewer(
         environment,
         expectedEpoch,
         acquiredLease: acquired.lease,
+        createAdmission: acquired.createAdmission,
         fallbackEnvelope: envelope,
         dataPlaneUrl: null,
         ...(services.objectStorage !== undefined ? { objectStorage: services.objectStorage } : {}),
@@ -1054,7 +1052,7 @@ export async function mintDesktopStream(
   let established: EstablishedSandboxSession | undefined;
   try {
     // On a cold-restore (the lease's box is gone) this create() must carry the
-    // SAME stable run-env the turn declares, so a later turn finds no env delta.
+    // SAME stable run-env the turn declares, so the box carries the turn's env.
     const environment = await sessionAttachEnvironment(
       services,
       workspaceId,
@@ -1342,7 +1340,7 @@ export async function mintTerminalStream(
   let established: EstablishedSandboxSession | undefined;
   try {
     // On a cold-restore this create() must carry the SAME stable run-env the turn
-    // declares, so a later turn finds no manifest-env delta.
+    // declares, so the box carries the turn's env.
     const environment = await sessionAttachEnvironment(
       services,
       workspaceId,
@@ -1704,9 +1702,10 @@ function viewerBoxLimitMessage(error: SandboxViewerBoxLimitError): string {
   }
 }
 
-function runningLimitsOnly(limits: Readonly<Record<string, SandboxPlanLimit>>) {
-  return Object.fromEntries(
-    Object.entries(limits).map(([tier, limit]) => {
+/** `policy` without the viewer-only plan limits. */
+function runningLimitsOnly(policy: SandboxComputePolicy): SandboxComputePolicy {
+  const planLimits: Readonly<Record<string, SandboxPlanLimit>> = Object.fromEntries(
+    Object.entries(policy.planLimits).map(([tier, limit]) => {
       // Every bound but the viewer-only ones: running boxes, per person,
       // daily box time and a closed tier still apply.
       const {
@@ -1717,6 +1716,7 @@ function runningLimitsOnly(limits: Readonly<Record<string, SandboxPlanLimit>>) {
       return [tier, rest];
     }),
   );
+  return { ...policy, planLimits };
 }
 
 /**

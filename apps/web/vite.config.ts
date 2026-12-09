@@ -390,9 +390,15 @@ const config = defineConfig({
               // error helpers or a toast was enough to add a startup file).
               // The icons are the ones the load-error state and toasts draw.
               // Session creation resolves the agent's capabilities, so their
-              // helpers are startup code too.
+              // helpers are startup code too. The appearance engine and its
+              // settings shape apply the person's look before anything renders.
+              // App sets how app links open at startup while the chats and
+              // apps that read it load lazily, so that small store is startup
+              // code too, not part of the session workbench. The insights search
+              // keys are read by the app's routes at startup and by the lazy
+              // settings rail; left to grouping they land beside the settings tabs.
               name: "startup-context",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts)$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|github-installation-unlink|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts|appearance-theme\.ts|lib[\\/](?:stock-color-tokens|app-links)\.ts)$|packages[\\/]contracts[\\/]src[\\/]appearance-settings\.ts$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|github-installation-unlink|insights-search-keys|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -989,6 +995,11 @@ const config = defineConfig({
     // an agent and the Members and Usage pages opened directly loaded 1.28,
     // 2.93 and 2.63 MB unused (the chat, through small shared modules); they
     // now load about 234, 164 and 158 KB.
+    // On 7 Dec 2026 the Billing page stopped rendering UsageMeter (plan credit
+    // moved into the balance rows). The meter still ships in the
+    // management-ui-primitives chunk those pages already load, so its ~17.5 KB
+    // turned from used into unused without any new download; that allowance
+    // grew by 16 KB to match.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1033,7 +1044,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 160 * 1024,
+          allowanceBytes: 176 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

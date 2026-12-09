@@ -31,9 +31,12 @@ import {
 import {
   clampReasoningEffortForConfiguredModel,
   creditsDefaultSessionModel,
+  fitInheritedReasoningEffort,
   loadWorkspaceClaudeSubscriptionReadiness,
   resolveDefaultSessionModel,
   resolveDefaultSessionModelForSelections,
+  selectAgentSessionModel,
+  withAgentReasoningEffort,
   selectDefaultSessionModel,
 } from "../src/default-session-model";
 import { createSessionForRequest } from "../src/domain/sessions";
@@ -175,12 +178,109 @@ function decide(
   });
 }
 
+describe("an agent's own model", () => {
+  const settings = testSettings({});
+  const choose = (agent: { model: string | null; reasoningEffort: string | null } | null) =>
+    selectAgentSessionModel({ settings, selections: selections(settings), agent });
+
+  test("comes with its reasoning level, or the model's own default", () => {
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "low" })).toEqual({
+      model: "gpt-5.6-sol",
+      reasoningEffort: "low",
+      source: "agent",
+    });
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: null })?.reasoningEffort).toBe("high");
+    // A level the model doesn't offer comes down to one it does; a stored
+    // value that is no level at all reads as none.
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "minimal" })?.reasoningEffort).toBe(
+      "high",
+    );
+    expect(choose({ model: "gpt-5.6-sol", reasoningEffort: "loud" })?.reasoningEffort).toBe("high");
+  });
+
+  test("its reasoning level alone goes with the workspace default model", () => {
+    const resolved = {
+      model: "scripted-model",
+      reasoningEffort: "high",
+      source: "deployment",
+    } as const;
+    const withLevel = (agent: { reasoningEffort: string | null } | null) =>
+      withAgentReasoningEffort(resolved, { settings, selections: selections(settings), agent });
+    expect(withLevel({ reasoningEffort: "low" })).toEqual({ ...resolved, reasoningEffort: "low" });
+    // A level above what the model offers comes down to its highest.
+    const medium = selections(settings).map((selection) => ({
+      ...selection,
+      model: {
+        ...selection.model,
+        capabilities: {
+          ...selection.model.capabilities,
+          reasoning: {
+            ...selection.model.capabilities.reasoning,
+            efforts: ["low" as const, "medium" as const],
+          },
+        },
+      },
+    }));
+    expect(
+      withAgentReasoningEffort(resolved, {
+        settings,
+        selections: medium,
+        agent: { reasoningEffort: "xhigh" },
+      }).reasoningEffort,
+    ).toBe("medium");
+    // A level below everything the model offers keeps the level the work
+    // would have had: the workspace's, not the model's own default (high).
+    const workspaceLow = { ...resolved, reasoningEffort: "low" } as const;
+    expect(
+      withAgentReasoningEffort(workspaceLow, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "minimal" },
+      }),
+    ).toBe(workspaceLow);
+    // No agent, no level, or a stored value that is no level: unchanged.
+    expect(withLevel(null)).toBe(resolved);
+    expect(withLevel({ reasoningEffort: null })).toBe(resolved);
+    expect(withLevel({ reasoningEffort: "loud" })).toBe(resolved);
+    // A default model the catalog doesn't list is left alone.
+    const unlisted = { ...resolved, model: "no-such-model" };
+    expect(
+      withAgentReasoningEffort(unlisted, {
+        settings,
+        selections: selections(settings),
+        agent: { reasoningEffort: "low" },
+      }),
+    ).toBe(unlisted);
+  });
+
+  test("is skipped when there is none or the workspace can't select it", () => {
+    expect(choose(null)).toBeNull();
+    expect(choose({ model: null, reasoningEffort: "low" })).toBeNull();
+    expect(choose({ model: "no-such-model", reasoningEffort: null })).toBeNull();
+    // A subscription model nobody connected.
+    const codexSettings = testSettings({ codexSubscriptionEnabled: true });
+    const codexModel = selections(codexSettings).find(
+      (selection) => !selection.availability.selectable,
+    );
+    if (codexModel) {
+      expect(
+        selectAgentSessionModel({
+          settings: codexSettings,
+          selections: selections(codexSettings),
+          agent: { model: codexModel.model.id, reasoningEffort: null },
+        }),
+      ).toBeNull();
+    }
+  });
+});
+
 describe("default model precedence", () => {
   test("neither a subscription nor credits keeps the free deployment default", () => {
     const settings = hostedSettings();
+    // The deployment effort (high) fitted to what the free model offers.
     expect(decide(settings)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
   });
@@ -237,6 +337,41 @@ describe("default model precedence", () => {
       reasoningEffort: "high",
       source: "subscription",
     });
+  });
+
+  test("the deployment effort is fitted to a deployment default model that cannot run it", () => {
+    // Sonnet 4.6 offers low to max; the deployment-wide default is xhigh.
+    const settings = testSettings({
+      bedrockRegion: "eu-north-1",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiAllowedModels: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      openaiReasoningEffort: "xhigh",
+    });
+    expect(decide(settings)).toEqual({
+      model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+      reasoningEffort: "high",
+      source: "deployment",
+    });
+    // Sessions and schedules that name the model but no effort fit it the same way.
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "xhigh"),
+    ).toBe("high");
+    expect(
+      fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", "max"),
+    ).toBe("max");
+    // A model the catalog cannot resolve keeps the effort; admission refuses it.
+    expect(fitInheritedReasoningEffort(settings, "not-configured", "xhigh")).toBe("xhigh");
+    // Efforts below what the model offers are kept: raising them would switch thinking on.
+    for (const low of ["none", "minimal"] as const) {
+      expect(
+        fitInheritedReasoningEffort(settings, "bedrock/eu.anthropic.claude-sonnet-4-6", low),
+      ).toBe(low);
+      expect(decide({ ...settings, openaiReasoningEffort: low })).toEqual({
+        model: "bedrock/eu.anthropic.claude-sonnet-4-6",
+        reasoningEffort: low,
+        source: "deployment",
+      });
+    }
   });
 
   test("a connected SuperGrok subscription is used when it is the only one", () => {
@@ -936,7 +1071,7 @@ describe("server-side default model resolution", () => {
     await spendCredits(grant, 10_000_000);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
       model: DEFAULT_OPENROUTER_MODEL_ID,
-      reasoningEffort: settings.openaiReasoningEffort,
+      reasoningEffort: "medium",
       source: "deployment",
     });
     // Usage that settles after the balance ran out leaves it negative.
@@ -1054,7 +1189,8 @@ describe("server-side default model resolution", () => {
     await addCredits(grant);
     const retried = await createSessionForRequest(deps, grant, grant.workspaceId, request);
     expect(retried.model).toBe(DEFAULT_OPENROUTER_MODEL_ID);
-    expect(retried.reasoningEffort).toBe(settings.openaiReasoningEffort);
+    // The deployment effort fitted to the free model.
+    expect(retried.reasoningEffort).toBe("medium");
     // A fresh create without a key resolves again.
     const fresh = await createSessionForRequest(deps, grant, grant.workspaceId, {
       ...request,

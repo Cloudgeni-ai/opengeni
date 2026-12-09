@@ -87,6 +87,7 @@ export function useSourcePackages({
   connections,
   canManage,
   canManagePlugins = canManage,
+  publicSkillSources = true,
   onChanged,
   restoreFocusRef,
   restoreFocusFallbackRef,
@@ -99,6 +100,8 @@ export function useSourcePackages({
   canManage: boolean;
   /** Plugin authority: plugins add connections and MCP servers, which members may add (connections:write). */
   canManagePlugins?: boolean;
+  /** False where the deployment turned public Skill import off (`clientConfig.publicSkillSources`). */
+  publicSkillSources?: boolean;
   onChanged: () => void | Promise<void>;
   restoreFocusRef?: RefObject<HTMLElement | null>;
   restoreFocusFallbackRef?: RefObject<HTMLElement | null>;
@@ -399,6 +402,7 @@ export function useSourcePackages({
         sourceImport={sourceImport}
         connections={connections}
         canManage={sourceImport.kind === "plugin" ? canManagePlugins : canManage}
+        publicSkillSources={publicSkillSources}
         removeTarget={removeTarget}
         removeNotice={removeNotice}
         restoreFocusRef={restoreFocusRef}

@@ -783,9 +783,13 @@ async fn metadata(named: &str, delay: Duration) -> (String, Arc<Mutex<String>>) 
                             } else {
                                 Bytes::from(value.clone())
                             };
-                            Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(
-                                answer,
-                            )))
+                            // Compute Engine's server marks every answer so.
+                            let mut response = hyper::Response::new(Full::new(answer));
+                            response.headers_mut().insert(
+                                "metadata-flavor",
+                                hyper::header::HeaderValue::from_static("Google"),
+                            );
+                            Ok::<_, std::convert::Infallible>(response)
                         }
                     },
                 );

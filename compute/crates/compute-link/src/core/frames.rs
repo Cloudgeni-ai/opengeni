@@ -126,6 +126,7 @@ impl Core {
         for conn in conns {
             self.ready(now, conn);
         }
+        self.send_waiting(now, id);
     }
 
     pub(super) fn refused(&mut self, now: u64, id: &str, code: Refusal, message: &str) {
@@ -232,11 +233,11 @@ impl Core {
         let Some(sandbox) = self.sandboxes.get_mut(id) else {
             return;
         };
-        let Some(sub) = sandbox.subs.get(&queued.sid) else {
+        if !sandbox.subs.contains_key(&queued.sid) {
             return;
-        };
+        }
         let open = matches!(sandbox.session, Session::Open { .. });
-        if open && sub.guest.is_some() {
+        if open && !Self::waits(sandbox, &queued) {
             self.deliver(now, id, queued);
         } else if !sandbox.waiting.push(queued, &self.settings) && !sandbox.waiting.dropping {
             sandbox.waiting.dropping = true;

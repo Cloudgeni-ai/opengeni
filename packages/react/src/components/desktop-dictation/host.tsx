@@ -383,7 +383,17 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
     );
   }, [pending]);
 
-  const { status, error, hasRecoverableRecording, recordingStartedAt } = voice;
+  const { status, error, hasRecoverableRecording, recordingStartedAt, microphoneSilent } = voice;
+  /** The microphone's own name, when the device gave one. */
+  const microphone = namedMicrophone(voice.microphoneLabel);
+  const warning =
+    status === "recording" && microphoneSilent
+      ? microphone
+        ? t("desktopDictation.host.noSoundYetFrom", { microphone })
+        : t("desktopDictation.host.noSoundYet")
+      : null;
+  const warningRef = useRef(warning);
+  warningRef.current = warning;
   useEffect(() => {
     const active = current.current;
     if (!active) return;
@@ -393,11 +403,14 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
       case "recording":
         if (active.phase === "starting") {
           active.phase = "recording";
+        }
+        if (active.phase === "recording") {
           report({
             dictationId: active.id,
             phase: "recording",
             startedAt: recordingStartedAt ?? Date.now(),
             level: voiceRef.current.level(),
+            ...(warning ? { warning } : {}),
           });
         }
         return;
@@ -414,12 +427,19 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
         void voiceRef.current.insertSavedTranscript();
         return;
       case "error":
-        if (active.phase !== "failed") {
+        if (error === "no_speech") {
+          // The microphone worked and no words were in it: the app's own notice says so.
+          current.current = null;
+          report({ dictationId: active.id, phase: "done", text: "" });
+        } else if (active.phase !== "failed") {
           active.phase = "failed";
           report({
             dictationId: active.id,
             phase: "failed",
-            message: dictationErrorMessage(error, t),
+            message:
+              error === "no_sound" && microphone
+                ? t("desktopDictation.host.noSoundFrom", { microphone })
+                : dictationErrorMessage(error, t),
             retryable: hasRecoverableRecording,
           });
         }
@@ -440,7 +460,17 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
         }
         return;
     }
-  }, [declined, error, hasRecoverableRecording, recordingStartedAt, report, status, t]);
+  }, [
+    declined,
+    error,
+    hasRecoverableRecording,
+    microphone,
+    recordingStartedAt,
+    report,
+    status,
+    t,
+    warning,
+  ]);
 
   // The level drives the bars in the app's window.
   useEffect(() => {
@@ -453,6 +483,7 @@ export function DesktopDictationHost(props: DesktopDictationHostProps): null {
         phase: "recording",
         startedAt: recordingStartedAt ?? Date.now(),
         level: voiceRef.current.level(),
+        ...(warningRef.current ? { warning: warningRef.current } : {}),
       });
     }, LEVEL_REPORT_MILLISECONDS);
     return () => clearInterval(timer);
@@ -545,6 +576,8 @@ export function dictationErrorMessage(code: string | null, t: OpenGeniText): str
       return t("desktopDictation.host.tooLong");
     case "invalid_audio":
       return t("desktopDictation.host.unreadable");
+    case "no_sound":
+      return t("desktopDictation.host.noSound");
     case "storage_unavailable":
       return t("desktopDictation.host.notSaved");
     case "network":
@@ -557,6 +590,15 @@ export function dictationErrorMessage(code: string | null, t: OpenGeniText): str
 }
 
 function noop(): void {}
+
+/**
+ * A microphone's name worth showing: the device's own, without the generic
+ * fallback the recorder uses when the device gives none.
+ */
+function namedMicrophone(label: string | null): string | null {
+  const name = label?.trim() ?? "";
+  return name && name !== "Microphone" ? name : null;
+}
 
 /** A dictation's speech as the app keeps it, or null when it can't be read. */
 function readSpeech(

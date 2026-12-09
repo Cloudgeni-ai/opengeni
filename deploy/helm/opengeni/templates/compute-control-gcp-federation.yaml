@@ -1,0 +1,15 @@
+{{- if and .Values.computeControl.enabled (.Values.computeControl.gcpFederation | default dict).enabled }}
+# Workload identity federation's credentials file for the control service
+# and its sweep: no key, only where its Kubernetes service account token is
+# and which provider and account it is exchanged for.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "opengeni.computeControl.gcpFederation.configName" . }}
+  labels:
+    {{- include "opengeni.labels" . | nindent 4 }}
+    app.kubernetes.io/component: compute-control
+data:
+  credentials.json: |
+    {{- include "opengeni.computeControl.gcpFederation.credentials" . | nindent 4 }}
+{{- end }}

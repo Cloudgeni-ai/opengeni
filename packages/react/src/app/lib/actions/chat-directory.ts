@@ -235,14 +235,8 @@ export function chatRecordFromRow(
   };
 }
 
-/**
- * Whether a chat lists with the person's own chats: every top-level chat, and
- * a sub-agent chat they pinned. Pinning says "this one is a real agent to me".
- * Other sub-agent chats show only once opened, or in their own search group.
- */
-export function listsAsTopLevel(record: Pick<ChatRecord, "parentId" | "pinned">): boolean {
-  return record.parentId === null || record.pinned;
-}
+// One rule for every surface that lists chats (see ../../../chat-search).
+export { listsAsTopLevel } from "../../../chat-search";
 
 /** The title of the chat a sub-agent chat belongs to, when the app knows it. */
 export function chatParentTitle(

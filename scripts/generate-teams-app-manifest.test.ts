@@ -248,7 +248,7 @@ describe("Teams app package", () => {
       expect(full).toContain("Limitations:");
       expect(full).toContain('"help"');
       // A way to sign up, and the one-time admin setup, are in the description.
-      expect(full).toContain(`Visit ${options.websiteUrl} to sign up`);
+      expect(full).toContain("\nSign up for Opengeni: https://pilot.example.com/?mode=signup\n");
       expect(full).toContain("an administrator must first connect");
       expect(full).toContain("Opengeni account in that organization");
       expect(full).not.toContain("workspace");
@@ -258,9 +258,91 @@ describe("Teams app package", () => {
       "every participant must have linked an Opengeni account in that organization",
     );
     expect(buildTeamsAppManifest(options).description.full).not.toContain("group chat");
+    expect(buildTeamsAppManifest(options).description.full).toContain(
+      "works in one-on-one chats and reads text messages only",
+    );
     const channelsOnly = buildTeamsAppManifest({ ...options, channels: true }).description.full;
     expect(channelsOnly).toContain("mention Opengeni in a channel where it is enabled");
     expect(channelsOnly).not.toContain("group chat");
+    expect(channelsOnly).not.toContain("works in one-on-one chats");
+  });
+
+  test("links sign-up, get started, help and contact, and the guide for admins", () => {
+    const guide = "https://docs.opengeni.ai/guides/microsoft-teams";
+    const manifest = buildTeamsAppManifest(options);
+    expect(manifest.publisherDocsUrl).toBe(guide);
+    expect(manifest.description.full.split("\n\n")[1]).toBe(
+      [
+        "Sign up for Opengeni: https://pilot.example.com/?mode=signup",
+        `Get started (connect your organization and link your account): ${guide}#connect-your-organization`,
+        `Help and commands: ${guide}`,
+        "Contact support: support@opengeni.ai",
+      ].join("\n"),
+    );
+    const own = buildTeamsAppManifest({
+      ...options,
+      docsUrl: "https://example.com/teams",
+      signupUrl: "https://example.com/join?from=teams",
+      supportEmail: null,
+    });
+    expect(own.publisherDocsUrl).toBe("https://example.com/teams");
+    expect(own.description.full).toEndWith(
+      [
+        "Sign up for Opengeni: https://example.com/join?from=teams",
+        "Get started (connect your organization and link your account): https://example.com/teams#connect-your-organization",
+        "Help and commands: https://example.com/teams",
+        "Contact support: https://example.com/teams#support",
+      ].join("\n"),
+    );
+    for (const bad of [
+      { docsUrl: "http://example.com/teams" },
+      { docsUrl: "https://example.com/teams#x" },
+      { signupUrl: "https://user:pw@example.com/" },
+      { signupUrl: "https://example.com/#signup" },
+      { supportEmail: "not an email" },
+    ])
+      expect(() => buildTeamsAppManifest({ ...options, ...bad })).toThrow();
+    const env = {
+      OPENGENI_TEAMS_APP_ID: options.appId,
+      OPENGENI_TEAMS_BOT_CLIENT_ID: options.botId,
+      OPENGENI_PUBLIC_BASE_URL: options.publicBaseUrl,
+      OPENGENI_TEAMS_WEBSITE_URL: options.websiteUrl,
+      OPENGENI_TEAMS_PRIVACY_URL: options.privacyUrl,
+      OPENGENI_TEAMS_TERMS_URL: options.termsOfUseUrl,
+    };
+    expect(teamsManifestOptionsFromEnv(env)).toMatchObject({
+      webBaseUrl: undefined,
+      docsUrl: undefined,
+      signupUrl: undefined,
+      supportEmail: undefined,
+    });
+    // Sign-up opens the web app, which may live apart from the API.
+    const split = teamsManifestOptionsFromEnv({
+      ...env,
+      OPENGENI_PUBLIC_BASE_URL: "https://api.example.test",
+      OPENGENI_WEB_BASE_URL: "https://app.example.test",
+    });
+    expect(buildTeamsAppManifest(split).description.full).toContain(
+      "Sign up for Opengeni: https://app.example.test/?mode=signup\n",
+    );
+    // A local web URL only matters when it makes the default sign-up link.
+    const local = { ...split, webBaseUrl: "http://127.0.0.1:3000" };
+    expect(() => buildTeamsAppManifest(local)).toThrow("webBaseUrl");
+    expect(
+      buildTeamsAppManifest({ ...local, signupUrl: "https://example.com/join" }).description.full,
+    ).toContain("Sign up for Opengeni: https://example.com/join\n");
+    expect(
+      teamsManifestOptionsFromEnv({
+        ...env,
+        OPENGENI_TEAMS_DOCS_URL: " https://example.com/teams ",
+        OPENGENI_TEAMS_SIGNUP_URL: "https://example.com/join",
+        OPENGENI_TEAMS_SUPPORT_EMAIL: "None",
+      }),
+    ).toMatchObject({
+      docsUrl: "https://example.com/teams",
+      signupUrl: "https://example.com/join",
+      supportEmail: null,
+    });
   });
 
   test("names the bot by the app name and the service, accounts and workspace Opengeni", () => {

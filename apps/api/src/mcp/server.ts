@@ -41,6 +41,11 @@ import {
   chatToolSelectionIncludes,
 } from "./integration-definition-capabilities";
 import { capabilityAccountReadiness } from "./capability-account-readiness";
+import {
+  capabilityForSourceId,
+  sourceConnector,
+  type CapabilitySource,
+} from "./capability-source-ids";
 import { sessionChatUrl, withUserSetupCard, type UserSetupCardPost } from "./user-setup-card";
 import {
   prepareWorkspaceArtifactUpload,
@@ -126,6 +131,8 @@ import {
   FIRST_PARTY_MCP_MODEL_CALL_ID_META_KEY,
   TOOL_DISCOVERY_CARD_META_KEY,
   firstPartyMcpToolAliasTarget,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
 } from "@opengeni/contracts";
 import {
   SessionCreateConnectionSelectionUnavailableError,
@@ -201,6 +208,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   canonicalPublicOrigin,
   codemodeWorkspaceUrl,
+  personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
 } from "@opengeni/config";
 import {
@@ -318,7 +326,7 @@ import {
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
 } from "@opengeni/core";
-import type { ApiRouteDeps } from "@opengeni/core";
+import type { AccessGrantAuthorization, ApiRouteDeps } from "@opengeni/core";
 import {
   githubBindingStatus,
   listWorkspaceGitHubInstallationBindings,
@@ -569,6 +577,7 @@ import {
   fleetAgentNotice,
   listFleet,
   provisionSandbox,
+  connectedMachineCommandBaseUrl,
   runOnSandbox,
   createRunOnSecretResolver,
   createSessionCredentialEnvironment,
@@ -651,6 +660,7 @@ import { ensureSessionGroupReady as ensureViewerSessionGroupReady } from "../san
 import {
   createOpenGeniSlackBotClient,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   resolveSlackBotConnectionForTool,
   sendSlackBotPost,
   slackBotToolsAvailable,
@@ -688,7 +698,6 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { registerCompanyProfileAgentAdminTools } from "./company-profile-agent-admin";
 import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
@@ -758,6 +767,12 @@ export type McpServerOptions = {
    * either way.
    */
   nangoReplacedSocialProviders?: ReadonlySet<string> | undefined;
+  /**
+   * The caller's resolved authorization, set by the routes. First-party tools
+   * use it only to prove organization powers that a chat or schedule they
+   * create gives its agent; absent, such powers are refused.
+   */
+  organizationAuthority?: AccessGrantAuthorization | undefined;
 };
 
 /**
@@ -1821,23 +1836,6 @@ export function buildOpenGeniMcpServer(
     registerPreferenceRegistryTools(server, deps, grant, json);
     registerTaskNoteTools(server, deps, grant, sessionId, json);
     registerWorkClaimTools(server, deps, grant, sessionId, json);
-    const attempt = exactAgentAttemptClaims(grant)!;
-
-    registerCompanyProfileAgentAdminTools({
-      server,
-      db: deps.db,
-      attempt: {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId,
-        ...attempt,
-        agentSubjectId: grant.subjectId,
-      },
-      authorize: async () => {
-        await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
-      },
-
-      json,
-    });
   }
   if (sessionId !== null && exactAgentAttemptClaims(grant) !== null) {
     registerWorkspaceArtifactTools(server, deps, grant, sessionId, json);
@@ -1979,6 +1977,7 @@ export function buildOpenGeniMcpServer(
     json,
     // Chats in other workspaces: only while this session has full access.
     appActions?.fullAccess === true ? sessionAdminReach : null,
+    options.organizationAuthority,
   );
 
   registerProjectTools(server, deps, grant, can, json);
@@ -2712,6 +2711,7 @@ export function buildOpenGeniMcpServer(
           toolsProvided: scheduledTaskToolsProvided(args),
           sessionAuthorization: deps.sessionAuthorization,
           authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
           eventSourceFetch: deps.eventSourceFetch,
           githubPersonalFetch: deps.githubPersonalFetch,
         });
@@ -2857,6 +2857,7 @@ export function buildOpenGeniMcpServer(
           toolsProvided: false,
           sessionAuthorization: deps.sessionAuthorization,
           authorizationSurface: "first_party_mcp",
+          organizationAuthority: options.organizationAuthority,
           eventSourceFetch: deps.eventSourceFetch,
           githubPersonalFetch: deps.githubPersonalFetch,
         });
@@ -3347,14 +3348,15 @@ function registerSlackBotTools(
   sessionId: string | null,
   json: JsonResult,
 ): void {
-  const clientFor = async (connectionId?: string) => {
-    const resolved = await resolveSlackBotConnectionForTool({
+  const connectionFor = (connectionId?: string) =>
+    resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
-    return createOpenGeniSlackBotClient(
+  const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
+    createOpenGeniSlackBotClient(
       {
         ...deps,
         authorizeProviderRequest: async () => {
@@ -3370,6 +3372,21 @@ function registerSlackBotTools(
       },
       resolved,
     );
+  const clientFor = async (connectionId?: string) => clientOf(await connectionFor(connectionId));
+  /** A conversation this chat may read, and the Slack channel that holds it. */
+  const readerFor = async (
+    connectionId: string | undefined,
+    conversation: { channelId: string; threadTimestamp?: string },
+  ) => {
+    const resolved = await connectionFor(connectionId);
+    const channelId = await requireReadableSlackBotConversation({
+      db: deps.db,
+      grant,
+      sessionId,
+      target: resolved,
+      ...conversation,
+    });
+    return { client: clientOf(resolved), channelId };
   };
 
   server.registerTool(
@@ -3409,16 +3426,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).channelHistory({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.channelHistory({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3434,17 +3451,22 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).threadReplies({
-          channelId,
-          threadTimestamp,
-          ...(cursor ? { cursor } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        }),
-      ),
+    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId, threadTimestamp });
+      const thread = await reader.client.threadReplies({
+        channelId: reader.channelId,
+        threadTimestamp,
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      // A thread asked for by the person's id is named by it, never by the
+      // direct message's conversation id.
+      return json(
+        reader.channelId === channelId
+          ? thread
+          : { ...thread, channel: { ...thread.channel, id: channelId } },
+      );
+    },
   );
 
   server.registerTool(
@@ -3480,16 +3502,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(200).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).listFiles({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.listFiles({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3504,16 +3526,16 @@ function registerSlackBotTools(
         parentFileId: z4.string().min(1).max(64).optional(),
       },
     },
-    async ({ connectionId, channelId, fileId, parentFileId }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).fileInfo({
-          channelId,
+    async ({ connectionId, channelId, fileId, parentFileId }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.fileInfo({
+          channelId: reader.channelId,
           fileId,
           ...(parentFileId ? { parentFileId } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3538,10 +3560,9 @@ function registerSlackBotTools(
       },
     },
     async ({ connectionId, channelId, fileId, parentFileId, offset }) => {
-      const result = await (
-        await clientFor(connectionId)
-      ).fileContent({
-        channelId,
+      const reader = await readerFor(connectionId, { channelId });
+      const result = await reader.client.fileContent({
+        channelId: reader.channelId,
         fileId,
         ...(parentFileId ? { parentFileId } : {}),
         ...(offset !== undefined ? { offset } : {}),
@@ -3668,12 +3689,15 @@ function registerSlackBotTools(
     "slack_bot_prepare_message",
     {
       description:
-        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
+        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
       inputSchema: {
         connectionId: z4.string().uuid().optional(),
+        // Person ids share channelId so that a server on the previous release,
+        // which allows only C/G here, refuses a direct message instead of
+        // dropping an unknown field and using a schedule's saved channel.
         channelId: z4
           .string()
-          .regex(/^[CG][A-Z0-9]{2,63}$/)
+          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
           .optional(),
         text: z4.string().min(1).max(40_000),
         threadTimestamp: z4
@@ -3684,13 +3708,23 @@ function registerSlackBotTools(
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
+      const userId = channelId && /^[UW]/.test(channelId) ? channelId : undefined;
       return json(
         await prepareSlackBotPost({
           db: deps.db,
           grant,
           sessionId,
           text,
-          ...(channelId ? { channelId } : {}),
+          ...(userId
+            ? {
+                userId,
+                settings: deps.settings,
+                ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+                authorizeProviderRequest: authorizeBotPost,
+              }
+            : channelId
+              ? { channelId }
+              : {}),
           ...(connectionId ? { connectionId } : {}),
           ...(threadTimestamp ? { threadTimestamp } : {}),
         }),
@@ -3706,17 +3740,18 @@ function registerSlackBotTools(
     },
     async ({ messageId }) => {
       await authorizeBotPost();
-      return json(
-        await sendSlackBotPost({
-          db: deps.db,
-          settings: deps.settings,
-          grant,
-          sessionId,
-          messageId,
-          ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
-          authorizeProviderRequest: authorizeBotPost,
-        }),
-      );
+      const { channelId, ...sent } = await sendSlackBotPost({
+        db: deps.db,
+        settings: deps.settings,
+        grant,
+        sessionId,
+        messageId,
+        ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+        authorizeProviderRequest: authorizeBotPost,
+      });
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
+      return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );
 
@@ -4471,10 +4506,15 @@ function registerGoalTools(
     },
     async () => {
       await authorizeFirstPartySession(deps, grant, sessionId, "session.goal.write");
-      await requireSession(deps.db, grant.workspaceId, sessionId);
+      const goalSession = await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
         throw new Error("this session has no goal; use goal_set first");
+      }
+      // A goal whose chat a failure stopped continues only when a message
+      // revives the chat, as the REST resume answers.
+      if (goalStoppedWithFailedChat(existing, goalSession.status)) {
+        throw new Error(GOAL_SESSION_FAILED_RATIONALE);
       }
       const { goal, events, workflowWakeRevision } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -5750,13 +5790,15 @@ function registerConnectedMachineTools(
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       }
 
+      // Before a token is minted: without an address there is no command to
+      // return it in, and a token nobody received would only wait to expire.
+      const base = connectedMachineCommandBaseUrl(deps.settings);
       const minted = await mintEnrollToken(deps, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
         allowScreenControl: allowScreenControl ?? false,
       });
       if (!minted) throw new Error("enrollment credential plane is not configured");
-      const base = (deps.settings.publicBaseUrl ?? "https://app.opengeni.ai").replace(/\/+$/, "");
       const unixQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       const windowsQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
       return json({
@@ -6262,6 +6304,8 @@ function registerWorkspaceOrchestrationTools(
   // Set only while this session has full access: how its session tools reach
   // a chat in another workspace.
   sessionAdminReach: SessionAdminReach | null = null,
+  // Proves organization powers a created chat gives its agent (see McpServerOptions).
+  organizationAuthority?: AccessGrantAuthorization,
 ): void {
   // A chat's canonical link, from the deployment's web base URL and this
   // workspace, so agents never build one themselves; null when none is set.
@@ -6657,6 +6701,14 @@ function registerWorkspaceOrchestrationTools(
           grant,
           "first_party_mcp",
         );
+        // Mine is the person the agent's turn acts for. The worker signs every
+        // agent call under its own subject, which starts and prompts nothing;
+        // a turn that acts for no person keeps it, so its Mine stays empty.
+        const attempt = mineOnly === true ? exactAgentAttemptClaims(grant) : null;
+        const mineSubjectId = attempt
+          ? ((await requireLiveAgentAttemptAuthorization(deps.db, grant, attempt.sessionId))
+              .initiatingHumanSubjectId ?? grant.subjectId)
+          : grant.subjectId;
         const startedAtMs = performance.now();
         const mode = subject ? "subject" : query?.trim() ? "query" : "browse";
         const metricAuthorizationScope =
@@ -6707,6 +6759,7 @@ function registerWorkspaceOrchestrationTools(
             ...(claimLimit !== undefined ? { claimLimit } : {}),
             includeWorkDiscovery: relatedWorkRequested,
             subjectId: grant.subjectId,
+            ...(mineOnly === true ? { mineSubjectId } : {}),
             ...(authorizationScope ? { authorizationScope } : {}),
           });
           const result =
@@ -7509,6 +7562,7 @@ function registerWorkspaceOrchestrationTools(
               ...(delegatedFirstPartyAdditions.length
                 ? { firstPartyMcpToolAdditions: delegatedFirstPartyAdditions }
                 : {}),
+              ...(organizationAuthority ? { organizationAuthority } : {}),
             },
           );
           return json(
@@ -8368,6 +8422,35 @@ function registerCapabilityDiscoveryTools(
   const authorize = async () => {
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
+  // A turn's notice, tool discovery's unavailableSources and tool receipts
+  // name a source by the id it runs under (a connector's server, an account
+  // route, an installed integration's instance), not by its capability id.
+  // The card tool takes either: the source's id finds the entry that sets it
+  // up. Read only when the id is no catalog entry.
+  const capabilitySource = async (
+    sourceId: string,
+    listed: readonly CapabilityCatalogItem[],
+  ): Promise<CapabilitySource | undefined> => {
+    const connector = await sourceConnector(sourceId, () =>
+      getSessionTurnMcpAccountBindings(
+        deps.db,
+        grant.workspaceId,
+        sessionId,
+        exactAgentCommandContext(grant, sessionId).callerTurnId,
+      ),
+    );
+    if (!connector) return undefined;
+    const source =
+      capabilityForSourceId(connector.serverId, listed, []) ??
+      capabilityForSourceId(
+        connector.serverId,
+        listed,
+        (await integrationDefinitionSetupContext(deps, grant, sessionId)).instances,
+      );
+    return source && connector.connectionId
+      ? { ...source, connectionId: connector.connectionId }
+      : source;
+  };
   // Agent-only setup entries next to the workspace catalog: GitHub, Connected
   // Machine and the reviewed integration definitions this workspace can connect.
   const recommendations = () =>
@@ -8383,7 +8466,9 @@ function registerCapabilityDiscoveryTools(
         : {}),
     });
   // Indexed marketplace plugins: a person installs one from its card.
-  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId);
+  // Without public Skill sources, a plugin that imports Skills is offered only
+  // once installed: its install would be refused.
+  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId, deps.settings);
   // Connections that exist but stopped working: the workspace's shared ones
   // and those of the person this agent acts for. Read only for MCP entries and
   // never used to select credentials; a failed read just names none.
@@ -8455,11 +8540,14 @@ function registerCapabilityDiscoveryTools(
   // This is a readiness projection, never credential resolution or a new grant.
   // A built-in integration the organization's policy leaves out has no card:
   // its connection would be refused, so the agent says it is turned off.
+  // `namedInstance`: the runtime id of the one integration instance the agent
+  // named; a reviewed definition's setup then answers for that account alone.
   const projectSetups = async (
     items: CapabilityCatalogItem[],
+    namedInstance?: string,
   ): Promise<CapabilitySetupProjection[]> => {
     const [setups, policy, ownLogins] = await Promise.all([
-      projectSetupsAllowed(items),
+      projectSetupsAllowed(items, namedInstance),
       items.some(builtInIntegrationPolicyApplies)
         ? readOrganizationIntegrationPolicyForServing(deps.db, {
             accountId: grant.accountId,
@@ -8485,6 +8573,7 @@ function registerCapabilityDiscoveryTools(
   };
   const projectSetupsAllowed = async (
     items: CapabilityCatalogItem[],
+    namedInstance?: string,
   ): Promise<CapabilitySetupProjection[]> => {
     const availableServerIds = new Set<string>();
     const availableFirstPartyTools = new Set<string>();
@@ -8531,9 +8620,18 @@ function registerCapabilityDiscoveryTools(
     }
     // One read of the person's integration accounts and this chat's tool
     // selection for every definition item.
-    const integrationContext = items.some((item) => item.surfaceType === "integration_definition")
+    const allInstances = items.some((item) => item.surfaceType === "integration_definition")
       ? await integrationDefinitionSetupContext(deps, grant, sessionId)
       : null;
+    const integrationContext =
+      allInstances && namedInstance
+        ? {
+            ...allInstances,
+            instances: allInstances.instances.filter(
+              (instance) => instance.serverId === namedInstance,
+            ),
+          }
+        : allInstances;
     return await Promise.all(
       items.map((item) =>
         item.id === EXCEL_ADDIN_CAPABILITY_ID
@@ -8571,8 +8669,9 @@ function registerCapabilityDiscoveryTools(
   const setupProjections = async (
     items: CapabilityCatalogItem[],
     catalogItems?: readonly CapabilityCatalogItem[],
+    namedInstance?: string,
   ) => {
-    const setups = await projectSetups(items);
+    const setups = await projectSetups(items, namedInstance);
     const index = items.findIndex((item) => item.id === MICROSOFT_DYNAMICS_CAPABILITY_ID);
     if (index === -1 || setups[index]!.status === "unavailable") return setups;
     const fromEnvironments = microsoftDynamicsSetupFromEnvironments(
@@ -8765,9 +8864,21 @@ function registerCapabilityDiscoveryTools(
       // it even when another connection of the entry is ready.
       let anotherConnection = false;
       const listed = [...current.items, ...recommendations()];
+      // A source named by the id it runs under: its entry, and the account
+      // it names, which setup answers for instead of a sibling account.
+      let namedSource: CapabilitySource | undefined;
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
-        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+        (await marketplacePluginCapabilityItem(
+          deps.db,
+          grant.workspaceId,
+          capabilityId,
+          deps.settings,
+        ));
+      if (!item) {
+        namedSource = await capabilitySource(capabilityId, listed);
+        item = namedSource?.item;
+      }
       if (!item || !capabilityCatalogItemIsTrustedForExposure(item)) {
         throw new ToolArgumentError("Unknown or untrusted capability; search the catalog again.");
       }
@@ -8826,7 +8937,7 @@ function registerCapabilityDiscoveryTools(
         }
       }
       const [[projected], inventory] = await Promise.all([
-        setupProjections([item]),
+        setupProjections([item], undefined, namedSource?.instanceServerId),
         reconnectInventory([item]),
       ]);
       if (!projected) throw new Error("Capability setup projection is unavailable.");
@@ -8840,12 +8951,18 @@ function registerCapabilityDiscoveryTools(
       // account is ready for this turn.
       const candidates = capabilityReconnectCandidates(item, inventory);
       let reconnect: ConnectionNeedingReconnect | undefined;
+      // The account a named source runs as is the one to reconnect.
+      const namedReconnect = namedSource?.connectionId
+        ? candidates.find((candidate) => candidate.connectionId === namedSource!.connectionId)
+        : undefined;
       if (connectionId !== undefined) {
         reconnect = candidates.find((candidate) => candidate.connectionId === connectionId);
         if (!reconnect)
           throw new ToolArgumentError(
             `That connectionId is not an account of ${item.name} that stopped working. ${reconnectChoices(item, candidates)}`,
           );
+      } else if (namedReconnect) {
+        reconnect = namedReconnect;
       } else if (setup.status !== "ready") {
         const here = candidates.filter((candidate) => candidate.addedHere);
         if (here.length > 1)
@@ -9565,6 +9682,7 @@ async function personalGitHubStatusForGrant(
       publicOrigin: canonicalPublicOrigin(deps.settings.publicBaseUrl),
       requestOrigin,
     }),
+    workflowOffered: personalGitHubOffersWorkflowScope(deps.settings),
     person: deps.settings.githubPersonalOauthEnabled
       ? await personalGitHubPersonForGrant(deps.db, grant, sessionId)
       : null,

@@ -1,12 +1,12 @@
 import type { BillingSubscriptionCatalog, ChatClient } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import { planIncludesOwnSubscriptions } from "@opengeni/contracts/billing-origin";
 import { formatCreditAmount } from "@opengeni/react/app/lib/onboarding-use-case";
 import { subscriptionAction } from "@opengeni/react/app/lib/subscription-plans";
 import { analyticsAction } from "@opengeni/react/ui/analytics-actions";
 import { Button } from "@opengeni/react/ui/button";
-import { CheckIcon, Loader2Icon } from "lucide-react";
+import { Loader2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { PlanCard } from "@/components/plans/plan-card";
 
 export type OnboardingPlan = BillingSubscriptionCatalog["plans"][number];
 
@@ -94,12 +94,7 @@ function monthly(plan: OnboardingPlan): string {
   return formatCreditAmount(plan.monthlyPriceMicros ?? 0, "usd");
 }
 
-function seats(limit: number | null): string {
-  if (limit === null) return "Unlimited seats";
-  return limit === 1 ? "1 seat" : `${limit} seats`;
-}
-
-/** The plan onboarding leads with: its price, what it includes and one action. */
+/** The plan onboarding leads with, on the Billing plan card: price, what it includes, one action. */
 export function OnboardingPlanOfferCard({
   offer,
   ownSubscriptions,
@@ -118,59 +113,43 @@ export function OnboardingPlanOfferCard({
   onSubscribe: (plan: OnboardingPlan) => void;
 }) {
   const { primary, alternative } = offer;
-  const includes = [
-    primary.monthlyCreditMicros > 0
-      ? `${formatCreditAmount(primary.monthlyCreditMicros, "usd")} in credit every month`
-      : null,
-    ownSubscriptions && planIncludesOwnSubscriptions(primary)
-      ? "Use your own AI subscriptions, no fee"
-      : null,
-    seats(primary.seatLimit),
-  ].filter((line): line is string => line !== null);
   return (
-    <div
-      className="rounded-lg border border-brand bg-brand/5 p-4"
+    <PlanCard
+      plan={primary}
+      ownSubscriptions={ownSubscriptions}
+      headingLevel={2}
       data-testid="onboarding-plan-offer"
-    >
-      <div className="flex items-baseline justify-between gap-3">
-        <h2 className="text-base font-semibold text-fg">{primary.label}</h2>
-        <p className="m-0 text-sm text-fg-muted">
-          <span className="text-lg font-semibold text-fg">{monthly(primary)}</span> / month
-        </p>
-      </div>
-      <ul className="mt-3 grid gap-1.5 text-sm text-fg">
-        {includes.map((line) => (
-          <li key={line} className="flex items-center gap-2">
-            <CheckIcon className="size-4 shrink-0 text-brand" aria-hidden />
-            {line}
-          </li>
-        ))}
-      </ul>
-      <Button
-        type="button"
-        variant={quiet ? "outline" : "default"}
-        className="mt-4 w-full"
-        disabled={disabled}
-        onClick={() => onSubscribe(primary)}
-        {...analyticsAction("upgrade_plan")}
-      >
-        {busyPlanKey === primary.key ? <Loader2Icon className="size-4 animate-spin" /> : null}
-        Get {primary.label}
-      </Button>
-      {alternative ? (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="mt-1 w-full text-fg-muted"
-          disabled={disabled}
-          onClick={() => onSubscribe(alternative)}
-          {...analyticsAction("upgrade_plan")}
-        >
-          {busyPlanKey === alternative.key ? <Loader2Icon className="size-4 animate-spin" /> : null}
-          Or {alternative.label} for {monthly(alternative)} / month
-        </Button>
-      ) : null}
-    </div>
+      action={
+        <>
+          <Button
+            type="button"
+            variant={quiet ? "outline" : "default"}
+            className="w-full"
+            disabled={disabled}
+            onClick={() => onSubscribe(primary)}
+            {...analyticsAction("upgrade_plan")}
+          >
+            {busyPlanKey === primary.key ? <Loader2Icon className="size-4 animate-spin" /> : null}
+            Get {primary.label}
+          </Button>
+          {alternative ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="mt-1 w-full text-fg-muted"
+              disabled={disabled}
+              onClick={() => onSubscribe(alternative)}
+              {...analyticsAction("upgrade_plan")}
+            >
+              {busyPlanKey === alternative.key ? (
+                <Loader2Icon className="size-4 animate-spin" />
+              ) : null}
+              Or {alternative.label} for {monthly(alternative)} / month
+            </Button>
+          ) : null}
+        </>
+      }
+    />
   );
 }

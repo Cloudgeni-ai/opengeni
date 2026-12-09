@@ -2,7 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { environmentsEncryptionKeyBytes, type Settings } from "@opengeni/config";
-import { MCP_DESTINATION_CONNECTION_ERRORS } from "@opengeni/contracts";
+import {
+  isMcpSetupConnectionError,
+  MCP_DESTINATION_CONNECTION_ERRORS,
+  mcpSetupConnectionError,
+} from "@opengeni/contracts";
 import { sql } from "drizzle-orm";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
@@ -28,6 +32,7 @@ import {
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
   recordConnectionTokenRefresh,
+  recordConnectionDiagnostic,
   recordConnectionUsed,
   refreshOAuthConnectionCredential,
   persistProviderOAuthConnection,
@@ -308,6 +313,144 @@ describe("connections table and helpers", () => {
     const healthy = await resolver(request);
     if (healthy.status !== "ok") throw new Error("Expected a live credential");
     expect(healthy.clearMcpDestinationRefusal).toBeUndefined();
+  });
+
+  test("a server that answered setup with an error is saved on the connection, which keeps its version", async () => {
+    if (!available) return;
+    const { workspaceId, accountId } = await freshWorkspace();
+    const failing = await createConnection(db, {
+      workspaceId,
+      accountId,
+      providerDomain: "failing.example.test",
+      kind: "api_key",
+      credentialEncrypted: enc({ headers: { Authorization: "Bearer test-only" } }),
+    });
+    const resolver = buildConnectionTokenResolver(db, settings, {
+      ...resolverDeps().deps,
+      keyBytes: environmentsEncryptionKeyBytes,
+      loadCredential: loadConnectionCredentialForBroker,
+      setStatus: setConnectionStatus,
+      recordUsed: recordConnectionUsed,
+      recordDiagnostic: recordConnectionDiagnostic,
+      authorizeAcceptedUse: async () => ({
+        status: "authorized",
+        connectionKind: "api_key",
+        originWorkspaceId: workspaceId,
+        attribution: {
+          organizationId: accountId,
+          workspaceId,
+          sessionId: authorityIds.sessionId,
+          connectionId: failing.id,
+          connectionGeneration: failing.connectionAuthorityGeneration!,
+          scope: "workspace",
+          ownerSubjectId: null,
+          authorityId: null,
+          grantId: null,
+        },
+      }),
+    });
+    const request = {
+      workspaceId,
+      serverId: "failing",
+      destinationUrl: "https://failing.example.test/mcp",
+      connectionRef: {
+        providerDomain: "failing.example.test",
+        connectionId: failing.id,
+        kind: "api_key" as const,
+      },
+      connectionUseContext: { ...acceptedConnectionUseContext(), accountId, workspaceId },
+    };
+    const [first, second] = await Promise.all([resolver(request), resolver(request)]);
+    if (first.status !== "ok" || second.status !== "ok") throw new Error("Expected credentials");
+    expect(first.clearMcpSetupFailure).toBeUndefined();
+    const outcomes = await Promise.all([
+      first.reportMcpSetupFailure!(503),
+      second.reportMcpSetupFailure!(503),
+    ]);
+    expect([...outcomes].sort()).toEqual([false, true]);
+    // A report from a resolve that read an older value never overwrites a
+    // newer answer saved since.
+    const loser = outcomes[0] ? second : first;
+    expect(await loser.reportMcpSetupFailure!(404)).toBe(false);
+    // A fact about the server: the connection stays active with its version
+    // and authority, so nothing that holds it is invalidated.
+    const diagnosed = await getConnectionMetadata(db, workspaceId, failing.id);
+    expect(diagnosed).toMatchObject({
+      status: "active",
+      lastError: mcpSetupConnectionError(503),
+      version: failing.version,
+      connectionAuthorityGeneration: failing.connectionAuthorityGeneration,
+    });
+    expect(isMcpSetupConnectionError(diagnosed!.lastError)).toBe(true);
+    // Any known reason with any status is recognised, so text saved before a
+    // status moved to another reason is still shown and cleared; other text is not.
+    expect(
+      isMcpSetupConnectionError("Couldn’t load its tools: the server refused access (HTTP 418)."),
+    ).toBe(true);
+    expect(isMcpSetupConnectionError("invalid_grant: refresh token expired (HTTP 400).")).toBe(
+      false,
+    );
+    expect(
+      isMcpSetupConnectionError("This deployment does not allow the connector’s address."),
+    ).toBe(false);
+    // The same answer again writes nothing; another one replaces it.
+    const retry = await resolver(request);
+    if (retry.status !== "ok") throw new Error("Expected the retry to resolve");
+    expect(await retry.reportMcpSetupFailure!(503)).toBe(false);
+    expect(await retry.reportMcpSetupFailure!(404)).toBe(true);
+    expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe(
+      mcpSetupConnectionError(404),
+    );
+    // A clear offered before a newer answer was saved doesn't remove it.
+    const stale = await resolver(request);
+    if (stale.status !== "ok") throw new Error("Expected credentials");
+    const newer = await resolver(request);
+    if (newer.status !== "ok") throw new Error("Expected credentials");
+    expect(await newer.reportMcpSetupFailure!(500)).toBe(true);
+    expect(await stale.clearMcpSetupFailure!()).toBe(false);
+    expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe(
+      mcpSetupConnectionError(500),
+    );
+    // Listing its tools clears it, exactly once.
+    const [clearA, clearB] = await Promise.all([resolver(request), resolver(request)]);
+    if (clearA.status !== "ok" || clearB.status !== "ok") throw new Error("Expected credentials");
+    expect(
+      (await Promise.all([clearA.clearMcpSetupFailure!(), clearB.clearMcpSetupFailure!()])).sort(),
+    ).toEqual([false, true]);
+    expect(await getConnectionMetadata(db, workspaceId, failing.id)).toMatchObject({
+      status: "active",
+      lastError: null,
+      version: failing.version,
+    });
+    // The address answered after a saved destination diagnostic, but with an
+    // error: clearing the one and saving the other in the same request both
+    // land, although the clear moved the version.
+    const refused = await resolver(request);
+    if (refused.status !== "ok") throw new Error("Expected credentials");
+    expect(await refused.reportMcpDestinationRefusal!("unresolvable")).toBe(true);
+    // One destination write per resolve, even for the resolve that won.
+    expect(await refused.reportMcpDestinationRefusal!("blocked")).toBe(false);
+    const answered = await resolver(request);
+    if (answered.status !== "ok") throw new Error("Expected credentials");
+    expect(await answered.clearMcpDestinationRefusal!()).toBe(true);
+    expect(await answered.reportMcpSetupFailure!(403)).toBe(true);
+    const reported = await getConnectionMetadata(db, workspaceId, failing.id);
+    expect(reported).toMatchObject({
+      status: "active",
+      lastError: mcpSetupConnectionError(403),
+      version: failing.version + 2,
+    });
+    // A connection that changed since the resolve is never written.
+    const changed = await resolver(request);
+    if (changed.status !== "ok") throw new Error("Expected a live credential");
+    expect(
+      await setConnectionStatus(db, workspaceId, "needs_reauth", "expired", {
+        id: failing.id,
+        version: reported!.version,
+      }),
+    ).toBe(true);
+    expect(await changed.reportMcpSetupFailure!(503)).toBe(false);
+    expect((await getConnectionMetadata(db, workspaceId, failing.id))!.lastError).toBe("expired");
   });
 
   test("provider OAuth persistence locks effective connections:write authority", async () => {

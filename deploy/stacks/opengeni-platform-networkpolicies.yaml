@@ -11,17 +11,22 @@ spec:
   policyTypes:
     - Ingress
   ingress:
+    # Opengeni's API and every worker role (the chart labels workers
+    # opengeni.ai/worker-role: control, turns, artifact-*).
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: opengeni
           podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opengeni
+          podSelector:
             matchExpressions:
-              - key: app.kubernetes.io/component
-                operator: In
-                values:
-                  - api
-                  - worker
+              - key: opengeni.ai/worker-role
+                operator: Exists
       ports:
         - protocol: TCP
           port: 4222
@@ -42,17 +47,29 @@ spec:
   policyTypes:
     - Ingress
   ingress:
+    # Opengeni's API and every worker role (the chart labels workers
+    # opengeni.ai/worker-role: control, turns, artifact-*).
     - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: opengeni
           podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opengeni
+          podSelector:
             matchExpressions:
-              - key: app.kubernetes.io/component
-                operator: In
-                values:
-                  - api
-                  - worker
+              - key: opengeni.ai/worker-role
+                operator: Exists
       ports:
         - protocol: TCP
           port: 7233
+    # Temporal's own services (history, matching, worker) and jobs reach the
+    # frontend on its gRPC and membership ports.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: temporal
+              app.kubernetes.io/instance: opengeni-temporal

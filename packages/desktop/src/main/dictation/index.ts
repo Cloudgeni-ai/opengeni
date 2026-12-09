@@ -171,6 +171,8 @@ interface Active {
   phase: Phase;
   startedAt: number | null;
   level: number | null;
+  /** The page's warning about the speech coming in, while it records. */
+  warning: string | null;
   /** Stop as soon as recording starts: the shortcut was let go while it started. */
   stopRequested: boolean;
   /** Held down rather than toggled. */
@@ -392,6 +394,7 @@ export class Dictation {
           active.phase = "recording";
           active.startedAt = report.startedAt;
           active.level = report.level;
+          active.warning = report.warning ?? null;
           if (active.stopRequested) this.finishSpeaking();
           else this.showRecording();
         }
@@ -513,6 +516,7 @@ export class Dictation {
       phase: "starting",
       startedAt: null,
       level: null,
+      warning: null,
       stopRequested: false,
       hold,
       paste: null,
@@ -572,6 +576,7 @@ export class Dictation {
       phase: "transcribing",
       startedAt: null,
       level: null,
+      warning: null,
       stopRequested: false,
       hold: false,
       paste: null,
@@ -892,6 +897,7 @@ export class Dictation {
       startedAt: active.startedAt ?? Date.now(),
       level: active.level,
       label: this.label(active.profile),
+      warning: active.warning,
       hold: active.hold,
     });
   }

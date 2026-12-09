@@ -506,6 +506,7 @@ function ciFor(sha: string, runId: number): CiFixture {
                   "relay",
                   "artifact-materializer",
                   "artifact-outbox-dispatcher",
+                  "app-runtime",
                   "desktop",
                 ].map((role) => [
                   role,
@@ -1423,6 +1424,31 @@ describe("tested-descendant release admission", () => {
       expect(requests).toContain(`GET ${prefix}/actions/artifacts/${artifact.id}/zip`);
       expect(artifact.receiptSha256).toMatch(/^[0-9a-f]{64}$/);
     }
+    // A main source from before the app runtime was released has no image for it.
+    await expect(
+      admit(
+        s,
+        {},
+        {
+          ci: (ci) =>
+            changeReceipt(ci.get(s.candidate)!, "canary-images-", (body) => {
+              delete body.images["app-runtime"];
+            }),
+        },
+      ),
+    ).resolves.toBeDefined();
+    await expect(
+      admit(
+        s,
+        {},
+        {
+          ci: (ci) =>
+            changeReceipt(ci.get(s.candidate)!, "canary-images-", (body) => {
+              body.images["app-runtime"].digest = "latest";
+            }),
+        },
+      ),
+    ).rejects.toThrow("canary app-runtime image identity is invalid");
   });
 
   test("never borrows complete evidence from the provenance commit", async () => {

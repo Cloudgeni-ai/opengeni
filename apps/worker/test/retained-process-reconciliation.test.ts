@@ -3080,8 +3080,9 @@ describe("retained-process terminal-owner reconciliation", () => {
           expect(fn.config).toEqual(["search_path=pg_catalog, public, pg_temp"]);
           expect(fn.definition).toContain("SET search_path TO 'pg_catalog', 'public', 'pg_temp'");
         } else {
-          expect(fn.config).toEqual(["search_path=pg_catalog"]);
-          expect(fn.definition).not.toContain("pg_temp");
+          // The owner definers and the validation helper resolve the caller's
+          // temporary schema last.
+          expect(fn.config).toEqual(["search_path=pg_catalog, pg_temp"]);
         }
       }
       expect(result.owners).toContainEqual({

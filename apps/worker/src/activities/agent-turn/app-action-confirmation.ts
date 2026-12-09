@@ -2,11 +2,13 @@ import {
   APP_ACTION_CALL_TOOL_NAME,
   appActionCallNeedsConfirmation,
   appActionCallHandlesSecrets,
+  appActionBefore,
   appActionConfirmationTitle,
   appActionTargetFacts,
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import type { Settings } from "@opengeni/config";
+import type { ToolReviewAfter, ToolReviewBefore } from "@opengeni/contracts";
 import {
   prefixedMcpToolName,
   type ConnectorActionPolicyHooks,
@@ -32,10 +34,17 @@ const APP_ACTION_CALL_MODEL_NAME = prefixedMcpToolName("opengeni", APP_ACTION_CA
 /** The chat asking, and the deployment settings that price what it asks. */
 type AppActionChat = { workspaceId: string; sessionId: string; settings?: Settings };
 
+/** The approval id a paired read's permission check uses: `<approvalId>:current-values`. */
+const CURRENT_VALUES_CHECK_SUFFIX = ":current-values";
+
 /** What one confirmation card shows: its question and the facts under it. */
 export type AppActionApprovalCard = {
   title: string;
   targetFacts: Array<{ label: string; value: string }>;
+  /** An update's current values, so its review shows what changes. */
+  before?: ToolReviewBefore | undefined;
+  /** What the computed fields read as after it (see ToolReviewContext.after). */
+  after?: ToolReviewAfter | undefined;
 };
 
 /**
@@ -127,6 +136,12 @@ export function withAppActionConfirmation(
 ): ConnectorActionPolicyHooks {
   // In flight too, so parallel hooks for one call share one decision.
   const decided = new Map<string, Promise<AppActionApprovalCard | null>>();
+  // What a card was worded from, so the current values the runtime reads
+  // before the person is asked (a paired read) can join it.
+  const wordedFrom = new Map<
+    string,
+    { targets: AppActionTargets | undefined; subjectId: string | undefined }
+  >();
   const decide = async (call: ConnectorActionToolCall): Promise<ConnectorActionToolCall> => {
     if (call.serverId !== "opengeni" || call.toolName !== APP_ACTION_CALL_TOOL_NAME) return call;
     let pending = decided.get(call.approvalId);
@@ -140,18 +155,35 @@ export function withAppActionConfirmation(
         if (authority?.kind !== "confirm") return null;
         const card =
           (await chat.saved?.(call.approvalId).catch(() => undefined)) ??
-          (await cardFor(call.arguments, authority));
+          (await cardFor(call.approvalId, call.arguments, authority));
         chat.cards?.set(call.approvalId, card);
         return card;
       })();
       decided.set(call.approvalId, pending);
       // A failed decision is decided again next time.
       pending.catch(() => decided.delete(call.approvalId));
+      // A paired read's own check is asked once and never again: not kept.
+      if (call.approvalId.endsWith(CURRENT_VALUES_CHECK_SUFFIX))
+        void pending.finally(() => decided.delete(call.approvalId)).catch(() => undefined);
     }
-    const card = await pending;
+    let card = await pending;
     if (card) {
-      // The card's own facts only: none when it has none.
-      const { targetFacts: _earlier, ...context } = call.reviewContext ?? {};
+      // The card's own facts and values only: none when it has none.
+      const {
+        targetFacts: _earlier,
+        before: read,
+        after: readAfter,
+        ...context
+      } = call.reviewContext ?? {};
+      // Values the runtime read with the action's paired read, for a card
+      // the server's records didn't fill: they join it once, as read.
+      const from = wordedFrom.get(call.approvalId);
+      if (!card.before && read && from) {
+        card = withPairedRead(call.arguments, card, from, read, readAfter);
+        wordedFrom.delete(call.approvalId);
+        decided.set(call.approvalId, Promise.resolve(card));
+        chat.cards?.set(call.approvalId, card);
+      }
       return {
         ...call,
         approvalMode: "session_mcp",
@@ -161,13 +193,48 @@ export function withAppActionConfirmation(
           ...context,
           title: card.title,
           ...(card.targetFacts.length > 0 ? { targetFacts: card.targetFacts } : {}),
+          ...(card.before ? { before: card.before } : {}),
+          ...(card.before && card.after ? { after: card.after } : {}),
         },
       };
     }
-    const { approvalMode: _approvalMode, ...rest } = call;
-    return { ...rest, defaultDecision: "allow" };
+    // No card: nothing the runtime read joins the call unmarked.
+    const { approvalMode: _approvalMode, reviewContext, ...rest } = call;
+    const { before: _before, after: _after, ...plain } = reviewContext ?? {};
+    return {
+      ...rest,
+      ...(reviewContext ? { reviewContext: { kind: "generic", ...plain } } : {}),
+      defaultDecision: "allow",
+    };
+  };
+  const withPairedRead = (
+    args: unknown,
+    card: AppActionApprovalCard,
+    from: { targets: AppActionTargets | undefined; subjectId: string | undefined },
+    read: ToolReviewBefore,
+    after: ToolReviewAfter | undefined,
+  ): AppActionApprovalCard => {
+    // Read as the person the chat acts for, maybe of their own data (a
+    // draft): only they see it again, nobody by their own access.
+    const { subjectId: _claimed, source: _source, ...values } = read;
+    const before: ToolReviewBefore = {
+      ...values,
+      ...(from.subjectId ? { subjectId: from.subjectId } : {}),
+      source: "paired_read",
+    };
+    const facts = appActionTargetFacts(args, chat, from.targets, {
+      before,
+      ...(after ? { after } : {}),
+    });
+    return {
+      ...card,
+      targetFacts: facts,
+      before,
+      ...(after ? { after } : {}),
+    };
   };
   const cardFor = async (
+    approvalId: string,
     args: unknown,
     authority: AppActionAuthority,
   ): Promise<AppActionApprovalCard> => {
@@ -177,9 +244,15 @@ export function withAppActionConfirmation(
       chat.targets && authority.subjectId
         ? await chat.targets(args, { subjectId: authority.subjectId }).catch(() => undefined)
         : undefined;
+    const read = appActionBefore(args, chat, targets);
+    if (!read) wordedFrom.set(approvalId, { targets, subjectId: authority.subjectId });
+    // Who it was read as sees it again without another read; anyone else
+    // only while they can see the record.
+    const before = read && authority.subjectId ? { ...read, subjectId: authority.subjectId } : read;
     return {
       title: confirmationTitle(args, chat, targets),
       targetFacts: appActionTargetFacts(args, chat, targets),
+      ...(before ? { before } : {}),
     };
   };
   return {

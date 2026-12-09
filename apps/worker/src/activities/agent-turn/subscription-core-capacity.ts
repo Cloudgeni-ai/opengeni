@@ -33,8 +33,13 @@ import {
   subscriptionCoreLeaseBusyFailure,
 } from "./codex-core-errors";
 import type { CoreSubscriptionTurnLease } from "./credential-leases";
+import type { RunAgentTurnResult } from "../types";
 import type { SubscriptionCoreTurn } from "./turn-context";
-import { reconcileCoreCapacityWait, type CoreWaitBinding } from "../subscription-core-codex-waits";
+import {
+  reconcileCoreCapacityWait,
+  type CapacityWaitBinding,
+  type CoreWaitBinding,
+} from "../subscription-core-codex-waits";
 import {
   subscriptionCapacityArmingDiagnostic,
   subscriptionCapacityArmingFailure,
@@ -392,6 +397,47 @@ export async function parkCoreSubscriptionTurn(
   waits: CoreWaitBinding,
   displayName: string,
 ): Promise<CapacityPhaseOutcome> {
+  return await parkProviderCapacityTurn(
+    deps,
+    wait,
+    waits,
+    subscriptionCoreCapacityWaitPayload(
+      wait.reason,
+      wait.earliestResetAt,
+      displayName,
+      wait.waitAccount,
+    ),
+  );
+}
+
+type ParkCapacityDeps = Pick<
+  CapacityPhaseDeps,
+  | "input"
+  | "db"
+  | "bus"
+  | "settings"
+  | "control"
+  | "attempt"
+  | "claimedResult"
+  | "acknowledgeLostAttemptOwnership"
+  | "observability"
+  | "wakeSessionWorkflow"
+  | "signalCodexCapacityWorkflow"
+> & {
+  eventing: { settle: CapacityPhaseDeps["eventing"]["settle"] };
+  session: Pick<CapacityPhaseDeps["session"], "parentSessionId">;
+};
+
+/** Both placement and a definitive billing refusal park the same logical turn. */
+export async function parkProviderCapacityTurn(
+  deps: ParkCapacityDeps,
+  wait: Pick<
+    WaitPlacement,
+    "reason" | "earliestResetAt" | "healthRetryAt" | "waitAccount" | "candidateProviders"
+  >,
+  waits: CapacityWaitBinding,
+  failurePayload: Record<string, unknown>,
+): Promise<{ exit: RunAgentTurnResult }> {
   const {
     input,
     db,
@@ -422,12 +468,7 @@ export async function parkCoreSubscriptionTurn(
       ...(wait.candidateProviders !== undefined
         ? { candidateProviders: wait.candidateProviders }
         : {}),
-      failurePayload: subscriptionCoreCapacityWaitPayload(
-        wait.reason,
-        wait.earliestResetAt,
-        displayName,
-        wait.waitAccount,
-      ),
+      failurePayload,
     });
   } catch (error) {
     // Connectivity failures may hide a committed waiter: recover this exact

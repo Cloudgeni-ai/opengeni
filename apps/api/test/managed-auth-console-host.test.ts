@@ -63,6 +63,7 @@ describe("managed auth on Opengeni Console's host", () => {
     const identity = {
       invitationId: "00000000-0000-4000-8000-000000000001",
       deliveryId: "00000000-0000-4000-8000-000000000002",
+      setupTokenKey: "b".repeat(64),
       senderEmail: "Opengeni <invites@example.test>",
       recipientEmail: "invited@example.test",
       recipientName: null,

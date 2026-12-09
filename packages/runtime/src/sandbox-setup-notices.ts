@@ -12,6 +12,7 @@
  * its exact identity, which the SDK and Opengeni's approval and human-input
  * handling rely on.
  */
+import { registerAgentToolDecorator } from "./agent-tool-view";
 import type { Tool } from "@openai/agents";
 import { appendToPlainTextToolOutput } from "./command-completion-delivery";
 
@@ -107,6 +108,7 @@ export function installSandboxSetupNoticeDelivery(
   installedAgents.add(agent);
   const queue = queueForAgent(agent);
   if (options.onDelivered) queue.onDelivered = options.onDelivered;
+  registerAgentToolDecorator(agent, (tool) => setupNoticeDeliveringTool(tool, queue));
   const getAllTools = agent.getAllTools.bind(agent);
   agent.getAllTools = async (runContext: unknown) =>
     (await getAllTools(runContext)).map((tool) => setupNoticeDeliveringTool(tool, queue));

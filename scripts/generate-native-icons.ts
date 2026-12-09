@@ -131,6 +131,9 @@ const ICONS: Record<string, string> = {
   // Secret ask card: show / hide the value.
   eye: "EyeIcon",
   "eye-off": "EyeOffIcon",
+  // Approval card: the consequence line's kinds (a plain note, reaching outside).
+  info: "InfoIcon",
+  send: "SendIcon",
   // Chat and agent avatars (SESSION_AVATAR_ICONS) not already listed above.
   bug: "BugIcon",
   mail: "MailIcon",

@@ -190,6 +190,19 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
     error: "insufficient_credits",
     admissionRefusal: { version: 1, reason: "insufficient_credits", retryable: true },
   });
+  // A denied organization's occurrence is a skipped run (migration 1741).
+  const denied = await db.recordScheduledTaskAdmissionRefusal(client.db, {
+    ...base,
+    producerKey: `refusal-denied:${suffix}`,
+    reason: "account_denied",
+    retryable: true,
+  });
+  expect(denied).toMatchObject({
+    status: "skipped",
+    error: "account_denied",
+    sessionId: null,
+    admissionRefusal: { version: 1, reason: "account_denied", retryable: true },
+  });
   expect(
     await db.getScheduledTaskRunAcceptedExecution(client.db, {
       workspaceId: task.workspaceId,
@@ -239,5 +252,5 @@ test("an admission refusal is a terminal or skipped receipt, never accepted exec
     (async () =>
       await shared.admin`update scheduled_task_runs set status = 'queued' where id = ${transient.id}`)(),
   ).rejects.toThrow();
-  expect(await db.listScheduledTaskRuns(client.db, task.workspaceId, task.id, 10)).toHaveLength(2);
+  expect(await db.listScheduledTaskRuns(client.db, task.workspaceId, task.id, 10)).toHaveLength(3);
 });

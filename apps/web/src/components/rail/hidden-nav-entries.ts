@@ -1,6 +1,11 @@
 // Built-in rail entries a person (or the workspace default) hides
 // (docs/sidebar-layout.md, `hiddenNavEntries`). The page you are on, and an
-// entry with something waiting for you, still shows.
+// entry with something waiting for you, still shows. "Remove from sidebar"
+// on an entry hides it at once, while the change saves.
+import { useRef, useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { SIDEBAR_NAV_ENTRIES, type SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
+import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
 import { APPS_WORKSPACE_ITEM, navItemKey, type WorkspaceConfigTarget } from "./workspace-nav-data";
 
@@ -50,5 +55,82 @@ export function hiddenNavEntries(hidden: readonly string[]): {
 export function useHiddenNavEntries(workspaceId: string) {
   // The last known choice draws at once on a reload (see useSidebarLayout).
   const { options } = useSidebarLayout(workspaceId);
-  return hiddenNavEntries(options?.hiddenNavEntries ?? []);
+  const saving = useSyncExternalStore(
+    subscribe,
+    () => savingHidden.get(workspaceId) ?? null,
+    () => null,
+  );
+  return hiddenNavEntries(saving ?? options?.hiddenNavEntries ?? []);
+}
+
+/** The hidden entries a removal is saving, per workspace, shown until it's saved. */
+const savingHidden = new Map<string, readonly string[]>();
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function setSaving(workspaceId: string, hidden: readonly string[] | null) {
+  if (hidden) savingHidden.set(workspaceId, hidden);
+  else savingHidden.delete(workspaceId);
+  for (const listener of listeners) listener();
+}
+
+/** Whether a rail entry can be removed from the sidebar (hidden): not "New session". */
+export function removableNavEntry(key: string): key is SidebarNavEntry {
+  return (SIDEBAR_NAV_ENTRIES as readonly string[]).includes(key);
+}
+
+/**
+ * Remove a built-in entry from this person's sidebar: it hides at once and
+ * comes back with Undo, from Customize, or if the change can't be saved.
+ * Undefined for callers without a sidebar of their own.
+ */
+export function useRemoveNavEntry(
+  workspaceId: string,
+): ((entry: SidebarNavEntry, label: string) => void) | undefined {
+  const { layout, options, update } = useSidebarLayout(workspaceId);
+  // The hidden entries as they are now, for an Undo clicked later.
+  const latest = useRef<readonly string[]>([]);
+  latest.current = options?.hiddenNavEntries ?? [];
+  if (layout?.personal.available !== true) return undefined;
+  const failed = (error: unknown) =>
+    toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
+  /** Save `next` as the person's hidden entries, showing it at once. */
+  const save = (next: readonly string[] | null, shown: readonly string[]) => {
+    setSaving(workspaceId, shown);
+    return update({
+      scope: "personal",
+      changes: [{ op: "options", hiddenNavEntries: next as SidebarNavEntry[] | null }],
+    }).finally(() => {
+      if (savingHidden.get(workspaceId) === shown) setSaving(workspaceId, null);
+    });
+  };
+  return (entry, label) => {
+    const before = savingHidden.get(workspaceId) ?? latest.current;
+    if (before.includes(entry)) return;
+    const next = [...before, entry];
+    // Undo shows just this entry again; with nothing else changed since, it
+    // puts back the person's own choice, or none (the default's).
+    const own = layout.personal.options?.hiddenNavEntries ?? null;
+    void save(next, next)
+      .then(() =>
+        toast(`Removed ${label} from your sidebar`, {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              const now = savingHidden.get(workspaceId) ?? latest.current;
+              const restored = now.filter((hidden) => hidden !== entry);
+              const unchanged =
+                restored.length === before.length &&
+                restored.every((hidden, index) => hidden === before[index]);
+              void save(unchanged ? own : restored, restored).catch(failed);
+            },
+          },
+        }),
+      )
+      .catch(failed);
+  };
 }

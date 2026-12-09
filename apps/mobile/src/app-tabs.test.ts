@@ -4,7 +4,6 @@ import {
   tabBarBottomGap,
   tabBarHeight,
   tabBadge,
-  tabForPath,
   tabNavigation,
   visibleAppTabs,
   TAB_BAR_HEIGHT,
@@ -13,17 +12,6 @@ import {
 
 test("the bar has Chats, Artifacts, Meetings and Inbox, in that order", () => {
   expect(APP_TABS.map((entry) => entry.label)).toEqual(["Chats", "Artifacts", "Meetings", "Inbox"]);
-});
-
-test("each place is found from its screen path", () => {
-  expect(tabForPath("/")).toBe("chats");
-  expect(tabForPath("/artifacts")).toBe("artifacts");
-  expect(tabForPath("/meetings/")).toBe("meetings");
-  expect(tabForPath("/inbox")).toBe("inbox");
-  // Automations opens from the chats menu, not the bar.
-  expect(tabForPath("/automations")).toBeNull();
-  expect(tabForPath("/artifact/abc")).toBeNull();
-  expect(tabForPath("/session/1")).toBeNull();
 });
 
 test("switching places never grows the stack", () => {

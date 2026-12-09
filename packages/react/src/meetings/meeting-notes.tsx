@@ -13,7 +13,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ComponentProps } from
 import { BotIcon, CheckIcon, CopyIcon, LoaderCircleIcon, PencilIcon } from "lucide-react";
 import { toast } from "sonner";
 import { userErrorText } from "../ui/api-error";
-import type { RecordingNote } from "@opengeni/contracts";
+import type { RecordingNote, RecordingNotesSummary } from "@opengeni/contracts";
 import { OpenGeniApiError } from "@opengeni/sdk";
 import { Markdown } from "../components/markdown";
 import {
@@ -38,6 +38,117 @@ import {
 
 /** How long typing pauses before the notepad saves. */
 export const NOTEPAD_SAVE_DELAY_MS = 800;
+
+/**
+ * How long after a transcript is ready its notes chat may take to appear.
+ * The chat starts right after the transcript; until it shows, the notes read
+ * as being written, and after this they read as not started.
+ */
+export const NOTES_CHAT_START_GRACE_MS = 90_000;
+/** A notes chat still writing after this says it is taking longer than usual. */
+export const NOTES_SLOW_AFTER_MS = 10 * 60_000;
+
+/**
+ * Where a meeting's notes are while it has none, for the Summary tab:
+ * - `after_transcript`: they are written automatically once the transcript is ready.
+ * - `writing`: the notes chat is writing them (its session, once it shows).
+ * - `failed`: the notes chat stopped with an error.
+ * - `nothing_written`: the notes chat finished without saving notes.
+ * - `none`: nothing writes them; a person can.
+ */
+export type MeetingNotesProgress =
+  | { kind: "after_transcript" }
+  | { kind: "writing"; sessionId: string | null; slow: boolean }
+  | { kind: "failed"; sessionId: string }
+  | { kind: "nothing_written"; sessionId: string }
+  | { kind: "none" };
+
+/** Where the transcript the notes are written from is: see `meetingNotesProgress`. */
+export type MeetingNotesTranscript = "pending" | "ready" | "none";
+
+/**
+ * The summary's notes chat for the shown transcript: null when none started,
+ * or when the newest one started for an earlier transcript.
+ */
+function currentNotesChat(
+  summary: RecordingNotesSummary | null,
+  transcriptReadyAt: string | null,
+): RecordingNotesSummary["chat"] {
+  const chat = summary?.chat ?? null;
+  if (!chat) return null;
+  const readyAt = transcriptReadyAt ? Date.parse(transcriptReadyAt) : Number.NaN;
+  return Number.isNaN(readyAt) || Date.parse(chat.startedAt) >= readyAt - 60_000 ? chat : null;
+}
+
+/** Notes are on their way: written once the transcript is ready, or being written now. */
+export function meetingNotesComing(input: {
+  transcript: MeetingNotesTranscript;
+  transcriptReadyAt: string | null;
+  summary: RecordingNotesSummary | null;
+}): boolean {
+  if (!input.summary) return false;
+  if (input.transcript === "pending") return input.summary.automatic;
+  return (
+    input.transcript === "ready" &&
+    currentNotesChat(input.summary, input.transcriptReadyAt)?.state === "writing"
+  );
+}
+
+/**
+ * The notes' progress from the meeting's transcript and the server's summary
+ * report. Every state ends: a chat that never shows reads as not started
+ * after a grace period, and a chat reports finished or failed when it stops.
+ */
+export function meetingNotesProgress(input: {
+  /** `pending` until a transcript is ready; `ready` once one is, with lines in it. */
+  transcript: MeetingNotesTranscript;
+  /** When the shown transcript was ready. */
+  transcriptReadyAt: string | null;
+  summary: RecordingNotesSummary | null;
+  now: number;
+}): MeetingNotesProgress {
+  const { summary } = input;
+  if (!summary) return { kind: "none" };
+  if (input.transcript === "pending") {
+    return summary.automatic ? { kind: "after_transcript" } : { kind: "none" };
+  }
+  if (input.transcript === "none") return { kind: "none" };
+  const readyAt = input.transcriptReadyAt ? Date.parse(input.transcriptReadyAt) : Number.NaN;
+  // A chat from before this transcript (one an earlier version started) isn't writing it.
+  const current = currentNotesChat(summary, input.transcriptReadyAt);
+  if (current?.state === "writing") {
+    return {
+      kind: "writing",
+      sessionId: current.sessionId,
+      slow: input.now - Date.parse(current.startedAt) > NOTES_SLOW_AFTER_MS,
+    };
+  }
+  if (current?.state === "failed") return { kind: "failed", sessionId: current.sessionId };
+  if (current?.state === "finished")
+    return { kind: "nothing_written", sessionId: current.sessionId };
+  if (
+    summary.automatic &&
+    !Number.isNaN(readyAt) &&
+    input.now - readyAt < NOTES_CHAT_START_GRACE_MS
+  ) {
+    return { kind: "writing", sessionId: null, slow: false };
+  }
+  return { kind: "none" };
+}
+
+/** When `meetingNotesProgress` next changes on its own, as time passes; null when it won't. */
+export function meetingNotesProgressChangesAt(
+  progress: MeetingNotesProgress,
+  input: { transcriptReadyAt: string | null; summary: RecordingNotesSummary | null },
+): number | null {
+  if (progress.kind !== "writing" || progress.slow) return null;
+  if (progress.sessionId === null) {
+    const readyAt = input.transcriptReadyAt ? Date.parse(input.transcriptReadyAt) : Number.NaN;
+    return Number.isNaN(readyAt) ? null : readyAt + NOTES_CHAT_START_GRACE_MS;
+  }
+  const startedAt = input.summary?.chat ? Date.parse(input.summary.chat.startedAt) : Number.NaN;
+  return Number.isNaN(startedAt) ? null : startedAt + NOTES_SLOW_AFTER_MS + 1;
+}
 
 function isNotesChanged(error: unknown): boolean {
   return (
@@ -159,6 +270,102 @@ function NotesSkeleton() {
   );
 }
 
+/** The Summary tab while the meeting has no notes but something is, or was, writing them. */
+function NotesProgressState({
+  progress,
+  onOpenChat,
+  onWrite,
+}: {
+  progress: Exclude<MeetingNotesProgress, { kind: "none" }>;
+  onOpenChat?: ((sessionId: string) => void) | undefined;
+  /** Null when only the owner may write them. */
+  onWrite: (() => void) | null;
+}) {
+  const msg = useOpenGeniText();
+  if (progress.kind === "after_transcript") {
+    return (
+      <p className="text-sm leading-5 text-fg-muted">{msg("meetings.notes.afterTranscript")}</p>
+    );
+  }
+  const sessionId = progress.sessionId;
+  if (progress.kind === "writing") {
+    return (
+      <div className="grid gap-4">
+        {/* Where "Written by an agent · Open the chat" shows once they are saved. */}
+        <div className="flex min-h-8 items-start gap-2 py-1.5 text-sm leading-5 text-fg-muted">
+          <LoaderCircleIcon
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 animate-spin motion-reduce:animate-none"
+          />
+          {/* A wrapped "Open the chat" lines up under the text, not under the spinner. */}
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span role="status">
+              {progress.slow ? msg("meetings.notes.writingSlow") : msg("meetings.notes.writing")}
+            </span>
+            {sessionId && onOpenChat ? (
+              <button
+                type="button"
+                onClick={() => onOpenChat(sessionId)}
+                className="font-medium text-fg-label underline-offset-2 hover:underline pointer-coarse:-my-3 pointer-coarse:py-3"
+              >
+                {msg("meetings.notes.openChat")}
+              </button>
+            ) : null}
+          </p>
+        </div>
+        <div aria-hidden="true" className="grid gap-2.5">
+          <Skeleton className="h-3.5 w-11/12" />
+          <Skeleton className="h-3.5 w-4/5" />
+          <Skeleton className="h-3.5 w-2/3" />
+        </div>
+      </div>
+    );
+  }
+  const openChat =
+    sessionId && onOpenChat ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        onClick={() => onOpenChat(sessionId)}
+        className="pointer-coarse:h-11"
+      >
+        {msg("meetings.notes.openChat")}
+      </Button>
+    ) : null;
+  return (
+    <div className="grid justify-items-start gap-3">
+      <div className="grid gap-1">
+        <p className="text-sm leading-5 font-medium text-fg">
+          {progress.kind === "failed"
+            ? msg("meetings.notes.couldNotWrite")
+            : msg("meetings.notes.nothingWritten")}
+        </p>
+        <p className="text-sm leading-5 text-fg-muted">
+          {progress.kind === "failed"
+            ? msg("meetings.notes.couldNotWriteDetail")
+            : msg("meetings.notes.nothingWrittenDetail")}
+        </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        {openChat}
+        {onWrite ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={openChat ? "ghost" : "outline"}
+            onClick={onWrite}
+            className="pointer-coarse:h-11"
+          >
+            <PencilIcon aria-hidden="true" />
+            {msg("meetings.notes.write")}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The Summary tab: the written notes as Markdown, who wrote them, Copy and
  * Edit. Mentions of speakers and people show as chips with current names.
@@ -168,19 +375,61 @@ export function MeetingSummary({
   onOpenChat,
   mentions,
   readOnly = false,
+  transcript = "none",
+  transcriptReadyAt = null,
 }: {
   notes: UseRecordingNotesResult;
   onOpenChat?: ((sessionId: string) => void) | undefined;
   mentions: MeetingMentionResolver | null;
   /** Shared from someone's Personal workspace: only its owner changes it. */
   readOnly?: boolean;
+  /** The transcript the notes are written from, to say where they are while there are none. */
+  transcript?: MeetingNotesTranscript | undefined;
+  /** When that transcript was ready. */
+  transcriptReadyAt?: string | null | undefined;
 }) {
   const msg = useOpenGeniText();
   const [editing, setEditing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const progress = meetingNotesProgress({
+    transcript,
+    transcriptReadyAt,
+    summary: notes.summary,
+    now,
+  });
+  const changesAt = meetingNotesProgressChangesAt(progress, {
+    transcriptReadyAt,
+    summary: notes.summary,
+  });
+  useEffect(() => {
+    if (changesAt === null) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, changesAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [changesAt]);
+  // The notes chat starts right after the transcript: look for it soon, not at the next check.
+  const refresh = notes.refresh;
+  const seenTranscript = useRef(transcript);
+  useEffect(() => {
+    const before = seenTranscript.current;
+    seenTranscript.current = transcript;
+    if (before === "ready" || transcript !== "ready") return;
+    setNow(Date.now());
+    const timers = [2_000, 6_000].map((delay) => setTimeout(() => void refresh(), delay));
+    return () => timers.forEach(clearTimeout);
+  }, [transcript, refresh]);
   // A reload (such as after the window was hidden) never replaces an edit.
   if (notes.loading && !notes.notes && !editing) return <NotesSkeleton />;
   const note = notes.notes;
   const hasBody = Boolean(note?.body.trim());
+  if (!hasBody && !editing && progress.kind !== "none") {
+    return (
+      <NotesProgressState
+        progress={progress}
+        onOpenChat={onOpenChat}
+        onWrite={readOnly ? null : () => setEditing(true)}
+      />
+    );
+  }
   return (
     <div className="grid gap-4">
       {note && hasBody && !editing ? (

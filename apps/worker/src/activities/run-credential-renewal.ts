@@ -16,7 +16,8 @@ type RenewalTimer = unknown;
 
 export type RunCredentialRenewalOptions = {
   initialExpiresAt: Date | null;
-  resolve: () => Promise<NormalizedRunCredentialMaterial | null>;
+  /** `scheduled`: a timer renewal, not an explicit refreshNow(). */
+  resolve: (context: { scheduled: boolean }) => Promise<NormalizedRunCredentialMaterial | null>;
   write: (material: NormalizedRunCredentialMaterial | null) => Promise<void>;
   now?: () => number;
   schedule?: (callback: () => void, delayMs: number) => RenewalTimer;
@@ -31,6 +32,10 @@ export type RunCredentialRenewalOptions = {
 export function runCredentialRenewalExpiry(
   material: NormalizedRunCredentialMaterial | null,
 ): Date | null {
+  // A resolver that schedules its own renewal wakes the loop at renewAt.
+  if (material?.renewAt) {
+    return new Date(material.renewAt.getTime() + RUN_CREDENTIAL_EXPIRY_LEAD_MS);
+  }
   const expiries = [
     ...(material?.expiresAt ? [material.expiresAt.getTime()] : []),
     ...(material?.mcp ?? []).flatMap((entry) =>

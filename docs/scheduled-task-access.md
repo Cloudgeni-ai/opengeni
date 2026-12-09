@@ -502,6 +502,43 @@ cost, to a fraction. Operators tune or disable it with
 `OPENGENI_SCHEDULED_TASK_START_SPACING_MS` and
 `OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` ([`deployment.md`](deployment.md)).
 
+## Missed and repeated fires
+
+Temporal starts every fire a schedule missed within its 24-hour catch-up
+window as soon as it can again, and it matches a calendar schedule's local
+time literally: twice on the night the clocks go back, never on the night they
+go forward. Clock schedules (interval and calendar) handle both:
+
+- **One catch-up run after downtime.** Before a fire runs it claims its task's
+  row in `scheduled_task_fire_state` (one row per task, FORCE RLS, holding only
+  times). A fire processed once the schedule's next fire was already due (an
+  interval schedule's `everySeconds` later; a calendar schedule's local time
+  on its next day, in its own time zone, where a day can be 22 to 26 hours
+  long) runs as the catch-up run and records when it ran. A fire whose
+  time is not after the last fire that ran, or not after a catch-up run
+  started, is merged into it and completes without a run. Six hours down on an
+  hourly schedule therefore gives one run, under every overlap policy and in
+  whatever order Temporal starts the missed fires; the next fire on time runs
+  as usual. A retry of the fire that ran runs again.
+- **Once when the clocks go back.** A calendar fire records its local time to
+  the minute; a second fire at the same local minute (02:30 occurring twice)
+  is merged into the first.
+- **At the next valid minute when the clocks go forward.** The API writes each
+  calendar schedule's Temporal spec with an extra fire for each coming day its
+  local time is skipped, at the first minute after the skip (02:30 in
+  Europe/Oslo runs at 03:00 on the last Sunday of March), three years ahead,
+  only on days the schedule runs. It records when it wrote the spec; a
+  calendar fire whose spec is a year old, or was written by a release without
+  these fires, queues a schedule reconciliation so the API writes it again.
+
+The nominal time is the one Temporal appends to the fire's workflow id. Fires
+of other producers (event, manual and retry runs) do not claim. A merged fire
+is logged as `scheduled task fire merged`.
+
+Rolling: migration `1894_scheduled_task_fire_state` adds the table, which the
+previous release never reads; it runs every fire as before. Existing schedules
+get their spring-forward fires on their next fire after the upgrade.
+
 ## Runs waiting on a person
 
 A chat that a scheduled task or event trigger starts is unattended by default

@@ -1,6 +1,7 @@
 import {
   AgentInstructionSaveRequest,
   WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS,
+  PERSONAL_INSTRUCTIONS_MAX_CHARS,
   WorkspaceInstructionPolicyTarget,
   KnowledgeSearchToolRequest,
   KnowledgeSavePreparationRequest,
@@ -44,8 +45,26 @@ import {
   KnowledgeEntryIdRequiredError,
   KnowledgeEntryIdTakenError,
 } from "@opengeni/db";
+import {
+  getPersonalInstructionForAgent,
+  PERSONAL_WORKSPACE_POLICY_TARGET,
+  PersonalInstructionToolError,
+  personalTargetIsWorkspacePolicy,
+  savePersonalInstructionForAgent,
+} from "./personal-instructions-tool";
+
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+
+/** instruction_policy_get/save: a workspace policy target, or the person's own instructions. */
+const InstructionToolTarget = z.union([
+  z
+    .literal("personal")
+    .describe(
+      "The personal instructions of the person you work for: only they edit them, and they apply only to the chats they start and the agents those start.",
+    ),
+  WorkspaceInstructionPolicyTarget,
+]);
 
 const TELL_PERSON =
   "Tell the person in your reply that it was not saved, why, and what would make it work; your other work can continue.";
@@ -128,7 +147,10 @@ export function registerKnowledgeEntryTools(
 ) {
   if (grant.principalKind !== "agent_attempt") return;
   async function run(
-    fn: (context: KnowledgeContext) => Promise<unknown>,
+    fn: (
+      context: KnowledgeContext,
+      attempt: { initiatingHumanSubjectId: string | null },
+    ) => Promise<unknown>,
     surface: "knowledge" | "instruction" = "knowledge",
     mode: "read" | "write" = "read",
   ) {
@@ -150,10 +172,24 @@ export function registerKnowledgeEntryTools(
           subjectId: attempt.subjectId,
           initiatingHumanSubjectId: attempt.initiatingHumanSubjectId,
         },
-        () => fn(context),
+        () => fn(context, { initiatingHumanSubjectId: attempt.initiatingHumanSubjectId ?? null }),
       );
       return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     } catch (error) {
+      if (error instanceof PersonalInstructionToolError) {
+        const result = {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ error: { code: error.code, message: error.message } }),
+            },
+          ],
+        };
+        return error.code === "personal_instructions_off"
+          ? withLearningRefusalMeta(result, { destination: "instruction", reason: "learning_off" })
+          : result;
+      }
       if (
         error instanceof KnowledgeEntryIdTakenError ||
         error instanceof KnowledgeEntryIdRequiredError ||
@@ -487,7 +523,7 @@ export function registerKnowledgeEntryTools(
     "knowledge_save",
     {
       description:
-        "Retain retrieval-only facts, decisions, requirements, incidents or notes, or deliberately selected reference sources, not a behavioral preference or instruction for future sessions. Use instruction_policy_save for short always-on workspace rules and skill_save for applicable procedures and behavioral preferences; do not store them here as facts such as 'the user prefers concise replies', even if those destinations are unavailable or require review. First use knowledge_prepare_save when available (otherwise search published and needs_review Knowledge and browse collections). Skip unchanged duplicates; improve an existing entry when the subject is the same. Do not save routine approvals, acknowledgments, temporary instructions, screenshots or OCR merely because they occurred. State the reusable finding with enough context for a future task, preserve uncertainty and evidence, and place it in the relevant existing collections. Do this autonomously when useful for future work. Choose kind by content: source for retained original text; fact for a specific claim (the label is not verification); decision for a choice made and its reasoning; requirement for a need or constraint; incident for a problem with cause, fix and outcome when known; note for other useful context. Choose the closest kind without asking the user to classify it. A group is a collection about a customer, product, system or subject, not a finding type. Search published and needs_review views for an existing entry and relevant group before creating one, use groupIds to link entries across sources, and reuse an entry in multiple groups instead of copying it. Nest collections by setting a group entry's groupIds to its parent collections; keep the hierarchy shallow and useful, and never create circular membership. To create, omit entryId and pass expectedVersion 0; the returned entryId identifies the new entry. To correct or reorganize, pass an existing entryId and its current version. Source text and selected facts are independent entries, not mandatory duplicate stages. Evidence pins another entry's exact revision. When a user supplies or confirms a fact, retain the actual message with knowledge_retain_message and cite the returned revision; do not leave its provenance only in prose. Preserve existing evidence and relationships on corrections unless they are specifically no longer applicable; a contradictory original remains useful evidence of what changed. Use the same operationId only for an exact retry. Agent learning decides publication: published is available immediately; pending is saved for review and your task continues without an approval prompt. A new entry saves where this chat learns: personal in a private chat, workspace in a shared chat. Do not turn Knowledge into instructions or Skills.",
+        "Retain retrieval-only facts, decisions, requirements, incidents or notes, or deliberately selected reference sources, not a behavioral preference or instruction for future sessions. Use instruction_policy_save for short always-on workspace rules and the person's own lasting preferences, and skill_save for applicable procedures; do not store them here as facts such as 'the user prefers concise replies', even if those destinations are unavailable or require review. First use knowledge_prepare_save when available (otherwise search published and needs_review Knowledge and browse collections). Skip unchanged duplicates; improve an existing entry when the subject is the same. Do not save routine approvals, acknowledgments, temporary instructions, screenshots or OCR merely because they occurred. State the reusable finding with enough context for a future task, preserve uncertainty and evidence, and place it in the relevant existing collections. Do this autonomously when useful for future work. Choose kind by content: source for retained original text; fact for a specific claim (the label is not verification); decision for a choice made and its reasoning; requirement for a need or constraint; incident for a problem with cause, fix and outcome when known; note for other useful context. Choose the closest kind without asking the user to classify it. A group is a collection about a customer, product, system or subject, not a finding type. Search published and needs_review views for an existing entry and relevant group before creating one, use groupIds to link entries across sources, and reuse an entry in multiple groups instead of copying it. Nest collections by setting a group entry's groupIds to its parent collections; keep the hierarchy shallow and useful, and never create circular membership. To create, omit entryId and pass expectedVersion 0; the returned entryId identifies the new entry. To correct or reorganize, pass an existing entryId and its current version. Source text and selected facts are independent entries, not mandatory duplicate stages. Evidence pins another entry's exact revision. When a user supplies or confirms a fact, retain the actual message with knowledge_retain_message and cite the returned revision; do not leave its provenance only in prose. Preserve existing evidence and relationships on corrections unless they are specifically no longer applicable; a contradictory original remains useful evidence of what changed. Use the same operationId only for an exact retry. Agent learning decides publication: published is available immediately; pending is saved for review and your task continues without an approval prompt. A new entry saves where this chat learns: personal in a private chat, workspace in a shared chat. Do not turn Knowledge into instructions or Skills.",
       inputSchema: {
         ...KnowledgeEntrySaveRequest.omit({ scope: true }).shape,
         scope: z
@@ -537,25 +573,54 @@ export function registerKnowledgeEntryTools(
     "instruction_policy_get",
     {
       description:
-        "Read the current standing instruction and exact baseline for one target before every change. Preserve unrelated rules exactly. Reading remains available when agent authoring is Off.",
-      inputSchema: { target: WorkspaceInstructionPolicyTarget },
+        'Read the current standing instruction and exact baseline for one target before every change: a workspace policy, or "personal" for the instructions of the person you work for. Preserve unrelated rules exactly. Reading remains available when agent authoring is Off.',
+      inputSchema: { target: InstructionToolTarget },
     },
-    (input) => run((context) => getAgentInstruction(deps.db, context, input.target), "instruction"),
+    (input) =>
+      run(async (context, attempt) => {
+        if (input.target !== "personal") return getAgentInstruction(deps.db, context, input.target);
+        const person = {
+          accountId: context.accountId,
+          workspaceId: context.workspaceId,
+          subjectId: attempt.initiatingHumanSubjectId,
+        };
+        return (await personalTargetIsWorkspacePolicy(deps.db, person))
+          ? getAgentInstruction(deps.db, context, PERSONAL_WORKSPACE_POLICY_TARGET)
+          : getPersonalInstructionForAgent(deps.db, person);
+      }, "instruction"),
   );
   server.registerTool(
     "instruction_policy_save",
     {
-      description: `Change a concise standing workspace instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked', within the intended workspace scope; active instructions enter applicable prompts without Knowledge retrieval. Read the current policy first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual workspace-instruction editor for a whole-policy rewrite. Each supplied text and the resulting instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor. Facts and incidents belong in knowledge_save and reusable procedures or context-specific preferences in skill_save. An instruction applies to everyone in the workspace, also when saved from a private chat; keep a rule meant only for the person in their personal Skill. Review first saves an inactive revision and returns pending; continue the task without an approval question. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
-      inputSchema: AgentInstructionSaveRequest.shape,
+      description: `Change a concise standing instruction through this task's Agent learning policy. Use for short always-on behavior such as 'Keep replies concise; expand when asked'; active instructions enter applicable prompts without Knowledge retrieval. A workspace target applies to everyone in the workspace, also when saved from a private chat. A lasting preference of the person you work for ('write me shorter') goes to target "personal": only they edit it, it applies to their own chats and the agents those start, and a workspace rule wins over it. Read the current instruction first and submit its exact baseline. Use editMode=append by default for a new rule; it preserves the current content and adds one blank-line separator. Use edit with a localized oldText that occurs exactly once and newText to update or remove only that passage. Agents cannot replace the complete instruction; direct the user to the manual editor for a whole rewrite. Each supplied text and the resulting workspace instruction are limited to ${WORKSPACE_INSTRUCTION_POLICY_CONTENT_MAX_CHARS} characters, the same limit as the human editor; personal instructions to ${PERSONAL_INSTRUCTIONS_MAX_CHARS}. Facts and incidents belong in knowledge_save and reusable procedures in skill_save. Review first saves the change as pending; continue the task without an approval question. A personal change shows the person an Undo or Apply card in chat. Report the actual receipt; Knowledge is not a workaround for Off, pending review, unavailable scope or size limits.`,
+      inputSchema: { ...AgentInstructionSaveRequest.shape, target: InstructionToolTarget },
     },
     (input) =>
-      run((context) => saveAgentInstruction(deps.db, context, input), "instruction", "write"),
+      run(
+        async (context, attempt) => {
+          if (input.target !== "personal")
+            return saveAgentInstruction(deps.db, context, { ...input, target: input.target });
+          const person = {
+            accountId: context.accountId,
+            workspaceId: context.workspaceId,
+            subjectId: attempt.initiatingHumanSubjectId,
+          };
+          return (await personalTargetIsWorkspacePolicy(deps.db, person))
+            ? saveAgentInstruction(deps.db, context, {
+                ...input,
+                target: PERSONAL_WORKSPACE_POLICY_TARGET,
+              })
+            : savePersonalInstructionForAgent(deps.db, context, person, input);
+        },
+        "instruction",
+        "write",
+      ),
   );
   server.registerTool(
     "task_note_promote_knowledge",
     {
       description:
-        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on workspace rules or skill_save for applicable procedures and preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
+        "Retain one active task note as durable Knowledge with its exact text and origin, only for retrieval-only information. Do not promote behavior rules or preferences to Knowledge; use instruction_policy_save for short always-on rules (workspace, or the person's own lasting preferences) or skill_save for procedures and context-specific preferences, under their own scope and learning policy. Omit entryId; the returned entryId identifies the new entry. The note stays temporary and unchanged; this creates one Knowledge entry in this task's scope, governed by the same learning policy. Pending review never pauses the task. Use knowledge_save for a selected or rewritten finding instead.",
       inputSchema: KnowledgeTaskNotePromotionRequest.shape,
     },
     (input) =>

@@ -132,6 +132,8 @@ export type SessionChromeProps = {
    */
   wait?: SessionChromeWait | null | undefined;
   queue: UseTurnQueueResult;
+  /** Disallow editing, removing, or reordering queued prompts without disabling Steer. */
+  queueReadOnly?: boolean | undefined;
   /** Open and focus an existing queued prompt without changing its delivery. */
   queueFocusTarget?: { turnId: string; requestId: number } | undefined;
   /** Needed for queue edit → composer checkout. Omit with `readOnly`. */
@@ -200,6 +202,9 @@ const GOAL_PAUSED_REASON_SUFFIX = (t: OpenGeniText): Record<string, string> => (
   limits: t("sessionChrome.pausedReasonLimits"),
   model_unavailable: t("sessionChrome.pausedReasonModel"),
   model_policy: t("sessionChrome.pausedReasonPolicy"),
+  model_plan: t("sessionChrome.pausedReasonPlan"),
+  continuation_failed: t("sessionChrome.pausedReasonFailed"),
+  continuation_failure_limit: t("sessionChrome.pausedReasonFailures"),
   credits: t("sessionChrome.pausedReasonCredits"),
   budget: t("sessionChrome.pausedReasonBudget"),
   usage_limit: t("sessionChrome.usageLimit"),
@@ -216,6 +221,9 @@ const GOAL_PAUSED_REASON_EXPLANATION = (t: OpenGeniText): Record<string, string>
   limits: t("sessionChrome.pausedByAnAdmissionLimit"),
   model_unavailable: t("sessionChrome.theSelectedModelIsUnavailable"),
   model_policy: t("sessionChrome.theSelectedModelIsBlocked"),
+  model_plan: t("sessionChrome.noConnectedPlanIncludesThisGoalModel"),
+  continuation_failed: t("sessionChrome.pausedAfterAFailedTurn"),
+  continuation_failure_limit: t("sessionChrome.pausedAfterRepeatedFailures"),
   credits: t("sessionChrome.insufficientOpengeniCreditsAddCredits"),
   budget: t("sessionChrome.monthlyModelSpendingLimitReached"),
   usage_limit: t("sessionChrome.monthlyAgentRunLimitReached"),
@@ -546,10 +554,18 @@ export function sessionChromeGoalPillState(
   goalStatus: "active" | "paused" | "completed",
   continuation: SessionGoal["continuation"] | null | undefined,
   sessionStatus?: SessionStatus,
+  pausedReason?: string | null,
 ): GoalPillState {
   if (goalStatus === "completed") return "completed";
+  // A goal a failed continuation paused, in a chat that failure stopped,
+  // continues through the chat (a message or Continue), not goal Resume.
+  if (
+    sessionStatus === "failed" &&
+    (goalStatus === "active" || pausedReason === "continuation_failed")
+  ) {
+    return "session_failed";
+  }
   if (goalStatus === "paused") return "paused";
-  if (sessionStatus === "failed") return "session_failed";
   if (!continuation) return "invariant_broken";
   if (continuation.state === "running") {
     return continuation.reason === "goal_turn_running"
@@ -672,6 +688,7 @@ function SessionChromeView({
   sessionStatus,
   wait,
   queue,
+  queueReadOnly = false,
   queueFocusTarget,
   composer,
   onComposerFocus,
@@ -730,9 +747,11 @@ function SessionChromeView({
     stoppingKind === "current"
       ? t("sessionChrome.currentWorkStopping")
       : t("sessionChrome.previousWorkStopping");
-  const canMutateQueue = !readOnly && composer !== undefined;
+  const canControlQueue = !readOnly && composer !== undefined;
+  const canMutateQueue = canControlQueue && !queueReadOnly;
+  const canEditQueue = canMutateQueue && composer?.draftPersistence !== "local";
   // One Send: nothing to choose, so waiting messages offer no Steer.
-  const canSteerQueued = canMutateQueue && composer?.singleSend !== true;
+  const canSteerQueued = canControlQueue && composer?.singleSend !== true;
   const steerAll = useSteerAllQueued({
     messages: composer?.optimisticMessages,
     optimisticQueued,
@@ -746,7 +765,12 @@ function SessionChromeView({
 
   const elapsed = useLiveElapsed(record?.createdAt, Boolean(record));
   const goalState = record
-    ? sessionChromeGoalPillState(record.status, record.continuation, sessionStatus)
+    ? sessionChromeGoalPillState(
+        record.status,
+        record.continuation,
+        sessionStatus,
+        record.pausedReason,
+      )
     : null;
   const waitNow = useWaitClock(wait?.deadlineAt);
   const waitReason = wait?.reason;
@@ -1049,10 +1073,10 @@ function SessionChromeView({
 
   useEffect(() => {
     if (active !== "queue" || !replaceDraftFor) return;
-    if (!queuedTurns.some((turn) => turn.id === replaceDraftFor)) {
+    if (!canEditQueue || !queuedTurns.some((turn) => turn.id === replaceDraftFor)) {
       setReplaceDraftFor(null);
     }
-  }, [active, queuedTurns, replaceDraftFor]);
+  }, [active, canEditQueue, queuedTurns, replaceDraftFor]);
 
   useEffect(() => {
     const rail = railRef.current;
@@ -1143,13 +1167,13 @@ function SessionChromeView({
         onRetryOptimistic={composer?.retryOptimisticMessage}
         onRestoreOptimistic={composer?.restoreOptimisticMessage}
         onRemoveOptimistic={composer?.removeOptimisticMessage}
-        readOnly={!canMutateQueue}
+        readOnly={!canControlQueue}
         mutationFor={queue.mutationFor}
-        upRecallTurnId={queuedRecall?.turnId ?? null}
-        replaceDraftFor={replaceDraftFor}
+        upRecallTurnId={canEditQueue ? (queuedRecall?.turnId ?? null) : null}
+        replaceDraftFor={canEditQueue ? replaceDraftFor : null}
         onCancelReplace={() => setReplaceDraftFor(null)}
         onConfirmReplace={
-          canMutateQueue && composer && replaceDraftFor
+          canEditQueue && composer && replaceDraftFor
             ? () => {
                 const turnId = replaceDraftFor;
                 setReplaceDraftFor(null);
@@ -1167,7 +1191,7 @@ function SessionChromeView({
             : undefined
         }
         onEdit={
-          canMutateQueue && composer
+          canEditQueue && composer
             ? (turn) => {
                 requestQueueDraftEdit(
                   composer,
@@ -2139,7 +2163,10 @@ function GoalPanel({
   const formatError = useErrorMessage();
   const record = goal.goal;
   if (!record) return null;
-  const canToggle = !readOnly && (record.status === "active" || record.status === "paused");
+  const canToggle =
+    !readOnly &&
+    state !== "session_failed" &&
+    (record.status === "active" || record.status === "paused");
   const explanation = sessionChromeGoalPillExplanation(t, state, record);
 
   return (

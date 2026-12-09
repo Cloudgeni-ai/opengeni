@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
   OPENGENI_BROWSER_EXTENSION_URL,
   CUA_DESKTOP_TOOLS,
   cuaDesktopToolVariants,
@@ -3088,7 +3089,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "observe"],
     title: "Observe app or window",
     description:
-      "Read one ComputerSession app/window/screen target, causal generation, semantic accessibility tree, focus, frame identity, and a bounded current screenshot without taking control. capturedFrame gives the screenshot's exact pixel dimensions; use those pixels for pointer coordinates, not the target's native bounds or an image-preview size. An app target may return only its accessibility tree; observe one of its windows or the screen for pixels.",
+      "Read one ComputerSession app/window/screen target, causal generation, semantic accessibility tree, focus, frame identity, and a bounded current screenshot without taking control. capturedFrame gives the screenshot's exact pixel dimensions; use those pixels for pointer coordinates, not the target's native bounds or an image-preview size. An app target may return only its accessibility tree; observe one of its windows or the screen for pixels. In Code Mode, computer.targets.use(targetId).screenshot({saveTo}) or the shell client's --save-image <path> writes the screenshot to a file.",
     input: ComputerObserveInput,
     output: ComputerObserveOutput,
     readOnly: true,
@@ -3102,7 +3103,8 @@ export function createInteractionAttemptToolDefinitions(
           : undefined;
       if (context.caller.kind === "model") rememberComputerReading(output);
       const shown = (base && computerObservationDiff(base, output)) || output;
-      return output.capturedFrame
+      // A window without a frame carries why beside this text.
+      return output.capturedFrame || output.target.kind !== "app"
         ? computerObservationText(shown)
         : `${computerObservationText(shown)}\nNo screenshot of an app target; observe one of its windows or the screen for pixels.`;
     },
@@ -3139,6 +3141,14 @@ export function createInteractionAttemptToolDefinitions(
           const { frame, error } = await capture;
           if (frame === null) {
             if (observation.target.kind === "app") return observation;
+            // The elements were read and only the picture was refused, for a
+            // reason the API states (a sheet sticking out past its window,
+            // say): the elements are still worth returning, with why there is
+            // no screenshot. An outage or an unknown outcome still fails.
+            if (error instanceof OpenGeniApiError && !error.outcomeUnknown && error.status < 500)
+              return new InteractionExecutionResult(observation, [
+                { type: "text", text: `No screenshot: ${apiErrorReason(error)}` },
+              ]);
             throw error;
           }
           if (observation.target.targetGeneration !== frame.targetGeneration) {
@@ -3212,7 +3222,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "act"],
     title: "Act in app or window",
     description:
-      "Perform one action in an exact ComputerSession target. Prefer semantic actions from computer_observe: on macOS they can invoke controls and set values without foregrounding the app. Pointer, keyboard, target focus, screen actions, and clipboard paste use the physical graphical seat and may change the user's foreground app; use them only when foreground control is explicitly intended. For pointer actions, set action.frameId from the observed frame and use coordinates in the returned screenshot's pixels; do not scale them to target.bounds. A pixel frame fence applies only to pointer actions; semantic actions use the observation fence even if a frame ID is supplied. Supplying the target generation and relevant action fence preserves the exact observation without refreshing it. Omit fences to use a fresh observation automatically. Keyboard type, set_value and clipboard write text may contain {{secret:…}} references, typed at dispatch and never shown to you. When you already know several steps in the same target, such as pressing a run of buttons or filling known fields, send them in one call with action={type:'batch',actions:[...]} (semantic and keyboard actions): they run in order, stop at the first failure, and return the target's state after the last one. A later action may name, by role and name instead of ref (\"button:Save\"), an element that an earlier one brings up, such as the next page or a form that is still loading; on macOS and in Linux sandboxes it waits up to 10 seconds for it to appear and enable. set_value true or false on a checkbox or switch leaves it in that state and presses it only when needed, so a batch can set one without reading it first. So when you repeat a procedure for many records, do each record in one batch; once one record has worked, you can instead loop over the rest in one Code Mode program that sends the same batches with interaction.computer.act and stops at the first one that does not complete. Pause for new state only when the next step depends on what you will see. Returns the durable causal receipt.",
+      "Perform one action in an exact ComputerSession target. Prefer semantic actions from computer_observe: on macOS they can invoke controls and set values without foregrounding the app. Pointer, keyboard, target focus, screen actions, and clipboard paste use the physical graphical seat and may change the user's foreground app; use them only when foreground control is explicitly intended. For pointer actions, set action.frameId from the observed frame and use coordinates in the returned screenshot's pixels; do not scale them to target.bounds. A pixel frame fence applies only to pointer actions; semantic actions use the observation fence even if a frame ID is supplied. Supplying the target generation and relevant action fence preserves the exact observation without refreshing it. Omit fences to use a fresh observation automatically. Keyboard type, set_value and clipboard write text may contain {{secret:…}} references, typed at dispatch and never shown to you. When you already know several steps in the same target, such as pressing a run of buttons or filling known fields, send them in one call with action={type:'batch',actions:[...]} (semantic and keyboard actions): they run in order, stop at the first failure, and return the target's state after the last one. A later action may name, by role and name instead of ref (\"button:Save\"), an element that an earlier one brings up, such as the next page or a form that is still loading; on macOS and in Linux sandboxes it waits up to 10 seconds for it to appear and enable. set_value true or false on a checkbox or switch leaves it in that state and presses it only when needed, so a batch can set one without reading it first. So when you repeat a procedure for many records, do each record in one batch; once one record has worked, you can instead loop over the rest in one Code Mode program that sends the same batches with interaction.computer.act and stops at the first one that does not complete. Pause for new state only when the next step depends on what you will see. A device simulator or emulator window (an iOS Simulator device, an Android emulator) takes pointer, scroll and keyboard input unreliably, even when the action completes; drive such a device with its own tools (simctl or idb, adb) when they are available, and use computer_observe on its window to see it. Returns the durable causal receipt.",
     input: ComputerActInput,
     output: ComputerActOutput,
     readOnly: false,
@@ -4654,23 +4664,29 @@ async function openBrowser(
   // opened tab's observation, which replaces the two reads below.
   let initialView: Awaited<ReturnType<InteractionTransport["createBrowserSession"]>>["initialView"];
   let profileChoice: AttachedProfileChoice | undefined;
+  // Continue in the same Chrome profile as a session there that ended when
+  // that Chrome reconnected: reuse this chat's live session there, or open
+  // one, exactly as an open of that profile would.
+  const continueReconnected = async (
+    ended: z.infer<typeof BrowserSession> & {
+      placement: { kind: "attached_device"; deviceId: string };
+    },
+  ) => {
+    reattached.from = ended.id;
+    const { browserSessionId: _ended, ...rest } = value;
+    return await openBrowser(
+      transport,
+      workspaceId,
+      sourceSessionId,
+      { ...rest, placement: { kind: "attached_device", deviceId: ended.placement.deviceId } },
+      context,
+      extensionUrl,
+      chatMove,
+    );
+  };
   if (value.browserSessionId) {
     session = await transport.getBrowserSession(workspaceId, value.browserSessionId);
-    if (isReconnectedAttachedBrowser(session)) {
-      // Continue in the same Chrome profile: reuse this chat's live session
-      // there, or open one, exactly as an open of that profile would.
-      reattached.from = session.id;
-      const { browserSessionId: _ended, ...rest } = value;
-      return await openBrowser(
-        transport,
-        workspaceId,
-        sourceSessionId,
-        { ...rest, placement: { kind: "attached_device", deviceId: session.placement.deviceId } },
-        context,
-        extensionUrl,
-        chatMove,
-      );
-    }
+    if (isReconnectedAttachedBrowser(session)) return await continueReconnected(session);
     if (value.storageMode && browserSessionStorageMode(session) !== value.storageMode)
       throw new Error("existing BrowserSession storage mode does not match request");
   } else {
@@ -4870,6 +4886,18 @@ async function openBrowser(
     targets =
       initialView?.targets ?? (await transport.listBrowserTargets(workspaceId, session.id)).targets;
   } catch (error) {
+    // A session in the person's Chrome can still read as active after that
+    // Chrome reconnected: the server ends it only when it is next used, and
+    // this read is that use. Read it again, and continue in the same profile
+    // as for a session that had already ended.
+    if (
+      session.placement.kind === "attached_device" &&
+      error instanceof OpenGeniApiError &&
+      error.status === 409
+    ) {
+      const now = await transport.getBrowserSession(workspaceId, session.id).catch(() => null);
+      if (now && isReconnectedAttachedBrowser(now)) return await continueReconnected(now);
+    }
     const replacement = await replaceUncontinuable(error);
     if (replacement) return replacement;
     throw error;
@@ -4994,8 +5022,8 @@ function chooseAttachedProfile(
   if (!chosen) {
     throw new OpenGeniApiError(
       409,
-      `Their own Chrome isn't connected yet, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
-      { code: "attached_browser_unavailable", retryable: false },
+      `Their own Chrome isn't connected right now, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
+      { code: ATTACHED_BROWSER_UNAVAILABLE_CODE, retryable: false },
     );
   }
   return { chosen, others: usable.filter((device) => device !== chosen), machines };
@@ -6905,6 +6933,19 @@ function firstPartyApiBaseUrl(settings: Settings, workspaceId: string): string {
   url.search = "";
   url.hash = "";
   return url.toString();
+}
+
+/** The API's own explanation of a failed request, without the status and
+ * reference the SDK adds around it. */
+function apiErrorReason(error: OpenGeniApiError): string {
+  try {
+    const message: unknown = (JSON.parse(error.body) as { error?: { message?: unknown } }).error
+      ?.message;
+    if (typeof message === "string" && message.trim()) return boundedErrorMessage(message.trim());
+  } catch {
+    // Not the API's JSON error body.
+  }
+  return boundedErrorMessage(error.message);
 }
 
 function boundedErrorMessage(message: string): string {

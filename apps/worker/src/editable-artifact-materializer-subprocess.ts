@@ -79,6 +79,7 @@ type IdentityEnvelope = Readonly<{
   supportedModelSchemaVersions: readonly [typeof SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION];
   supportedOperationProtocolVersions: readonly [typeof COMMITTED_TRANSACTION_PROTOCOL_VERSION];
   supportedSnapshotProtocolVersions: readonly [typeof SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION];
+  modalityVersions?: NativeEditableArtifactMaterializerIdentity["modalityVersions"];
 }>;
 
 export type NativeEditableArtifactSubprocessPort = NativeEditableArtifactMaterializerPort &
@@ -800,7 +801,10 @@ function validateIdentity(identity: IdentityEnvelope): void {
     "supportedModelSchemaVersions",
     "supportedOperationProtocolVersions",
     "supportedSnapshotProtocolVersions",
-  ].sort();
+  ];
+  // Spreadsheet-only kernels predate the per-modality versions.
+  if ("modalityVersions" in record) expectedKeys.push("modalityVersions");
+  expectedKeys.sort();
   if (Object.keys(record).sort().join("\0") !== expectedKeys.join("\0")) {
     throw new Error("native materializer identity fields are invalid");
   }
@@ -861,6 +865,7 @@ function compositeIdentity(
     supportedModelSchemaVersions: child.supportedModelSchemaVersions,
     supportedOperationProtocolVersions: child.supportedOperationProtocolVersions,
     supportedSnapshotProtocolVersions: child.supportedSnapshotProtocolVersions,
+    ...(child.modalityVersions ? { modalityVersions: child.modalityVersions } : {}),
   });
 }
 

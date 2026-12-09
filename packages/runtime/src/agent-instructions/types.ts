@@ -142,6 +142,12 @@ export type AgentPromptToolAvailability = {
    * and guidance that offers it is omitted. Omitted keeps that guidance.
    */
   readonly skillSaveRefused?: true;
+  /**
+   * The turn's frozen Instructions learning mode is Off, so a personal
+   * standing preference cannot be saved and is reported as not saved (never
+   * turned into a Skill). Omitted keeps that guidance.
+   */
+  readonly instructionSaveRefused?: true;
 };
 
 /** False only when the attempt proved it has no tool search router. */

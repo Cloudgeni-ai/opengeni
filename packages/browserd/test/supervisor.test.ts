@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { InteractionDefiniteDriverError } from "@opengeni/interaction";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
@@ -561,6 +562,164 @@ describe("BrowserSupervisor", () => {
           factories += 1;
         },
         driverHooks: { available: () => available, requiresExplicitProfileRestore: true },
+      },
+    );
+  });
+
+  test("restarts a managed browser whose process stopped answering", async () => {
+    let hung = false;
+    const closes: Array<{ instance: number; hung: boolean }> = [];
+    const noted: Array<{ instance: number; relaunched: BrowserRelaunchedTabs }> = [];
+    let probes = 0;
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(12);
+        const created = await supervisor.createSession({
+          ...session,
+          headed: false,
+          initialUrl: "https://hung.test/",
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        hung = true;
+        // The call that found the hung browser still fails; recovery has
+        // already replaced the browser when it returns.
+        const recovered = await supervisor.listTargets(session);
+        expect(probes).toBe(3);
+        expect(closes).toEqual([{ instance: 1, hung: true }]);
+        expect(recovered).toHaveLength(1);
+        expect(recovered[0]!.url).toBe("https://hung.test/");
+        expect(noted).toEqual([
+          {
+            instance: 2,
+            relaunched: {
+              reason: "browser_hung",
+              tabs: [{ targetId: created.observation.target.id, replacementId: recovered[0]!.id }],
+              restoredTargetIds: [recovered[0]!.id],
+            },
+          },
+        ]);
+        expect(await supervisor.listTargets(session)).toHaveLength(1);
+      },
+      {
+        hungBrowserProbes: 3,
+        hungBrowserProbeIntervalMs: 1,
+        driverHooks: {
+          hung: (instance) => instance === 1 && hung,
+          connectionState: (instance) => {
+            if (instance === 1 && hung) probes += 1;
+            return undefined;
+          },
+          close: (instance, options) => closes.push({ instance, hung: options?.hung === true }),
+          noteRelaunchedTabs: (instance, relaunched) => noted.push({ instance, relaunched }),
+        },
+      },
+    );
+  });
+
+  test("keeps a browser whose process answers again before it counts as hung", async () => {
+    let stalls = 0;
+    let factories = 0;
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(13);
+        await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        stalls = 2;
+        await expect(supervisor.listTargets(session)).rejects.toThrow("CDP command timed out");
+        expect(factories).toBe(1);
+        expect(await supervisor.listTargets(session)).toHaveLength(1);
+        expect(factories).toBe(1);
+      },
+      {
+        hungBrowserProbes: 3,
+        hungBrowserProbeIntervalMs: 1,
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          // The triggering call and the first probe find it busy; the second
+          // probe gets an answer.
+          hung: () => stalls > 0,
+          connectionState: () => {
+            stalls = Math.max(0, stalls - 1);
+            return undefined;
+          },
+        },
+      },
+    );
+  });
+
+  test("leaves a live browser alone when one page stops answering", async () => {
+    let factories = 0;
+    const closes: number[] = [];
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(14);
+        const created = await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        const receipt = await supervisor.action(command(created.observation));
+        expect(receipt.error?.code).toBe("tab_not_responding");
+        expect(factories).toBe(1);
+        expect(closes).toEqual([]);
+      },
+      {
+        hungBrowserProbes: 3,
+        hungBrowserProbeIntervalMs: 1,
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          connectionState: () => undefined,
+          close: (instance) => closes.push(instance),
+          dispatch() {
+            throw new InteractionDefiniteDriverError(
+              "tab_not_responding",
+              "fixture page keeps its main thread busy",
+            );
+          },
+        },
+      },
+    );
+  });
+
+  test("a call still waiting on a hung browser does not hold its restart", async () => {
+    let hung = false;
+    let factories = 0;
+    await withSupervisor(
+      async ({ supervisor }) => {
+        const session = reference(15);
+        const created = await supervisor.createSession({
+          ...session,
+          headed: false,
+          transport: { kind: "managed", engine: "chromium" },
+        });
+        // An action whose answer never comes: only stopping the browser ends it.
+        const waiting = supervisor.action(command(created.observation));
+        await Bun.sleep(5);
+        hung = true;
+        const recovered = await supervisor.listTargets(session);
+        expect(recovered).toHaveLength(1);
+        expect(factories).toBe(2);
+        const receipt = await waiting;
+        expect(receipt.state).not.toBe("succeeded");
+      },
+      {
+        hungBrowserProbes: 2,
+        hungBrowserProbeIntervalMs: 1,
+        onFactory: () => {
+          factories += 1;
+        },
+        driverHooks: {
+          hung: (instance) => instance === 1 && hung,
+          connectionState: () => undefined,
+          hangDispatch: (instance) => instance === 1,
+        },
       },
     );
   });
@@ -1834,6 +1993,8 @@ async function withSupervisor(
     maxSessions?: number;
     ephemeralContextPoolEnabled?: boolean;
     onFactory?: () => void;
+    hungBrowserProbes?: number;
+    hungBrowserProbeIntervalMs?: number;
     driverHooks?: {
       start?: (instance: number) => void;
       listTargets?: (instance: number) => void;
@@ -1846,7 +2007,10 @@ async function withSupervisor(
       engineVersion?: () => string;
       available?: (instance: number) => boolean;
       isTerminal?: (instance: number) => boolean;
-      close?: (instance: number) => void;
+      close?: (instance: number, options?: { hung?: boolean }) => void;
+      hung?: (instance: number) => boolean;
+      connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
+      hangDispatch?: (instance: number) => boolean;
       requiresExplicitProfileRestore?: boolean;
       noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     };
@@ -1871,6 +2035,10 @@ async function withSupervisor(
     },
     ...(options.uploadArtifact ? { uploadArtifact: options.uploadArtifact } : {}),
     ...(options.now ? { now: options.now } : {}),
+    ...(options.hungBrowserProbes ? { hungBrowserProbes: options.hungBrowserProbes } : {}),
+    ...(options.hungBrowserProbeIntervalMs !== undefined
+      ? { hungBrowserProbeIntervalMs: options.hungBrowserProbeIntervalMs }
+      : {}),
   });
   try {
     await callback({ supervisor, contexts });
@@ -1896,7 +2064,15 @@ function fakeDriver(
     engineVersion?: () => string;
     available?: (instance: number) => boolean;
     isTerminal?: (instance: number) => boolean;
-    close?: (instance: number) => void;
+    close?: (instance: number, options?: { hung?: boolean }) => void;
+    /** The browser process answers nothing: calls fail with a command
+     * deadline, and liveness probes go unanswered, as a hung Chrome's do. */
+    hung?: (instance: number) => boolean;
+    /** Exposes connectionState; returning undefined derives it from the
+     * driver's state (closed or unavailable: lost; hung: unresponsive). */
+    connectionState?: (instance: number) => "connected" | "lost" | "unresponsive" | undefined;
+    /** Dispatch waits until the driver is closed. */
+    hangDispatch?: (instance: number) => boolean;
     requiresExplicitProfileRestore?: boolean;
     noteRelaunchedTabs?: (instance: number, relaunched: BrowserRelaunchedTabs) => void;
     /** The page a tab shows when started without a URL. */
@@ -1918,6 +2094,7 @@ function fakeDriver(
     createdAt: "2026-08-09T12:00:00.000Z",
   };
   let closed = false;
+  const closeWaiters: Array<() => void> = [];
   const observation = (): BrowserObservation => ({
     protocolVersion: 1,
     observationId: randomUUID(),
@@ -1939,10 +2116,21 @@ function fakeDriver(
   });
   const requireOpen = () => {
     if (closed) throw new Error("driver closed");
+    if (hooks.hung?.(instance)) throw new Error("CDP command timed out");
     if (hooks.available && !hooks.available(instance)) throw new Error("driver unavailable");
   };
   return {
     ...(hooks.requiresExplicitProfileRestore ? { requiresExplicitProfileRestore: true } : {}),
+    ...(hooks.connectionState
+      ? {
+          async connectionState() {
+            const state = hooks.connectionState!(instance);
+            if (state) return state;
+            if (closed || (hooks.available && !hooks.available(instance))) return "lost";
+            return hooks.hung?.(instance) ? "unresponsive" : "connected";
+          },
+        }
+      : {}),
     ...(hooks.noteRelaunchedTabs
       ? {
           noteRelaunchedTabs: (relaunched: BrowserRelaunchedTabs) =>
@@ -2009,6 +2197,10 @@ function fakeDriver(
     },
     async dispatch() {
       requireOpen();
+      if (hooks.hangDispatch?.(instance)) {
+        await new Promise<void>((resolve) => closeWaiters.push(resolve));
+        throw new Error("fixture browser stopped while the action waited");
+      }
       await hooks.dispatch?.(instance);
       return observation();
     },
@@ -2078,12 +2270,15 @@ function fakeDriver(
       };
     },
     async isAvailable() {
+      // Like the managed Chromium driver, a command deadline does not count
+      // as a lost browser.
       return !closed && (hooks.available?.(instance) ?? true);
     },
     isTerminal: () => hooks.isTerminal?.(instance) ?? false,
-    async close() {
-      hooks.close?.(instance);
+    async close(options?: { hung?: boolean }) {
+      hooks.close?.(instance, options);
       closed = true;
+      for (const wake of closeWaiters.splice(0)) wake();
     },
   };
 }

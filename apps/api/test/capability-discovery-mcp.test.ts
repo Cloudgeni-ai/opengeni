@@ -10,7 +10,13 @@ import {
   type FirstPartyMcpToolName,
   type SessionToolPolicy,
 } from "@opengeni/contracts";
-import { createCatalogItem, type ApiRouteDeps } from "@opengeni/core";
+import {
+  createCatalogItem,
+  expandMcpAccountRoutes,
+  mcpAccountRouteId,
+  settingsWithEnabledCapabilityMcpServers,
+  type ApiRouteDeps,
+} from "@opengeni/core";
 import {
   createImportBatch,
   enableCapabilityInstallation,
@@ -26,6 +32,8 @@ import {
   createSession,
   deleteWorkspace,
   finalizeEnrollmentByToken,
+  installApiIntegration,
+  listInstalledApiIntegrations,
   listGitHubInstallationsForWorkspace,
   listSessionEvents,
   type DbClient,
@@ -768,6 +776,61 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
       await Promise.all([mcp.close(), server.close()]);
     }
   }, 60_000);
+  test("without public Skill sources, a plugin that imports Skills is neither found nor carded", async () => {
+    if (!shared) return;
+    const selection: FirstPartyMcpToolName[] = [
+      "capability_catalog_search",
+      "capability_authorization_request",
+    ];
+    const attempt = await seedAttempt(false, selection);
+    const server = buildOpenGeniMcpServer(
+      {
+        settings: testSettings({ publicSkillSourcesEnabled: false }),
+        db: client.db,
+        bus: new MemoryEventBus(),
+      } as ApiRouteDeps,
+      {
+        accountId: workspace.accountId,
+        workspaceId: workspace.workspaceId,
+        subjectId: "worker:first-party-mcp",
+        permissions: ["workspace:read"],
+        principalKind: "agent_attempt",
+        metadata: { ...attempt, firstPartyMcpTools: selection },
+      },
+    );
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    const mcp = new Client({ name: "plugin-discovery-off-test", version: "1" });
+    await server.connect(st);
+    await mcp.connect(ct);
+    try {
+      const sentry = "plugin:marketplace/anthropic/sentry";
+      const search = async (query: string) =>
+        (
+          mcpJson(
+            await mcp.callTool({
+              name: "capability_catalog_search",
+              arguments: { query, limit: 20 },
+            }),
+          ) as { matches: Array<{ capabilityId: string }> }
+        ).matches.map((match) => match.capabilityId);
+      expect(await search("Sentry plugin")).not.toContain(sentry);
+      // A plugin with only MCP servers is still offered.
+      expect(await search("Gmail plugin")).toContain("plugin:marketplace/openai/gmail");
+      const request = await mcp.callTool({
+        name: "capability_authorization_request",
+        arguments: { capabilityId: sentry, rationale: "Triage the errors you asked about." },
+      });
+      expect(request.isError).toBe(true);
+      expect(
+        (await listSessionEvents(client.db, workspace.workspaceId, attempt.sessionId)).some(
+          (event) => event.type === "tool.auth_needed",
+        ),
+      ).toBe(false);
+    } finally {
+      await Promise.all([mcp.close(), server.close()]);
+    }
+  }, 60_000);
+
   test("a plugin whose MCP server the catalog also offers as a connection names that connection", async () => {
     if (!shared) throw new Error("Real PostgreSQL fixture required");
     const connectionId = `mcp:personal-mail-${crypto.randomUUID()}`;
@@ -1904,6 +1967,208 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
     }
   }, 60_000);
 
+  test("a source a turn names as having no signed-in account gets its sign-in card by that same id, with or without catalog search", async () => {
+    if (!shared) throw new Error("Real PostgreSQL fixture required");
+    const settings = testSettings({
+      environmentsEncryptionKey: Buffer.alloc(32, 7).toString("base64"),
+      integrationsEnabled: true,
+      integrationsStateSecret: "capability-discovery-integrations-state-secret",
+      integrationsOauthClientsJson: JSON.stringify({
+        "https://login.microsoftonline.com/common/v2.0": {
+          clientId: "microsoft-client",
+          clientSecret: "microsoft-secret",
+          tokenEndpointAuthMethod: "client_secret_post",
+        },
+      }),
+    });
+    const suffix = crypto.randomUUID();
+    const own = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "capability-discovery-test",
+        accountExternalId: `source-account-${suffix}`,
+        accountName: "Source id test",
+        workspaceExternalSource: "capability-discovery-test",
+        workspaceExternalId: `source-workspace-${suffix}`,
+        workspaceName: "Source id test",
+        subjectId: `subject-source-${suffix}`,
+      })
+    ).workspaceGrants[0]!;
+    try {
+      // The person's Outlook Mail, set up for an account they later
+      // disconnected: it stays theirs and needs them to sign in again.
+      const connection = await createConnection(client.db, {
+        accountId: own.accountId,
+        workspaceId: own.workspaceId,
+        subjectId: own.subjectId,
+        providerDomain: "graph.microsoft.com",
+        kind: "oauth2",
+        credentialEncrypted: "unused-test-credential",
+        metadata: {},
+        createdBySubjectId: own.subjectId,
+      });
+      const outlookInstall = {
+        accountId: own.accountId,
+        workspaceId: own.workspaceId,
+        subjectId: own.subjectId,
+        capabilityId: "api:openapi:microsoft-outlook-mail-test",
+        pluginKey: "integration/microsoft-outlook-mail",
+        serverId: "api_openapi_microsoft_outlook_mail_test",
+        name: "Outlook Mail",
+        description: "Read mail.",
+        category: "integrations",
+        tags: ["openapi", "microsoft"],
+        definitionId: "microsoft-outlook-mail",
+        definitionProvenance: "curated",
+        providerDomain: "graph.microsoft.com",
+        protocol: "openapi",
+        baseUrl: "https://graph.microsoft.com/v1.0/",
+        sourceUrl: null,
+        authScheme: { kind: "oauth2" },
+        connectionId: connection.id,
+        requiredScopes: [],
+        ownership: "subject",
+        revision: {
+          id: "openapi:333333333333333333333333",
+          protocol: "openapi",
+          definitionId: "microsoft-outlook-mail",
+          contentSha256: "3".repeat(64),
+          source: { url: "https://graph.microsoft.com/v1.0/" },
+          title: "Outlook Mail",
+          tools: [
+            {
+              id: "list_messages",
+              operationKey: "listMessages",
+              name: "List messages",
+              description: "List messages.",
+              inputSchema: { type: "object", properties: {} },
+              safety: "read",
+              approvalMode: "never",
+              deprecated: false,
+            },
+          ],
+          bindings: {
+            list_messages: {
+              method: "get",
+              pathTemplate: "/me/messages",
+              serverUrl: "https://graph.microsoft.com/v1.0/",
+              parameters: [],
+            },
+          },
+        },
+      };
+      await installApiIntegration(
+        client.db,
+        outlookInstall as Parameters<typeof installApiIntegration>[1],
+      );
+      await shared.admin`UPDATE connections SET status = 'revoked' WHERE id = ${connection.id}`;
+      const [instance] = await listInstalledApiIntegrations(
+        client.db,
+        own.workspaceId,
+        own.subjectId,
+      );
+      // Another account of theirs still has Outlook Mail connected: the
+      // disconnected one's source still gets its own sign-in card.
+      const other = await createConnection(client.db, {
+        accountId: own.accountId,
+        workspaceId: own.workspaceId,
+        subjectId: own.subjectId,
+        providerDomain: "graph.microsoft.com",
+        kind: "oauth2",
+        credentialEncrypted: "unused-test-credential",
+        metadata: {},
+        createdBySubjectId: own.subjectId,
+      });
+      await installApiIntegration(client.db, {
+        ...outlookInstall,
+        connectionId: other.id,
+        instanceKey: "account-other",
+      } as Parameters<typeof installApiIntegration>[1]);
+      expect(
+        (await listInstalledApiIntegrations(client.db, own.workspaceId, own.subjectId)).map(
+          (entry) => entry.connectionStatus,
+        ),
+      ).toEqual(expect.arrayContaining(["revoked", "active"]));
+      // The id the turn names: its tools are selected, and the turn accepted
+      // no account for it.
+      const routes = expandMcpAccountRoutes({
+        settings: await settingsWithEnabledCapabilityMcpServers(
+          client.db,
+          own.workspaceId,
+          settings,
+          {
+            subjectId: own.subjectId,
+          },
+        ),
+        tools: [{ kind: "mcp", id: instance!.serverId, optional: true }],
+        bindings: [],
+      });
+      expect(routes.unavailable).toEqual([
+        { id: instance!.serverId, name: "Outlook Mail — connected account", reason: "no_account" },
+      ]);
+      const namedSourceId = routes.unavailable[0]!.id;
+
+      for (const firstPartyMcpTools of [
+        ["capability_authorization_request"],
+        ["capability_catalog_search", "capability_authorization_request"],
+      ] satisfies FirstPartyMcpToolName[][]) {
+        const attempt = await seedAttempt(false, firstPartyMcpTools, own.subjectId, undefined, own);
+        const server = buildOpenGeniMcpServer(
+          { settings, db: client.db, bus: new MemoryEventBus() } as ApiRouteDeps,
+          {
+            accountId: own.accountId,
+            workspaceId: own.workspaceId,
+            subjectId: "worker:first-party-mcp",
+            permissions: ["workspace:read"],
+            principalKind: "agent_attempt",
+            metadata: { ...attempt, firstPartyMcpTools },
+          },
+        );
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const mcp = new Client({ name: "card-by-source-id-test", version: "1" });
+        await server.connect(serverTransport);
+        await mcp.connect(clientTransport);
+        try {
+          const request = await mcp.callTool({
+            name: "capability_authorization_request",
+            arguments: {
+              capabilityId: namedSourceId,
+              rationale: "Reading the newest emails needs the person's mailbox.",
+            },
+          });
+          expect(request.isError).not.toBe(true);
+          expect(mcpJson(request)).toEqual({
+            capabilityId: "api:integration:microsoft-outlook-mail",
+            status: "authorization_requested",
+            action: "connect",
+            eventId: expect.any(String),
+            cardShown: true,
+            message:
+              "The Outlook Mail Connect card was posted. It handles the Microsoft sign-in and any admin approval link, so do not repeat its steps; nothing is connected yet. When the person finishes connecting, you get an update and its tools are available then.",
+          });
+          const events = await listSessionEvents(client.db, own.workspaceId, attempt.sessionId);
+          expect(events.find((event) => event.type === "tool.auth_needed")).toMatchObject({
+            payload: {
+              capability: { id: "api:integration:microsoft-outlook-mail", action: "connect" },
+            },
+          });
+          // An id that names nothing here is still refused.
+          const unknown = await mcp.callTool({
+            name: "capability_authorization_request",
+            arguments: {
+              capabilityId: `${namedSourceId}_elsewhere`,
+              rationale: "Read the person's mail.",
+            },
+          });
+          expect(unknown.isError).toBe(true);
+        } finally {
+          await Promise.all([mcp.close(), server.close()]);
+        }
+      }
+    } finally {
+      await deleteWorkspace(client.db, own.workspaceId);
+    }
+  }, 60_000);
+
   test("a registry entry for a built-in integration gives way to it; a built-in the organization turned off gets no card", async () => {
     if (!shared) throw new Error("Real PostgreSQL fixture required");
     const gmailUrl = "https://gmailmcp.googleapis.com/mcp/v1";
@@ -2479,8 +2744,8 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
       authModel: "credential_ref",
       metadata: { mcpServerId: serverId },
     });
-    const broken = async (email: string) => {
-      const connection = await createConnection(client.db, {
+    const connect = (email: string) =>
+      createConnection(client.db, {
         accountId: workspace.accountId,
         workspaceId: workspace.workspaceId,
         providerDomain,
@@ -2488,6 +2753,7 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
         credentialEncrypted: "unused-test-credential",
         metadata: { email, mcpUrl },
       });
+    const stopWorking = async (connection: { id: string; version: number }) => {
       expect(
         await setConnectionStatus(
           client.db,
@@ -2497,6 +2763,10 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
           { id: connection.id, version: connection.version },
         ),
       ).toBe(true);
+    };
+    const broken = async (email: string) => {
+      const connection = await connect(email);
+      await stopWorking(connection);
       return connection;
     };
     const first = await broken("team@mail-reconnect.example.test");
@@ -2518,9 +2788,10 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
     });
     const today = new Date().toISOString().slice(0, 10);
 
-    const session = async () => {
-      // An explicitly empty account selection: no account is ready this turn.
-      const attempt = await seedAttempt(true, undefined, undefined, {
+    const session = async (bindings: boolean | Record<string, unknown>[] = true) => {
+      // By default an explicitly empty account selection: no account is ready
+      // this turn.
+      const attempt = await seedAttempt(bindings, undefined, undefined, {
         mode: "workspace_default",
         inheritedFromSessionId: null,
       });
@@ -2565,7 +2836,7 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
         (await listSessionEvents(client.db, workspace.workspaceId, attempt.sessionId)).filter(
           (event) => event.type === "tool.auth_needed",
         );
-      return { mcp, server, cards };
+      return { attempt, mcp, server, cards };
     };
 
     const one = await session();
@@ -2652,6 +2923,47 @@ describe("agent capability discovery MCP (real PostgreSQL)", () => {
       ]);
     } finally {
       await Promise.all([two.mcp.close(), two.server.close()]);
+    }
+    // A source named by its account route, as a tool receipt names it, is
+    // that account: its card reconnects it, not one of the others. The turn
+    // accepted the route while the account worked; it stopped working since.
+    const third = await connect("billing@mail-reconnect.example.test");
+    const [accepted] = await shared.admin<{ authority_generation: string }[]>`
+      SELECT authority_generation FROM connections WHERE id = ${third.id}`;
+    const route = mcpAccountRouteId(serverId, third.id);
+    const three = await session([
+      {
+        serverId: route,
+        canonicalServerId: serverId,
+        connectionId: third.id,
+        connectionAuthorityGeneration: Number(accepted!.authority_generation),
+        originWorkspaceId: workspace.workspaceId,
+        subjectScope: "workspace",
+        ownerSubjectId: null,
+        accountLabel: "billing@mail-reconnect.example.test · Shared",
+        providerDomain,
+        kind: "oauth2",
+        connectionRef: {
+          providerDomain,
+          kind: "oauth2",
+          subjectScope: "workspace",
+          connectionId: third.id,
+        },
+      },
+    ]);
+    await stopWorking(third);
+    try {
+      const byRoute = await three.mcp.callTool({
+        name: "capability_authorization_request",
+        arguments: { capabilityId: route, rationale: "Read the billing inbox." },
+      });
+      expect(byRoute.isError).not.toBe(true);
+      expect(mcpJson(byRoute)).toMatchObject({ capabilityId, connectionId: third.id });
+      expect((await three.cards()).map((event) => event.payload)).toMatchObject([
+        { reason: "refresh_failed", connectionId: third.id },
+      ]);
+    } finally {
+      await Promise.all([three.mcp.close(), three.server.close()]);
     }
   }, 60_000);
 
@@ -2801,7 +3113,9 @@ function mcpJson(result: Awaited<ReturnType<Client["callTool"]>>): unknown {
 }
 
 async function seedAttempt(
-  knownEmpty = false,
+  // `true` accepts an explicitly empty account selection; an array accepts
+  // exactly those account bindings.
+  knownEmpty: boolean | Record<string, unknown>[] = false,
   firstPartyMcpTools: FirstPartyMcpToolName[] = [
     "capability_catalog_search",
     "capability_authorization_request",
@@ -2831,7 +3145,13 @@ async function seedAttempt(
     firstPartyMcpTools,
   });
   const executionGeneration = 1;
-  const [turn] = await shared!.admin<{ id: string }[]>`
+  // Accepting account bindings reads each connection in the turn's own scope.
+  const [turn] = await shared!.admin.begin(async (tx) => {
+    await tx`
+      SELECT set_config('opengeni.account_id', ${target.accountId}, true),
+        set_config('opengeni.workspace_id', ${target.workspaceId}, true),
+        set_config('opengeni.subject_id', ${initiatorSubjectId}, true)`;
+    return tx<{ id: string }[]>`
     INSERT INTO session_turns (
       account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
       status, position, prompt, model, reasoning_effort, sandbox_backend,
@@ -2840,8 +3160,10 @@ async function seedAttempt(
       ${target.accountId}, ${target.workspaceId}, ${session.id}, gen_random_uuid(),
       ${`capability-wf-${crypto.randomUUID()}`}, 'running', 0, 'Use GitHub',
       'gpt-5.6-sol', 'medium', 'none', ${executionGeneration}, 'subject',
-      ${initiatorSubjectId}, '{"accepted":true}'::jsonb, ${knownEmpty ? shared!.admin.json([]) : null}::jsonb
+      ${initiatorSubjectId}, '{"accepted":true}'::jsonb,
+      ${Array.isArray(knownEmpty) ? tx.json(knownEmpty as never) : knownEmpty ? tx.json([]) : null}::jsonb
     ) RETURNING id`;
+  });
   const attemptId = crypto.randomUUID();
   await shared!.admin.begin(async (tx) => {
     await tx.unsafe("set local opengeni.session_inference_claim = '1'");

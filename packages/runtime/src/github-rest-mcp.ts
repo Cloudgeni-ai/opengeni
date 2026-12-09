@@ -792,7 +792,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
   }
 
   /**
-   * Your GitHub holds only the repo scope, and GitHub's organization list
+   * Your GitHub holds the repo (and workflow) scope, and GitHub's organization list
    * needs read:org, so organizations come from the repositories the person
    * can reach as a member or collaborator.
    */

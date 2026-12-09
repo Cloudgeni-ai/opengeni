@@ -48,6 +48,17 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1242_billing_credit_recipients_backfill.sql": {
     "opengeni.organization_tenancy_lifecycle": "organization_membership_lifecycle",
   },
+  // credit_ledger_entries' credit_spend_source_backfill_* owner policy arms (1881).
+  "1883_credit_spend_source_backfill.sql": {
+    "opengeni.credit_spend_source_backfill": "1883_credit_spend_source_backfill.sql",
+  },
+  "1891_session_opening_search_backfill.sql": {
+    "opengeni.session_opening_search_backfill": "1",
+  },
+  // sessions' owner-only sessions_scheduled_task_id_backfill policy (1924-1927).
+  "1926_sessions_scheduled_task_id_backfill.sql": {
+    "opengeni.sessions_scheduled_task_id_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
@@ -213,13 +224,13 @@ export function parseBatchedBackfillMigration(
     batchSize < 1 ||
     batchSize > 10_000 ||
     !/^WITH\b/is.test(withoutTrailingSemicolon) ||
-    !/\bUPDATE\b/is.test(withoutTrailingSemicolon) ||
+    !/\b(?:UPDATE|INSERT\s+INTO)\b/is.test(withoutTrailingSemicolon) ||
     !/\bRETURNING\b/is.test(withoutTrailingSemicolon) ||
     !new RegExp(`\\bLIMIT\\s+${batchSize}\\b`, "i").test(withoutTrailingSemicolon) ||
     withoutTrailingSemicolon.includes(";")
   ) {
     throw new Error(
-      `${file}: opengeni:batched-backfill requires one bounded WITH ... UPDATE ... RETURNING statement whose LIMIT matches batch-size`,
+      `${file}: opengeni:batched-backfill requires one bounded WITH ... UPDATE/INSERT ... RETURNING statement whose LIMIT matches batch-size`,
     );
   }
   return {

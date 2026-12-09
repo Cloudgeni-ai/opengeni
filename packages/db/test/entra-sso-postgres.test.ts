@@ -422,6 +422,10 @@ test("SSO is offered to Enterprise organizations; Require SSO keeps the tenant",
   const domain = `${label()}.example`;
   const org = await organization(domain);
   expect(await entraSsoOfferedToOrganization(client!.db, org.accountId)).toBe(false);
+  // A self-hosted install offers it to every organization, without a plan.
+  expect(
+    await entraSsoOfferedToOrganization(client!.db, org.accountId, { allOrganizations: true }),
+  ).toBe(true);
   await shared!.admin`insert into organization_plans (account_id, plan_key, status)
     values (${org.accountId}::uuid, 'enterprise', 'active')
     on conflict (account_id) do update set plan_key = 'enterprise', status = 'active'`;

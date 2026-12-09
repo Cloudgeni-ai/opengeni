@@ -11,6 +11,7 @@ import {
   type ResolvedWorkspaceInstructionPolicySnapshotEntry,
   type ResolvedCompanyProfileSnapshot,
 } from "@opengeni/contracts";
+import { identityFromLegacyTemplate } from "./agent-instructions/identity";
 
 export type WorkspaceGovernanceContext = {
   /** Trusted policy frozen for the accepted logical turn, never source-authored text. */
@@ -20,16 +21,21 @@ export type WorkspaceGovernanceContext = {
   };
   instructionPolicy: ResolvedWorkspaceInstructionPolicySnapshot;
   preferences?: PreferenceRegistrySnapshot | null;
+  /**
+   * @deprecated The organization profile is retired and never rendered; a
+   * value here is ignored.
+   */
   companyProfile?: ResolvedCompanyProfileSnapshot | null;
 };
 
 export type WorkspaceGovernanceRenderOptions = {
-  /** Child containment may omit organization knowledge without weakening policy. */
+  /** @deprecated The organization profile is retired and never rendered; ignored. */
   includeCompanyProfile?: boolean;
   /** The shared catalog/reader owns Skill descriptors, not historical registry handles. */
   sharedSkillReader?: boolean;
 };
 
+/** @deprecated The organization profile is retired and no longer rendered, so this is never thrown. */
 export class CompanyProfilePromptLimitError extends Error {
   readonly name = "CompanyProfilePromptLimitError";
   readonly code = "COMPANY_PROFILE_PROMPT_LIMIT";
@@ -63,6 +69,43 @@ export function hasActiveWorkspaceInstructionPolicy(
 }
 
 /**
+ * A running chat keeps the workspace persona its system prompt was built
+ * with, so editing the agent identity or the earlier-settings workspace
+ * instructions never rewrites the prompt's start. This note carries the edit
+ * to the chat instead; it rides in the workspace governance item appended
+ * before the next turn. Null when the chat's prompt still matches.
+ */
+export function renderPromptPersonaChangeNote(input: {
+  /** The chat composes its prompt from the agent identity (configured agents). */
+  agentComposition: boolean;
+  /** The chat's own identity, which the workspace identity never replaces. */
+  sessionIdentity?: string | null | undefined;
+  pinned: { identity: string | null; template: string | null };
+  current: { identity: string | null; template: string | null };
+}): string | null {
+  if (input.agentComposition) {
+    if (input.sessionIdentity?.trim()) return null;
+    // The workspace identity the prompt composes: the explicit identity,
+    // else the earlier-settings persona (the runtime's identity fallback).
+    const effective = (persona: { identity: string | null; template: string | null }) =>
+      identityFromLegacyTemplate(persona.identity || persona.template);
+    const pinned = effective(input.pinned);
+    const current = effective(input.current);
+    if (pinned === current) return null;
+    return current
+      ? `# Workspace agent identity changed\n\nThe workspace agent identity was edited after this chat started. Use this one instead of the identity in your system prompt:\n\n${current}`
+      : "# Workspace agent identity changed\n\nThe workspace agent identity was removed after this chat started; disregard the one in your system prompt.";
+  }
+  if (input.pinned.template === input.current.template) return null;
+  const template = input.current.template?.split("{{core}}").join("").trim() ?? "";
+  if (!template)
+    return "# Workspace instructions changed\n\nThe workspace instructions in your system prompt were replaced after this chat started; follow the workspace governance in this item instead.";
+  return input.pinned.template
+    ? `# Workspace instructions changed\n\nThe workspace instructions in your system prompt were edited after this chat started. Follow this version instead:\n\n${template}`
+    : `# Workspace instructions changed\n\nThese workspace instructions apply since this chat started:\n\n${template}`;
+}
+
+/**
  * Render the exact-attempt governance snapshot. Preference full content is
  * intentionally absent: descriptors are prompt-visible and their frozen
  * retrieval handles are the only path to on-demand content. Documents/RAG are
@@ -73,14 +116,11 @@ export function renderWorkspaceGovernanceContext(
   options: WorkspaceGovernanceRenderOptions = {},
 ): string | null {
   const preferences = options.sharedSkillReader ? [] : (context.preferences?.descriptors ?? []);
-  const companyProfile =
-    options.includeCompanyProfile !== false && hasOrganizationIdentity(context.companyProfile)
-      ? (context.companyProfile ?? null)
-      : null;
+  // The organization profile (identity and mission) is retired: standing
+  // guidance lives in workspace instructions, so it is never rendered here.
   if (
     context.instructionPolicy.entries.length === 0 &&
     preferences.length === 0 &&
-    !companyProfile &&
     !context.learningPolicy
   ) {
     return null;
@@ -90,7 +130,6 @@ export function renderWorkspaceGovernanceContext(
     context.instructionPolicy.entries.map((entry) => [policyTargetKey(entry), entry]),
   );
   const sections = [
-    renderCompanyProfile(companyProfile),
     renderPreferenceDescriptors(preferences, "organization"),
     renderPolicyEntry(policyByTarget.get("charter:global:"), "Workspace charter"),
     renderPolicyEntry(policyByTarget.get("policy:global:"), "Workspace global policy"),
@@ -111,15 +150,9 @@ export function renderWorkspaceGovernanceContext(
   const preferenceEvidence = context.preferences
     ? `Skill snapshot evidence (structured preference authority): sha256=${context.preferences.descriptorHash}; descriptors=${context.preferences.descriptors.length}/${PREFERENCE_REGISTRY_DESCRIPTOR_MAX_COUNT}; descriptorUtf8Limit=${PREFERENCE_REGISTRY_DESCRIPTOR_MAX_UTF8_BYTES}; truncated=${context.preferences.truncated}.`
     : "Skill snapshot evidence: unavailable for this service-initiated attempt.";
-  const companyProfileEvidence = companyProfile
-    ? `Company-profile snapshot evidence: sha256=${companyProfile.snapshotHash}; revision=${companyProfile.profile!.revision}; activationVersion=${companyProfile.profile!.activationVersion}.`
-    : null;
   const rendered = [
     context.learningPolicy ? renderAgentLearningPolicy(context.learningPolicy) : null,
-    companyProfile
-      ? "Active organization and workspace governance for this turn follows. Apply it after the non-bypassable CORE and in the section order shown. Later activations apply from a later turn."
-      : "Active workspace governance for this turn follows. Apply it after the non-bypassable CORE and in the section order shown. Later activations apply from a later turn.",
-    companyProfileEvidence,
+    "Active workspace governance for this turn follows. Apply it after the non-bypassable CORE and in the section order shown. Later activations apply from a later turn.",
     `Instruction-policy snapshot evidence: sha256=${context.instructionPolicy.entryHash}; role=${context.instructionPolicy.policyRole ?? "none"}; roleSource=${context.instructionPolicy.roleSource}; entries=${context.instructionPolicy.entries.length}/3.`,
     options.sharedSkillReader ? null : preferenceEvidence,
     ...sections,
@@ -147,53 +180,6 @@ function renderAgentLearningPolicy(
     `Knowledge: ${label[policy.effective.knowledge]}. Workspace instructions: ${label[policy.effective.instructions]}. Skills: ${label[policy.effective.skills]}.`,
     `Knowledge destination: ${policy.defaultScope === "personal" ? "personal (Only me)" : "workspace (shared)"}. Frozen for this turn; these settings grant no new access or permission to change learning settings.`,
   ].join("\n\n");
-}
-
-function renderCompanyProfile(snapshot: ResolvedCompanyProfileSnapshot | null): string | null {
-  const active = snapshot?.profile;
-  if (!active) return null;
-  const profile = active.profile;
-  const sections = [
-    profile.identity ? `Identity\n${profile.identity}` : null,
-    profile.mission ? `Mission\n${profile.mission}` : null,
-    renderLegacyCompanyProfileEntries("Products", profile.products),
-    renderLegacyCompanyProfileEntries("Customers", profile.customers),
-    renderLegacyCompanyProfileEntries("Goals", profile.goals),
-    renderLegacyCompanyProfileEntries("Constraints", profile.constraints),
-  ].filter((section): section is string => Boolean(section));
-  if (sections.length === 0) return null;
-  const rendered = [
-    `Organization identity [revisionId=${active.id}; revision=${active.revision}; sha256=${active.contentHash}; activationVersion=${active.activationVersion}; activatedAt=${active.activatedAt}; provenance=${active.provenance.source}; provenanceSourceIdHash=${active.provenance.sourceIdHash ?? "none"}]`,
-    ...sections,
-    "Identity and mission are mandatory organization context, not a document corpus, Memory record, Skill, workspace instruction, or policy. Any legacy structured details above are retained only for compatibility until an organization owner or admin explicitly replaces this profile. New products, customers, goals, constraints, strategy, and other changing facts must be retrieved from authorized organization knowledge when relevant.",
-  ].join("\n\n");
-  const actualUtf8Bytes = Buffer.byteLength(rendered, "utf8");
-  if (actualUtf8Bytes > COMPANY_PROFILE_PROMPT_MAX_UTF8_BYTES) {
-    throw new CompanyProfilePromptLimitError(actualUtf8Bytes);
-  }
-  return rendered;
-}
-
-function hasOrganizationIdentity(snapshot: ResolvedCompanyProfileSnapshot | null | undefined) {
-  const profile = snapshot?.profile?.profile;
-  return Boolean(
-    profile?.identity ||
-    profile?.mission ||
-    profile?.products.length ||
-    profile?.customers.length ||
-    profile?.goals.length ||
-    profile?.constraints.length,
-  );
-}
-
-function renderLegacyCompanyProfileEntries(
-  label: string,
-  entries: ReadonlyArray<{ key: string; content: string }>,
-): string | null {
-  if (entries.length === 0) return null;
-  return `Legacy ${label.toLowerCase()} (retained compatibility context)\n${entries
-    .map((entry) => `- ${entry.key}: ${entry.content}`)
-    .join("\n")}`;
 }
 
 export function appendWorkspaceGovernance(composed: string, governance?: string): string {

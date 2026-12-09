@@ -1,0 +1,273 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  applySessionTurnSettlement,
+  claimSessionWorkForAttempt,
+  createDb,
+  createSession,
+  getSessionTurn,
+  getToolActionReview,
+  prepareConnectorActionApproval,
+  saveRunState,
+  submitHumanPromptInTransaction,
+  withWorkspaceSubjectSessionActivityRls,
+  type DbClient,
+} from "../src";
+
+// Current values a paired read saved with an approval: shown to the person
+// they were read as (an app action) or through whose connection they were
+// read (another server), never to anyone else.
+let shared: SharedTestDatabase | null = null;
+let client: DbClient;
+
+beforeAll(async () => {
+  shared = await acquireSharedTestDatabase("tool-action-review-current-values");
+  if (!shared) {
+    if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL required");
+    return;
+  }
+  client = createDb(shared.appUrl);
+}, 180_000);
+
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+});
+
+async function waitingApproval(call: {
+  serverId: string;
+  toolName: string;
+  connectionId: string;
+  approvalMode?: "session_mcp";
+  arguments: Record<string, unknown> | ((sessionId: string) => Record<string, unknown>);
+  reviewContext: (asker: string) => Record<string, unknown>;
+}) {
+  const sql = shared!.admin;
+  const [account] =
+    await sql`insert into managed_accounts (name) values ('current values') returning id`;
+  const [workspace] =
+    await sql`insert into workspaces (account_id, name) values (${account!.id}, 'team') returning id`;
+  const scope = { accountId: account!.id as string, workspaceId: workspace!.id as string };
+  const member = async (name: string) => {
+    const subject = `user:${crypto.randomUUID()}`;
+    const [personal] =
+      await sql`insert into workspaces (account_id, name) values (${scope.accountId}, ${name}) returning id`;
+    await sql`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id) values (${scope.accountId}, ${subject}, 'active', ${personal!.id})`;
+    await sql`insert into workspace_memberships (account_id, workspace_id, subject_id, permissions) values (${scope.accountId}, ${scope.workspaceId}, ${subject}, ${sql.json(["workspace:read", "sessions:read"])})`;
+    return subject;
+  };
+  const alice = await member("alice");
+  const bob = await member("bob");
+  await sql`insert into workspace_inference_controls (workspace_id, account_id) values (${scope.workspaceId}, ${scope.accountId})`;
+  const session = await createSession(client.db, {
+    ...scope,
+    subjectId: alice,
+    createdBy: { kind: "subject", subjectId: alice },
+    initialMessage: "",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "low",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await withWorkspaceSubjectSessionActivityRls(client.db, scope.workspaceId, alice, (tx) =>
+    submitHumanPromptInTransaction(tx, {
+      ...scope,
+      sessionId: session.id,
+      subjectId: alice,
+      actor: { type: "human", subjectId: alice },
+      operationKey: crypto.randomUUID(),
+      delivery: "send",
+      text: "Change it",
+      resources: [],
+      model: "test-model",
+      reasoningEffort: "low",
+      reasoningEffortFallback: "low",
+      source: "user",
+    }),
+  );
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
+    sessionId: session.id,
+    workflowId: `session-${session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error(`claim failed: ${claimed.action}`);
+  const turn = (await getSessionTurn(client.db, scope.workspaceId, claimed.turn.id))!;
+  const identity = {
+    ...scope,
+    sessionId: session.id,
+    turnId: turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+    initiator: turn.initiator,
+  };
+  const approvalId = crypto.randomUUID();
+  await prepareConnectorActionApproval(client.db, identity, {
+    approvalId,
+    ...call,
+    arguments: typeof call.arguments === "function" ? call.arguments(session.id) : call.arguments,
+    reviewContext: call.reviewContext(alice),
+    defaultDecision: "ask",
+  } as never);
+  await saveRunState(client.db, {
+    ...identity,
+    expectedExecutionGeneration: identity.executionGeneration,
+    expectedAttemptId: attemptId,
+    serializedRunState: "{}",
+    pendingApprovals: [{ id: approvalId, name: `${call.serverId}__${call.toolName}` }],
+  });
+  await applySessionTurnSettlement(client.db, scope.workspaceId, {
+    sessionId: session.id,
+    turnId: turn.id,
+    triggerEventId: turn.triggerEventId,
+    attemptId,
+    turnStatus: "requires_action",
+    sessionStatus: "requires_action",
+    activeTurnId: turn.id,
+    events: [],
+  });
+  const review = (viewerSubjectId?: string) =>
+    getToolActionReview(client.db, {
+      ...scope,
+      sessionId: session.id,
+      approvalId,
+      ...(viewerSubjectId ? { viewerSubjectId } : {}),
+    });
+  return { alice, bob, review };
+}
+
+test("an outside service's update shows its read values to the person who asked only", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "linear",
+    toolName: "save_issue",
+    connectionId: crypto.randomUUID(),
+    arguments: {
+      id: "ENG-749",
+      state: "In Progress",
+      patch: [{ op: "replace", old_string: "TODO", new_string: "Done" }],
+    },
+    reviewContext: () => ({
+      kind: "generic",
+      title: "Save issue",
+      before: { values: { state: "Todo", description: "Steps\nTODO" } },
+      after: { values: { description: "Steps\nDone" }, replaces: ["id", "patch"] },
+    }),
+  });
+  const asked = await review(alice);
+  expect(asked?.changes).toEqual([
+    { key: "state", label: "State", format: "value", before: "Todo", after: "In Progress" },
+    {
+      key: "description",
+      label: "Description",
+      format: "text",
+      before: "Steps\nTODO",
+      after: "Steps\nDone",
+    },
+  ]);
+  // The patch is what the description lines show; it isn't named again.
+  expect(asked).not.toHaveProperty("otherFields");
+  // The card's own rows say what each field changes from and to.
+  expect(asked?.fields.find((field) => field.key === "state")?.preview).toBe("Todo → In Progress");
+  // Bob's access to that Linear isn't known; nobody looking knows nothing.
+  expect((await review(bob))?.changes).toBeUndefined();
+  expect((await review(bob))?.fields.find((field) => field.key === "state")?.preview).toBe(
+    "In Progress",
+  );
+  expect((await review())?.changes).toBeUndefined();
+}, 180_000);
+
+test("a paired read's workspace settings show to the person they were read as", async () => {
+  if (!shared) return;
+  const { alice, bob, review } = await waitingApproval({
+    serverId: "opengeni",
+    toolName: "admin_action_call",
+    connectionId: "session-mcp:opengeni:synthetic",
+    approvalMode: "session_mcp",
+    arguments: {
+      id: "updateWorkspaceSettings",
+      body: { memoryEnabled: false, sessionToolDefaults: { webSearch: "off" } },
+    },
+    reviewContext: (asker) => ({
+      kind: "generic",
+      title: "Change this workspace's settings?",
+      targetFacts: [{ label: "Memory", value: "Changed" }],
+      before: {
+        values: { memoryEnabled: true, "sessionToolDefaults.webSearch": "on" },
+        subjectId: asker,
+      },
+    }),
+  });
+  const asked = await review(alice);
+  expect(asked?.changes?.map((change) => [change.label, change.before, change.after])).toEqual([
+    ["Memory", "On", "Off"],
+    ["Web search", "on", "off"],
+  ]);
+  expect(asked?.fields.map((field) => field.preview)).toEqual(["On → Off"]);
+  // Settings have no record Bob's access can be checked against: he sees counts.
+  const unseen = await review(bob);
+  expect(unseen?.changes).toBeUndefined();
+  expect(unseen?.fields.map((field) => field.preview)).toEqual(["Changed"]);
+}, 180_000);
+
+test("a paired read of a chat's draft stays with the person it was read as, though others see the chat", async () => {
+  if (!shared) return;
+  for (const source of ["paired_read", undefined] as const) {
+    const { alice, bob, review } = await waitingApproval({
+      serverId: "opengeni",
+      toolName: "admin_action_call",
+      connectionId: "session-mcp:opengeni:synthetic",
+      approvalMode: "session_mcp",
+      arguments: (sessionId) => ({
+        id: "saveComposerDraft",
+        pathParameters: { sessionId },
+        body: { text: "New draft" },
+      }),
+      reviewContext: (asker) => ({
+        kind: "generic",
+        title: "Save draft?",
+        before: {
+          values: { text: "Alice's private draft" },
+          subjectId: asker,
+          ...(source ? { source } : {}),
+        },
+      }),
+    });
+    expect((await review(alice))?.changes?.map((change) => change.before)).toEqual([
+      "Alice's private draft",
+    ]);
+    const other = await review(bob);
+    expect(other).toBeDefined();
+    if (source) {
+      // Bob can read the chat, but the draft was read as Alice: no old value.
+      expect(other?.changes).toBeUndefined();
+      expect(JSON.stringify(other)).not.toContain("private draft");
+    } else {
+      // Values from the chat's own records follow Bob's access to the chat.
+      expect(other?.changes?.map((change) => change.before)).toEqual(["Alice's private draft"]);
+    }
+  }
+}, 180_000);
+
+test("an approval saved before current values existed reads as it did", async () => {
+  if (!shared) return;
+  const { alice, review } = await waitingApproval({
+    serverId: "linear",
+    toolName: "save_issue",
+    connectionId: crypto.randomUUID(),
+    arguments: { id: "ABC-1", state: "In Progress" },
+    reviewContext: () => ({ kind: "generic", title: "Save issue" }),
+  });
+  const asked = await review(alice);
+  expect(asked).toBeDefined();
+  expect(asked).not.toHaveProperty("changes");
+  expect(asked).not.toHaveProperty("otherFields");
+  expect(asked).not.toHaveProperty("changedSinceRequested");
+  expect(asked?.fields.find((field) => field.key === "state")?.preview).toBe("In Progress");
+}, 180_000);

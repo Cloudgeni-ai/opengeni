@@ -3,8 +3,10 @@ import { createHash } from "node:crypto";
 import { EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES } from "@opengeni/contracts/editable-artifacts";
 import {
   COMMITTED_TRANSACTION_PROTOCOL_VERSION,
+  EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS,
   SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION,
   SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION,
+  type EditableArtifactMaterializationSourceVersions,
 } from "@opengeni/contracts/editable-artifact-versions";
 
 import type {
@@ -69,8 +71,9 @@ export type ClaimedEditableArtifactMaterialization = Readonly<{
   sourceContentHash: string;
   sourceMimeType: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /** Spreadsheet sources only; null for document and presentation snapshots. */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: EditableArtifactMaterializationFormat;
   codecId: string;
   /** Canonical UTF-8 JSON, bounded and hashed by optionsHash. */
@@ -98,6 +101,8 @@ export interface EditableArtifactMaterializationStorePort {
     owner: string;
     leaseDurationMs: number;
     limit: number;
+    /** A claimed job this worker can't read; it is left for a worker that can. */
+    onUnreadableJob?: (error: unknown) => void;
   }): Promise<readonly ClaimedEditableArtifactMaterialization[]>;
   renew(input: EditableArtifactMaterializationLease & { leaseDurationMs: number }): Promise<string>;
   succeed(
@@ -136,6 +141,15 @@ export type NativeEditableArtifactMaterializerIdentity = Readonly<{
   supportedModelSchemaVersions: readonly [typeof SPREADSHEET_ARTIFACT_MODEL_SCHEMA_VERSION];
   supportedOperationProtocolVersions: readonly [typeof COMMITTED_TRANSACTION_PROTOCOL_VERSION];
   supportedSnapshotProtocolVersions: readonly [typeof SPREADSHEET_COLLABORATION_SNAPSHOT_VERSION];
+  /**
+   * Source versions per materializable modality. Absent from older kernels,
+   * which materialize spreadsheets only (the three lists above).
+   */
+  modalityVersions?: Readonly<
+    Partial<
+      Record<EditableArtifactMaterializationModality, EditableArtifactMaterializationSourceVersions>
+    >
+  >;
 }>;
 
 export type NativeEditableArtifactMaterializationResult = Readonly<{
@@ -403,6 +417,12 @@ export class EditableArtifactMaterializer {
         owner: this.#options.owner,
         leaseDurationMs: this.#options.leaseDurationMs,
         limit: this.#options.batchSize,
+        onUnreadableJob: (error) =>
+          this.#warn(
+            "Editable artifact materialization job is unreadable by this worker; left for another",
+            "claim_unreadable_job",
+            error,
+          ),
       });
       if (!Array.isArray(jobs) || jobs.length > this.#options.batchSize) {
         throw new TypeError("Materialization store returned an invalid claim batch");
@@ -812,8 +832,12 @@ function validateClaimedJob(
   positiveInteger(job.targetHeadSequence + 1, "target head sequence + 1");
   positiveInteger(job.sourceByteSize, "source byte size");
   positiveInteger(job.modelSchemaVersion, "model schema version");
-  positiveInteger(job.operationProtocolVersion, "operation protocol version");
-  positiveInteger(job.snapshotProtocolVersion, "snapshot protocol version");
+  if (job.modality === "spreadsheet") {
+    positiveInteger(job.operationProtocolVersion, "operation protocol version");
+    positiveInteger(job.snapshotProtocolVersion, "snapshot protocol version");
+  } else if (job.operationProtocolVersion !== null || job.snapshotProtocolVersion !== null) {
+    throw new TypeError("serialized materialization sources carry no CRDT versions");
+  }
   positiveInteger(job.attemptCount, "attempt count");
   stableId(job.artifactId, "artifact id");
   stableId(job.jobId, "job id");
@@ -920,20 +944,84 @@ function assertNativeKernelIdentity(
       throw new Error(`Editable artifact kernel ${label} are not current-only`);
     }
   }
+  if (identity.modalityVersions !== undefined) {
+    if (
+      typeof identity.modalityVersions !== "object" ||
+      identity.modalityVersions === null ||
+      Array.isArray(identity.modalityVersions)
+    ) {
+      throw new Error("Editable artifact kernel modality versions are invalid");
+    }
+    // Spreadsheets gate startup, as before. Another type the kernel reports
+    // with versions this worker doesn't know is not served (its jobs fail as
+    // kernel_incompatible), so it never stops spreadsheet exports.
+    const spreadsheet = (identity.modalityVersions as Readonly<Record<string, unknown>>)
+      .spreadsheet;
+    if (
+      spreadsheet !== undefined &&
+      !sameSourceVersions(
+        spreadsheet,
+        EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS.spreadsheet,
+      )
+    ) {
+      throw new Error("Editable artifact kernel spreadsheet versions are not current-only");
+    }
+  }
+}
+
+function sameSourceVersions(
+  value: unknown,
+  expected: EditableArtifactMaterializationSourceVersions,
+): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Object.keys(record).sort().join("\0") ===
+      ["modelSchemaVersion", "operationProtocolVersion", "snapshotProtocolVersion"].join("\0") &&
+    record.modelSchemaVersion === expected.modelSchemaVersion &&
+    record.operationProtocolVersion === expected.operationProtocolVersion &&
+    record.snapshotProtocolVersion === expected.snapshotProtocolVersion
+  );
+}
+
+/**
+ * Versions this kernel accepts for a modality, when they are the current
+ * ones this worker serves; older kernels list spreadsheets only.
+ */
+function kernelSourceVersions(
+  identity: NativeEditableArtifactMaterializerIdentity,
+  modality: EditableArtifactMaterializationModality,
+): EditableArtifactMaterializationSourceVersions | undefined {
+  if (identity.modalityVersions) {
+    const versions = identity.modalityVersions[modality];
+    return versions &&
+      sameSourceVersions(versions, EDITABLE_ARTIFACT_MATERIALIZATION_SOURCE_VERSIONS[modality])
+      ? versions
+      : undefined;
+  }
+  return modality === "spreadsheet"
+    ? {
+        modelSchemaVersion: identity.supportedModelSchemaVersions[0],
+        operationProtocolVersion: identity.supportedOperationProtocolVersions[0],
+        snapshotProtocolVersion: identity.supportedSnapshotProtocolVersions[0],
+      }
+    : undefined;
 }
 
 function assertJobKernelCompatibility(
   job: ClaimedEditableArtifactMaterialization,
   identity: NativeEditableArtifactMaterializerIdentity,
 ): void {
+  const versions = kernelSourceVersions(identity, job.modality);
   const compatible =
+    versions !== undefined &&
     identity.kernelVersion === job.kernelVersion &&
     identity.codecVersions[job.codecId] === job.codecVersion &&
     identity.fontRegistryHash === job.fontRegistryHash &&
     identity.policyHash === job.policyHash &&
-    job.modelSchemaVersion === identity.supportedModelSchemaVersions[0] &&
-    job.operationProtocolVersion === identity.supportedOperationProtocolVersions[0] &&
-    job.snapshotProtocolVersion === identity.supportedSnapshotProtocolVersions[0];
+    job.modelSchemaVersion === versions.modelSchemaVersion &&
+    job.operationProtocolVersion === versions.operationProtocolVersion &&
+    job.snapshotProtocolVersion === versions.snapshotProtocolVersion;
   if (!compatible) throw new EditableArtifactMaterializerPermanentError("kernel_incompatible");
 }
 

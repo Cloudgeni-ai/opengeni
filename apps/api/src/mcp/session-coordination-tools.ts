@@ -119,7 +119,7 @@ export function registerSessionCoordinationTools(
     "set_waiting_on",
     {
       description:
-        'Show "Waiting on <person>" in the header and list until they reply or approve here or you continue. Use it for waits on someone elsewhere, such as a review; your own questions and approvals already show who they wait on. person: a name, email or member id. reason: one short line, such as "review PR #2291". person null clears it.',
+        'Show "Waiting on <person>" in the header and list until they reply or approve here or you continue. Use it for waits on someone elsewhere, such as a review; your own questions and approvals already show who they wait on. person: a name, email or person id. reason: one short line, such as "review PR #2291". person null clears it.',
       inputSchema: {
         person: z
           .string()
@@ -159,9 +159,14 @@ export function registerSessionCoordinationTools(
         turnId,
         waitingOn,
       });
+      // The model sees the person's id as tools show it, never the subject.
       return json({
         ok: true,
-        waitingOn,
+        waitingOn: {
+          person: waitingOn.person,
+          ...(member ? { personId: member.personId } : {}),
+          reason: waitingOn.reason,
+        },
         note: "Shown once this turn ends, until the person replies or you continue.",
       });
     },

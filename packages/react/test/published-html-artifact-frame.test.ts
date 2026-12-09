@@ -405,6 +405,41 @@ describe("Site bridge request ownership", () => {
     toolChannel.port2.close();
     for (const channel of channels) channel.port1.close();
   });
+
+  test("a frame the browser re-created gets its own bootstrap; a page in the same window never does", () => {
+    const channels: MessageChannel[] = [];
+    let closeActiveCount = 0;
+    const lease = new SiteBridgeDocumentLease(
+      () => undefined,
+      () => {
+        closeActiveCount += 1;
+      },
+      () => {
+        const channel = new MessageChannel();
+        channels.push(channel);
+        return channel;
+      },
+    );
+    const posted: string[] = [];
+    const frameWindow = (name: string) =>
+      ({ postMessage: () => posted.push(name) }) as Pick<Window, "postMessage">;
+    const first = frameWindow("first");
+    expect(lease.load(first)).toBe(true);
+    // Moved in the DOM: a new window, the old one's ports are revoked.
+    const second = frameWindow("second");
+    expect(lease.load(second)).toBe(true);
+    expect(closeActiveCount).toBe(1);
+    expect(posted).toEqual(["first", "second"]);
+    // That window's document navigating is revoked, and stays revoked.
+    expect(lease.load(second)).toBe(false);
+    expect(lease.load(second)).toBe(false);
+    expect(posted).toEqual(["first", "second"]);
+    lease.close();
+    for (const channel of channels) {
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
 });
 
 test("hosts advertise Site Data only for a pinned published Site with an HTTP transport", () => {

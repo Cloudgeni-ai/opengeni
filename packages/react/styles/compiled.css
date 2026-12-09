@@ -468,6 +468,16 @@
   inherits: true;
   initial-value: 180ms;
 }
+@property --og-logo-dark-ink-filter {
+  syntax: "*";
+  inherits: true;
+  initial-value: invert(1);
+}
+@property --og-logo-light-ink-filter {
+  syntax: "*";
+  inherits: true;
+  initial-value: none;
+}
 :where(.og-root),:where(.og-root) *,:where(.og-root)::before,:where(.og-root)::after,:where(.og-root) *::before,:where(.og-root) *::after,:where(.og-root)::backdrop,:where(.og-root) *::backdrop {
   --tw-border-spacing-x: 0;
   --tw-border-spacing-y: 0;
@@ -479,6 +489,7 @@
   --tw-rotate-z: initial;
   --tw-skew-x: initial;
   --tw-skew-y: initial;
+  --tw-scroll-snap-strictness: proximity;
   --tw-space-y-reverse: 0;
   --tw-space-x-reverse: 0;
   --tw-divide-y-reverse: 0;
@@ -933,8 +944,17 @@
 :where(.og-root).inset-x-0,:where(.og-root) .inset-x-0 {
     inset-inline: calc(var(--spacing) * 0);
   }
+:where(.og-root).inset-x-2,:where(.og-root) .inset-x-2 {
+    inset-inline: calc(var(--spacing) * 2);
+  }
+:where(.og-root).inset-x-2\.5,:where(.og-root) .inset-x-2\.5 {
+    inset-inline: calc(var(--spacing) * 2.5);
+  }
 :where(.og-root).inset-x-3,:where(.og-root) .inset-x-3 {
     inset-inline: calc(var(--spacing) * 3);
+  }
+:where(.og-root).inset-x-5,:where(.og-root) .inset-x-5 {
+    inset-inline: calc(var(--spacing) * 5);
   }
 :where(.og-root).inset-y-0,:where(.og-root) .inset-y-0 {
     inset-block: calc(var(--spacing) * 0);
@@ -1073,6 +1093,9 @@
   }
 :where(.og-root).bottom-4,:where(.og-root) .bottom-4 {
     bottom: calc(var(--spacing) * 4);
+  }
+:where(.og-root).bottom-6,:where(.og-root) .bottom-6 {
+    bottom: calc(var(--spacing) * 6);
   }
 :where(.og-root).bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\],:where(.og-root) .bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\] {
     bottom: calc(-1 * var(--og-form-footer-scroll-padding,0px));
@@ -1568,6 +1591,9 @@
   }
 :where(.og-root).field-sizing-content,:where(.og-root) .field-sizing-content {
     field-sizing: content;
+  }
+:where(.og-root).aspect-\[4\/3\],:where(.og-root) .aspect-\[4\/3\] {
+    aspect-ratio: 4/3;
   }
 :where(.og-root).aspect-\[16\/10\],:where(.og-root) .aspect-\[16\/10\] {
     aspect-ratio: 16/10;
@@ -2085,6 +2111,9 @@
 :where(.og-root).w-11,:where(.og-root) .w-11 {
     width: calc(var(--spacing) * 11);
   }
+:where(.og-root).w-11\/12,:where(.og-root) .w-11\/12 {
+    width: calc(11 / 12 * 100%);
+  }
 :where(.og-root).w-12,:where(.og-root) .w-12 {
     width: calc(var(--spacing) * 12);
   }
@@ -2144,6 +2173,9 @@
   }
 :where(.og-root).w-\[3\.75rem\],:where(.og-root) .w-\[3\.75rem\] {
     width: 3.75rem;
+  }
+:where(.og-root).w-\[3px\],:where(.og-root) .w-\[3px\] {
+    width: 3px;
   }
 :where(.og-root).w-\[4\.5rem\],:where(.og-root) .w-\[4\.5rem\] {
     width: 4.5rem;
@@ -2808,6 +2840,18 @@
 :where(.og-root).resize-y,:where(.og-root) .resize-y {
     resize: vertical;
   }
+:where(.og-root).snap-x,:where(.og-root) .snap-x {
+    scroll-snap-type: x var(--tw-scroll-snap-strictness);
+  }
+:where(.og-root).snap-mandatory,:where(.og-root) .snap-mandatory {
+    --tw-scroll-snap-strictness: mandatory;
+  }
+:where(.og-root).snap-center,:where(.og-root) .snap-center {
+    scroll-snap-align: center;
+  }
+:where(.og-root).snap-always,:where(.og-root) .snap-always {
+    scroll-snap-stop: always;
+  }
 :where(.og-root).scroll-mt-4,:where(.og-root) .scroll-mt-4 {
     scroll-margin-top: calc(var(--spacing) * 4);
   }
@@ -2823,6 +2867,12 @@
 :where(.og-root).appearance-none,:where(.og-root) .appearance-none {
     appearance: none;
   }
+:where(.og-root).auto-cols-fr,:where(.og-root) .auto-cols-fr {
+    grid-auto-columns: minmax(0, 1fr);
+  }
+:where(.og-root).grid-flow-col,:where(.og-root) .grid-flow-col {
+    grid-auto-flow: column;
+  }
 :where(.og-root).auto-rows-fr,:where(.og-root) .auto-rows-fr {
     grid-auto-rows: minmax(0, 1fr);
   }
@@ -2837,6 +2887,9 @@
   }
 :where(.og-root).grid-cols-3,:where(.og-root) .grid-cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+:where(.og-root).grid-cols-4,:where(.og-root) .grid-cols-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 :where(.og-root).grid-cols-7,:where(.og-root) .grid-cols-7 {
     grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -4055,6 +4108,9 @@
 :where(.og-root).bg-fg,:where(.og-root) .bg-fg {
     background-color: var(--color-fg);
   }
+:where(.og-root).bg-fg-muted,:where(.og-root) .bg-fg-muted {
+    background-color: var(--color-fg-muted);
+  }
 :where(.og-root).bg-fg-subtle,:where(.og-root) .bg-fg-subtle {
     background-color: var(--color-fg-subtle);
   }
@@ -4209,12 +4265,6 @@
     background-color: var(--og-color-fg);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--og-color-fg) 5%, transparent);
-    }
-  }
-:where(.og-root).bg-og-fg\/8,:where(.og-root) .bg-og-fg\/8 {
-    background-color: var(--og-color-fg);
-    @supports (color: color-mix(in lab, red, red)) {
-      background-color: color-mix(in oklab, var(--og-color-fg) 8%, transparent);
     }
   }
 :where(.og-root).bg-og-fg\/40,:where(.og-root) .bg-og-fg\/40 {
@@ -4604,6 +4654,12 @@
       background-color: color-mix(in oklab, var(--color-status-waiting) 12%, transparent);
     }
   }
+:where(.og-root).bg-status-waiting\/15,:where(.og-root) .bg-status-waiting\/15 {
+    background-color: var(--color-status-waiting);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-status-waiting) 15%, transparent);
+    }
+  }
 :where(.og-root).bg-status-waiting\/60,:where(.og-root) .bg-status-waiting\/60 {
     background-color: var(--color-status-waiting);
     @supports (color: color-mix(in lab, red, red)) {
@@ -4718,6 +4774,9 @@
 :where(.og-root).bg-gradient-to-t,:where(.og-root) .bg-gradient-to-t {
     --tw-gradient-position: to top in oklab;
     background-image: linear-gradient(var(--tw-gradient-stops));
+  }
+:where(.og-root).bg-\[linear-gradient\(to_right\,transparent\,var\(--color-og-surface-1\)_1\.5rem\)\],:where(.og-root) .bg-\[linear-gradient\(to_right\,transparent\,var\(--color-og-surface-1\)_1\.5rem\)\] {
+    background-image: linear-gradient(to right,transparent,var(--color-og-surface-1) 1.5rem);
   }
 :where(.og-root).from-og-surface-2,:where(.og-root) .from-og-surface-2 {
     --tw-gradient-from: var(--og-color-surface-2);
@@ -4955,6 +5014,9 @@
 :where(.og-root).pt-3,:where(.og-root) .pt-3 {
     padding-top: calc(var(--spacing) * 3);
   }
+:where(.og-root).pt-3\.5,:where(.og-root) .pt-3\.5 {
+    padding-top: calc(var(--spacing) * 3.5);
+  }
 :where(.og-root).pt-4,:where(.og-root) .pt-4 {
     padding-top: calc(var(--spacing) * 4);
   }
@@ -5107,6 +5169,9 @@
   }
 :where(.og-root).pl-7,:where(.og-root) .pl-7 {
     padding-left: calc(var(--spacing) * 7);
+  }
+:where(.og-root).pl-8,:where(.og-root) .pl-8 {
+    padding-left: calc(var(--spacing) * 8);
   }
 :where(.og-root).pl-9,:where(.og-root) .pl-9 {
     padding-left: calc(var(--spacing) * 9);
@@ -5750,6 +5815,9 @@
 :where(.og-root).decoration-og-border-strong,:where(.og-root) .decoration-og-border-strong {
     text-decoration-color: var(--og-color-border-strong);
   }
+:where(.og-root).decoration-og-fg-subtle,:where(.og-root) .decoration-og-fg-subtle {
+    text-decoration-color: var(--og-color-fg-subtle);
+  }
 :where(.og-root).decoration-og-status-failed\/50,:where(.og-root) .decoration-og-status-failed\/50 {
     text-decoration-color: var(--og-color-status-failed);
     @supports (color: color-mix(in lab, red, red)) {
@@ -5770,6 +5838,9 @@
   }
 :where(.og-root).accent-current,:where(.og-root) .accent-current {
     accent-color: currentcolor;
+  }
+:where(.og-root).accent-fg,:where(.og-root) .accent-fg {
+    accent-color: var(--color-fg);
   }
 :where(.og-root).accent-og-accent,:where(.og-root) .accent-og-accent {
     accent-color: var(--og-color-accent);
@@ -5841,6 +5912,10 @@
   }
 :where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.08\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.08\)\] {
     --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.08));
+    box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
+  }
+:where(.og-root).shadow-\[0_1px_2px_rgb\(0_0_0\/0\.15\)\],:where(.og-root) .shadow-\[0_1px_2px_rgb\(0_0_0\/0\.15\)\] {
+    --tw-shadow: 0 1px 2px var(--tw-shadow-color, rgb(0 0 0/0.15));
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
 :where(.og-root).shadow-\[0_8px_20px_-10px_color-mix\(in_oklch\,var\(--color-status-success\,var\(--og-color-status-idle\)\)_80\%\,transparent\)\],:where(.og-root) .shadow-\[0_8px_20px_-10px_color-mix\(in_oklch\,var\(--color-status-success\,var\(--og-color-status-idle\)\)_80\%\,transparent\)\] {
@@ -6184,6 +6259,11 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+:where(.og-root).transition-\[border-color\],:where(.og-root) .transition-\[border-color\] {
+    transition-property: border-color;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
 :where(.og-root).transition-\[color\,background-color\,opacity\],:where(.og-root) .transition-\[color\,background-color\,opacity\] {
     transition-property: color,background-color,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -6454,9 +6534,19 @@
       opacity: 100%;
     }
   }
+:where(.og-root).group-focus-within\/image\:opacity-100,:where(.og-root) .group-focus-within\/image\:opacity-100 {
+    &:is(:where(.group\/image):focus-within *) {
+      opacity: 100%;
+    }
+  }
 :where(.og-root).group-focus-within\/section\:invisible,:where(.og-root) .group-focus-within\/section\:invisible {
     &:is(:where(.group\/section):focus-within *) {
       visibility: hidden;
+    }
+  }
+:where(.og-root).group-focus-within\/thumb\:opacity-100,:where(.og-root) .group-focus-within\/thumb\:opacity-100 {
+    &:is(:where(.group\/thumb):focus-within *) {
+      opacity: 100%;
     }
   }
 :where(.og-root).group-focus-within\/turn\:opacity-100,:where(.og-root) .group-focus-within\/turn\:opacity-100 {
@@ -6546,6 +6636,13 @@
   }
 :where(.og-root).group-hover\/file\:opacity-100,:where(.og-root) .group-hover\/file\:opacity-100 {
     &:is(:where(.group\/file):hover *) {
+      @media (hover: hover) {
+        opacity: 100%;
+      }
+    }
+  }
+:where(.og-root).group-hover\/image\:opacity-100,:where(.og-root) .group-hover\/image\:opacity-100 {
+    &:is(:where(.group\/image):hover *) {
       @media (hover: hover) {
         opacity: 100%;
       }
@@ -6654,6 +6751,13 @@
     &:is(:where(.group\/thumb):hover *) {
       @media (hover: hover) {
         opacity: 80%;
+      }
+    }
+  }
+:where(.og-root).group-hover\/thumb\:opacity-100,:where(.og-root) .group-hover\/thumb\:opacity-100 {
+    &:is(:where(.group\/thumb):hover *) {
+      @media (hover: hover) {
+        opacity: 100%;
       }
     }
   }
@@ -7124,12 +7228,6 @@
       z-index: calc(0 * -1);
     }
   }
-:where(.og-root).before\:inline-block,:where(.og-root) .before\:inline-block {
-    &::before {
-      content: var(--tw-content);
-      display: inline-block;
-    }
-  }
 :where(.og-root).before\:h-0\.5,:where(.og-root) .before\:h-0\.5 {
     &::before {
       content: var(--tw-content);
@@ -7146,12 +7244,6 @@
     &::before {
       content: var(--tw-content);
       width: calc(var(--spacing) * 0.5);
-    }
-  }
-:where(.og-root).before\:w-3,:where(.og-root) .before\:w-3 {
-    &::before {
-      content: var(--tw-content);
-      width: calc(var(--spacing) * 3);
     }
   }
 :where(.og-root).before\:-translate-y-1\/2,:where(.og-root) .before\:-translate-y-1\/2 {
@@ -7189,18 +7281,6 @@
     &::before {
       content: var(--tw-content);
       background-color: transparent;
-    }
-  }
-:where(.og-root).before\:text-center,:where(.og-root) .before\:text-center {
-    &::before {
-      content: var(--tw-content);
-      text-align: center;
-    }
-  }
-:where(.og-root).before\:text-og-fg-muted,:where(.og-root) .before\:text-og-fg-muted {
-    &::before {
-      content: var(--tw-content);
-      color: var(--og-color-fg-muted);
     }
   }
 :where(.og-root).before\:shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_6\%\,transparent\)\],:where(.og-root) .before\:shadow-\[inset_0_1px_0_color-mix\(in_oklch\,var\(--og-color-fg\)_7\%\,transparent\)\,0_0_0_1px_color-mix\(in_oklch\,var\(--og-color-fg\)_6\%\,transparent\)\] {
@@ -7254,12 +7334,6 @@
 :where(.og-root).before\:content-\[\'\'\],:where(.og-root) .before\:content-\[\'\'\] {
     &::before {
       --tw-content: '';
-      content: var(--tw-content);
-    }
-  }
-:where(.og-root).before\:content-\[\'·\'_\/_\'\'\],:where(.og-root) .before\:content-\[\'·\'_\/_\'\'\] {
-    &::before {
-      --tw-content: '·' / '';
       content: var(--tw-content);
     }
   }
@@ -8974,6 +9048,11 @@
       border-color: var(--color-border);
     }
   }
+:where(.og-root).disabled\:border-transparent,:where(.og-root) .disabled\:border-transparent {
+    &:disabled {
+      border-color: transparent;
+    }
+  }
 :where(.og-root).disabled\:bg-surface,:where(.og-root) .disabled\:bg-surface {
     &:disabled {
       background-color: var(--color-surface);
@@ -10168,6 +10247,11 @@
 :where(.og-root).max-sm\:basis-full,:where(.og-root) .max-sm\:basis-full {
     @media (width < 40rem) {
       flex-basis: 100%;
+    }
+  }
+:where(.og-root).max-sm\:grid-cols-3,:where(.og-root) .max-sm\:grid-cols-3 {
+    @media (width < 40rem) {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 :where(.og-root).max-sm\:grid-cols-6,:where(.og-root) .max-sm\:grid-cols-6 {
@@ -11484,6 +11568,11 @@
       grid-row-start: 1;
     }
   }
+:where(.og-root).\@md\/notice\:-my-1\.5,:where(.og-root) .\@md\/notice\:-my-1\.5 {
+    @container notice (width >= 28rem) {
+      margin-block: calc(var(--spacing) * -1.5);
+    }
+  }
 :where(.og-root).\@md\/section-header\:mt-1,:where(.og-root) .\@md\/section-header\:mt-1 {
     @container section-header (width >= 28rem) {
       margin-top: calc(var(--spacing) * 1);
@@ -11492,6 +11581,11 @@
 :where(.og-root).\@md\/decision\:mr-auto,:where(.og-root) .\@md\/decision\:mr-auto {
     @container decision (width >= 28rem) {
       margin-right: auto;
+    }
+  }
+:where(.og-root).\@md\/decision\:ml-auto,:where(.og-root) .\@md\/decision\:ml-auto {
+    @container decision (width >= 28rem) {
+      margin-left: auto;
     }
   }
 :where(.og-root).\@md\/access\:block,:where(.og-root) .\@md\/access\:block {
@@ -11516,6 +11610,16 @@
   }
 :where(.og-root).\@md\/answer\:inline-flex,:where(.og-root) .\@md\/answer\:inline-flex {
     @container answer (width >= 28rem) {
+      display: inline-flex;
+    }
+  }
+:where(.og-root).\@md\/decision\:flex,:where(.og-root) .\@md\/decision\:flex {
+    @container decision (width >= 28rem) {
+      display: flex;
+    }
+  }
+:where(.og-root).\@md\/decision\:inline-flex,:where(.og-root) .\@md\/decision\:inline-flex {
+    @container decision (width >= 28rem) {
       display: inline-flex;
     }
   }
@@ -11623,28 +11727,6 @@
     @container answer (width >= 28rem) {
       --tw-leading: calc(var(--spacing) * 6);
       line-height: calc(var(--spacing) * 6);
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:grid-cols-\[minmax\(0\,7\.5rem\)_minmax\(0\,1fr\)\],:where(.og-root) .\@\[30rem\]\/decision\:grid-cols-\[minmax\(0\,7\.5rem\)_minmax\(0\,1fr\)\] {
-    @container decision (width >= 30rem) {
-      grid-template-columns: minmax(0,7.5rem) minmax(0,1fr);
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:pt-px,:where(.og-root) .\@\[30rem\]\/decision\:pt-px {
-    @container decision (width >= 30rem) {
-      padding-top: 1px;
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:text-og-sm,:where(.og-root) .\@\[30rem\]\/decision\:text-og-sm {
-    @container decision (width >= 30rem) {
-      font-size: var(--og-font-size-sm);
-      line-height: var(--tw-leading, var(--og-line-height-sm));
-    }
-  }
-:where(.og-root).\@\[30rem\]\/decision\:text-og-sm,:where(.og-root) .\@\[30rem\]\/decision\:text-og-sm {
-    @container decision (width >= 30rem) {
-      --og-component-font-size: var(--og-font-size-sm);
-      --og-component-line-height: var(--og-line-height-sm);
     }
   }
 :where(.og-root).\@lg\/diff\:shrink-0,:where(.og-root) .\@lg\/diff\:shrink-0 {
@@ -12020,6 +12102,11 @@
       margin-block: calc(var(--spacing) * -2);
     }
   }
+:where(.og-root).pointer-coarse\:-my-3,:where(.og-root) .pointer-coarse\:-my-3 {
+    @media (pointer: coarse) {
+      margin-block: calc(var(--spacing) * -3);
+    }
+  }
 :where(.og-root).pointer-coarse\:-mr-3\.5,:where(.og-root) .pointer-coarse\:-mr-3\.5 {
     @media (pointer: coarse) {
       margin-right: calc(var(--spacing) * -3.5);
@@ -12264,6 +12351,11 @@
       padding-block: calc(var(--spacing) * 2.5);
     }
   }
+:where(.og-root).pointer-coarse\:py-3,:where(.og-root) .pointer-coarse\:py-3 {
+    @media (pointer: coarse) {
+      padding-block: calc(var(--spacing) * 3);
+    }
+  }
 :where(.og-root).pointer-coarse\:pr-0\.5,:where(.og-root) .pointer-coarse\:pr-0\.5 {
     @media (pointer: coarse) {
       padding-right: calc(var(--spacing) * 0.5);
@@ -12401,6 +12493,14 @@
       &::after {
         content: var(--tw-content);
         inset: calc(var(--spacing) * -3.5);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:after\:-inset-x-2,:where(.og-root) .pointer-coarse\:after\:-inset-x-2 {
+    @media (pointer: coarse) {
+      &::after {
+        content: var(--tw-content);
+        inset-inline: calc(var(--spacing) * -2);
       }
     }
   }
@@ -12592,6 +12692,11 @@
       clip-path: inset(50%);
       white-space: nowrap;
       border-width: 0;
+    }
+  }
+:where(.og-root).\[\&_button\]\:w-auto,:where(.og-root) .\[\&_button\]\:w-auto {
+    & button {
+      width: auto;
     }
   }
 :where(.og-root).\[\&_img\]\:relative,:where(.og-root) .\[\&_img\]\:relative {
@@ -12972,6 +13077,11 @@
       display: flex;
     }
   }
+:where(.og-root).\[\&\>button\]\:min-h-11,:where(.og-root) .\[\&\>button\]\:min-h-11 {
+    &>button {
+      min-height: calc(var(--spacing) * 11);
+    }
+  }
 :where(.og-root).\[\&\>button\]\:w-6,:where(.og-root) .\[\&\>button\]\:w-6 {
     &>button {
       width: calc(var(--spacing) * 6);
@@ -12980,6 +13090,28 @@
 :where(.og-root).\[\&\>button\]\:w-auto,:where(.og-root) .\[\&\>button\]\:w-auto {
     &>button {
       width: auto;
+    }
+  }
+:where(.og-root).\[\&\>button\]\:min-w-0,:where(.og-root) .\[\&\>button\]\:min-w-0 {
+    &>button {
+      min-width: calc(var(--spacing) * 0);
+    }
+  }
+:where(.og-root).\[\&\>button\]\:text-center,:where(.og-root) .\[\&\>button\]\:text-center {
+    &>button {
+      text-align: center;
+    }
+  }
+:where(.og-root).\[\&\>button\]\:whitespace-normal,:where(.og-root) .\[\&\>button\]\:whitespace-normal {
+    &>button {
+      white-space: normal;
+    }
+  }
+:where(.og-root).\@md\/decision\:\[\&\>button\]\:min-w-28,:where(.og-root) .\@md\/decision\:\[\&\>button\]\:min-w-28 {
+    @container decision (width >= 28rem) {
+      &>button {
+        min-width: calc(var(--spacing) * 28);
+      }
     }
   }
 :where(.og-root).\[\&\>button\:last-child\]\:w-10,:where(.og-root) .\[\&\>button\:last-child\]\:w-10 {
@@ -13372,6 +13504,9 @@
   --og-session-chrome-shadow: 0 4px 16px -10px oklch(0 0 0 / 0.14);
   --og-session-chrome-shadow-open: 0 8px 22px -12px oklch(0 0 0 / 0.18);
   --og-session-chrome-row-hover: var(--og-color-surface-3);
+  --og-logo-dark-ink-filter: none;
+  --og-logo-light-ink-filter: invert(1);
+  --og-logo-ink-plate: var(--og-color-surface-1);
   color-scheme: light;
   --_og-color-scheme: light;
 }
@@ -13411,6 +13546,7 @@
   --_og-session-chrome-radius: var(--og-session-chrome-radius, var(--og-radius-lg));
   --_og-session-chrome-ease: var(--og-session-chrome-ease, var(--og-ease-out));
   --_og-session-chrome-row-hover: var(--og-session-chrome-row-hover, var(--og-color-surface-3));
+  --_og-logo-ink-plate: var(--og-logo-ink-plate, var(--og-color-surface-2));
 }
 :where(.og-root).og-session-capability,:where(.og-root) .og-session-capability {
   width: 100%;
@@ -13455,6 +13591,15 @@
   object-fit: contain;
   padding: 5px;
   box-sizing: border-box;
+}
+img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
+  filter: var(--og-logo-dark-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
+  filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
 }
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;
@@ -15022,6 +15167,15 @@
   padding: 5px;
   box-sizing: border-box;
 }
+img:where(.og-root)[data-og-logo-ink="dark"],:where(.og-root) img[data-og-logo-ink="dark"] {
+  filter: var(--og-logo-dark-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="light"],:where(.og-root) img[data-og-logo-ink="light"] {
+  filter: var(--og-logo-light-ink-filter, none);
+}
+img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-logo-ink="pending"] {
+  opacity: 0;
+}
 :where(.og-root).og-session-capability-identity,:where(.og-root) .og-session-capability-identity {
   flex: 1;
   min-width: 0;
@@ -16208,6 +16362,18 @@
 }
 :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-fg,#fafafa);
+}
+:where(.og-root).og-connection-logo[data-ink],:where(.og-root) .og-connection-logo[data-ink] {
+  --og-connection-mark-plate: var(--_og-logo-ink-plate);
+}
+:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink]) {
+  --og-connection-mark-plate: var(--og-connection-icon-background, var(--og-color-surface-2,#232323));
+}
+:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):where(.og-root),:where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img):has(:where(.og-root)),:where(.og-root) :where(:where(.dark, [data-og-theme="dark"]) .og-connection-logo[data-ink="dark"] img) {
+  filter: var(--og-logo-dark-ink-filter, invert(1));
+}
+:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo[data-ink="light"] img) {
+  filter: var(--og-logo-light-ink-filter, invert(1));
 }
 :where(:where([data-og-theme="light"]) .og-connection-logo):where(.og-root),:where(:where([data-og-theme="light"]) .og-connection-logo):has(:where(.og-root)),:where(.og-root) :where(:where([data-og-theme="light"]) .og-connection-logo) {
   --og-connection-mark-plate: var(--og-color-surface,#ffffff);

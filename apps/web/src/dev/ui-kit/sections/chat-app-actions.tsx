@@ -7,8 +7,14 @@ import {
   toolReviewFields,
   type ToolActionReview,
 } from "@opengeni/sdk";
-import type { ToolReviewContext } from "@opengeni/contracts";
 import {
+  toolReviewChangedSinceRequested,
+  toolReviewChanges,
+  type ToolReviewContext,
+} from "@opengeni/contracts";
+import {
+  appActionBefore,
+  appActionChangeKind,
   appActionConfirmationTitle,
   appActionTargetFacts,
   type AppActionTargets,
@@ -36,13 +42,26 @@ type Scene = {
   title: string;
 };
 
-function scene(callId: string, args: Record<string, unknown>, targets: AppActionTargets): Scene {
+function scene(
+  callId: string,
+  args: Record<string, unknown>,
+  targets: AppActionTargets,
+  liveRevision?: string,
+): Scene {
   const title = appActionConfirmationTitle(args, HERE, targets);
+  // As the worker saves it and the API reads it back: what the target held
+  // when asked, what changes, and whether it moved on since.
+  const before = appActionBefore(args, HERE, targets);
   const context: ToolReviewContext = {
     kind: "generic",
     title,
     targetFacts: appActionTargetFacts(args, HERE, targets),
+    ...(before ? { before } : {}),
   };
+  const body = (args as { body?: unknown }).body;
+  const changes = toolReviewChanges(body, before);
+  const changeKind = appActionChangeKind(args);
+  const stale = changes.length > 0 && toolReviewChangedSinceRequested(body, before, liveRevision);
   const approval: PendingApproval = {
     id: callId,
     name: "opengeni__admin_action_call",
@@ -65,9 +84,73 @@ function scene(callId: string, args: Record<string, unknown>, targets: AppAction
     updatedAt: "2026-10-30T07:41:00Z",
     availableActions: ["approve", "reject"],
     detailsAvailable: true,
+    ...(changes.length > 0 ? { changes } : {}),
+    ...(stale ? { changedSinceRequested: true } : {}),
+    ...(changeKind ? { changeKind } : {}),
   } as ToolActionReview;
   return { approval, review, context, title };
 }
+
+/** An agent's instructions as saved now, and as the agent asks to save them. */
+const RELEASE_NOTES_NOW = [
+  "You write release notes for Opengeni from the merged pull requests of the week.",
+  "",
+  "## Principles",
+  "- Lead with what changed for the person, not how it was built.",
+  "- Keep each item to one sentence.",
+  "- Group items by area.",
+  "- Leave out internal refactors, test changes and dependency bumps.",
+  "",
+  "## Format",
+  "- One heading per area, in the order the sidebar shows them.",
+  "- Plain words. No marketing language.",
+  "- Link each item to its pull request.",
+  "",
+  "## When you are unsure",
+  "Ask the author of the pull request in Slack before you guess.",
+  "Never publish without a person reading it first.",
+].join("\n");
+const RELEASE_NOTES_NEXT = RELEASE_NOTES_NOW.replace(
+  "- Group items by area.\n",
+  "- Group items by area.\n- Name the pull request for each item.\n- Fix what is broken in the notes, not the symptom.\n",
+).replace("- Link each item to its pull request.\n", "");
+
+const AGENT_ID = "97a8a615-3c30-4740-8681-dbf125db92a8";
+const releaseNotesTarget = (version: number): AppActionTargets => ({
+  agentId: {
+    kind: "agent",
+    name: "Release notes",
+    facts: [{ label: "Created", value: "4 Dec 2026" }],
+    current: {
+      values: {
+        name: "Release notes",
+        description: "Drafts the weekly release notes.",
+        memoryEnabled: true,
+        instructions: RELEASE_NOTES_NOW,
+      },
+      revision: String(version),
+    },
+  },
+});
+const updateReleaseNotes = (callId: string, liveRevision?: string) =>
+  scene(
+    callId,
+    {
+      id: "updateAgent",
+      pathParameters: { workspaceId: WORKSPACE, agentId: AGENT_ID },
+      body: {
+        expectedVersion: 1,
+        instructions: RELEASE_NOTES_NEXT,
+        memoryEnabled: false,
+        description: "Drafts the weekly release notes.",
+      },
+    },
+    releaseNotesTarget(1),
+    liveRevision,
+  );
+/** The agent update this section is about, and the same one after the agent changed. */
+const AGENT_UPDATE = updateReleaseNotes("toolu_01Kit5UpdateAgentReleaseNotes");
+const AGENT_UPDATE_STALE = updateReleaseNotes("toolu_01Kit5UpdateAgentStale", "2");
 
 const deleteConnection = (callId: string, connectionId: string, targets: AppActionTargets) =>
   scene(
@@ -208,7 +291,15 @@ const OTHER_WORKSPACE_KEY = scene(
 const MISSING = deleteConnection("kit-missing", "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f", {
   connectionId: { kind: "connection" },
 });
-const SCENES = [...DELETES, SCHEDULE, MEMBER, OTHER_WORKSPACE_KEY, MISSING];
+const SCENES = [
+  ...DELETES,
+  SCHEDULE,
+  MEMBER,
+  OTHER_WORKSPACE_KEY,
+  MISSING,
+  AGENT_UPDATE,
+  AGENT_UPDATE_STALE,
+];
 
 const loadReview = async (approval: PendingApproval): Promise<ToolActionReview> => {
   const found = SCENES.find((entry) => entry.approval.id === approval.id);
@@ -260,6 +351,34 @@ export default function ChatAppActionsSection() {
   return (
     <SecretsUiProvider value={webSecretsUi}>
       <KitSection sectionKey="chat-app-actions">
+        {showPart("update") ? (
+          <KitBlock
+            title="Update an agent"
+            description="The card says which fields change and how much; Details shows the changes against the agent as it is now."
+          >
+            <ChatFrame
+              events={[
+                ...lead(
+                  "Under Principles, add a rule to name the pull request for each item, and turn its memory off.",
+                  "I'll make only those changes to the Release notes agent.",
+                ),
+                asked([AGENT_UPDATE]),
+              ]}
+              height={1120}
+            >
+              <Surface scenes={[AGENT_UPDATE]} />
+            </ChatFrame>
+          </KitBlock>
+        ) : null}
+
+        {showPart("update-stale") ? (
+          <StatesGrid title="Changed since it was asked" columns={1}>
+            <StateCell label="The agent was saved again before the answer" align="stretch">
+              <Surface scenes={[AGENT_UPDATE_STALE]} />
+            </StateCell>
+          </StatesGrid>
+        ) : null}
+
         {showPart("pending") ? (
           <KitBlock
             title="Four connection removals waiting"

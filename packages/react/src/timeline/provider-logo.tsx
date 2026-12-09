@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 
 import type { ToolDisplayMetadata } from "@opengeni/sdk";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useLogoInk } from "../use-logo-ink";
 
 /*
  * Connector logos in tool rows. The host resolves a provider domain to a logo
@@ -38,16 +39,20 @@ export function ConnectorLogoIcon({
 }) {
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [src]);
+  const { ink, measure } = useLogoInk(src);
   if (!src || failed) return <>{fallback}</>;
   return (
     <img
+      ref={measure}
       src={displayImageSrc(src)}
       alt=""
       aria-hidden="true"
       loading="lazy"
       decoding="async"
       data-og-connector-logo=""
+      data-og-logo-ink={ink}
       className={className ?? "size-3.5 shrink-0 rounded-[3px] object-contain"}
+      onLoad={(event) => measure(event.currentTarget)}
       onError={() => setFailed(true)}
     />
   );

@@ -61,6 +61,9 @@ describe("session-only entry", () => {
       // Claude citation tags shown as their text: a dependency-free contracts leaf.
       "@opengeni/contracts/claude-cite-tags",
       "@opengeni/contracts/claude-subscription-model-ids",
+      // Whether a notice is a connection card's, so an open chat re-reads its
+      // wait: a leaf whose only contracts import is type-only.
+      "@opengeni/contracts/connection-card-notice",
       // The shared "Machine access needed" sentence for a refused machine move:
       // a dependency-free contracts leaf shared with the worker and server.
       "@opengeni/contracts/machine-access",

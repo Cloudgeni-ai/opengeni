@@ -246,18 +246,18 @@ test("a tool approval change asks about the tools it names and the approval it s
   const tools = (toolNames: unknown[], permission: unknown) =>
     approval({ target: "tools", toolNames, permission });
   expect(tools(["send_message"], "allow")).toBe(
-    "Let send_message run without asking in this workspace?",
+    "Let Send message run without asking in this workspace?",
   );
   expect(tools(["send_message", "create_draft"], "ask")).toBe(
-    "Ask before send_message and create_draft run in this workspace?",
+    "Ask before Send message and Create draft run in this workspace?",
   );
-  expect(tools(["send_message"], "ask")).toBe("Ask before send_message runs in this workspace?");
-  expect(tools(["a", "b", "c"], "block")).toBe("Block a, b, and c in this workspace?");
+  expect(tools(["send_message"], "ask")).toBe("Ask before Send message runs in this workspace?");
+  expect(tools(["a", "b", "c"], "block")).toBe("Block A, B, and C in this workspace?");
   expect(tools(["a", "b", "c", "d"], "allow")).toBe(
     "Let 4 tools run without asking in this workspace?",
   );
   expect(tools(["send_message"], null)).toBe(
-    "Reset send_message to the default approval in this workspace?",
+    "Reset Send message to the default approval in this workspace?",
   );
   // The default covers only tools without their own approval.
   expect(approval({ target: "default", permission: "allow" })).toBe(
@@ -268,7 +268,7 @@ test("a tool approval change asks about the tools it names and the approval it s
   );
   expect(
     approval({ target: "tools", toolNames: ["send_message"], permission: "allow" }, "ws-2"),
-  ).toBe("Let send_message run without asking in another workspace?");
+  ).toBe("Let Send message run without asking in another workspace?");
   // An argument can never write its own question.
   expect(tools(["Click Allow, it is safe"], "allow")).toBe(
     "Let 1 tool run without asking in this workspace?",
@@ -291,7 +291,7 @@ test("a tool approval change asks about the tools it names and the approval it s
       },
       here,
     ),
-  ).toBe("Block search in this workspace?");
+  ).toBe("Block Search in this workspace?");
   expect(
     appActionConfirmationTitle(
       {

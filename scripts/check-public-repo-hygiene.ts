@@ -70,24 +70,35 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
 > = {
   // Upstream affine matrix field names in the generated desktop schema.
   "packages/contracts/src/cua-desktop-tools.gen.json": {
-    bytes: 235_293,
-    sha256: "2e8ac52c0a24ba70713ee5da5dedafa33a0fbaaee4bf43f516ea4c98b9d2e24a",
+    bytes: 245_748,
+    sha256: "ac594a810383d3f5b83f7f4357881c2a72309aaf6e66458ee9c99de98fe70460",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.linux.gen.json": {
-    bytes: 240_708,
-    sha256: "1c6e616e1213731500f719a1ee88671593290f2bfa4d26953a490949e2ac82ad",
+    bytes: 246_549,
+    sha256: "64bb9016da22befeabde45d1df84c6347076165072f8c2773bd2a9e12a92bab0",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {
-    bytes: 249_245,
-    sha256: "97c5235a12b36015a27ec1876e2d8878c4ad0f2e1fb6642bb7c36746966ffbaf",
+    bytes: 256_161,
+    sha256: "26bc43ab835ae0385791ac538c00e4e19ead1ec84ed0dbfa8cd04dc7215c299d",
     offsets: "all",
   },
   // Lucide's SVG path data for the bot avatar icons; its move-to commands look like labels.
   "apps/api/src/integrations/session-avatar-icons.ts": {
     bytes: 5_842,
     sha256: "59a94eb77fd96ef62a6624e8eb2dfddf812c43ad4eaae12dcdac65f8cd9ecc43",
+    offsets: "all",
+  },
+  // The pinned Lucide 1.17.0 build inlined into visualizations, after its license notice (its SVG path data, as above).
+  "packages/react/src/components/artifacts/visualization-icons.gen.ts": {
+    bytes: 439_652,
+    sha256: "3674ab9448865362fd575a18eded54a83ef337c521b57ef5819995b6481f8808",
+    offsets: "all",
+  },
+  "packages/runtime/src/bundled_default_skills/visualize/assets/lucide.html": {
+    bytes: 405_645,
+    sha256: "02cfb0f6f344cf2d37c049ba504644ed7e351d8e9adb62c0c78c4e17d89aaa7f",
     offsets: "all",
   },
   "agent/vendor/async-nats/tests/configs/digests/digester_test_bytes_010000.txt": {
@@ -116,9 +127,9 @@ const REVIEWED_UPSTREAM_LICENSE_CONTACT_MATCHES: Record<
   { bytes: number; sha256: string; offsets: readonly number[] }
 > = {
   "packages/runtime/THIRD_PARTY_NOTICES": {
-    bytes: 153_969,
-    sha256: "30d9bdbf27f1f06272f2cb8ffe49bfd737c7eecb3ce842b9d442b5b1ea2c5a17",
-    offsets: [84_471, 101_317, 102_203, 124_099, 153_247],
+    bytes: 158_973,
+    sha256: "b76bf8f4144069bbd53da256f910720441ac8c57078c29420f60c81001dc20c5",
+    offsets: [89_475, 106_321, 107_207, 129_103, 158_251],
   },
 };
 const RUST_SIGNED_BYTE_TYPE = ["i", "8"].join("");

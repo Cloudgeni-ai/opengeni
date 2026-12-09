@@ -127,6 +127,9 @@ pub struct Known {
     /// When the leader drained it to remove it, while it does
     /// ([`HostRow::leader_drained_ms`]).
     pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back as too slow to drain
+    /// ([`HostRow::taken_back_ms`]).
+    pub taken_back_ms: Option<u64>,
     /// What this replica counted of it while it held it.
     pub tally: Tally,
 }
@@ -439,6 +442,7 @@ impl View {
                     capacity: row.capacity.clone(),
                     restarts: row.restarts,
                     leader_drained_ms: row.leader_drained_ms,
+                    taken_back_ms: row.taken_back_ms,
                     tally,
                 },
             );
@@ -713,6 +717,7 @@ impl View {
                     unreclaimed_free_mib: known.capacity.memory_free_mib,
                     sandboxes: known.capacity.sandboxes,
                     leader_drained_ms: known.leader_drained_ms,
+                    taken_back_ms: known.taken_back_ms,
                     keeps_memory: known.info.keeps_memory,
                     cpu_millis: known.capacity.cpu_millis,
                     free_cpu_millis: known.capacity.cpu_free_millis,
@@ -742,6 +747,9 @@ pub struct GroupHost {
     /// When the leader drained it to remove it, by the service's clock in
     /// milliseconds, while it does.
     pub leader_drained_ms: Option<u64>,
+    /// When the leader took it back as too slow to drain, by the service's
+    /// clock in milliseconds: it is not drained again for as long.
+    pub taken_back_ms: Option<u64>,
     /// Whether it keeps an idle sandbox's memory in a hand-off that asks it
     /// to ([`compute_protocol::fleet::HostInfo::keeps_memory`]).
     pub keeps_memory: bool,
@@ -849,6 +857,7 @@ mod tests {
             restarts: 0,
             changed: renewals,
             leader_drained_ms: None,
+            taken_back_ms: None,
         }
     }
 

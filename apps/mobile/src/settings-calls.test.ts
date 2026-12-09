@@ -38,7 +38,7 @@ describe("phone settings", () => {
   });
 
   test("rows use the same names as the web settings", () => {
-    expect(ORGANIZATION_SETTINGS_SUBTITLE).toBe("People, models and billing");
+    expect(ORGANIZATION_SETTINGS_SUBTITLE).toBe("Members, models and billing");
     expect(ACCOUNT_ROW_TITLE).toBe("Account");
   });
 });

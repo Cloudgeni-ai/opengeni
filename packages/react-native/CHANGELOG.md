@@ -1,5 +1,111 @@
 # @opengeni/react-native
 
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [91a6c38]
+- Updated dependencies [bb9580e]
+  - @opengeni/react@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/react@6.46.1
+  - @opengeni/sdk@6.46.1
+
+## 6.46.0
+
+### Minor Changes
+
+- e18c080: One standard tool approval card on the web (`ApprovalSurface`) and React Native (`ApprovalStrip`), drawn from the review's existing fields. It reads top to bottom: a quiet status line, the action as its heading, up to three named records in one quiet box, each led by a small icon tile, and "and N more", one calm consequence line with an icon, then the details as label over value. Decline and Approve sit side by side, 44 px tall, with Approve on the trailing side; long consequences and values show six lines with "Show all". Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager in the status line, two card edges peeking out above the card, and Decline all / Approve all under it. Approve all is left out while any waiting action has a `consequenceKind`, so such actions are approved one card at a time. While a review loads, the card shows what the call itself says and holds Approve; approving shows a spinner in the button; a send that fails says so on the card with Try again. On React Native a decided card leaves at once and the next waiting action takes its place, and the English decline label reads "Decline" as on the web.
+
+  For hosts: `ToolActionReview.samples` may now come from the host's own review (`provenance: "host"`), and `ToolActionReview.consequenceKind` (`"irreversible"` or `"external"`) picks the consequence's warning icon. `ApprovalSurface`, `ApprovalStrip` and `NativeSessionScreen` take `allowApproveAll` (default `true`); `false` leaves Approve all out of a stack always, and it can never bring Approve all back where the default rule hides it. `approveAllOffered` (from `@opengeni/react/approval-review-model`) is that rule. `ApprovalStrip`'s `messages.status` words a single action's status line. New message keys: `approvalSurface.countWaiting`, `approvalSurface.couldntSendApproval`, `approvalSurface.couldntSendDecline`, `toolActionReview.showAll` and `toolActionReview.showLess`.
+
+### Patch Changes
+
+- 2d9d20b: A turn that asks for approval before its first step (no tool call or text yet) no longer shows the "Approval needed" notice as a separate warning box above the approval card. Like any other waiting turn, it now opens its work row, which reads "Waiting for you", and the notice returns as the quiet recorded line once someone decides. The rule is in the shared timeline grouping, so web and React Native both follow it; approval notices now carry `approvalTurnId` to group with their turn.
+
+  On React Native, the approval card's six-line clamp with "Show all" now engages on iOS. It used to count lines once and key that count by the width from `onLayout`, which arrives after iOS has already reported the text's lines; iOS reports again only when the text is laid out again, so the count never matched and the text was never clamped. The visible text is now always clamped until opened, and a hidden, unclamped copy at the same width counts the lines on each of its own layout passes, so the clamp also follows rotation, resizing and text size changes.
+
+- ded07da: Question and secret cards in a chat are compact, so the conversation stays visible.
+
+  - A question's prompt and the agent's help text are one paragraph cut to two lines, with a quiet "more" to read the rest.
+  - A secret card names the site in the line under the prompt (beside "Question 1 of 2"), shows the format hint as the input's placeholder, and shows a field label like `access_key_id` as "Access key ID", or hides it when it only repeats the heading.
+  - Save to is one segmented control (Only me, This chat, Workspace) with one quiet line under it: "Suggested" when it is the agent's choice, who can use it, and the vault the agent named. Which target is preselected is unchanged. "Whole workspace" now reads "Workspace" on the web and native cards alike.
+  - The Save to radio inputs and their `data-secret-save-to-option` attribute, and the separate looks-like and vault hint elements, are gone; select the segmented control's `radio` items and `[data-secret-save-to-description]` instead.
+  - Tighter spacing on question cards; Skip, Back and Next stay on one row on phones, and narrow cards drop the question icon.
+  - `ClampedText` takes `inline` and `DecisionActions` takes `inline` for these layouts.
+
+- 96bdf39: Approve all and Decline all on React Native now decide only the actions the person saw, as they saw them: an action whose arguments or question changed during the run is skipped and stays waiting for its own decision, and a run that is still going when the strip unmounts starts no further decisions. The web stack already behaved this way; both now share one rule, `unchangedApproval` from `@opengeni/react/approval-review-model`.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [2d9d20b]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [ded07da]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [e3a3ed3]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [96bdf39]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [4182772]
+- Updated dependencies [ffc2079]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/react@6.46.0
+  - @opengeni/contracts@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/react@6.45.1
+  - @opengeni/sdk@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- dfa26a7: A host-defined model level can now always run Ultrafast: `ModelLevel.ultrafast: "always"`. Such a level runs Ultrafast whenever the catalog says its model can, and runs at standard speed when it can't. It looks like any plain level, with no hold gesture, hint, «Turn on Ultrafast» action, cost or Ultrafast mark. Picking it sets Ultrafast on web and React Native, and so does a new chat that starts on it. A chat on its model and effort shows as that level at either speed. `ultrafast: true` keeps the press-and-hold behaviour. `ModelLevelState` gains `latencyMode`, the speed picking the level runs.
+- fa97b86: Secret ask cards now always say when the answer will be saved somewhere other than where the agent asked. When the person picks another Save to target, the web and native cards show "The agent suggested Only me. This will be saved to this workspace instead." (new message key `humanInputModel.agentSuggestedSaveTo`, web override `secretSaveToChanged`, native `saveToChanged`). The "You can't save to …" note now also shows when only one target is allowed (it was silent there on both cards, and missing entirely on native) and names the target the person actually picked. New `secretSaveToChange` and `secretSaveToChangeText` in `@opengeni/react/timeline-model` give both cards the same rule and wording.
+- Updated dependencies [e2a6007]
+- Updated dependencies [9995fdc]
+- Updated dependencies [dfa26a7]
+- Updated dependencies [f62bc67]
+- Updated dependencies [fa97b86]
+- Updated dependencies [dec699c]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/react@6.45.0
+  - @opengeni/contracts@6.45.0
+
 ## 6.44.0
 
 ### Minor Changes

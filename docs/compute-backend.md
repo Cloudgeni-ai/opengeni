@@ -44,7 +44,22 @@ A stopping command (Stop, Pause or Cancel) is still claimed, because that
 claim delivers the cancellation to the agent. A Stop of one command also
 sends the cancellation from the API at once, so the process ends without
 waiting for the next maintenance pass; the claim delivers it when that
-attempt fails.
+attempt fails. The claim may wake the sandbox for it during the first 15
+minutes after the stop was requested (`CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS`),
+aged by the database's clock, and never after that, even while the sandbox
+has a holder: a held sandbox may still nap. A working agent answers the first waking
+delivery, and a few retries cover a wake refused while its host is full or the
+sandbox moves. Otherwise the claim sends the cancellation without waking
+(`Opengeni-No-Wake`), with its usual back-off: a running sandbox's agent
+receives it, and the host answers it unanswered at once for a sleeping one,
+without queueing it. When the host reports the sandbox awake again, for any
+reason, `recordComputeSandboxPower` makes the stops pending on its agent
+connection due at once, so the next pass (within the reaper period) delivers
+them while it runs; the back-off retry is only a safety net. So a stop whose
+agent is gone or hung (one killed and never started again, say, which the
+host's session outlives while the sandbox sleeps) leaves the sandbox asleep
+instead of waking it every few minutes for good. The command stays stopping
+meanwhile; it does not run while its sandbox sleeps.
 
 A finished command's output, foreground or background, is released where it
 is stored, while the agent is live from the command: one `OpRelease` for the
@@ -66,14 +81,18 @@ the sandbox's enrollment is revoked or another agent process holds its
 connection, because that agent retains nothing.
 
 Every request Opengeni sends on its own behalf (the release itself, the
-collection of output an inventory answer kept, and the reconciler's recovery
-query) is a no-wake request (`Opengeni-No-Wake: 1`). The host delivers it only
+collection of output an inventory answer kept, the reconciler's recovery
+query, and its delivery of a stop past the wake window above) is a no-wake
+request (`Opengeni-No-Wake: 1`). The host
+delivers it only
 while the sandbox runs and its agent holds the link, and otherwise answers
 `Opengeni-Agent-Unanswered` itself, so housekeeping never wakes a sandbox. An
 unanswered release or collection records nothing and is left to the agent's
 next inventory; an unanswered recovery query defers its command
 (`provider_unanswered`) until the agent reports again, so nothing contacts the
-sandbox or its host again on a timer. The transport never depends on what the
+sandbox or its host again on a timer. Only a stop the agent has not answered is
+retried on its back-off (at most every five minutes), as a no-wake request the
+host answers at once while the sandbox sleeps. The transport never depends on what the
 database says about the runner, so a failed read cannot turn a recovery query
 into a waking one. The gateway logs such a request to a
 sandbox it last saw asleep at debug, never as a wake.
@@ -191,6 +210,39 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+- **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
+  Modal snapshot only through a credential whose workspace and environment
+  match the binding the checkpoint was made under; otherwise it refuses
+  (`ModalCheckpointBindingFencedError`), because another deployment's
+  credential may own the object. On the fifth such refusal in a row (any
+  other failure resets the count, `delete_fence_refusals`), the checkpoint
+  becomes `delete_fenced` (migration 1934): GC stops claiming
+  it, the refusal stays in `last_delete_error`, and the
+  `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
+  `delete_failed`, resolves; the info-level
+  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the
+  first ones appear or more become fenced. This happens after a credential
+  or environment move, such as staging's move off the shared Modal
+  environment `main`. Only the owner's routines move a fenced checkpoint;
+  re-registering its provider object is refused until then. The migration
+  owner lists them, with their binding key, object and workspace, through
+  `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
+  limit)` (paged by id; call it from a read-write session, since it opens a
+  maintenance claim), and resolves them with
+  `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
+  resolution, note, artifact_ids, reservation)`; only the owner can run either:
+  `'requeue'` hands them back to GC once this deployment's credential owns
+  the binding again. To delete the objects instead, with the credential that
+  owns them: `'reserve'` the named checkpoints first (state
+  `delete_reserved`, which nothing else moves and nothing hands back, so none
+  can become live again), delete the objects, then record `'deleted'` for
+  those ids so the ledger prunes them like other deleted checkpoints. Reserve
+  only what the job deletes; deleting an object that is already gone
+  succeeds, so a job that failed part way is finished by running its delete
+  again. Reserve and deleted require the ids and a reservation id the job
+  picks (a fresh uuid); deleted records only checkpoints reserved under it,
+  and repeating a call, even while the first still runs, succeeds without
+  changing anything again. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,

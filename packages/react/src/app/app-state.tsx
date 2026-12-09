@@ -216,6 +216,8 @@ export type AppStateHost = Readonly<{
     email: string;
     password: string;
     signupChallengeToken?: string;
+    /** The install's first-account setup code, while the deployment asks for it. */
+    setupCode?: string;
   }) => Promise<unknown>;
   signOutManaged: () => Promise<unknown>;
   startManagedSocialSignIn: (
@@ -2573,7 +2575,13 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
 
   async function handleManagedAuth(
     mode: "signin" | "signup",
-    input: { name: string; email: string; password: string; signupChallengeToken?: string },
+    input: {
+      name: string;
+      email: string;
+      password: string;
+      signupChallengeToken?: string;
+      setupCode?: string;
+    },
   ) {
     invalidatePrincipalWorkspaceState({
       preservePendingSlackLink: preserveSlackLinkForManagedAuth(mode, slackLink.phase()),
@@ -2623,6 +2631,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
 
   async function handleManagedSessionSetSignup(input: {
     signupChallengeToken?: string;
+    setupCode?: string;
     name: string;
     email: string;
     password: string;

@@ -154,6 +154,11 @@ export const WorkspaceAgentDefaults = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       capabilities: AgentCapabilities.optional(),
+      /**
+       * @deprecated Accepted but ignored: new chats no longer take a workspace
+       * agent identity. Standing guidance belongs in workspace instructions; a
+       * distinct agent gets its own identity through Agents or `agent.identity`.
+       */
       identity: AgentIdentity.nullable().optional(),
       renderer: AgentRenderer.optional(),
     })
@@ -1371,7 +1376,7 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
       request.titleInstructions !== undefined);
 
   const parent = input.parent;
-  const workspaceDefaults = input.workspace.defaults;
+  const workspaceDefaults = withoutRetiredWorkspaceIdentity(input.workspace.defaults);
 
   // --- Omitted agent ---------------------------------------------------------
   if (!requestConfigFields) {
@@ -1400,11 +1405,7 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
   if (!parent) {
     const merged: WorkspaceAgentDefaults = {
       capabilities: request.capabilities ?? workspaceDefaults?.capabilities ?? "all",
-      ...(request.identity !== undefined
-        ? { identity: request.identity }
-        : workspaceDefaults?.identity !== undefined
-          ? { identity: workspaceDefaults.identity }
-          : {}),
+      ...(request.identity !== undefined ? { identity: request.identity } : {}),
       ...((request.renderer ?? workspaceDefaults?.renderer)
         ? { renderer: request.renderer ?? workspaceDefaults?.renderer }
         : {}),
@@ -1455,6 +1456,19 @@ export function resolveAgentConfig(input: ResolveAgentConfigInput): ResolveAgent
     config: withGoalImplication(config, input.goal, requested.toggles.goals === false, ceiling),
     instructions,
   };
+}
+
+/**
+ * The workspace default identity is retired: a stored value is ignored, so a
+ * new chat gets Opengeni's own identity unless its request names one. Workspace
+ * instructions carry standing guidance instead.
+ */
+function withoutRetiredWorkspaceIdentity(
+  defaults: WorkspaceAgentDefaults | null,
+): WorkspaceAgentDefaults | null {
+  if (!defaults) return null;
+  const { identity: _retired, ...rest } = defaults;
+  return rest;
 }
 
 function resolveTopLevel(

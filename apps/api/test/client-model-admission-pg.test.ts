@@ -662,7 +662,8 @@ test("PG: provider_unhealthy xAI model remains listed and creatable with unavail
 
 test("PG: turning Opengeni credits off blocks every credit model but keeps subscriptions and workspace keys", async () => {
   if (!client || !shared) return;
-  const f = await fixture();
+  // The switch only governs where credits are billed (Stripe or managed usage limits).
+  const f = await fixture({ usageLimitsMode: "managed" });
   await connectCoreCodex(f.grant);
   await createConnection(client.db, {
     accountId: f.grant.accountId,
@@ -702,6 +703,7 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
     source: "none",
     organization: null,
     allowCreditModels: false,
+    creditBilling: true,
   });
 
   // Every credit model is gone from the list and refused at create (422, with
@@ -766,4 +768,35 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
   expect(on.status).toBe(200);
   expect((await (await f.request(policyPath)).json()).allowCreditModels).toBe(true);
   expect((await f.config()).allowedModels).toEqual(expect.arrayContaining(creditModels));
+}, 180_000);
+
+test("PG: without credit billing a saved credits-off switch blocks nothing", async () => {
+  if (!client || !shared) return;
+  // OPENGENI_BILLING_MODE=disabled with no managed usage limits: nothing bills
+  // credits, so deployment-identity models stay selectable and creatable.
+  const f = await fixture();
+  const before = await f.config();
+  const creditModels = before.models
+    .filter((model) => model.cost === "credits")
+    .map((model) => model.id);
+  expect(creditModels.length).toBeGreaterThan(0);
+
+  const settingsPath = `/v1/workspaces/${f.grant.workspaceId}/settings`;
+  const off = await f.request(settingsPath, { allowCreditModels: false }, f.grant, "PATCH");
+  expect(off.status).toBe(200);
+  expect((await off.json()).settings.allowCreditModels).toBe(false);
+  // The saved value is kept, and the response tells the settings page to hide the switch.
+  expect(
+    await (await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-policy`)).json(),
+  ).toMatchObject({ allowCreditModels: false, creditBilling: false });
+
+  const after = await f.parity();
+  expect(after.allowedModels).toEqual(expect.arrayContaining(creditModels));
+  const created = await f.request(`/v1/workspaces/${f.grant.workspaceId}/sessions`, {
+    model: creditModels[0],
+    initialMessage: "Use the deployment model",
+    visibility: "workspace",
+    tools: [],
+  });
+  expect(created.status).toBe(202);
 }, 180_000);

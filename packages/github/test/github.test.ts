@@ -10,6 +10,7 @@ import {
   createSignedState,
   discoverGitHubInstallationBindingCandidates,
   envLinesFromGitHubManifestConversion,
+  githubAppSettingsFromManifestConversion,
   findInaccessibleGitHubAppInstallationRepositories,
   getGitHubAppInstallationSummary,
   githubAppBotIdentity,
@@ -141,6 +142,26 @@ describe("GitHub app manifest helpers", () => {
     });
     expect(lines).toContain("OPENGENI_GITHUB_APP_ID=1");
     expect(lines.at(-1)).toContain("\\n");
+  });
+
+  test("names a manifest App's settings for a runtime Secret, with the key as is", () => {
+    expect(
+      githubAppSettingsFromManifestConversion({
+        id: 1,
+        client_id: "client",
+        client_secret: "secret",
+        slug: "opengeni",
+        webhook_secret: "hook",
+        pem: "-----BEGIN-----\nkey\n-----END-----\n",
+      }),
+    ).toEqual({
+      OPENGENI_GITHUB_APP_ID: "1",
+      OPENGENI_GITHUB_CLIENT_ID: "client",
+      OPENGENI_GITHUB_CLIENT_SECRET: "secret",
+      OPENGENI_GITHUB_APP_SLUG: "opengeni",
+      OPENGENI_GITHUB_WEBHOOK_SECRET: "hook",
+      OPENGENI_GITHUB_APP_PRIVATE_KEY: "-----BEGIN-----\nkey\n-----END-----\n",
+    });
   });
 
   test("builds GitHub OAuth authorization URLs for installation binding", () => {

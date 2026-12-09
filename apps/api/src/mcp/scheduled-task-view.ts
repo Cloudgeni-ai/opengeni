@@ -265,6 +265,8 @@ function scheduledTaskEventsMcp(events: ScheduledTaskEvents) {
   const policy = {
     once: events.once,
     maxRunsPerHour: events.maxRunsPerHour,
+    ...(events.runPerSubject ? { runPerSubject: true } : {}),
+    ...(events.quietSeconds !== null ? { quietSeconds: events.quietSeconds } : {}),
     completedAt: events.completedAt,
     throttledSince: events.throttledSince,
   };

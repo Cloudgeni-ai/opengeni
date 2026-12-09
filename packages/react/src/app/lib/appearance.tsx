@@ -1,5 +1,10 @@
 import { desktopBridge } from "./desktop";
 import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  parseAppearanceSettings,
+  type AppearanceSettings,
+} from "@opengeni/contracts/appearance-settings";
+import {
   createContext,
   useCallback,
   useMemo,
@@ -8,10 +13,22 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { appearanceStylesheet } from "../../appearance-theme";
 
 export type Appearance = "light" | "dark" | "system";
 export const APPEARANCE_KEY = "opengeni.appearance";
 export const SYSTEM_DARK_QUERY = "(prefers-color-scheme: dark)";
+/**
+ * The rest of the person's appearance (palette, accent, fonts, text size) as
+ * JSON, and the stylesheet it produces, which `index.html` applies before
+ * the first paint. The mode keeps its own key above.
+ */
+export const APPEARANCE_SETTINGS_KEY = "opengeni.appearanceSettings";
+export const APPEARANCE_STYLE_KEY = "opengeni.appearanceStyle";
+export const APPEARANCE_STYLE_ELEMENT_ID = "opengeni-appearance-style";
+
+/** Appearance choices other than light or dark. */
+export type AppearanceCustomization = Omit<AppearanceSettings, "mode">;
 
 export function parseAppearance(value: string | null): Appearance {
   return value === "light" || value === "dark" ? value : "system";
@@ -25,16 +42,71 @@ function readAppearance(): Appearance {
   }
 }
 
-const AppearanceContext = createContext<{
+function readCustomization(): AppearanceCustomization {
+  try {
+    const stored = window.localStorage.getItem(APPEARANCE_SETTINGS_KEY);
+    const { mode: _mode, ...rest } = parseAppearanceSettings(stored ? JSON.parse(stored) : null);
+    return rest;
+  } catch {
+    const { mode: _mode, ...rest } = DEFAULT_APPEARANCE_SETTINGS;
+    return rest;
+  }
+}
+
+function writeStorage(key: string, value: string | null) {
+  try {
+    if (value === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, value);
+  } catch {
+    // A blocked storage area must not prevent changing this tab's appearance.
+  }
+}
+
+/** Puts the stylesheet for these settings on the page (or removes it). */
+export function applyAppearanceStylesheet(css: string) {
+  let element = document.getElementById(APPEARANCE_STYLE_ELEMENT_ID);
+  if (!css) {
+    element?.remove();
+    return;
+  }
+  if (!(element instanceof HTMLStyleElement)) {
+    element?.remove();
+    element = document.createElement("style");
+    element.id = APPEARANCE_STYLE_ELEMENT_ID;
+  }
+  if (element.textContent !== css) element.textContent = css;
+  // Last in <head>, so it follows every stylesheet the app loads later.
+  if (element.parentNode !== document.head || element.nextElementSibling) {
+    document.head.append(element);
+  }
+}
+
+type AppearanceContextValue = {
   appearance: Appearance;
   resolvedTheme: "light" | "dark";
   setAppearance: (value: Appearance) => void;
-}>({ appearance: "system", resolvedTheme: "dark", setAppearance: () => {} });
+  /** Every appearance choice, the mode included. */
+  settings: AppearanceSettings;
+  /** A person's change: applies at once and is remembered. */
+  updateSettings: (change: Partial<AppearanceSettings>) => void;
+  /** Settings that arrived from the person's account on another device. */
+  replaceSettings: (settings: AppearanceSettings) => void;
+};
+
+const AppearanceContext = createContext<AppearanceContextValue>({
+  appearance: "system",
+  resolvedTheme: "dark",
+  setAppearance: () => {},
+  settings: DEFAULT_APPEARANCE_SETTINGS,
+  updateSettings: () => {},
+  replaceSettings: () => {},
+});
 
 export function AppearanceProvider({
   children,
   hostTheme,
   scope = "document",
+  loadFonts,
 }: {
   children: ReactNode;
   /**
@@ -48,8 +120,16 @@ export function AppearanceProvider({
    * applies `resolvedTheme` (see `SessionApp`).
    */
   scope?: "document" | "local" | undefined;
+  /**
+   * Loads the font files a choice needs. Only the web app bundles the
+   * optional faces; a missing face falls back to the default stack.
+   */
+  loadFonts?: ((settings: AppearanceSettings) => void) | undefined;
 }) {
   const [appearance, updateAppearance] = useState(readAppearance);
+  // An embed in someone else's page keeps the host's look: personal
+  // customization applies only to the app's own document.
+  const [customization, updateCustomization] = useState(readCustomization);
   // Server rendering has no window; the effect below reads the real value.
   const [systemDark, setSystemDark] = useState(
     () => typeof window !== "undefined" && window.matchMedia(SYSTEM_DARK_QUERY).matches,
@@ -62,6 +142,9 @@ export function AppearanceProvider({
     const onChange = () => setSystemDark(media.matches);
     const onStorage = (event: StorageEvent) => {
       if (event.key === APPEARANCE_KEY || event.key === null) updateAppearance(readAppearance());
+      if (event.key === APPEARANCE_SETTINGS_KEY || event.key === null) {
+        updateCustomization(readCustomization());
+      }
     };
     onChange();
     media.addEventListener("change", onChange);
@@ -100,16 +183,55 @@ export function AppearanceProvider({
 
   const setAppearance = useCallback((value: Appearance) => {
     updateAppearance(value);
-    try {
-      window.localStorage.setItem(APPEARANCE_KEY, value);
-    } catch {
-      // A blocked storage area must not prevent changing this tab's appearance.
-    }
+    writeStorage(APPEARANCE_KEY, value);
   }, []);
 
+  const settings = useMemo<AppearanceSettings>(
+    () => ({ mode: appearance, ...customization }),
+    [appearance, customization],
+  );
+
+  const replaceSettings = useCallback((next: AppearanceSettings) => {
+    const { mode, ...rest } = parseAppearanceSettings(next);
+    updateAppearance(mode);
+    writeStorage(APPEARANCE_KEY, mode);
+    updateCustomization((current) =>
+      JSON.stringify(current) === JSON.stringify(rest) ? current : rest,
+    );
+    writeStorage(APPEARANCE_SETTINGS_KEY, JSON.stringify(rest));
+  }, []);
+
+  const updateSettings = useCallback(
+    (change: Partial<AppearanceSettings>) => replaceSettings({ ...settings, ...change }),
+    [replaceSettings, settings],
+  );
+
+  const stylesheet = useMemo(
+    () =>
+      scope === "document" ? appearanceStylesheet({ mode: appearance, ...customization }) : "",
+    [appearance, customization, scope],
+  );
+
+  useEffect(() => {
+    if (scope !== "document") return;
+    applyAppearanceStylesheet(stylesheet);
+    writeStorage(APPEARANCE_STYLE_KEY, stylesheet || null);
+  }, [scope, stylesheet]);
+
+  useEffect(() => {
+    if (scope === "document") loadFonts?.(settings);
+  }, [loadFonts, scope, settings]);
+
   const value = useMemo(
-    () => ({ appearance, resolvedTheme, setAppearance }),
-    [appearance, resolvedTheme, setAppearance],
+    () => ({
+      appearance,
+      resolvedTheme,
+      setAppearance,
+      settings,
+      updateSettings,
+      replaceSettings,
+    }),
+    [appearance, resolvedTheme, setAppearance, settings, updateSettings, replaceSettings],
   );
 
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;

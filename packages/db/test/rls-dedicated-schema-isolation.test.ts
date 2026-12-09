@@ -11,6 +11,7 @@ import {
   createDb,
   createOrganizationInvitation,
   createSession,
+  deleteSessionTreeIfQuiescent,
   ensureManagedAccessForUser,
   FORCE_RLS_TABLES,
   getOrganizationPrivateSessionSettings,
@@ -306,6 +307,35 @@ afterAll(async () => {
 });
 
 describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNER role", () => {
+  test("tree deletion retires a sandbox group in the configured schema", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const input = {
+      ...workspace,
+      initialMessage: "",
+      resources: [],
+      metadata: {},
+      model: "dedicated-schema-test",
+      reasoningEffort: "medium" as const,
+      latencyMode: "standard" as const,
+      sandboxBackend: "none" as const,
+    };
+    const session = await createSession(db, input);
+    expect(
+      await deleteSessionTreeIfQuiescent(db, {
+        workspaceId: workspace.workspaceId,
+        subjectId: "dedicated-schema-test",
+        sessionId: session.id,
+      }),
+    ).toEqual({ status: "deleted", deletedSessionCount: 1 });
+    await expect(
+      createSession(db, { ...input, sandboxGroupId: session.sandboxGroupId }),
+    ).rejects.toThrow();
+    const [receipt] = await admin<{ sandbox_group_id: string }[]>`
+      select sandbox_group_id from ${admin(SCHEMA)}.retired_session_sandbox_groups
+      where workspace_id = ${workspace.workspaceId}`;
+    expect(receipt?.sandbox_group_id).toBe(session.sandboxGroupId);
+  }, 60_000);
   test("0339 pins Document migration routines and rejects TEMP relation shadows", async () => {
     if (!available) return;
     const routines = await admin<
@@ -647,7 +677,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
         (routine) =>
           routine.name === "site_session_cancellation_capability_active(uuid, uuid, uuid, uuid)",
       )?.configuration,
-    ).toContain("search_path=pg_catalog");
+    ).toContain("search_path=pg_catalog, pg_temp");
     const retired = new Set<string>(Object.values(RETIRING_FEATURE_TABLES).flat());
     const present = new Set(posture.tables.map((table) => table.name));
     // Only explicitly retiring objects may be absent. Compare exact names,
@@ -857,7 +887,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
     for (const routine of knowledgeFunctions) {
       expect(routine.security_definer).toBe(true);
       expect(routine.public_execute).toBe(false);
-      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog`);
+      expect(routine.settings).toContain(`search_path=${SCHEMA}, pg_catalog, pg_temp`);
       expect(routine.app_execute).toBe(!routine.name.includes("_guard_"));
     }
 
@@ -1191,7 +1221,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       securityDefiner: true,
       appExecute: true,
       publicExecute: false,
-      settings: [`search_path=${SCHEMA}, pg_catalog`],
+      settings: [`search_path=${SCHEMA}, pg_catalog, pg_temp`],
     });
 
     const workspace = await freshWorkspace();
@@ -1591,7 +1621,7 @@ describe("migration replay — RLS isolation under a DEDICATED schema + NON-OWNE
       WHERE namespace.nspname = 'opengeni_private'
         AND procedure.proname = 'claim_retained_screenshot_maintenance'`;
     expect(routine?.securityDefiner).toBe(true);
-    expect(routine?.settings).toEqual(["search_path=pg_catalog"]);
+    expect(routine?.settings).toEqual(["search_path=pg_catalog, pg_temp"]);
     expect(routine?.definition).toContain(`${SCHEMA}.retained_screenshot_artifacts`);
     expect(routine?.definition).toContain(`${SCHEMA}.files`);
   });

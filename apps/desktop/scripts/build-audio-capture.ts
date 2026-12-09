@@ -7,9 +7,14 @@
 // Linux builds go through cargo-zigbuild against glibc 2.28, so the helper
 // runs on the distributions the app supports; it loads the PulseAudio client
 // library at runtime and links nothing else.
+//
+// Windows builds link the C runtime statically (audio-capture/.cargo/config.toml),
+// so the helper runs without the Visual C++ Redistributable; each build is
+// checked for that here.
 
 import { chmodSync, copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { separateRuntimeImports } from "./windows-runtime-imports";
 
 const root = join(import.meta.dirname, "..");
 const crate = join(root, "audio-capture");
@@ -71,5 +76,14 @@ for (const target of targets) {
     join(destination, executable),
   );
   chmodSync(join(destination, executable), 0o755);
+  if (process.platform === "win32") {
+    const { findings } = separateRuntimeImports([join(destination, executable)]);
+    if (findings.length > 0) {
+      console.error(
+        `${target.dir}/${executable} needs ${findings.map((finding) => finding.library).join(", ")}, from the Visual C++ Redistributable; link the C runtime statically.`,
+      );
+      process.exit(1);
+    }
+  }
   console.log(`built ${target.dir}/${executable}`);
 }

@@ -25,6 +25,15 @@ import {
 // 3.5 s per admission. Here, with 1,500 automated turns after a write, one
 // admission read 171k-197k buffers before 1695 and 1.4k (5.5k when more than
 // 200 person/API turns force the walk of every start) after.
+//
+// opengeni:test-shared-postgres-exclusive
+// Those counts include every catalog read of the measuring backend. Catalog
+// churn anywhere in the shared cluster (sibling files creating databases,
+// roles or temporary tables) overflows PostgreSQL's shared invalidation queue
+// and resets that backend's catalog and plan caches; it then reloads them
+// inside the measured admission, 2k-5k extra buffers that say nothing about
+// history reads. Run this file after its siblings settle, and measure on a
+// backend that has just run the same admission (admissionBuffers).
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -206,18 +215,30 @@ test("scheduled admission into a long scheduled chat reads recent history only",
       acceptedExecutionSnapshot: accepted,
     });
 
-  /** Buffers of one admission as the runtime role, every nested statement included. */
+  /**
+   * Buffers of one admission as the runtime role, every nested statement
+   * included, on a backend that has already run it. The first admission in a
+   * backend also loads the catalog and compiles the routine, about 5k buffers,
+   * and which pooled backend measures is up to the pool. The identical
+   * admission runs first in the same transaction and is rolled back; the
+   * measured one then pays only its own reads and planning.
+   */
   const admissionBuffers = async (accepted: Accepted) => {
     let most = 0;
     for (const mode of ["force_generic_plan", "force_custom_plan"] as const) {
       const plan = await withWorkspaceRls(client.db, workspaceId, async (tx) => {
         await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
-        const rows = await tx.execute(sql`explain (analyze, buffers, format json)
-          select create_scheduled_agent_run_with_admission(
-            ${crypto.randomUUID()}::uuid, ${accountId}::uuid, ${workspaceId}::uuid,
-            ${task.id}::uuid, ${task.authorityRevision}::bigint, ${task.executionDigest}::text,
-            'scheduled'::text, ${`admission-plan:${crypto.randomUUID()}`}::text,
-            null::timestamptz, now(), ${JSON.stringify(accepted)}::jsonb) as id`);
+        const admit = () =>
+          tx.execute(sql`explain (analyze, buffers, format json)
+            select create_scheduled_agent_run_with_admission(
+              ${crypto.randomUUID()}::uuid, ${accountId}::uuid, ${workspaceId}::uuid,
+              ${task.id}::uuid, ${task.authorityRevision}::bigint, ${task.executionDigest}::text,
+              'scheduled'::text, ${`admission-plan:${crypto.randomUUID()}`}::text,
+              null::timestamptz, now(), ${JSON.stringify(accepted)}::jsonb) as id`);
+        await tx.execute(sql`savepoint admission_warmup`);
+        await admit();
+        await tx.execute(sql`rollback to savepoint admission_warmup`);
+        const rows = await admit();
         return (rows[0] as { "QUERY PLAN": Plan[] })["QUERY PLAN"][0]!.Plan;
       });
       most = Math.max(most, plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]);

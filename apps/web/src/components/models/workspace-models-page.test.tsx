@@ -1109,6 +1109,29 @@ describe("Codex rows", () => {
 });
 
 describe("Models list", () => {
+  test("the Voice section says voice models are only used in voice chat", async () => {
+    const voiceDescription = (container: HTMLElement) =>
+      [...container.querySelectorAll("h2")].find((h) => h.textContent === "Voice")?.parentElement
+        ?.parentElement?.textContent ?? "";
+    const shared = await render();
+    try {
+      expect(voiceDescription(shared.container)).toContain(
+        "Voice models are only used in voice chat. Choose how each one sounds and listens",
+      );
+    } finally {
+      await cleanup(shared);
+    }
+    personalWorkspace = true;
+    const personal = await render();
+    try {
+      expect(voiceDescription(personal.container)).toContain(
+        "Voice models are only used in voice chat.",
+      );
+    } finally {
+      await cleanup(personal);
+    }
+  });
+
   test("no summary line under the title: the Default model row says who pays, first", async () => {
     const view = await render();
     try {

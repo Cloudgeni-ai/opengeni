@@ -81,6 +81,10 @@ const group = (name: string) => page.getByRole("group", { name, exact: true });
 const rows = (folder: Locator) => folder.locator("a[data-session-row]");
 const showMore = (name: string, count = 4) =>
   group(name).getByRole("button", { name: `Show ${count} more sessions in ${name}`, exact: true });
+// Show less is not a visible control: it is in the context menu of a group's
+// Show more control and header (right-click, control-click or long-press).
+const showLessItem = () => page.getByRole("menuitem", { name: "Show less", exact: true });
+const groupHeader = (name: string) => group(name).locator("[aria-expanded]").first();
 
 async function waitForRows(name: string, count: number) {
   await page.waitForFunction(
@@ -241,6 +245,230 @@ test("disclosure follows four-row cursors through the final partial step", async
       }),
     ]),
   );
+}, 30_000);
+
+test("Show more pages folded automation rows from the server, one four-row read per click", async () => {
+  // 1,200 runs of two automations come before the person's chats; the server
+  // sends each automation as one row and pages by rows.
+  await page.goto(`${url}?scenario=automation-runs&runCount=1200`);
+  await waitForRows("Default", 4);
+  const defaultRows = rows(group("Default"));
+  expect(await defaultRows.nth(0).getAttribute("aria-label")).toContain(
+    "PR reviewer: When a pull request opens",
+  );
+  expect(await defaultRows.nth(0).getAttribute("aria-label")).toContain("99 spawned sessions");
+  expect(await defaultRows.nth(1).getAttribute("aria-label")).toContain("Shadow PR reviewer");
+  const defaultReads = async () =>
+    (await listCalls()).filter(
+      (call) => call.options.channelId === null && call.options.parentSessionId === null,
+    );
+  for (const call of await defaultReads())
+    expect(call.options).toMatchObject({ scheduledRuns: "group" });
+  const before = (await defaultReads()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+  await showMore("Default").click();
+  await waitForRows("Default", 12);
+  const reads = (await defaultReads()).slice(before);
+  expect(reads).toHaveLength(2);
+  for (const read of reads) {
+    expect(read.options).toMatchObject({ limit: 4, scheduledRuns: "group" });
+    expect(read.returnedIds).toHaveLength(4);
+  }
+  await capture("automation-runs-server-folded");
+}, 30_000);
+
+test("an automation row reveals its older runs four at a time, named by when they ran", async () => {
+  await page.goto(`${url}?scenario=automation-runs`);
+  await waitForRows("Default", 4);
+  const reviewer = rows(group("Default")).nth(0);
+  expect(await reviewer.getAttribute("aria-label")).toContain("69 spawned sessions");
+  const runReads = async () =>
+    (await listCalls()).filter((call) => call.options.scheduledTaskId === "pr-reviewer");
+  expect(await runReads()).toHaveLength(0);
+  await group("Default")
+    .getByRole("button", { name: "Expand spawned sessions", exact: true })
+    .first()
+    .click();
+  // The group's step: the newest four runs, then the group's control in place.
+  await waitForRows("Default", 4 + 4);
+  const olderRuns = (count: number) =>
+    group("Default").getByRole("button", {
+      name: `Show ${count} more runs of PR reviewer: When a pull request opens`,
+      exact: true,
+    });
+  expect(await olderRuns(4).textContent()).toBe("Show 4 more");
+  // A run is named by when it ran; the automation's title stays in its label.
+  const firstRun = rows(group("Default")).nth(1);
+  expect(await firstRun.textContent()).not.toContain("PR reviewer");
+  expect(await firstRun.getAttribute("aria-label")).toMatch(
+    /^Open (Today|Yesterday|\w{3} \d{1,2} \w{3}), \d{2}:\d{2}.*PR reviewer: When a pull request opens/,
+  );
+  // Its time is its name, so it shows no second, relative time.
+  expect(await reviewer.locator("span.tabular-nums").count()).toBeGreaterThan(0);
+  expect(await firstRun.locator("span.tabular-nums").count()).toBe(0);
+  // Nothing to collapse at the first step; then Show less goes back to it.
+  await olderRuns(4).click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await reviewer.click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await olderRuns(4).click();
+  await waitForRows("Default", 4 + 8);
+  await olderRuns(4).click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Default", 4 + 4);
+  // Forty-nine runs were read on expansion; the thirteenth step reads the rest.
+  for (let shown = 4; shown < 48; shown += 4) {
+    await olderRuns(4).click();
+    await waitForRows("Default", 4 + shown + 4);
+  }
+  expect(await runReads()).toHaveLength(1);
+  await olderRuns(4).click();
+  await waitForRows("Default", 4 + 52);
+  for (let shown = 52; shown < 68; shown += 4) {
+    await olderRuns(4).click();
+    await waitForRows("Default", 4 + shown + 4);
+  }
+  await olderRuns(1).click();
+  await waitForRows("Default", 4 + 69);
+  expect(
+    await group("Default")
+      .getByRole("button", { name: /more runs of/ })
+      .count(),
+  ).toBe(0);
+  const reads = await runReads();
+  expect(reads).toHaveLength(2);
+  expect(reads[0]!.options).toMatchObject({ parentSessionId: null, limit: 50 });
+  expect(reads[0]!.options.scheduledRuns).toBeUndefined();
+  await capture("automation-runs-older-runs");
+  // With every run shown the control is gone; the automation row's menu still
+  // offers Show less.
+  await reviewer.click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Default", 4 + 4);
+}, 60_000);
+
+test("against a server without run folding, Show more still reveals four new rows", async () => {
+  await page.goto(`${url}?scenario=automation-runs&runs=unfolded`);
+  // 140 runs of two automations fold into two rows; the person's chats are older.
+  await waitForRows("Default", 2);
+  const before = (await listCalls()).length;
+  await showMore("Default").click();
+  await waitForRows("Default", 6);
+  expect(await rows(group("Default")).nth(2).textContent()).toContain("Research conversation 1");
+  // Folded pages are read in larger steps, not one four-run request at a time.
+  const reads = (await listCalls()).slice(before);
+  expect(reads.length).toBeLessThanOrEqual(4);
+  expect(reads.slice(1).every((call) => call.options.limit === 50)).toBe(true);
+  await showMore("Default").click();
+  await waitForRows("Default", 10);
+  await capture("automation-runs-expanded");
+
+  expect(
+    await group("Default")
+      .getByRole("button", { name: /Show less/ })
+      .count(),
+  ).toBe(0);
+  await showMore("Default").click({ button: "right" });
+  await capture("automation-runs-show-less-menu");
+  await showLessItem().click();
+  await waitForRows("Default", 4);
+  await showMore("Default").click();
+  await waitForRows("Default", 8);
+  // The keyboard opens the same menu from the focused control.
+  await showMore("Default").focus();
+  await page.keyboard.press("Shift+F10");
+  await showLessItem().press("Enter");
+  await waitForRows("Default", 4);
+  // Focus returns to Show more once the menu's exit animation ends.
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "Show 4 more sessions in Default",
+  );
+}, 30_000);
+
+test("Show less collapses a project the person expanded, also once every row is shown", async () => {
+  await openActive();
+  // Nothing to collapse yet: the header keeps the browser's own menu.
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect(await showMore("Website redesign").count()).toBe(0);
+  // With no Show more left, the header's context menu still collapses it.
+  await groupHeader("Website redesign").click({ button: "right" });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  // The loaded rows come back at once, without another read.
+  const before = (await listCalls()).length;
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  expect((await listCalls()).length).toBe(before);
+
+  // The project's actions menu offers it too.
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // On touch, a long-press opens the same menu.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  const box = (await groupHeader("Website redesign").boundingBox())!;
+  const touch = { pointerType: "touch", isPrimary: true, bubbles: true };
+  const point = { clientX: box.x + 20, clientY: box.y + box.height / 2 };
+  await groupHeader("Website redesign").dispatchEvent("pointerdown", { ...touch, ...point });
+  await showLessItem().waitFor();
+  await showLessItem().click();
+  await waitForRows("Website redesign", 4);
+
+  // A collapsed project shows none of its rows, so it offers no Show less.
+  await showMore("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+  await groupHeader("Website redesign").click();
+  await group("Website redesign").locator('[aria-expanded="false"]').first().waitFor();
+  await groupHeader("Website redesign").click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await group("Website redesign")
+    .getByRole("button", { name: "Actions for Website redesign" })
+    .click({ force: true });
+  await page.getByRole("menuitem", { name: /pin project/i }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await groupHeader("Website redesign").click();
+  await waitForRows("Website redesign", 8);
+
+  // A described project's header keeps its description tooltip under the menu.
+  await groupHeader("Bugfixes").hover();
+  await page.getByRole("tooltip").filter({ hasText: "Fixes for reported bugs." }).first().waitFor();
+}, 30_000);
+
+test("ungrouped, Show less is in the Session view menu", async () => {
+  await openActive();
+  await selectView("Group by", "None");
+  const list = group("Sessions");
+  await rows(list).first().waitFor();
+  const shown = await rows(list).count();
+  const view = page.getByRole("button", { name: /^Session view/ });
+  await view.click();
+  await page.getByRole("menuitem", { name: "Archived", exact: true }).waitFor();
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await list.getByRole("button", { name: /^Show \d+ more/ }).click();
+  await page.waitForFunction(
+    (count) =>
+      [...document.querySelectorAll('[role="group"][aria-label="Sessions"] a[data-session-row]')]
+        .length > count,
+    shown,
+  );
+  await view.click();
+  await showLessItem().click();
+  await waitForRows("Sessions", shown);
 }, 30_000);
 
 test("keyboard navigation follows only rendered rows and exhaustion restores folder focus", async () => {
@@ -1136,15 +1364,42 @@ test("the Apps section shows its first five apps and Show more for the rest", as
   expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
   // Five apps and Show more stay in view below Sessions without scrolling.
   await railConversation("Slack community connection test").waitFor();
-  const more = appsSection().getByRole("button", { name: "Show 2 more", exact: true });
+  const more = appsSection().getByRole("button", { name: "Show 2 more apps", exact: true });
   const moreBox = (await more.boundingBox())!;
   expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(900);
+  expect(await more.textContent()).toBe("Show 2 more");
   await capture("apps-section-more");
-  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).click();
-  await appsSection().getByRole("button", { name: "Show less", exact: true }).waitFor();
+  const title = appsSection().locator('span[id$="-title"]');
+  // Nothing to collapse yet: neither the title nor Show more offers Show less.
+  await title.click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await more.click({ button: "right" });
+  expect(await showLessItem().count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await more.click();
+  await appsSection().locator("[data-site-row]").nth(6).waitFor();
   expect(await appsSection().locator("[data-site-row]").count()).toBe(7);
-  await appsSection().getByRole("button", { name: "Show less", exact: true }).click();
-  await appsSection().getByRole("button", { name: "Show 2 more", exact: true }).waitFor();
+  // Every app is shown: no visible control, and Show less is in the title's menu.
+  expect(await appsSection().getByRole("button", { name: /Show/ }).count()).toBe(0);
+  await capture("apps-section-all");
+  await title.click({ button: "right" });
+  await showLessItem().click();
+  await more.waitFor();
+  expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
+  // On touch, a long-press on the title opens the same menu.
+  await more.click();
+  await appsSection().locator("[data-site-row]").nth(6).waitFor();
+  const box = (await title.boundingBox())!;
+  await title.dispatchEvent("pointerdown", {
+    pointerType: "touch",
+    isPrimary: true,
+    bubbles: true,
+    clientX: box.x + 10,
+    clientY: box.y + box.height / 2,
+  });
+  await showLessItem().click();
+  await more.waitFor();
   expect(await appsSection().locator("[data-site-row]").count()).toBe(5);
 }, 90_000);
 

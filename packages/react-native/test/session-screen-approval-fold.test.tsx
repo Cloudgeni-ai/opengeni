@@ -222,11 +222,11 @@ test("scrolling the conversation folds a waiting approval into a bar that stays"
     view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   // It arrives unfolded, with its decision in reach.
   expect(button("Hide request")).not.toBeNull();
-  expect(button("Reject")).not.toBeNull();
+  expect(button("Decline")).not.toBeNull();
   await actRun(() => readerScrollStart?.());
   await flush();
   expect(button("Hide request")).toBeNull();
-  expect(button("Reject")).toBeNull();
+  expect(button("Decline")).toBeNull();
   const bar = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
     each.getAttribute("aria-label")?.endsWith(", Approval needed"),
   );
@@ -234,6 +234,6 @@ test("scrolling the conversation folds a waiting approval into a bar that stays"
   // A tap on the bar brings it back.
   await actRun(() => bar!.click());
   await flush();
-  expect(button("Reject")).not.toBeNull();
+  expect(button("Decline")).not.toBeNull();
   await view.unmount();
 });

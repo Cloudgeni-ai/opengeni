@@ -461,6 +461,10 @@ describe("generic external vault connection lifecycle", () => {
         { provider: "protonpass", available: false, reason: "not_enabled" },
         { provider: "keeper", available: true, reason: null },
         { provider: "bitwarden", available: false, reason: "not_enabled" },
+        // This fixture installs its own adapters, without the cloud secret stores.
+        { provider: "awssecretsmanager", available: false, reason: "not_enabled" },
+        { provider: "azurekeyvault", available: false, reason: "not_enabled" },
+        { provider: "gcpsecretmanager", available: false, reason: "not_enabled" },
       ],
     });
     expect(f.calls).toHaveLength(0);
@@ -877,4 +881,18 @@ describe("generic external vault connection lifecycle", () => {
         ?.status,
     ).toBe("revoked");
   }, 30_000);
+});
+
+describe("cloud secret stores", () => {
+  test("connect for a workspace or the organization, never as one person's connection", async () => {
+    if (!shared) return;
+    const native = await scope();
+    const f = fixture(true);
+    const response = await f.request(native, "/vault-providers/connections", "POST", {
+      ownership: "user",
+      credentials: { provider: "azurekeyvault", vaults: ["contoso-kv"] },
+    });
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("not as a personal connection");
+  });
 });

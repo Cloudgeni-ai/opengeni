@@ -32,12 +32,15 @@ type Fixture = Awaited<ReturnType<typeof fixture>>;
  * Real prepareAgentTools over a fake product server selected with `productRef`
  * plus a slow unrelated server whose connection stays pending until released.
  */
-async function fixture(productRef: ToolRef) {
+async function fixture(productRef: ToolRef, options: { deferPreparation?: boolean } = {}) {
+  const deferPreparation = options.deferPreparation ?? true;
   const listed: string[] = [];
   let releaseOther!: () => void;
   const otherGate = new Promise<void>((resolve) => {
     releaseOther = resolve;
   });
+  // Without deferral every server prepares before the first request.
+  if (!deferPreparation) releaseOther();
   const settings = testSettings({
     sandboxBackend: "none",
     webSearchEnabled: false,
@@ -53,7 +56,7 @@ async function fixture(productRef: ToolRef) {
   const preparing = prepareAgentTools(settings, refs, {
     ...attemptScope,
     firstPartyTools: [],
-    deferNonEagerUntilToolDemand: true,
+    ...(deferPreparation ? { deferNonEagerUntilToolDemand: true } : {}),
     mcpFetchImpl: async (url, init) => {
       if (init?.method !== "POST") return new Response(null, { status: 405 });
       const other = String(url).startsWith(OTHER_URL);
@@ -219,4 +222,36 @@ describe("ToolRef.eager tool list", () => {
       await f.prepared.close();
     }
   });
+
+  // A turn defers preparation when a message or update starts it, and
+  // prepares every server first when an approval or an answer to the agent's
+  // question resumes it. Both kinds of attempt run in one chat, so a
+  // best-effort server's eager tools must not depend on which one it is.
+  const optionalRefs: ToolRef[] = [
+    { kind: "mcp", id: "product", optional: true, eager: ["get_record"] },
+    { kind: "mcp", id: "product", optional: true, eager: true },
+  ];
+  for (const ref of optionalRefs) {
+    for (const transport of TRANSPORTS) {
+      const eager = ref.kind === "mcp" ? JSON.stringify(ref.eager) : "";
+      test(`an optional server's eager tools stay behind search on every kind of turn (eager ${eager}, ${transport})`, async () => {
+        const deferred = await fixture(ref);
+        const blocking = await fixture(ref, { deferPreparation: false });
+        try {
+          const message = await firstRequest(deferred, transport);
+          const answer = await firstRequest(blocking, transport);
+          expect(answer.names).toEqual(message.names);
+          expect(productNames(answer.names)).toEqual([]);
+          const runtime = lazyToolRuntimeForAgent(answer.agent)!;
+          await runtime.ensurePrepared();
+          const searchable = runtime.inspectSearchableTools().map((tool) => tool.name);
+          expect(searchable).toContain("product__get_record");
+        } finally {
+          deferred.releaseOther();
+          await deferred.prepared.close();
+          await blocking.prepared.close();
+        }
+      });
+    }
+  }
 });

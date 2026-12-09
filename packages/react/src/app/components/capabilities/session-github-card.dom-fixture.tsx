@@ -317,7 +317,8 @@ describe("GitHub conversation card", () => {
     const h = await render();
     try {
       await click(
-        h.buttons().find((button) => button.textContent === "Connect GitHub App") ?? null,
+        h.buttons().find((button) => button.getAttribute("aria-label") === "Connect GitHub App") ??
+          null,
       );
       expect(getGitHubApp).toHaveBeenCalledTimes(1);
       expect(refreshGitHub).toHaveBeenCalledWith("workspace", undefined, {
@@ -587,7 +588,9 @@ describe("GitHub conversation card", () => {
     context.githubStatus = { ...boundStatus(), status: "unbound", installations: [] };
     const h = await render();
     try {
-      expect(h.text()).toContain("Connect GitHub App");
+      expect(
+        h.buttons().some((button) => button.getAttribute("aria-label") === "Connect GitHub App"),
+      ).toBe(true);
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
         await new Promise((resolve) => setTimeout(resolve, 0));

@@ -22,11 +22,33 @@ spec:
             matchLabels:
               {{- include "opengeni.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: web
+        # Every worker role: agent turns call the API's built-in tool server
+        # (OPENGENI_MCP_INTERNAL_URL) and other internal API routes.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: opengeni.ai/worker-role
+                operator: Exists
+        {{- if (.Values.appRuntime).enabled }}
+        # The self-hosted app runtime gateway: Site data and app server calls.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: app-runtime
+        {{- end }}
         {{- if and ((.Values.observability).collector).enabled ((.Values.observability).metrics).enabled (not .Values.api.metricsPort) }}
         - podSelector:
             matchLabels:
               {{- include "opengeni.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: otel-collector
+        {{- end }}
+        {{- if .Values.smokeTest.enabled }}
+        # `helm test`: the smoke check calls the API Service directly.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: smoke-test
         {{- end }}
         - namespaceSelector:
             {{- toYaml .Values.networkPolicy.ingressController.namespaceSelector | nindent 12 }}

@@ -7,7 +7,7 @@ import {
 import type { ArtifactCatalogItem, ArtifactCatalogKind } from "@opengeni/sdk";
 import * as Crypto from "expo-crypto";
 import * as Haptics from "expo-haptics";
-import { Stack, router, useLocalSearchParams } from "expo-router";
+import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -24,8 +24,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
+import { openLinkFromApp } from "@/app-link-registry";
 import { downloadArtifact } from "@/artifact-download";
-import { artifactChanged, cachedArtifact, loadArtifactItem } from "@/artifact-library";
+import { useDownloadSlot } from "@/download-slot";
+import {
+  artifactChanged,
+  cachedArtifact,
+  loadArtifactItem,
+  useHeldArtifact,
+} from "@/artifact-library";
 import {
   artifactMenu,
   artifactWebUrl,
@@ -35,6 +42,7 @@ import {
   nativeViewPath,
   viewerKeepsNavigation,
   viewerMode,
+  viewerLinkDestination,
   viewerPath,
   type ArtifactMenuAction,
   type ArtifactMenuItem,
@@ -71,7 +79,7 @@ function ArtifactViewer() {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
-  const { client, account, accessContext, workspaceId: currentWorkspaceId } = useAccount();
+  const { client, account, accessContext, config, workspaceId: currentWorkspaceId } = useAccount();
   const params = useLocalSearchParams<{
     id: string;
     kind?: string;
@@ -85,13 +93,16 @@ function ArtifactViewer() {
   // A repeated query value arrives as a list; only a single page is used.
   const page = typeof params.page === "string" ? params.page : undefined;
   const kind = KINDS.find((each) => each === params.kind) ?? "file";
-  const [item, setItem] = useState<ArtifactCatalogItem | null>(() =>
+  const [item, setItem] = useHeldArtifact(client, () =>
     workspaceId ? cachedArtifact(client, workspaceId, kind, params.id) : null,
   );
   const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [webFileMissing, setWebFileMissing] = useState(false);
+  /* One download at a time, stopped when the screen loses focus (Open chat
+     keeps it mounted under the chat), closes or the account changes. */
+  const { busy, start: startDownload, cancel: cancelDownload } = useDownloadSlot(client);
+  useFocusEffect(useCallback(() => cancelDownload, [cancelDownload]));
 
   useEffect(() => {
     if (!workspaceId) return;
@@ -110,6 +121,12 @@ function ArtifactViewer() {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- the address names what is loaded
   }, [attempt, client, params.id, workspaceId]);
 
+  // Opening an app records the open, as on web: it clears the app's sidebar dot.
+  useEffect(() => {
+    if (!workspaceId || kind !== "site") return;
+    void client.recordSiteOpened(workspaceId, params.id).catch(() => undefined);
+  }, [client, kind, params.id, workspaceId]);
+
   const url = item && account ? artifactWebUrl(account.baseUrl, workspaceId, item) : null;
   const menu = item
     ? artifactMenu(item, {
@@ -117,6 +134,7 @@ function ArtifactViewer() {
         workspaceId,
         fromSessionId: params.from ?? null,
         pinKnown: item.pinned !== undefined,
+        canExport: config?.artifactExport !== false,
       })
     : [];
 
@@ -171,12 +189,7 @@ function ArtifactViewer() {
           }
           return;
         case "download":
-          setBusy(true);
-          try {
-            await downloadArtifact(client, workspaceId, item);
-          } finally {
-            setBusy(false);
-          }
+          await startDownload((signal) => downloadArtifact(client, workspaceId, item, signal));
           return;
         case "delete": {
           const words = deleteConfirmation(item);
@@ -199,7 +212,7 @@ function ArtifactViewer() {
         }
       }
     },
-    [client, item, url, workspaceId],
+    [client, item, setItem, startDownload, url, workspaceId],
   );
   const runAction = useRef(run);
   runAction.current = run;
@@ -284,6 +297,7 @@ function ArtifactViewer() {
         <WebPageView
           account={account}
           path={webPath}
+          from={params.from}
           {...(mode === "file" ? { onPageMissing: () => setWebFileMissing(true) } : {})}
           fallbackPath={
             url
@@ -420,11 +434,14 @@ function WebPageView({
   account,
   path,
   fallbackPath,
+  from,
   onPageMissing,
 }: {
   account: { id: string; baseUrl: string };
   path: string;
   fallbackPath: string;
+  /** The chat the viewer was opened from, kept for a viewer this page opens. */
+  from?: string | undefined;
   onPageMissing?: (() => void) | undefined;
 }) {
   const theme = useNativeTimelineTheme();
@@ -465,9 +482,22 @@ function WebPageView({
           allowsBackForwardNavigationGestures={false}
           setSupportMultipleWindows={false}
           onShouldStartLoadWithRequest={(request) => {
+            // A workspace page never loads inside the viewer: a chat opens on
+            // the app's own screen, a Site or file in a viewer.
+            const destination = viewerLinkDestination(account.baseUrl, request, from);
+            if (destination?.kind === "viewer") {
+              router.push(destination.path);
+              return false;
+            }
+            if (destination) {
+              openLinkFromApp(request.url);
+              return false;
+            }
             if (viewerKeepsNavigation(account.baseUrl, request)) return true;
-            // Only web and mail links leave for the system; a Site can't open other apps.
-            if (/^(https?|mailto):/iu.test(request.url)) void Linking.openURL(request.url);
+            // Only web and mail links leave; a Site can't open other apps. A
+            // link to another Opengeni server the app is signed in to opens in the app.
+            if (/^https?:/iu.test(request.url)) openLinkFromApp(request.url);
+            else if (/^mailto:/iu.test(request.url)) void Linking.openURL(request.url);
             return false;
           }}
           onLoadEnd={() => {

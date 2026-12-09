@@ -288,7 +288,7 @@ export function WorkspaceActivity(props: {
                     Math.round(contributions.estimatedTokens / contributions.coveredCalls),
                   )
                 : "—"
-            } tokens per call come from instructions, organization identity, memory and skills (estimated from their size). Measured on ${contributions.coveredCalls.toLocaleString()} of ${contributions.totalCalls.toLocaleString()} calls.`}
+            } tokens per call come from instructions, memory and skills (estimated from their size). Measured on ${contributions.coveredCalls.toLocaleString()} of ${contributions.totalCalls.toLocaleString()} calls.`}
           >
             <RowList
               variant="table"

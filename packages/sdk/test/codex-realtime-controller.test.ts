@@ -1318,6 +1318,7 @@ describe("Codex realtime browser controller", () => {
     let context = "first route context";
     let contextReads = 0;
     let uuid = 200;
+    let clock = Date.parse("2026-07-29T07:00:00.000Z");
     const delegation = (providerEventId: string) =>
       JSON.stringify({
         type: "delegation.created",
@@ -1338,6 +1339,7 @@ describe("Codex realtime browser controller", () => {
       createPeerConnection: browser.createPeerConnection,
       getUserMedia: browser.getUserMedia,
       connectionRotationIntervalMs: 900,
+      now: () => new Date(clock),
       reconnectBackoffMs: [10, 20],
       getModelContext: () => {
         contextReads += 1;
@@ -1385,7 +1387,7 @@ describe("Codex realtime browser controller", () => {
         heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
         syncSessionRealtimeLedger: async (_workspaceId, _sessionId, _realtimeId, request) => {
           syncRequests.push(request);
-          if (syncRequests.length === 1) {
+          if (request.connectionEpoch === 1) {
             throw new Error("first connection lost before durable sync");
           }
           return { accepted: [], outbound: [] };
@@ -1417,6 +1419,8 @@ describe("Codex realtime browser controller", () => {
     });
     expect(controller.snapshot().bridge?.pendingInbound).toBe(1);
 
+    // The due rotation waits for the conversation to settle after the delegation.
+    clock += 3_000;
     timers.runTimeout(900);
     timers.runTimeout(0);
     await eventually(
@@ -1428,8 +1432,9 @@ describe("Codex realtime browser controller", () => {
     context = "changed route context";
     await controller.ingestProviderEvent(delegation("delegation-duplicate"));
 
-    expect(syncRequests[1]?.entries).toEqual([original]);
-    expect(syncRequests[1]?.connectionEpoch).toBe(2);
+    // The old connection could not record it before the rotation either.
+    const replayed = syncRequests.find((request) => request.connectionEpoch === 2);
+    expect(replayed?.entries).toEqual([original]);
     expect(contextReads).toBe(1);
     expect(controller.snapshot().bridge).toMatchObject({ pendingInbound: 0, ignoredEventCount: 1 });
     await controller.stop();
@@ -3571,5 +3576,228 @@ describe("reply audio without a host audio element", () => {
       call.controller.close();
       globalThis.Audio = previousAudio;
     }
+  });
+});
+
+/**
+ * One call whose ledger behaves like the server's: browser receipt and
+ * provider delivery are recorded from sync requests, and every outbound row no
+ * connection has delivered is returned.
+ */
+function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
+  const browser = rotatingBrowserFixture();
+  const timers = timerFixture();
+  let clock = Date.parse("2026-07-29T07:00:00.000Z");
+  let current = mode();
+  let uuid = 300;
+  const negotiations: CodexRealtimeWebrtcRequest[] = [];
+  const syncRequests: SyncSessionRealtimeLedgerRequest[] = [];
+  const rows: SyncSessionRealtimeLedgerResponse["outbound"] = [];
+  const controller = createCodexRealtimeController({
+    workspaceId: WORKSPACE_ID,
+    sessionId: SESSION_ID,
+    storage: storageFixture(),
+    remoteAudio: browser.remoteAudio,
+    randomUUID: () => `31000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`,
+    createPeerConnection: browser.createPeerConnection,
+    getUserMedia: browser.getUserMedia,
+    connectionRotationIntervalMs: 900,
+    ...(options.rotationMaxDeferralMs === undefined
+      ? {}
+      : { connectionRotationMaxDeferralMs: options.rotationMaxDeferralMs }),
+    now: () => new Date(clock),
+    reconnectBackoffMs: [10, 20],
+    ...timers,
+    client: {
+      beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+        current = mode({
+          operationId: request.operationId,
+          browserInstanceId: request.browserInstanceId,
+        });
+        return { mode: current, replay: false };
+      },
+      negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+        negotiations.push(request);
+        const connectionEpoch = request.rotate
+          ? current.connectionEpoch + 1
+          : current.connectionEpoch;
+        return {
+          sdp: ANSWER,
+          version: "v3",
+          model: "gpt-live-1-boulder-alpha",
+          connectionId: `32000000-0000-4000-8000-${String(connectionEpoch).padStart(12, "0")}`,
+          connectionEpoch,
+          startupFenceSequence: 0,
+          modeVersion: current.version,
+          replay: false,
+        };
+      },
+      activateCodexRealtimeConnection: async (
+        _workspaceId,
+        _sessionId,
+        _realtimeId,
+        _connectionId,
+        request,
+      ) => {
+        const rotated = request.connectionEpoch !== current.connectionEpoch;
+        current = mode({
+          ...current,
+          version: current.version + (rotated ? 1 : 0),
+          connectionEpoch: request.connectionEpoch,
+        });
+        return { mode: current, replay: false };
+      },
+      heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+      syncSessionRealtimeLedger: async (_workspaceId, _sessionId, _realtimeId, request) => {
+        syncRequests.push(request);
+        const at = new Date(clock).toISOString();
+        const clientAck = request.clientAckThroughSequence;
+        for (const row of rows) {
+          if (clientAck !== undefined && clientAck !== null && row.sequence <= clientAck) {
+            row.clientAckedAt ??= at;
+          }
+        }
+        for (const sequence of request.providerAckSequences ?? []) {
+          const row = rows.find((candidate) => candidate.sequence === sequence);
+          if (!row || row.clientAckedAt === null) throw new Error("REALTIME_ACK_INVALID");
+          row.providerAckedAt ??= at;
+        }
+        return {
+          accepted: [],
+          outbound: rows.filter((row) => row.providerAckedAt === null).map((row) => ({ ...row })),
+        };
+      },
+      endSessionRealtime: async () => ({
+        mode: mode({ ...current, state: "ended", version: current.version + 1 }),
+        replay: false,
+      }),
+    },
+  });
+  return {
+    browser,
+    timers,
+    controller,
+    negotiations,
+    syncRequests,
+    advance(ms: number) {
+      clock += ms;
+    },
+    addUpdate(sequence: number, text: string) {
+      rows.push({
+        id: `33000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`,
+        realtimeId: REALTIME_ID,
+        operationId: `34000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`,
+        connectionEpoch: current.connectionEpoch,
+        sequence,
+        direction: "provider_out",
+        kind: "session_update",
+        role: null,
+        providerEventId: null,
+        delegationItemId: null,
+        sourceUpdateId: `35000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`,
+        historyItemId: null,
+        turnId: null,
+        text,
+        payload: { channel: "speakable" },
+        clientAckedAt: null,
+        providerAckedAt: null,
+        createdAt: "2026-07-29T07:00:00.000Z",
+        updatedAt: "2026-07-29T07:00:00.000Z",
+      });
+    },
+    async rotated() {
+      await eventually(
+        () =>
+          controller.snapshot().status === "active" &&
+          controller.snapshot().connectionGeneration === 2,
+        "rotation did not promote the replacement",
+      );
+    },
+  };
+}
+
+const ASSISTANT_AUDIO = JSON.stringify({ type: "output_audio.delta", audio: "AAAA" });
+const assistantTurnDone = (id: string) =>
+  JSON.stringify({
+    type: "turn.done",
+    event_id: `provider-${id}`,
+    turn: { id, role: "assistant", transcript: "a finished reply" },
+  });
+
+describe("planned connection rotation", () => {
+  test("waits while the voice is speaking and rotates once the conversation settles", async () => {
+    const call = quietRotationCall();
+    await call.controller.start();
+    await call.controller.ingestProviderEvent(ASSISTANT_AUDIO);
+
+    call.timers.runTimeout(900);
+    expect(call.timers.timeoutDelays()).not.toContain(0);
+    call.advance(60_000);
+    call.timers.runTimeout(500);
+    expect(call.timers.timeoutDelays()).not.toContain(0);
+    expect(call.negotiations).toHaveLength(1);
+
+    await call.controller.ingestProviderEvent(assistantTurnDone("reply-1"));
+    call.advance(2_999);
+    call.timers.runTimeout(500);
+    expect(call.timers.timeoutDelays()).not.toContain(0);
+
+    call.advance(1);
+    call.timers.runTimeout(500);
+    call.timers.runTimeout(0);
+    await call.rotated();
+    expect(call.negotiations[1]).toMatchObject({ rotate: true });
+    await call.controller.stop();
+  });
+
+  test("rotates at the deadline when no quiet moment comes", async () => {
+    const call = quietRotationCall({ rotationMaxDeferralMs: 120_000 });
+    await call.controller.start();
+    await call.controller.ingestProviderEvent(ASSISTANT_AUDIO);
+
+    call.timers.runTimeout(900);
+    call.advance(119_999);
+    call.timers.runTimeout(500);
+    expect(call.timers.timeoutDelays()).not.toContain(0);
+
+    call.advance(1);
+    call.timers.runTimeout(500);
+    call.timers.runTimeout(0);
+    await call.rotated();
+    await call.controller.stop();
+  });
+
+  test("does not send the new connection what the old one delivered", async () => {
+    const call = quietRotationCall();
+    await call.controller.start();
+    call.addUpdate(1, "first update of the call");
+    call.timers.runInterval(1_000);
+    await eventually(
+      () => call.browser.peers[0]!.sent.length === 1,
+      "first connection did not receive the update",
+    );
+
+    // Not yet confirmed delivered, so the rotation waits for it.
+    call.timers.runTimeout(900);
+    expect(call.timers.timeoutDelays()).not.toContain(0);
+
+    call.advance(5_000);
+    call.timers.runTimeout(500);
+    call.timers.runTimeout(0);
+    await call.rotated();
+    expect(
+      call.syncRequests.some((request) => request.providerAckSequences?.includes(1) === true),
+    ).toBe(true);
+
+    call.addUpdate(2, "update after the rotation");
+    call.timers.runInterval(1_000);
+    await eventually(
+      () => call.browser.peers[1]!.sent.length === 1,
+      "replacement did not receive the new update",
+    );
+    expect(call.browser.peers[1]!.sent[0]).toContain("update after the rotation");
+    expect(call.browser.peers[1]!.sent.join("\n")).not.toContain("first update of the call");
+    expect(call.browser.peers[0]!.sent).toHaveLength(1);
+    await call.controller.stop();
   });
 });

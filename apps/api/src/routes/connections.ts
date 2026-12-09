@@ -30,6 +30,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -189,6 +191,10 @@ import {
 } from "@opengeni/contracts";
 import { readSignedState } from "@opengeni/github";
 import { oauthStateTtlMs, requireIntegrationsStateSecret } from "../integrations/oauth-client";
+import {
+  isOAuthStateReferenceFor,
+  resolveOAuthStateReference,
+} from "../integrations/oauth-state-reference";
 import { withAccountIdentityState } from "../integrations/oauth-account-identity";
 import { parseRequestBody, parseRequestJson, requestValidationError } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
@@ -503,6 +509,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
             metadata: payload.metadata,
             ...(label ? { label } : {}),
+            // A credential saved here is the connection's own client: it never
+            // refreshes with a configured client (connection-oauth-client.ts).
+            ...(payload.kind === "oauth2"
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
+              : {}),
             createdBySubjectId: grant.subjectId,
             ...(directModelKey && detectedListPrice
               ? {
@@ -607,8 +622,11 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     let exactReturnUrl: string | undefined;
     let operation: { attemptId: string; operationId: string; inputDigest: string } | undefined;
     let stage: SlackBotInstallCallbackFailureStage = "permission_check";
+    // What `state` stands for; Slack itself only ever sees the query's own.
+    let fullState = c.req.query("state");
     try {
-      state = readOpenGeniSlackInstallState(c.req.query("state"), settings);
+      fullState = await resolveOAuthStateReference(db, settings, c.req.query("state"));
+      state = readOpenGeniSlackInstallState(fullState, settings);
       if (state.connectAttemptId) {
         const stored = await getConnectAttempt(db, state, state.connectAttemptId);
         if (stored.attempt.providerId !== "slack-bot" || stored.attempt.ownership !== "workspace")
@@ -799,7 +817,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       // A provider refusal can arrive without state; report the refusal.
       const failure = state
         ? null
-        : oauthStateFailureReturn(settings, c.req.query("state"), {
+        : oauthStateFailureReturn(settings, fullState, {
             providerError: c.req.query("error"),
           });
       const reason = failure?.reason.startsWith("provider_")
@@ -1137,6 +1155,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
             });
           }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
+            });
+          }
           if (existing) {
             const providerDomain = canonicalProviderDomain(
               payload.providerDomain ?? existing.providerDomain,
@@ -1353,7 +1389,19 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
             ...(payload.status !== undefined ? { status: payload.status } : {}),
             ...(payload.credential !== undefined && key
-              ? { credentialEncrypted: encryptCredentialBundle(key, payload.credential) }
+              ? {
+                  credentialEncrypted: encryptCredentialBundle(key, payload.credential),
+                  // A replaced credential is the connection's own client.
+                  oauthClient:
+                    (payload.kind ?? existing?.kind) === "oauth2"
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
+                      : null,
+                }
               : {}),
             ...(payload.grantedScopes !== undefined
               ? { grantedScopes: payload.grantedScopes }
@@ -1579,18 +1627,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       browser: await oauthCallbackBrowser(c, deps),
       requestUrl: c.req.url,
     };
-    const result = isApiIntegrationProviderOAuthState(input.state, deps.settings)
-      ? await completeApiIntegrationProviderOAuth(deps, input)
-      : await completeMcpOAuthCallback(
-          {
-            db,
-            settings,
-            observability,
-            oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
-            mcpServerLogoStorage: deps.objectStorage,
-          },
-          input,
-        );
+    // Both flows return here. A reference names its flow, so this routes
+    // without reading the state back; the chosen flow resolves it inside its
+    // own deadline and failure handling. A full state from before references
+    // is told apart by its own signature and kind.
+    const result =
+      isOAuthStateReferenceFor(input.state, settings, "provider") ||
+      isApiIntegrationProviderOAuthState(input.state, settings)
+        ? await completeApiIntegrationProviderOAuth(deps, input)
+        : await completeMcpOAuthCallback(
+            {
+              db,
+              settings,
+              observability,
+              oauthCallbackDeadlineMs: deps.oauthCallbackDeadlineMs,
+              mcpServerLogoStorage: deps.objectStorage,
+            },
+            input,
+          );
     if ("exactReturn" in result && result.exactReturn)
       return new Response(null, { status: 302, headers: { Location: result.redirectTo } });
     const redirectTo = settings.webBaseUrl

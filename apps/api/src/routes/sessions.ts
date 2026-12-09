@@ -15,9 +15,14 @@ import {
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
 import { UnsupportedLatencyModeError } from "@opengeni/config";
-import { searchSessionMessagesForSubject, SessionMessageSearchCursorError } from "@opengeni/db";
+import {
+  searchSessionMessagesForSubject,
+  SessionMessageSearchCursorError,
+  withDatabaseQueryCancellation,
+} from "@opengeni/db";
 import { listWorkspaceBackgroundCommandsForSubject } from "@opengeni/db";
 import { isVaultError, vaultErrorFromDatabase } from "@opengeni/db";
+import { GoalStoppedWithFailedChatError } from "@opengeni/db";
 import { listSessionEventSlices } from "@opengeni/db/session-event-slices";
 import * as sessionPreviewSchema from "@opengeni/db/schema";
 import { and, eq, sql } from "drizzle-orm";
@@ -27,7 +32,12 @@ import {
   ModelPolicyRefusedError,
   ModelUnavailableError,
 } from "@opengeni/contracts";
-import { ContinueAfterCapabilitySetupRequest, connectionCardNoticeKey } from "@opengeni/contracts";
+import {
+  ContinueAfterCapabilitySetupRequest,
+  GOAL_SESSION_FAILED_RATIONALE,
+  goalStoppedWithFailedChat,
+  connectionCardNoticeKey,
+} from "@opengeni/contracts";
 import {
   connectionCardWithdrawals,
   type ConnectionCardWithdrawalKey,
@@ -39,6 +49,7 @@ import {
   getProviderConnectionHomeWorkspace,
   latestConnectionAuthNotice,
   latestCapabilityAuthNotice,
+  appendSessionEventsIfLatestAuthCard,
   listAttachedBrowserDevices,
   listInboxItems,
 } from "@opengeni/db";
@@ -74,6 +85,9 @@ import {
 import {
   freezeSessionRealtimeConnectionAccounts,
   managedSessionGroupBackend,
+  readSessionDetails,
+  SessionDetailsCache,
+  sessionDetailsContextUnpaired,
 } from "@opengeni/core";
 import {
   createRealtimeVoiceBilling,
@@ -505,6 +519,16 @@ type SessionRouteDeps = ApiRouteDeps & Pick<ViewerServices, "establishSandboxSes
 
 /** One immediate stop attempt; a sleeping compute sandbox wakes within it. */
 const BACKGROUND_COMMAND_STOP_DELIVERY_TIMEOUT_MS = 5_000;
+/** How long after a chat began waiting a card found already done still continues its agent. */
+const ALREADY_DONE_CONTINUE_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** The chat still waits on the card: its next view sends the request again. */
+function alreadyDoneSettleRetryError(): ApiHttpError {
+  return new ApiHttpError(503, {
+    code: "upstream_unavailable",
+    message: "The chat's wait could not be cleared. Try again.",
+    retryable: true,
+  });
+}
 /** Readers without schedule authority see no schedule relationship at all. */
 const NO_SESSION_SCHEDULE_TARGETS: SessionScheduleTargets = {
   scheduled: new Set<string>(),
@@ -583,6 +607,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       workflowClient.wakeSessionWorkflow(input),
   };
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
+  const sessionDetailsCache = new SessionDetailsCache();
+  const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -1225,188 +1251,215 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.get("/v1/workspaces/:workspaceId/sessions", async (c) => {
     const workspaceId = c.req.param("workspaceId");
+    // First-use authorization may admit a member. Do not cancel that write.
     const authorization = await requireAccessGrantAuthorization(
       c,
       deps,
       workspaceId,
       "sessions:read",
     );
-    const grant = authorization.grant;
-    let authorizationScope;
-    try {
-      authorizationScope = await requireSessionAuthorizationListScope(deps, grant, "http");
-    } catch (error) {
-      throw sessionAuthorizationHttpError(error);
-    }
-    // Console-only command projection shares chat discovery authorization; it
-    // neither adds a command lifecycle nor changes ordinary session responses.
-    if (c.req.query("view") === "running_commands") {
-      const cursor = c.req.query("cursor");
-      if (cursor !== undefined && !z.string().uuid().safeParse(cursor).success)
-        throw new HTTPException(400, { message: "Invalid running command cursor" });
+    const signal = c.req.raw.signal;
+    const readSessionList = async () => {
+      const grant = authorization.grant;
+      let authorizationScope;
       try {
-        return c.json(
-          await listWorkspaceBackgroundCommandsForSubject(
-            db,
-            workspaceId,
-            {
-              subjectId: grant.subjectId,
-              ...(authorizationScope ? { authorizationScope } : {}),
-              personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
-            },
-            cursor,
-          ),
-        );
+        authorizationScope = await requireSessionAuthorizationListScope(deps, grant, "http");
       } catch (error) {
-        if (error instanceof SessionListAccessError)
+        throw sessionAuthorizationHttpError(error);
+      }
+      // Console-only command projection shares chat discovery authorization; it
+      // neither adds a command lifecycle nor changes ordinary session responses.
+      if (c.req.query("view") === "running_commands") {
+        const cursor = c.req.query("cursor");
+        if (cursor !== undefined && !z.string().uuid().safeParse(cursor).success)
+          throw new HTTPException(400, { message: "Invalid running command cursor" });
+        try {
+          return c.json(
+            await listWorkspaceBackgroundCommandsForSubject(
+              db,
+              workspaceId,
+              {
+                subjectId: grant.subjectId,
+                ...(authorizationScope ? { authorizationScope } : {}),
+                personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+              },
+              cursor,
+            ),
+          );
+        } catch (error) {
+          if (error instanceof SessionListAccessError)
+            throw new HTTPException(403, { message: error.message, cause: error });
+          throw error;
+        }
+      }
+      const pageView = c.req.query("view") === "page";
+      const query = sessionListQuery(c.req.query(), pageView);
+      const projection = c.req.query("projection");
+      if (projection !== undefined && projection !== "summary")
+        throw new HTTPException(400, { message: 'projection must be "summary"' });
+      if (projection && !pageView)
+        throw new HTTPException(400, { message: 'summary projection requires view="page"' });
+      const summary = projection === "summary";
+      let page:
+        | SessionListWithoutSkillsResponse
+        | Awaited<ReturnType<typeof listSessionEntriesForSubject>>;
+      try {
+        const listOptions: Parameters<typeof listSessionsForSubject>[2] = {
+          subjectId: grant.subjectId,
+          limit: boundedLimit(query.limit),
+          materializeSnapshot: pageView,
+          ...(query.cursor ? { cursor: query.cursor } : {}),
+          ...(query.search ? { search: query.search } : {}),
+          ...(query.pinsOnly ? { pinsOnly: true } : {}),
+          ...(query.includeTotals ? { includeTotals: true } : {}),
+          ...(query.needsYouOnly ? { needsYouOnly: true } : {}),
+          ...(query.contentArchivedOnly ? { contentArchivedOnly: true } : {}),
+          ...(query.mineOnly ? { mineOnly: true } : {}),
+          ...(query.includePinned === false ? { includePinned: false } : {}),
+          ...(query.archivedOnly ? { archivedOnly: true } : {}),
+          ...(query.sortBy ? { sortBy: query.sortBy } : {}),
+          ...(query.archiveStatus ? { archiveStatus: query.archiveStatus } : {}),
+          ...(query.parentSessionId !== undefined
+            ? { parentSessionId: query.parentSessionId }
+            : {}),
+          ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
+          ...(query.scheduledRuns ? { scheduledRuns: query.scheduledRuns } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
+          ...(query.createdBy ? { createdBy: query.createdBy } : {}),
+          ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
+          ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
+          ...(query.createdFrom ? { createdFrom: query.createdFrom } : {}),
+          ...(query.createdBefore ? { createdBefore: query.createdBefore } : {}),
+          ...(query.scopeSubjectId ? { scopeSubjectId: query.scopeSubjectId } : {}),
+          ...(query.sessionIds ? { sessionIds: query.sessionIds } : {}),
+          ...(authorizationScope ? { authorizationScope } : {}),
+          // A managed human's own personal workspace has no membership row, so
+          // the list's removal fence must fall back to the organization-membership
+          // pointer, only with verified native or external owning-user provenance.
+          personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+        };
+        // A compact response never carries Skill folders, so its read leaves them unread.
+        page = summary
+          ? await listSessionEntriesForSubject(db, workspaceId, listOptions)
+          : await listSessionsForSubject(
+              db,
+              workspaceId,
+              listOptions,
+              acceptsCompactSessionResponse(c) ? "omit" : "read",
+            );
+      } catch (error) {
+        if (error instanceof SessionListAccessError) {
           throw new HTTPException(403, { message: error.message, cause: error });
+        }
+        if (error instanceof SessionListCursorExpiredError) {
+          // The caller's short-lived snapshot is no longer usable. Keep this
+          // distinct from auth, network, and validation failures so clients can
+          // rebase a retained continuation exactly once instead of retrying the
+          // expired cursor forever.
+          throw new HTTPException(410, { message: error.message });
+        }
+        if (error instanceof SessionListCursorError) {
+          throw new HTTPException(400, { message: error.message });
+        }
         throw error;
       }
-    }
-    const pageView = c.req.query("view") === "page";
-    const query = sessionListQuery(c.req.query(), pageView);
-    const projection = c.req.query("projection");
-    if (projection !== undefined && projection !== "summary")
-      throw new HTTPException(400, { message: 'projection must be "summary"' });
-    if (projection && !pageView)
-      throw new HTTPException(400, { message: 'summary projection requires view="page"' });
-    const summary = projection === "summary";
-    let page:
-      | SessionListWithoutSkillsResponse
-      | Awaited<ReturnType<typeof listSessionEntriesForSubject>>;
-    try {
-      const listOptions: Parameters<typeof listSessionsForSubject>[2] = {
-        subjectId: grant.subjectId,
-        limit: boundedLimit(query.limit),
-        materializeSnapshot: pageView,
-        ...(query.cursor ? { cursor: query.cursor } : {}),
-        ...(query.search ? { search: query.search } : {}),
-        ...(query.pinsOnly ? { pinsOnly: true } : {}),
-        ...(query.includeTotals ? { includeTotals: true } : {}),
-        ...(query.needsYouOnly ? { needsYouOnly: true } : {}),
-        ...(query.contentArchivedOnly ? { contentArchivedOnly: true } : {}),
-        ...(query.mineOnly ? { mineOnly: true } : {}),
-        ...(query.includePinned === false ? { includePinned: false } : {}),
-        ...(query.archivedOnly ? { archivedOnly: true } : {}),
-        ...(query.sortBy ? { sortBy: query.sortBy } : {}),
-        ...(query.archiveStatus ? { archiveStatus: query.archiveStatus } : {}),
-        ...(query.parentSessionId !== undefined ? { parentSessionId: query.parentSessionId } : {}),
-        ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        ...(query.siteConversations ? { siteConversations: query.siteConversations } : {}),
-        ...(query.createdBy ? { createdBy: query.createdBy } : {}),
-        ...(query.updatedFrom ? { updatedFrom: query.updatedFrom } : {}),
-        ...(query.updatedBefore ? { updatedBefore: query.updatedBefore } : {}),
-        ...(query.createdFrom ? { createdFrom: query.createdFrom } : {}),
-        ...(query.createdBefore ? { createdBefore: query.createdBefore } : {}),
-        ...(query.scopeSubjectId ? { scopeSubjectId: query.scopeSubjectId } : {}),
-        ...(query.sessionIds ? { sessionIds: query.sessionIds } : {}),
-        ...(authorizationScope ? { authorizationScope } : {}),
-        // A managed human's own personal workspace has no membership row, so
-        // the list's removal fence must fall back to the organization-membership
-        // pointer, only with verified native or external owning-user provenance.
-        personalWorkspaceOwnerException: hasVerifiedOwningUserAuthorization(authorization),
+      // The page body carries this fact directly. Preserve the historical array
+      // body for older clients while still making its older-pin omission visible
+      // to raw HTTP consumers without changing that response shape.
+      c.header("x-opengeni-pinned-truncated", page.pinnedTruncated === true ? "true" : "false");
+      const pageSessionIds = [...page.pinned, ...page.sessions].map((session) => session.id);
+      // The decorations read independent facts about the same page, so they run
+      // together instead of adding one database round trip after another. The
+      // compact projection carries no execution configuration to decorate.
+      const policyRead =
+        "projection" in page
+          ? null
+          : loadEffectivePolicyContext(
+              deps,
+              workspaceId,
+              grant.subjectId,
+              [...page.pinned, ...page.sessions],
+              acceptsCompactSessionResponse(c),
+            );
+      // Its failure is reported below, after the reads before it, as before.
+      void policyRead?.catch(() => undefined);
+      const [commandActivity, scheduleTargets] = await allSettledInOrder([
+        backgroundCommandActivityForSessions(db, {
+          accountId: grant.accountId,
+          workspaceId,
+          sessionIds: pageSessionIds,
+        }),
+        sessionScheduleTargetsForGrant(db, grant, workspaceId, pageSessionIds),
+      ] as const);
+      if ("projection" in page) {
+        const decorateEntry = (session: (typeof page.sessions)[number]) => ({
+          ...session,
+          ...sessionAutomationFacts(scheduleTargets, session.id),
+          ...(commandActivity.has(session.id)
+            ? { backgroundCommandActivity: commandActivity.get(session.id)! }
+            : {}),
+        });
+        return c.json({
+          ...page,
+          ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
+          pinned: page.pinned.map(decorateEntry),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          sessions: page.sessions.map(decorateEntry),
+        });
+      }
+      // The response varies by Accept from the point the policy read used to start.
+      compactSessionResponse(c);
+      const policy = await policyRead;
+      if (!policy) throw new Error("Session list policy context was not loaded");
+      const decorate = (session: SessionWithoutSkills): SessionChatResponse => {
+        const activity = commandActivity.get(session.id);
+        const decorated = {
+          ...session,
+          ...sessionAutomationFacts(scheduleTargets, session.id),
+          ...(activity ? { backgroundCommandActivity: activity } : {}),
+        };
+        return sessionResponse(decorated, policy);
       };
-      // A compact response never carries Skill folders, so its read leaves them unread.
-      page = summary
-        ? await listSessionEntriesForSubject(db, workspaceId, listOptions)
-        : await listSessionsForSubject(
-            db,
-            workspaceId,
-            listOptions,
-            acceptsCompactSessionResponse(c) ? "omit" : "read",
-          );
+      if (pageView) {
+        return c.json({
+          ...page,
+          ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
+          ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
+          ...(query.scheduledTaskId !== undefined
+            ? { scheduledTaskId: query.scheduledTaskId }
+            : {}),
+          pinned: page.pinned.map(decorate),
+          ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
+          sessions: page.sessions.map(decorate),
+        });
+      }
+      // Same-major compatibility: listSessions() has historically returned an
+      // array. Preserve that wire shape while adding personal pin metadata/order;
+      // cursor consumers opt into the additive page view. A query flag rather
+      // than a /sessions/page path is deliberate: an older API safely ignores it
+      // and returns its historical array instead of treating "page" as a UUID.
+      return c.json([...page.pinned, ...page.sessions].map(decorate));
+    };
+    try {
+      signal.throwIfAborted();
+      // PostgreSQL joins its protocol cancel before returning the transaction
+      // connection to the pool.
+      const response = await withDatabaseQueryCancellation(db, signal, readSessionList);
+      return signal.aborted ? new Response(null, { status: 499 }) : response;
     } catch (error) {
-      if (error instanceof SessionListAccessError) {
-        throw new HTTPException(403, { message: error.message, cause: error });
-      }
-      if (error instanceof SessionListCursorExpiredError) {
-        // The caller's short-lived snapshot is no longer usable. Keep this
-        // distinct from auth, network, and validation failures so clients can
-        // rebase a retained continuation exactly once instead of retrying the
-        // expired cursor forever.
-        throw new HTTPException(410, { message: error.message });
-      }
-      if (error instanceof SessionListCursorError) {
-        throw new HTTPException(400, { message: error.message });
-      }
+      // A superseded search is a client disconnect, not a server failure.
+      if (signal.aborted) return new Response(null, { status: 499 });
       throw error;
     }
-    // The page body carries this fact directly. Preserve the historical array
-    // body for older clients while still making its older-pin omission visible
-    // to raw HTTP consumers without changing that response shape.
-    c.header("x-opengeni-pinned-truncated", page.pinnedTruncated === true ? "true" : "false");
-    const pageSessionIds = [...page.pinned, ...page.sessions].map((session) => session.id);
-    // The decorations read independent facts about the same page, so they run
-    // together instead of adding one database round trip after another. The
-    // compact projection carries no execution configuration to decorate.
-    const policyRead =
-      "projection" in page
-        ? null
-        : loadEffectivePolicyContext(
-            deps,
-            workspaceId,
-            grant.subjectId,
-            [...page.pinned, ...page.sessions],
-            acceptsCompactSessionResponse(c),
-          );
-    // Its failure is reported below, after the reads before it, as before.
-    void policyRead?.catch(() => undefined);
-    const [commandActivity, scheduleTargets] = await allSettledInOrder([
-      backgroundCommandActivityForSessions(db, {
-        accountId: grant.accountId,
-        workspaceId,
-        sessionIds: pageSessionIds,
-      }),
-      sessionScheduleTargetsForGrant(db, grant, workspaceId, pageSessionIds),
-    ] as const);
-    if ("projection" in page) {
-      const decorateEntry = (session: (typeof page.sessions)[number]) => ({
-        ...session,
-        ...sessionAutomationFacts(scheduleTargets, session.id),
-        ...(commandActivity.has(session.id)
-          ? { backgroundCommandActivity: commandActivity.get(session.id)! }
-          : {}),
-      });
-      return c.json({
-        ...page,
-        ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        pinned: page.pinned.map(decorateEntry),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        sessions: page.sessions.map(decorateEntry),
-      });
-    }
-    // The response varies by Accept from the point the policy read used to start.
-    compactSessionResponse(c);
-    const policy = await policyRead;
-    if (!policy) throw new Error("Session list policy context was not loaded");
-    const decorate = (session: SessionWithoutSkills): SessionChatResponse => {
-      const activity = commandActivity.get(session.id);
-      const decorated = {
-        ...session,
-        ...sessionAutomationFacts(scheduleTargets, session.id),
-        ...(activity ? { backgroundCommandActivity: activity } : {}),
-      };
-      return sessionResponse(decorated, policy);
-    };
-    if (pageView) {
-      return c.json({
-        ...page,
-        ...(query.hasPageFilters ? { filtersApplied: true as const } : {}),
-        ...(query.originSiteId ? { originSiteId: query.originSiteId } : {}),
-        pinned: page.pinned.map(decorate),
-        ...(query.siteAccessId ? { siteAccessId: query.siteAccessId } : {}),
-        sessions: page.sessions.map(decorate),
-      });
-    }
-    // Same-major compatibility: listSessions() has historically returned an
-    // array. Preserve that wire shape while adding personal pin metadata/order;
-    // cursor consumers opt into the additive page view. A query flag rather
-    // than a /sessions/page path is deliberate: an older API safely ignores it
-    // and returns its historical array instead of treating "page" as a UUID.
-    return c.json([...page.pinned, ...page.sessions].map(decorate));
   });
 
   app.get("/v1/workspaces/:workspaceId/agent-topology", async (c) => {
@@ -1692,6 +1745,53 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessionId,
       }),
     );
+  });
+
+  // The chat's Details panel: a cheap summary from stored data, no model calls.
+  app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/details", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const sessionId = c.req.param("sessionId");
+    if (!z.string().uuid().safeParse(sessionId).success) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    const session = await getSessionForSubject(
+      db,
+      workspaceId,
+      sessionId,
+      grant.subjectId,
+      relatedSessionAccessFor(c),
+      "omit",
+    );
+    if (!session) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    c.header("Cache-Control", "private, no-store");
+    const input = {
+      accountId: grant.accountId,
+      workspaceId,
+      subjectId: grant.subjectId,
+      session,
+    };
+    const cacheKey = sessionDetailsCache.key(input);
+    const cached = sessionDetailsCache.get(cacheKey);
+    if (cached) return c.json(cached);
+    let complete = true;
+    const details = await readSessionDetails(deps, input, (part, error) => {
+      complete = false;
+      deps.observability?.warn("session details part unavailable", {
+        part,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    // A part that failed, or a context whose summary has not landed yet, is
+    // retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(
+      cacheKey,
+      details,
+      complete && !sessionDetailsContextUnpaired(details) ? undefined : PARTIAL_DETAILS_TTL_MS,
+    );
+    return c.json(details);
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/background-commands", async (c) => {
@@ -3320,14 +3420,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
 
   app.put("/v1/workspaces/:workspaceId/sessions/:sessionId/tool-policy", async (c) => {
     const workspaceId = c.req.param("workspaceId");
-    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+    const authorization = await requireAccessGrantAuthorization(
+      c,
+      deps,
+      workspaceId,
+      "sessions:control",
+    );
+    const { grant } = authorization;
     const sessionId = c.req.param("sessionId");
     const payload = parseRequestBody(
       UpdateSessionToolPolicyRequest,
       await c.req.json().catch(() => null),
     );
     try {
-      const session = await updateSessionToolPolicy(deps, grant, sessionId, payload);
+      const session = await updateSessionToolPolicy(deps, grant, sessionId, payload, authorization);
       return c.json(
         await withEffectivePolicy(
           deps,
@@ -3373,6 +3479,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         connectionId: string;
         /** The more access the card asked for, which the account now holds. */
         askedScopes: string[];
+        /** The card the account's readiness was checked against. */
+        cardEventId: string;
       }
     | "no_card"
     | null
@@ -3417,6 +3525,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       toolsVerified: false,
       connectionId,
       askedScopes: card.payload.reason === "insufficient_scope" ? asked : [],
+      cardEventId: card.id,
     };
   }
 
@@ -3526,6 +3635,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         });
       }
       const payload = await parseRequestJson(c, ContinueAfterCapabilitySetupRequest);
+      const alreadyDone = payload.alreadyDone === true;
       const session = await getSessionForSubject(
         db,
         workspaceId,
@@ -3534,6 +3644,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         relatedSessionAccessFor(c),
       );
       if (!session) throw new HTTPException(404, { message: "session not found" });
+      // Nothing waits on the person here: a card that found its setup done
+      // has nothing to settle, so answer before reading the catalog.
+      if (alreadyDone && !session.awaitingConnectionSince)
+        return c.json({
+          outcome: "not_needed",
+          reason: "not_waiting",
+        } satisfies ContinueAfterCapabilitySetupResponse);
       if ("capabilityId" in payload && payload.capabilityId === CONNECTED_MACHINE_CAPABILITY_ID) {
         // The Chrome card continues through its own message. Once the
         // person's Chrome is linked, this chat no longer waits on them for it,
@@ -3573,6 +3690,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         } satisfies ContinueAfterCapabilitySetupResponse);
       }
       let askedScopes: string[] = [];
+      // For an account's card, the card its readiness was checked against.
+      let readinessCardId: string | null = null;
       let target: {
         capabilityId: string;
         capabilityName: string;
@@ -3602,8 +3721,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             reason: "no_card",
           } satisfies ContinueAfterCapabilitySetupResponse);
         }
-        const { askedScopes: readyScopes, ...readyTarget } = ready;
+        const { askedScopes: readyScopes, cardEventId, ...readyTarget } = ready;
         askedScopes = readyScopes;
+        readinessCardId = cardEventId;
         target = readyTarget;
       } else {
         // A reviewed integration's card stands for the person's own connected
@@ -3621,7 +3741,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
                 payload.capabilityId,
               )
             : plugin
-              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId)
+              ? marketplacePluginCapabilityItem(db, workspaceId, payload.capabilityId, settings)
               : buildCapabilityCatalog({
                   db,
                   workspaceId,
@@ -3656,22 +3776,137 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             : {}),
         };
       }
+      const noticeKeys = connectionCardNoticeKeys(payload, target, askedScopes);
+      // When the card a found-done view settles was posted, and which it is.
+      let cardPostedAt: string | null = null;
+      let matchedCard: Parameters<typeof appendSessionEventsIfLatestAuthCard>[3] | null = null;
+      if (alreadyDone) {
+        // The card found setup already done when it loaded: finished in another
+        // window, on another device, or after the card was closed. Settle it
+        // only while this chat still waits on it, and only for the person it
+        // asked; anyone else viewing a shared chat leaves it as it is. A failed
+        // lookup answers as an error, which the card retries on its next view.
+        const card = await latestCapabilityAuthNotice(db, {
+          workspaceId,
+          sessionId,
+          capabilityId: target.capabilityId,
+          ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
+          ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
+        });
+        // A newer card for the account landed after its readiness was
+        // checked (it may ask for more access): check again on the next view.
+        if (card && readinessCardId !== null && card.id !== readinessCardId)
+          return c.json({
+            outcome: "not_needed",
+            reason: "not_ready",
+          } satisfies ContinueAfterCapabilitySetupResponse);
+        // The card's own notice, by the key it opened (a reconnect card for
+        // a capability is keyed by the capability, an account's by the account).
+        const cardCapabilityId = (card?.payload.capability as { id?: unknown } | undefined)?.id;
+        if (card) {
+          const ownKey = connectionCardNoticeKey({
+            ...(card.payload as Omit<
+              Parameters<typeof connectionCardNoticeKey>[0],
+              "providerDomain"
+            >),
+            providerDomain:
+              typeof card.payload.providerDomain === "string" ? card.payload.providerDomain : "",
+          });
+          if (!noticeKeys.some((entry) => entry.key === ownKey))
+            noticeKeys.push({ key: ownKey, accountWide: false });
+        }
+        if (!card || !noticeKeys.some((entry) => card.awaitingConnectionKeys.includes(entry.key)))
+          return c.json({
+            outcome: "not_needed",
+            reason: "no_card",
+          } satisfies ContinueAfterCapabilitySetupResponse);
+        if (card.askedBySubjectId !== grant.subjectId)
+          return c.json({
+            outcome: "not_needed",
+            reason: "not_requester",
+          } satisfies ContinueAfterCapabilitySetupResponse);
+        cardPostedAt = card.occurredAt;
+        matchedCard = {
+          eventId: card.id,
+          capabilityId: target.capabilityId,
+          ...(target.endpointUrl ? { endpointUrl: target.endpointUrl } : {}),
+          ...("connectionId" in payload ? { connectionId: payload.connectionId } : {}),
+          // An account's card keyed by a capability clears that key only
+          // while no newer card for the capability (another account) uses it.
+          ...("connectionId" in payload && typeof cardCapabilityId === "string"
+            ? { ownCapabilityId: cardCapabilityId }
+            : {}),
+        };
+      }
       // The card is done: it no longer needs the person, here or in another
       // chat that asked for the same account, whatever the agent does next.
-      await withdrawConnectionCardNotices(
-        { accountId: grant.accountId, subjectId: grant.subjectId },
-        workspaceId,
-        sessionId,
-        connectionCardNoticeKeys(payload, target, askedScopes),
-      ).catch(() => undefined);
+      // A card that found it already done settles its own chat only, and
+      // only after the agent's continuation is durably queued: a failure
+      // before then leaves the wait in place for the next view to retry.
+      if (!alreadyDone)
+        await withdrawConnectionCardNotices(
+          { accountId: grant.accountId, subjectId: grant.subjectId },
+          workspaceId,
+          sessionId,
+          noticeKeys,
+        ).catch(() => undefined);
+      // True once this chat no longer waits on the card; false when clearing
+      // failed, which the route reports as retryable so the next view retries.
+      // Cleared only while the matched card is still the chat's latest for
+      // it: a newer card asking for the same thing keeps its own wait.
+      const settleThisChat = async () => {
+        if (!matchedCard) return true;
+        try {
+          const events = await appendSessionEventsIfLatestAuthCard(
+            db,
+            workspaceId,
+            sessionId,
+            matchedCard,
+            noticeKeys.map((entry) => ({
+              type: "session.notification.withdrawn" as const,
+              payload: { key: entry.key },
+            })),
+          );
+          await publishDurableSessionEvents(bus, workspaceId, sessionId, events).catch(
+            () => undefined,
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      // A card older than a day is only cleared: opening an old chat never
+      // starts its agent on a task the person has likely moved on from. The
+      // card's own age counts, not the chat's oldest wait.
+      if (cardPostedAt && Date.now() - Date.parse(cardPostedAt) > ALREADY_DONE_CONTINUE_WINDOW_MS) {
+        if (!(await settleThisChat())) throw alreadyDoneSettleRetryError();
+        return c.json({
+          outcome: "not_needed",
+          reason: "not_waiting",
+        } satisfies ContinueAfterCapabilitySetupResponse);
+      }
       const result = await enqueueCapabilitySetupContinuation(db, {
         accountId: grant.accountId,
         workspaceId,
         sessionId,
         ...target,
         requesterSubjectId: grant.subjectId,
+        // Only the card checked above: a newer one is checked on the next view.
+        ...(matchedCard ? { cardEventId: matchedCard.eventId } : {}),
       });
+      // A newer card replaced the matched one: nothing was queued or cleared,
+      // and the card asks again (its readiness is checked then).
+      if (result.outcome === "not_needed" && result.reason === "not_ready")
+        return c.json({
+          outcome: "not_needed",
+          reason: "not_ready",
+        } satisfies ContinueAfterCapabilitySetupResponse);
+      // Queued, already queued or not needed: this card's wait is settled
+      // either way. The continuation is deduped per card, so a retry after a
+      // failed withdrawal queues nothing new; the wake below still runs.
+      const settled = alreadyDone ? await settleThisChat() : true;
       if (result.outcome === "not_needed") {
+        if (!settled) throw alreadyDoneSettleRetryError();
         return c.json({
           outcome: "not_needed",
           reason: result.reason,
@@ -3689,6 +3924,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           wakeRevision: result.workflowWakeRevision,
         });
       }
+      if (!settled) throw alreadyDoneSettleRetryError();
       return c.json({
         outcome: result.outcome,
         updateId: result.update.id,
@@ -4078,6 +4314,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       return c.json((await getSessionGoalWithContinuation(db, workspaceId, sessionId)) ?? goal);
     }
     // Resume: only valid from paused; resets counters and re-arms the loop.
+    // A goal whose chat a failure stopped (an active one reads as paused)
+    // continues only when a message revives the chat.
+    if (
+      goalStoppedWithFailedChat(existing, (await getSession(db, workspaceId, sessionId))?.status)
+    ) {
+      throw new HTTPException(409, { message: GOAL_SESSION_FAILED_RATIONALE });
+    }
     if (existing.status !== "paused") {
       throw new HTTPException(409, {
         message: `session goal is ${existing.status}; only paused goals can be resumed`,
@@ -4100,7 +4343,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           ),
         event: { type: "goal.resumed", actor: "api" },
       },
-    );
+    ).catch((error: unknown) => {
+      // A failure stopped the chat after the check above: same answer.
+      if (error instanceof GoalStoppedWithFailedChatError) {
+        throw new HTTPException(409, { message: error.message, cause: error });
+      }
+      throw error;
+    });
     // `changed` guards the racing-PATCH case: both requests can pass the
     // status pre-check, but only the transition winner emits and wakes.
     if (changed) {
@@ -4325,33 +4574,35 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           mode === "monitoring" ? 40 : 500,
         );
     const dbPayloadMode = resultMode === "compact" ? ("full" as const) : payloadMode;
-    const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
-      after,
-      ...(before !== undefined ? { before } : {}),
-      limit,
-      direction,
-      payloadMode: dbPayloadMode,
-      includeTypes,
-      excludeTypes,
-      includeClasses: latestClass ? [latestClass] : includeClasses,
-      excludeClasses,
-      ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
-      ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
-      ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
-      ...(latestClass ? { authoritativeLatest: true } : {}),
-    });
     const retainsPresented =
       retainPresentedToolCalls &&
       !latestClass &&
       !!excludeTypes?.includes("agent.toolCall.created");
     // A conversation read that also excludes turn bookkeeping keeps the rows
     // its startup phases draw and those of turns without other steps.
-    const bookkeeping =
+    const keepsBookkeeping =
       retainsPresented &&
       !includeTypes?.length &&
       !includeClasses?.length &&
       !excludeClasses?.length &&
-      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type))
+      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type));
+    const readPage = async () => {
+      const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
+        after,
+        ...(before !== undefined ? { before } : {}),
+        limit,
+        direction,
+        payloadMode: dbPayloadMode,
+        includeTypes,
+        excludeTypes,
+        includeClasses: latestClass ? [latestClass] : includeClasses,
+        excludeClasses,
+        ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
+        ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
+        ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
+        ...(latestClass ? { authoritativeLatest: true } : {}),
+      });
+      const bookkeeping = keepsBookkeeping
         ? await conversationBookkeeping(db, workspaceId, sessionId, dbPage, {
             after,
             before,
@@ -4359,6 +4610,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             payloadMode: dbPayloadMode,
           })
         : [];
+      return { dbPage, bookkeeping };
+    };
+    // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
+    // statements (the driver joins the protocol cancel before the connection
+    // returns to the pool) and answer 499 with an empty body, as the session
+    // list does for a superseded request.
+    const signal = c.req.raw.signal;
+    let read: Awaited<ReturnType<typeof readPage>>;
+    try {
+      signal.throwIfAborted();
+      read = await withDatabaseQueryCancellation(db, signal, readPage);
+    } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+    if (signal.aborted) return new Response(null, { status: 499 });
+    const { dbPage, bookkeeping } = read;
     const events =
       bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
     if (resultMode === "compact") {
@@ -6606,6 +6874,7 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/lineage" && verb === "GET") return "session.lineage.read";
   if (suffix === "/background-commands" && verb === "GET") return "session.read";
   if (suffix === "/model-context" && verb === "GET") return "session.read";
+  if (suffix === "/details" && verb === "GET") return "session.read";
   if (suffix === "/configuration" && verb === "GET") return "session.tool_policy.write";
   if (/^\/tool-reviews\/[^/]+(?:\/details)?$/.test(suffix) && verb === "GET") return "session.read";
   if (suffix === "/codex-accounts" && verb === "GET") return "session.read";
@@ -6914,6 +7183,8 @@ export function sessionListQuery(
   originSiteId: string | undefined;
   siteAccessId: string | undefined;
   siteConversations: "include" | "group" | undefined;
+  scheduledRuns: "group" | undefined;
+  scheduledTaskId: string | undefined;
   limit: string | undefined;
   parentSessionId: string | null | undefined;
   cursor: ReturnType<typeof decodeSessionListCursor> | undefined;
@@ -7023,6 +7294,18 @@ export function sessionListQuery(
     throw new HTTPException(400, { message: 'needsYouOnly requires view="page"' });
   if (mineOnly && !allowCursor)
     throw new HTTPException(400, { message: 'mineOnly requires view="page"' });
+  // Folding is a page shape: only a page can say it folded (its receipt).
+  if (query.scheduledRuns !== undefined && query.scheduledRuns !== "group")
+    throw new HTTPException(400, { message: 'scheduledRuns must be "group"' });
+  const scheduledRuns = query.scheduledRuns === "group" ? ("group" as const) : undefined;
+  if (scheduledRuns && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledRuns requires view="page"' });
+  const scheduledTaskId = query.scheduledTaskId;
+  // Only a page echoes the filter, which tells a caller it was applied.
+  if (scheduledTaskId !== undefined && !allowCursor)
+    throw new HTTPException(400, { message: 'scheduledTaskId requires view="page"' });
+  if (scheduledTaskId !== undefined && !z.string().uuid().safeParse(scheduledTaskId).success)
+    throw new HTTPException(400, { message: "scheduledTaskId must be an automation id" });
   if (pinsOnly && !includePinned) {
     throw new HTTPException(400, { message: "pinsOnly requires includePinned" });
   }
@@ -7153,7 +7436,8 @@ export function sessionListQuery(
     updatedBefore !== undefined ||
     createdFrom !== undefined ||
     createdBefore !== undefined ||
-    scopeSubjectId !== undefined;
+    scopeSubjectId !== undefined ||
+    scheduledTaskId !== undefined;
   if (pinsOnly && !allowCursor) {
     throw new HTTPException(400, { message: 'pinsOnly requires view="page"' });
   }
@@ -7170,6 +7454,8 @@ export function sessionListQuery(
     originSiteId,
     siteAccessId,
     siteConversations,
+    scheduledRuns,
+    scheduledTaskId,
     parentSessionId:
       parentSessionId === undefined
         ? undefined

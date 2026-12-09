@@ -17,13 +17,13 @@ import {
   refreshCodemodeTokenFile,
   runCodemodeTokenSeedHook,
   codemodeTokenFileFromEnvironment,
-  codemodeTokenFileForSession,
+  codemodeTokenFileForAttempt,
   withCodemodeTokenClient,
   withCodemodeTokenSession,
 } from "../src/index";
 import { hostShellSession } from "./isolated-git-home-fixture";
 
-describe("session-specific Codemode token pointers", () => {
+describe("attempt-specific Codemode token pointers", () => {
   test("the sandbox-group-global ttyd process cannot inherit a session bearer pointer", () => {
     expect(buildTerminalServerScript({ port: 7681 })).toContain(
       "OPENGENI_CODEMODE_TOKEN_FILE=/dev/null",
@@ -32,25 +32,53 @@ describe("session-specific Codemode token pointers", () => {
 
   test("derives deterministic opaque siblings beside the stable manifest pointer", () => {
     const manifestFile = "/workspace/.opengeni/codemode-token";
-    const first = codemodeTokenFileForSession(manifestFile, "session-a");
-    const again = codemodeTokenFileForSession(manifestFile, "session-a");
-    const second = codemodeTokenFileForSession(manifestFile, "session-b");
+    const first = codemodeTokenFileForAttempt(manifestFile, {
+      sessionId: "session-a",
+      attemptId: "attempt-1",
+    });
+    const again = codemodeTokenFileForAttempt(manifestFile, {
+      sessionId: "session-a",
+      attemptId: "attempt-1",
+    });
+    const second = codemodeTokenFileForAttempt(manifestFile, {
+      sessionId: "session-b",
+      attemptId: "attempt-1",
+    });
 
     expect(first).toBe(again);
     expect(first).not.toBe(second);
-    expect(first).toMatch(/^\/workspace\/\.opengeni\/codemode-tokens\/[a-f0-9]{64}$/);
+    expect(first).toMatch(/^\/workspace\/\.opengeni\/codemode-tokens\/attempt-[a-f0-9]{64}$/);
     expect(first).not.toContain("session-a");
-    expect(() => codemodeTokenFileForSession("relative/token", "session-a")).toThrow(
-      "must be absolute",
+    expect(() =>
+      codemodeTokenFileForAttempt("relative/token", {
+        sessionId: "session-a",
+        attemptId: "attempt-1",
+      }),
+    ).toThrow("must be absolute");
+    expect(() =>
+      codemodeTokenFileForAttempt(manifestFile, {
+        sessionId: " session-a",
+        attemptId: "attempt-1",
+      }),
+    ).toThrow("session id is invalid");
+    expect(
+      codemodeTokenFileFromEnvironment(
+        { HOME: "/home/user" },
+        { sessionId: "session-a", attemptId: "attempt-1" },
+      ),
+    ).toBe(
+      codemodeTokenFileForAttempt("/home/user/.opengeni/codemode-token", {
+        sessionId: "session-a",
+        attemptId: "attempt-1",
+      }),
     );
-    expect(() => codemodeTokenFileForSession(manifestFile, " session-a")).toThrow(
-      "session id is invalid",
-    );
-    expect(codemodeTokenFileFromEnvironment({ HOME: "/home/user" }, "session-a")).toBe(
-      codemodeTokenFileForSession("/home/user/.opengeni/codemode-token", "session-a"),
-    );
-    expect(codemodeTokenFileFromEnvironment({}, "session-a")).toBe(
-      codemodeTokenFileForSession("/workspace/.opengeni/codemode-token", "session-a"),
+    expect(
+      codemodeTokenFileFromEnvironment({}, { sessionId: "session-a", attemptId: "attempt-1" }),
+    ).toBe(
+      codemodeTokenFileForAttempt("/workspace/.opengeni/codemode-token", {
+        sessionId: "session-a",
+        attemptId: "attempt-1",
+      }),
     );
   });
 
@@ -118,8 +146,14 @@ describe("session-specific Codemode token pointers", () => {
     try {
       const tokenDir = join(home, ".opengeni");
       const manifestFile = join(tokenDir, "codemode-token");
-      const firstFile = codemodeTokenFileForSession(manifestFile, "session-a");
-      const secondFile = codemodeTokenFileForSession(manifestFile, "session-b");
+      const firstFile = codemodeTokenFileForAttempt(manifestFile, {
+        sessionId: "session-a",
+        attemptId: "attempt-1",
+      });
+      const secondFile = codemodeTokenFileForAttempt(manifestFile, {
+        sessionId: "session-b",
+        attemptId: "attempt-1",
+      });
       const session = hostShellSession(home);
       mkdirSync(tokenDir, { recursive: true });
       writeFileSync(manifestFile, "ogd_legacy", { mode: 0o600 });

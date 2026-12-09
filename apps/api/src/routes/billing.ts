@@ -20,6 +20,7 @@ import {
   type Permission,
   type PromotionalCreditScope,
 } from "@opengeni/contracts";
+import { BillingCreditDailySpendQuery } from "@opengeni/contracts/billing-credit-spend";
 import { OrganizationModelUsageQuery } from "@opengeni/contracts/organization-model-usage";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { configuredEntitlements, promotionalCreditScope } from "@opengeni/config";
@@ -27,9 +28,11 @@ import { creditScopeMetadata, creditScopeFromMetadata } from "../credit-promotio
 import {
   applyCreditLedgerEntry,
   getBillingAlertSettings,
+  getBillingCreditDailySpend,
   updateBillingAlertSettings,
   listBillingCreditNotifications,
   markBillingCreditNotificationRead,
+  dismissBillingCreditNotification,
   applyCreditLedgerEntryOnce,
   getBillingBalance,
   readCreditPromotionPolicy,
@@ -53,7 +56,7 @@ import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import Stripe from "stripe";
 import { and, eq, sql } from "drizzle-orm";
-import { requireAccessContext, MissingPermissionRefusal } from "@opengeni/core";
+import { requireAccessContext, organizationPermissionRefusal } from "@opengeni/core";
 import type { ApiRouteDeps } from "@opengeni/core";
 import type { Settings } from "@opengeni/config";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -109,10 +112,34 @@ export function registerBillingRoutes(app: Hono, deps: ApiRouteDeps): void {
       }),
     );
   });
+  app.get("/v1/billing/credit-spend", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const query = parseRequestQuery(BillingCreditDailySpendQuery, c.req.query(), {
+      status: 400,
+      message: "invalid credit spend query",
+    });
+    const accountId = requireSelectedAccount(context, query.accountId, "billing:read");
+    c.header("cache-control", "private, no-store");
+    return c.json(await getBillingCreditDailySpend(deps.db, { ...query, accountId }));
+  });
   app.post("/v1/billing/notifications/:notificationId/read", async (c) => {
     const context = await requireAccessContext(c, deps);
     const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
     await markBillingCreditNotificationRead(deps.db, {
+      accountId,
+      subjectId: context.subjectId,
+      notificationId: parseRequestBody(
+        BillingCreditNotification.shape.id,
+        c.req.param("notificationId"),
+        { status: 400, message: "Invalid notification id" },
+      ),
+    });
+    return c.json({ ok: true });
+  });
+  app.post("/v1/billing/notifications/:notificationId/dismiss", async (c) => {
+    const context = await requireAccessContext(c, deps);
+    const accountId = requireSelectedAccount(context, c.req.query("accountId"), "billing:read");
+    await dismissBillingCreditNotification(deps.db, {
       accountId,
       subjectId: context.subjectId,
       notificationId: parseRequestBody(
@@ -1415,7 +1442,7 @@ export function requireSelectedAccount(
     !grant ||
     (!grant.permissions.includes(permission) && !grant.permissions.includes("account:admin"))
   ) {
-    throw new MissingPermissionRefusal(permission);
+    throw organizationPermissionRefusal(context, permission);
   }
   return accountId;
 }

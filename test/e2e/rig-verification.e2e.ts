@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Settings } from "@opengeni/config";
+import { admitSandboxCreate, type Settings } from "@opengeni/config";
 import {
   bootstrapWorkspace,
   createDb,
@@ -213,6 +213,15 @@ async function expectFreshMaterializationHasTool(
       sessionId: `rig-verification-materialize-${crypto.randomUUID()}`,
       recovery: "create-or-restore",
       environment: {},
+      // The test owns the box itself, outside any lease.
+      admission: admitSandboxCreate({
+        accountId: "rig-verification-e2e",
+        workspaceId: "rig-verification-e2e",
+        sandboxGroupId: "rig-verification-e2e",
+        leaseId: "rig-verification-e2e",
+        leaseEpoch: 1,
+        bounded: false,
+      }),
     });
     await runRigSetupHook(established.session as never, {
       environment: {},

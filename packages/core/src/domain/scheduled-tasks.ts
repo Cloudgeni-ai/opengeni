@@ -111,6 +111,7 @@ import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owne
 import { isDeepStrictEqual } from "node:util";
 import {
   hasPermission,
+  requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
   isDeveloperSetupAuthorization,
   isDeveloperSetupGrant,
@@ -362,6 +363,12 @@ export async function createValidatedScheduledTask(input: {
   objectStorage: ObjectStorageDependency;
   grant: AccessGrant;
   authorization?: AccessGrantAuthorization;
+  /**
+   * The caller's resolved authorization when it is not passed as
+   * `authorization` (the first-party MCP tool). Used only to prove
+   * organization powers given to the task's runs.
+   */
+  organizationAuthority?: AccessGrantAuthorization | undefined;
   payload: CreateScheduledTaskPayload;
   // Whether the caller explicitly set agentConfig.tools (see
   // scheduledTaskToolsProvided). Absent tools get the workspace's enabled
@@ -601,6 +608,7 @@ export async function createValidatedScheduledTask(input: {
     settings: input.settings,
     grant: input.grant,
     authorization: input.authorization,
+    organizationAuthority: input.organizationAuthority,
     actor: creationInitiator.actor ?? null,
     requested: {
       firstPartyMcpTools: requestedFirstPartyMcpTools,
@@ -769,6 +777,7 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
   settings: Settings;
   grant: AccessGrant;
   authorization?: AccessGrantAuthorization | undefined;
+  organizationAuthority?: AccessGrantAuthorization | undefined;
   actor: Extract<SessionCommandActor, { type: "agent_attempt" }> | null;
   requested?: {
     firstPartyMcpTools?: FirstPartyMcpToolName[] | undefined;
@@ -800,6 +809,11 @@ export async function frozenScheduledTaskCreatorPolicy(input: {
           );
     if (requestedPermissions !== undefined) {
       requireExplicitPermissionDelegation(input.grant, requestedPermissions);
+      requireAgentOrganizationPermissionsHeld(
+        input.authorization ?? input.organizationAuthority,
+        input.grant,
+        requestedPermissions,
+      );
       for (const permission of requestedPermissions) {
         if (!hasPermission(input.grant.permissions, permission, input.grant.permissionMode)) {
           throw new HTTPException(403, {

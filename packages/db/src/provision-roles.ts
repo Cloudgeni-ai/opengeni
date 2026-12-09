@@ -285,6 +285,7 @@ async function grantArtifactCapabilityRoleIfSchemaExists(
         ]
       : [
           "claim_editable_artifact_materializations(text,integer,integer,name)",
+          "claim_editable_artifact_conversions(text,integer,integer,name)",
           "renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)",
           "succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)",
           "fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)",
@@ -846,6 +847,11 @@ BEGIN
     END IF;
     IF to_regclass('opengeni_private.signup_heedeo_evaluations') IS NOT NULL THEN
       EXECUTE format('GRANT INSERT, DELETE ON TABLE opengeni_private.signup_heedeo_evaluations TO %I', ${literal(role)});
+    END IF;
+    -- Migration 1740's farm signals: a changed schedule or model connection
+    -- clears its own organization's evaluation stamp (account-scoped RLS).
+    IF to_regclass('opengeni_private.farm_signal_evaluations') IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, DELETE ON TABLE opengeni_private.farm_signal_evaluations TO %I', ${literal(role)});
     END IF;
     -- Migration 0300's tenancy backfill ledger seam has the same shape: its
     -- own conditional GRANT block is skipped whenever opengeni_app does not
@@ -2762,6 +2768,10 @@ BEGIN
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
       'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
+      'set_seat_exempt_email_domains(text[],text,text,bigint)',
+      'seat_exempt_email_domains()',
+      'seat_exempt_subject(text,text[])',
+      'seat_exempt_invitation(text,text,text[])',
       'set_signup_network_velocity(jsonb,text,text,bigint)',
       'evaluate_signup_network_velocity(uuid)',
       'signup_network_velocity_settings(text)',
@@ -2910,6 +2920,12 @@ BEGIN
       );
       EXECUTE format(
         'REVOKE EXECUTE ON FUNCTION opengeni_private.fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name) FROM %I',
+        ${literal(role)}
+      );
+    END IF;
+    IF to_regprocedure('opengeni_private.claim_editable_artifact_conversions(text,integer,integer,name)') IS NOT NULL THEN
+      EXECUTE format(
+        'REVOKE EXECUTE ON FUNCTION opengeni_private.claim_editable_artifact_conversions(text, integer, integer, name) FROM %I',
         ${literal(role)}
       );
     END IF;

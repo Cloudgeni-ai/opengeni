@@ -182,8 +182,9 @@ window.approvalRoom = {
       title: box(card.querySelector("h3")),
       body: scrollBox(body),
       buttons: buttons.map(box),
-      pager: inputs.querySelector("[data-og-approval-surface] nav")
-        ? box(inputs.querySelector("[data-og-approval-surface] nav"))
+      // The stack's pager sits at the end of the card's status line.
+      pager: card.querySelector("[data-og-approval-pager]")
+        ? box(card.querySelector("[data-og-approval-pager]"))
         : null,
     };
   },

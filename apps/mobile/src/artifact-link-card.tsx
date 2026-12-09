@@ -1,9 +1,14 @@
 import { fontStyle, Icon, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
-import type { ArtifactCatalogItem, OpenGeniLinkTarget } from "@opengeni/sdk";
-import { useEffect, useState, type ReactNode } from "react";
+import type { OpenGeniLinkTarget } from "@opengeni/sdk";
+import { isValidElement, useEffect, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { ArtifactThumbnail, type ArtifactThumbnailClient } from "@/artifact-card";
-import { cachedArtifact, loadArtifactItem, type ArtifactItemClient } from "@/artifact-library";
+import {
+  cachedArtifact,
+  loadArtifactItem,
+  useHeldArtifact,
+  type ArtifactItemClient,
+} from "@/artifact-library";
 import { ARTIFACT_KIND_ICON, ARTIFACT_KIND_LABEL, viewerParamsForLink } from "@/artifacts";
 
 /**
@@ -22,12 +27,13 @@ export function ArtifactLinkCard({
   target: OpenGeniLinkTarget;
   /** The link's own text, the title until the artifact's record arrives. */
   children: ReactNode;
-  onOpen: () => void;
+  /** Opens the viewer; `title` is the name the card shows, for the viewer's header. */
+  onOpen: (title: string | undefined) => void;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const params = viewerParamsForLink(target, workspaceId);
-  const [item, setItem] = useState<ArtifactCatalogItem | null>(() =>
+  const [item, setItem] = useHeldArtifact(client, () =>
     params ? cachedArtifact(client, params.workspaceId, params.kind, params.id) : null,
   );
   useEffect(() => {
@@ -44,10 +50,11 @@ export function ArtifactLinkCard({
   const kind = item?.kind ?? params?.kind ?? "file";
   // A retained file's record has no name; the link's words are better than "File".
   const title = item && item.title !== "File" ? item.title : null;
+  const shownTitle = title ?? (plainText(children).trim() || undefined);
   return (
     <Pressable
       accessibilityRole="button"
-      onPress={onOpen}
+      onPress={() => onOpen(shownTitle)}
       style={({ pressed }) => ({
         flexDirection: "row",
         alignItems: "center",
@@ -100,4 +107,12 @@ export function ArtifactLinkCard({
       <Icon name="chevron-right" size={16} color={c["fg-subtle"]} />
     </Pressable>
   );
+}
+
+/** The words of a link's rendered children (markdown draws them as nested Text). */
+export function plainText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return plainText(node.props.children);
+  return "";
 }

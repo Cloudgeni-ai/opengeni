@@ -32,6 +32,7 @@ import {
   type EventTriggersIssues,
 } from "@opengeni/react/automations";
 
+import { agentTriggerStartRepositoryEvents } from "@opengeni/react/app/components/agents/agent-trigger-repositories";
 import { ConnectionAccountPicker } from "@opengeni/react/app/components/capabilities/connection-account-picker";
 import { selectedConnectionAccounts } from "@opengeni/react/app/components/capabilities/session-connection-accounts";
 import { useConnectionAccounts } from "@opengeni/react/app/components/capabilities/use-connection-accounts";
@@ -75,6 +76,7 @@ import {
 import { sessionDisplayTitle } from "@opengeni/react/app/lib/session-rename";
 import { listAgentChats } from "@opengeni/react/app/lib/agent-chats";
 import { useAgents } from "@opengeni/react/app/lib/agents";
+import { followedModelSelection } from "@opengeni/react/app/lib/composer-agent-model";
 import {
   ComposerAgentChip,
   composerAgentSelectionFor,
@@ -138,18 +140,20 @@ export type ScheduleFormMode =
       agentCommonTrigger?: CommonAgentTrigger["key"] | undefined;
       /** Cancel and Save go back to the agent's page (its "Starts when"). */
       returnTo?: "agent";
-      /** What Add trigger had when it opened this form: its note and chat choice. */
+      /** What Add trigger had when it opened this form: its note, chat choice and repositories. */
       agentTriggerStart?: AgentTriggerStart;
     }
   | { kind: "edit"; scheduleId: string };
 
-/** Add trigger's note and chat choice, carried into the full form. */
+/** Add trigger's note, chat choice and chosen repositories, carried into the full form. */
 export type AgentTriggerStart = {
   note?: string | undefined;
   chat?:
     | { mode: "new_session_per_run" | "reusable_session" }
     | { mode: "existing_session"; sessionId: string }
     | undefined;
+  /** `owner/name`s the form's GitHub triggers start narrowed to. */
+  repositories?: readonly string[] | undefined;
 };
 
 /** The agent a new automation starts chats with, and its suggested trigger. */
@@ -559,6 +563,8 @@ interface FormErrors {
   when?: string;
   /** The event-runs-per-hour setting. */
   maxRunsPerHour?: string;
+  /** The quiet period before an event run. */
+  quietSeconds?: string;
 }
 
 function AgentScheduleForm({
@@ -756,6 +762,12 @@ function AgentScheduleForm({
   const [runsPerHourText, setRunsPerHourText] = useState(() =>
     String(initial.events.maxRunsPerHour),
   );
+  // The quiet-period box too; empty means the default settle delay.
+  const [quietText, setQuietText] = useState(() =>
+    initial.events.quietSeconds === undefined || initial.events.quietSeconds === null
+      ? ""
+      : String(initial.events.quietSeconds),
+  );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [accessChange, setAccessChange] = useState<{
     environment: boolean;
@@ -790,7 +802,7 @@ function AgentScheduleForm({
         ? { machine: undefined }
         : {}),
       ...(patch.cadence !== undefined || patch.events !== undefined ? { when: undefined } : {}),
-      ...(patch.events !== undefined ? { maxRunsPerHour: undefined } : {}),
+      ...(patch.events !== undefined ? { maxRunsPerHour: undefined, quietSeconds: undefined } : {}),
     }));
     if (patch.events !== undefined) setEventIssues(undefined);
   };
@@ -812,9 +824,59 @@ function AgentScheduleForm({
       return events === current.events ? current : { ...current, events };
     });
   }, [formSources]);
+  // Opened from Add trigger with repositories chosen: each GitHub trigger
+  // starts narrowed to them, when it comes onto GitHub. The condition shows
+  // on the trigger, and removing it there covers every repository. Changing
+  // the trigger's source clears its conditions, so on another GitHub source,
+  // or back on GitHub after another kind, it is narrowed again.
+  const startRepositories =
+    mode.kind === "create" && agent ? mode.agentTriggerStart?.repositories : undefined;
+  const narrowedTriggers = useRef<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    if (!startRepositories?.length) return;
+    const onGitHub = (trigger: ScheduleDraft["events"]["triggers"][number]) =>
+      !trigger.sourceId
+        ? trigger.templateSource?.kind === "github"
+        : formSources
+          ? formSources.find((source) => source.id === trigger.sourceId)?.kind === "github"
+          : null;
+    const before = narrowedTriggers.current;
+    const started = agentTriggerStartRepositoryEvents(
+      draft.events,
+      onGitHub,
+      startRepositories,
+      before,
+    );
+    narrowedTriggers.current = started.seeded;
+    if (started.events === draft.events) return;
+    setDraft((current) => ({
+      ...current,
+      events: agentTriggerStartRepositoryEvents(current.events, onGitHub, startRepositories, before)
+        .events,
+    }));
+  }, [draft.events, formSources, startRepositories]);
 
-  // Keep following the workspace default as the catalog resolves it.
-  const followedDefault = draft.modelFollowsDefault ? modelCatalog.defaultSelection : null;
+  // Keep following the default as the catalog resolves it: the model of the
+  // agent the automation runs with when it has one, else the workspace's.
+  const workspaceAgents = useAgents(workspaceId);
+  const followedAgent = draft.agentId
+    ? workspaceAgents.agents?.find((entry) => entry.id === draft.agentId)
+    : undefined;
+  const followedModel = followedAgent?.model ?? null;
+  const followedEffort = followedAgent?.reasoningEffort ?? null;
+  const defaultModelSelection = useMemo(
+    () =>
+      followedModelSelection({
+        agent:
+          followedModel || followedEffort
+            ? { model: followedModel, reasoningEffort: followedEffort }
+            : null,
+        rows: modelCatalog.rows,
+        defaultSelection: modelCatalog.defaultSelection,
+      }),
+    [followedEffort, followedModel, modelCatalog.defaultSelection, modelCatalog.rows],
+  );
+  const followedDefault = draft.modelFollowsDefault ? defaultModelSelection : null;
   useEffect(() => {
     if (!followedDefault) return;
     setDraft((current) =>
@@ -848,7 +910,6 @@ function AgentScheduleForm({
   }, [draft.executionTarget, draft.machineSandboxId, inheritsChatSettings, sharedMachines]);
 
   /* ----- destination chats */
-  const workspaceAgents = useAgents(workspaceId);
   const [sessions, setSessions] = useState<Session[]>([]);
   // An agent's automation posts only into that agent's chats, read filtered by
   // the server; the chosen chat is always read in full into `sessions`.
@@ -1271,6 +1332,14 @@ function AgentScheduleForm({
     ...(draft.events.triggers.length > 0 && Number.isFinite(draft.events.maxRunsPerHour)
       ? [`Up to ${draft.events.maxRunsPerHour} event runs an hour`]
       : []),
+    ...(draft.events.triggers.length > 0 && draft.events.runPerSubject
+      ? ["One run per subject"]
+      : []),
+    ...(draft.events.triggers.length > 0 &&
+    typeof draft.events.quietSeconds === "number" &&
+    Number.isFinite(draft.events.quietSeconds)
+      ? [`Waits ${draft.events.quietSeconds}s for quiet`]
+      : []),
     ...(eachRun === "existing_session"
       ? []
       : [learningCustom ? "Custom agent learning" : "Workspace learning defaults"]),
@@ -1319,9 +1388,11 @@ function AgentScheduleForm({
         ? validateEventTriggers(t, draft.events, formSources ?? [])
         : undefined;
     if (triggerIssues?.maxRunsPerHour) next.maxRunsPerHour = triggerIssues.maxRunsPerHour;
+    if (triggerIssues?.quietSeconds) next.quietSeconds = triggerIssues.quietSeconds;
     setErrors(next);
     setEventIssues(triggerIssues);
-    if (next.target || next.machine || next.maxRunsPerHour) setAdvancedOpen(true);
+    if (next.target || next.machine || next.maxRunsPerHour || next.quietSeconds)
+      setAdvancedOpen(true);
     if (
       Object.values(next).some(Boolean) ||
       cadenceProblem ||
@@ -1781,7 +1852,7 @@ function AgentScheduleForm({
               draft={draft}
               update={update}
               modelRows={modelCatalog.rows}
-              defaultModelSelection={modelCatalog.defaultSelection}
+              defaultModelSelection={defaultModelSelection}
               modelsLoading={modelCatalog.loading}
               modelsError={modelCatalog.error}
               existingChat={draft.runMode === "existing_session"}
@@ -1948,6 +2019,47 @@ function AgentScheduleForm({
                           maxRunsPerHour: /^\d+$/u.test(text.trim())
                             ? Number(text.trim())
                             : Number.NaN,
+                        },
+                      });
+                    }}
+                    className="w-24"
+                    suppressAutofill
+                  />
+                </Field>
+              ) : null}
+              {draft.events.triggers.length > 0 ? (
+                <CheckboxField
+                  label="One run per subject"
+                  description="Events about different pull requests, issues or threads start separate runs, and a subject's next run waits while its last one is still working."
+                  checked={draft.events.runPerSubject ?? false}
+                  onCheckedChange={(checked) =>
+                    update({ events: { ...draft.events, runPerSubject: checked } })
+                  }
+                />
+              ) : null}
+              {draft.events.triggers.length > 0 ? (
+                <Field
+                  label="Wait for quiet (seconds)"
+                  error={errors.quietSeconds}
+                  hint="Start a run only once no new event for it arrived for this long, so a series of pushes becomes one run. Empty: a few seconds after the first event."
+                >
+                  <TextInput
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={quietText}
+                    onChange={(event) => {
+                      const text = event.target.value;
+                      setQuietText(text);
+                      const trimmed = text.trim();
+                      update({
+                        events: {
+                          ...draft.events,
+                          quietSeconds:
+                            trimmed === ""
+                              ? null
+                              : /^\d+$/u.test(trimmed)
+                                ? Number(trimmed)
+                                : Number.NaN,
                         },
                       });
                     }}

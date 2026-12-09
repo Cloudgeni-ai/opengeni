@@ -15,11 +15,16 @@ import {
   readStoredSidebarLayout,
   readStoredSidebarPersonalChanges,
   readWorkspaceSidebarLayout,
+  pruneSidebarNavOrder,
+  reanchorSidebarNavOrder,
   sidebarItemsShown,
   sidebarLayoutIsOlder,
   sidebarLinkedAgentIds,
   sidebarLinkedAppIds,
+  sidebarNavItemId,
+  sidebarNavItemKey,
   sidebarPersonalChangesCustomized,
+  sortSidebarItemsByNavOrder,
   withoutGoneSidebarAgents,
   withoutGoneSidebarApps,
   knownSidebarItem,
@@ -872,6 +877,272 @@ describe("rail entry order", () => {
     );
     expect(cleared.options).toBeUndefined();
     expect(() => parseChanges([{ op: "options", navOrder: ["Not valid"] }])).toThrow();
+  });
+
+  test("navOrder places the sidebar's own items among the entries as item:<id>", () => {
+    expect(sidebarNavItemKey("my-crm")).toBe("item:my-crm");
+    expect(sidebarNavItemId("item:my-crm")).toBe("my-crm");
+    expect(sidebarNavItemId("inbox")).toBeNull();
+    expect(parseChanges([{ op: "options", navOrder: ["item:my-crm", "inbox"] }])).toEqual([
+      { op: "options", navOrder: ["item:my-crm", "inbox"] },
+    ]);
+    for (const bad of ["item:", "item:has space", `item:${"a".repeat(65)}`, "ITEM:x", "item:a/b"])
+      expect(() => parseChanges([{ op: "options", navOrder: [bad] }])).toThrow();
+  });
+
+  test("navSetup holds rail entries only, never items", () => {
+    expect(() => parseChanges([{ op: "options", navSetup: ["item:my-crm"] }])).toThrow();
+    expect(parseChanges([{ op: "options", navSetup: ["knowledge"] }])).toEqual([
+      { op: "options", navSetup: ["knowledge"] },
+    ]);
+  });
+
+  test("a moved item's key follows it to its new neighbour, or leaves when it has none named", () => {
+    const order = ["new_session", "item:a", "inbox", "item:b", "agents"];
+    // b moved before a: its key goes just before a's.
+    expect(reanchorSidebarNavOrder(order, ["b", "a", "c"], ["b"])).toEqual([
+      "new_session",
+      "item:b",
+      "item:a",
+      "inbox",
+      "agents",
+    ]);
+    // c (unnamed) moved after b: placed just after b's key.
+    expect(reanchorSidebarNavOrder(order, ["a", "b", "c"], ["c"])).toEqual([
+      "new_session",
+      "item:a",
+      "inbox",
+      "item:b",
+      "item:c",
+      "agents",
+    ]);
+    // a moved between items navOrder doesn't name: its key is dropped, so it follows the entries.
+    expect(reanchorSidebarNavOrder(order, ["b", "x", "a", "y"], ["a"])).toEqual([
+      "new_session",
+      "inbox",
+      "item:b",
+      "agents",
+    ]);
+  });
+
+  test("a navOrder puts the items it names first, in its order, as the rail shows them", () => {
+    expect(sortSidebarItemsByNavOrder(["a", "x", "b", "c"], ["item:c", "inbox", "item:a"])).toEqual(
+      ["c", "a", "x", "b"],
+    );
+    expect(sortSidebarItemsByNavOrder(["a", "b"], ["inbox", "item:gone"])).toEqual(["a", "b"]);
+  });
+
+  test("the default's navOrder and its items stay in step through moves and navOrder changes", () => {
+    const apply = (layout: ReturnType<typeof engineering>, changes: unknown[]) =>
+      applyWorkspaceSidebarChanges(layout, parseChanges(changes), ids());
+    let layout = apply(EMPTY_SIDEBAR_LAYOUT, [
+      { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+      { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+      {
+        op: "add",
+        item: { id: "status", type: "link", url: "https://status.example.com", label: "Status" },
+      },
+      { op: "options", navOrder: ["new_session", "item:incidents", "inbox", "agents"] },
+    ]);
+    // The navOrder given puts incidents first among the items too.
+    expect(layout.items.map((item) => item.id)).toEqual(["incidents", "crm", "status"]);
+    // Moving crm above incidents on the Sidebar page carries its key above incidents' too.
+    layout = apply(layout, [{ op: "move", itemId: "crm", beforeId: "incidents" }]);
+    expect(layout.items.map((item) => item.id)).toEqual(["crm", "incidents", "status"]);
+    expect(layout.options?.navOrder).toEqual([
+      "new_session",
+      "item:crm",
+      "item:incidents",
+      "inbox",
+      "agents",
+    ]);
+  });
+
+  test("a person's moves and navOrder keep their own items and the rail in step", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+      ]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    const top = (member: StoredSidebarPersonalChanges) =>
+      mergeSidebarLayout(workspace, member).items.map((item) => item.id);
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "options", navOrder: ["new_session", "item:incidents", "inbox", "agents"] },
+    ]);
+    expect(top(member)).toEqual(["incidents", "crm"]);
+    member = apply(member, [{ op: "move", itemId: "crm", groupId: null, index: 0 }]);
+    expect(top(member)).toEqual(["crm", "incidents"]);
+    expect(member.options?.navOrder).toEqual([
+      "new_session",
+      "item:crm",
+      "item:incidents",
+      "inbox",
+      "agents",
+    ]);
+    // Without named items, moves leave navOrder alone.
+    const plain = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "options", navOrder: ["inbox", "agents"] },
+      { op: "move", itemId: "incidents", groupId: null, index: 0 },
+    ]);
+    expect(plain.options?.navOrder).toEqual(["inbox", "agents"]);
+  });
+
+  test("removing an app drops its key; Undo's add with the key put back restores its place", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([{ op: "add", item: { id: "crm", type: "app", appId: APP_A } }]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "add", item: { id: "my-b", type: "app", appId: APP_B } },
+    ]);
+    // The rail's drag: navOrder and the layout move in one request.
+    member = apply(member, [
+      { op: "options", navOrder: ["new_session", "item:my-b", "inbox", "agents", "setup"] },
+      { op: "move", itemId: "my-b", groupId: null, beforeId: "crm" },
+    ]);
+    const placedOrder = member.options?.navOrder;
+    expect(placedOrder).toEqual(["new_session", "item:my-b", "inbox", "agents", "setup"]);
+    member = apply(member, [{ op: "remove", itemId: "my-b" }]);
+    expect(member.options?.navOrder).toEqual(["new_session", "inbox", "agents", "setup"]);
+    // The web's Undo: the item, and its key back in the order as it is now.
+    member = apply(member, [
+      { op: "add", item: { id: "my-b", type: "app", appId: APP_B }, beforeId: "crm" },
+      { op: "options", navOrder: placedOrder },
+    ]);
+    expect(member.options?.navOrder).toEqual(placedOrder);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "my-b",
+      "crm",
+    ]);
+  });
+
+  test("moves on the Sidebar page re-anchor the default's item keys as the person's own", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "a", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "b", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "c", type: "app", appId: APP_C } },
+        {
+          op: "options",
+          navOrder: ["new_session", "item:a", "item:b", "inbox"],
+          navSetup: ["agents", "capabilities"],
+        },
+      ]),
+      ids(),
+    );
+    const member = applyPersonalSidebarChanges(
+      workspace,
+      EMPTY_SIDEBAR_PERSONAL_CHANGES,
+      parseChanges([{ op: "move", itemId: "a", groupId: null, afterId: "c" }]),
+      ids(),
+    );
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "b",
+      "c",
+      "a",
+    ]);
+    // b stays above Inbox; c and a follow the entries, in the layout's order.
+    expect(member.options?.navOrder).toEqual(["new_session", "item:b", "inbox"]);
+    expect(workspace.options?.navOrder).toEqual(["new_session", "item:a", "item:b", "inbox"]);
+    // The default's More comes with its order, as the two go together.
+    expect(mergeSidebarOptions(workspace.options, member.options).navSetup).toEqual([
+      "agents",
+      "capabilities",
+    ]);
+  });
+
+  test("several moves in one request re-anchor as one, against the final order", () => {
+    const order = ["new_session", "item:a", "item:b", "inbox", "agents"];
+    // a and b moved after c, which follows the entries: all three follow them.
+    expect(reanchorSidebarNavOrder(order, ["c", "a", "b"], ["a", "b"])).toEqual([
+      "new_session",
+      "inbox",
+      "agents",
+    ]);
+    // a and b moved before c's slot holder d: they join d, in the final order.
+    expect(
+      reanchorSidebarNavOrder(
+        ["new_session", "item:a", "inbox", "item:d", "agents"],
+        ["b", "a", "d"],
+        ["a", "b"],
+      ),
+    ).toEqual(["new_session", "inbox", "item:b", "item:a", "item:d", "agents"]);
+    // Keys of items not in the top (hidden ones) stay.
+    expect(reanchorSidebarNavOrder(["item:h", "inbox", "item:a"], ["b", "a"], ["b"])).toEqual([
+      "item:h",
+      "inbox",
+      "item:b",
+      "item:a",
+    ]);
+    expect(pruneSidebarNavOrder(["item:gone", "inbox", "item:a"], new Set(["a"]))).toEqual([
+      "inbox",
+      "item:a",
+    ]);
+  });
+
+  test("a hidden workspace item keeps its key and its place through moves and rail saves", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "abuse", type: "app", appId: APP_C } },
+      ]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "options", navOrder: ["new_session", "item:abuse", "inbox"] },
+      { op: "move", itemId: "abuse", groupId: null, index: 0 },
+    ]);
+    member = apply(member, [{ op: "remove", itemId: "abuse" }]);
+    // A move on the Sidebar page, then a rail save that keeps the hidden key.
+    member = apply(member, [{ op: "move", itemId: "incidents", groupId: null, beforeId: "crm" }]);
+    member = apply(member, [
+      { op: "options", navOrder: ["new_session", "item:abuse", "inbox", "agents"] },
+    ]);
+    expect(member.options?.navOrder).toContain("item:abuse");
+    member = apply(member, [{ op: "show", itemId: "abuse" }]);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "abuse",
+      "incidents",
+      "crm",
+    ]);
+  });
+
+  test("a hidden workspace item keeps its place through a navOrder change", () => {
+    const workspace = applyWorkspaceSidebarChanges(
+      EMPTY_SIDEBAR_LAYOUT,
+      parseChanges([
+        { op: "add", item: { id: "crm", type: "app", appId: APP_A } },
+        { op: "add", item: { id: "incidents", type: "app", appId: APP_B } },
+        { op: "add", item: { id: "abuse", type: "app", appId: APP_C } },
+      ]),
+      ids(),
+    );
+    const apply = (member: StoredSidebarPersonalChanges, changes: unknown[]) =>
+      applyPersonalSidebarChanges(workspace, member, parseChanges(changes), ids());
+    let member = apply(EMPTY_SIDEBAR_PERSONAL_CHANGES, [
+      { op: "move", itemId: "abuse", groupId: null, index: 0 },
+      { op: "remove", itemId: "abuse" },
+    ]);
+    member = apply(member, [{ op: "options", navOrder: ["item:incidents", "inbox"] }]);
+    member = apply(member, [{ op: "show", itemId: "abuse" }]);
+    expect(mergeSidebarLayout(workspace, member).items.map((item) => item.id)).toEqual([
+      "abuse",
+      "incidents",
+      "crm",
+    ]);
   });
 });
 

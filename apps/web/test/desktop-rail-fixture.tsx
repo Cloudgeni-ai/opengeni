@@ -9,6 +9,7 @@ import { createRootRoute, createRoute, createRouter, RouterProvider } from "@tan
 import { ShellRail } from "@opengeni/react/app/components/rail/rail-surface";
 import { RailBody } from "../src/components/rail/rail-shell";
 import { TooltipProvider } from "@opengeni/react/ui/tooltip";
+import { Toaster } from "@opengeni/react/app/components/toaster";
 import { client, useRail, workspaceId } from "./desktop-rail-context";
 import "../src/styles.css";
 
@@ -124,6 +125,7 @@ function Preview() {
             />
           </div>
         </main>
+        <Toaster />
       </TooltipProvider>
     </OpenGeniProvider>
   );

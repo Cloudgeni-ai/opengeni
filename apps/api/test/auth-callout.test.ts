@@ -7,7 +7,12 @@
 
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { signEnrollmentBearer } from "@opengeni/contracts";
-import { decodeAuthRequest, mintAuthResponse, nkeys } from "@opengeni/events";
+import {
+  AGENT_RESPONSE_TTL_MS,
+  decodeAuthRequest,
+  mintAuthResponse,
+  nkeys,
+} from "@opengeni/events";
 import { createLogThrottle } from "@opengeni/observability";
 
 const SECRET = "test-enrollment-signing-secret";
@@ -98,6 +103,8 @@ mock.module("@opengeni/db", () => ({
 // Imported AFTER the db mock so the responder binds the mocked getEnrollment.
 const {
   AUTH_CALLOUT_DENIAL_WARNING_INTERVAL_MS,
+  AUTH_CALLOUT_SERVER_XKEY_HEADER,
+  handleAuthorizationMessage,
   handleAuthorizationRequest,
   NATS_USER_JWT_TTL_SECONDS,
 } = await import("../src/sandbox/auth-callout");
@@ -169,8 +176,10 @@ describe("handleAuthorizationRequest", () => {
       Buffer.from(res.userJwt!.split(".")[1]!, "base64url").toString("utf8"),
     );
     const scope = `agent.${WS}.${AGENT}.connection.${CONNECTION}.>`;
-    expect(userClaims.nats.pub.allow).toEqual([scope, "_INBOX.>", "$SYS.REQ.USER.INFO"]);
+    expect(userClaims.nats.pub.allow).toEqual([scope, "$SYS.REQ.USER.INFO"]);
     expect(userClaims.nats.sub.allow).toEqual([scope]);
+    // Replies go through a one-shot response permission, never an inbox grant.
+    expect(userClaims.nats.resp).toEqual({ max: 1, ttl: AGENT_RESPONSE_TTL_MS * 1_000_000 });
     expect(userClaims.aud).toBe("APP");
     const now = Math.floor(Date.now() / 1000);
     expect(userClaims.exp).toBeGreaterThan(now);
@@ -380,5 +389,61 @@ describe("handleAuthorizationRequest", () => {
     expect(decoded?.name).toBe(`opengeni-agent/connection/${CONNECTION}`);
     // And mintAuthResponse is importable (the responder's dependency).
     expect(typeof mintAuthResponse).toBe("function");
+  });
+});
+
+describe("handleAuthorizationMessage (xkey)", () => {
+  const responderCurve = nkeys.createCurve();
+  const xkeySeed = new TextDecoder().decode(responderCurve.getSeed());
+  const sealedDeps = () => ({ ...deps(), callout: { ...deps().callout, xkeySeed } });
+  const headersOf = (serverPublic: string) => ({
+    get: (name: string) => (name === AUTH_CALLOUT_SERVER_XKEY_HEADER ? serverPublic : ""),
+  });
+
+  async function bearer() {
+    return signEnrollmentBearer(SECRET, {
+      workspaceId: WS,
+      agentId: AGENT,
+      enrollmentId: AGENT,
+      credentialGeneration: 1,
+      subjectPrefix: `agent.${WS}.${AGENT}`,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+  }
+
+  test("opens a sealed request and seals the answer back to the server", async () => {
+    const server = nkeys.createCurve();
+    const sealed = server.seal(authRequest(await bearer()), responderCurve.getPublicKey());
+    const out = await handleAuthorizationMessage(
+      sealedDeps(),
+      sealed,
+      headersOf(server.getPublicKey()),
+    );
+    // Only the server can read the answer.
+    expect(() => readResponse(out)).toThrow();
+    const opened = server.open(out, responderCurve.getPublicKey());
+    expect(opened).not.toBeNull();
+    expect(readResponse(opened!).granted).toBe(true);
+  });
+
+  test("leaves a sealed request unanswered without a configured seed", async () => {
+    const server = nkeys.createCurve();
+    const sealed = server.seal(authRequest(await bearer()), responderCurve.getPublicKey());
+    await expect(
+      handleAuthorizationMessage(deps(), sealed, headersOf(server.getPublicKey())),
+    ).rejects.toThrow("xkey seed");
+  });
+
+  test("leaves a request sealed to another key unanswered", async () => {
+    const server = nkeys.createCurve();
+    const sealed = server.seal(authRequest(await bearer()), nkeys.createCurve().getPublicKey());
+    await expect(
+      handleAuthorizationMessage(sealedDeps(), sealed, headersOf(server.getPublicKey())),
+    ).rejects.toThrow("did not open");
+  });
+
+  test("answers an unsealed request in plain text while the server runs without xkey", async () => {
+    const out = await handleAuthorizationMessage(sealedDeps(), authRequest(await bearer()));
+    expect(readResponse(out).granted).toBe(true);
   });
 });

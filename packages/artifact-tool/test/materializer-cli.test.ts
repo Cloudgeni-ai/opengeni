@@ -6,7 +6,10 @@ import { join } from "node:path";
 
 import {
   EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
+  decodePresentationArtifactQueryResponse,
   decodeSpreadsheetMetadataKernelProjection,
+  encodePresentationArtifactCommandBatch,
+  encodePresentationArtifactQuery,
   editableArtifactStableId,
   encodeSpreadsheetMetadataKernelQuery,
   spreadsheetSheetId,
@@ -14,7 +17,24 @@ import {
 
 import packageJson from "../package.json" with { type: "json" };
 import { inflateBoundedZipEntry, parseBoundedZip } from "../src/bounded-zip";
-import { NativeSpreadsheetSession } from "../src/native";
+import {
+  NativeDocumentSession,
+  NativePresentationSession,
+  NativeSpreadsheetSession,
+} from "../src/native";
+import {
+  Document as ReferenceDocument,
+  DocumentFile as ReferenceDocumentFile,
+  DocumentTextRun,
+} from "../src/document";
+import { PresentationFile as ReferencePresentationFile } from "../src/presentation";
+import {
+  Document as ProductionDocument,
+  Presentation as ProductionPresentation,
+  configureArtifactRuntime,
+  disposeArtifact,
+  getArtifactCompositeDiagnostics,
+} from "../src/production";
 import { canonicalArtifactRuntimeReleaseManifestBytes } from "../src/runtime-cli";
 import {
   ARTIFACT_RUNTIME_ENVIRONMENT,
@@ -60,6 +80,7 @@ type Capability = Readonly<{
   codecVersions: Readonly<Record<string, string>>;
   fontRegistryHash: string;
   policyHash: string;
+  modalityVersions?: Readonly<Record<string, unknown>>;
 }>;
 
 type ParsedFrame = Readonly<{
@@ -473,6 +494,814 @@ describe("compiled native artifact materializer", () => {
   }, 60_000);
 });
 
+describe("compiled native artifact materializer: documents and presentations", () => {
+  test("advertises one codec and the current versions for every artifact type", () => {
+    expect(Object.keys(fixture.capabilities.codecVersions)).toEqual([
+      "opengeni.docx",
+      "opengeni.pptx",
+      "opengeni.xlsx",
+    ]);
+    expect(fixture.capabilities.codecVersions).toEqual({
+      "opengeni.xlsx": `xlsx-v1@${packageJson.version}`,
+      "opengeni.docx": `docx-v1@${packageJson.version}`,
+      "opengeni.pptx": `pptx-v1@${packageJson.version}`,
+    });
+    expect(fixture.capabilities.modalityVersions).toEqual({
+      spreadsheet: {
+        modelSchemaVersion: 2,
+        operationProtocolVersion: 2,
+        snapshotProtocolVersion: 2,
+      },
+      document: {
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      },
+      presentation: {
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      },
+    });
+  });
+
+  test("materializes a native document as DOCX and independently verifies it", async () => {
+    const source = documentFixture();
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "document", "docx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    expect(output.metadata).toMatchObject({
+      protocol: "OGAMR001",
+      format: "docx",
+      codecId: "opengeni.docx",
+      mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      stateHash: source.stateHash,
+      contentHash: sha256(output.payload),
+      byteSize: output.payload.byteLength,
+    });
+
+    // The file opens in the reference DOCX reader with its content intact.
+    const restored = await ReferenceDocumentFile.importDocx(output.payload.slice().buffer);
+    const restoredJson = restored.toJSON();
+    const paragraphs = restoredJson.blocks.flatMap((block) =>
+      block.kind === "paragraph" ? [block.runs.map((run) => run.text).join("")] : [],
+    );
+    expect(paragraphs).toEqual(["Launch decision", "Recommendation: ship the engine.", "Verify"]);
+    const table = restoredJson.blocks.find((block) => block.kind === "table");
+    expect(
+      table?.kind === "table" && table.rows.map((row) => row.map((cell) => cell[0]?.text)),
+    ).toEqual([
+      ["Area", "Result"],
+      ["Comments", "Editable"],
+    ]);
+    expect(restoredJson.sections).toHaveLength(2);
+    expect(restoredJson.sections[0]!.headers.default.blocks[0]).toMatchObject({
+      runs: [{ text: "Opengeni brief" }],
+    });
+    expect(restoredJson.comments).toHaveLength(1);
+    expect(restoredJson.changes).toHaveLength(1);
+    const documentXml = await zipEntryText(output.payload, "word/document.xml");
+    expect(documentXml).toContain("<w:b/>");
+
+    const verified = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        verifyManifest("docx", output.metadata.semanticHash),
+        output.payload,
+      ),
+    );
+    expect(verified.exitCode).toBe(0);
+    expect(parseFrame(verified.stdout)).toMatchObject({
+      magic: VERIFY_OUTPUT_MAGIC,
+      metadata: { protocol: "OGAVR001", semanticHash: output.metadata.semanticHash },
+    });
+
+    // A different document's file never verifies as this one.
+    const corrupt = await ReferenceDocumentFile.exportDocx(
+      ReferenceDocument.fromJSON({ ...restoredJson, blocks: restoredJson.blocks.slice(1) }),
+    );
+    const rejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        verifyManifest("docx", output.metadata.semanticHash),
+        new Uint8Array(await corrupt.arrayBuffer()),
+      ),
+    );
+    expect(parseFrame(rejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+  }, 60_000);
+
+  test("materializes a native presentation as PPTX and independently verifies it", async () => {
+    const source = presentationFixture();
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    expect(output.metadata).toMatchObject({
+      protocol: "OGAMR001",
+      format: "pptx",
+      codecId: "opengeni.pptx",
+      mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      stateHash: source.stateHash,
+      contentHash: sha256(output.payload),
+    });
+
+    const slide1 = await zipEntryText(output.payload, "ppt/slides/slide1.xml");
+    expect(slide1).toContain("<a:t>Quarterly review &amp; plan</a:t>");
+    // Rich text keeps per-run styling: one bold run, one plain run.
+    expect(slide1).toMatch(/<a:rPr[^>]*b="1"[^>]*>.*?<a:t>Bold<\/a:t>/su);
+    expect(slide1).toContain("<a:t> and plain</a:t>");
+    expect(slide1).toContain("<a:t>Grouped</a:t>");
+    // Image bytes are not in the snapshot: a neutral frame keeps its place.
+    expect(slide1).toMatch(/name="Logo"[\s\S]*?<a:srgbClr val="E4E7EB"\/>/u);
+    // Paragraph properties appear once, first in each paragraph.
+    for (const paragraph of slide1.match(/<a:p>[\s\S]*?<\/a:p>/gu) ?? []) {
+      expect(paragraph.match(/<a:pPr\b/gu)?.length ?? 0).toBeLessThanOrEqual(1);
+      if (paragraph.includes("<a:pPr")) expect(paragraph.startsWith("<a:p><a:pPr")).toBe(true);
+    }
+    const slide2 = await zipEntryText(output.payload, "ppt/slides/slide2.xml");
+    expect(slide2).toContain("<a:t>ARR</a:t>");
+    expect(slide2).toContain("<c:chart ");
+    const notes = await zipEntryText(output.payload, "ppt/notesSlides/notesSlide1.xml");
+    expect(notes).toContain("<a:t>Speaker notes</a:t>");
+    const restored = await ReferencePresentationFile.importPptx(output.payload.slice().buffer);
+    expect(restored.slides.items).toHaveLength(2);
+
+    const verified = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        verifyManifest("pptx", output.metadata.semanticHash),
+        output.payload,
+      ),
+    );
+    expect(verified.exitCode).toBe(0);
+    expect(parseFrame(verified.stdout)).toMatchObject({
+      magic: VERIFY_OUTPUT_MAGIC,
+      metadata: { protocol: "OGAVR001", semanticHash: output.metadata.semanticHash },
+    });
+
+    const corrupt = output.payload.slice();
+    corrupt[corrupt.byteLength - 30] = corrupt[corrupt.byteLength - 30]! ^ 0xff;
+    const rejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), corrupt),
+    );
+    expect(parseFrame(rejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+
+    // Changed chart numbers are caught too.
+    const { default: JSZip } = await import("jszip");
+    const archive = await JSZip.loadAsync(output.payload);
+    const chart = await archive.file("ppt/charts/chart1.xml")!.async("string");
+    expect(chart).toContain('<c:pt idx="1"><c:v>2</c:v>');
+    archive.file(
+      "ppt/charts/chart1.xml",
+      chart.replace('<c:pt idx="1"><c:v>2</c:v>', '<c:pt idx="1"><c:v>3</c:v>'),
+    );
+    const changedChart = await archive.generateAsync({ type: "uint8array" });
+    const chartRejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(
+        VERIFY_INPUT_MAGIC,
+        verifyManifest("pptx", output.metadata.semanticHash),
+        changedChart,
+      ),
+    );
+    expect(parseFrame(chartRejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+  }, 60_000);
+
+  test("refuses charts and tables the PPTX writer would silently change", async () => {
+    for (const source of unsupportedPresentationFixtures()) {
+      const rejected = await invoke(
+        fixture,
+        MATERIALIZE,
+        framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+      );
+      expect(parseFrame(rejected.stdout)).toMatchObject({
+        magic: ERROR_MAGIC,
+        metadata: { code: "unsupported_semantics" },
+      });
+    }
+  }, 60_000);
+
+  test("keeps markup in font names and bubble series names out of the PPTX", async () => {
+    const injected = 'Arial"/><a:hlinkClick r:id="rId1"/><a:latin typeface="x';
+    const source = hostilePresentationFixture(injected);
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const slide = await zipEntryText(output.payload, "ppt/slides/slide1.xml");
+    expect(slide).not.toContain("<a:hlinkClick");
+    expect(slide).toContain('typeface="Arial&quot;/&gt;&lt;a:hlinkClick');
+    const workbook = await zipEntryBytes(
+      output.payload,
+      "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx",
+    );
+    const table = await zipEntryText(workbook, "xl/tables/table1.xml");
+    expect(table).toContain('name="R＆D ＂＜x＞＂"');
+    // The deck reads back with the font name intact.
+    const restored = await ReferencePresentationFile.importPptx(output.payload.slice().buffer);
+    expect(JSON.stringify(restored.slides.items[0]!.shapes.items[0]!.text.style)).toContain(
+      JSON.stringify(injected).slice(1, -1),
+    );
+  }, 60_000);
+
+  test("paints master, layout, then slide and turns grouped shapes with their group", async () => {
+    const source = layeredPresentationFixture();
+    const materialized = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(INPUT_MAGIC, modalityManifest(source, "presentation", "pptx"), source.snapshot),
+    );
+    expect(materialized.stderr).toBe("");
+    expect(materialized.exitCode).toBe(0);
+    const output = parseFrame(materialized.stdout);
+    expect(output.magic).toBe(OUTPUT_MAGIC);
+    const slide = await zipEntryText(output.payload, "ppt/slides/slide1.xml");
+    const position = (name: string) => {
+      const index = slide.indexOf(`name="${name}"`);
+      expect(index).toBeGreaterThan(-1);
+      return index;
+    };
+    expect(position("Master backdrop")).toBeLessThan(position("Master corner"));
+    expect(position("Master corner")).toBeLessThan(position("Layout band"));
+    expect(position("Layout band")).toBeLessThan(position("Slide title"));
+    expect(position("Slide title")).toBeLessThan(position("Turned"));
+    // The group turns 90 degrees about its centre (500, 150 px): the child's
+    // centre moves from (450, 150) to (500, 100) and the child turns with it.
+    const turned = /<p:sp>(?:(?!<\/p:sp>)[\s\S])*name="Turned"[\s\S]*?<\/p:sp>/u.exec(slide)?.[0];
+    expect(turned).toContain('rot="5400000"');
+    expect(turned).toContain(`<a:off x="${450 * 9525}" y="${50 * 9525}"/>`);
+
+    // Moving an element is caught by the independent check.
+    const { default: JSZip } = await import("jszip");
+    const archive = await JSZip.loadAsync(output.payload);
+    archive.file(
+      "ppt/slides/slide1.xml",
+      slide.replace(`<a:off x="${450 * 9525}"`, `<a:off x="${451 * 9525}"`),
+    );
+    const moved = await archive.generateAsync({ type: "uint8array" });
+    const rejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), moved),
+    );
+    expect(parseFrame(rejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+
+    // So is a lost rotation.
+    archive.file("ppt/slides/slide1.xml", slide.replace(' rot="5400000"', ""));
+    const unturned = await archive.generateAsync({ type: "uint8array" });
+    const unturnedRejected = await invoke(
+      fixture,
+      VERIFY,
+      framed(VERIFY_INPUT_MAGIC, verifyManifest("pptx", output.metadata.semanticHash), unturned),
+    );
+    expect(parseFrame(unturnedRejected.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "output_verification_failed" },
+    });
+  }, 60_000);
+
+  test("rejects a format or codec that does not belong to the artifact type", async () => {
+    const source = documentFixture();
+    for (const override of [
+      { format: "pdf", codecId: "opengeni.docx" },
+      { format: "xlsx", codecId: "opengeni.xlsx" },
+      { format: "docx", codecId: "opengeni.pptx" },
+    ]) {
+      const rejected = await invoke(
+        fixture,
+        MATERIALIZE,
+        framed(
+          INPUT_MAGIC,
+          { ...modalityManifest(source, "document", "docx"), ...override },
+          source.snapshot,
+        ),
+      );
+      expect(parseFrame(rejected.stdout)).toMatchObject({
+        magic: ERROR_MAGIC,
+        metadata: { code: "unsupported_semantics" },
+      });
+    }
+    const wrongVersions = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(
+        INPUT_MAGIC,
+        { ...modalityManifest(source, "document", "docx"), modelSchemaVersion: 2 },
+        source.snapshot,
+      ),
+    );
+    expect(parseFrame(wrongVersions.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "kernel_incompatible" },
+    });
+    const stateMismatch = await invoke(
+      fixture,
+      MATERIALIZE,
+      framed(
+        INPUT_MAGIC,
+        { ...modalityManifest(source, "document", "docx"), stateHash: `sha256:${"0".repeat(64)}` },
+        source.snapshot,
+      ),
+    );
+    expect(parseFrame(stateMismatch.stdout)).toMatchObject({
+      magic: ERROR_MAGIC,
+      metadata: { code: "source_identity_mismatch", subcode: "state_mismatch" },
+    });
+  }, 60_000);
+
+  test("materializes never-edited documents and presentations", async () => {
+    for (const [source, modality, format] of [
+      [emptyNativeFixture("document"), "document", "docx"],
+      [emptyNativeFixture("presentation"), "presentation", "pptx"],
+    ] as const) {
+      const materialized = await invoke(
+        fixture,
+        MATERIALIZE,
+        framed(INPUT_MAGIC, modalityManifest(source, modality, format), source.snapshot),
+      );
+      expect(materialized.stderr).toBe("");
+      const output = parseFrame(materialized.stdout);
+      expect(output.magic).toBe(OUTPUT_MAGIC);
+      expect(output.metadata).toMatchObject({ format, headSequence: 0 });
+    }
+  }, 60_000);
+});
+
+function documentFixture(): Fixture {
+  configureNativeFacade();
+  const document = ProductionDocument.create({
+    idNamespace: "0011223344556677",
+    now: () => new Date("2026-01-02T03:04:05.000Z"),
+  });
+  try {
+    const first = document.sections.items[0]!;
+    first.headers.default.addParagraph("Opengeni brief");
+    document.blocks.addHeading("Launch decision", 1);
+    const recommendation = document.blocks.addParagraph([
+      new DocumentTextRun("Recommendation: ", { bold: true }),
+      new DocumentTextRun("ship the engine."),
+    ]);
+    document.blocks.addParagraph("Verify", { list: { kind: "number", level: 0 } });
+    document.blocks.addTable(
+      [
+        ["Area", "Result"],
+        ["Comments", "Editable"],
+      ],
+      { headerRows: 1 },
+    );
+    document.sections.add({ page: { widthPt: 792, heightPt: 612 } });
+    document.blocks.addPageBreak();
+    document.comments.setSelf({ displayName: "Reviewer" });
+    document.comments.addThread({ block: recommendation, start: 0, end: 14 }, "Confirm.");
+    document.changes.add({ block: recommendation, start: 16, end: 20 }, "insert", "Author");
+    return nativeFixture(getArtifactCompositeDiagnostics(document), 7);
+  } finally {
+    disposeArtifact(document);
+  }
+}
+
+function presentationFixture(): Fixture {
+  configureNativeFacade();
+  const deck = ProductionPresentation.create();
+  try {
+    const first = deck.slides.add();
+    first.background.fill = "#f8fafc";
+    first.shapes.add({
+      geometry: "textbox",
+      name: "Title",
+      text: "Quarterly review & plan",
+      position: { left: 40, top: 30, width: 800, height: 80 },
+      textStyle: { fontSize: 40, bold: true },
+    });
+    first.shapes.add({
+      geometry: "roundRect",
+      name: "Card",
+      text: "Card",
+      fill: "#dbeafe",
+      rotation: 5,
+      position: { left: 40, top: 140, width: 300, height: 120 },
+    });
+    first.groups.add({
+      name: "Group",
+      position: { left: 400, top: 140, width: 200, height: 100 },
+      childOffset: { left: 0, top: 0 },
+      childExtent: { width: 400, height: 200 },
+      children: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Child",
+            text: "Grouped",
+            position: { left: 0, top: 0, width: 400, height: 200 },
+          },
+        },
+      ],
+    });
+    first.images.add({
+      name: "Logo",
+      alt: "Logo",
+      dataUrl: ONE_PIXEL_PNG,
+      position: { left: 700, top: 300, width: 64, height: 64 },
+    });
+    first.notes.set("Speaker notes");
+    const second = deck.slides.add();
+    second.tables.add({
+      rows: [
+        ["Metric", "Value"],
+        ["ARR", "1.2M"],
+      ],
+      position: { left: 40, top: 40, width: 400, height: 120 },
+    });
+    second.charts.add("bar", {
+      title: "Growth",
+      categories: ["Q1", "Q2"],
+      series: [{ name: "Revenue", values: [1, 2] }],
+      position: { left: 480, top: 40, width: 400, height: 300 },
+    });
+    const diagnostics = getArtifactCompositeDiagnostics(deck);
+    // Rich text with two differently styled runs is authored natively, as the
+    // editor does; the skill facade only writes single-style text.
+    const session = NativePresentationSession.open(
+      productionTestRuntime(),
+      diagnostics.nativeSnapshot,
+    );
+    try {
+      const catalog = decodePresentationArtifactQueryResponse(
+        session.query(
+          encodePresentationArtifactQuery({
+            kind: "slide-catalog",
+            startSlide: 0,
+            maxSlides: 10,
+            maxTextBytes: 1_000_000,
+            maxBytes: 4_000_000,
+          }),
+        ),
+      );
+      if (catalog.kind !== "slide-catalog") throw new Error("Fixture catalog missing");
+      const scene = decodePresentationArtifactQueryResponse(
+        session.query(
+          encodePresentationArtifactQuery({
+            kind: "editor-slide",
+            slideId: catalog.slides[0]!.id,
+            maxNodes: 1_000,
+            maxTextBytes: 1_000_000,
+            maxBytes: 4_000_000,
+          }),
+        ),
+      );
+      if (scene.kind !== "editor-slide") throw new Error("Fixture slide missing");
+      const card = scene.nodes.find((node) => node.name === "Card");
+      if (!card || card.content.kind !== "shape" || !card.content.text) {
+        throw new Error("Fixture card missing");
+      }
+      const style = card.content.text.paragraphs[0]!.runs[0]!.style;
+      session.applyCommands(
+        encodePresentationArtifactCommandBatch({
+          version: 1,
+          commands: [
+            {
+              kind: "node.content.set",
+              id: card.id,
+              content: {
+                ...card.content,
+                text: {
+                  verticalAlignment: "top",
+                  paragraphs: [
+                    {
+                      alignment: "left",
+                      runs: [
+                        { text: "Bold", style: { ...style, bold: true } },
+                        { text: " and plain", style },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      );
+      return {
+        ...fixture,
+        snapshot: session.snapshot(),
+        stateHash: session.stateHash(),
+        headSequence: 3,
+      };
+    } finally {
+      session.dispose();
+    }
+  } finally {
+    disposeArtifact(deck);
+  }
+}
+
+function layeredPresentationFixture(): Fixture {
+  configureNativeFacade();
+  const deck = ProductionPresentation.create();
+  try {
+    const master = deck.masters.add({
+      name: "Brand",
+      elements: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Master backdrop",
+            fill: "#0f172a",
+            position: { left: 0, top: 0, width: 1280, height: 720 },
+          },
+        },
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Master corner",
+            fill: "#1e293b",
+            position: { left: 1180, top: 0, width: 100, height: 100 },
+          },
+        },
+      ],
+    });
+    const layout = deck.layouts.add({
+      name: "Banded",
+      masterId: master.id,
+      elements: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Layout band",
+            text: "Band",
+            position: { left: 0, top: 600, width: 1280, height: 120 },
+          },
+        },
+      ],
+    });
+    const slide = deck.slides.add();
+    slide.setLayout(layout);
+    slide.shapes.add({
+      geometry: "textbox",
+      name: "Slide title",
+      text: "Title",
+      position: { left: 40, top: 30, width: 800, height: 80 },
+    });
+    slide.groups.add({
+      name: "Turned group",
+      position: { left: 400, top: 100, width: 200, height: 100 },
+      childOffset: { left: 0, top: 0 },
+      childExtent: { width: 200, height: 100 },
+      rotation: 90,
+      children: [
+        {
+          kind: "shape",
+          config: {
+            geometry: "rect",
+            name: "Turned",
+            text: "Turned",
+            position: { left: 0, top: 0, width: 100, height: 100 },
+          },
+        },
+      ],
+    });
+    return nativeFixture(getArtifactCompositeDiagnostics(deck), 3);
+  } finally {
+    disposeArtifact(deck);
+  }
+}
+
+/**
+ * Decks the PPTX writer cannot carry: per-series scatter X values (it writes
+ * one shared X vector, and Y only where X is), bubbles without a positive size
+ * (Office draws none), a pie with several series (it writes the first), a
+ * chart with no series, and a table or chart turned or mirrored by its group
+ * (it writes no transform on tables and charts).
+ */
+function unsupportedPresentationFixtures(): readonly Fixture[] {
+  configureNativeFacade();
+  const build = (fill: (slide: ReturnType<ProductionPresentation["slides"]["add"]>) => void) => {
+    const deck = ProductionPresentation.create();
+    try {
+      fill(deck.slides.add());
+      return nativeFixture(getArtifactCompositeDiagnostics(deck), 2);
+    } finally {
+      disposeArtifact(deck);
+    }
+  };
+  return [
+    ...[
+      [
+        { name: "Near", xValues: [1, 2], values: [3, 4] },
+        { name: "Far", xValues: [100, 200], values: [5, 6] },
+      ],
+      [{ name: "Long", xValues: [1, 2], values: [3, 4, 5] }],
+      [{ name: "No X", xValues: [], values: [3, 4] }],
+    ].map((series) =>
+      build((slide) => {
+        slide.charts.add("scatter", {
+          title: "Spread",
+          series,
+          position: { left: 40, top: 40, width: 400, height: 300 },
+        });
+      }),
+    ),
+    // Office draws no bubble without a positive size.
+    ...[
+      [{ name: "Sizeless", xValues: [1, 2], values: [3, 4] }],
+      [{ name: "Zero", xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 0] }],
+    ].map((series) =>
+      build((slide) => {
+        slide.charts.add("bubble", {
+          title: "Bubbles",
+          series,
+          position: { left: 40, top: 40, width: 400, height: 300 },
+        });
+      }),
+    ),
+    build((slide) => {
+      slide.charts.add("pie", {
+        title: "Split",
+        categories: ["A", "B"],
+        series: [
+          { name: "This year", values: [1, 2] },
+          { name: "Last year", values: [3, 4] },
+        ],
+        position: { left: 40, top: 40, width: 400, height: 300 },
+      });
+    }),
+    build((slide) => {
+      slide.charts.add("bar", {
+        title: "Empty",
+        series: [],
+        position: { left: 40, top: 40, width: 400, height: 300 },
+      });
+    }),
+    build((slide) => {
+      slide.groups.add({
+        position: { left: 400, top: 100, width: 200, height: 100 },
+        childOffset: { left: 0, top: 0 },
+        childExtent: { width: 200, height: 100 },
+        rotation: 90,
+        children: [
+          {
+            kind: "table",
+            config: { rows: [["a", "b"]], position: { left: 0, top: 0, width: 200, height: 100 } },
+          },
+        ],
+      });
+    }),
+    build((slide) => {
+      slide.groups.add({
+        position: { left: 400, top: 100, width: 200, height: 100 },
+        childOffset: { left: 0, top: 0 },
+        childExtent: { width: 200, height: 100 },
+        flipHorizontal: true,
+        children: [
+          {
+            kind: "chart",
+            type: "bar",
+            config: {
+              categories: ["Q1"],
+              series: [{ name: "Revenue", values: [1] }],
+              position: { left: 0, top: 0, width: 200, height: 100 },
+            },
+          },
+        ],
+      });
+    }),
+  ];
+}
+
+function hostilePresentationFixture(fontFamily: string): Fixture {
+  configureNativeFacade();
+  const deck = ProductionPresentation.create();
+  try {
+    const slide = deck.slides.add();
+    slide.shapes.add({
+      geometry: "textbox",
+      name: "Title",
+      text: "Hostile",
+      position: { left: 40, top: 30, width: 800, height: 80 },
+      textStyle: { fontSize: 40, fontFamily },
+    });
+    slide.charts.add("bubble", {
+      title: "Bubbles",
+      series: [{ name: 'R&D "<x>"', xValues: [1, 2], values: [3, 4], bubbleSizes: [5, 6] }],
+      position: { left: 40, top: 140, width: 400, height: 300 },
+    });
+    const diagnostics = getArtifactCompositeDiagnostics(deck);
+    return nativeFixture(diagnostics, 2);
+  } finally {
+    disposeArtifact(deck);
+  }
+}
+
+function emptyNativeFixture(modality: "document" | "presentation"): Fixture {
+  const session =
+    modality === "document"
+      ? NativeDocumentSession.create(productionTestRuntime(), 0x0123456789abcdefn)
+      : NativePresentationSession.create(productionTestRuntime(), 0x0123456789abcdefn);
+  try {
+    return {
+      ...fixture,
+      snapshot: session.snapshot(),
+      stateHash: session.stateHash(),
+      headSequence: 0,
+    };
+  } finally {
+    session.dispose();
+  }
+}
+
+function nativeFixture(
+  diagnostics: ReturnType<typeof getArtifactCompositeDiagnostics>,
+  headSequence: number,
+): Fixture {
+  return {
+    ...fixture,
+    snapshot: diagnostics.nativeSnapshot,
+    stateHash: diagnostics.nativeStateHash,
+    headSequence,
+  };
+}
+
+let facadeConfigured = false;
+function configureNativeFacade(): void {
+  if (facadeConfigured) return;
+  configureArtifactRuntime(productionTestRuntime());
+  facadeConfigured = true;
+}
+
+const ONE_PIXEL_PNG =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+
+function modalityManifest(
+  source: Fixture,
+  modality: "document" | "presentation",
+  format: "docx" | "pptx",
+): Readonly<Record<string, unknown>> {
+  return manifest({
+    modality,
+    format,
+    codecId: `opengeni.${format}`,
+    codecVersion: fixture.capabilities.codecVersions[`opengeni.${format}`],
+    modelSchemaVersion: 1,
+    operationProtocolVersion: null,
+    snapshotProtocolVersion: null,
+    stateHash: source.stateHash,
+    targetHeadSequence: source.headSequence,
+    sourceByteSize: source.snapshot.byteLength,
+    sourceContentHash: sha256(source.snapshot),
+  });
+}
+
+function verifyManifest(format: "docx" | "pptx", expectedSemanticHash: unknown) {
+  return {
+    codecId: `opengeni.${format}`,
+    codecVersion: fixture.capabilities.codecVersions[`opengeni.${format}`],
+    expectedSemanticHash,
+    format,
+    protocol: "OGAVJ001",
+  };
+}
+
 async function createFixture(): Promise<Fixture> {
   const root = await realpath(await mkdtemp(join(tmpdir(), "opengeni-real-materializer-")));
   const executable = join(root, "opengeni-artifact-materializer");
@@ -850,6 +1679,10 @@ function sha256(value: Uint8Array): `sha256:${string}` {
 }
 
 async function zipEntryText(archive: Uint8Array, name: string): Promise<string> {
+  return new TextDecoder().decode(await zipEntryBytes(archive, name));
+}
+
+async function zipEntryBytes(archive: Uint8Array, name: string): Promise<Uint8Array> {
   const limits = {
     entries: 1_000,
     compressedEntryBytes: 16 * 1024 * 1024,
@@ -862,9 +1695,7 @@ async function zipEntryText(archive: Uint8Array, name: string): Promise<string> 
   };
   const entry = parseBoundedZip(archive, limits, fail).find((item) => item.name === name);
   if (!entry) throw new Error(`XLSX part missing: ${name}`);
-  return new TextDecoder().decode(
-    await inflateBoundedZipEntry(archive, entry, limits.expandedEntryBytes, fail),
-  );
+  return await inflateBoundedZipEntry(archive, entry, limits.expandedEntryBytes, fail);
 }
 
 function text(value: string): Uint8Array {

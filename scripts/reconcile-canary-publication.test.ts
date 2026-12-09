@@ -34,6 +34,7 @@ import {
   RecoveryGets,
   RecoveryStore,
   RECOVERY_LIMITS,
+  PUBLISHER_JOB_NAMES,
   signatureArguments,
 } from "./reconcile-canary-publication";
 
@@ -417,6 +418,42 @@ describe("protected recovery admission", () => {
     f.jobs.jobs.pop();
     f.jobs.total_count = 1;
     expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+  });
+  test("admits the skipped speaker models job of a failed publish, and nothing else extra", () => {
+    const f = providerFixture();
+    const speakerModels = {
+      ...structuredClone(f.jobs.jobs[1]!),
+      name: "Publish speaker models artifact",
+    };
+    f.jobs.jobs.push(speakerModels);
+    f.jobs.total_count = 3;
+    expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+    speakerModels.conclusion = "failure";
+    expect(() => admitFailedPublisher(f.run, f.jobs, f.artifacts, origin)).toThrow(
+      "Publisher job inventory differs",
+    );
+    speakerModels.conclusion = "skipped";
+    f.jobs.jobs.push({ ...structuredClone(speakerModels) });
+    f.jobs.total_count = 4;
+    expect(() => admitFailedPublisher(f.run, f.jobs, f.artifacts, origin)).toThrow(
+      "Publisher job inventory differs",
+    );
+    f.jobs.jobs.splice(1, 1);
+    f.jobs.jobs.pop();
+    f.jobs.total_count = 2;
+    expect(admitFailedPublisher(f.run, f.jobs, f.artifacts, origin).id).toBe(10);
+  });
+  test("admits exactly the publisher workflow's jobs, and every job after publish needs it", () => {
+    const workflow = parse(readFileSync(join(import.meta.dir, "..", PUBLISHER_PATH), "utf8")) as {
+      jobs: Record<string, { name?: string; needs?: string | string[] }>;
+    };
+    const jobs = Object.entries(workflow.jobs);
+    expect(jobs.map(([, job]) => job.name).sort()).toEqual([...PUBLISHER_JOB_NAMES].sort());
+    for (const [id, job] of jobs) {
+      if (id === "publish") continue;
+      // Skipped, never run, when publish fails: the recovery relies on it.
+      expect([job.needs].flat(), id).toContain("publish");
+    }
   });
   test("selects the exact attempt's receipts when a re-run retained another attempt's", () => {
     const f = providerFixture();

@@ -19,12 +19,6 @@ export const APP_TABS: readonly {
   { tab: "inbox", label: "Inbox", icon: "inbox", path: "/inbox" },
 ];
 
-/** The bar's place for a screen path, or null on screens without the bar. */
-export function tabForPath(pathname: string): AppTab | null {
-  const path = pathname.replace(/\/+$/u, "") || "/";
-  return APP_TABS.find((entry) => entry.path === path)?.tab ?? null;
-}
-
 export type TabNavigation =
   | { kind: "stay" }
   /** Back to Home, closing everything above it. */

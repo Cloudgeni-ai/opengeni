@@ -863,3 +863,64 @@ describe("Modal workspace tar streams", () => {
     }
   });
 });
+
+describe("hydration failure summary", () => {
+  const summarize = (stderr: string, exitCode = 1) =>
+    workspaceArchiveHydrationFailureSummary(
+      new SandboxArchiveError("workspace archive restore failed", { exitCode, stderr }),
+    );
+
+  test("names the restore script's exception, errno and line without file names", () => {
+    const stderr = [
+      "Traceback (most recent call last):",
+      '  File "<string>", line 118, in <module>',
+      "    os.replace(os.path.join(root, name), os.path.join(backup, name))",
+      "    ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^",
+      "OSError: [Errno 18] Invalid cross-device link: '/workspace/.config' -> '/workspace/.opengeni-old-1d2c'",
+      "",
+    ].join("\n");
+    expect(summarize(stderr)).toBe(
+      "SandboxArchiveError code=archive_error exitCode=1 error=OSError errno=EXDEV scriptLine=118",
+    );
+  });
+
+  test("keeps the script's own fixed messages", () => {
+    expect(summarize("ValueError: archive member limit exceeded\n")).toBe(
+      'SandboxArchiveError code=archive_error exitCode=1 error=ValueError message="archive member limit exceeded"',
+    );
+    expect(
+      summarize(
+        "__main__.IncompleteMoveError: could not remove the source of a copied entry: [Errno 13] Permission denied: '/workspace/secret-plan'\n",
+      ),
+    ).toBe(
+      'SandboxArchiveError code=archive_error exitCode=1 error=IncompleteMoveError errno=EACCES message="could not remove the source of a copied entry"',
+    );
+  });
+
+  test("never logs file names from stderr", () => {
+    const secret = "confidential-project";
+    const cases = [
+      // A truncated multi-file error that starts inside a quoted name.
+      `${secret}/a.txt', '/workspace/${secret}/b.txt', '[Errno 13] Permission denied')]\nshutil.Error: [('/workspace/${secret}/c.txt', '/workspace/x', 'denied')]`,
+      // Unquoted relative tar member names.
+      `tar: ${secret}-notes.txt: Cannot open: File name too long\ntar: Exiting with failure status due to previous errors`,
+      // Escaped quotes inside a quoted name.
+      `FileNotFoundError: [Errno 2] No such file or directory: 'it\\'s ${secret}.txt'`,
+      // A name shaped like an exception line.
+      `RuntimeError: workspace restore rollback failed: [Errno 39] Directory not empty: '/workspace/ValueError: ${secret}'`,
+      `${secret}Error: looks like an exception`,
+    ];
+    for (const stderr of cases) {
+      const summary = summarize(stderr, 2);
+      expect(summary).not.toContain(secret);
+      expect(summary).not.toContain("/workspace");
+    }
+    expect(summarize(cases[0]!, 2)).toBe(
+      "SandboxArchiveError code=archive_error exitCode=2 error=Error",
+    );
+    expect(summarize(cases[1]!, 2)).toBe("SandboxArchiveError code=archive_error exitCode=2");
+    expect(summarize(cases[3]!, 2)).toBe(
+      'SandboxArchiveError code=archive_error exitCode=2 error=RuntimeError errno=ENOTEMPTY message="workspace restore rollback failed"',
+    );
+  });
+});

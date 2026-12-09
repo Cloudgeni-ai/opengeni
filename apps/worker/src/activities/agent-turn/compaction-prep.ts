@@ -5,11 +5,13 @@ import {
 import {
   ACTIVE_SESSION_HISTORY_COMPACTION_RATIO,
   hasPendingSteerAfterContextCompaction,
+  readSessionPromptEpoch,
   sessionCompactionRequestTrigger,
   sessionHasToolRouterHistory,
   type SessionAgentPrompt,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
+import type { PromptEpochBinding } from "./prompt-epoch";
 import {
   appendSessionInstructions,
   appendWorkspaceMemory,
@@ -29,9 +31,10 @@ import {
   estimateSerializedValueTokens,
   compactionSummaryOutputTokens,
   providerRequestImageLimit,
+  withBedrockCaller,
   type ModelResponseUsage,
 } from "@opengeni/runtime";
-import type { PromptCacheRequestFingerprint } from "@opengeni/contracts";
+import { promptEpochModelKey, type PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import {
   type ModelProviderApi,
   type ModelProviderWireProfile,
@@ -192,6 +195,8 @@ export type PostAgentCompactionDeps = CompactionPrepDeps & {
   compactionSummarizerFor: CompactionPrepOk["compactionSummarizerFor"];
   settleDeferredSteerAfterCompaction: CompactionPrepOk["settleDeferredSteerAfterCompaction"];
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
+  /** The session's prompt epoch, whose system prompt a summarizer request repeats. */
+  promptEpoch?: PromptEpochBinding;
 };
 
 export type PostAgentCompactionOk = {
@@ -395,15 +400,17 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
             ),
           )
       : (s: Settings, m: Array<Record<string, unknown>>) =>
-          observeCompactionRequests(() =>
-            summarizeContextForCompaction(s, m, {
-              model: turnExecutionPolicy.upstreamModelId,
-              maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
-              ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-              onUsage: recordCompactionUsage,
-              ...(systemInstructions ? { systemInstructions } : {}),
-              ...(promptCacheKey ? { promptCacheKey } : {}),
-            }),
+          withBedrockCaller(turn.initiatingHumanSubjectId, () =>
+            observeCompactionRequests(() =>
+              summarizeContextForCompaction(s, m, {
+                model: turnExecutionPolicy.upstreamModelId,
+                maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
+                ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+                onUsage: recordCompactionUsage,
+                ...(systemInstructions ? { systemInstructions } : {}),
+                ...(promptCacheKey ? { promptCacheKey } : {}),
+              }),
+            ),
           );
     const summarize: CompactionSummarizer = async (s, m) => {
       compactionCreditPolicyRevision = await ensureRunAllowedBetweenModelCalls({
@@ -588,7 +595,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     return claimedResult({ status: "idle" });
   };
   if (compactionOnlyTurn && !remoteV2CompactionNeedsAgentPrefix && !portableNeedsAgentPrefix) {
-    const compactionInstructions = standaloneCompactionInstructions({
+    const renderedCompactionInstructions = standaloneCompactionInstructions({
       settings: eventing.modelRunSettings,
       session,
       workspaceAgentInstructions,
@@ -606,6 +613,15 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         : false,
       agentInstructions: agentPrompt?.instructions,
     });
+    // The summary request repeats the system prompt this live history's
+    // requests sent (its prompt epoch), so it reads their cached prefix.
+    const storedEpoch = await readSessionPromptEpoch(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      modelKey: promptEpochModelKey(turnExecutionPolicy),
+    }).catch(() => null);
+    const compactionInstructions = storedEpoch?.instructions ?? renderedCompactionInstructions;
     const requestTrigger = await sessionCompactionRequestTrigger(
       db,
       input.workspaceId,
@@ -784,9 +800,19 @@ export async function runPostAgentCompaction(
     compactionModelHistoryProjector,
     media,
     agent,
+    promptEpoch,
   } = deps;
 
-  const agentInstructions = typeof agent.instructions === "string" ? agent.instructions : "";
+  // A summarizer request that sends the system prompt itself repeats the
+  // one this live history's requests sent (its prompt epoch), so it reads
+  // their cached prefix.
+  const storedEpoch = await promptEpoch?.stored();
+  const agentInstructions =
+    storedEpoch && storedEpoch.instructions !== null
+      ? storedEpoch.instructions
+      : typeof agent.instructions === "string"
+        ? agent.instructions
+        : "";
   const preparedPortable =
     portableCompactionUsesPreparedPrefix(resolvedModel?.provider.api) &&
     !(remoteCompactionRequester && session.codexCompactionMode === "remote_v2");

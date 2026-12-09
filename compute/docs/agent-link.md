@@ -227,6 +227,15 @@ the agent's client uses:
 - A subject outside the session's permissions gets
   `-ERR 'Permissions Violation for Publish to "<subject>"'` (or `Subscription`),
   as from a real server, and the connection stays open.
+- What a gateway would not take is refused the same way, for that one
+  operation, with `-ERR 'Invalid Publish: <why>'` (or `Subscription`): a
+  subject or reply over 1024 characters, a queue group over 256, more than
+  64 headers, a header name that is empty, over 256 characters or holds
+  whitespace or `:`, a value over 4096 characters or with `\r` or `\n`, or
+  headers whose frame header would pass 64 KiB. A connection instance over
+  128 characters is refused at `CONNECT`. Forwarded, any of these could
+  make an older gateway end the whole link, and every sandbox's session on
+  the host with it.
 - `_compute.relay` is the host's own subject: a subscription to it never
   reaches the gateway. The host sends the session's relay credential on it,
   as a `MSG` whose payload is `{"url": "...", "token": "...", "expires_at_ms": ...}`,
@@ -300,15 +309,25 @@ own URL, allowing 60 seconds of clock skew.
 | `msg` | `s`, `sid`, `subject`, `reply`?, `headers`? | A message for a subscription, with the payload. |
 | `relay` | `s`, `url`, `token`, `expires_at_ms` | A fresh relay credential, sent before the last one expires. |
 | `closed` | `s`, `code`, `message` | The gateway ended the session: `revoked`, `superseded` (a later epoch opened) or `lost` (its claim lapsed). |
-| `error` | `s`, `code`, `message`, `sid`? | An operation was refused (`permission`, `too_large`); the session stays open. |
+| `error` | `s`, `code`, `message`, `sid`? | An operation was refused (`permission`, `too_large`, or `invalid`: its fields are out of bounds); the session stays open. |
 
 Until `opened`, the host keeps what the guest sends for the session.
+
+A frame the gateway cannot read ends the link. An `open`, `sub`, `unsub` or
+`pub` with a valid `s` but another field out of bounds, or a header over
+64 KiB, is refused for that session alone instead: `refused` with
+`invalid_ticket` for an `open`, `error` with `invalid` for the rest. Its
+guest's agent reaches those fields, and the link carries every sandbox's
+session on the host. A host refuses such operations before they reach the
+link (section 3), so this matters for older hosts.
 
 ## 5. Sessions
 
 - **Permissions.** As the NATS callout grants an agent: subscribe within
-  `<scope>.>`; publish within `<scope>.>` or `_INBOX.>`. The gateway
-  enforces them; the host checks them too, to answer the guest at once.
+  `<scope>.>`; publish within `<scope>.>`, or to the reply subject of a
+  request delivered to it, once. The gateway enforces them (it tracks the
+  unanswered requests); the host checks their shape too, to answer the
+  guest at once.
 - **Opening.** The gateway checks the ticket (signature, `typ`, `aud`,
   `host` equal to the link's host, `team` equal to Opengeni's), finds the
   active enrollment of kind `sandbox` for `workspace` and `agent`, checks the
@@ -351,6 +370,30 @@ Until `opened`, the host keeps what the guest sends for the session.
   session until its next agent connects (section 6 says how a sender
   reaches it). Revoking the enrollment, when the sandbox is deleted, makes
   the gateway end it with `revoked`.
+- **One session cannot end its link.** The gateway answers each session
+  apart from the others. A session's `sub`, `unsub` and `pub` are applied
+  as they arrive; opens and closes take turns across sandboxes, one at a
+  time per link, and at most 4 opens wait for each sandbox (one more is
+  refused `unavailable`). What arrives for a session still opening waits
+  for it, up to 1024 frames and 4 MiB (and 64 MiB and 4096 waiting opens
+  for the link); past that the session is ended `lost` as soon as it opens
+  (a `closed` may then come without its `opened`). When the host reads more slowly than the
+  gateway sends, each session's messages and errors wait in its own queue
+  and the queues take turns by bytes, each up to 16 MiB (or twice the
+  largest frame, if more), 64 MiB for the link and 256 MiB for all of a
+  gateway's links; a session past its share, or the one with the most
+  queued when a link or the gateway is full, is ended `lost` and the link
+  stays up. The host opens it again; a sandbox whose sessions keep
+  exceeding their share (or more than half of it, when ended for a full
+  link or gateway) is refused `unavailable` for longer each time (from 1 s,
+  up to 30 s).
+- **Fan-out is bounded.** A session's subscriptions to the same subject
+  share one NATS subscription, which the gateway fans out to each, up to
+  16 of them; a session holds at most 16 wildcard or queue-group
+  subscriptions (a queue group's members keep one each, so a message still
+  reaches one of them). One more is answered `error` `too_large`. So NATS
+  sends the gateway at most 17 copies of any message for one session, and
+  the gateway sends its host at most 32.
 
 What the host does, exactly (`compute-link`, its `core` module):
 
@@ -421,6 +464,20 @@ What the host does, exactly (`compute-link`, its `core` module):
   when it next runs. Past 1024 such requests unanswered at once, one more
   is answered `busy`. The host drops that header from what an agent
   publishes, so only the host says it.
+- **A request may ask to be told when its host is full.** A request with
+  the `Opengeni-Answer-If-Full` header (any value) wakes its sandbox like
+  any other, but while the host does not say the sandbox runs, it waits on
+  the host instead of in the sleeping guest's stream (later messages for
+  the same subscription wait behind it, so their order holds). When the
+  sandbox runs, they go on in order. When the host has no memory or disk
+  to wake the sandbox, it answers each such request at once with an empty
+  reply marked `Opengeni-Agent-Unanswered: full` and drops it, so the
+  agent never gets it; what waited behind it goes on. A wake short only of
+  processor time is held and goes through here once other sandboxes
+  sleep, so its requests wait for it. One that waited its 120 s limit
+  without the sandbox running is answered `full` too. A no-wake request
+  that also has the header stays a no-wake request. A request without it
+  is held as before, and an older host ignores it (ADR 46).
 - **Subscriptions not taken up within 10 s end.** After the agent
   reconnects, the host unsubscribes those it did not subscribe to again;
   after one of its connections ends while others stay, those it held end
@@ -443,6 +500,17 @@ Opengeni's compute backend then calls `POST /v1/sandboxes/{id}/wake`,
 and retries the request under its replay identity until the agent answers
 or the request's deadline passes; an operation whose agent came back on
 another connection is admitted again on that one.
+
+A request answered `full` takes the same path: it never reached the agent,
+so Opengeni calls wake, which moves the sandbox to a host with room
+(ADR 38), and sends the same delivery again, waiting longer between
+resends a host keeps answering `full` (up to 2 s). Opengeni asks for that
+answer on every request it would wake and resend this way: a compute
+sandbox's, and, where compute is configured, a Connected Machine's
+command stop and query (no host answers those `full`). A `full` answer
+to a delivery the transport had already sent once before (after a
+reconnect) does not speak for that earlier copy, so its outcome stays
+unknown.
 
 A no-wake request is never retried that way. "No responders", the host's
 `Opengeni-Agent-Unanswered` reply and a timeout all mean the same to its

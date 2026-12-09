@@ -60,6 +60,39 @@ export const SiteDataFilter = /* @__PURE__ */ defineSchema(() =>
 );
 export type SiteDataFilter = z.infer<typeof SiteDataFilter>;
 
+export const SiteDataBadgeRule = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    count: z
+      .object({ where: z.array(SiteDataFilter).max(20).optional() })
+      .optional()
+      .describe("Count readable records matching where (no $now, no $owner me)."),
+    dot: primitives.optionalBoolean.describe(
+      "Show a dot when someone else wrote a record since the person last opened the app.",
+    ),
+  }),
+);
+export type SiteDataBadgeRule = z.infer<typeof SiteDataBadgeRule>;
+
+/**
+ * The badge rule as agent tools publish it. Filters reuse app_data_query's, so
+ * the tool schema names them instead of repeating their schema in every prompt;
+ * the full SiteDataBadgeRule still validates each call.
+ */
+export const SiteDataBadgeRuleToolInput = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      count: z
+        .object({ where: z.array(z.record(z.string(), z.unknown())).max(20).optional() })
+        .optional(),
+      dot: primitives.optionalBoolean,
+    })
+    .nullable()
+    .optional()
+    .describe(
+      "App sidebar badge. count.where: app_data_query filters (no $now or $owner me) for records that need the person; dot: true marks changes since they last opened the app. null removes it.",
+    ),
+);
+
 export const SiteDataSort = /* @__PURE__ */ defineSchema(() =>
   z.object({
     field: FieldPath,
@@ -200,6 +233,9 @@ export const SiteDataCollectionDefinitionRequest = /* @__PURE__ */ defineSchema(
       .max(5)
       .optional()
       .describe("Unique field sets. Per-viewer collections enforce them per viewer."),
+    badge: SiteDataBadgeRule.nullable()
+      .optional()
+      .describe("App sidebar badge; omitted keeps the current one, null removes it."),
   }),
 );
 export type SiteDataCollectionDefinitionRequest = z.infer<
@@ -280,6 +316,11 @@ export type SiteDataCollectionResponse = {
   jsonSchema: Record<string, unknown> | null;
   indexedFields: string[];
   uniqueFields: string[][];
+  /** The sidebar badge rule; absent from servers without app badges. */
+  badge?: {
+    count?: { where: Array<{ field: string; op: string; value?: unknown }> };
+    dot?: true;
+  } | null;
   recordCount: number;
   recordBytes: number;
   createdAt: string;

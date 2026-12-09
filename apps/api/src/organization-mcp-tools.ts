@@ -4,6 +4,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import {
   KnowledgeEntryListRequest,
   KnowledgeEntrySaveRequest,
+  SiteDataBadgeRuleToolInput,
   SiteDataCollectionDefinitionRequest,
   SiteDataQueryRequest,
   SiteDataWriteRequest,
@@ -14,6 +15,7 @@ import {
   WORKSPACE_ARTIFACT_TITLE_MAX_CHARS,
   WorkspaceArtifactRequestedTools,
 } from "@opengeni/contracts";
+import { PublicSkillSourcesDisabledError } from "@opengeni/core";
 import { z } from "zod";
 
 import type { OrganizationActionContext } from "./organization-mcp";
@@ -205,6 +207,10 @@ const AppFileInput = z
     base64: z.string().optional().describe("Binary files (images, fonts) as base64."),
   })
   .strict();
+// The defineSiteDataCollection action validates the full badge rule.
+const AppCollectionInput = SiteDataCollectionDefinitionRequest.extend({
+  badge: SiteDataBadgeRuleToolInput,
+});
 export const AppSaveInput = z
   .object({
     appId: appId()
@@ -247,7 +253,7 @@ export const AppSaveInput = z
       "Workspace tools the app calls (serverId and toolName from tools_search).",
     ),
     collections: z
-      .record(z.string().min(1).max(64), SiteDataCollectionDefinitionRequest)
+      .record(z.string().min(1).max(64), AppCollectionInput)
       .optional()
       .describe("App data collections to define or change, by name, with their rules."),
     rollbackTo: z
@@ -1621,7 +1627,7 @@ async function defineCollections(
   context: OrganizationActionContext,
   workspaceId: string,
   artifactId: string,
-  collections: Record<string, z.output<typeof SiteDataCollectionDefinitionRequest>>,
+  collections: Record<string, z.output<typeof AppCollectionInput>>,
 ) {
   const outcomes: Array<{ name: string; ok: boolean; error?: string }> = [];
   for (const [name, definition] of Object.entries(collections)) {
@@ -2553,6 +2559,11 @@ const skillsSync = tool({
         try {
           snapshot = await context.readSkillRepository(args.repository);
         } catch (error) {
+          if (error instanceof PublicSkillSourcesDisabledError) {
+            return failure(
+              "Syncing from a public repository is turned off on this server. Upload the Skills from a local checkout instead (direction: upload).",
+            );
+          }
           if (error instanceof HTTPException && error.status === 429) {
             return failure(
               "GitHub's request limit for this server has been reached. Try again after it resets, or upload the Skills from a local checkout.",
