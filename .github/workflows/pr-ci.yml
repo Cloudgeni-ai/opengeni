@@ -96,6 +96,12 @@ jobs:
             echo '```json'
             jq '.prBrowserE2e' "$RUNNER_TEMP/pr-plan.json"
             echo '```'
+            echo
+            echo '### PR shared-module tests (deferred files still run in Batch)'
+            echo
+            echo '```json'
+            jq '.prSharedUnits // null' "$RUNNER_TEMP/pr-plan.json"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -199,6 +205,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.head }}
+          # As the fast checks: some unit files read origin/main.
+          fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:

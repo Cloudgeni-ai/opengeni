@@ -133,6 +133,13 @@ test("PR shared-module tests run the plan's shards through the fast checks' unit
   );
   expect(jobs.plan.outputs.shared_count).toBe("${{ steps.plan.outputs.shared_count }}");
   expect(jobs.plan.outputs.shared_matrix).toBe("${{ steps.plan.outputs.shared_matrix }}");
+  // What ran and what was deferred to Batch shows in the run summary.
+  expect(plan).toContain(`jq '.prSharedUnits // null' "$RUNNER_TEMP/pr-plan.json"`);
+  // The fast checks' full-history checkout: unit files such as
+  // migration-1007-signup-use-case-current.test.ts read origin/main.
+  const checkout = (j: any) => j.steps.find((s: any) => s.uses?.startsWith("actions/checkout@"));
+  expect(checkout(job).with).toEqual(checkout(jobs.fast).with);
+  expect(checkout(job).with["fetch-depth"]).toBe(0);
   expect(readFileSync("scripts/ci/pr-fast-plan.ts", "utf8")).toContain(
     "prSharedUnitTests: shared.unitTests",
   );
