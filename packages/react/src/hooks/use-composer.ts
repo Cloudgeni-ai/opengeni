@@ -703,9 +703,10 @@ export type ComposerState = {
    * Stop what the session and the sessions it started are doing now. The
    * session is left idle, not paused: nothing starts again until the next
    * message, and the person's own queued messages come back to the composer.
-   * Optional so custom composer states without it keep Pause.
+   * Resolves false when the stop was not accepted. Optional so custom
+   * composer states without it keep Pause.
    */
-  stop?: ((reason?: string) => Promise<void>) | undefined;
+  stop?: ((reason?: string) => Promise<boolean | void>) | undefined;
   stopping?: boolean | undefined;
   resume: (reason?: string) => Promise<void>;
   resumeScope: (option: EffectiveControlResumeOption) => Promise<void>;
@@ -3864,10 +3865,10 @@ export function useComposer(
   );
 
   const stop = useCallback(
-    async (reason?: string): Promise<void> => {
+    async (reason?: string): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
-      if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return;
+      if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return false;
       setStopping(true);
       setError(null);
       try {
@@ -3893,6 +3894,7 @@ export function useComposer(
         ) {
           setAcceptedControl(result.effectiveControl);
         }
+        return true;
       } catch (cause) {
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -3900,6 +3902,7 @@ export function useComposer(
         ) {
           setError(markActionFailure(normalizeError(cause)));
         }
+        return false;
       } finally {
         if (
           targetKeyRef.current === ownedTargetKey &&

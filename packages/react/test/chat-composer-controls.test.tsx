@@ -738,6 +738,64 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     expect(spy.sends).toEqual(["send"]);
   });
 
+  test("an accepted Stop stays stopping until the chat stops working, then goes away", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    const stop = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+    mounted = await renderComponent(
+      <ChatComposer composer={{ ...composer(spy), working: true }} effectiveControl={active} />,
+    );
+    await act(async () => stop()?.click());
+    expect(spy.stops).toBe(1);
+    // The news that the run ended has not arrived yet: Stop does not come
+    // back as if nothing happened, and pressing it again sends nothing.
+    await mounted.rerender(
+      <ChatComposer composer={{ ...composer(spy), working: true }} effectiveControl={active} />,
+    );
+    expect(stop()?.disabled).toBe(true);
+    await act(async () => stop()?.click());
+    expect(spy.stops).toBe(1);
+
+    await mounted.rerender(
+      <ChatComposer composer={{ ...composer(spy), working: false }} effectiveControl={active} />,
+    );
+    expect(stop()).toBeNull();
+  });
+
+  test("a Stop that was not accepted offers Stop again", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const stop = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+    const refused = { ...composer(spy), working: true, stop: async () => false };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    mounted = await renderComponent(<ChatComposer composer={refused} effectiveControl={active} />);
+    await act(async () => stop()?.click());
+    expect(stop()?.disabled).toBe(false);
+  });
+
   test("a pause applied elsewhere still shows the paused strip with Resume under Stop", async () => {
     const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
     const blocker = {

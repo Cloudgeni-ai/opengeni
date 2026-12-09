@@ -37,6 +37,7 @@ import { useErrorMessage } from "../lib/error-message";
 import type { Notice, SlashCommand } from "../commands/types";
 import type { ComposerState } from "../hooks/use-composer";
 import { shouldSteerOnKey, shouldSubmitOnKey } from "../hooks/use-composer";
+import { useSettlingStop } from "../hooks/use-settling-stop";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
 import {
   shouldRecallQueuedOnKey,
@@ -898,13 +899,20 @@ export function useChatComposerController({
   );
 
   // A host without Stop (an older custom composer state) keeps Pause.
+  // An accepted Stop stays "stopping" until Stop would go away anyway (the
+  // same lingering signal), so the button never comes back in between.
+  const settling = useSettlingStop(control?.stop, Boolean(control?.stopping), workstreamWorking);
   const stop = useCallback(async (): Promise<boolean> => {
     if (!control || controlBusy) return false;
-    const stopRun = control.stop;
+    const stopRun = settling.stop;
     if (!stopRun) return await pause();
-    return await runControlOperation(() => stopRun());
-  }, [control, controlBusy, pause, runControlOperation]);
-  const stopping = Boolean(control?.stopping);
+    let accepted = false;
+    const ran = await runControlOperation(async () => {
+      accepted = await stopRun();
+    });
+    return ran && accepted;
+  }, [control, controlBusy, pause, runControlOperation, settling.stop]);
+  const stopping = settling.stopping;
   // Escape in the chat stops the run, like Stop, whenever Stop is offered.
   const stopOffered =
     runControl === "stop" &&
