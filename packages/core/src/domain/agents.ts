@@ -1,6 +1,7 @@
 import {
   AgentSkillRef,
   AgentToolPermissionRule,
+  ReasoningEffort,
   SessionAvatar,
   slackAgentHandle,
   slackAgentNameKey,
@@ -234,6 +235,14 @@ export function agentToolPermissionSetsForEnforcement(
   return fallbacks.length > 0 ? [readable, fallbacks] : [readable];
 }
 
+/** The stored reasoning level as the contract reads it. */
+export function agentReasoningEffortOf(
+  agent: Pick<AgentRecord, "reasoningEffort">,
+): ReasoningEffort | null {
+  const parsed = ReasoningEffort.safeParse(agent.reasoningEffort);
+  return parsed.success ? parsed.data : null;
+}
+
 function agentSkillsOf(agent: Pick<AgentRecord, "skills">) {
   return agent.skills.flatMap((skill) => {
     const parsed = AgentSkillRef.safeParse(skill);
@@ -254,6 +263,8 @@ export function agentSummaryView(agent: AgentRecord, context: AgentViewContext):
     visibility: agentVisibilityValue(agent),
     ownerSubjectId: agent.ownerSubjectId,
     editAccess: agent.editAccess,
+    model: agent.model,
+    reasoningEffort: agentReasoningEffortOf(agent),
     origin: agent.origin,
     sourceSessionId: agent.sourceSessionId,
     createdBySubjectId: agent.createdBySubjectId,

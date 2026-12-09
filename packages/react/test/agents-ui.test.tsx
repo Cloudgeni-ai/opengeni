@@ -448,6 +448,122 @@ test("readers who can't edit see no Edit or Delete, and Memory is read-only", as
   expect(memory?.getAttribute("aria-disabled")).toBe("true");
 });
 
+const catalogModel = (id: string, label: string, efforts: string[] = []) => ({
+  id,
+  label,
+  provider: "codex",
+  providerLabel: "codex",
+  source: "codex",
+  api: "responses",
+  cost: "subscription",
+  credentialReadiness: { status: "ready" },
+  availability: { selectable: true, reason: null },
+  ...(efforts.length > 0
+    ? { capabilities: { reasoning: { efforts, defaultEffort: efforts[0], runnable: true } } }
+    : {}),
+});
+
+test("Model: an agent follows the workspace default until it is given its own model or reasoning", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const row = () => container.querySelector<HTMLElement>("[data-agent-model]")!;
+  const reasoning = () => container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
+  expect(row().textContent).toContain("Workspace default");
+  expect(row().textContent).toContain("GPT Luna");
+  // A reasoning level of its own, still on the workspace default model.
+  expect(reasoning().textContent).toContain("Workspace default");
+  const levels = await chooseFrom(reasoning(), "Workspace default", "High");
+  // The first choice follows the workspace default, and names its level.
+  expect(levels).toEqual(["Workspace defaultLow", "Low", "Medium", "High"]);
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: "high" },
+  ]);
+  await chooseFrom(row(), "Workspace default", "GPT Sol");
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 2, model: "codex/sol" },
+  ]);
+  expect(row().textContent).toContain("GPT Sol");
+  // The level stays with the agent; the model's own default is one choice away.
+  expect(reasoning().textContent).toContain("High");
+  await chooseFrom(reasoning(), "High", "Model default");
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 3, reasoningEffort: null },
+  ]);
+  // Back to the workspace default.
+  await chooseFrom(row(), "GPT Sol", "Workspace default");
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 4, model: null },
+  ]);
+});
+
+test("Model: a reasoning level the model doesn't offer stays listed and says what is used", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "max" });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(
+        fakeAgentsClient([agent], {
+          modelCatalog: { models: [catalogModel("codex/sol", "GPT Sol", ["medium", "high"])] },
+        }),
+      )}
+    >
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const reasoning = container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
+  expect(reasoning.textContent).toContain("Max");
+  expect(reasoning.textContent).toContain("GPT Sol doesn't offer this level, so it uses High.");
+});
+
+test("Model: read-only for someone who can't edit; a model the workspace dropped says so", async () => {
+  const agent = makeAgent({
+    model: "codex/gone",
+    viewer: { canEdit: false, canManage: false, canManageSlack: false, canOpenInSlack: false },
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(
+        fakeAgentsClient([agent], {
+          modelCatalog: { models: [catalogModel("codex/luna", "GPT Luna")] },
+        }),
+      )}
+    >
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const row = container.querySelector<HTMLElement>("[data-agent-model]")!;
+  expect(row.textContent).toContain("codex/gone");
+  expect(row.textContent).toContain("doesn't offer this model now");
+  expect(row.querySelector("[role='combobox']")?.hasAttribute("disabled")).toBe(true);
+});
+
 test("Who can edit: its creator changes it; an editor who can't manage sees it read-only", async () => {
   const agent = makeAgent({ editAccess: "everyone" });
   const client = fakeAgentsClient([agent]);

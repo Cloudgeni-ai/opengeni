@@ -8,8 +8,8 @@ import {
 } from "@opengeni/config";
 import {
   resolveWorkspaceSessionDefaults,
+  ReasoningEffort,
   type DefaultModelSelection,
-  type ReasoningEffort,
   type ScheduledTask,
   type WorkspaceSessionDefaults,
   type ClaudeProviderAccountAuthoritySnapshotV1,
@@ -19,6 +19,7 @@ import {
   type BillingOrigin,
 } from "@opengeni/contracts";
 import {
+  getAgent,
   getScheduledTaskClaudeProviderAccountAuthoritySnapshot,
   getSession,
   getWorkspace,
@@ -713,29 +714,123 @@ export function admissibleWorkspaceModel(
 }
 
 /**
+ * The model new work resolved when it named none: the workspace's default
+ * (`DefaultModelSelection`), or the model of the agent the work is with.
+ */
+export type ResolvedSessionModel = Omit<DefaultModelSelection, "source"> & {
+  source: DefaultModelSelection["source"] | "agent";
+};
+
+/**
+ * An agent's own model for work that names none, or null to use the
+ * workspace default: the agent has no model, or whoever the work runs as
+ * can't select it now (the catalog no longer lists it, its provider is not
+ * connected for them, or it is turned off). The reasoning level is the
+ * agent's, brought down to what the model offers, or the model's own default.
+ * An agent's reasoning level on the workspace default model is
+ * {@link withAgentReasoningEffort}.
+ */
+export function selectAgentSessionModel(input: {
+  settings: Settings;
+  selections: readonly WorkspaceModelSelection[];
+  agent: { model: string | null; reasoningEffort: string | null } | null;
+}): ResolvedSessionModel | null {
+  if (!input.agent?.model) return null;
+  const selection = findSelection(input.selections, input.agent.model);
+  if (!selection?.availability.selectable) return null;
+  const fallbackEffort = input.settings.openaiReasoningEffort;
+  const saved = ReasoningEffort.safeParse(input.agent.reasoningEffort);
+  return {
+    model: selection.model.id,
+    reasoningEffort: saved.success
+      ? clampReasoningEffortForConfiguredModel(selection.model, saved.data, fallbackEffort)
+      : defaultReasoningEffortForConfiguredModel(selection.model, fallbackEffort),
+    source: "agent",
+  };
+}
+
+/**
+ * The workspace default with an agent's own reasoning level, brought down to
+ * the highest level that model offers at or below it. Unchanged when the
+ * agent has none, the model is not one this workspace lists, or the model
+ * offers nothing at or below the agent's level: the agent's level never
+ * raises the work above what it would have had anyway, and never falls to
+ * the model's own default in place of the workspace's.
+ */
+export function withAgentReasoningEffort(
+  resolved: ResolvedSessionModel,
+  input: {
+    settings: Settings;
+    selections: readonly WorkspaceModelSelection[];
+    agent: { reasoningEffort: string | null } | null;
+  },
+): ResolvedSessionModel {
+  const saved = ReasoningEffort.safeParse(input.agent?.reasoningEffort);
+  const selection = findSelection(input.selections, resolved.model);
+  if (!saved.success || !selection) return resolved;
+  const ceiling = REASONING_EFFORT_ORDER.indexOf(saved.data);
+  const fitted = supportedReasoningEfforts(selection.model)
+    .filter((effort) => REASONING_EFFORT_ORDER.indexOf(effort) <= ceiling)
+    .at(-1);
+  return fitted ? { ...resolved, reasoningEffort: fitted } : resolved;
+}
+
+/**
  * Server-side default for new work that names no model: API and Slack session
  * creates, new-chat drafts that follow the default, and scheduled-task
  * occurrences. The result is resolved once and then frozen by the accepted
  * session or occurrence like any other model choice.
+ *
+ * Work with an agent (`agentId`) that has its own model uses that model
+ * first, while whoever the work runs as can select it; otherwise the
+ * workspace default applies as for any other work, with the agent's own
+ * reasoning level when it has one. The agent is read in its
+ * home workspace only; whether the caller may use it is decided by the create
+ * that names it.
  */
 export async function resolveDefaultSessionModel(
   db: Database,
   settings: Settings,
-  context: WorkspaceModelSelectionContext & { workspaceSettings?: unknown },
-): Promise<DefaultModelSelection> {
-  const [selectionInput, workspaceSettings] = await Promise.all([
+  context: WorkspaceModelSelectionContext & {
+    workspaceSettings?: unknown;
+    agentId?: string | null | undefined;
+  },
+): Promise<ResolvedSessionModel> {
+  const [selectionInput, workspaceSettings, agent] = await Promise.all([
     loadWorkspaceModelSelectionInput(db, settings, context),
     context.workspaceSettings !== undefined
       ? Promise.resolve(context.workspaceSettings)
       : getWorkspace(db, context.workspaceId).then((workspace) => workspace?.settings ?? {}),
+    context.agentId
+      ? getAgent(
+          db,
+          { accountId: context.accountId, workspaceId: context.workspaceId },
+          context.agentId,
+        ).catch(() => null)
+      : Promise.resolve(null),
   ]);
-  return await resolveDefaultSessionModelForSelections(db, {
+  const selections = resolveWorkspaceModelSelection(selectionInput);
+  if (agent?.model) {
+    const own = selectAgentSessionModel({
+      settings,
+      selections: await withoutUnusableOwnSubscriptions(db, {
+        settings,
+        accountId: context.accountId,
+        selections,
+        ...(context.billingOrigin ? { billingOrigin: context.billingOrigin } : {}),
+      }),
+      agent,
+    });
+    if (own) return own;
+  }
+  const resolved = await resolveDefaultSessionModelForSelections(db, {
     settings,
     accountId: context.accountId,
     workspaceSettings,
-    selections: resolveWorkspaceModelSelection(selectionInput),
+    selections,
     ...(context.billingOrigin ? { billingOrigin: context.billingOrigin } : {}),
   });
+  return agent ? withAgentReasoningEffort(resolved, { settings, selections, agent }) : resolved;
 }
 
 /**
@@ -750,12 +845,16 @@ export async function resolveDefaultSessionModel(
 export async function resolveScheduledTaskDefaultModel(
   db: Database,
   settings: Settings,
-  task: Pick<ScheduledTask, "id" | "accountId" | "workspaceId" | "ownerSubjectId" | "createdBy">,
-): Promise<DefaultModelSelection> {
+  task: Pick<ScheduledTask, "id" | "accountId" | "workspaceId" | "ownerSubjectId" | "createdBy"> & {
+    /** Its agent's own model comes before the workspace default. */
+    agentConfig?: Pick<ScheduledTask["agentConfig"], "agentId"> | undefined;
+  },
+): Promise<ResolvedSessionModel> {
   return await resolveDefaultSessionModel(db, settings, {
     accountId: task.accountId,
     workspaceId: task.workspaceId,
     subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
+    agentId: task.agentConfig?.agentId ?? null,
     billingOrigin: fundedBillingOrigin(
       task.accountId,
       await readScheduledTaskBillingOrigin(db, {

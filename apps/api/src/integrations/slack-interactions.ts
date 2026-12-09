@@ -84,6 +84,7 @@ import {
   getToolActionAccountOwner,
   getToolActionReview,
   getOrCreateSlackInteraction,
+  getAgent,
   getLatestSessionModelForSubject,
   getSession,
   getSessionByCreateIdempotencyKey,
@@ -3617,9 +3618,25 @@ async function processSlackInboxEntry(deps: ApiRouteDeps, entry: SlackInteractio
     });
     return;
   }
-  const preferredModel = openAgent
-    ? null
-    : await getLatestSessionModelForSubject(deps.db, interaction.workspaceId, grant.subjectId);
+  // A chat with no model of its own starts on the person's last model. An
+  // agent with its own model or reasoning level decides instead: the last
+  // model is only a guess at a default, and naming it would skip the agent's.
+  // A model the person chose in their draft still wins (`defaults.model`).
+  const agentDecidesModel =
+    !openAgent && routedAgent
+      ? await getAgent(
+          deps.db,
+          { accountId: grant.accountId, workspaceId: interaction.workspaceId },
+          routedAgent.id,
+        ).then(
+          (agent) => Boolean(agent?.model || agent?.reasoningEffort),
+          () => false,
+        )
+      : false;
+  const preferredModel =
+    openAgent || agentDecidesModel
+      ? null
+      : await getLatestSessionModelForSubject(deps.db, interaction.workspaceId, grant.subjectId);
   let session: Awaited<ReturnType<typeof createSessionForRequest>>;
   try {
     const defaults = await slackNewSessionDefaults(
