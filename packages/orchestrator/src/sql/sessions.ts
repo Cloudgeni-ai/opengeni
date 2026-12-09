@@ -1190,7 +1190,7 @@ export type OrchestratorCutoverMarkerClear =
  * Remove the cutover marker after a rollback to Temporal, so processes
  * stop the Postgres engine at their next check. Refuses while a
  * Postgres-primary process ran within `postgresPrimaryWithinMs` or Postgres
- * owns open work. Closed Postgres-owned rows outside workspaces listed on
+ * owns open work. Closed, unleased Postgres-owned rows outside workspaces listed on
  * Postgres flip to Temporal in the same transaction: with the engine
  * stopped Temporal runs those sessions, and a row left on Postgres would let
  * a later move of its workspace skip the Temporal check every other flip
@@ -1218,8 +1218,9 @@ export async function clearOrchestratorCutoverMarker(
       sql`update orchestrator_sessions o set backend = 'temporal', epoch = o.epoch + 1,
           lease_owner = null, lease_expires_at = null, hold_until = null,
           handover_requested_at = null, temporal_seen_at = null, updated_at = now()
-        where o.backend = 'postgres' and not exists (select 1 from orchestrator_workspace_engines w
-          where w.workspace_id = o.workspace_id and w.engine = 'postgres')`,
+        where o.backend = 'postgres' and o.lease_owner is null
+          and not exists (select 1 from orchestrator_workspace_engines w
+            where w.workspace_id = o.workspace_id and w.engine = 'postgres')`,
     );
     return { cleared: true } as const;
   });
