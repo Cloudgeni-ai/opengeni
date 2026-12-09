@@ -22,7 +22,6 @@ import {
   resolveSandboxPlanTier,
   warmBillingForSandboxSize,
   claimSandboxSizeFallbackNote,
-  countOrganizationLargeComputeBoxes,
   organizationBoxSecondsSince,
   withRlsContext,
   heartbeatLeaseHolderStatus,
@@ -108,7 +107,6 @@ async function warmGroup(
   warmBilling?: { mode: "usage_only" | "shadow" | "credits"; rateMicrosPerSecond: number },
   attribution: CreditDebitAttribution = { kind: "service" },
   sandboxSize?: { size: "standard" | "large"; warmRateFactor: number },
-  backend: "modal" | "compute" = "modal",
 ): Promise<number> {
   for (const h of holders) {
     await withCreditDebitAttribution(attribution, () =>
@@ -119,7 +117,7 @@ async function warmGroup(
         sandboxGroupId: ids.groupId,
         kind: h.kind,
         holderId: h.holderId,
-        backend,
+        backend: "modal",
         ...(warmBilling ? { warmBilling } : {}),
         leaseTtlMs: 90_000,
       }),
@@ -541,45 +539,92 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     );
   }, 60_000);
 
-  test("an organization's large compute boxes are counted across its workspaces", async () => {
+  test("a large box is admitted only below its organization's cap, counted across workspaces from the moment it starts", async () => {
     if (!available) return;
+    await grantOrganizationCounts();
     const first = await freshWorkspace();
-    const [second] = await admin<{ id: string }[]>`
-      insert into workspaces (account_id, name) values (${first.accountId}, 'ws2') returning id`;
-    await admin`insert into workspace_inference_controls (workspace_id, account_id)
-      values (${second!.id}, ${first.accountId})`;
-    const large = { size: "large" as const, warmRateFactor: 2 };
+    const second = await workspaceOf(first.accountId);
     const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
-    expect(await countOrganizationLargeComputeBoxes(db, { accountId: first.accountId })).toBe(0);
-    await warmGroup(first, [{ kind: "turn", holderId: "t1" }], usage, undefined, large, "compute");
-    await warmGroup(
-      { ...first, workspaceId: second!.id, groupId: crypto.randomUUID() },
-      [{ kind: "turn", holderId: "t2" }],
-      usage,
-      undefined,
-      large,
-      "compute",
+    const acquire = (
+      ids: { accountId: string; workspaceId: string },
+      sandboxGroupId: string,
+      maxPerOrganization = 2,
+      backend = "compute",
+      kind: "turn" | "viewer" | "direct" = "turn",
+    ) =>
+      acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        ...ids,
+        sandboxGroupId,
+        kind,
+        holderId: crypto.randomUUID(),
+        backend,
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        sandboxSize: { size: "large", maxPerOrganization },
+      });
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const commit = (
+      ids: { accountId: string; workspaceId: string },
+      sandboxGroupId: string,
+      size: "standard" | "large",
+    ) =>
+      commitWarmingToWarm(db, {
+        ...ids,
+        sandboxGroupId,
+        expectedEpoch: 0,
+        instanceId: `box-${sandboxGroupId}`,
+        sandboxSize: { size, warmRateFactor: size === "large" ? 2 : 1 },
+        leaseTtlMs: 90_000,
+      });
+
+    // Two boxes still starting, in two workspaces, fill a cap of two: the
+    // third is admitted standard, not refused.
+    const groupA = crypto.randomUUID();
+    const groupB = crypto.randomUUID();
+    expect(sizeOf(await acquire(first, groupA))).toBe("large");
+    expect(sizeOf(await acquire(second, groupB))).toBe("large");
+    const [admitted] = await admin<{ size: string | null }[]>`
+      select resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' as size from sandbox_leases
+      where workspace_id = ${first.workspaceId} and sandbox_group_id = ${groupA}`;
+    expect(admitted!.size).toBe("large");
+    // Viewer and terminal admissions go through the same cap.
+    expect(sizeOf(await acquire(first, crypto.randomUUID(), 2, "compute", "viewer"))).toBe(
+      "standard",
     );
-    // Standard boxes and other backends are not counted.
-    await warmGroup(
-      { ...first, groupId: crypto.randomUUID() },
-      [{ kind: "turn", holderId: "t3" }],
-      usage,
-      undefined,
-      { size: "standard", warmRateFactor: 1 },
-      "compute",
+    expect(sizeOf(await acquire(first, crypto.randomUUID(), 2, "compute", "direct"))).toBe(
+      "standard",
     );
-    await warmGroup(
-      { ...first, groupId: crypto.randomUUID() },
-      [{ kind: "turn", holderId: "t4" }],
-      usage,
-      undefined,
-      large,
-    );
-    expect(await countOrganizationLargeComputeBoxes(db, { accountId: first.accountId })).toBe(2);
-    // Another organization's boxes are its own.
+
+    // A box established standard (the control could not place the large one)
+    // stops counting; one established large keeps counting.
+    await commit(first, groupA, "standard");
+    await commit(second, groupB, "large");
+    expect(sizeOf(await acquire(first, crypto.randomUUID()))).toBe("large");
+    expect(sizeOf(await acquire(first, crypto.randomUUID()))).toBe("standard");
+
+    // A cap of 0, and another backend, never admit a large box; another
+    // organization has its own count.
+    expect(sizeOf(await acquire(first, crypto.randomUUID(), 0))).toBe("standard");
+    expect(sizeOf(await acquire(first, crypto.randomUUID(), 9, "modal"))).toBe("standard");
     const other = await freshWorkspace();
-    expect(await countOrganizationLargeComputeBoxes(db, { accountId: other.accountId })).toBe(0);
+    expect(sizeOf(await acquire(other, other.groupId))).toBe("large");
+
+    // A count that cannot be read admits the standard size, and the admission
+    // itself still succeeds.
+    await admin.unsafe(
+      "revoke execute on function opengeni_private.organization_warm_sandbox_counts_v1(uuid, text, uuid) from opengeni_app",
+    );
+    try {
+      const fresh = await freshWorkspace();
+      const unread = await acquire(fresh, fresh.groupId, 9);
+      expect(unread.role).toBe("spawner");
+      expect(sizeOf(unread)).toBe("standard");
+      expect(await readLiveness(fresh.workspaceId, fresh.groupId)).toBe("warming");
+    } finally {
+      await grantOrganizationCounts();
+    }
   }, 60_000);
 
   test("pricing a warm-billing snapshot for its box size is idempotent and reversible", () => {

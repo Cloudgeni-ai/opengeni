@@ -52674,6 +52674,12 @@ interface AcquireLeaseAdmissionInput {
    * interaction, when the client reports it (see
    * normalizeViewerInteractionAgeMs). Recorded on the holder. */
   viewerInteractionAgeMs?: number | null;
+  /** A session that asked for the large compute size, where it is offered
+   * (largeSandboxAdmission). A new compute box is admitted large only while
+   * the organization runs fewer large boxes than `maxPerOrganization`,
+   * counted under the organization lock; otherwise, or when the count cannot
+   * be read, it is admitted at the standard size. Never refuses. */
+  sandboxSize?: { size: "large"; maxPerOrganization: number };
 }
 
 export type AcquireLeaseResult =
@@ -52693,6 +52699,8 @@ export type AcquireLeaseResult =
       createAdmission: SandboxCreateAdmission;
       sandboxPlanTier?: string;
       sandboxPaidHistory?: true;
+      /** Set when the new box was admitted at the large size. */
+      sandboxSize?: "large";
     }
   // Box live or being built by someone else: attach (and, for warming, wait).
   | { role: "attached"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
@@ -54145,6 +54153,9 @@ type SandboxWarmBillingSnapshot = {
   sizeRecorded?: true;
   /** Set once a chat that asked for a large box was told its box is standard. */
   sizeFallbackNoted?: true;
+  /** Set when the admission granted a new box the large size, so the
+   * organization's large-box count includes it while it starts (1953). */
+  sizeAdmitted?: "large";
 };
 
 /** How big a box a spawner established, for its warm-billing snapshot. */
@@ -54233,40 +54244,40 @@ export async function claimSandboxSizeFallbackNote(
   );
 }
 
-/** How many large compute boxes `accountId`'s workspaces run: warm or
- * warming leases whose box was established large, leaving out sleeping boxes
- * no turn holds (they run nothing, as the running-box limits count). Leases
- * are workspace-scoped, so each workspace is read in its own context. */
-export async function countOrganizationLargeComputeBoxes(
-  db: Database,
-  input: { accountId: string },
-): Promise<number> {
-  const workspaces = await withAccountRls(db, input.accountId, async (tx) =>
-    rawRows<{ id: string }>(
-      tx,
-      sql`select id from workspaces where account_id = ${input.accountId}::uuid order by id`,
-    ),
-  );
-  let total = 0;
-  for (const workspace of workspaces) {
-    total += await withRlsContext(
-      db,
-      { accountId: input.accountId, workspaceId: workspace.id },
-      async (scopedDb) => {
-        const [row] = await rawRows<{ boxes: string | number }>(
-          scopedDb as unknown as Database,
-          sql`select count(*) as boxes from sandbox_leases lease
-            where lease.workspace_id = ${workspace.id}
-              and lease.backend = 'compute'
-              and lease.liveness in ('warming', 'warm')
-              and lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
-              and not (lease.compute_asleep_since is not null and lease.turn_holders = 0)`,
-        );
-        return Number(row?.boxes ?? 0);
-      },
-    );
+/** Whether a new compute box asked for at the large size is admitted large:
+ * only while the organization runs fewer large boxes than its cap. The count
+ * is taken under the organization lock every running-box limit takes, from
+ * the organization-wide count definer (1953), which counts a box admitted
+ * large while it starts and by its recorded size once established. A read
+ * that fails (for example before 1953 is applied) admits the standard size,
+ * in a savepoint so the admission itself goes on. */
+async function admitLargeSandbox(
+  tx: Database,
+  input: {
+    request: AcquireLeaseAdmissionInput["sandboxSize"];
+    accountId: string;
+    leaseId: string;
+    onFallback: SandboxComputeStandingFallback | undefined;
+  },
+): Promise<boolean> {
+  const { request } = input;
+  if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
+  await lockOrganizationSandboxLimit(tx, input.accountId);
+  try {
+    const running = await tx.transaction(async (savepoint) => {
+      const [row] = await rawRows<{ large_boxes: number }>(
+        savepoint as unknown as Database,
+        sql`select large_boxes
+          from opengeni_private.organization_warm_sandbox_counts_v1(
+            ${input.accountId}::uuid, null::text, ${input.leaseId}::uuid)`,
+      );
+      return Number(row?.large_boxes ?? Number.POSITIVE_INFINITY);
+    });
+    return running < request.maxPerOrganization;
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+    return false;
   }
-  return total;
 }
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
@@ -56328,6 +56339,16 @@ async function acquireLeaseOnce(
           // A new box counts against the running-box limits (admitRunningBox).
           const capacity = await admitRunningBox();
           if (capacity !== null) return capacity;
+          // A large request is admitted large only below its organization's
+          // cap, counted with every other running-box limit (1953); the box is
+          // marked large from here so the next admission counts it while it
+          // starts. Otherwise it is admitted standard, never refused.
+          const admittedLarge = await admitLargeSandbox(tx, {
+            request: backend === "compute" ? input.sandboxSize : undefined,
+            accountId,
+            leaseId: row.id,
+            onFallback: input.onComputeStandingFallback,
+          });
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
           const casRows = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
@@ -56343,6 +56364,7 @@ async function acquireLeaseOnce(
                 accountId,
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
+                ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
               })}::jsonb),`
                 : sql``
             }
@@ -56365,6 +56387,7 @@ async function acquireLeaseOnce(
             role,
             ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
             ...(planStanding?.paidHistory ? { sandboxPaidHistory: true } : {}),
+            ...(role === "spawner" && admittedLarge ? { sandboxSize: "large" as const } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:

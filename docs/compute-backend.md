@@ -468,7 +468,9 @@ large one and pay for it.
 
 - **Offered.** Only where `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` is set, and only
   for compute. The `session_create` tool advertises `sandboxSize` only then.
-  Boot refuses a large size that is not bigger than the standard one. A Free
+  An invalid large size (not bigger than the standard one, or a request above
+  its own ceiling) is not offered and is logged as a warning; the deployment
+  and every standard box are unaffected. A Free
   or unpaid organization's sessions are created standard (its receipt says
   the plan is why), and its boxes are always standard.
 - **Shape.** `OPENGENI_COMPUTE_LARGE_VCPUS` and `..._LARGE_DISK_MIB` unset keep
@@ -477,10 +479,13 @@ large one and pay for it.
   memory and processor ratios, so a large box books on its host what it uses
   (4 GiB of 8 standard becomes 8 GiB of 16 large).
 - **Cap.** `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3; 0 for
-  none) bounds how many large boxes one organization runs at once (warm or
-  warming, leaving out sleeping boxes no turn holds), so one organization
-  cannot fill the fleet. A new box past it is standard. The cap is soft: two
-  boxes created at the same moment may both pass it.
+  none) bounds how many large boxes one organization runs at once, so one
+  organization cannot fill the fleet. The cap is exact: a new box's admission
+  counts the organization's large boxes (starting, warm or draining, leaving
+  out sleeping boxes no turn holds) under the same organization lock as the
+  running-box limits, for turns and for opening a desktop, terminal or file
+  editor alike. A box past the cap, or one whose count cannot be read, is
+  made at the standard size.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
@@ -490,9 +495,10 @@ large one and pay for it.
   standard size, never while it works on a Connected Machine. Because
   sandboxes are created lazily, a chat whose sandbox fell back during a turn
   is told on its next turn.
-- **Starts cold.** A large box is always a box of its own: a child that asks
-  for one does not share its creator's files, running programs or warm
-  caches, and its first command waits for it to boot.
+- **Starts cold.** A child that asks for the large size while its creator's
+  sandbox is standard gets a box of its own: it does not share its creator's
+  files, running programs or warm caches, and its first command waits for it
+  to boot. A child of a large sandbox shares it as usual.
 - **Shared sandboxes.** A size belongs to a sandbox for its whole life, and
   every session sharing one carries its size (`sessions.sandbox_size`, null for
   standard). A child that omits `sandbox` shares its creator's sandbox and its
@@ -510,7 +516,8 @@ large one and pay for it.
   standard-box seconds (`initiator_context` carries `sandboxSize`,
   `boxFactor` and the `wallSeconds` they were weighted from). Every limit and
   report that sums them (the daily box-time budgets, the card-trial budget,
-  the workspace monthly warm cap and Insights compute hours) therefore weighs
+  the workspace monthly warm cap and Insights warm time, shown in
+  standard-sandbox hours) therefore weighs
   a large box by its factor. The running-box limits count boxes, so a large
   box counts once there; the cap above bounds how many of them are large. A
   large request that fell back is metered and billed as standard. Nothing
@@ -519,7 +526,9 @@ large one and pay for it.
   shape; when no host has room for it, the wake waits or fails like any wake
   at capacity, without falling back to standard.
 - **Rollout.** The column is nullable and additive (migration 1952, which also
-  lets agent-created children carry it), and every part tolerates the others
+  lets agent-created children carry it); migration 1953 adds the large count
+  to the organization-wide count definer, which the previous release reads
+  unchanged. Every part tolerates the others
   being older: an older API stores no size, an older worker or API creates
   standard sandboxes and leaves the warm price as admitted, and the control
   service already accepts any shape within its limits. Set the large settings

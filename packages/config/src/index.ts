@@ -15067,15 +15067,93 @@ export type ComputeSandboxShape = {
 
 /** Whether a session on `backend` asking for `size` can have it here. Only
  * compute has a large shape, and only once OPENGENI_COMPUTE_LARGE_MEMORY_MIB
- * is set. */
+ * is set to a valid large size (computeLargeSizeConfigured). */
 export function sandboxSizeOffered(
-  settings: Pick<Settings, "computeLargeMemoryMib">,
+  settings: LargeShapeSettings,
   backend: string,
   size: Settings["sandboxSize"],
 ): boolean {
-  return (
-    size === "standard" || (backend === "compute" && settings.computeLargeMemoryMib !== undefined)
-  );
+  return size === "standard" || (backend === "compute" && computeLargeSizeConfigured(settings));
+}
+
+/** The acquireLease request for a session's box: `sandboxSize` is present
+ * only when the session asked for the large size and it is offered for its
+ * backend. The admission counts the organization's large boxes under its
+ * organization lock and admits a new box large only below
+ * OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION. */
+export function largeSandboxRequest(
+  settings: LargeShapeSettings & Pick<Settings, "computeLargeMaxPerOrganization">,
+  session: { sandboxBackend: string; sandboxSize?: Settings["sandboxSize"] | null | undefined },
+): { sandboxSize?: { size: "large"; maxPerOrganization: number } } {
+  return session.sandboxSize === "large" &&
+    sandboxSizeOffered(settings, session.sandboxBackend, "large")
+    ? {
+        sandboxSize: { size: "large", maxPerOrganization: settings.computeLargeMaxPerOrganization },
+      }
+    : {};
+}
+
+type LargeShapeSettings = Pick<
+  Settings,
+  | "computeVcpus"
+  | "computeMemoryMib"
+  | "computeLargeVcpus"
+  | "computeLargeMemoryMib"
+  | "computeLargeMemoryRequestMib"
+  | "computeLargeCpuRequestMillis"
+>;
+
+/** Problems with the configured large size, as human-readable text; empty
+ * when it is valid or not configured. A large size with problems is not
+ * offered (computeLargeSizeConfigured): it never stops the deployment. */
+export function computeLargeSizeIssues(settings: LargeShapeSettings): string[] {
+  const issues: string[] = [];
+  if (settings.computeLargeMemoryMib === undefined) return issues;
+  const largeVcpus = settings.computeLargeVcpus ?? settings.computeVcpus;
+  if (
+    settings.computeLargeMemoryRequestMib !== undefined &&
+    settings.computeLargeMemoryRequestMib > settings.computeLargeMemoryMib
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed OPENGENI_COMPUTE_LARGE_MEMORY_MIB",
+    );
+  }
+  if (
+    settings.computeLargeCpuRequestMillis !== undefined &&
+    settings.computeLargeCpuRequestMillis > largeVcpus * 1000
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_LARGE_VCPUS * 1000",
+    );
+  }
+  if (
+    settings.computeLargeMemoryMib < settings.computeMemoryMib ||
+    largeVcpus < settings.computeVcpus ||
+    (settings.computeLargeMemoryMib === settings.computeMemoryMib &&
+      largeVcpus === settings.computeVcpus)
+  ) {
+    issues.push(
+      "the large size (OPENGENI_COMPUTE_LARGE_MEMORY_MIB, OPENGENI_COMPUTE_LARGE_VCPUS) must be bigger than the standard one",
+    );
+  }
+  return issues;
+}
+
+let reportedComputeLargeSizeIssues: string | null = null;
+
+/** Whether the large compute size is configured and valid. An invalid one is
+ * not offered, and its problems are logged once per value; the deployment and
+ * every standard box are unaffected. */
+export function computeLargeSizeConfigured(settings: LargeShapeSettings): boolean {
+  if (settings.computeLargeMemoryMib === undefined) return false;
+  const issues = computeLargeSizeIssues(settings);
+  if (issues.length === 0) return true;
+  const key = issues.join("; ");
+  if (reportedComputeLargeSizeIssues !== key) {
+    reportedComputeLargeSizeIssues = key;
+    console.warn("[opengeni] the large compute sandbox size is not offered", { issues });
+  }
+  return false;
 }
 
 /** The compute shape for `size` (default: the settings' own). The large shape
@@ -15090,7 +15168,7 @@ export function computeSandboxShape(
 ): ComputeSandboxShape {
   const large =
     size === "large" &&
-    settings.computeLargeMemoryMib !== undefined &&
+    computeLargeSizeConfigured(settings) &&
     settings.sandboxResourceClass !== "unpaid";
   const vcpus = large
     ? (settings.computeLargeVcpus ?? settings.computeVcpus)
@@ -16385,6 +16463,8 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       throw new Error(`OPENGENI_SANDBOX_BACKEND=compute: ${issues.join("; ")}`);
     }
   }
+  // An invalid large size is logged here and not offered; never a boot failure.
+  computeLargeSizeConfigured(settings);
   if (settings.sandboxBackend === "opensandbox") {
     if (!/@sha256:[0-9a-f]{64}$/i.test(settings.openSandboxImage ?? "")) {
       throw new Error(
@@ -16875,35 +16955,6 @@ export function computeSettingsIssues(settings: Settings): string[] {
   ) {
     issues.push(
       "OPENGENI_COMPUTE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_VCPUS * 1000",
-    );
-  }
-  if (
-    settings.computeLargeMemoryMib !== undefined &&
-    settings.computeLargeMemoryRequestMib !== undefined &&
-    settings.computeLargeMemoryRequestMib > settings.computeLargeMemoryMib
-  ) {
-    issues.push(
-      "OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed OPENGENI_COMPUTE_LARGE_MEMORY_MIB",
-    );
-  }
-  if (
-    settings.computeLargeCpuRequestMillis !== undefined &&
-    settings.computeLargeCpuRequestMillis >
-      (settings.computeLargeVcpus ?? settings.computeVcpus) * 1000
-  ) {
-    issues.push(
-      "OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_LARGE_VCPUS * 1000",
-    );
-  }
-  if (
-    settings.computeLargeMemoryMib !== undefined &&
-    (settings.computeLargeMemoryMib < settings.computeMemoryMib ||
-      (settings.computeLargeVcpus ?? settings.computeVcpus) < settings.computeVcpus ||
-      (settings.computeLargeMemoryMib === settings.computeMemoryMib &&
-        (settings.computeLargeVcpus ?? settings.computeVcpus) === settings.computeVcpus))
-  ) {
-    issues.push(
-      "the large size (OPENGENI_COMPUTE_LARGE_MEMORY_MIB, OPENGENI_COMPUTE_LARGE_VCPUS) must be bigger than the standard one",
     );
   }
   return issues;

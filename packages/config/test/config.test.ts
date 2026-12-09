@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   McpServerConnectionRef as ContractMcpServerConnectionRef,
   SandboxBackend,
@@ -49,6 +49,8 @@ import {
   computeSettingsIssues,
   computeSandboxShape,
   computeSandboxFallbackShape,
+  computeLargeSizeIssues,
+  largeSandboxRequest,
   sandboxSizeOffered,
   sandboxShapeWarmRateFactor,
   sandboxSizeWarmRateFactor,
@@ -3537,17 +3539,20 @@ describe("backend-gated sandbox required-credential validation", () => {
     ).toBe(4);
     expect(settingsForSandboxSize(offered, "standard")).toBe(offered);
 
-    // A large memory request is capped at the large memory, and is checked.
-    expect(() =>
-      withEnv(
-        {
-          ...ready,
-          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
-          OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB: "32768",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed");
+    // A large memory request above the large memory is a problem with the
+    // large size alone: it is not offered, and the deployment still boots.
+    const overRequest = withEnv(
+      {
+        ...ready,
+        OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+        OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB: "32768",
+      },
+      () => getSettings(),
+    );
+    expect(computeLargeSizeIssues(overRequest)).toEqual([
+      "OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed OPENGENI_COMPUTE_LARGE_MEMORY_MIB",
+    ]);
+    expect(sandboxSizeOffered(overRequest, "compute", "large")).toBe(false);
   });
 
   test("a large box books what it uses, falls back with its disk, and is priced from its own shape", () => {
@@ -3612,16 +3617,48 @@ describe("backend-gated sandbox required-credential validation", () => {
     expect(sandboxShapeWarmRateFactor(off, { vcpus: 8, memoryMib: 16_384 })).toBe(2);
     expect(sandboxShapeWarmRateFactor(off, { vcpus: 4, memoryMib: 8192 })).toBe(1);
 
-    // A large size that is not bigger than the standard one is refused at boot.
-    for (const large of [
-      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "8192" },
-      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "4096", OPENGENI_COMPUTE_LARGE_VCPUS: "8" },
-      { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384", OPENGENI_COMPUTE_LARGE_VCPUS: "2" },
-    ]) {
-      expect(() => withEnv({ ...ready, ...large }, () => getSettings())).toThrow(
-        "must be bigger than the standard one",
-      );
+    const large_ = { sandboxBackend: "compute", sandboxSize: "large" as const };
+    // A large size that is not bigger than the standard one is not offered and
+    // is logged; the deployment boots, compute stays ready and every box is
+    // standard. Raising the standard size to the large one is the same case.
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      for (const large of [
+        { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "8192" },
+        { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "4096", OPENGENI_COMPUTE_LARGE_VCPUS: "8" },
+        { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384", OPENGENI_COMPUTE_LARGE_VCPUS: "2" },
+        {
+          OPENGENI_COMPUTE_MEMORY_MIB: "16384",
+          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+        },
+        {
+          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+          OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS: "64000",
+        },
+      ]) {
+        const settings = withEnv({ ...ready, ...large }, () => getSettings());
+        expect(computeSettingsIssues(settings)).toEqual([]);
+        expect(computeLargeSizeIssues(settings).length).toBe(1);
+        expect(sandboxSizeOffered(settings, "compute", "large")).toBe(false);
+        expect(largeSandboxRequest(settings, large_)).toEqual({});
+        expect(computeSandboxShape(settings, "large").size).toBe("standard");
+        expect(sandboxSizeWarmRateFactor(settings)).toBe(1);
+      }
+      expect(
+        warn.mock.calls.some((call) =>
+          String(call[0]).includes("large compute sandbox size is not offered"),
+        ),
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
     }
+    expect(largeSandboxRequest(memoryOnly, large_)).toEqual({
+      sandboxSize: { size: "large", maxPerOrganization: 3 },
+    });
+    expect(
+      largeSandboxRequest(memoryOnly, { sandboxBackend: "compute", sandboxSize: null }),
+    ).toEqual({});
+    expect(largeSandboxRequest(memoryOnly, { ...large_, sandboxBackend: "modal" })).toEqual({});
   });
 
   test("SANDBOX_REQUIRED_ENV + requiredSandboxEnvForBackend agree", () => {

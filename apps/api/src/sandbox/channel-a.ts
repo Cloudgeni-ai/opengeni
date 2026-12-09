@@ -24,6 +24,7 @@ import {
   sandboxLifecycleTransitionWaitMs,
   settingsForSandboxPlanTier,
   settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
@@ -1109,6 +1110,9 @@ async function withChannelAOperation<T>(
       actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
       onComputeStandingFallback: sandboxComputeStandingFallbackObserver(services.observability),
       ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+      // A new box is large only where offered and below the organization's
+      // large-box cap, decided under the organization lock.
+      ...largeSandboxRequest(settings, session),
     });
     // Close the commit/abort race before any provider handle is established.
     // The catch below drops an exact holder committed just before disconnect.
@@ -1314,12 +1318,13 @@ async function withChannelAOperation<T>(
         const result = await establishApiSandboxSpawner({
           db,
           // A Free or unpaid organization's box gets the unpaid ceilings; a
-          // session that asked for the large size gets it where offered.
+          // session that asked for the large size gets it when its admission
+          // granted it (offered, and below the organization's large-box cap).
           settings: settingsForSandboxSize(
             settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
               paidHistory: acquired.sandboxPaidHistory,
             }),
-            session.sandboxSize,
+            acquired.sandboxSize,
           ),
           accountId,
           workspaceId,
