@@ -276,25 +276,40 @@ describe("product lifecycle fact backfill (real PostgreSQL)", () => {
       ) is not null as present`;
     expect(writer?.present).toBe(false);
 
-    // A runtime role attaching the owner's trigger functions to temporary
-    // tables named like real sources captures nothing.
-    await appSql.begin(async (tx) => {
-      await tx`create temp table credit_ledger_entries (
-        id uuid, account_id uuid, workspace_id uuid, type text, source_type text,
-        source_id text, amount_micros bigint) on commit drop`;
-      await tx`create temp table user_activity_presence (
-        subject_id text, active_day date) on commit drop`;
-      await tx`create trigger forged_fact after insert on pg_temp.credit_ledger_entries
-        for each row execute function opengeni_private.capture_product_lifecycle_fact()`;
-      await tx`create trigger forged_observation after insert on pg_temp.credit_ledger_entries
-        for each row execute function opengeni_private.observe_credit_grant()`;
-      await tx`create trigger forged_presence after insert on pg_temp.user_activity_presence
-        for each row execute function opengeni_private.capture_product_lifecycle_fact()`;
-      await tx`insert into pg_temp.credit_ledger_entries values (
-        ${crypto.randomUUID()}, ${crypto.randomUUID()}, null, 'grant', 'promotion',
-        'forged', 1000)`;
-      await tx`insert into pg_temp.user_activity_presence values (${forgedSubject}, current_date)`;
-    });
+    // A runtime role cannot attach the owner's trigger functions to temporary
+    // tables named like real sources (1946), and with a stray EXECUTE grant
+    // they refuse to run for its table, so either way it captures nothing.
+    for (const name of ["capture_product_lifecycle_fact", "observe_credit_grant"]) {
+      await expect(
+        appSql.begin(async (tx) => {
+          await tx`create temp table credit_ledger_entries (id uuid) on commit drop`;
+          await tx.unsafe(`create trigger forged after insert on pg_temp.credit_ledger_entries
+            for each row execute function opengeni_private.${name}()`);
+        }),
+      ).rejects.toMatchObject({ code: "42501" });
+    }
+    await expect(
+      owned.admin.begin(async (tx) => {
+        await tx`grant execute on function opengeni_private.capture_product_lifecycle_fact() to opengeni_app`;
+        await tx`grant execute on function opengeni_private.observe_credit_grant() to opengeni_app`;
+        await tx`set local role opengeni_app`;
+        await tx`create temp table credit_ledger_entries (
+          id uuid, account_id uuid, workspace_id uuid, type text, source_type text,
+          source_id text, amount_micros bigint) on commit drop`;
+        await tx`create temp table user_activity_presence (
+          subject_id text, active_day date) on commit drop`;
+        await tx`create trigger forged_fact after insert on pg_temp.credit_ledger_entries
+          for each row execute function opengeni_private.capture_product_lifecycle_fact()`;
+        await tx`create trigger forged_observation after insert on pg_temp.credit_ledger_entries
+          for each row execute function opengeni_private.observe_credit_grant()`;
+        await tx`create trigger forged_presence after insert on pg_temp.user_activity_presence
+          for each row execute function opengeni_private.capture_product_lifecycle_fact()`;
+        await tx`insert into pg_temp.credit_ledger_entries values (
+          ${crypto.randomUUID()}, ${crypto.randomUUID()}, null, 'grant', 'promotion',
+          'forged', 1000)`;
+        await tx`insert into pg_temp.user_activity_presence values (${forgedSubject}, current_date)`;
+      }),
+    ).rejects.toMatchObject({ code: "42501" });
     const forgedFacts = await owned.admin`
       select 1 from host_export_outbox
       where export_kind = 'lifecycle_fact'
