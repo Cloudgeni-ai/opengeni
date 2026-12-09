@@ -122,13 +122,10 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
     return v.wake + v.approval + v.capacity;
   };
   const persistedQuiescenceProofs = new Set<string>();
-  // The handler's scope check, applied when the loop reads the durable proof.
-  const validProofs = () =>
-    host.pendingProofs().filter((proof) => {
-      const key = proofKey(proof);
-      return !persistedQuiescenceProofs.has(key);
-    });
-  const pendingProofCount = () => validProofs().length;
+  // Every proof in the row counts until the loop removes it, including one
+  // delivered again after this loop persisted it: the row must empty before
+  // the session can close (a deleted session's close requires it).
+  const pendingProofCount = () => host.pendingProofs().length;
   let unclaimedAttemptFailures = 0;
   // Set when this claim resumed a parked loop at its durable deadline.
   let timerResumeAtMs = host.resumedByTimerAtMs;
@@ -136,10 +133,14 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
 
   async function persistPendingQuiescenceProofs(): Promise<void> {
     for (;;) {
-      const proof = validProofs()[0];
+      const proof = host.pendingProofs()[0];
       if (!proof) return;
       const key = proofKey(proof);
+      // A duplicate of a proof this loop already persisted is dropped, as the
+      // Temporal signal handler drops it; the handler's scope check is applied
+      // here, when the loop reads the durable proof.
       if (
+        !persistedQuiescenceProofs.has(key) &&
         isSessionAttemptQuiescenceProof(proof) &&
         proof.accountId === input.accountId &&
         proof.workspaceId === input.workspaceId &&

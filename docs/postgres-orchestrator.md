@@ -136,7 +136,9 @@ Temporal workflow file is unchanged in behaviour.
 - **Signals.** `userMessage` and `queueChanged` bump `wake_seq`,
   `sessionControl` bumps `interruption_seq`, `approvalDecision`
   `approval_seq`, `codexCapacityChanged` `capacity_seq`, and
-  `sessionAttemptQuiesced` appends a durable proof. Each also sets
+  `sessionAttemptQuiesced` appends a durable proof (the loop persists each
+  proof once and removes it from the row; a duplicate delivered later is
+  removed unpersisted, as the Temporal handler drops it). Each also sets
   `next_wake_at = now()` (signal-with-start). A signal without start reaches
   only an open loop, as a Temporal signal fails on a closed workflow.
 - **Hints.** Signal and dispatch changes commit plain; their hints (session
