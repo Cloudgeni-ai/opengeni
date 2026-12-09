@@ -471,7 +471,7 @@ test("its triggers can't be read: Turn on stays off so it can't add a second one
   });
   const { container, root } = await render();
   expect(turnOnButton(container).disabled).toBe(true);
-  expect(container.textContent).toContain("Couldn't check its triggers.");
+  expect(container.textContent).toContain("Couldn't check its automations.");
   root.unmount();
 });
 

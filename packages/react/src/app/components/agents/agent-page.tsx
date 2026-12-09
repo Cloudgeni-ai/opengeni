@@ -391,7 +391,7 @@ export function AgentReadinessSection({
   return (
     <Section
       title="Ready to work"
-      description={`${done} of ${required} required ready. Its triggers stay off until all are.`}
+      description={`${done} of ${required} required ready. Its automations stay off until all are.`}
       variant="group"
       className="py-8"
       data-agent-readiness=""

@@ -1,5 +1,5 @@
 /**
- * The inline "Add trigger" flow on an agent's page (docs/agents.md, Starts
+ * The inline "Add automation" flow on an agent's page (docs/agents.md, Starts
  * when): the kinds of trigger it offers, what each starts from, which source
  * it still needs, and the automation it saves as. A trigger is an ordinary
  * automation whose runs are new chats with the agent. Pure;
@@ -194,7 +194,7 @@ export function agentTriggerOffers(input: {
   const covered = new Set(
     fromTemplate.map((offer) => eventTypes(offer.suggestion)).filter((s) => s !== ""),
   );
-  // A schedule isn't offered to every agent: Add trigger's "On a schedule"
+  // A schedule isn't offered to every agent: Add automation's "On a schedule"
   // sets one up, with its time and repository.
   const common: AgentTriggerOffer[] = (
     input.fromTemplate
@@ -321,7 +321,7 @@ export function agentTriggerRepositoryEvents(
 }
 
 /**
- * The full form opened from Add trigger with repositories chosen: each GitHub
+ * The full form opened from Add automation with repositories chosen: each GitHub
  * trigger is narrowed to them when it comes onto a GitHub source (`seeded`
  * holds, by trigger key, the source each was narrowed on), so a trigger whose
  * source is picked later is narrowed too, and a condition the person removes

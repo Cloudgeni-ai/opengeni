@@ -154,7 +154,7 @@ function onFirst<T extends { status: string }>(tasks: readonly T[] | null): T[] 
 /**
  * When it works: each trigger as one readable sentence, whose access it runs
  * with and when it last ran, with a switch and remove for whoever may change
- * it; then a few suggestions still to set up, and Add trigger.
+ * it; then a few suggestions still to set up, and Add automation.
  */
 export function AgentWhenItWorks({
   agent,
@@ -177,7 +177,7 @@ export function AgentWhenItWorks({
   const [templateSettled, setTemplateSettled] = useState(!agent.templateKey);
   const [sources, setSources] = useState<{ id: string; name: string; kind: string }[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
-  // The light Add trigger dialog, blank or at one offer.
+  // The light Add automation dialog, blank or at one offer.
   const [adding, setAdding] = useState<{ offer?: AgentTriggerOffer } | null>(null);
   const viewer = {
     subjectId: accessContext.subjectId,
@@ -248,7 +248,7 @@ export function AgentWhenItWorks({
         : await client.pauseScheduledTask(workspaceId, task.id);
       setTasks((list) => list?.map((row) => (row.id === next.id ? next : row)) ?? null);
     } catch (error) {
-      toast.error("Couldn't change the trigger", {
+      toast.error("Couldn't change the automation", {
         description: agentTriggerOnError(error),
       });
     } finally {
@@ -261,7 +261,7 @@ export function AgentWhenItWorks({
       await client.deleteScheduledTask(workspaceId, task.id);
       setTasks((list) => list?.filter((row) => row.id !== task.id) ?? null);
     } catch (error) {
-      toast.error("Couldn't remove the trigger", {
+      toast.error("Couldn't remove the automation", {
         description: userErrorText(error),
       });
     } finally {
@@ -287,9 +287,9 @@ export function AgentWhenItWorks({
       }
       const task = outcome.task;
       setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
-      toast.success("Trigger added", { description: task.name });
+      toast.success("Automation added", { description: task.name });
     } catch (error) {
-      toast.error("Couldn't add the trigger", {
+      toast.error("Couldn't add the automation", {
         description: agentTriggerSaveError(
           error,
           agent.visibility === "private" ? "private" : "workspace",
@@ -331,7 +331,11 @@ export function AgentWhenItWorks({
         data-agent-when-it-works=""
         action={
           canAdd ? (
-            <IconButton label="Add trigger" onClick={() => setAdding({})} data-agent-add-trigger="">
+            <IconButton
+              label="Add automation"
+              onClick={() => setAdding({})}
+              data-agent-add-trigger=""
+            >
               <PlusIcon />
             </IconButton>
           ) : undefined
@@ -452,7 +456,7 @@ export function AgentWhenItWorks({
             onCreated={(task) => {
               setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
               setAdding(null);
-              toast.success("Trigger added", { description: task.name });
+              toast.success("Automation added", { description: task.name });
             }}
             onOpenFullForm={(start) => openFullForm(adding?.offer, start)}
             onAddSource={addSource}

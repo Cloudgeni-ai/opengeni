@@ -1894,7 +1894,7 @@ function AutomationNew() {
   );
 }
 
-/** Add trigger's note, chat choice and repositories from history state, when well formed. */
+/** Add automation's note, chat choice and repositories from history state, when well formed. */
 function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { note, chat, repositories } = value as {

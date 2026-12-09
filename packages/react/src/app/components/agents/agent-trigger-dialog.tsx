@@ -1,5 +1,5 @@
 /**
- * "Add trigger" on an agent's page (docs/agents.md, When it works): outcomes
+ * "Add automation" on an agent's page (docs/agents.md, When it works): outcomes
  * first (an issue gets a label, a pull request opens, on a schedule, someone
  * mentions it), each saved like a suggested trigger. Every run opens the
  * agent's repositories (its Repositories), so a schedule asks for none; a
@@ -538,7 +538,7 @@ function AgentTriggerDialogBody({
           : "Add a source"
     : awaitingSecret && pasted
       ? `Save ${pasted.secretName}`
-      : "Add trigger";
+      : "Add automation";
   const shownWebhook =
     webhook && pick?.kind === "source" && pick.sourceId === webhook.sourceId ? webhook : null;
   // The full form can start at a source the person has (not a stand-in).
@@ -602,7 +602,7 @@ function AgentTriggerDialogBody({
       open={open}
       onOpenChange={onOpenChange}
       size="lg"
-      title={suggestion ? suggestion.name : "Add trigger"}
+      title={suggestion ? suggestion.name : "Add automation"}
       description={`${agentTriggerChatWords(agent, chat)}. ${
         visibility === "private" ? "Only you see it." : "Visible to the workspace."
       }`}

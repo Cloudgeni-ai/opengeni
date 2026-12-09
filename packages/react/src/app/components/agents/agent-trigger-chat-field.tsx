@@ -21,7 +21,7 @@ type AgentChats =
 
 const MODES: { value: AgentTriggerChat["mode"]; label: string }[] = [
   { value: "new_session_per_run", label: "New chat each run" },
-  { value: "reusable_session", label: "One chat for this trigger" },
+  { value: "reusable_session", label: "One chat for this automation" },
   { value: "existing_session", label: "An existing chat" },
 ];
 

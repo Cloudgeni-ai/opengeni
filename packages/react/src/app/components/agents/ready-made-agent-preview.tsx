@@ -156,7 +156,7 @@ export function ReadyMadeAgentPreview({
         editAccess: "everyone",
       });
       toast.success(`Added ${agent.name}`, {
-        description: "Its triggers stay off until it's ready.",
+        description: "Its automations stay off until it's ready.",
       });
       onAdded(agent);
     } catch (caught) {
