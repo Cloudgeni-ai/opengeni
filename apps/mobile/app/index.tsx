@@ -10,7 +10,9 @@ import {
   BAR_MAX_FONT_SCALE,
   Button,
   ComposerPill,
+  composerRestingBottom,
   HEADING_MAX_FONT_SCALE,
+  KeyboardLiftColumn,
   ModelPickerSheet,
   fontStyle,
   ModelMark,
@@ -18,6 +20,7 @@ import {
   SectionLabel,
   SessionComposer,
   SessionRowList,
+  useNativeKeyboardFrame,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { Stack, router, useFocusEffect } from "expo-router";
@@ -32,6 +35,7 @@ import {
   View,
 } from "react-native";
 import * as Haptics from "expo-haptics";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, usePickAccount } from "@/account";
 import { useAgentCall } from "@/call";
 import {
@@ -59,7 +63,9 @@ import { isAiConsentRequired } from "@/ai-consent-gate";
 import { AccountMenuButton, WorkspaceSwitcherTitle } from "@/workspace-switcher";
 import { openOnWeb, webPaths } from "@/web-links";
 import { rememberPendingPrompt } from "@/pending-prompt";
-import { TabScreen } from "@/app-tab-bar";
+import { TabScreen, useKeyboardShown } from "@/app-tab-bar";
+import { contentBottomOffset } from "@/app-tabs";
+import { homeListBottomPadding, homeWelcomeVisible } from "@/home-layout";
 import { openSessionsDrawer } from "@/sessions-drawer";
 
 export default function HomeScreen() {
@@ -103,8 +109,11 @@ function Gate() {
   return <Home />;
 }
 
-/* The web home canvas at phone width: the question, the new-session composer
-   and the quiet Recent sessions list under it. The rail lives behind the menu. */
+/* Home: the person's chats (Pinned, then Recent) fill the screen and scroll,
+   and the new-chat composer sits at the bottom within thumb reach, just above
+   the tab bar, as the chat screen's composer does. With the keyboard up the
+   bar steps aside and the composer rides on the keyboard. The welcome line
+   is only for a workspace with no chats yet. The rail lives behind the menu. */
 function Home() {
   const t = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -118,6 +127,26 @@ function Home() {
     );
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
+  const insets = useSafeAreaInsets();
+  // The chat screen's keyboard handling: on iOS the column holding the list
+  // and the composer ends at the keyboard, frame by frame, so the composer
+  // sits right on it, swipe-to-dismiss included.
+  const keyboardFrame = useNativeKeyboardFrame();
+  const liftFrame = Platform.OS === "android" ? null : keyboardFrame;
+  const keyboardShown = useKeyboardShown();
+  // The tab bar under the column: covered by the keyboard on iOS, left out on
+  // Android while the keyboard is up.
+  const barOffset = contentBottomOffset({
+    android: Platform.OS === "android",
+    keyboardShown,
+    bottomInset: insets.bottom,
+  });
+  const restingBottom = composerRestingBottom({
+    floating: true,
+    ios: Platform.OS === "ios",
+    bottomInset: 0,
+  });
+  const [composerHeight, setComposerHeight] = useState(0);
   const {
     account,
     accounts,
@@ -135,6 +164,10 @@ function Home() {
   const [lists, setLists] = useState<SessionLists>(
     () => cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS,
   );
+  // Whether this workspace's chats are known (cached or loaded), so the
+  // welcome line shows only for a workspace that truly has none, and never
+  // flashes in before the list arrives.
+  const [listKnown, setListKnown] = useState(() => cachedLists(workspaceId).home !== undefined);
   // Only a pull shows the refresh spinner; focus refreshes are quiet so the
   // composer never jumps when you come back to this screen.
   const [pulling, setPulling] = useState(false);
@@ -153,6 +186,7 @@ function Home() {
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
       setLists(next);
+      setListKnown(true);
       setListError(null);
     } catch (caught) {
       setListError(caught instanceof Error ? caught.message : String(caught));
@@ -162,6 +196,7 @@ function Home() {
   // A workspace switch shows that workspace's last list at once.
   useEffect(() => {
     setLists(cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS);
+    setListKnown(cachedLists(workspaceId).home !== undefined);
     if (!workspaceId) return;
     // A chat open above this screen keeps its row here current, so coming back
     // shows the list already in order instead of reordering under a tap.
@@ -215,6 +250,10 @@ function Home() {
     [t, lists],
   );
   const togglePin = useSessionPinToggle({ client, workspaceId, setLists });
+  const chatCount = sections.pinned.length + sections.recent.length;
+  const hasChats = chatCount > 0;
+  // Home opens on the person's chats: the welcome line is for an empty workspace.
+  const welcome = homeWelcomeVisible({ listKnown, chatCount });
   useEffect(() => {
     if (workspaceId && (lists.pinned.length > 0 || lists.sessions.length > 0)) {
       rememberLists(workspaceId, { home: lists });
@@ -430,151 +469,171 @@ function Home() {
         }}
       />
       <TabScreen tab="chats">
-        <ScrollView
+        <KeyboardLiftColumn
+          frame={liftFrame}
+          restingBottom={restingBottom}
+          keyboardBottomOffset={barOffset}
           style={{ flex: 1, backgroundColor: c.bg }}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="interactive"
-          refreshControl={
-            <RefreshControl
-              refreshing={pulling}
-              onRefresh={() => {
-                setPulling(true);
-                void reload()
-                  .then(load)
-                  .finally(() => setPulling(false));
-              }}
-            />
-          }
-          contentContainerStyle={{
-            paddingHorizontal: 16,
-            paddingTop: 40,
-            paddingBottom: 48,
-          }}
         >
-          <Text
-            accessibilityRole="header"
-            maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
-            style={{
-              ...fontStyle(theme, 600),
-              fontSize: 24,
-              lineHeight: 32,
-              letterSpacing: -0.6,
-              color: c.fg,
-              textAlign: "center",
+          <ScrollView
+            style={{ flex: 1 }}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="interactive"
+            refreshControl={
+              <RefreshControl
+                refreshing={pulling}
+                onRefresh={() => {
+                  setPulling(true);
+                  void reload()
+                    .then(load)
+                    .finally(() => setPulling(false));
+                }}
+              />
+            }
+            contentContainerStyle={{
+              flexGrow: 1,
+              paddingHorizontal: 16,
+              paddingTop: 8,
+              // The list ends above the composer that floats over its bottom.
+              paddingBottom: homeListBottomPadding(composerHeight),
             }}
           >
-            What can I help with?
-          </Text>
-          <View style={{ marginTop: 28 }}>
-            <SessionComposer
-              value={draft}
-              onChangeText={setDraft}
-              onSend={() => void create()}
-              canSend={canCreate}
-              sending={creating}
-              placeholder="Ask anything, or describe what you need..."
-              voice={voice}
-              call={
-                workspaceId
-                  ? { onPress: () => void startCall(), busy: calling, disabled: creating }
-                  : undefined
-              }
-              onPasteImages={(files) => void attachments.addFiles(files)}
-              renderLeading={() => (
-                <ComposerPlusMenu
-                  onTakePhoto={
-                    attachments.takePhoto ? () => void attachments.takePhoto?.() : undefined
-                  }
-                  onPickImages={() => void attachments.pickImages()}
-                  onPickFiles={() => void attachments.pickDocuments()}
-                  options={options}
+            {welcome ? (
+              // An empty workspace: one calm line in the middle of the room
+              // above the composer.
+              <View style={{ flex: 1, justifyContent: "center", paddingBottom: 24 }}>
+                <Text
+                  accessibilityRole="header"
+                  maxFontSizeMultiplier={HEADING_MAX_FONT_SCALE}
+                  style={{
+                    ...fontStyle(theme, 600),
+                    fontSize: 24,
+                    lineHeight: 32,
+                    letterSpacing: -0.6,
+                    color: c.fg,
+                    textAlign: "center",
+                  }}
+                >
+                  What can I help with?
+                </Text>
+              </View>
+            ) : null}
+            {accessContext && workspaces.length === 0 && account ? (
+              <View style={{ marginTop: 16, alignItems: "center", gap: 12 }}>
+                <Text
+                  style={{
+                    ...fontStyle(theme),
+                    fontSize: 14,
+                    lineHeight: 20,
+                    color: c["fg-muted"],
+                    textAlign: "center",
+                  }}
+                >
+                  You aren't in a workspace yet. Create an organization on the web, then pull to
+                  refresh.
+                </Text>
+                <Button
+                  label="Open Opengeni on the web"
+                  icon="external-link"
+                  onPress={() => openOnWeb(account.baseUrl, webPaths.home())}
                 />
-              )}
-              header={
-                <>
-                  <NewSessionOptionChips options={options} />
-                  <AttachmentChips attachments={attachments} />
-                </>
-              }
-              inset={0}
-              liftWithKeyboard={false}
-              bottomInset={0}
-              options={
-                pill ? (
-                  <ComposerPill
-                    label={pill.name}
-                    detail={pill.effort}
-                    fast={latencyMode === "fast"}
-                    ultrafast={latencyMode === "ultrafast"}
-                    leading={<ModelMark model={model ?? ""} size={14} color={c.fg} />}
-                    onPress={() => {
-                      catalog.refresh();
-                      setPickerOpen(true);
-                    }}
-                  />
-                ) : null
-              }
-            />
-          </View>
-          {accessContext && workspaces.length === 0 && account ? (
-            <View style={{ marginTop: 16, alignItems: "center", gap: 12 }}>
-              <Text
-                style={{
-                  ...fontStyle(theme),
-                  fontSize: 14,
-                  lineHeight: 20,
-                  color: c["fg-muted"],
-                  textAlign: "center",
-                }}
-              >
-                You aren't in a workspace yet. Create an organization on the web, then pull to
-                refresh.
-              </Text>
-              <Button
-                label="Open Opengeni on the web"
-                icon="external-link"
-                onPress={() => openOnWeb(account.baseUrl, webPaths.home())}
+              </View>
+            ) : null}
+            {sections.pinned.length > 0 ? (
+              <View>
+                <SectionLabel>Pinned</SectionLabel>
+                <SessionRowList
+                  sessions={sections.pinned}
+                  models={models}
+                  avatarClient={client}
+                  onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
+                  onTogglePin={(session) => void togglePin(session)}
+                />
+              </View>
+            ) : null}
+            {sections.recent.length > 0 ? (
+              <View style={{ marginTop: sections.pinned.length > 0 ? 28 : 0 }}>
+                <SectionLabel>Recent</SectionLabel>
+                <SessionRowList
+                  sessions={sections.recent}
+                  models={models}
+                  avatarClient={client}
+                  onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
+                  onTogglePin={(session) => void togglePin(session)}
+                />
+              </View>
+            ) : null}
+            {hasChats ? <AllSessionsRow /> : null}
+          </ScrollView>
+          <SessionComposer
+            floating
+            // The column already clears the keyboard on iOS.
+            liftWithKeyboard={!liftFrame}
+            keyboardBottomOffset={barOffset}
+            bottomInset={0}
+            onHeightChange={(height) => setComposerHeight(Math.round(height))}
+            value={draft}
+            onChangeText={setDraft}
+            onSend={() => void create()}
+            canSend={canCreate}
+            sending={creating}
+            placeholder="Ask anything"
+            voice={voice}
+            call={
+              workspaceId
+                ? { onPress: () => void startCall(), busy: calling, disabled: creating }
+                : undefined
+            }
+            onPasteImages={(files) => void attachments.addFiles(files)}
+            renderLeading={() => (
+              <ComposerPlusMenu
+                onTakePhoto={
+                  attachments.takePhoto ? () => void attachments.takePhoto?.() : undefined
+                }
+                onPickImages={() => void attachments.pickImages()}
+                onPickFiles={() => void attachments.pickDocuments()}
+                options={options}
               />
-            </View>
-          ) : null}
-          {problem ? (
-            <Text
-              style={{
-                ...fontStyle(theme),
-                fontSize: 13,
-                color: c["status-failed"],
-                marginTop: 12,
-              }}
-            >
-              {problem}
-            </Text>
-          ) : null}
-          {sections.pinned.length > 0 ? (
-            <View style={{ marginTop: 48 }}>
-              <SectionLabel>Pinned</SectionLabel>
-              <SessionRowList
-                sessions={sections.pinned}
-                models={models}
-                avatarClient={client}
-                onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
-                onTogglePin={(session) => void togglePin(session)}
-              />
-            </View>
-          ) : null}
-          {sections.recent.length > 0 ? (
-            <View style={{ marginTop: sections.pinned.length > 0 ? 28 : 48 }}>
-              <SectionLabel>Recent</SectionLabel>
-              <SessionRowList
-                sessions={sections.recent}
-                models={models}
-                avatarClient={client}
-                onOpen={(sessionId) => router.push(`/session/${sessionId}`)}
-                onTogglePin={(session) => void togglePin(session)}
-              />
-            </View>
-          ) : null}
-          {sections.pinned.length + sections.recent.length > 0 ? <AllSessionsRow /> : null}
-        </ScrollView>
+            )}
+            // A refused Send or a failed list says why right above the composer.
+            above={
+              problem ? (
+                <Text
+                  style={{
+                    ...fontStyle(theme),
+                    fontSize: 13,
+                    lineHeight: 18,
+                    color: c["status-failed"],
+                    paddingHorizontal: 4,
+                  }}
+                >
+                  {problem}
+                </Text>
+              ) : null
+            }
+            header={
+              <>
+                <NewSessionOptionChips options={options} />
+                <AttachmentChips attachments={attachments} />
+              </>
+            }
+            options={
+              pill ? (
+                <ComposerPill
+                  label={pill.name}
+                  detail={pill.effort}
+                  fast={latencyMode === "fast"}
+                  ultrafast={latencyMode === "ultrafast"}
+                  leading={<ModelMark model={model ?? ""} size={14} color={c.fg} />}
+                  onPress={() => {
+                    catalog.refresh();
+                    setPickerOpen(true);
+                  }}
+                />
+              ) : null
+            }
+          />
+        </KeyboardLiftColumn>
       </TabScreen>
       <ModelPickerSheet
         open={pickerOpen}

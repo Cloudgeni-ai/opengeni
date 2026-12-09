@@ -3,13 +3,15 @@ import {
   fontStyle,
   Icon,
   nativeInboxAttentionCount,
+  useNativeKeyboardFrame,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useMemo, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   EDGE_SWIPE_WIDTH,
@@ -18,6 +20,8 @@ import {
   TAB_BAR_SIDE,
   tabBarBottomGap,
   tabBarHeight,
+  tabBarInLayout,
+  tabBarOpacity,
   tabBadge,
   tabNavigation,
   visibleAppTabs,
@@ -73,15 +77,50 @@ export function TabScreen({ tab, children }: { tab: AppTab; children: ReactNode 
 }
 
 /**
+ * Whether the keyboard is up. iOS hears it as it starts to rise (Will), Android
+ * once it is shown (Did, the only events it sends).
+ */
+export function useKeyboardShown(): boolean {
+  const [shown, setShown] = useState(() => Keyboard.isVisible());
+  useEffect(() => {
+    const ios = Platform.OS === "ios";
+    const show = Keyboard.addListener(ios ? "keyboardWillShow" : "keyboardDidShow", () =>
+      setShown(true),
+    );
+    const hide = Keyboard.addListener(ios ? "keyboardWillHide" : "keyboardDidHide", () =>
+      setShown(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  return shown;
+}
+
+/**
  * The bar: a solid rounded pill just above the home indicator, as in Claude,
  * on plain page background (the content ends above it, nothing shows behind
  * it), with the place in use filled. Meetings shows a red dot while a
  * recording runs; Inbox counts what waits on the person.
+ *
+ * While the keyboard is up the bar steps aside, so a composer can sit right on
+ * the keyboard. On iOS it keeps its room (the keyboard covers it, so nothing
+ * jumps) and fades as the keyboard rises over it, frame by frame, coming back
+ * as a swipe drags the keyboard away; it takes no taps meanwhile. Android
+ * leaves it out until the keyboard is gone.
  */
 export function AppTabBar({ current }: { current: AppTab }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const insets = useSafeAreaInsets();
+  const keyboardFrame = useNativeKeyboardFrame();
+  const keyboardShown = useKeyboardShown();
+  const barHeight = tabBarHeight(insets.bottom);
+  const stepAside = useAnimatedStyle(() => {
+    if (!keyboardFrame) return { opacity: keyboardShown ? 0 : 1 };
+    return { opacity: tabBarOpacity(keyboardFrame.height.value, barHeight) };
+  });
   const recording = isCapturing(useMeetingRecorder());
   const inbox = useAppInbox();
   const refreshInbox = inbox.refresh;
@@ -97,16 +136,21 @@ export function AppTabBar({ current }: { current: AppTab }) {
     inboxWaiting: badge !== null,
   });
   const android = Platform.OS === "android";
+  if (!tabBarInLayout({ android, keyboardShown })) return null;
   return (
-    <View
-      style={{
-        height: tabBarHeight(insets.bottom),
-        paddingTop: TAB_BAR_GAP,
-        paddingBottom: tabBarBottomGap(insets.bottom),
-        paddingHorizontal: TAB_BAR_SIDE,
-        backgroundColor: c.bg,
-        alignItems: "center",
-      }}
+    <Animated.View
+      pointerEvents={keyboardShown ? "none" : "auto"}
+      style={[
+        {
+          height: barHeight,
+          paddingTop: TAB_BAR_GAP,
+          paddingBottom: tabBarBottomGap(insets.bottom),
+          paddingHorizontal: TAB_BAR_SIDE,
+          backgroundColor: c.bg,
+          alignItems: "center",
+        },
+        stepAside,
+      ]}
     >
       <View
         accessibilityRole="tablist"
@@ -216,7 +260,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
           );
         })}
       </View>
-    </View>
+    </Animated.View>
   );
 }
 

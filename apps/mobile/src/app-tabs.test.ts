@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import {
   APP_TABS,
+  contentBottomOffset,
   tabBarBottomGap,
   tabBarHeight,
+  tabBarInLayout,
+  tabBarOpacity,
   tabBadge,
   tabNavigation,
   visibleAppTabs,
@@ -53,5 +56,30 @@ test("hidden entries leave the bar, except Chats, the place in use and what need
   expect(tabs(["artifacts"], { current: "artifacts" })).toEqual(APP_TABS.map((e) => e.tab));
   expect(tabs(["meetings", "inbox"], { recording: true, inboxWaiting: true })).toEqual(
     APP_TABS.map((e) => e.tab),
+  );
+});
+
+test("the bar fades out as the keyboard rises over it and is gone by half its height", () => {
+  const bar = tabBarHeight(34);
+  expect(tabBarOpacity(0, bar)).toBe(1);
+  expect(tabBarOpacity(bar / 4, bar)).toBeCloseTo(0.5);
+  expect(tabBarOpacity(bar / 2, bar)).toBe(0);
+  expect(tabBarOpacity(336, bar)).toBe(0);
+  // A hardware keyboard's short suggestion strip hides the bar entirely.
+  expect(tabBarOpacity(55, bar)).toBe(0);
+  // A negative height mid-animation leaves the bar as it was.
+  expect(tabBarOpacity(-4, bar)).toBe(1);
+});
+
+test("Android leaves the bar out while the keyboard is up; iOS keeps its room", () => {
+  expect(tabBarInLayout({ android: true, keyboardShown: true })).toBe(false);
+  expect(tabBarInLayout({ android: true, keyboardShown: false })).toBe(true);
+  expect(tabBarInLayout({ android: false, keyboardShown: true })).toBe(true);
+  expect(contentBottomOffset({ android: true, keyboardShown: true, bottomInset: 24 })).toBe(0);
+  expect(contentBottomOffset({ android: true, keyboardShown: false, bottomInset: 24 })).toBe(
+    tabBarHeight(24),
+  );
+  expect(contentBottomOffset({ android: false, keyboardShown: true, bottomInset: 34 })).toBe(
+    tabBarHeight(34),
   );
 });
