@@ -1,7 +1,6 @@
 import { Link, useNavigate, type NavigateOptions } from "@tanstack/react-router";
 import { ArrowLeftIcon, ChevronDownIcon, MenuIcon, type LucideIcon } from "lucide-react";
 import {
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -53,8 +52,6 @@ import { cn } from "@opengeni/react/app/lib/utils";
 import { SettingsActionsSlotContext } from "./settings-header-actions";
 import { searchSettings, settingsSearchEntries, type SettingsSearchEntry } from "./settings-search";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
-import { AppContext } from "@opengeni/react/app/app-context";
-import { accessContextHasInbox } from "@opengeni/contracts";
 
 /**
  * The settings shell for workspace, organization and personal settings.
@@ -96,6 +93,8 @@ export interface SettingsRailItem {
   link: ReactElement;
   /** A purple dot for "needs you". */
   attention?: boolean;
+  /** Settings search topics this page doesn't show the person (by label). */
+  withoutTopics?: readonly string[];
 }
 
 export interface SettingsRailGroup {
@@ -305,12 +304,9 @@ function SettingsRail({
   const { productName } = useSimplifiedInterface();
   const [query, setQuery] = useState("");
   const showPurchasePrompts = useShowPurchasePrompts();
-  // Inbox settings are offered only to someone with an Inbox, as on their page.
-  const app = useContext(AppContext);
-  const inbox = app ? accessContextHasInbox(app.accessContext) : true;
   const entries = useMemo(
-    () => settingsSearchEntries(sections, showPurchasePrompts, inbox),
-    [sections, showPurchasePrompts, inbox],
+    () => settingsSearchEntries(sections, showPurchasePrompts),
+    [sections, showPurchasePrompts],
   );
   const results = useMemo(() => searchSettings(entries, query), [entries, query]);
   const searching = query.trim().length > 0;

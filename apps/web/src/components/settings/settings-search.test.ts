@@ -111,7 +111,7 @@ describe("settings search", () => {
   });
 
   test("Inbox settings open at their section, and only for someone with an Inbox", () => {
-    const preferences: SettingsRailSection[] = [
+    const preferences = (withoutTopics?: readonly string[]): SettingsRailSection[] => [
       {
         id: "account",
         label: "You",
@@ -123,16 +123,17 @@ describe("settings search", () => {
                 label: "Preferences",
                 icon: SlidersHorizontalIcon,
                 link: link({ section: "preferences" }),
+                ...(withoutTopics ? { withoutTopics } : {}),
               },
             ],
           },
         ],
       },
     ];
-    const inbox = settingsSearchEntries(preferences).find((entry) => entry.label === "Inbox");
+    const inbox = settingsSearchEntries(preferences()).find((entry) => entry.label === "Inbox");
     expect(inbox?.location).toBe("You · Preferences");
     expect(inbox!.link.props).toMatchObject({ search: { section: "preferences" }, hash: "inbox" });
-    const without = settingsSearchEntries(preferences, true, false);
+    const without = settingsSearchEntries(preferences(["Inbox"]));
     expect(without.map((entry) => entry.label)).not.toContain("Inbox");
     expect(without.map((entry) => entry.label)).toContain("Preferences");
   });

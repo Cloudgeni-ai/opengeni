@@ -28,8 +28,6 @@ interface SettingsTopic {
   search?: Record<string, string>;
   /** The section on its page to scroll to (its id). */
   hash?: string;
-  /** Listed only for someone with an Inbox (`hasInbox`). */
-  inbox?: true;
 }
 
 /**
@@ -330,7 +328,6 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       label: "Inbox",
       // Preferences' Inbox settings: section#inbox, as the Inbox page's settings icon opens them.
       hash: "inbox",
-      inbox: true,
       keywords: [
         "inbox settings",
         "notifications",
@@ -453,16 +450,16 @@ function withTarget(link: ReactElement, topic: SettingsTopic): ReactElement {
 }
 
 /**
- * Every page in the rail and the settings inside them, in rail order. Without
- * an Inbox (`inbox` false), its settings aren't offered: their page hides them.
+ * Every page in the rail and the settings inside them, in rail order. A page's
+ * `withoutTopics` (settings it doesn't show the person) aren't offered.
  */
 export function settingsSearchEntries(
   sections: readonly SettingsRailSection[],
   showPurchasePrompts = true,
-  inbox = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
-  const topicsOf = (id: string) => (PAGE_TOPICS[id] ?? []).filter((topic) => inbox || !topic.inbox);
+  const topicsOf = (page: { id: string; withoutTopics?: readonly string[] }) =>
+    (PAGE_TOPICS[page.id] ?? []).filter((topic) => !page.withoutTopics?.includes(topic.label));
   for (const section of sections) {
     for (const group of section.groups) {
       // Under Advanced, a page's place is the scope it belongs to.
@@ -479,7 +476,7 @@ export function settingsSearchEntries(
             ? ["credit balance", "plan", "workspace budgets"]
             : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of limitedBilling ? [] : topicsOf(item.id)) {
+        for (const topic of limitedBilling ? [] : topicsOf(item)) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
@@ -501,7 +498,7 @@ export function settingsSearchEntries(
         link: page.link,
         keywords: page.keywords ?? PAGE_KEYWORDS[page.id] ?? [],
       });
-      for (const topic of topicsOf(page.id)) {
+      for (const topic of topicsOf(page)) {
         entries.push({
           id: `${page.id}#${topic.label}`,
           label: topic.label,

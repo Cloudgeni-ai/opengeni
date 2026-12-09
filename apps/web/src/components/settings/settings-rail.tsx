@@ -55,6 +55,7 @@ import {
 import { WorkspaceSwitcherMenu } from "@/components/rail/workspace-switcher";
 import { insightsTabSearch } from "@/lib/insights-search-keys";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
+import { accessContextHasInbox } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
@@ -706,6 +707,8 @@ export function useSettingsRail(input: {
                 search={{ section: "preferences" }}
               />
             ),
+            // Preferences shows Inbox settings only to someone with an Inbox.
+            ...(accessContextHasInbox(context.accessContext) ? {} : { withoutTopics: ["Inbox"] }),
           },
         ]
       : []),
