@@ -632,7 +632,9 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
       const next = await run(owner, task.id, label);
       await note(owner, next.chat.id, next.turnId, { key: "r", title });
     }
-    expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
+    const d = await claimDue(owner);
+    expect(d.mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
+    await settle(d.claimId, d.mine[0]!.id, "delivered");
     // A retry waiting while the newer push fails for good stays dropped: the
     // inbox shows the newer note.
     const e = await run(owner, task.id, "e");
