@@ -974,6 +974,7 @@ import type {
   WorkspaceListPage,
   WorkspaceListPageOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackInstallationBindingsResponse,
   SlackInstallationBinding,
   ConnectionResponse,
@@ -3529,6 +3530,12 @@ export class OpenGeniClient {
       sessionId?: string;
       /** Only automations whose runs are chats with this agent. */
       agentId?: string;
+      /**
+       * Extra per-automation data to add to each one. `runSummary`: its recent
+       * run history (`ScheduledTask.runSummary`). Servers that predate it
+       * ignore it.
+       */
+      include?: ReadonlyArray<"runSummary">;
     } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
@@ -3540,6 +3547,7 @@ export class OpenGeniClient {
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+        ...(options.include?.length ? { include: options.include.join(",") } : {}),
       },
     );
   }
@@ -12466,6 +12474,18 @@ export class OpenGeniClient {
       `/v1/workspaces/${workspaceId}/connections`,
     );
     return response.connections;
+  }
+
+  /**
+   * How many things in this workspace need the caller (connections to sign in
+   * to again, automations that are failing), each counting only what the
+   * caller may fix. Servers that predate it answer 404.
+   */
+  async getWorkspaceAttentionCounts(workspaceId: string): Promise<WorkspaceAttentionCounts> {
+    return await this.requestJson<WorkspaceAttentionCounts>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/attention-counts`,
+    );
   }
 
   /** Secret-free status for the caller's exact personal GitHub connection. */
