@@ -28,7 +28,6 @@ import {
   reserveSubscriptionCoreCodexAppsRequest,
   settleSubscriptionCoreCodexAppsRequest,
   designateSubscriptionCoreCodexApps,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   fenceSubscriptionCoreCodexResetCredit,
   getSubscriptionCoreCodexWorkspaceProjection,
@@ -51,6 +50,7 @@ import {
   type DbClient,
   type SubscriptionCoreCodexCredentialInput,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows, withRlsContext } from "../src/database";
 import { decryptEnvironmentValue, encryptEnvironmentValue } from "../src/environment-crypto";
 import { migrate } from "../src/migrate";
@@ -808,7 +808,7 @@ describe.skipIf(!realDb)("Codex writers on the shared core (M3 PR 3b)", () => {
         createdBy: { kind: "subject", subjectId: member.subjectId },
         createdByContext: {},
       });
-      const turn = await enqueueSessionTurn(client!.db, {
+      const turn = await enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId: member.personalWorkspaceId,
         sessionId: session.id,
@@ -1314,7 +1314,7 @@ describe.skipIf(!realDb)("Codex writers on the shared core (M3 PR 3b)", () => {
       }),
     );
     const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-      enqueueSessionTurn(client!.db, {
+      enqueueSessionTurnForTest(client!.db, {
         accountId: org.accountId,
         workspaceId: org.sharedWorkspaceId,
         sessionId: session.id,
@@ -1953,7 +1953,7 @@ async function personalCase(): Promise<void> {
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId: member.subjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: member.personalWorkspaceId,
       sessionId: session.id,

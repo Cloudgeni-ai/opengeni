@@ -463,12 +463,25 @@ never fall back to a personal Slack account. See `docs/slack-bot.md`.
 
 ## Pull-request delivery across moving `main`
 
-The workflow-wake reaper repairs authentic pending child terminal results for
-idle goalless parents behind fully acknowledged wake debt. Its bounded global
-identity selector is only discovery: scoped repair revalidates effective Pause,
-child-parent producer linkage, ownership and both writer gates before atomic
-queue/wake registration. Completed/paused goals remain settled; no child work
-or provider operation is replayed. See `docs/durable-agent-inputs.md`.
+Lost session wakes are repaired by one reconciler over one definition.
+`sessionHasWork` (`packages/db`) is what a workflow wake would do for a session
+now: the admission peek plus the producers' own machine-input wake policy
+(`systemUpdateMayWakeSession`). `reconcileSessionWork` wakes a session that has
+work, no pending or recent wake, no live attempt and no attempt closed within
+the grace; its bounded global inventory is only discovery, and every
+candidate is rechecked under the session locks. Do not add a special-case
+wake scanner for a new kind of work: extend the definition (and the inventory's
+sources) instead, and keep a producer's wake policy in
+`systemUpdateMayWakeSession` so a held input stays held. Completed/paused
+goals remain settled; no child work or provider operation is replayed. Work
+already stranded before the reconciler shipped (its recorded cutover) is never
+woken to run: answered approvals and recovering turns are stopped (or marked
+expired while a receipt is owed or an ancestor/workspace Pause holds them),
+pre-cutover schedule fires are superseded even under Pause or after a later
+wake (every claim of this release drops them before admission), queued inputs
+are kept for the person. Only the inventory's settlement
+mode, which the previous release never selects, lists them, and it selects
+only what the reconciler settles so it empties. See `docs/run-lifecycle.md`.
 
 Accepted model policies may tolerate additive latency modes and input modalities
 only by reconstructing the exact historical subset digest. Preserve the frozen
@@ -914,6 +927,21 @@ Migration 0351 owns invited-user email delivery. Persist the stable bearer and p
 `OPENGENI_MANAGED_EMAIL_DELIVERY` selects one standalone email provider: Resend, Amazon SES, or plain SMTP to the operator's own relay (`apps/api/src/auth/managed-email-smtp.ts`). SMTP has no idempotency key, so its transport declares `idempotency.unkeyed` with zero retention and every delivery ledger treats its `outcome_unknown` as final until a person reconciles it. Only a send where no message byte left the process, or where the relay answered the complete message with 4xx/5xx, is `failed`; message bytes sent without a reply is `outcome_unknown`. Never give the SMTP transport a retention window, classify a connection lost after message bytes left as `failed`, add a pool or an automatic resend, or log the relay's reply text, the recipient or the password. Zero retention without `unkeyed` still means "cannot send" (no provider, delivery disabled). See `docs/deployment.md`, "Email delivery over SMTP".
 
 Keep provider resource inventories, cleanup notes, cloud account identifiers, private endpoints, generated credentials, kubeconfigs, Terraform state, plans, local tfvars, service-account keys, and access keys in private operator-controlled storage outside the repository.
+
+OpenSandbox sandbox Pods are denied the cloud metadata endpoints by
+`deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml`, applied by every
+OpenSandbox stack plan before the chart. Only a cluster with a policy engine
+enforces it, and the shipped Terraform roots install none by default
+(`aks.network_policy` is the Azure opt-in). Never add a `::/0` block to it (on
+IPv4-only Cilium that reopens `169.254.169.254`), and remember `NetworkPolicy`
+allows add up, so a stricter allowlist replaces the default instead of joining
+it. See "Sandbox egress and the cloud metadata endpoints" in `docs/deployment.md`.
+`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml`, applied the
+same way, lets sandbox Pods accept connections only from the OpenSandbox
+server, ingress gateway and controller (TCP 5758): execd runs unauthenticated,
+so a peer that admits the `opensandbox` namespace, or an `ipBlock`, lets one
+sandbox drive another. A new component that dials sandbox Pods needs its own
+allow. See "Sandbox ingress isolation" in `docs/deployment.md`.
 
 Use official upstream charts/operators or managed services for production platform services. Opengeni's chart should own Opengeni API, web, worker, migrations, and integration resources. Built-in Postgres, Temporal, NATS, and Garage/MinIO templates are disposable conformance fixtures for local, CI, and smoke verification only; do not present them as lightweight production alternatives.
 

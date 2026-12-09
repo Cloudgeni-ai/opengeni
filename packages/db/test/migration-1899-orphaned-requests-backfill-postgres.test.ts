@@ -138,6 +138,13 @@ beforeAll(async () => {
   // the pre-1899 schema.
   await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
+  // Today's claim drops schedule fires from before the session-work cutover,
+  // which 1961 records (keeping one that already exists); record it here so
+  // the claim runs on the pre-1899 schema. No fixture has a schedule fire.
+  await owned.admin`
+    create function opengeni_private.session_work_cutover_v1() returns timestamptz
+      language sql immutable parallel safe set search_path to 'pg_catalog', 'pg_temp'
+      as $$ select '-infinity'::pg_catalog.timestamptz $$`;
   client = createDb(owned.adminUrl);
 
   const shapes: Record<string, { outcome?: string; turnStatus?: string; settled?: boolean }> = {

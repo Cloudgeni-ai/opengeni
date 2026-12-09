@@ -470,6 +470,7 @@ import { registerChannelRoutes } from "./routes/channels";
 import { registerSidebarLayoutRoutes } from "./routes/sidebar-layout";
 import { registerRigRoutes } from "./routes/rigs";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks";
+import { registerWorkspaceAttentionRoutes } from "./routes/workspace-attention";
 import { registerEventSourceRoutes } from "./routes/event-sources";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerAgentRoutes } from "./routes/agents";
@@ -2060,6 +2061,11 @@ export function createAppComposition(
         remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
+        mcpRegistryDiscovery: deps.settings.mcpRegistryDiscoveryEnabled,
+        // The /desktop routes answer 404 when the release lookup is off and no
+        // version is pinned, so the console must not link to them then.
+        desktopDownloads:
+          deps.settings.desktopReleaseLookupEnabled || Boolean(deps.settings.desktopStableVersion),
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
@@ -3137,6 +3143,7 @@ export function createAppComposition(
   registerOrganizationIntegrationRoutes(app, routeDeps);
   registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
+  registerWorkspaceAttentionRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
   registerBotTemplateRoutes(app, routeDeps);
@@ -4699,6 +4706,10 @@ const routeLabelPatterns: Array<{
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/social\/posts$/,
     label: "/v1/workspaces/:workspaceId/social/posts",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/attention-counts$/,
+    label: "/v1/workspaces/:workspaceId/attention-counts",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/connections$/,

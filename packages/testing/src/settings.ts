@@ -101,6 +101,8 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     agentStableVersion: "0.1.16",
     agentBetaVersion: undefined,
     agentAutoUpdate: false,
+    desktopReleaseLookupEnabled: true,
+    mcpRegistryDiscoveryEnabled: true,
     productAccessMode: "local",
     managedAuthSessionSetMode: "legacy",
     nativeAppSchemes: ["opengeni"],

@@ -2081,3 +2081,78 @@ describe("SelfhostedSession — credential profiles (native env path)", () => {
     });
   });
 });
+
+describe("SelfhostedSession — on-demand transient values", () => {
+  test("exec awaits an async provider and sends its values", async () => {
+    const mock = new MockAgentResponder();
+    let calls = 0;
+    const session = sessionWith(mock, 0, undefined, {
+      transientExecEnvironment: async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { OPENGENI_PERSONAL_GIT_PASS_0: `pass-${calls}` };
+      },
+    });
+
+    await session.exec({ cmd: "git push" });
+    await session.exec({ cmd: "git push" });
+
+    expect(streamedExecRequest(mock, 0).env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "pass-1" });
+    expect(streamedExecRequest(mock, 1).env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "pass-2" });
+    expect(JSON.stringify(await session.serializeSessionState())).not.toContain("pass-");
+  });
+
+  test("a failing provider never fails the command", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      transientExecEnvironment: async () => {
+        throw new Error("mint failed");
+      },
+    });
+    await session.exec({ cmd: "true" });
+    expect(streamedExecRequest(mock).env).toEqual({});
+  });
+
+  test("Git config from a credential profile and from Opengeni both reach the command", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      workspaceRoot: "/home/user/project",
+      transientExecEnvironment: async () => ({
+        OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "url.https://api.example.test/v1/git/personal/route.insteadOf",
+        GIT_CONFIG_VALUE_0: "https://github.com/octocat/private",
+      }),
+    });
+    const prepared = await prepareSecretExec("git push", {
+      resolver: createStaticSecretResolver({ Token: "ghp_profileToken" }),
+      dialect: null,
+      use: { surface: "shell", toolName: "exec_command" },
+      credentials: createCredentialEnvironment({
+        resolver: createStaticSecretResolver({ Token: "ghp_profileToken" }),
+        load: async () => ({
+          entries: [
+            {
+              name: "GH_TOKEN",
+              reference: ["{", "{secret:Token}}"].join(""),
+              source: { scope: "workspace", sessionId: null },
+            },
+          ],
+          gitHelper: true,
+        }),
+      }),
+    });
+    await runWithSecretCarry(prepared?.carry ?? null, () =>
+      session.exec({ cmd: prepared?.text ?? "git push" }),
+    );
+    const env = streamedExecRequest(mock).env;
+    expect(env.GIT_CONFIG_COUNT).toBe("3");
+    expect(env.GIT_CONFIG_KEY_0).toBe("credential.https://github.com.helper");
+    expect(env.GIT_CONFIG_KEY_1).toBe("credential.https://github.com.helper");
+    expect(env.GIT_CONFIG_KEY_2).toBe(
+      "url.https://api.example.test/v1/git/personal/route.insteadOf",
+    );
+    expect(env.GIT_CONFIG_VALUE_2).toBe("https://github.com/octocat/private");
+    expect(env.OPENGENI_PERSONAL_GIT_PASS_0).toBe("broker-pass");
+  });
+});

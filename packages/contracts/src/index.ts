@@ -241,6 +241,17 @@ export * from "./work-claims";
 export * from "./product-analytics";
 export * from "./billing-origin";
 export * from "./desktop-app";
+export * from "./repository-paths";
+export * from "./integration-instance-key";
+import { IntegrationInstanceKey } from "./integration-instance-key";
+import {
+  defaultRepositoryMountPath,
+  gitRemoteIdentity,
+  gitRemoteUriAliases,
+  normalizeResourceMountPath,
+  repositoryMembershipKey,
+  resourceMountPathCollisionKey,
+} from "./repository-paths";
 export * from "./event-triggers";
 export * from "./automation-templates";
 export * from "./bots";
@@ -4133,10 +4144,27 @@ export const ConnectedModelListPricing = /* @__PURE__ */ defineSchema(() => {
 export type ConnectedModelListPricing = z.infer<typeof ConnectedModelListPricing>;
 
 /**
+ * How an Azure OpenAI deployment priced like a catalogue model is deployed,
+ * which sets its price: Global Standard is the catalogue rate, a Data Zone
+ * Standard deployment (US or EU zone) costs more, and Regional Standard has
+ * no verified rate for most models. Azure only; absent means Global Standard.
+ */
+export const CONNECTED_MODEL_AZURE_DEPLOYMENTS = [
+  "global",
+  "data_zone_us",
+  "data_zone_eu",
+  "regional",
+] as const;
+export const ConnectedModelAzureDeployment = /* @__PURE__ */ defineSchema(() =>
+  z.enum(CONNECTED_MODEL_AZURE_DEPLOYMENTS),
+);
+export type ConnectedModelAzureDeployment = z.infer<typeof ConnectedModelAzureDeployment>;
+
+/**
  * What a connected model's usage costs, for usage estimates, spend limits
  * and Insights (never a charge): the catalogue model whose list rate it
- * shares, such as an Azure deployment's base model, or the administrator's
- * own rate.
+ * shares, such as an Azure deployment's base model (at the rate of the
+ * deployment's type), or the administrator's own rate.
  */
 export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("basis", [
@@ -4147,6 +4175,8 @@ export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
           .min(1)
           .max(256)
           .regex(/^[!-~]+$/),
+        /** Azure OpenAI deployments only; absent means Global Standard. */
+        azureDeployment: ConnectedModelAzureDeployment.optional(),
       })
       .strict(),
     z.object({ basis: z.literal("custom"), pricing: ConnectedModelListPricing }).strict(),
@@ -7835,99 +7865,6 @@ export function gitCredentialBindingIdForRepository(
   );
 }
 
-type GitRemotePathSemantics = "dot_git_alias" | "exact";
-
-/**
- * Provider-declared remote-path behavior. Keeping this exhaustive makes a new
- * provider choose its semantics instead of inheriting GitHub conventions.
- */
-const GIT_REMOTE_PATH_SEMANTICS = {
-  github: "dot_git_alias",
-  gitlab: "dot_git_alias",
-  azure_devops: "exact",
-} as const satisfies Record<GitCredentialProvider, GitRemotePathSemantics>;
-
-function gitRemotePathSemantics(
-  provider: GitCredentialProvider | null | undefined,
-): GitRemotePathSemantics {
-  return provider ? GIT_REMOTE_PATH_SEMANTICS[provider] : "exact";
-}
-
-export class RepositoryUriError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RepositoryUriError";
-  }
-}
-
-/**
- * Normalize only the safe, provider-neutral parts of an HTTPS clone URI.
- *
- * The provider-defined path is opaque: this helper never adds or removes a
- * `.git` suffix. Embedded user info, query parameters, and fragments are not
- * durable resource identity and are omitted, matching the existing secret-free
- * resource contract.
- */
-export function normalizeRepositoryTransportUri(uri: string): string {
-  let url: URL;
-  try {
-    url = new URL(uri.trim());
-  } catch {
-    throw new RepositoryUriError(`invalid repository URI: ${uri}`);
-  }
-  if (url.protocol !== "https:" || !url.hostname) {
-    throw new RepositoryUriError("repository resources must use HTTPS Git URLs");
-  }
-  const path = url.pathname.replace(/^\/+|\/+$/g, "");
-  if (path.split("/").filter(Boolean).length < 2) {
-    throw new RepositoryUriError("repository URL must include owner and repo");
-  }
-  return `https://${url.host.toLowerCase()}/${path}`;
-}
-
-/**
- * Return every URI spelling that a provider explicitly declares equivalent.
- * Exact-path and unqualified providers return only the normalized input URI.
- */
-export function gitRemoteUriAliases(
-  uri: string,
-  provider: GitCredentialProvider | null | undefined,
-): string[] {
-  const normalizedUri = normalizeRepositoryTransportUri(uri);
-  if (gitRemotePathSemantics(provider) === "exact") {
-    return [normalizedUri];
-  }
-  const base = normalizedUri.replace(/\.git$/, "");
-  return [...new Set([normalizedUri, base, `${base}.git`])];
-}
-
-/** Stable remote identity for deduplication and credential-binding ownership. */
-export function gitRemoteIdentity(
-  uri: string,
-  provider: GitCredentialProvider | null | undefined,
-): string {
-  const normalizedUri = normalizeRepositoryTransportUri(uri);
-  return gitRemotePathSemantics(provider) === "dot_git_alias"
-    ? normalizedUri.replace(/\.git$/, "")
-    : normalizedUri;
-}
-
-/**
- * Comparison key for "the same repository" across stored session resources,
- * provider-bound turn resources and provider repository identities. It
- * ignores letter case and a trailing `.git`, so a bare stored URI and its
- * bound form compare equal. An unparsable URI has no key.
- */
-export function repositoryMembershipKey(uri: string): string | null {
-  try {
-    return normalizeRepositoryTransportUri(uri)
-      .replace(/\.git$/i, "")
-      .toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
 /** Whether `resources` currently attach the repository at `uri`. */
 export function resourcesIncludeRepository(
   resources: readonly ResourceRef[],
@@ -8092,95 +8029,6 @@ export const ResourceRef = /* @__PURE__ */ defineSchema(() =>
 );
 export type ResourceRef = z.infer<typeof ResourceRef>;
 
-export class ResourceMountPathError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ResourceMountPathError";
-  }
-}
-
-/**
- * Normalize one workspace-relative resource mount path for every runtime.
- *
- * Backslashes are treated as separators so a path cannot be harmless on Linux
- * but become traversal on a connected Windows machine. Empty, absolute,
- * drive-qualified, dot-segment, NUL-containing, and repeated-separator paths
- * fail closed instead of being silently reinterpreted.
- */
-export function normalizeResourceMountPath(path: string): string {
-  const normalizedSeparators = path.trim().replace(/\\/g, "/");
-  if (
-    !normalizedSeparators ||
-    normalizedSeparators.startsWith("/") ||
-    /^[A-Za-z]:\//.test(normalizedSeparators) ||
-    normalizedSeparators.includes("\0")
-  ) {
-    throw new ResourceMountPathError(`invalid resource mount path: ${path}`);
-  }
-  const segments = normalizedSeparators.split("/");
-  if (
-    segments.some(
-      (segment) =>
-        !segment ||
-        segment === "." ||
-        segment === ".." ||
-        /[<>:"|?*\u0000-\u001f]/.test(segment) ||
-        /[ .]$/.test(segment) ||
-        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment),
-    )
-  ) {
-    throw new ResourceMountPathError(`invalid resource mount path: ${path}`);
-  }
-  return segments.join("/");
-}
-
-/** Normalize a repository-internal subpath while preserving legacy `/path/` input. */
-export function normalizeRepositorySubpath(path: string): string {
-  const relative = path
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\/+|\/+$/g, "");
-  return normalizeResourceMountPath(relative);
-}
-
-/** A conservative collision identity that is portable to case-insensitive hosts. */
-export function resourceMountPathCollisionKey(path: string): string {
-  return normalizeResourceMountPath(path).normalize("NFKC").toLowerCase();
-}
-
-/**
- * Default repository mount identity. The normalized remote host (including a
- * non-default port) is part of the path, so equal owner/repo names on GitHub,
- * GitLab, Azure DevOps, or a custom host do not collide. Encoding the host keeps
- * IPv6/custom-port identities inside one portable path segment.
- */
-export function defaultRepositoryMountPath(
-  uri: string,
-  provider?: GitCredentialProvider | null,
-): string {
-  let url: URL;
-  try {
-    url = new URL(uri);
-  } catch {
-    throw new ResourceMountPathError(`invalid repository URI for mount path: ${uri}`);
-  }
-  if (url.protocol !== "https:" || !url.host) {
-    throw new ResourceMountPathError(`invalid repository URI for mount path: ${uri}`);
-  }
-  const remotePath = url.pathname.replace(/^\/+|\/+$/g, "");
-  const repositoryPath =
-    gitRemotePathSemantics(provider) === "dot_git_alias"
-      ? remotePath.replace(/\.git$/, "")
-      : remotePath;
-  const segments = repositoryPath.split("/").filter(Boolean);
-  if (segments.length < 2) {
-    throw new ResourceMountPathError(`repository URI must include owner and repo: ${uri}`);
-  }
-  return normalizeResourceMountPath(
-    `repos/${encodeURIComponent(url.host.toLowerCase())}/${segments.join("/")}`,
-  );
-}
-
 /** Durable SDK/UI artifact root. Provisioned boxes also mount this path;
  * Connected Machine execution does not treat it as an alias. */
 export const VIRTUAL_WORKSPACE_ROOT = "/workspace" as const;
@@ -8233,6 +8081,12 @@ export const FileUploadStatus = /* @__PURE__ */ defineSchema(() =>
 );
 export type FileUploadStatus = z.infer<typeof FileUploadStatus>;
 
+/** A long text pasted into the composer and sent as a file: its line count. */
+export const PastedTextInfo = /* @__PURE__ */ defineSchema(() =>
+  z.object({ lines: primitives.positiveInteger.max(2_147_483_647) }),
+);
+export type PastedTextInfo = z.infer<typeof PastedTextInfo>;
+
 export const FileAsset = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** "personal" is Only me: only its owner can open it. */
@@ -8266,6 +8120,8 @@ export const FileAsset = /* @__PURE__ */ defineSchema(() =>
     access: FileAccess.optional(),
     /** A screenshot sent as an app-shot: the window it shows and what it said. */
     appShot: AppShotCapture.optional(),
+    /** A long text the person pasted, sent as a file: how many lines it had. */
+    pastedText: PastedTextInfo.optional(),
   }),
 );
 export type FileAsset = z.infer<typeof FileAsset>;
@@ -8313,6 +8169,12 @@ export const CreateFileUploadRequest = /* @__PURE__ */ defineSchema(() =>
      * images.
      */
     appShot: AppShotCapture.optional(),
+    /**
+     * The upload is a long text the person pasted, with its line count, so the
+     * message can read "Pasted text · 31 lines". Stored with the file once.
+     * Ignored for anything that isn't text.
+     */
+    pastedText: PastedTextInfo.optional(),
   }),
 );
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequest>;
@@ -14575,11 +14437,60 @@ export const ScheduledTaskAccountPlanAccount = /* @__PURE__ */ /* @__PURE__ */ d
 );
 export type ScheduledTaskAccountPlanAccount = z.infer<typeof ScheduledTaskAccountPlanAccount>;
 
+/**
+ * One of the owner's accounts for a connector whose sign-in stopped working
+ * (it expired, was revoked at the provider or could not be refreshed). A run
+ * can't use it until someone signs in again.
+ */
+export const ScheduledTaskAccountPlanSignedOutAccount = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      connectionId: primitives.uuid,
+      label: z.string().min(1).max(512),
+      /** `personal`: the schedule owner's own account. `shared`: a workspace account. */
+      scope: z.enum(["personal", "shared"]),
+      /** `needs_reauth`: someone must sign in again. Readers must tolerate new values. */
+      status: z.enum(["needs_reauth"]),
+    })
+    .strict(),
+);
+export type ScheduledTaskAccountPlanSignedOutAccount = z.infer<
+  typeof ScheduledTaskAccountPlanSignedOutAccount
+>;
+
+/**
+ * Whether a run starting now could use a connector, in one word:
+ * - `ready`: a run uses the accounts it should. In `default` mode this is so
+ *   whenever any account works, even if another one is signed out (it is
+ *   still named in `signedOutAccounts`).
+ * - `signed_out`: a pinned account, or in `default` mode the only accounts a
+ *   run could use, stopped working; signing in again fixes it (see
+ *   `signedOutAccounts`).
+ * - `pin_unavailable`: a pinned account is gone for another reason (for
+ *   example it was disconnected).
+ * - `not_connected`: there is no account to use.
+ * Readers must tolerate new values.
+ */
+export const ScheduledTaskAccountPlanConnectorState = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["ready", "signed_out", "pin_unavailable", "not_connected"]),
+);
+export type ScheduledTaskAccountPlanConnectorState = z.infer<
+  typeof ScheduledTaskAccountPlanConnectorState
+>;
+
 export const ScheduledTaskAccountPlanConnector = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z
     .object({
       id: z.string().min(1).max(256),
       name: z.string().min(1).max(256),
+      /**
+       * The domain the connector reaches, such as `contoso.crm4.dynamics.com`,
+       * so two connectors with the same name can be told apart. A domain only,
+       * never a URL. Absent from older servers.
+       */
+      address: z.string().min(1).max(256).optional(),
+      /** See {@link ScheduledTaskAccountPlanConnectorState}. Absent from older servers. */
+      state: ScheduledTaskAccountPlanConnectorState.optional(),
       /**
        * `default`: each run uses the owner's current accounts for this
        * connector. `pinned`: a person chose the accounts; runs use only those.
@@ -14597,6 +14508,15 @@ export const ScheduledTaskAccountPlanConnector = /* @__PURE__ */ /* @__PURE__ */
       unavailablePins: z
         .array(z.object({ connectionId: primitives.uuid }).strict())
         .max(SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX),
+      /**
+       * Accounts a run would use but whose sign-in stopped working: in
+       * `default` mode every such account of the owner (and shared ones), in
+       * `pinned` mode only pinned ones. Absent from older servers.
+       */
+      signedOutAccounts: z
+        .array(ScheduledTaskAccountPlanSignedOutAccount)
+        .max(SCHEDULED_TASK_ACCOUNT_PLAN_ACCOUNTS_MAX)
+        .optional(),
     })
     .strict(),
 );
@@ -14640,6 +14560,53 @@ export const ScheduledTaskBlocker = /* @__PURE__ */ defineSchema(() =>
     .strict(),
 );
 export type ScheduledTaskBlocker = z.infer<typeof ScheduledTaskBlocker>;
+
+/** How many of an automation's newest finished runs its run summary counts. */
+export const SCHEDULED_TASK_RUN_SUMMARY_WINDOW = 20;
+
+/** A run as an automation's run summary names it: what happened and when. */
+export const ScheduledTaskRunSummaryRun = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      id: primitives.uuid,
+      status: ScheduledTaskRunStatus,
+      triggerType: ScheduledTaskTriggerType,
+      firedAt: primitives.string,
+      completedAt: primitives.nullableString,
+      /** The run's stable reason code when it failed or was skipped, as on the run itself. */
+      error: z.string().max(1000).nullable(),
+    })
+    .strict(),
+);
+export type ScheduledTaskRunSummaryRun = z.infer<typeof ScheduledTaskRunSummaryRun>;
+
+/**
+ * An automation's recent run history, read from its run records: counts over
+ * its newest finished runs (at most {@link SCHEDULED_TASK_RUN_SUMMARY_WINDOW};
+ * the success rate is `succeeded / (succeeded + failed)`), its newest run of
+ * any status, and its newest failed run among those counted runs.
+ */
+export const ScheduledTaskRunSummary = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      recent: z
+        .object({
+          /** Finished runs counted: succeeded, failed and skipped. */
+          total: primitives.nonnegativeInteger,
+          succeeded: primitives.nonnegativeInteger,
+          failed: primitives.nonnegativeInteger,
+          /** Runs the scheduler did not start, for example because the chat was busy. */
+          skipped: primitives.nonnegativeInteger,
+        })
+        .strict(),
+      /** The newest run, whatever its status; null when it has never run. */
+      lastRun: ScheduledTaskRunSummaryRun.nullable(),
+      /** The newest failed run among the counted runs; null when none of them failed. */
+      lastFailure: ScheduledTaskRunSummaryRun.nullable(),
+    })
+    .strict(),
+);
+export type ScheduledTaskRunSummary = z.infer<typeof ScheduledTaskRunSummary>;
 
 export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -14701,6 +14668,13 @@ export const ScheduledTask = /* @__PURE__ */ /* @__PURE__ */ defineSchema(() =>
      * active and until a run succeeds). Absent when nothing blocks it.
      */
     blocker: ScheduledTaskBlocker.optional(),
+    /**
+     * Read-only response projection: its recent run history (see
+     * {@link ScheduledTaskRunSummary}). On a single automation's get, update,
+     * pause and resume; on the list only with `include=runSummary`. Null when
+     * it could not be read; absent when not asked for, and from older servers.
+     */
+    runSummary: ScheduledTaskRunSummary.nullable().optional(),
     /**
      * Read-only response projection: the automation's event triggers and
      * event run policy. Absent when it has no event triggers.
@@ -16211,6 +16185,15 @@ export const ConnectionMetadata = /* @__PURE__ */ defineSchema(() =>
      */
     label: z.string().min(1).max(CONNECTION_LABEL_MAX_LENGTH).nullable().optional(),
     /**
+     * Who this connection is signed in as: the account's email or name (and
+     * its team or workspace, where one is named), read from the connection's
+     * metadata. Sign-ins record it from the provider; a connection created
+     * directly through the API carries whatever identity its creator supplied.
+     * Null when no user is named. Display only, never used to select
+     * credentials or as proof of identity. Absent from older servers.
+     */
+    accountLabel: z.string().min(1).max(512).nullable().optional(),
+    /**
      * Whether this OAuth MCP account can be told apart from another account of
      * the same service: `verified` (its account is known), `reconnect` (the
      * service identifies accounts but this one predates that or its check
@@ -16483,6 +16466,29 @@ export const ListConnectionsResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ListConnectionsResponse = z.infer<typeof ListConnectionsResponse>;
 
+/**
+ * How many things in a workspace need the reading person, for counts beside
+ * settings and management pages. Each count covers only what that person can
+ * see and fix:
+ * - `connections`: connections whose sign-in stopped working (they need
+ *   signing in again): the person's own, plus shared ones when they may
+ *   manage connections.
+ *   This is the same list as the in-app "needs reconnecting" notice.
+ * - `automations`: automations they own (or, for managers, ones without an
+ *   owner) that paused themselves, were flagged because their runs keep
+ *   failing, or whose newest finished run failed. Automations only waiting
+ *   on a person, or with an unusable pinned account, are not counted here;
+ *   `listScheduledTaskAccessAttention` lists those.
+ * Readers must tolerate new keys.
+ */
+export const WorkspaceAttentionCounts = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    connections: primitives.nonnegativeInteger,
+    automations: primitives.nonnegativeInteger,
+  }),
+);
+export type WorkspaceAttentionCounts = z.infer<typeof WorkspaceAttentionCounts>;
+
 export const OAuthStartRequest = /* @__PURE__ */ defineSchema(() =>
   z
     .object({
@@ -16724,34 +16730,6 @@ export const CapabilityCatalogItem = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type CapabilityCatalogItem = z.infer<typeof CapabilityCatalogItem>;
-
-/**
- * Shared trust gate for catalog visibility and runtime selection. Registry rows
- * remain durable for provenance and audit, but only a reviewed real-MCP probe
- * with known authentication is exposable. API-key rows additionally need a
- * machine-actionable header contract; prose credential instructions are not a
- * runtime contract and must fail closed.
- */
-export function capabilityCatalogItemIsTrustedForExposure(
-  item: Pick<CapabilityCatalogItem, "source" | "stale" | "authKind" | "metadata">,
-): boolean {
-  if (item.stale) return false;
-  if (item.source !== "registry") return true;
-  const probe = item.metadata.mcpProbe;
-  if (!probe || typeof probe !== "object" || Array.isArray(probe)) return false;
-  if ((probe as Record<string, unknown>).status !== "real") return false;
-  if (item.authKind === null || item.authKind === "unknown") return false;
-  if (item.authKind !== "api_key") return true;
-  const contract = item.metadata.authContract;
-  if (!contract || typeof contract !== "object" || Array.isArray(contract)) return false;
-  const record = contract as Record<string, unknown>;
-  return (
-    typeof record.headerName === "string" &&
-    /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(record.headerName) &&
-    typeof record.scheme === "string" &&
-    record.scheme.trim().length > 0
-  );
-}
 
 export const CapabilityInstallation = /* @__PURE__ */ defineSchema(() =>
   z.object({
@@ -17141,15 +17119,6 @@ export const ListIntegrationDefinitionsResponse = /* @__PURE__ */ defineSchema((
   z.object({ definitions: z.array(IntegrationDefinitionSummary).max(128) }).strict(),
 );
 export type ListIntegrationDefinitionsResponse = z.infer<typeof ListIntegrationDefinitionsResponse>;
-
-export const IntegrationInstanceKey = /* @__PURE__ */ defineSchema(() =>
-  z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?$/),
-);
-export type IntegrationInstanceKey = z.infer<typeof IntegrationInstanceKey>;
 
 export const IntegrationFacetBindingSummary = /* @__PURE__ */ defineSchema(() =>
   z
@@ -25101,6 +25070,14 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // file (it runs the artifact materializer). Absent on older servers:
     // clients then treat it as unknown.
     artifactExport: primitives.optionalBoolean,
+    // Whether this deployment lets people search the public MCP registry from
+    // Capabilities. False when the operator turned it off; absent on older
+    // servers: clients then treat it as available.
+    mcpRegistryDiscovery: primitives.optionalBoolean,
+    // Whether this deployment serves the desktop app at /desktop. False when
+    // the operator turned the release lookup off without pinning a version;
+    // absent on older servers: clients then treat it as available.
+    desktopDownloads: primitives.optionalBoolean,
     // The Chrome extension people add to connect their own Chrome, and its
     // Chrome Web Store page. Absent on older servers: Opengeni Browser.
     browserExtension: z

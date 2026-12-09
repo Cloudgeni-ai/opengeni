@@ -960,7 +960,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       siblings.delete(connection.id);
     }
     const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
-    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
+    const [listed] = withAccountIdentityState([projected ?? connection]);
+    return c.json(ConnectionResponse.parse({ connection: listed }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {

@@ -84,6 +84,15 @@ export type ScheduledTaskBlockerDecision =
 
 export const SCHEDULED_TASK_BLOCKER_REVIEW_RUNS = 20;
 
+/**
+ * Whether a task's blocker review is the one shown, for statements that alias
+ * the review `review` and the task `task`: a recorded self-pause only while
+ * the task is still paused, a notice only while it is active. Shared by
+ * {@link getScheduledTaskBlockers} and the attention count so they agree.
+ */
+export const scheduledTaskBlockerShownSql = sql`((review.state = 'paused' and task.status = 'paused')
+  or (review.state = 'notified' and task.status = 'active'))`;
+
 /** Identity-only system inventory; every mutation is tenant-scoped and rechecked. */
 export async function listScheduledTaskBlockerReviews(db: Database, limit = 32) {
   return rawRows<{ id: string; workspace_id: string }>(
@@ -421,8 +430,7 @@ export async function getScheduledTaskBlockers(
               sql`, `,
             )})
             and task.deleted_at is null
-            and ((review.state = 'paused' and task.status = 'paused')
-              or (review.state = 'notified' and task.status = 'active'))`,
+            and ${scheduledTaskBlockerShownSql}`,
     ),
   );
   for (const row of rows) {

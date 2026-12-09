@@ -974,6 +974,7 @@ import type {
   WorkspaceListPage,
   WorkspaceListPageOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackInstallationBindingsResponse,
   SlackInstallationBinding,
   ConnectionResponse,
@@ -3529,6 +3530,12 @@ export class OpenGeniClient {
       sessionId?: string;
       /** Only automations whose runs are chats with this agent. */
       agentId?: string;
+      /**
+       * Extra per-automation data to add to each one. `runSummary`: its recent
+       * run history (`ScheduledTask.runSummary`). Servers that predate it
+       * ignore it.
+       */
+      include?: ReadonlyArray<"runSummary">;
     } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
@@ -3540,6 +3547,7 @@ export class OpenGeniClient {
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+        ...(options.include?.length ? { include: options.include.join(",") } : {}),
       },
     );
   }
@@ -9609,6 +9617,7 @@ export class OpenGeniClient {
             sizeBytes,
             ...(sha256 ? { sha256 } : {}),
             ...(input.appShot ? { appShot: input.appShot } : {}),
+            ...(input.pastedText ? { pastedText: input.pastedText } : {}),
           },
           { signal },
         ),
@@ -12468,6 +12477,18 @@ export class OpenGeniClient {
     return response.connections;
   }
 
+  /**
+   * How many things in this workspace need the caller (connections to sign in
+   * to again, automations that are failing), each counting only what the
+   * caller may fix. Servers that predate it answer 404.
+   */
+  async getWorkspaceAttentionCounts(workspaceId: string): Promise<WorkspaceAttentionCounts> {
+    return await this.requestJson<WorkspaceAttentionCounts>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/attention-counts`,
+    );
+  }
+
   /** Secret-free status for the caller's exact personal GitHub connection. */
   async personalGitHubStatus(workspaceId: string): Promise<PersonalGitHubConnectionStatusResponse> {
     return await this.requestJson<PersonalGitHubConnectionStatusResponse>(
@@ -14309,11 +14330,21 @@ export class OpenGeniClient {
     );
   }
 
-  /** Live independently-settled quota + reset-credit overview for every account. */
-  async codexOverview(workspaceId: string): Promise<CodexOverviewResponse> {
+  /**
+   * Independently-settled quota + reset-credit overview for every account.
+   * By default it reads the provider live. `source: "stored"` answers at once
+   * from each account's last saved usage reading and reset count, with no
+   * provider call (reset details are then `count_only`, or `unknown` with no
+   * saved count, and nothing is actionable): show it first, then replace it
+   * with the live overview.
+   */
+  async codexOverview(
+    workspaceId: string,
+    options: { source?: "stored" | "live" } = {},
+  ): Promise<CodexOverviewResponse> {
     return await this.requestJson<CodexOverviewResponse>(
       "GET",
-      `/v1/workspaces/${workspaceId}/codex/overview`,
+      `/v1/workspaces/${workspaceId}/codex/overview${options.source === "stored" ? "?source=stored" : ""}`,
     );
   }
 

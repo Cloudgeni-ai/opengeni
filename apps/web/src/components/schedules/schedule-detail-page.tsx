@@ -63,6 +63,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
 import { modelPayerHint } from "@opengeni/react/app/lib/model-payer";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { useAgent } from "@opengeni/react/app/lib/agents";
 import { formatElapsedSeconds } from "@opengeni/react/app/lib/format";
 import {
@@ -157,7 +158,7 @@ export function ScheduleDetailPage({
   workspaceId: string;
   scheduleId: string;
 }) {
-  const { client } = useAppContext();
+  const { client, accessContext } = useAppContext();
   const access = useScheduleAccess(workspaceId);
   const go = useScheduleNavigation(workspaceId);
   const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -415,6 +416,12 @@ export function ScheduleDetailPage({
           canEdit={perms.canEdit}
           busy={busy}
           onUseCurrentAccounts={(connectorId) => void unpinConnector(connectorId)}
+          onReconnect={() => go.connections()}
+          canReconnectShared={hasWorkspacePermission(
+            accessContext,
+            workspaceId,
+            "connections:write",
+          )}
         />
       </DetailSection>
     ) : null;

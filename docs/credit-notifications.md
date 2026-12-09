@@ -56,9 +56,12 @@ not start this organization-wide scan; embedding hosts own background jobs.
   A new incident that is still unusual when the cooldown ends is reported then.
   One that started during the cooldown usually isn't, because by then it has
   become the week's busiest hour.
-- Organization owners (and API keys granted `billing:manage`) can turn the
-  unusual-spend alert off per organization, like the low-balance threshold;
-  admins see it but can't change it (`unusual_spend_alerts_enabled`, migration
+- Organization owners and admins can turn the unusual-spend alert off per
+  organization, with the same organization-administration authority as other
+  organization settings (an API key or agent acting for them needs
+  `account:admin`; keys granted `billing:manage` can too). The low-balance
+  threshold still needs `billing:manage`, so admins can't change it
+  (`unusual_spend_alerts_enabled`, migration
   `1900_billing_unusual_spend_alert_switch.sql`). It is on by default, including
   for organizations whose settings row predates the switch. While it is off no
   `unusual_spend` notice is created and the hour is not read; low-balance,

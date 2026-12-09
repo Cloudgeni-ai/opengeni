@@ -363,7 +363,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
       SetOrganizationCustomModelListPriceRequest,
       "Choose a model to price it like, or enter a price",
     );
-    const price = acceptedListPrice(deps.settings, payload.listPrice);
+    const price = acceptedListPrice(deps.settings, payload.listPrice, { azure: false });
     try {
       const model = await setOrganizationCompatibleEndpointModelListPrice(deps.db, {
         ...actor,

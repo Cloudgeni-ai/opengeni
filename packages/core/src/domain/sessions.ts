@@ -1166,10 +1166,11 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
-  /** `beforeCreateCommit` reauthorizes external continuation authority, which
-   * holds the organization membership lock exclusively; the create takes it
-   * exclusively up front instead of shared. */
-  organizationMembershipFence?: "exclusive";
+  /** `beforeCreateCommit` rechecks external continuation authority under the
+   * organization membership lock; the create takes it up front, before any
+   * workspace or session lock, in the same mode the recheck uses (a shared
+   * hold is never upgraded). */
+  organizationMembershipFence?: "shared" | "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -2274,6 +2275,15 @@ type PostUserMessageTurnInput = {
   connectionAccountGaps?: ConnectionAccountGap[];
 
   captureTurnAuthority?: (tx: Database, turnId: string) => Promise<void>;
+  /**
+   * How the prompt transaction holds the organization-membership fence,
+   * ahead of the tenancy fence and the canonical prefix. Membership lifecycle
+   * writers hold it exclusively, so either mode orders the message against
+   * every membership change. "shared" requires every taker inside the
+   * transaction (captureTurnAuthority included) to take it shared too.
+   * Defaults to exclusive when captureTurnAuthority is set, none otherwise.
+   */
+  organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
   delivery?: SessionPromptDelivery;
   origin?: "human" | "operator";
@@ -2544,7 +2554,7 @@ export async function postUserMessageTurn(
           "shared",
           // Linked-actor capture reauthorizes under the organization-membership
           // lock; take it before the tenancy fence and the canonical prefix.
-          Boolean(input.captureTurnAuthority),
+          input.organizationMembershipFence ?? (input.captureTurnAuthority ? "exclusive" : false),
         ),
     );
   } catch (error) {
@@ -2979,7 +2989,11 @@ async function createSessionForRequestInFileScope(
   });
   payload.metadata = sessionCreationMetadata(payload.metadata);
   const creationMetadata = externalCreationMetadata(payload.metadata, authorization, grant);
-  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization);
+  // The create holds the organization-membership fence shared (below), so
+  // the recheck reads under it in shared mode and never upgrades it.
+  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization, {
+    membershipFence: "shared",
+  });
   const teamsProof = requestOptions.teamsConversation;
   if (teamsProof && grant.metadata?.["sessionId"]) {
     throw new HTTPException(403, { message: "teams_private_session_proof_invalid" });
@@ -3880,7 +3894,9 @@ async function createSessionForRequestInFileScope(
   // exposes nothing.
   let tools = withFirstPartyTools(selectedTools, runtimeSettings);
 
-  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization);
+  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization, {
+    membershipFence: "shared",
+  });
   const attachmentOwnerContext = await measureSessionStartPhase(
     unresolvedDeps.observability,
     "resource_validation",
@@ -4696,8 +4712,12 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
-      // External continuation reauthorizes under the exclusive lock.
-      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
+      // External continuation rechecks its authority under the membership
+      // fence. It only reads there, so the create holds the fence shared:
+      // ordered against every membership change (those writers hold it
+      // exclusively) without queueing the organization's creates and
+      // messages behind each other.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "shared" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -5399,7 +5419,13 @@ async function acceptSessionUserMessageInFileScope(
       ...frozen.omittedSelections,
     ];
 
-    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization);
+    // Every message of an organization holds its membership fence shared: it
+    // only reads membership state (the linked recheck below reads in shared
+    // mode too), so messages stay ordered against every membership change
+    // without queueing behind each other.
+    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization, {
+      membershipFence: "shared",
+    });
     const surface = resolveTurnSurface({
       grant,
       authorization: input.authorization,
@@ -5456,6 +5482,7 @@ async function acceptSessionUserMessageInFileScope(
         : {}),
       ...(timeZone ? { timeZone } : {}),
 
+      organizationMembershipFence: "shared",
       captureTurnAuthority: async (tx: Database, turnId: string) => {
         await teamsCommitAuthorizer?.(tx);
         await captureLinkedAuthority?.(tx, sessionId, turnId);

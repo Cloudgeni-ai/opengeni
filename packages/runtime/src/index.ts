@@ -3584,9 +3584,13 @@ export function agentPromptResourcesFor(
   const connectedMachine = backend === "selfhosted";
   const managedSandbox = backend !== "none" && !connectedMachine;
   const gitTokenSeeds = Object.values(options.gitTokenSeeds ?? {}).filter(Boolean);
+  // A Connected Machine has no platform mounts: Git there acts as the person
+  // for each Your GitHub repository's https remote, and only those are listed.
   const repositoryIdentities = managedSandbox
     ? repositoryIdentitiesFor(resources, options.personalGitHubLogin)
-    : [];
+    : connectedMachine
+      ? repositoryIdentitiesFor(resources, options.personalGitHubLogin, { byRemote: true })
+      : [];
   return {
     managedSandbox,
     connectedMachine,
@@ -3618,10 +3622,15 @@ const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/u;
  * own account (a personal GitHub resource) or the workspace Opengeni app (an
  * installation-scoped resource). Other repositories are not listed, and an
  * App-only session lists none, so its prompt stays byte-identical.
+ *
+ * `byRemote` (a Connected Machine) lists only the person's repositories, by
+ * their https remote rather than a mount path: the machine keeps its own Git
+ * credentials for everything else.
  */
 export function repositoryIdentitiesFor(
   resources: readonly ResourceRef[],
   personalGitHubLogin?: string,
+  options: { byRemote?: boolean } = {},
 ): AgentPromptRepositoryIdentity[] {
   const login =
     personalGitHubLogin && GITHUB_LOGIN.test(personalGitHubLogin) ? personalGitHubLogin : undefined;
@@ -3635,6 +3644,11 @@ export function repositoryIdentitiesFor(
           ? "app"
           : null;
     if (!identity) return [];
+    if (options.byRemote) {
+      return identity === "personal"
+        ? [{ path: resource.uri.replace(/\.git$/u, ""), identity, ...(login ? { login } : {}) }]
+        : [];
+    }
     let path: string;
     try {
       path = resourceMountPath(resource);
@@ -15230,12 +15244,28 @@ export function workspaceFilesystemLayout(
     layout,
     connectedMachineGuidance(options.renderer),
     CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE,
-  ].join("\n\n");
+    connectedMachinePersonalGitGuidance(resources),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** What the managed-sandbox guidance in the system prompt does not cover on a Connected Machine. */
 const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
   "Guidance about managed sandboxes does not apply on this machine: repository resources are not mounted under repos/, no brokered Git credentials or credential bindings are installed, and git, gh and other provider CLIs use whatever this machine is already signed in to.";
+
+/**
+ * The exception to the guidance above for the chat's Your GitHub repositories:
+ * each command the chat runs on the machine carries the person's Git broker
+ * credentials for their https remotes. Null without such repositories.
+ */
+function connectedMachinePersonalGitGuidance(resources: readonly ResourceRef[]): string | null {
+  const remotes = repositoryIdentitiesFor(resources, undefined, { byRemote: true }).map(
+    (repository) => `\`${repository.path}\``,
+  );
+  if (remotes.length === 0) return null;
+  return `Exception: git over these https remotes (or their .git spelling) acts as the person through Your GitHub: ${remotes.join(", ")}. So that commits to them appear under the person's name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): \`git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...\` (in PowerShell, \`$env:OPENGENI_PERSONAL_GIT_NAME\` and \`$env:OPENGENI_PERSONAL_GIT_EMAIL\`). Don't write it to a clone's config, which other worktrees of that clone share. Before pushing one, check that \`git remote get-url --push --all <remote>\` for the remote you push to shows only \`/v1/git/personal/\` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity. gh and raw GitHub API calls on this machine still use its own login, so for pull requests, reviews and other GitHub API work on these repositories use the github_personal__* tools.`;
+}
 
 /** What a chat whose system prompt describes a Connected Machine needs to know in a managed sandbox. */
 const MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE =

@@ -2003,6 +2003,9 @@ function boundedMetricEnum(allowed: ReadonlySet<string>, value: string): string 
 
 const WORKFLOW_WAKE_ADMISSION_BLOCKERS = new Set([
   "pending_agent_steer",
+  "pending_approval_response",
+  "pending_compaction",
+  "pending_goal_continuation",
   "pending_prompt_turn",
   "pending_quiescence",
   "pending_machine_input",

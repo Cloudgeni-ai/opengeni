@@ -230,7 +230,7 @@ test("a backward conversation page costs the rows it returns, not the steps it s
               .filter((node) => node["Relation Name"] === "session_events")
               .map((node) => node["Index Name"]),
           );
-          expect(indexes.has("session_events_conversation_page_idx")).toBe(true);
+          expect(indexes.has("session_events_conversation_page_v2_idx")).toBe(true);
           expect(indexes.has("session_events_workspace_session_sequence_idx")).toBe(false);
         } finally {
           await tx.execute(sql.raw("deallocate conversation_page"));
@@ -273,5 +273,50 @@ test("a conversation page reads presented calls without a tool_name and other st
   } finally {
     await shared.admin`update session_events set tool_name = payload ->> 'name'
       where session_id = ${sessionId} and type = 'agent.toolCall.created' and tool_name is null`;
+  }
+}, 120_000);
+
+test("a read of one event type never walks the conversation index", async () => {
+  // `type = 'turn.started'` implies `type not in (<steps>)`; were the index
+  // predicate provable from it, such a read could walk conversation rows by
+  // sequence instead of seeking its type index. Even with every other index
+  // on type gone, the planner must not reach for the conversation index.
+  const lock = await shared.admin.reserve();
+  try {
+    await lock`begin`;
+    const others = await lock<{ name: string }[]>`
+      select indexname as name from pg_indexes
+      where tablename = 'session_events' and indexdef ilike '%type%'
+        and indexname <> 'session_events_conversation_page_v2_idx'`;
+    for (const { name } of others) await lock.unsafe(`drop index "${name}"`);
+    await lock`set local enable_seqscan = off`;
+    await lock`set local enable_bitmapscan = off`;
+    const indexes = async (where: string) => {
+      const [row] = await lock.unsafe<{ "QUERY PLAN": [{ Plan: Plan }] }[]>(
+        `explain (format json) select id from session_events
+          where workspace_id = '${grant.workspaceId}' and session_id = '${sessionId}'
+            and ${where} order by sequence desc limit 1`,
+      );
+      return nodes(row!["QUERY PLAN"][0].Plan).map((node) => node["Index Name"]);
+    };
+    for (const where of [
+      "type = 'turn.started'",
+      "type in ('turn.started', 'session.model_settings.updated')",
+    ]) {
+      expect({
+        where,
+        used: (await indexes(where)).includes("session_events_conversation_page_v2_idx"),
+      }).toEqual({ where, used: false });
+    }
+    // The page spells the predicate exactly and still reads the index.
+    const literals = SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES.map(
+      (type) => `'${type}'`,
+    );
+    expect(await indexes(`(type collate "C") not in (${literals.join(", ")})`)).toContain(
+      "session_events_conversation_page_v2_idx",
+    );
+  } finally {
+    await lock`rollback`;
+    lock.release();
   }
 }, 120_000);

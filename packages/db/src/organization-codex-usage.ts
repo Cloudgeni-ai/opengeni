@@ -53,7 +53,7 @@ function joinedTransport(fetchImpl: CodexFetch) {
   );
 }
 
-/** No detached deadline: the administrator transaction awaits local fetch/body teardown. */
+/** No detached deadline: the read awaits local fetch/body teardown before it settles. */
 async function fetchCoreUsageJoined(
   auth: CodexAuthHeaders,
   fetchImpl: CodexFetch,
@@ -183,53 +183,76 @@ export async function readOrganizationCodexUsage(
       deps,
     );
     {
-      const probe = (expectedGeneration: number) => {
+      // Admission, the provider GET and the write are three steps. No
+      // transaction, pooled connection or lock is held across the network
+      // call: two short transactions bracket it, each under administrator
+      // authority (the organization fence, shared) and this connection's
+      // refresh lock. Admission reads the exact bearer of the expected
+      // generation; the write re-checks authority, connection and generation
+      // after the response and records nothing for a changed or removed
+      // connection. As with the core's per-request reservations, a disconnect
+      // that commits after admission can no longer stop the one admitted GET,
+      // but it stops its write, its result and every later request.
+      const underRefreshLock = <T>(use: (tx: Database) => Promise<T>, deadline?: number) =>
+        scoped(db, async (tx) => {
+          if (deadline !== undefined) remainingCoreUsageBudget(deadline);
+          await tx.execute(sql`set local statement_timeout = '10s'`);
+          await tx.execute(sql`set local lock_timeout = '5s'`);
+          if (deadline !== undefined) remainingCoreUsageBudget(deadline);
+          await tx.execute(
+            sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${credentialId}`}, 0))`,
+          );
+          if (deadline !== undefined) remainingCoreUsageBudget(deadline);
+          return await use(tx);
+        });
+      const probe = async (expectedGeneration: number) => {
         // Anchor before administrator/source-lock admission, not after its last
-        // awaited credential read. A suspended worker may outlive PostgreSQL's
-        // orphan-transaction backstop; resuming it must not restart this budget.
+        // awaited credential read. A suspended worker must not restart this
+        // budget: the GET only dispatches within it, checked synchronously
+        // right before the request.
         const timeoutMs = Number.isFinite(input.requestTimeoutMs)
           ? Math.min(CORE_USAGE_TIMEOUT_MS, Math.max(1, input.requestTimeoutMs!))
           : CORE_USAGE_TIMEOUT_MS;
         const deadline = performance.now() + timeoutMs;
-        return scoped(db, async (tx) => {
-          remainingCoreUsageBudget(deadline);
-          // The read-only exception holds the source lock through the finite GET.
-          // A dead worker cannot leave an idle transaction retaining this lock.
-          await tx.execute(sql`set local idle_in_transaction_session_timeout = '10s'`);
-          remainingCoreUsageBudget(deadline);
-          await tx.execute(sql`set local statement_timeout = '10s'`);
-          remainingCoreUsageBudget(deadline);
-          await tx.execute(sql`set local lock_timeout = '5s'`);
-          remainingCoreUsageBudget(deadline);
-          await tx.execute(
-            sql`select pg_advisory_xact_lock(hashtextextended(${`subscription-refresh:${credentialId}`}, 0))`,
-          );
-          remainingCoreUsageBudget(deadline);
+        const current = await underRefreshLock(async (tx) => {
           // Re-enter native administration/cutover checks AFTER the source lock.
           // Never send the resolver's previously cached bearer or return this one.
-          const current = await deps.loadCredential(
+          const loaded = await deps.loadCredential(
             tx,
             settings,
             input.organizationId,
             credentialId,
           );
           remainingCoreUsageBudget(deadline);
-          if (!current) throw new CodexReloginRequired("Sign in to ChatGPT again");
-          if (current.version !== expectedGeneration) return null;
-          const result = await fetchCoreUsageJoined(
-            {
-              accessToken: current.tokens.accessToken,
-              chatgptAccountId: current.chatgptAccountId,
-              isFedramp: current.isFedramp,
-              clientVersion: CODEX_CLIENT_VERSION,
-            },
-            fetchImpl,
-            {
-              deadline,
-              ...(input.signal ? { signal: input.signal } : {}),
-            },
+          if (!loaded) throw new CodexReloginRequired("Sign in to ChatGPT again");
+          return loaded.version === expectedGeneration ? loaded : null;
+        }, deadline);
+        if (!current) return null;
+        const result = await fetchCoreUsageJoined(
+          {
+            accessToken: current.tokens.accessToken,
+            chatgptAccountId: current.chatgptAccountId,
+            isFedramp: current.isFedramp,
+            clientVersion: CODEX_CLIENT_VERSION,
+          },
+          fetchImpl,
+          {
+            deadline,
+            ...(input.signal ? { signal: input.signal } : {}),
+          },
+        );
+        const usage = normalizeCodexUsage(result.status, result.payload);
+        const recorded = await underRefreshLock(async (tx) => {
+          const latest = await deps.loadCredential(
+            tx,
+            settings,
+            input.organizationId,
+            credentialId,
           );
-          const usage = normalizeCodexUsage(result.status, result.payload);
+          if (!latest) throw new CodexReloginRequired("Sign in to ChatGPT again");
+          // Rotated or replaced while the GET ran: check again with the new
+          // generation rather than file this reading against it.
+          if (latest.version !== expectedGeneration) return false;
           await recordSubscriptionUsageReading(tx, input.organizationId, credentialId, "codex", {
             observedAt: Date.parse(usage.fetchedAt),
             windows: [
@@ -249,8 +272,9 @@ export async function readOrganizationCodexUsage(
                 : [];
             }),
           });
-          return result;
+          return true;
         });
+        return recorded ? result : null;
       };
       let generation = (await resolver.getToken()).credentialVersion;
       for (let attempt = 0; attempt < 2; attempt += 1) {

@@ -823,4 +823,49 @@ describe("NATS auth-callout tenancy boundary (real nats-server)", () => {
       await bus.close();
     }
   }, 30_000);
+
+  test("(13) a request resent to the same agent connection is still answered", async () => {
+    // A replay-safe control request is resent when its agent announces a new
+    // connection (the hello), and a request published just before that hello
+    // can already be waiting on the same connection. The agent answers every
+    // delivery it receives once. Each copy needs its own reply subject: NATS
+    // counts every delivery of a reply subject against the agent's one-reply
+    // response permission, so a shared inbox would leave no reply allowed.
+    const bus = await createNatsEventBus(nats.url, { user: "worker", pass: "worker" });
+    const agent = await agentConnection(WS_A, AGENT_A, INSTANCE_A);
+    const agentViolations = violationsOf(agent);
+    try {
+      const process = `agent.${WS_A}.${AGENT_A}.connection.${INSTANCE_A}`;
+      const deliveries: Array<{ respond(data: Uint8Array): boolean; reply?: string }> = [];
+      agent.subscribe(`${process}.rpc`, {
+        callback: (_error, message) => {
+          deliveries.push(message);
+          // The agent comes back with a new connection only after the first
+          // copy reached it, so the resend lands on the same connection.
+          if (deliveries.length === 1) agent.publish(`${process}.hello`, encoder.encode("hello"));
+          if (deliveries.length === 2) {
+            for (const delivery of deliveries) delivery.respond(encoder.encode("answer"));
+          }
+        },
+      });
+      await agent.flush();
+      const started = performance.now();
+      const reply = await bus
+        .getRequestConnection()
+        .request(`${process}.rpc`, encoder.encode("op"), {
+          timeout: 5_000,
+          resendOn: `${process}.hello`,
+        });
+      expect(new TextDecoder().decode(reply.data)).toBe("answer");
+      expect(performance.now() - started).toBeLessThan(2_000);
+      expect(deliveries).toHaveLength(2);
+      expect(new Set(deliveries.map((delivery) => delivery.reply)).size).toBe(2);
+      await agent.flush();
+      await Bun.sleep(200);
+      expect(agentViolations).toEqual([]);
+    } finally {
+      await agent.close();
+      await bus.close();
+    }
+  }, 30_000);
 });

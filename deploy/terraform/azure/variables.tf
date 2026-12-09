@@ -84,6 +84,7 @@ variable "aks" {
     node_pool_upgrade_node_soak_minutes           = optional(number, 0)
     microsoft_defender_log_analytics_workspace_id = optional(string)
     scale_down_utilization_threshold              = optional(number)
+    network_policy                                = optional(string)
     node_os_maintenance_window = optional(object({
       day_of_week    = string
       start_time     = string
@@ -107,6 +108,11 @@ variable "aks" {
       can(regex("^[+-][0-9]{2}:[0-9]{2}$", var.aks.node_os_maintenance_window.utc_offset))
     )
     error_message = "aks.node_os_maintenance_window needs a weekday name, start_time as HH:MM, duration_hours from 4 to 24, interval_weeks from 1 to 4 and utc_offset like +00:00."
+  }
+
+  validation {
+    condition     = var.aks.network_policy == null ? true : contains(["calico", "azure"], var.aks.network_policy)
+    error_message = "aks.network_policy must be calico or azure, the two engines AKS offers for the Azure CNI node-subnet networking this module creates. Leave it unset to keep whatever the cluster has."
   }
 
   validation {

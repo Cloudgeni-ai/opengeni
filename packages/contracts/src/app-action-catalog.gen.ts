@@ -5206,6 +5206,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getWorkspaceAttentionCounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/attention-counts",
+    "request": [],
+    "response": [
+      "WorkspaceAttentionCounts"
+    ]
+  },
+  {
     "id": "getWorkspaceAwsRole",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/aws-role",
@@ -7129,6 +7138,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "query": [
       "agentId",
+      "include",
       "limit",
       "offset",
       "sessionId"

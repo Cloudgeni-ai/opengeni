@@ -12,7 +12,6 @@ import {
   claimSubscriptionCapacityWakeDeliveries,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   listSubscriptionConnectionsForPlacement,
   markSubscriptionCapacityWakeDelivered,
@@ -32,6 +31,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { withPoolWakeServiceScopeInTransaction } from "../src/subscription-session-access";
 
@@ -146,7 +146,7 @@ async function fixture(connectionKind: "subscription" | "api_key" = "subscriptio
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId,
       workspaceId,
       sessionId: session.id,
@@ -263,7 +263,7 @@ async function ownerlessFixture(
     initiatingHumanSubjectId,
   };
   const turn = await withSessionRlsActorContext(actor, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId,
       workspaceId,
       sessionId: session.id,
@@ -753,7 +753,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const personalTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: membership!.personal_workspace_id,
           sessionId: personalSession.id,
@@ -903,7 +903,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const sharedTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: sharedWorkspace!.id,
           sessionId: sharedSession.id,
@@ -1204,7 +1204,7 @@ describe("provider-neutral subscription runtime persistence", () => {
       ).toMatchObject({ authorized: false, visible: false });
 
       const missingTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: membership!.personal_workspace_id,
           sessionId: personalSession.id,
@@ -1763,7 +1763,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         where account_id = ${state.accountId}::uuid and subject_id = ${state.subjectId}
           and status = 'active' and revoked_at is null limit 1`;
       const serviceTurn = await withSessionRlsActorContext(actor, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: state.workspaceId,
           sessionId: state.sessionId,
@@ -2695,7 +2695,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const personalTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: personalWorkspaceId,
           sessionId: personalSession.id,

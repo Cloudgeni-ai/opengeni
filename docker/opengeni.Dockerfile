@@ -3,6 +3,13 @@ ARG BUN_VERSION=1.4.5
 # oven/bun builder images use (checked in source-base), so native modules built
 # or selected there find the same glibc at run time.
 ARG DEBIAN_RELEASE=trixie
+# Whether the worker image carries the recording speaker models (427 MB,
+# 335 MB compressed). `fetched` leaves them out: a control worker downloads
+# the pinned artifact (OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT), checks
+# every file's sha256 and keeps it in its cache directory; turn workers never
+# use them. `baked` builds them in, preferred over any fetched copy: for
+# clusters that can't reach the registry, and the one-line rollback.
+ARG OPENGENI_WORKER_SPEAKER_MODELS=fetched
 # Share the frozen-install inputs without tying them to a CPU architecture.
 FROM scratch AS workspace-manifests
 
@@ -189,15 +196,7 @@ USER bun
 # do not execute unrelated API/materializer prerequisites when targeting it.
 
 # Our own CPU speaker models for meeting recordings (apps/worker/speakers):
-# the Rust executable, cross-built natively for the target with xx, and the
-# pinned open models it loads (pyannote segmentation 3.0, MIT; 3D-Speaker
-# CAM++ "common advanced", trained on about 200,000 Chinese and English
-# speakers, Apache-2.0), both as exported by sherpa-onnx. On real phone and
-# laptop meetings it tells voices apart far better than the VoxCeleb-only
-# models (docs/recordings.md), so it makes the voice vectors that recognise
-# people across recordings. Telling the speakers of one recording apart uses
-# WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with the VBx PLDA trained for
-# it (BUT Speech@FIT, as pyannote community-1 ships it, CC-BY-4.0).
+# the Rust executable, cross-built natively for the target with xx.
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.9.0@sha256:c64defb9ed5a91eacb37f96ccc3d4cd72521c4bd18d5442905b95e2226b0e707 AS speakers-xx
 FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speakers-build
 COPY --from=speakers-xx / /
@@ -219,6 +218,18 @@ RUN --mount=type=cache,id=opengeni-speakers-cargo-registry,target=/usr/local/car
     xx-cargo build --locked --release --target-dir /src/speakers/target; \
     install -D -m 0755 "target/${rust_target}/release/opengeni-speakers" /out/bin/opengeni-speakers; \
     xx-verify /out/bin/opengeni-speakers
+
+# The pinned open models the executable loads (pyannote segmentation 3.0, MIT; 3D-Speaker
+# CAM++ "common advanced", trained on about 200,000 Chinese and English
+# speakers, Apache-2.0), both as exported by sherpa-onnx. On real phone and
+# laptop meetings it tells voices apart far better than the VoxCeleb-only
+# models (docs/recordings.md), so it makes the voice vectors that recognise
+# people across recordings. Telling the speakers of one recording apart uses
+# WeSpeaker ResNet34-LM (VoxCeleb, CC-BY-4.0) with the VBx PLDA trained for
+# it (BUT Speech@FIT, as pyannote community-1 ships it, CC-BY-4.0).
+# Built only for a `baked` worker (OPENGENI_WORKER_SPEAKER_MODELS); the release
+# workflows publish the same pinned bytes as an OCI artifact for `fetched` ones.
+FROM --platform=$BUILDPLATFORM rust:1.97.1-trixie AS speaker-models
 ADD --checksum=sha256:24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488 https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2 /tmp/segmentation.tar.bz2
 # Commit-pinned: upstream re-uploaded the GitHub release asset with new bytes.
 ADD --checksum=sha256:aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2 https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/0743f301363dec56491a490f6d6cbc9d67f9a3bf/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /tmp/embedding.onnx
@@ -257,6 +268,21 @@ RUN set -eux; \
   chown -R 0:0 /out-models; \
   find /out-models -type d -exec chmod 0755 {} +; \
   find /out-models -exec touch -h -d @0 {} +
+
+# The control worker's speaker models cache, owned by the worker's user. The
+# chart mounts a size-limited volume here so a restarted container keeps it.
+FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS speaker-models-cache
+RUN install -d -m 0755 /out-models/var/cache/opengeni \
+  && install -d -o 1000 -g 1000 -m 0755 /out-models/var/cache/opengeni/speaker-models \
+  && find /out-models -exec touch -h -d @0 {} +
+
+# The worker's speaker-models layer for each OPENGENI_WORKER_SPEAKER_MODELS value.
+FROM scratch AS worker-speaker-models-fetched
+COPY --from=speaker-models-cache /out-models/ /out-models/
+FROM scratch AS worker-speaker-models-baked
+COPY --from=speaker-models-cache /out-models/ /out-models/
+COPY --from=speaker-models /out-models/ /out-models/
+FROM worker-speaker-models-${OPENGENI_WORKER_SPEAKER_MODELS} AS worker-speaker-models
 
 # The pinned rg builds the worker delivers to managed sandboxes, with the static
 # musl jq committed under agent/vendor/jq/. Pins equal
@@ -342,10 +368,12 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   && sh /mnt/normalize-system-layer.sh "$started"
 ENV OPENAI_AGENTS_PYTHON=/usr/bin/python3 \
   TESSDATA_PREFIX=/opt/opengeni/tessdata
-COPY --link --from=speakers-build /out-models/ /
+COPY --link --from=worker-speaker-models /out-models/ /
 COPY --from=speakers-build --chown=root:root /out/bin/ /opt/opengeni/speakers/bin/
+# A complete baked copy wins; without one a control worker fetches into the cache.
 ENV OPENGENI_RECORDING_SPEAKERS_BINARY_PATH=/opt/opengeni/speakers/bin/opengeni-speakers \
   OPENGENI_RECORDING_SPEAKER_MODELS_DIR=/opt/opengeni/speakers/models \
+  OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR=/var/cache/opengeni/speaker-models \
   OPENGENI_RECORDING_WORD_ALIGNMENT=true
 COPY --link --from=worker-build /out/runtime-packages/ /
 COPY --from=worker-build --chown=bun:bun /app/.release/server-runtime/worker/ /app/
@@ -358,7 +386,9 @@ USER bun
 # SWC), which the closure leaves out: production runs the prebuilt bundle.
 # The workflow VMs and the worker thread's modules load too, so an SDK upgrade that pulls
 # the compiler in eagerly fails the image, and the compiler must stay absent.
-RUN bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
+# The worker's user must be able to fill the speaker models cache.
+RUN test -w "$OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR" \
+  && bun -e "const r = require('node:module').createRequire('/app/apps/worker/dist/process/index.js'); \
   if (!(await r('sharp')({create:{width:1,height:1,channels:3,background:'white'}}).png().toBuffer()).length) throw new Error('sharp'); \
   new (r('@llamaindex/liteparse').LiteParse)({ocrEnabled:false,numWorkers:1}); \
   if (typeof r('@temporalio/worker').Worker.create !== 'function') throw new Error('temporal worker'); \

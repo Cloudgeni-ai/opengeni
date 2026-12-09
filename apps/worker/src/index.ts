@@ -1031,7 +1031,7 @@ export async function createOpenGeniWorkerService(
       });
     } else {
       // Without a baked copy, fetch the speaker models in the background;
-      // recordings run without them until the copy is ready.
+      // meetings that use them wait for the copy (activities/recordings.ts).
       speakerModels = startSpeakerModelsProvisioner({
         role: options.role,
         settings,

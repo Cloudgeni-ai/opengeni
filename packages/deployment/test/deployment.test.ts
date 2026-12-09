@@ -28,6 +28,7 @@ import {
   MCP_OAUTH_PASSTHROUGH_ENV,
   API_REQUEST_SOURCE_PASSTHROUGH_ENV,
   SLACK_WORKSPACE_ROUTING_PASSTHROUGH_ENV,
+  OUTBOUND_LOOKUP_PASSTHROUGH_ENV,
   SecretDeliveryMode,
   stackPlanFor,
 } from "../src/index";
@@ -1898,6 +1899,30 @@ describe("deployment contract", () => {
     expect(absent.missingEnvVars).not.toContain("OPENGENI_WORKSPACE_CONTROL_LOCK_TIMEOUT_MS");
   });
 
+  test("renders the outbound lookup switches only when configured", () => {
+    expect(OUTBOUND_LOOKUP_PASSTHROUGH_ENV).toEqual([
+      "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+      "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+    ]);
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+      OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "false",
+    });
+    expect(configured.runtimeEnv).toContain("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false");
+    expect(configured.runtimeEnv).toContain("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
+  });
+
   test("renders the child lifecycle notices rollout flag only when configured", () => {
     const outputs = {
       temporal_host: { value: "host:7233" },
@@ -1966,6 +1991,35 @@ describe("deployment contract", () => {
       expect(() =>
         stackPlanFor(contract, "none", { OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "maybe; rm -rf /" }),
       ).toThrow("OPENGENI_REMOTE_IMAGE_FETCH_ENABLED must be true or false");
+    }
+  });
+
+  test("forwards the MCP registry and desktop release switches in the non-Terraform Kubernetes plans", () => {
+    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
+      const contract = deploymentProfiles[profileId];
+      const finalHelm = (env: Record<string, string | undefined>) => {
+        const commands = stackPlanFor(contract, "none", env).deployCommands.filter((command) =>
+          command.startsWith("helm upgrade --install"),
+        );
+        return commands[commands.length - 1] ?? "";
+      };
+      const configured = finalHelm({
+        OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+        OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "Off",
+      });
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false",
+      );
+      expect(configured).toContain(
+        "--set-string config.OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false",
+      );
+      const absent = finalHelm({});
+      for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
+        expect(absent).not.toContain(`config.${key}`);
+      }
+      expect(() =>
+        stackPlanFor(contract, "none", { OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "maybe" }),
+      ).toThrow("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED must be true or false");
     }
   });
 

@@ -169,6 +169,34 @@ test("the switch and the threshold saved together both apply, one after the othe
   expect(document.body.textContent).not.toContain("Couldn't save");
 });
 
+test("an admin changes the unusual-spending switch while the threshold stays read-only", async () => {
+  const update = mock(
+    async (value: Parameters<CreditProtectionClient["updateBillingAlertSettings"]>[0]) => ({
+      accountId: value.accountId,
+      lowBalanceThresholdMicros: 10_000_000,
+      unusualSpendAlertsEnabled: value.unusualSpendAlertsEnabled ?? true,
+    }),
+  );
+  await mount(
+    panel(
+      client({
+        getBillingAlertSettings: async ({ accountId }) => ({
+          accountId,
+          lowBalanceThresholdMicros: 10_000_000,
+          unusualSpendAlertsEnabled: true,
+        }),
+        updateBillingAlertSettings: update,
+      }),
+      "org-a",
+      { canManageAlerts: false, canManageUnusualSpendAlerts: true },
+    ),
+  );
+  expect(document.querySelector('input[aria-label="Notify below (USD)"]')).toBeNull();
+  await act(async () => unusualSwitch()!.click());
+  expect(update.mock.calls).toEqual([[{ accountId: "org-a", unusualSpendAlertsEnabled: false }]]);
+  expect(unusualSwitch()?.getAttribute("aria-checked")).toBe("false");
+});
+
 test("the unusual-spending switch is read-only without billing management and hidden on older servers", async () => {
   const update = mock(async () => {
     throw new Error("not allowed");

@@ -4,6 +4,7 @@ import { sql as dbSql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import {
   bootstrapWorkspace,
+  type SessionTurnRowValues,
   createDb,
   createSession,
   getAgentLearningSettings,
@@ -50,6 +51,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
+import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures";
 import { provisionRoles } from "@opengeni/db/provision-roles";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import type { SkillSaveInput } from "@opengeni/contracts";
@@ -66,6 +68,32 @@ import {
 import { serializeHumanInputRequests } from "../../runtime/src/run-events";
 
 let shared: SharedTestDatabase | null = null;
+let adminClient: DbClient | null = null;
+
+/** A running turn's own columns, for fixtures that insert its attempt by hand. */
+function runningTestTurn(ids: {
+  id: string;
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+}): SessionTurnRowValues {
+  const now = new Date();
+  return {
+    ...ids,
+    triggerEventId: crypto.randomUUID(),
+    temporalWorkflowId: ids.id,
+    status: "running",
+    position: 1,
+    prompt: "test",
+    model: "test-model",
+    reasoningEffort: "medium",
+    sandboxBackend: "none",
+    executionGeneration: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 let client: DbClient | null = null;
 const skillMarkdown = (body: string) =>
   `---\nname: test-skill\ndescription: Test Skill folder\n---\n${body}`;
@@ -233,8 +261,11 @@ beforeAll(async () => {
   if (!shared && process.env.OPENGENI_REQUIRE_REAL_DB === "1")
     throw new Error("PostgreSQL required");
   if (shared) client = createDb(shared.appUrl, { max: 8 });
+  // Superuser writer for fixtures that build rows by hand.
+  if (shared) adminClient = createDb(shared.adminUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
+  await adminClient?.close();
   await client?.close();
   await shared?.release();
 }, 60_000);
@@ -294,22 +325,32 @@ async function fixture(mode: "off" | "suggest" | "automatic" | null, personal = 
   );
   const turnId = crypto.randomUUID();
   const attemptId = crypto.randomUUID();
-  await shared!.admin.begin(async (sql) => {
-    await sql`select set_config('opengeni.account_id',${context.accountId},true),
+  await adminClient!.db.transaction(async (tx) => {
+    await tx.execute(dbSql`select set_config('opengeni.account_id',${context.accountId},true),
       set_config('opengeni.workspace_id',${context.workspaceId},true),
-      set_config('opengeni.subject_id',${subjectId},true)`;
-    await sql`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`;
-    await sql`select set_config('opengeni.session_inference_claim','1',true)`;
-    await sql`insert into session_turns(id,account_id,workspace_id,session_id,trigger_event_id,temporal_workflow_id,
-      status,source,position,prompt,model,reasoning_effort,sandbox_backend,execution_generation,
-      initiator_kind,initiator_subject_id,initiator_context,initiating_human_subject_id)
-      values(${turnId},${context.accountId},${context.workspaceId},${session.id},${crypto.randomUUID()},${turnId},
-        'running','user',1,'test','test-model','medium','none',1,'subject',${subjectId},'{}',${subjectId})`;
-    await sql`update sessions set active_turn_id=${turnId},status='running' where id=${session.id} and workspace_id=${context.workspaceId}`;
-    await sql`update session_turns set active_attempt_id=${attemptId} where id=${turnId} and workspace_id=${context.workspaceId}`;
-    await sql`insert into session_turn_attempts(id,account_id,workspace_id,session_id,turn_id,execution_generation,state,
+      set_config('opengeni.subject_id',${subjectId},true)`);
+    await tx.execute(
+      dbSql`select set_config('opengeni.session_variable_set_attachments_v1','1',true)`,
+    );
+    await tx.execute(dbSql`select set_config('opengeni.session_inference_claim','1',true)`);
+    await insertSessionTurnRowForTest(tx, {
+      turn: runningTestTurn({
+        id: turnId,
+        accountId: context.accountId,
+        workspaceId: context.workspaceId,
+        sessionId: session.id,
+      }),
+      initiator: { kind: "subject", subjectId },
+    });
+    await tx.execute(
+      dbSql`update sessions set active_turn_id=${turnId},status='running' where id=${session.id} and workspace_id=${context.workspaceId}`,
+    );
+    await tx.execute(
+      dbSql`update session_turns set active_attempt_id=${attemptId} where id=${turnId} and workspace_id=${context.workspaceId}`,
+    );
+    await tx.execute(dbSql`insert into session_turn_attempts(id,account_id,workspace_id,session_id,turn_id,execution_generation,state,
       temporal_workflow_id,temporal_workflow_run_id,temporal_activity_id,verified_control_revision,mcp_approval_policies)
-      values(${attemptId},${context.accountId},${context.workspaceId},${session.id},${turnId},1,'running',${turnId},${attemptId},${attemptId},0,'{}')`;
+      values(${attemptId},${context.accountId},${context.workspaceId},${session.id},${turnId},1,'running',${turnId},${attemptId},${attemptId},0,'{}')`);
   });
   const agent = {
     ...context,
@@ -2127,30 +2168,38 @@ describe("unified Skill real PostgreSQL lifecycle", () => {
     const descriptors = "[]";
     const descriptorHash = createHash("sha256").update(descriptors).digest("hex");
     const configSourceId = crypto.randomUUID();
-    await shared!.admin.begin(async (sql) => {
-      await sql`select set_config('opengeni.session_inference_claim','1',true)`;
-      await sql`select set_config('opengeni.session_activity_gate_state','open',true)`;
-      await sql`select set_config('opengeni.session_activity_gate_workspace_id',${human.workspaceId},true)`;
-      await sql`ALTER TABLE sessions DISABLE TRIGGER USER`;
-      await sql`ALTER TABLE session_turns DISABLE TRIGGER USER`;
-      await sql`ALTER TABLE session_turn_attempts DISABLE TRIGGER USER`;
-      await sql`ALTER TABLE preference_registry_snapshots DISABLE TRIGGER USER`;
-      await sql`insert into sessions(id,account_id,workspace_id,status,initial_message,created_by_kind,created_by_subject_id,model,reasoning_effort,latency_mode,sandbox_backend,sandbox_group_id,tool_policy,root_session_id,nested_agent_depth,effective_max_nested_agent_depth,nested_agent_depth_policy_source)
-        values(${snapshotSessionId},${human.accountId},${human.workspaceId},'idle','snapshot retention','subject',${human.actor.subjectId},'test-model','medium','standard','none',${snapshotSessionId},${sql.json({ mode: "explicit", inheritedFromSessionId: null })},${snapshotSessionId},0,1,'default')`;
-      await sql`insert into session_turns(id,account_id,workspace_id,session_id,trigger_event_id,temporal_workflow_id,
-        status,source,position,prompt,model,reasoning_effort,sandbox_backend,execution_generation,
-        initiator_kind,initiator_subject_id,initiator_context,initiating_human_subject_id)
-        values(${turnId},${human.accountId},${human.workspaceId},${snapshotSessionId},${crypto.randomUUID()},${turnId},
-          'running','user',1,'test','test-model','medium','none',1,'subject',${human.actor.subjectId},'{}',${human.actor.subjectId})`;
-      await sql`insert into session_turn_attempts(id,account_id,workspace_id,session_id,turn_id,execution_generation,state,
+    await adminClient!.db.transaction(async (tx) => {
+      await tx.execute(dbSql`select set_config('opengeni.session_inference_claim','1',true)`);
+      await tx.execute(
+        dbSql`select set_config('opengeni.session_activity_gate_state','open',true)`,
+      );
+      await tx.execute(
+        dbSql`select set_config('opengeni.session_activity_gate_workspace_id',${human.workspaceId},true)`,
+      );
+      await tx.execute(dbSql`ALTER TABLE sessions DISABLE TRIGGER USER`);
+      await tx.execute(dbSql`ALTER TABLE session_turns DISABLE TRIGGER USER`);
+      await tx.execute(dbSql`ALTER TABLE session_turn_attempts DISABLE TRIGGER USER`);
+      await tx.execute(dbSql`ALTER TABLE preference_registry_snapshots DISABLE TRIGGER USER`);
+      await tx.execute(dbSql`insert into sessions(id,account_id,workspace_id,status,initial_message,created_by_kind,created_by_subject_id,model,reasoning_effort,latency_mode,sandbox_backend,sandbox_group_id,tool_policy,root_session_id,nested_agent_depth,effective_max_nested_agent_depth,nested_agent_depth_policy_source)
+        values(${snapshotSessionId},${human.accountId},${human.workspaceId},'idle','snapshot retention','subject',${human.actor.subjectId},'test-model','medium','standard','none',${snapshotSessionId},${JSON.stringify({ mode: "explicit", inheritedFromSessionId: null })}::jsonb,${snapshotSessionId},0,1,'default')`);
+      await insertSessionTurnRowForTest(tx, {
+        turn: runningTestTurn({
+          id: turnId,
+          accountId: human.accountId,
+          workspaceId: human.workspaceId,
+          sessionId: snapshotSessionId,
+        }),
+        initiator: { kind: "subject", subjectId: human.actor.subjectId },
+      });
+      await tx.execute(dbSql`insert into session_turn_attempts(id,account_id,workspace_id,session_id,turn_id,execution_generation,state,
         temporal_workflow_id,temporal_workflow_run_id,temporal_activity_id,verified_control_revision,mcp_approval_policies,authority_epoch,authority_visibility)
         values(${attemptId},${human.accountId},${human.workspaceId},${snapshotSessionId},${turnId},1,'running',
-          ${turnId},${attemptId},${attemptId},0,'{}',1,'workspace_shared')`;
-      await sql`INSERT INTO preference_registry_snapshots(
+          ${turnId},${attemptId},${attemptId},0,'{}',1,'workspace_shared')`);
+      await tx.execute(dbSql`INSERT INTO preference_registry_snapshots(
         account_id,workspace_id,session_id,turn_id,attempt_id,execution_generation,initiating_human_subject_id,descriptors,descriptor_hash)
-        VALUES(${human.accountId},${human.workspaceId},${snapshotSessionId},${turnId},${attemptId},1,${human.actor.subjectId},${sql.json([])},${descriptorHash})`;
-      await sql`INSERT INTO skill_config_conversion_receipts(account_id,workspace_id,source_kind,source_id,original_configuration,original_hash,replacement_hash)
-        VALUES(${human.accountId},${human.workspaceId},'session',${configSourceId},'[]',${createHash("sha256").update("[]").digest("hex")},${createHash("sha256").update("[]").digest("hex")})`;
+        VALUES(${human.accountId},${human.workspaceId},${snapshotSessionId},${turnId},${attemptId},1,${human.actor.subjectId},'[]'::jsonb,${descriptorHash})`);
+      await tx.execute(dbSql`INSERT INTO skill_config_conversion_receipts(account_id,workspace_id,source_kind,source_id,original_configuration,original_hash,replacement_hash)
+        VALUES(${human.accountId},${human.workspaceId},'session',${configSourceId},'[]',${createHash("sha256").update("[]").digest("hex")},${createHash("sha256").update("[]").digest("hex")})`);
     });
     await shared!.admin`ALTER TABLE preference_registry_snapshots ENABLE TRIGGER USER`;
     await shared!.admin`ALTER TABLE session_turn_attempts ENABLE TRIGGER USER`;

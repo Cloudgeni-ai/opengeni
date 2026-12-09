@@ -51,6 +51,10 @@
       "types": "./src/workspace-tool-defaults.ts",
       "default": "./src/workspace-tool-defaults.ts"
     },
+    "./session-turn-fixtures": {
+      "types": "./src/session-turn-fixtures.ts",
+      "default": "./src/session-turn-fixtures.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"

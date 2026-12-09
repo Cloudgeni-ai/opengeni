@@ -87,8 +87,8 @@ export interface DesktopMeetingDetectionStatus {
   /** This computer, its OS version and this app build can tell when a call starts. */
   available: boolean;
   /**
-   * The person's switch for reminders before calendar meetings: about a
-   * minute before a meeting with a join link starts, a card offers to join it
+   * The person's switch for reminders before calendar meetings: 30 seconds
+   * before a meeting with a join link starts, a card offers to join it
    * and start its recording. Absent from apps built before it existed.
    */
   calendarReminders?: boolean;

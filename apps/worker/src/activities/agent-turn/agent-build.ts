@@ -909,7 +909,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
   );
   const personalGitHubLogin =
     session.agent &&
-    promptBackend !== "selfhosted" &&
     promptBackend !== "none" &&
     runtimeResources.some(
       (resource) =>

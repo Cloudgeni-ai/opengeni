@@ -104,6 +104,11 @@ function overviewFor(id: string, remaining: number | null): CodexOverviewRespons
   };
 }
 
+/** Live overview reads (the saved-reading reads that show first are not counted). */
+function liveOverviewReads(): number {
+  return client.codexOverview.mock.calls.filter((call) => call[1]?.source !== "stored").length;
+}
+
 let accounts: CodexAccountsResponse = {
   accounts: [codexAccount({ weekly: cachedWindow })],
   activeAccountId: "acct-1",
@@ -113,7 +118,9 @@ let accounts: CodexAccountsResponse = {
 
 const client = {
   listCodexAccounts: mock(async (_workspaceId: string) => accounts),
-  codexOverview: mock(async (_workspaceId: string) => overviewFor("acct-1", 75)),
+  codexOverview: mock(async (_workspaceId: string, _options?: { source?: "stored" | "live" }) =>
+    overviewFor("acct-1", 75),
+  ),
   codexConnectStart: mock(async (_workspaceId: string): Promise<unknown> => {
     throw new Error("Device authorization unavailable in fixture");
   }),
@@ -918,6 +925,34 @@ describe("Codex rows", () => {
     }
   });
 
+  test("a first visit shows the saved reading at once and the live reading when it lands", async () => {
+    let resolve!: (value: CodexOverviewResponse) => void;
+    client.codexOverview.mockImplementation(async (_workspaceId, options) => {
+      if (options?.source !== "stored") {
+        return await new Promise<CodexOverviewResponse>((yes) => {
+          resolve = yes;
+        });
+      }
+      const saved = overviewFor("acct-1", 30);
+      saved.accounts["acct-1"]!.usage.source = "cache";
+      return saved;
+    });
+    const view = await render();
+    try {
+      // The live read is still running: the saved reading shows meanwhile.
+      expect(client.codexOverview.mock.calls.some((call) => call[1]?.source === "stored")).toBe(
+        true,
+      );
+      expect(view.container.textContent).toContain("30% left");
+      await act(async () => resolve(overviewFor("acct-1", 75)));
+      await flush();
+      expect(view.container.textContent).toContain("75% left");
+      expect(view.container.textContent).not.toContain("30% left");
+    } finally {
+      await cleanup(view);
+    }
+  });
+
   test("a fresh revisit renders retained accounts and live usage without reads; Refresh re-reads", async () => {
     // The console retains reads for its client (OpenGeniProvider retainReadsAcrossMounts).
     const { retainSharedQueries } = await import("@opengeni/react/app/lib/shared-query");
@@ -936,7 +971,7 @@ describe("Codex rows", () => {
           resolve = yes;
         }),
     );
-    const overviewReads = client.codexOverview.mock.calls.length;
+    const overviewReads = liveOverviewReads();
     const accountReads = client.listCodexAccounts.mock.calls.length;
     const second = await render();
     try {
@@ -945,11 +980,11 @@ describe("Codex rows", () => {
       expect(second.container.textContent).toContain("Team plan");
       expect(second.container.textContent).toContain("75% left");
       expect(second.container.textContent).not.toContain("10% left");
-      expect(client.codexOverview.mock.calls.length).toBe(overviewReads);
+      expect(liveOverviewReads()).toBe(overviewReads);
       expect(client.listCodexAccounts.mock.calls.length).toBe(accountReads);
       expect(second.container.textContent).toContain("Updated just now");
       await act(async () => button(second.container, "Refresh")!.click());
-      expect(client.codexOverview.mock.calls.length).toBe(overviewReads + 1);
+      expect(liveOverviewReads()).toBe(overviewReads + 1);
       expect(client.listCodexAccounts.mock.calls.length).toBe(accountReads + 1);
       await act(async () => resolve(overviewFor("acct-1", 40)));
       await flush();
@@ -997,7 +1032,7 @@ describe("Codex rows", () => {
       await act(async () => root.render(<Reader />));
       await flush();
       expect(container.textContent).toBe("0");
-      expect(client.codexOverview).toHaveBeenCalledTimes(2);
+      expect(liveOverviewReads()).toBe(2);
     } finally {
       await act(async () => root.unmount());
       release();
@@ -1062,14 +1097,14 @@ describe("Codex rows", () => {
     const release = retainSharedQueries(client);
     const first = await render();
     await cleanup(first);
-    const reads = client.codexOverview.mock.calls.length;
+    const reads = liveOverviewReads();
     const originalNow = Date.now;
     const later = originalNow() + 5 * 60_000 + 1;
     Date.now = () => later;
     let second: Awaited<ReturnType<typeof render>> | undefined;
     try {
       second = await render();
-      expect(client.codexOverview.mock.calls.length).toBe(reads + 1);
+      expect(liveOverviewReads()).toBe(reads + 1);
       expect(second.container.textContent).toContain("75% left");
     } finally {
       Date.now = originalNow;
