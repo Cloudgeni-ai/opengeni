@@ -352,13 +352,17 @@ export async function readInsightsUsage(
   // Each window is its own statement with its own timeout: combining both raw
   // scans in one statement exhausted its timeout before the current-period
   // dashboard could finish at staging's data volume.
+  // Day buckets of ready workspaces read daily sums per kind of chat (1967),
+  // which name no root chat; grouping or filtering by root chat reads per chat.
+  const dayRollups = query.groupBy !== "rootSession" && query.rootSessionId === undefined;
   const scopedWindow = <T>(read: (scoped: Database) => Promise<T>) =>
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scoped) => {
         await scoped.execute(
-          sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true)`,
+          sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true),
+            set_config('opengeni.insights_usage_day_rollups',${dayRollups ? "on" : "off"},true)`,
         );
         return await read(scoped);
       },

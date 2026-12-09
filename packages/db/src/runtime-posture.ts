@@ -380,6 +380,12 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_charge_rollups",
     "opengeni_private.insights_usage_charge_rollup_scopes",
     "opengeni_private.insights_usage_charge_fold_cursor",
+    "opengeni_private.insights_usage_call_deltas",
+    "opengeni_private.insights_usage_attr_changes",
+    "opengeni_private.insights_usage_day_rollups",
+    "opengeni_private.insights_usage_day_rollup_scopes",
+    "opengeni_private.insights_usage_dims",
+    "opengeni_private.insights_usage_chat_dims",
   ],
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
     "workspaces",

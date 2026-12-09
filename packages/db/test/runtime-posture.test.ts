@@ -4389,6 +4389,12 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "insights_usage_charge_rollups",
     "insights_usage_charge_rollup_scopes",
     "insights_usage_charge_fold_cursor",
+    "insights_usage_call_deltas",
+    "insights_usage_attr_changes",
+    "insights_usage_day_rollups",
+    "insights_usage_day_rollup_scopes",
+    "insights_usage_dims",
+    "insights_usage_chat_dims",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();

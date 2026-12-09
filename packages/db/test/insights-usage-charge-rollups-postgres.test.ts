@@ -9,6 +9,7 @@ import {
   appendSessionEvents,
   backfillModelCallFactsFromSessionEvents,
   createDb,
+  createChannel,
   createScheduledTask,
   createSession,
   createWorkspace,
@@ -131,14 +132,98 @@ async function queued(accountId: string): Promise<number> {
     select (select count(*)::int from opengeni_private.insights_usage_charge_pending
         where account_id = ${accountId}::uuid)
       + (select count(*)::int from opengeni_private.insights_usage_charge_call_changes
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_call_deltas
+        where account_id = ${accountId}::uuid)
+      + (select count(*)::int from opengeni_private.insights_usage_attr_changes
         where account_id = ${accountId}::uuid) as n`;
   return row!.n;
 }
 
 /**
+ * The rows by which one folded scope's day rollups (1967) differ from its
+ * hourly call rollups plus charge rollups summed per UTC day under each
+ * chat's recorded attribute set, plus every chat whose recorded set is not
+ * its current one; empty when exact.
+ */
+async function dayDifference(accountId: string, scope: string | null) {
+  return [
+    ...(await shared.admin`
+    with absent as (
+      select opengeni_insights_internal.insights_usage_dim_key(row(null, null, false, null, null, null, false, null,
+        false, null, null, null, false, null, null, null, false)::opengeni_private.insights_usage_chat_attrs) as key
+    ), source as (
+      select c.hour, c.session_id, c.provider, c.model, c.payer, c.scheduled_task_id, c.calls, c."uncachedInput",
+        c.output, c."listMicros", c."pricedCalls", 0::bigint as charged_micros, 0::bigint as debits
+      from opengeni_private.insights_usage_hourly_rollups c
+      where c.account_id = ${accountId}::uuid and c.workspace_id = ${scope}::uuid
+      union all
+      select d.hour, d.session_id, d.provider, d.model, 'opengeni_credits', d.scheduled_task_id, 0, 0, 0, 0, 0,
+        d.charged_micros, d.debits
+      from opengeni_private.insights_usage_charge_rollups d
+      where d.account_id = ${accountId}::uuid and d.workspace_id is not distinct from ${scope}::uuid
+    ), expected as (
+      select date_trunc('day', s.hour at time zone 'UTC') at time zone 'UTC' as day,
+        case when ${scope}::uuid is null then null else coalesce(k.attrs_key, (select key from absent)) end as attrs,
+        s.provider, s.model, s.payer, s.scheduled_task_id, sum(s.calls)::bigint as calls,
+        sum(s."uncachedInput")::bigint as uncached, sum(s.output)::bigint as output,
+        sum(s."listMicros")::bigint as list, sum(s."pricedCalls")::bigint as priced,
+        sum(s.charged_micros)::bigint as charged, sum(s.debits)::bigint as debits
+      from source s
+      left join opengeni_private.insights_usage_chat_dims cd on cd.account_id = ${accountId}::uuid
+        and cd.workspace_id = ${scope}::uuid and cd.session_id = s.session_id
+      left join opengeni_private.insights_usage_dims k on k.id = cd.dim_id
+      group by 1, 2, 3, 4, 5, 6
+      having sum(s.calls) <> 0 or sum(s.debits) <> 0
+    ), actual as (
+      select r.day, k.attrs_key as attrs, r.provider, r.model, r.payer, r.scheduled_task_id, r.calls,
+        r."uncachedInput", r.output, r."listMicros", r."pricedCalls", r.charged_micros, r.debits
+      from opengeni_private.insights_usage_day_rollups r
+      left join opengeni_private.insights_usage_dims k on k.id = r.dim_id
+      where r.account_id = ${accountId}::uuid and r.workspace_id is not distinct from ${scope}::uuid
+    ), stale as (
+      select cd.session_id, k.attrs_key as recorded,
+        (select opengeni_insights_internal.insights_usage_dim_key(t)
+          from opengeni_insights_internal.insights_usage_chat_attrs_of(cd.account_id, cd.workspace_id,
+            array[cd.session_id]) t) as current
+      from opengeni_private.insights_usage_chat_dims cd
+      join opengeni_private.insights_usage_dims k on k.id = cd.dim_id
+      where cd.account_id = ${accountId}::uuid and cd.workspace_id = ${scope}::uuid
+    )
+    select 'missing' as side, to_jsonb(m) as row from (select * from expected except all select * from actual) m
+    union all
+    select 'extra', to_jsonb(e) from (select * from actual except all select * from expected) e
+    union all
+    select 'stale', to_jsonb(s) from stale s where s.recorded is distinct from s.current
+    order by 1, 2`),
+  ];
+}
+
+/**
+ * Empties one account's charge rollups as before the charge triggers, taking
+ * their amounts out of the day rollups (1967) the way a fold would, so the
+ * day rollups stay exact while the charge backfill refills them.
+ */
+async function forgetChargeRollups(accountId: string) {
+  const scopes = await shared.admin<{ workspace_id: string | null }[]>`
+    select distinct workspace_id from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+  for (const { workspace_id: scope } of scopes) {
+    await owner`select opengeni_insights_internal.insights_usage_day_charges(array(
+      select row(d.account_id, d.workspace_id, d.hour, d.session_id, d.provider, d.model, d.scheduled_task_id,
+        -d.charged_micros, -d.debits)::opengeni_private.insights_usage_charge_rollups
+      from opengeni_private.insights_usage_charge_rollups d
+      where d.account_id = ${accountId}::uuid and d.workspace_id is not distinct from ${scope}::uuid))`;
+  }
+  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+}
+
+/**
  * Each scope's rollups plus its unfolded queue equal its debits; after a
- * full fold (unless fold is false), the rollups alone do and nothing is
- * queued.
+ * full fold (unless fold is false), the rollups alone do, nothing is
+ * queued, and each ready scope's day rollups equal its call and charge
+ * rollups per day and chat attribute set (1967).
  */
 async function expectRollupsExact(
   accountId: string,
@@ -156,6 +241,12 @@ async function expectRollupsExact(
       scope,
       rows: [],
     });
+    const [day] = await shared.admin<{ ready: boolean }[]>`
+      select ready from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope}::uuid`;
+    // A scope without usage has no day scope row and reads per chat.
+    expect({ scope, ready: day?.ready ?? true }).toEqual({ scope, ready: true });
+    expect({ scope, rows: await dayDifference(accountId, scope) }).toEqual({ scope, rows: [] });
   }
 }
 
@@ -943,13 +1034,20 @@ test("Spend reads the same amounts before, during and after the backfill, folded
     where account_id = ${accountId}::uuid`;
   await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
+  // The day rollups (1967) likewise start empty and not ready.
+  await shared.admin`delete from opengeni_private.insights_usage_day_rollups
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_chat_dims
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
   expect(await read()).toEqual(merged);
   const [role] =
     await owner`select rolsuper, rolbypassrls from pg_roles where rolname = current_user`;
   expect(role).toMatchObject({ rolsuper: false, rolbypassrls: false });
   let partial: Date | null = null;
   let expected = merged;
-  for (let step = 0; step < 10; step++) {
+  for (let step = 0; step < 40; step++) {
     expect(await maintainOnce()).toBeGreaterThan(0);
     expect(await read()).toEqual(expected);
     const [workspaceScope] = await shared.admin<{ ready: boolean; backfilled_from: Date | null }[]>`
@@ -989,6 +1087,8 @@ test("Spend reads the same amounts before, during and after the backfill, folded
     }
     const states = await shared.admin<{ ready: boolean }[]>`
       select ready from opengeni_private.insights_usage_charge_rollup_scopes
+      where account_id = ${accountId}::uuid
+      union all select ready from opengeni_private.insights_usage_day_rollup_scopes
       where account_id = ${accountId}::uuid`;
     if (states.every((scope) => scope.ready)) break;
   }
@@ -1023,6 +1123,235 @@ test("Spend reads the same amounts before, during and after the backfill, folded
   expect(await read()).toEqual(pending);
 }, 600_000);
 
+// Spend's day buckets read daily sums per kind of
+// chat (1967), whatever the number of chats. They must read exactly what the
+// per-chat read does, for every viewer, grouping and scope, through every
+// change of a chat that decides how a viewer sees its usage (visibility,
+// project, agent, site audience, deletion, calls moving between chats),
+// folded or not, and during a backfill. Only "data through" may be later
+// after a chat is hidden or deleted, so it is left out of the comparison.
+test("Spend's day buckets read per kind of chat exactly as per chat through every chat change", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const privateChat = await chat(grant, { private: true });
+  const doomed = await chat(grant);
+  const siteChat = await chat(grant);
+  const hidden = await chat(grant);
+  const task = await schedule(grant, root);
+  const now = new Date();
+  const start = Math.floor((now.getTime() - 9 * DAY) / DAY) * DAY;
+  const chats = [root, child, privateChat, doomed, siteChat, hidden];
+  const rand = lcg(8_683);
+  const made: Call[] = [];
+  // Calls and their charges at random hours of the last nine days and in the
+  // current day (the ragged edge), and a charge without a call.
+  const write = async (count: number) => {
+    for (let i = 0; i < count; i++) {
+      const sessionId = chats[rand(chats.length)]!;
+      const at = new Date(
+        Math.min(start + rand(9 * 24 + 12) * HOUR + rand(60) * MINUTE, now.getTime() - MINUTE),
+      );
+      const one = await call(grant, {
+        sessionId,
+        at,
+        provider: rand(4) === 0 ? "anthropic" : "openai",
+        model: `m-${rand(3)}`,
+        billing: rand(6) === 0 ? "external" : "opengeni_credits",
+        scheduleId: rand(4) === 0 ? task : null,
+        siteId: sessionId === siteChat && rand(2) === 0 ? crypto.randomUUID() : null,
+      });
+      made.push(one);
+      if (one.billing === "opengeni_credits") {
+        await debit(grant, { of: one, at, micros: 10 + rand(1_000), sessionId });
+      }
+    }
+    await debit(grant, { at: new Date(start + rand(9 * 24) * HOUR), micros: 5, sessionId: hidden });
+    await debit(grant, { at: new Date(start + rand(9 * 24) * HOUR), micros: 9, workspaceId: null });
+  };
+
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const read = async () => {
+    const responses: Record<string, unknown> = {};
+    for (const subject of [subjectId, stranger]) {
+      for (const range of ["week", "30d"]) {
+        for (const scope of [workspaceId, null]) {
+          for (const groupBy of [
+            "model",
+            "payer",
+            "project",
+            "person",
+            "schedule",
+            "agent",
+          ] as const) {
+            const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
+              readInsightsUsage(client.db, {
+                accountId,
+                workspaceId: scope,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({ range, groupBy, seriesGroups: true }),
+              }),
+            )) as Record<string, unknown>;
+            delete response.dataThrough;
+            responses[`${subject}/${range}/${scope}/${groupBy}`] = response;
+          }
+        }
+      }
+    }
+    return responses;
+  };
+  // The per-chat read: the same request with the day scopes not ready.
+  const perChat = async () => {
+    const saved = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+      select workspace_id, ready from opengeni_private.insights_usage_day_rollup_scopes
+      where account_id = ${accountId}::uuid`;
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    try {
+      return await read();
+    } finally {
+      for (const scope of saved) {
+        await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes set ready = ${scope.ready}
+          where account_id = ${accountId}::uuid and workspace_id is not distinct from ${scope.workspace_id}::uuid`;
+      }
+    }
+  };
+  const same = async () => {
+    const daily = await read();
+    const expected = await perChat();
+    expect(daily).toEqual(expected);
+    return daily;
+  };
+  // Each change is read unfolded (the readers swap the changed chats and add
+  // the queues), then folded, then checked exact against the rollups.
+  const settle = async () => {
+    await write(6);
+    await same();
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId, null]);
+    return await same();
+  };
+
+  await write(40);
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  const ready = await shared.admin<{ workspace_id: string | null; ready: boolean }[]>`
+    select workspace_id, ready from opengeni_private.insights_usage_day_rollup_scopes
+    where account_id = ${accountId}::uuid order by workspace_id nulls first`;
+  expect(ready.map((scope) => [scope.workspace_id, scope.ready])).toEqual([
+    [null, true],
+    [workspaceId, true],
+  ]);
+  const first = await same();
+  // The day buckets come from the day rollups: changing a sum changes them.
+  await shared.admin`update opengeni_private.insights_usage_day_rollups set charged_micros = charged_micros + 1000000
+    where ctid = (select ctid from opengeni_private.insights_usage_day_rollups
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and debits > 0 limit 1)`;
+  expect(await read()).not.toEqual(first);
+  await shared.admin`update opengeni_private.insights_usage_day_rollups set charged_micros = charged_micros - 1000000
+    where account_id = ${accountId}::uuid and charged_micros >= 1000000`;
+  expect(await read()).toEqual(first);
+
+  // Visibility: a shared chat becomes private.
+  await transitionSessionVisibility(client.db, {
+    workspaceId,
+    sessionId: hidden,
+    actorSubjectId: subjectId,
+    targetVisibility: "user_private",
+    expectedAuthorityEpoch: 1,
+    operationKey: `charge-rollups-private-${hidden}`,
+  });
+  await settle();
+  // Project and agent of a root chat: its worker chat follows.
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Rollups project" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+  const [agent] = await shared.admin<{ id: string }[]>`
+    insert into agents (account_id, workspace_id, scope, visibility, name, name_key, origin)
+    values (${accountId}::uuid, ${workspaceId}::uuid, 'workspace', 'workspace', 'Rollups agent',
+      ${`rollups-agent-${crypto.randomUUID()}`}, 'app')
+    returning id`;
+  await shared.admin`update sessions set agent_id = ${agent!.id}::uuid where id = ${root}::uuid`;
+  const filed = await settle();
+  const projects = filed[`${subjectId}/30d/${workspaceId}/project`] as {
+    groups: Array<{ key: string }>;
+  };
+  expect(projects.groups.map((group) => group.key)).toContain(`item:${project.id}`);
+  // A chat with site calls becomes a site conversation of the owner's, which
+  // other viewers cannot see. (A site audience is fixed when a chat is
+  // created; the test sets it afterwards with that guard off.)
+  await shared.admin.begin(async (tx) => {
+    await tx`alter table sessions disable trigger zz_sessions_site_audience`;
+    await tx`update sessions set site_id = ${crypto.randomUUID()}::uuid, site_access_root_id = id,
+      site_owner_subject_id = ${subjectId} where id = ${siteChat}::uuid`;
+    await tx`alter table sessions enable trigger zz_sessions_site_audience`;
+  });
+  await settle();
+  // Calls move between chats.
+  for (const moved of made.slice(0, 4)) {
+    await shared.admin`update model_call_facts set session_id = ${privateChat}::uuid where id = ${moved.id}::uuid`;
+  }
+  await settle();
+  // A deleted chat and a chat filed out of its project.
+  await shared.admin`delete from sessions where id = ${doomed}::uuid`;
+  await shared.admin`update sessions set channel_id = null where id = ${root}::uuid`;
+  const settled = await settle();
+
+  // A backfill from nothing, as at rollout: every step reads the same.
+  await shared.admin`delete from opengeni_private.insights_usage_day_rollups where account_id = ${accountId}::uuid`;
+  await shared.admin`delete from opengeni_private.insights_usage_chat_dims where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
+  for (let step = 0; step < 40; step++) {
+    await maintainOnce(5);
+    expect(await read()).toEqual(settled);
+    const states = await shared.admin<{ ready: boolean }[]>`
+      select ready from opengeni_private.insights_usage_day_rollup_scopes where account_id = ${accountId}::uuid`;
+    if (states.every((scope) => scope.ready)) break;
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId, null]);
+  expect(await same()).toEqual(settled);
+}, 900_000);
+
+// A backfill step's range ends on UTC hours whatever the session time zone:
+// What a day bucket reads grows with days and kinds of chat, not with chats:
+// many chats of one kind add no day rollup row (before 1967, Spend read and
+// classified one row per chat and hour).
+test("Spend's day rollups hold one row per day and kind of chat, whatever the number of chats", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (let i = 0; i < 120; i++) {
+    const sessionId = await chat(grant);
+    const made = await call(grant, { sessionId, at: new Date(at.getTime() + i * 1_000) });
+    await debit(grant, { of: made, at: made.at, micros: 10, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const [stored] = await shared.admin<{ days: number; chats: number; kinds: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_day_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as days,
+      (select count(*)::int from opengeni_private.insights_usage_chat_dims
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as chats,
+      (select count(*)::int from opengeni_private.insights_usage_dims
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
+  expect(stored).toEqual({ days: 1, chats: 120, kinds: 2 });
+  const usage = (await withSessionRlsActorContext({ subjectId }, () =>
+    readInsightsUsage(client.db, {
+      accountId,
+      workspaceId,
+      detailsWorkspaceIds: [workspaceId],
+      now: new Date(),
+      query: InsightsUsageQuery.parse({ range: "30d", groupBy: "person" }),
+    }),
+  )) as { totals: { calls: number; chargedMicros: number } };
+  expect(usage.totals).toMatchObject({ calls: 120, chargedMicros: 1_200 });
+}, 300_000);
+
 // A backfill step's range ends on UTC hours whatever the session time zone:
 // a week back across a 30-minute daylight-saving change still starts on the
 // hour, so a step never fills part of an hour.
@@ -1039,8 +1368,7 @@ test("backfill steps stay on UTC hours across a fractional daylight-saving chang
     await debit(grant, { at: new Date(iso), micros, sessionId });
   }
   await maintain();
-  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
-    where account_id = ${accountId}::uuid`;
+  await forgetChargeRollups(accountId);
   await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid or workspace_id is null), backfilled_from = null`;
   const zoned = postgres(shared.ownerUrl, {
@@ -1079,8 +1407,7 @@ test("a backfill step stops at the hour of its debit cap", async () => {
     }
   }
   await maintain();
-  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
-    where account_id = ${accountId}::uuid`;
+  await forgetChargeRollups(accountId);
   await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid or workspace_id is null), backfilled_from = null`;
   const scope = async () =>
@@ -1103,11 +1430,13 @@ test("a backfill step stops at the hour of its debit cap", async () => {
 // main had no fold; this PR's first queue design always folded the scope of
 // the oldest queued rows, so the small scope waited for the whole backlog.)
 test("a scope's backlog does not hold up the folds of other scopes", async () => {
-  await maintain();
   const busy = await workspace();
   const quiet = await workspace();
   const busyChat = await chat(busy);
   const quietChat = await chat(quiet);
+  // New chats queue their attributes for the day rollups (1967): fold them
+  // first, so the passes below count charges only.
+  await maintain();
   const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
   // The backlog is queued first, so its rows are the oldest.
   await shared.admin`

@@ -139,6 +139,9 @@ CREATE TABLE opengeni_private.insights_usage_charge_rollups (
 -- A workspace deletion's cascade finds the workspace's rows by this index.
 CREATE INDEX insights_usage_charge_rollups_workspace_idx
   ON opengeni_private.insights_usage_charge_rollups (workspace_id) WHERE workspace_id IS NOT NULL;
+-- The day rollups (1967) recompute one chat's folded charges by this index.
+CREATE INDEX insights_usage_charge_rollups_chat_idx
+  ON opengeni_private.insights_usage_charge_rollups (account_id, workspace_id, session_id, hour);
 COMMENT ON TABLE opengeni_private.insights_usage_charge_rollups IS
   'Hourly sums of model_usage_debit charges per call identity, folded from the charge queues (1962); with the unfolded queue rows they equal the debits. Read only for a ready scope.';
 
