@@ -635,6 +635,11 @@ export type OrchestratorWorkspaceLoopCandidate = {
   createdAt: string;
   /** Already asked to hand over (its Temporal run has not closed yet). */
   handoverRequested: boolean;
+  /**
+   * Changes whenever the session or a Temporal run of it shows activity (the
+   * session row's update time and the fence's last Temporal peek).
+   */
+  activity: string;
 };
 
 /**
@@ -662,12 +667,14 @@ export async function listOrchestratorWorkspaceLoopCandidates(
       workflow_id: string;
       created_at: string;
       handover_requested: boolean;
+      activity: string;
     }>(
       scoped,
       sql`select s.id::text as session_id, s.account_id::text as account_id,
         coalesce(s.temporal_workflow_id, 'session-' || s.id::text) as workflow_id,
         s.created_at::text as created_at,
-        o.handover_requested_at is not null as handover_requested
+        o.handover_requested_at is not null as handover_requested,
+        s.updated_at::text || '/' || coalesce(o.temporal_seen_at::text, '') as activity
       from sessions s
       left join orchestrator_sessions o on o.session_id = s.id
       where s.workspace_id = ${input.workspaceId}::uuid ${before}
@@ -687,6 +694,7 @@ export async function listOrchestratorWorkspaceLoopCandidates(
     workflowId: row.workflow_id,
     createdAt: row.created_at,
     handoverRequested: row.handover_requested === true,
+    activity: row.activity,
   }));
 }
 

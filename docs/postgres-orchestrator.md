@@ -538,16 +538,23 @@ idle Temporal sessions and the schedule handover sweep its Temporal
 schedules. Only the leading control worker sweeps (the oldest live one
 running the engine, as for the drain gauges), under an advisory lock held
 by a transaction with a 2-minute `idle_in_transaction_session_timeout`, so a
-process cut off mid-sweep cannot keep the lock. It reads the workspace's sessions from the database, 50 per beat
-newest first: those known to the fence, waiting on something (not idle, or
-an open input wait) or updated in the last day. It asks each whose Temporal
-run is still open to hand over. A loop it skips keeps running on Temporal
+process cut off mid-sweep cannot keep the lock. Starting 10 s (two
+routing refreshes) after `effective_at`, when no new Temporal loop of the
+workspace can start, it reads the workspace's sessions from the database,
+newest first and page after page for up to 10 s per beat, with 8 Temporal
+describes in flight: those known to the fence, waiting on something (not
+idle, or an open input wait) or updated in the last day. It asks each whose
+Temporal run is still open to hand over, and remembers the runs it found
+closed, skipping them on later passes until the session or its fence row
+shows new activity. A loop it skips keeps running on Temporal
 and moves at the session's next wake: the router, delivering a signal to a
 live Temporal run of a workspace that is now on Postgres, asks that run to
-hand over. The move settles after a full pass,
-started at least 10 s (two routing refreshes) after `effective_at`, found
+hand over. The move settles after a full pass found
 none of the workspace's loops on Temporal and no session handover or
-schedule is left there; the sweep then stops scanning the workspace.
+schedule is left there; the sweep then stops scanning the workspace. A
+1,000-session workspace with one parked Temporal loop settles in three
+beats (the first one 0.8 s), where it took 41 beats (about 20 min) with one
+page of 50 per beat.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,

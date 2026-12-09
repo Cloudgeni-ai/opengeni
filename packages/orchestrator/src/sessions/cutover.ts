@@ -32,6 +32,7 @@ import {
   forgetSettledOrchestratorWorkspaces,
   handOverDelayedOrchestratorWorkflowStarts,
   listOrchestratorWorkspaceLoopCandidates,
+  type OrchestratorWorkspaceLoopCandidate,
   orchestratorWorkspaceWork,
   settleOrchestratorWorkspaceEngine,
 } from "../sql/workspaces";
@@ -223,7 +224,18 @@ type WorkspaceScan = {
   };
   /** The last complete pass. */
   last?: { startedAtMs: number; onTemporal: boolean };
+  /**
+   * Sessions whose Temporal run a pass found closed, by their activity then:
+   * skipped until it changes (after the settle threshold no new Temporal run
+   * of the workspace starts, and a run that does start peeks first).
+   */
+  closed?: Map<string, string>;
 };
+
+/** Each sweep beat pages through moving workspaces for at most this long. */
+const WORKSPACE_SCAN_BUDGET_MS = 10_000;
+/** Temporal describe() calls in flight at once while scanning a workspace. */
+const WORKSPACE_SCAN_CONCURRENCY = 8;
 
 /**
  * A pass that settles a move to Postgres starts this long after the move took
@@ -332,6 +344,7 @@ export async function runOrchestratorMigrationSweep(input: {
   if (!workspaces) return report;
   const scans = (cursor.workspaceScans ??= new Map());
   const moving = new Set<string>();
+  const budgetEndsAt = performance.now() + WORKSPACE_SCAN_BUDGET_MS;
   for (const row of workspaces.rows()) {
     if (row.engine !== "postgres" || row.state !== "moving") continue;
     if (!onPostgres.includes(row.workspaceId)) continue;
@@ -340,7 +353,7 @@ export async function runOrchestratorMigrationSweep(input: {
     if (scan?.requestedAtMs !== row.requestedAtMs) {
       scans.set(row.workspaceId, (scan = { requestedAtMs: row.requestedAtMs }));
     }
-    await handOverWorkspaceLoops(input, row.workspaceId, scan, report);
+    await handOverWorkspaceLoops(input, row, scan, report, budgetEndsAt);
   }
   for (const workspaceId of scans.keys()) if (!moving.has(workspaceId)) scans.delete(workspaceId);
   if (moving.size > 0) await flipClosedTemporalHandovers(input, report);
@@ -349,9 +362,11 @@ export async function runOrchestratorMigrationSweep(input: {
 }
 
 /**
- * One page of a workspace's sessions (newest first, from the database): ask
- * those whose Temporal run is still open to hand over. A complete pass that
- * found none on Temporal lets the move settle.
+ * A workspace's sessions, newest first, from the database, page after page
+ * until the beat's budget is spent: ask those whose Temporal run is still
+ * open to hand over. A pass starts only once the move can settle (two
+ * routing refreshes after it took effect), so one complete pass that found
+ * none on Temporal lets the move settle.
  */
 async function handOverWorkspaceLoops(
   input: {
@@ -361,25 +376,26 @@ async function handOverWorkspaceLoops(
     taskQueue: string;
     limit: number;
   },
-  workspaceId: string,
+  workspace: { workspaceId: string; effectiveAtMs: number },
   scan: WorkspaceScan,
   report: OrchestratorMigrationSweepReport,
+  budgetEndsAt: number,
 ): Promise<void> {
   const { db, temporal, port } = input;
-  const pass = (scan.pass ??= {
-    startedAtMs: await orchestratorDatabaseNowMs(db),
-    onTemporal: false,
-  });
-  const page = await listOrchestratorWorkspaceLoopCandidates(db, {
-    workspaceId,
-    limit: input.limit,
-    ...(pass.before ? { before: pass.before } : {}),
-  });
-  for (const candidate of page) {
+  const { workspaceId } = workspace;
+  if (!scan.pass) {
+    const nowMs = await orchestratorDatabaseNowMs(db);
+    if (nowMs < workspace.effectiveAtMs + SETTLE_AFTER_EFFECTIVE_MS) return;
+    scan.pass = { startedAtMs: nowMs, onTemporal: false };
+  }
+  const pass = scan.pass;
+  const closed = (scan.closed ??= new Map());
+  const visit = async (candidate: OrchestratorWorkspaceLoopCandidate) => {
     if (candidate.handoverRequested) {
       pass.onTemporal = true;
-      continue;
+      return;
     }
+    if (closed.get(candidate.sessionId) === candidate.activity) return;
     let open = false;
     try {
       const description = await temporal.workflow.getHandle(candidate.workflowId).describe();
@@ -388,7 +404,11 @@ async function handOverWorkspaceLoops(
       if (!(error instanceof WorkflowNotFoundError)) throw error;
     }
     // A closed run moves to Postgres at the session's next wake (the router).
-    if (!open) continue;
+    if (!open) {
+      closed.set(candidate.sessionId, candidate.activity);
+      return;
+    }
+    closed.delete(candidate.sessionId);
     pass.onTemporal = true;
     const target = {
       sessionId: candidate.sessionId,
@@ -401,14 +421,27 @@ async function handOverWorkspaceLoops(
       report.handoversRequested += 1;
       await port.signal(target, { kind: "sessionControl" });
     }
-  }
-  const last = page.at(-1);
-  if (page.length === input.limit && last) {
+  };
+  do {
+    const page = await listOrchestratorWorkspaceLoopCandidates(db, {
+      workspaceId,
+      limit: input.limit,
+      ...(pass.before ? { before: pass.before } : {}),
+    });
+    const queue = [...page];
+    await Promise.all(
+      Array.from({ length: Math.min(WORKSPACE_SCAN_CONCURRENCY, queue.length) }, async () => {
+        for (let next = queue.shift(); next; next = queue.shift()) await visit(next);
+      }),
+    );
+    const last = page.at(-1);
+    if (page.length < input.limit || !last) {
+      scan.last = { startedAtMs: pass.startedAtMs, onTemporal: pass.onTemporal };
+      delete scan.pass;
+      return;
+    }
     pass.before = { createdAt: last.createdAt, sessionId: last.sessionId };
-    return;
-  }
-  scan.last = { startedAtMs: pass.startedAtMs, onTemporal: pass.onTemporal };
-  delete scan.pass;
+  } while (performance.now() < budgetEndsAt);
 }
 
 /**

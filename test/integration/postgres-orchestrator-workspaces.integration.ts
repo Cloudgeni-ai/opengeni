@@ -2,7 +2,13 @@ import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { ScheduledTask } from "@opengeni/contracts";
-import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createScheduledTask,
+  createSession,
+  type DbClient,
+} from "@opengeni/db";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import {
@@ -710,4 +716,135 @@ suite("per-workspace engine selection", () => {
       await clearList();
     }
   }, 60_000);
+  test("a move of a 1,000-session workspace to Postgres settles within a few sweep beats, and not while a long-parked Temporal run is open", async () => {
+    const db = client!.db;
+    await clearList();
+    const grant = await workspace("Settle 1,000 sessions");
+    const { workspaceId } = grant;
+    const first = await createSession(db, {
+      accountId: grant.accountId,
+      workspaceId,
+      initialMessage: "settle",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    // 999 more, older one second each; all idle for two days and known to the
+    // fence, so every one is a candidate the move has to check on Temporal.
+    // Copies of a stored row (its triggers already ran), then backdated.
+    await shared!.admin.begin(async (tx) => {
+      await tx.unsafe("set local session_replication_role = replica");
+      await tx.unsafe(
+        `insert into ${SCHEMA}.sessions
+        select (jsonb_populate_record(s, jsonb_build_object('id', gen_random_uuid(),
+          'temporal_workflow_id', null, 'created_at', s.created_at - make_interval(secs => g)))).*
+        from ${SCHEMA}.sessions s, generate_series(1, 999) g where s.id = $1`,
+        [first.id],
+      );
+      await tx.unsafe(
+        `update ${SCHEMA}.sessions set status = 'idle', updated_at = now() - interval '2 days'
+          where workspace_id = $1`,
+        [workspaceId],
+      );
+    });
+    await shared!.admin.unsafe(
+      `insert into ${SCHEMA}.orchestrator_sessions
+        (session_id, account_id, workspace_id, workflow_id, task_queue, backend)
+        select id, account_id, workspace_id, 'session-' || id::text, $2, 'temporal'
+        from ${SCHEMA}.sessions where workspace_id = $1`,
+      [workspaceId, TASK_QUEUE],
+    );
+    const [oldest] = await shared!.admin.unsafe<{ id: string }[]>(
+      `select id::text as id from ${SCHEMA}.sessions where workspace_id = $1
+        order by created_at limit 1`,
+      [workspaceId],
+    );
+    // The oldest session's loop is parked on Temporal (no worker runs it), so
+    // only the last page of a pass finds it.
+    const parkedWorkflowId = `session-${oldest!.id}`;
+    await temporal!.workflow.start("sessionWorkflow", {
+      taskQueue: TASK_QUEUE,
+      workflowId: parkedWorkflowId,
+      args: [],
+    });
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    // Every process acknowledged it, past the settle threshold.
+    await shared!.admin.unsafe(
+      `update ${SCHEMA}.orchestrator_workspace_engines
+        set effective_at = now() - interval '11 seconds' where workspace_id = $1`,
+      [workspaceId],
+    );
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      refreshMs: 100,
+    });
+    await waitFor(async () => routing.postgresWorkspaces().includes(workspaceId), {
+      timeoutMs: 5_000,
+    });
+    let describes = 0;
+    const counted = Object.create(temporal!, {
+      workflow: {
+        value: {
+          getHandle: (workflowId: string) => ({
+            describe: async () => {
+              describes += 1;
+              return await temporal!.workflow.getHandle(workflowId).describe();
+            },
+          }),
+        },
+      },
+    }) as Client;
+    const signals: string[] = [];
+    const sweep = startOrchestratorMigrationSweep({
+      db,
+      primary: "temporal",
+      temporal: counted,
+      port: {
+        signal: async (target) => void signals.push(target.workflowId),
+        signalWithStart: async () => undefined,
+      },
+      taskQueue: TASK_QUEUE,
+      everyMs: 3_600_000,
+      workspaces: routing,
+    });
+    const settled = async () =>
+      (await listOrchestratorWorkspaceEngines(db)).rows.find(
+        (row) => row.workspaceId === workspaceId,
+      )?.state !== "moving";
+    const beats: { describes: number; handovers: number; settled: boolean; ms: number }[] = [];
+    try {
+      while (beats.length < 60 && !(await settled())) {
+        const before = describes;
+        const startedAt = performance.now();
+        const report = await sweep.runOnce();
+        expect(report.failures).toBeUndefined();
+        beats.push({
+          describes: describes - before,
+          handovers: report.handoversRequested,
+          settled: await settled(),
+          ms: Math.round(performance.now() - startedAt),
+        });
+        // The parked run ends once asked (as its peek would end it).
+        if (report.handoversRequested > 0) await terminate(parkedWorkflowId);
+      }
+      console.log(`settle of 1,000 sessions: ${JSON.stringify(beats)}`);
+      // The first beat checks the whole workspace (and the run it asked) and finds the parked run.
+      expect(beats[0]).toMatchObject({ describes: 1_001, handovers: 1, settled: false });
+      expect(signals).toEqual([parkedWorkflowId]);
+      // Then it flips, and a pass that skips the runs it already saw closed settles.
+      expect(beats.length).toBeLessThanOrEqual(3);
+      expect(beats.at(-1)).toMatchObject({ settled: true });
+      expect(beats.at(-1)!.describes).toBeLessThanOrEqual(1);
+    } finally {
+      await sweep.close();
+      routing.close();
+      await terminate(parkedWorkflowId);
+      await clearList();
+    }
+  }, 120_000);
 });
