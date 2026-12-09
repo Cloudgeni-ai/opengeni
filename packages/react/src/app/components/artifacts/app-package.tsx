@@ -449,24 +449,22 @@ export function notInstalledSummary(problems: readonly AppPackageProblem[]): str
 }
 
 /**
- * The Apps page's "Install from file": choose a package file, then install it
- * as a new app here and open it. Shown to people who can publish.
+ * "Install from file", split so its trigger can move: `element` (the hidden
+ * file input and the confirm dialog) stays mounted where the page renders it,
+ * and `choose` opens the file picker from wherever the trigger is (the page
+ * header, or the first-run empty state). A trigger that unmounts mid-install
+ * then never closes the dialog. `null` when the client can't install packages
+ * (an embed's older client).
  */
-export function InstallAppButton({
-  workspaceId,
-  inMenu = false,
-}: {
-  workspaceId: string;
-  /** Offer it behind the header's ⋯ instead of as its own button. */
-  inMenu?: boolean | undefined;
-}) {
+export function useInstallAppFromFile(
+  workspaceId: string,
+): { choose: () => void; element: ReactNode } | null {
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [chosen, setChosen] = useState<ChosenAppPackage | null>(null);
   const onInstalled = useOpenInstalledApp(workspaceId);
   const { client } = useAppContext();
-  // An embed's older client can't install packages.
   if (typeof client.installAppPackage !== "function") return null;
-  return (
+  const element = (
     <>
       <input
         ref={fileInput}
@@ -486,24 +484,6 @@ export function InstallAppButton({
           });
         }}
       />
-      {inMenu ? (
-        <MoreMenu label="More app actions" size="md">
-          <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
-            <UploadIcon />
-            Install from file
-          </DropdownMenuItem>
-        </MoreMenu>
-      ) : (
-        <Button
-          type="button"
-          variant="outline"
-          className="pointer-coarse:h-11"
-          onClick={() => fileInput.current?.click()}
-        >
-          <UploadIcon aria-hidden="true" />
-          Install from file
-        </Button>
-      )}
       <InstallAppDialog
         workspaceId={workspaceId}
         chosen={chosen}
@@ -512,6 +492,53 @@ export function InstallAppButton({
         }}
         onInstalled={onInstalled}
       />
+    </>
+  );
+  return { choose: () => fileInput.current?.click(), element };
+}
+
+/** The ⋯ menu that offers "Install from file" (see `useInstallAppFromFile`). */
+export function InstallAppMenu({ onChoose }: { onChoose: () => void }) {
+  return (
+    <MoreMenu label="More app actions" size="md">
+      <DropdownMenuItem onSelect={onChoose}>
+        <UploadIcon />
+        Install from file
+      </DropdownMenuItem>
+    </MoreMenu>
+  );
+}
+
+/**
+ * The Apps page's "Install from file": choose a package file, then install it
+ * as a new app here and open it. Shown to people who can publish.
+ */
+export function InstallAppButton({
+  workspaceId,
+  inMenu = false,
+}: {
+  workspaceId: string;
+  /** Offer it behind the header's ⋯ instead of as its own button. */
+  inMenu?: boolean | undefined;
+}) {
+  const install = useInstallAppFromFile(workspaceId);
+  if (!install) return null;
+  return (
+    <>
+      {install.element}
+      {inMenu ? (
+        <InstallAppMenu onChoose={install.choose} />
+      ) : (
+        <Button
+          type="button"
+          variant="outline"
+          className="pointer-coarse:h-11"
+          onClick={install.choose}
+        >
+          <UploadIcon aria-hidden="true" />
+          Install from file
+        </Button>
+      )}
     </>
   );
 }

@@ -349,7 +349,7 @@ test("switching to Yours keeps the filter and New agent in place while it loads"
       (element) => element.textContent?.trim() === label,
     );
   const yours = option("Yours")!;
-  yours.focus();
+  await act(async () => yours.focus());
   await act(async () => yours.click());
   await flush();
   // The Yours request is still pending: the same control is mounted and focused.

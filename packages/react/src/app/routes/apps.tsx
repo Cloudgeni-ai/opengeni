@@ -7,7 +7,11 @@ import type { AppPackageStatus, ArtifactCatalogItem } from "@opengeni/sdk";
 import { AppWindowIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
 import { useState } from "react";
 
-import { InstallAppButton, useAppPackageActions } from "../components/artifacts/app-package";
+import {
+  InstallAppMenu,
+  useAppPackageActions,
+  useInstallAppFromFile,
+} from "../components/artifacts/app-package";
 import { ArtifactLibrary, type ArtifactItemExtras } from "../components/artifacts/artifact-library";
 import { AvailableApps } from "../components/artifacts/available-apps";
 import { ArtifactSessionPage } from "../components/session/artifact-session-page";
@@ -184,14 +188,18 @@ function AppsPage({
     appPackageExtras(status.apps.get(item.id), packageActions);
   // With no apps yet the first-run state holds the create actions. Until the
   // list first loads nothing is offered, so no action shows and then moves.
+  // Install from file's dialog stays mounted here, wherever its ⋯ is, so a
+  // catalog refresh that swaps the empty state never closes it mid-install.
+  const install = useInstallAppFromFile(workspaceId);
+  const installMenu = canPublish && install ? <InstallAppMenu onChoose={install.choose} /> : null;
   const [noApps, setNoApps] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   if (!loadedOnce && !catalog.loading) setLoadedOnce(true);
   const createActions =
-    newAppButton || canPublish ? (
+    newAppButton || installMenu ? (
       <>
         {newAppButton}
-        {canPublish ? <InstallAppButton workspaceId={workspaceId} inMenu /> : null}
+        {installMenu}
       </>
     ) : null;
   // Ready-made apps sit under the search bar (which filters them too), not
@@ -253,6 +261,7 @@ function AppsPage({
           }
         />
       </div>
+      {canPublish ? install?.element : null}
       {packageActions?.element}
     </ContentPage>
   );
