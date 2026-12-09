@@ -1754,8 +1754,9 @@ each other. A note that repeats the title and message of an unread note it
 replaced alerts no phone unless it is time-sensitive; any other carries the thread as its push
 collapse key (and Android notification tag), so the phone keeps one
 notification per schedule; a push for the thread still waiting to be sent or
-retried is dropped once a newer one for the same phone is queued, so a late
-retry never replaces the current alert. Every inbox change hints only its recipient's open
+retried is dropped once a newer one for the same phone is queued (in the order
+they were queued under the thread lock), and only one of a thread's pushes to
+a phone is sent at a time, so a late retry never replaces the current alert. Every inbox change hints only its recipient's open
 apps (`workspace.inbox.changed` on the workspace live stream, and again after a
 lost connection), and `GET /v1/inbox` returns `attention: {needsYou, updates}`
 over its items and notices; billing notices are not counted. The web rail, the
