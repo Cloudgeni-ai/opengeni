@@ -29,7 +29,7 @@ import {
   resolveOpenGeniLinkTarget,
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
-import { desktopAppReturnUrl } from "@opengeni/contracts";
+import { desktopAppReturnUrl } from "@opengeni/contracts/desktop-app";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
 import * as Haptics from "expo-haptics";
