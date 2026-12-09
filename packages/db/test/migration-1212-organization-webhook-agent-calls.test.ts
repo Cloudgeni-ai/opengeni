@@ -33,6 +33,8 @@ test("1212 lists every non-usage webhook type for organization endpoints", () =>
     migration,
   )?.[0];
   for (const type of WORKSPACE_WEBHOOK_EVENT_TYPES) {
+    // Meeting images came later and are listed by 1918_recording_images.
+    if (type === "recording.images.updated") continue;
     // Usage and app data types (1519_app_change_events) stay workspace-only.
     if (type.startsWith("usage.") || type.startsWith("app."))
       expect(check).not.toContain(`'${type}'`);

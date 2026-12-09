@@ -504,6 +504,11 @@ export const englishMessages = {
   "automations.panel.whereNewChat":
     "Starts a new chat each run, with the workspace's default tools and the owner's access.",
   "automations.panel.whereOtherChat": "Continues a chat.",
+  "automations.paste.azureMonitor.secretName": "secret",
+  "automations.paste.azureMonitor.secretStep":
+    "Azure Monitor can't sign its deliveries, so the URL carries a secret instead. Paste the secret you added to the URL, at least 24 letters and digits.",
+  "automations.paste.azureMonitor.urlStep":
+    "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?{parameter}= and a long random secret added at the end, and turn on the common alert schema.",
   "automations.paste.custom.app": "the app",
   "automations.paste.custom.secretName": "signing secret",
   "automations.paste.custom.secretStep":
@@ -633,6 +638,8 @@ export const englishMessages = {
   "automations.source.addMcp": "Add an MCP server",
   "automations.source.addWebhook": "Add a webhook",
   "automations.source.addWorkspace": "Add this workspace",
+  "automations.source.azureMonitor.description":
+    "Alerts that fire and resolve: metric, log and activity log alerts. You add a webhook to an Azure Monitor action group once.",
   "automations.source.github.description":
     "Pull requests, issues, pushes, reviews and checks in the repositories you connected.",
   "automations.source.githubPersonal.description":
@@ -2952,6 +2959,20 @@ export const englishMessages = {
   "meetings.detailPage.yesItSName": "Yes, it's {name}",
   "meetings.detailPage.yourVoiceIsForgotten": "Your voice is forgotten",
   "meetings.detailPage.yourVoiceWillBeRemembered": "Your voice will be remembered",
+  "meetings.images.addImage": "Add image",
+  "meetings.images.addImageOrPaste":
+    "Add an image to this moment. You can also paste a screenshot.",
+  "meetings.images.adding": "Adding…",
+  "meetings.images.couldntAddImage": "Couldn't add the image",
+  "meetings.images.couldntRemoveImage": "Couldn't remove the image",
+  "meetings.images.imageAtTime": "Image at {time}",
+  "meetings.images.imageAtTimeOfCaption": "Image at {time}: {caption}",
+  "meetings.images.images": "Images",
+  "meetings.images.openLabel": "Open {label}",
+  "meetings.images.playFromTime": "Play from {time}",
+  "meetings.images.removeImageAtTime": "Remove the image at {time}",
+  "meetings.images.removed": "Image removed",
+  "meetings.images.tryAgain": "Try again.",
   "meetings.languages.detectAutomatically": "Detect automatically",
   "meetings.listPage.checkYourConnectionThenTry":
     "Check your connection and try again. A recording in progress keeps going.",

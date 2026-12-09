@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import type { ScheduledTask } from "@opengeni/contracts";
+import { WEBHOOK_FORMAT_PRESETS, type ScheduledTask } from "@opengeni/contracts";
 import type { EventOccurrenceToStart } from "@opengeni/db";
 import {
   eventRouteSecret,
@@ -58,6 +58,8 @@ import {
   startFakeMcpEventsServer,
 } from "@opengeni/testing/mcp-events-server";
 import { testSettings } from "@opengeni/testing/settings";
+// Microsoft's documented common alert schema payloads; see the fixture's test in core.
+import azureMonitorAlerts from "../../../packages/core/test/fixtures/azure-monitor-common-alert-schema.json";
 import { createApp, type AppDependencies } from "../src/app";
 import {
   dispatchDueEventTriggers,
@@ -990,6 +992,243 @@ describe("event sources", () => {
         "firing Unlabelled is firing",
       ].sort(),
     );
+  });
+
+  test("an Azure Monitor source reads common alert schema alerts sent to its address with the secret: fired and resolved arrive once each", async () => {
+    const f = await fixture({ enabled: true });
+    // Created as Add a source and the SDK do: a custom webhook with the preset's format.
+    const created = await f.app.request(f.sources, {
+      method: "POST",
+      headers: f.owner.headers,
+      body: JSON.stringify({
+        kind: "webhook",
+        adapter: "custom",
+        name: "Production alerts",
+        format: WEBHOOK_FORMAT_PRESETS["azure-monitor"],
+      }),
+    });
+    expect(created.status).toBe(201);
+    const pending = (await f.json(created)).source;
+    expect(pending).toMatchObject({
+      adapter: "custom",
+      status: "blocked",
+      statusReasonCode: "awaiting_secret",
+      awaitingSigningSecret: true,
+      format: {
+        preset: "azure-monitor",
+        signature: { scheme: "url_token", parameter: "token" },
+        type: { path: "data.essentials.monitorCondition" },
+      },
+    });
+    expect(pending.statusReason).toContain("the address you give Azure Monitor");
+    // The preset names Azure Monitor's two event types before any arrive.
+    const presetTypes = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/event-types`, { headers: f.owner.headers }),
+    );
+    expect(presetTypes.eventTypes.map((entry: any) => entry.type)).toEqual(["Fired", "Resolved"]);
+    expect(presetTypes.eventTypes[0].fields.map((entry: any) => entry.field)).toContain(
+      "data.data.essentials.severity",
+    );
+
+    const path = new URL(pending.webhookUrl).pathname;
+    const send = async (alert: unknown, query: string) =>
+      await f.app.request(`${path}${query}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: typeof alert === "string" ? alert : JSON.stringify(alert),
+      });
+    // The secret travels in the address, so it must be long and need no escaping there.
+    for (const signingSecret of ["short-secret", "has spaces and symbols ?&= in it"]) {
+      const refused = await f.app.request(`${f.sources}/${pending.id}`, {
+        method: "PATCH",
+        headers: f.owner.headers,
+        body: JSON.stringify({ signingSecret }),
+      });
+      expect(refused.status).toBe(422);
+    }
+    const secret = randomBytes(24).toString("hex");
+    // Until the secret is set nothing is accepted, even with the right one.
+    const fired = azureMonitorAlerts.metricFired;
+    expect((await send(fired, `?token=${secret}`)).status).not.toBe(200);
+    const pasted = await f.app.request(`${f.sources}/${pending.id}`, {
+      method: "PATCH",
+      headers: f.owner.headers,
+      body: JSON.stringify({ signingSecret: secret }),
+    });
+    expect(pasted.status).toBe(200);
+    expect(await f.json(pasted)).toMatchObject({ status: "active", awaitingSigningSecret: false });
+
+    const automation = await f.createAutomation(f.owner.headers, {
+      triggers: [
+        {
+          sourceId: pending.id,
+          eventTypes: ["Fired"],
+          conditions: [
+            { field: "data.data.essentials.severity", op: "in", value: ["Sev3", "Sev4"] },
+          ],
+        },
+      ],
+    });
+    expect(automation.status).toBe(201);
+
+    // A wrong, missing or misplaced secret is refused before the body is read.
+    expect((await send(fired, `?token=${"x".repeat(48)}`)).status).toBe(401);
+    expect((await send(fired, "")).status).toBe(401);
+    expect((await send(fired, `?key=${secret}`)).status).toBe(401);
+    const inHeader = await f.app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${secret}` },
+      body: JSON.stringify(fired),
+    });
+    expect(inHeader.status).toBe(401);
+
+    // Microsoft's sample alert, as it fires and then as documented, resolved.
+    const resolved = azureMonitorAlerts.metricResolved;
+    const { resolvedDateTime: _resolvedAt, ...firingEssentials } = resolved.data.essentials;
+    const firing = {
+      ...resolved,
+      data: { ...resolved.data, essentials: { ...firingEssentials, monitorCondition: "Fired" } },
+    };
+    const accepted = await send(firing, `?token=${secret}`);
+    expect(accepted.status).toBe(200);
+    expect(await f.json(accepted)).toMatchObject({ status: "accepted" });
+    // Azure retries a webhook it got no answer from: the same body is kept once.
+    expect((await send(firing, `?token=${secret}`)).status).toBe(200);
+    // The same notification in other bytes is still the same alert firing.
+    expect((await send(JSON.stringify(firing, null, 2), `?token=${secret}`)).status).toBe(200);
+    expect((await send(resolved, `?token=${secret}`)).status).toBe(200);
+    expect((await send(azureMonitorAlerts.activityLogFired, `?token=${secret}`)).status).toBe(200);
+
+    // A body that is not a common alert schema alert fails, saying why.
+    const notJson = await send("alert fired", `?token=${secret}`);
+    expect(notJson.status).toBe(400);
+    expect((await f.json(notJson)).error).toBe("The body is not JSON");
+    const olderSchema = await send(
+      { schemaId: "AzureMonitorMetricAlert", data: { status: "Activated", context: {} } },
+      `?token=${secret}`,
+    );
+    expect(olderSchema.status).toBe(400);
+    expect((await f.json(olderSchema)).error).toBe(
+      'An event has no "data.essentials.monitorCondition" for its type',
+    );
+
+    const { events } = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/events`, { headers: f.owner.headers }),
+    );
+    const essentials = resolved.data.essentials;
+    expect(
+      events
+        .map((event: { type: string; subject: string }) => `${event.type} ${event.subject}`)
+        .sort(),
+    ).toEqual(["Fired WCUS-R2-Gen2", "Fired test-activityLogAlertRule", "Resolved WCUS-R2-Gen2"]);
+    const firedEvent = events.find(
+      (event: { type: string; subject: string }) =>
+        event.type === "Fired" && event.subject === essentials.alertRule,
+    );
+    expect(firedEvent).toMatchObject({
+      sourceKind: "webhook",
+      summary: essentials.alertRule,
+      url: null,
+      actor: { kind: "unknown", name: null },
+      dataTruncated: false,
+      data: {
+        schemaId: "azureMonitorCommonAlertSchema",
+        data: {
+          essentials: {
+            alertId: essentials.alertId,
+            severity: "Sev3",
+            monitorCondition: "Fired",
+            alertTargetIDs: essentials.alertTargetIDs,
+          },
+          alertContext: resolved.data.alertContext,
+        },
+      },
+    });
+    expect(new Date(firedEvent.occurredAt).toISOString()).toBe("2019-03-22T13:58:24.371Z");
+    const resolvedEvent = events.find((event: { type: string }) => event.type === "Resolved");
+    expect(new Date(resolvedEvent.occurredAt).toISOString()).toBe("2019-03-22T14:03:16.224Z");
+    expect(resolvedEvent.data.data.essentials.alertId).toBe(essentials.alertId);
+    expect(
+      events.find((event: { summary: string }) => event.summary === "Alert rule description"),
+    ).toMatchObject({ type: "Fired", subject: "test-activityLogAlertRule" });
+
+    // The log shows what became of each delivery; the secret is in none of it.
+    const { deliveries } = await f.json(
+      await f.app.request(`${f.sources}/${pending.id}/deliveries?limit=50`, {
+        headers: f.owner.headers,
+      }),
+    );
+    const byStatus = (status: string) =>
+      deliveries.filter((delivery: { status: string }) => delivery.status === status);
+    expect(
+      byStatus("failed")
+        .map((delivery: { reason: string }) => delivery.reason)
+        .sort(),
+    ).toEqual([
+      'An event has no "data.essentials.monitorCondition" for its type',
+      "The body is not JSON",
+    ]);
+    expect(byStatus("rejected").length).toBeGreaterThanOrEqual(4);
+    expect(
+      byStatus("accepted").reduce(
+        (sum: number, delivery: { duplicateCount: number }) => sum + delivery.duplicateCount,
+        0,
+      ),
+    ).toBe(1);
+    expect(
+      byStatus("accepted").flatMap((delivery: { eventTypes: string[] }) => delivery.eventTypes),
+    ).toContain("Resolved");
+    expect(JSON.stringify({ deliveries, events })).not.toContain(secret);
+  });
+
+  test("an agent adds an Azure Monitor source by its preset and gets the address to give the action group", async () => {
+    const f = await fixture({ enabled: true });
+    const owner = await agent(f, f.owner.subjectId);
+    const token = randomBytes(24).toString("hex");
+    const created = await owner.call("event_sources_create_webhook", {
+      name: "Azure alerts",
+      preset: "azure-monitor",
+      signingSecret: token,
+    });
+    expect(created).toEqual({
+      source: {
+        id: expect.any(String),
+        name: "Azure alerts",
+        kind: "webhook",
+        preset: "azure-monitor",
+        status: "active",
+      },
+      registerUrl: expect.stringMatching(
+        /^https:\/\/opengeni\.example\/.+\/[0-9a-f-]+\?token=<secret>$/u,
+      ),
+      note: expect.stringContaining("same secret reference"),
+    });
+    expect(JSON.stringify(created)).not.toContain(token);
+    const address = new URL((created.registerUrl as string).replace("<secret>", token));
+    const delivered = await f.app.request(`${address.pathname}${address.search}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(azureMonitorAlerts.logV2Fired),
+    });
+    expect(delivered.status).toBe(200);
+    const described = await owner.call("event_sources_list", {
+      sourceId: created.source.id as string,
+    });
+    expect(described.source).toMatchObject({ preset: "azure-monitor" });
+    expect(described.eventTypes.map((type: { type: string }) => type.type)).toEqual([
+      "Fired",
+      "Resolved",
+    ]);
+    expect(described.recentDeliveries[0]).toMatchObject({
+      status: "accepted",
+      eventTypes: ["Fired"],
+    });
+    expect(JSON.stringify(described)).not.toContain(token);
+    // A preset this server does not know is refused by the tool's own schema.
+    expect(
+      await owner.call("event_sources_create_webhook", { name: "Other", preset: "azure_monitor" }),
+    ).toEqual({ error: expect.any(String) });
+    await owner.close();
   });
 
   test("a workspace-level caller's webhook belongs to the workspace: everyone uses it, admins and callers manage it", async () => {

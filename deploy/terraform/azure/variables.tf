@@ -678,3 +678,380 @@ variable "object_storage" {
     error_message = "object_storage.endpoint is required when using external S3-compatible storage and deployment_phase is complete."
   }
 }
+
+variable "private_networking" {
+  description = "Opt-in private networking. Disabled (the default) leaves every resource exactly as before. Enabled, the module uses or creates a virtual network, can place AKS nodes in it, and adds private endpoints with private DNS zones for managed PostgreSQL, the storage account, Key Vault, and the container registry. Each service keeps its public endpoint until its public_network_access_enabled is set to false. See the README section \"Private networking\" before enabling this on an existing deployment."
+  type = object({
+    enabled = optional(bool, false)
+
+    virtual_network = optional(object({
+      create        = optional(bool, true)
+      existing_id   = optional(string)
+      name          = optional(string)
+      address_space = optional(list(string), ["10.60.0.0/16"])
+    }), {})
+
+    subnets = optional(object({
+      aks_nodes = optional(object({
+        existing_id    = optional(string)
+        name           = optional(string)
+        address_prefix = optional(string, "10.60.0.0/20")
+      }), {})
+      private_endpoints = optional(object({
+        existing_id    = optional(string)
+        name           = optional(string)
+        address_prefix = optional(string, "10.60.16.0/24")
+      }), {})
+    }), {})
+
+    private_dns_zones = optional(object({
+      create                           = optional(bool, true)
+      link_existing_to_virtual_network = optional(bool, false)
+      # Operator statement, needed to close a public endpoint whose existing
+      # zone the module does not link, or whose zone the module links to an
+      # existing network with custom DNS servers or with an existing cluster:
+      # the AKS nodes already resolve that zone (a hub link and resolver the
+      # virtual network uses, for example).
+      resolution_confirmed = optional(bool, false)
+      existing_ids = optional(object({
+        postgres  = optional(string)
+        blob      = optional(string)
+        key_vault = optional(string)
+        registry  = optional(string)
+      }), {})
+    }), {})
+
+    aks = optional(object({
+      nodes_in_virtual_network = optional(bool)
+      # Operator statement, only with nodes outside the virtual network and an
+      # existing network: the cluster already routes to the existing network
+      # (peering or a shared hub) and resolves its private DNS zones.
+      cluster_reaches_existing_network = optional(bool, false)
+      private_cluster_enabled          = optional(bool, false)
+      private_dns_zone                 = optional(string, "System")
+      public_fqdn_enabled              = optional(bool, false)
+      service_cidr                     = optional(string)
+      dns_service_ip                   = optional(string)
+    }), {})
+
+    postgres = optional(object({
+      private_endpoint              = optional(bool, true)
+      public_network_access_enabled = optional(bool, true)
+    }), {})
+
+    object_storage = optional(object({
+      private_endpoint              = optional(bool, true)
+      public_network_access_enabled = optional(bool, true)
+    }), {})
+
+    key_vault = optional(object({
+      private_endpoint              = optional(bool, true)
+      public_network_access_enabled = optional(bool, true)
+    }), {})
+
+    registry = optional(object({
+      private_endpoint              = optional(bool, true)
+      public_network_access_enabled = optional(bool, true)
+    }), {})
+  })
+  default = {}
+
+  # --- The mode switch -------------------------------------------------------
+
+  validation {
+    condition = var.private_networking.enabled || (
+      var.private_networking.virtual_network.existing_id == null &&
+      var.private_networking.subnets.aks_nodes.existing_id == null &&
+      var.private_networking.subnets.private_endpoints.existing_id == null &&
+      var.private_networking.private_dns_zones.existing_ids.postgres == null &&
+      var.private_networking.private_dns_zones.existing_ids.blob == null &&
+      var.private_networking.private_dns_zones.existing_ids.key_vault == null &&
+      var.private_networking.private_dns_zones.existing_ids.registry == null &&
+      !var.private_networking.private_dns_zones.resolution_confirmed &&
+      !var.private_networking.aks.private_cluster_enabled &&
+      var.private_networking.aks.service_cidr == null &&
+      var.private_networking.aks.dns_service_ip == null &&
+      var.private_networking.postgres.public_network_access_enabled &&
+      var.private_networking.object_storage.public_network_access_enabled &&
+      var.private_networking.key_vault.public_network_access_enabled &&
+      var.private_networking.registry.public_network_access_enabled
+    )
+    error_message = "private_networking.enabled is false, but existing network IDs, a private AKS API server, AKS service addresses, or a disabled public endpoint were set. Set private_networking.enabled = true or remove those settings; nothing private is created while the mode is off."
+  }
+
+  # --- Virtual network and subnets -------------------------------------------
+
+  validation {
+    condition = !var.private_networking.enabled || (
+      var.private_networking.virtual_network.create
+      ? var.private_networking.virtual_network.existing_id == null
+      : var.private_networking.virtual_network.existing_id != null
+    )
+    error_message = "private_networking.virtual_network needs exactly one source: create = true without existing_id, or create = false with existing_id."
+  }
+
+  validation {
+    condition = var.private_networking.virtual_network.existing_id == null || can(regex(
+      "^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Network/virtualNetworks/[^/]+$",
+      var.private_networking.virtual_network.existing_id
+    ))
+    error_message = "private_networking.virtual_network.existing_id must be a virtual network resource ID: /subscriptions/<id>/resourceGroups/<name>/providers/Microsoft.Network/virtualNetworks/<name>."
+  }
+
+  validation {
+    condition = !var.private_networking.enabled || !var.private_networking.virtual_network.create || (
+      var.private_networking.subnets.aks_nodes.existing_id == null &&
+      var.private_networking.subnets.private_endpoints.existing_id == null
+    )
+    error_message = "private_networking.subnets.*.existing_id cannot be combined with virtual_network.create = true. Either the module creates the virtual network and its subnets, or both the network and the subnets are existing."
+  }
+
+  validation {
+    condition = alltrue([
+      for subnet_id in [
+        var.private_networking.subnets.aks_nodes.existing_id,
+        var.private_networking.subnets.private_endpoints.existing_id,
+        ] : subnet_id == null || can(regex(
+          "^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Network/virtualNetworks/[^/]+/subnets/[^/]+$",
+          subnet_id
+      ))
+    ])
+    error_message = "private_networking.subnets.*.existing_id must be a subnet resource ID: /subscriptions/<id>/resourceGroups/<name>/providers/Microsoft.Network/virtualNetworks/<name>/subnets/<name>."
+  }
+
+  validation {
+    condition = var.private_networking.virtual_network.existing_id == null || alltrue([
+      for subnet_id in [
+        var.private_networking.subnets.aks_nodes.existing_id,
+        var.private_networking.subnets.private_endpoints.existing_id,
+      ] : subnet_id == null || startswith(lower(subnet_id), "${lower(var.private_networking.virtual_network.existing_id)}/subnets/")
+    ])
+    error_message = "private_networking.subnets.*.existing_id must be subnets of private_networking.virtual_network.existing_id."
+  }
+
+  validation {
+    condition = !var.private_networking.enabled || var.private_networking.virtual_network.create || !coalesce(var.private_networking.aks.nodes_in_virtual_network, false) || (
+      var.private_networking.subnets.aks_nodes.existing_id != null
+    )
+    error_message = "private_networking.subnets.aks_nodes.existing_id is required when the virtual network is existing and aks.nodes_in_virtual_network is true."
+  }
+
+  validation {
+    condition = !var.private_networking.enabled || coalesce(var.private_networking.aks.nodes_in_virtual_network, false) || (
+      var.private_networking.subnets.aks_nodes.existing_id == null
+    )
+    error_message = "private_networking.subnets.aks_nodes.existing_id is set but aks.nodes_in_virtual_network is false, so the subnet would be ignored. Remove the subnet or place the nodes in it."
+  }
+
+  validation {
+    condition = !var.private_networking.enabled || var.private_networking.virtual_network.create || var.private_networking.subnets.private_endpoints.existing_id != null || !(
+      (var.postgres.mode == "managed" && var.private_networking.postgres.private_endpoint) ||
+      (var.object_storage.mode == "managed" && var.object_storage.api == "azure-blob" && var.private_networking.object_storage.private_endpoint) ||
+      var.private_networking.key_vault.private_endpoint ||
+      var.private_networking.registry.private_endpoint
+    )
+    error_message = "private_networking.subnets.private_endpoints.existing_id is required when the virtual network is existing and at least one private endpoint is enabled."
+  }
+
+  validation {
+    condition = (
+      var.private_networking.subnets.aks_nodes.existing_id == null ||
+      var.private_networking.subnets.private_endpoints.existing_id == null ||
+      lower(var.private_networking.subnets.aks_nodes.existing_id) != lower(var.private_networking.subnets.private_endpoints.existing_id) ||
+      !coalesce(var.private_networking.aks.nodes_in_virtual_network, false)
+    )
+    error_message = "private_networking.subnets.aks_nodes and private_endpoints must be different subnets when AKS nodes are placed in the virtual network. Azure CNI reserves node-subnet addresses per pod, so sharing it with private endpoints makes address exhaustion hard to see."
+  }
+
+  validation {
+    condition = (
+      length(var.private_networking.virtual_network.address_space) > 0 &&
+      alltrue([for cidr in var.private_networking.virtual_network.address_space : can(cidrhost(cidr, 0))]) &&
+      can(cidrhost(var.private_networking.subnets.aks_nodes.address_prefix, 0)) &&
+      can(cidrhost(var.private_networking.subnets.private_endpoints.address_prefix, 0))
+    )
+    error_message = "private_networking.virtual_network.address_space and subnets.*.address_prefix must be valid CIDR ranges, with at least one virtual network range."
+  }
+
+  validation {
+    condition = alltrue([
+      for name in [
+        var.private_networking.virtual_network.name,
+        var.private_networking.subnets.aks_nodes.name,
+        var.private_networking.subnets.private_endpoints.name,
+      ] : name == null || can(regex("^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9_])?$", name))
+    ])
+    error_message = "private_networking virtual network and subnet names must be 1-64 characters of letters, numbers, periods, underscores, or hyphens, starting with a letter or number and ending with a letter, number, or underscore."
+  }
+
+  # --- Private DNS zones ------------------------------------------------------
+
+  validation {
+    condition = alltrue([
+      for zone in [
+        { id = var.private_networking.private_dns_zones.existing_ids.postgres, prefix = "privatelink.postgres.database." },
+        { id = var.private_networking.private_dns_zones.existing_ids.blob, prefix = "privatelink.blob." },
+        { id = var.private_networking.private_dns_zones.existing_ids.key_vault, prefix = "privatelink.vaultcore." },
+        { id = var.private_networking.private_dns_zones.existing_ids.registry, prefix = "privatelink.azurecr." },
+        ] : zone.id == null || can(regex(
+          "^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Network/privateDnsZones/${replace(zone.prefix, ".", "\\.")}[A-Za-z0-9.-]+$",
+          zone.id
+      ))
+    ])
+    error_message = "private_networking.private_dns_zones.existing_ids must be private DNS zone resource IDs for the matching service: privatelink.postgres.database.*, privatelink.blob.*, privatelink.vaultcore.*, and privatelink.azurecr.*."
+  }
+
+  validation {
+    condition = !var.private_networking.enabled || var.private_networking.private_dns_zones.create || (
+      (!(var.postgres.mode == "managed" && var.private_networking.postgres.private_endpoint) || var.private_networking.private_dns_zones.existing_ids.postgres != null) &&
+      (!(var.object_storage.mode == "managed" && var.object_storage.api == "azure-blob" && var.private_networking.object_storage.private_endpoint) || var.private_networking.private_dns_zones.existing_ids.blob != null) &&
+      (!var.private_networking.key_vault.private_endpoint || var.private_networking.private_dns_zones.existing_ids.key_vault != null) &&
+      (!var.private_networking.registry.private_endpoint || var.private_networking.private_dns_zones.existing_ids.registry != null)
+    )
+    error_message = "private_networking.private_dns_zones.create is false, so every enabled private endpoint needs its zone in private_dns_zones.existing_ids (postgres, blob, key_vault, registry)."
+  }
+
+  # --- AKS --------------------------------------------------------------------
+
+  validation {
+    condition     = !var.private_networking.enabled || var.private_networking.aks.nodes_in_virtual_network != null
+    error_message = "private_networking.aks.nodes_in_virtual_network must be set explicitly when the mode is on. true places the AKS nodes in the virtual network, which is right for a new cluster and replaces an existing one. false leaves the cluster's network alone and only adds the private endpoints."
+  }
+
+  validation {
+    condition = (
+      !var.private_networking.aks.cluster_reaches_existing_network || (
+        var.private_networking.enabled &&
+        !var.private_networking.virtual_network.create &&
+        var.private_networking.aks.nodes_in_virtual_network == false
+      )
+    )
+    error_message = "private_networking.aks.cluster_reaches_existing_network only applies with aks.nodes_in_virtual_network = false and an existing network (virtual_network.create = false). With nodes in the virtual network the cluster reaches the endpoints by construction; a network the module creates has no route from the cluster."
+  }
+
+  validation {
+    condition = (
+      (
+        var.private_networking.postgres.public_network_access_enabled &&
+        var.private_networking.object_storage.public_network_access_enabled &&
+        var.private_networking.key_vault.public_network_access_enabled &&
+        var.private_networking.registry.public_network_access_enabled
+        ) || coalesce(var.private_networking.aks.nodes_in_virtual_network, false) || (
+        !var.private_networking.virtual_network.create &&
+        var.private_networking.aks.cluster_reaches_existing_network
+      )
+    )
+    error_message = "Closing a public endpoint (postgres, object_storage, key_vault, or registry public_network_access_enabled = false) needs a cluster that reaches the private endpoints. Set aks.nodes_in_virtual_network = true, or use an existing network (virtual_network.create = false) that the cluster already routes to and resolves the private DNS zones from, and confirm that with aks.cluster_reaches_existing_network = true. With aks.nodes_in_virtual_network = false and a network the module creates, nothing connects the cluster to it: PostgreSQL would drop its firewall rules and the API and workers would lose the database, and AKS could no longer pull images."
+  }
+
+  # With the nodes outside the network, aks.cluster_reaches_existing_network
+  # above already states that the cluster resolves the zones. With the nodes
+  # inside, a closed service needs a zone the module links to the network, or
+  # the operator's statement that the nodes resolve the existing zone. A link
+  # on an existing network counts only when that network uses Azure DNS and
+  # the cluster is new; the module checks that at plan time
+  # (data.azurerm_virtual_network.existing_for_private_link_dns in network.tf
+  # and a precondition on the cluster in main.tf).
+  validation {
+    condition = (
+      !coalesce(var.private_networking.aks.nodes_in_virtual_network, false) ||
+      var.private_networking.private_dns_zones.link_existing_to_virtual_network ||
+      var.private_networking.private_dns_zones.resolution_confirmed ||
+      alltrue([
+        for service in [
+          { open = var.private_networking.postgres.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.postgres },
+          { open = var.private_networking.object_storage.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.blob },
+          { open = var.private_networking.key_vault.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.key_vault },
+          { open = var.private_networking.registry.public_network_access_enabled, zone = var.private_networking.private_dns_zones.existing_ids.registry },
+        ] : service.open || service.zone == null
+      ])
+    )
+    error_message = "Closing a public endpoint whose private DNS zone is an existing one the module does not link would leave the cluster resolving the service to its closed public address. For each closed service, either let the module create and link the zone (leave its existing_ids entry unset), set private_dns_zones.link_existing_to_virtual_network = true, or confirm that the AKS nodes already resolve the existing zones (a hub link and resolver the virtual network uses) with private_dns_zones.resolution_confirmed = true. On an existing network with custom DNS servers, or with an existing cluster, a module link is not enough either, and closing needs resolution_confirmed."
+  }
+
+  validation {
+    condition     = !var.private_networking.aks.private_cluster_enabled || coalesce(var.private_networking.aks.nodes_in_virtual_network, false)
+    error_message = "private_networking.aks.private_cluster_enabled requires aks.nodes_in_virtual_network = true, so the private API server address is reachable from the virtual network this module manages or was given."
+  }
+
+  validation {
+    condition     = contains(["System", "None"], var.private_networking.aks.private_dns_zone)
+    error_message = "private_networking.aks.private_dns_zone must be System (AKS manages the zone) or None (bring your own DNS). A custom zone ID is not supported because the cluster uses a system-assigned identity."
+  }
+
+  validation {
+    condition     = var.private_networking.aks.private_cluster_enabled || (var.private_networking.aks.private_dns_zone == "System" && !var.private_networking.aks.public_fqdn_enabled)
+    error_message = "private_networking.aks.private_dns_zone and public_fqdn_enabled only apply to a private cluster. Set aks.private_cluster_enabled = true or leave them at their defaults."
+  }
+
+  validation {
+    condition     = var.private_networking.aks.private_dns_zone != "None" || var.private_networking.aks.public_fqdn_enabled
+    error_message = "private_networking.aks.private_dns_zone = \"None\" requires aks.public_fqdn_enabled = true. Without a private zone the public FQDN is the only name that resolves to the private API server address."
+  }
+
+  validation {
+    condition = (
+      (var.private_networking.aks.service_cidr == null) == (var.private_networking.aks.dns_service_ip == null)
+    )
+    error_message = "private_networking.aks.service_cidr and dns_service_ip must be set together or both left unset."
+  }
+
+  validation {
+    condition = var.private_networking.aks.service_cidr == null || var.private_networking.aks.dns_service_ip == null || try(
+      tonumber(split("/", var.private_networking.aks.service_cidr)[1]) >= 12 &&
+      cidrhost("${var.private_networking.aks.dns_service_ip}/${split("/", var.private_networking.aks.service_cidr)[1]}", 0) == cidrhost(var.private_networking.aks.service_cidr, 0) &&
+      var.private_networking.aks.dns_service_ip != cidrhost(var.private_networking.aks.service_cidr, 0) &&
+      var.private_networking.aks.dns_service_ip != cidrhost(var.private_networking.aks.service_cidr, 1),
+      false
+    )
+    error_message = "private_networking.aks.service_cidr must be a CIDR no larger than /12, and dns_service_ip must be an address inside it other than the first two (the network address and the Kubernetes API service)."
+  }
+
+  validation {
+    condition     = var.private_networking.aks.service_cidr == null || coalesce(var.private_networking.aks.nodes_in_virtual_network, false)
+    error_message = "private_networking.aks.service_cidr only applies when aks.nodes_in_virtual_network is true."
+  }
+
+  # --- Services ---------------------------------------------------------------
+
+  validation {
+    condition = var.private_networking.postgres.public_network_access_enabled || (
+      var.postgres.mode == "managed" &&
+      var.private_networking.postgres.private_endpoint
+    )
+    error_message = "private_networking.postgres.public_network_access_enabled = false needs postgres.mode = managed and postgres.private_endpoint = true. The module does not manage an external server, and a managed server without a private endpoint would be unreachable."
+  }
+
+  validation {
+    condition = var.private_networking.postgres.public_network_access_enabled || (
+      !var.postgres.allow_azure_services &&
+      length(var.postgres.firewall_rules) == 0
+    )
+    error_message = "private_networking.postgres.public_network_access_enabled = false conflicts with postgres.allow_azure_services and postgres.firewall_rules. Firewall rules only apply to the public endpoint; remove them when disabling it."
+  }
+
+  validation {
+    condition = var.private_networking.object_storage.public_network_access_enabled || (
+      var.object_storage.mode == "managed" &&
+      var.object_storage.api == "azure-blob" &&
+      var.private_networking.object_storage.private_endpoint
+    )
+    error_message = "private_networking.object_storage.public_network_access_enabled = false needs managed azure-blob object storage and object_storage.private_endpoint = true."
+  }
+
+  validation {
+    condition     = var.private_networking.key_vault.public_network_access_enabled || var.private_networking.key_vault.private_endpoint
+    error_message = "private_networking.key_vault.public_network_access_enabled = false needs key_vault.private_endpoint = true, otherwise the vault would be unreachable."
+  }
+
+  validation {
+    condition     = var.private_networking.registry.public_network_access_enabled || var.private_networking.registry.private_endpoint
+    error_message = "private_networking.registry.public_network_access_enabled = false needs registry.private_endpoint = true, otherwise AKS could not pull images."
+  }
+}
+
+variable "storage_data_plane_available" {
+  description = "Whether the machine running Terraform can reach the storage account's data endpoints. The AzureRM provider reads queue and static-website settings over them by default. Set this to false when private_networking.object_storage.public_network_access_enabled is false and Terraform runs outside the virtual network, otherwise refreshing the storage account fails."
+  type        = bool
+  default     = true
+}

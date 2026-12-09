@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "b5c37cb5ca0772c21ce6a4c52ff1cdc9deef65c477950b42ebc775ce96d33762"
+      "sha256": "7ede19e0456b98f5fca18834e8c84b5040db923cf8f58567ce58b1a77d25c154"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1645,13 +1645,25 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "a6364e92b52f4316ff7c9ba4c11266f433b5c3c0e4544ba88a6eff1fe97bdcc5"
+      "sha256": "9151322ca396d1cfd18354317f67796274d50ba46fd1aa0ec2bde86ea43b30ad"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "Install dependencies",
+      "sha256": "64ad1b6c64f322729ffd7088d14544c186ccd1872b3d80ceaa4221484c97fc43"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "React warning-free test gate",
+      "sha256": "c0b739fef8373885332c92b489fb44a1883ac6267270c32371b6a277c70a352f"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
+      "sha256": "cd8ff1fe050bf7190ecec7484e32a995fd17e3b2d8073e8a246d8d6fd2f88e74"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",
