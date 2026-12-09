@@ -15,6 +15,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useFileAttachments } from "../src/hooks/use-file-attachments";
+import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { flush, registerDom, renderHook } from "./render-hook";
 
@@ -236,6 +237,16 @@ describe("useFileAttachments", () => {
     await flush();
     expect(later.result.current.attachments).toHaveLength(1);
     await later.unmount();
+    // Signing out forgets it, also when the chat closes after the sign-out.
+    const open2 = await open("chat-a");
+    await flush();
+    expect(open2.result.current.attachments).toHaveLength(1);
+    forgetSignedOutBrowserData();
+    await open2.unmount();
+    const nextPerson = await open("chat-a");
+    await flush();
+    expect(nextPerson.result.current.attachments).toEqual([]);
+    await nextPerson.unmount();
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {

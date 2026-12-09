@@ -7,6 +7,7 @@ import {
 } from "../session-context";
 import { useErrorMessage } from "../lib/error-message";
 import { readStoredFilePreviewUrl } from "../stored-file-preview";
+import { keepPastes, pastesToken, takePastes } from "./pastes-left-uploading";
 
 export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<ChatClient> & {
   /**
@@ -27,10 +28,6 @@ export type UseFileAttachmentsOptions = EmbeddedFileAttachmentClientOverride<Cha
    */
   draftKey?: string | undefined;
 };
-
-// Pasted texts whose upload had not finished when their composer closed, by
-// workspace and draft. Held in page memory only until that draft opens again.
-const pastesLeftUploading = new Map<string, Array<{ file: File; lines: number }>>();
 
 export type FileAttachment = {
   id: string;
@@ -212,6 +209,8 @@ export function useFileAttachments(
   const draftKey = options.draftKey ? `${workspaceId}\u0000${options.draftKey}` : null;
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
+  // Who was signed in when this opened; see `keepPastes`.
+  const pastesOpenedWith = useRef<string | null>(null);
   // Object URLs must be owned synchronously: React may discard an attachment
   // state update when its component unmounts in the same batch that minted the
   // preview. The registry remains available to cleanup even before a render.
@@ -293,7 +292,7 @@ export function useFileAttachments(
             ? [{ file, lines: attachment.pastedText.lines }]
             : [];
         });
-        if (left.length > 0) pastesLeftUploading.set(key, left);
+        keepPastes(key, pastesOpenedWith.current, left);
       }
       scopeGeneration.current += 1;
       sources.current.clear();
@@ -407,10 +406,8 @@ export function useFileAttachments(
   // The draft opens again: its pastes left uploading come back as chips.
   useEffect(() => {
     if (!draftKey) return;
-    const left = pastesLeftUploading.get(draftKey);
-    if (!left) return;
-    pastesLeftUploading.delete(draftKey);
-    for (const { file, lines } of left) {
+    pastesOpenedWith.current = pastesToken(true);
+    for (const { file, lines } of takePastes(draftKey)) {
       if (!shownPastes.current.has(file)) addFiles([file], { pastedText: { lines } });
     }
   }, [addFiles, draftKey]);
