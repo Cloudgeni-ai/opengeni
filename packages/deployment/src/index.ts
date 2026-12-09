@@ -1855,7 +1855,7 @@ export function stackPlanFor(
       "Non-Terraform Kubernetes stack plans do not render sandbox warm billing environment settings; set and review both config.OPENGENI_SANDBOX_WARM_BILLING_MODE and config.OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON in the Helm values file",
     );
   }
-  const platformDependencies = platformDependencyPlans(contract);
+  const platformDependencies = platformDependencyPlans(contract, env);
   const requiredSecretKeys = [
     ...requiredRuntimeEnvVars(contract, env).filter((name) => secretLikeRuntimeEnv(name)),
     ...platformDependencies.flatMap((dependency) => dependency.requiredSecretKeys),
@@ -1879,7 +1879,7 @@ export function stackPlanFor(
     ),
     verifyCommands: verifyCommands(contract, platformDependencies, productOverlay),
     destroyCommands: destroyCommands(contract, terraformRoot, platformDependencies),
-    notes: planNotes(contract),
+    notes: planNotes(contract, env),
   };
 }
 
@@ -2330,7 +2330,56 @@ function destroyCommands(
   return commands;
 }
 
-function platformDependencyPlans(contract: DeploymentContract): PlatformDependencyPlan[] {
+/** The NetworkPolicy in
+ * deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml. */
+export const OPENSANDBOX_SANDBOX_EGRESS_POLICY_NAME = "opengeni-sandbox-egress";
+
+/** The NetworkPolicy in
+ * deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml. */
+export const OPENSANDBOX_SANDBOX_INGRESS_POLICY_NAME = "opengeni-sandbox-ingress";
+
+/** A typo must not silently drop a default boundary, so an opt-out variable
+ * accepts only enabled (or unset) and disabled. */
+function opensandboxPolicySwitch(
+  env: Record<string, string | undefined>,
+  name: string,
+  purpose: string,
+): boolean {
+  const value = env[name]?.trim();
+  if (value === undefined || value === "" || value === "enabled") return true;
+  if (value === "disabled") return false;
+  throw new Error(`${name} must be enabled or disabled; unset keeps ${purpose}`);
+}
+
+/** Sandbox Pods are denied the cloud metadata endpoints unless the operator
+ * sets OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled, which is also how
+ * the default is replaced by a stricter allowlist. NetworkPolicy allows add
+ * up, so the default has to go before a narrower one can take effect. */
+function opensandboxMetadataEgressPolicyEnabled(env: Record<string, string | undefined>): boolean {
+  return opensandboxPolicySwitch(
+    env,
+    "OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY",
+    "the default sandbox egress policy that blocks the cloud metadata endpoints",
+  );
+}
+
+/** Sandbox Pods accept connections only from the OpenSandbox server, ingress
+ * gateway and controller unless the operator sets
+ * OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled. Another source is
+ * allowed by adding a policy next to the default, so the opt-out is for an
+ * operator who replaces the default with their own. */
+function opensandboxSandboxIngressPolicyEnabled(env: Record<string, string | undefined>): boolean {
+  return opensandboxPolicySwitch(
+    env,
+    "OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY",
+    "the default sandbox ingress policy that keeps sandboxes from connecting to each other",
+  );
+}
+
+function platformDependencyPlans(
+  contract: DeploymentContract,
+  env: Record<string, string | undefined> = {},
+): PlatformDependencyPlan[] {
   if (contract.runtime.platform !== "kubernetes") {
     return [];
   }
@@ -2446,6 +2495,8 @@ function platformDependencyPlans(contract: DeploymentContract): PlatformDependen
       contract.runtime.cloud === "azure"
         ? "deploy/stacks/opensandbox-batchsandbox-template.azure.yaml"
         : "deploy/stacks/opensandbox-batchsandbox-template.yaml";
+    const metadataEgressPolicy = opensandboxMetadataEgressPolicyEnabled(env);
+    const sandboxIngressPolicy = opensandboxSandboxIngressPolicyEnabled(env);
     out.push({
       id: "opensandbox",
       lifecycle: "officialChart",
@@ -2466,6 +2517,13 @@ function platformDependencyPlans(contract: DeploymentContract): PlatformDependen
         `scripts/operator/prepare-opensandbox-chart.sh ${generatedDir}`,
         `kubectl create namespace ${opensandboxNamespace} --dry-run=client -o yaml | kubectl apply -f -`,
         `kubectl create namespace ${dataplaneNamespace} --dry-run=client -o yaml | kubectl apply -f -`,
+        // Before the chart, so no sandbox Pod ever starts without it.
+        metadataEgressPolicy
+          ? "kubectl apply -f deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml"
+          : `kubectl -n ${dataplaneNamespace} delete networkpolicy ${OPENSANDBOX_SANDBOX_EGRESS_POLICY_NAME} --ignore-not-found`,
+        sandboxIngressPolicy
+          ? "kubectl apply -f deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml"
+          : `kubectl -n ${dataplaneNamespace} delete networkpolicy ${OPENSANDBOX_SANDBOX_INGRESS_POLICY_NAME} --ignore-not-found`,
         `kubectl -n ${opensandboxNamespace} create secret generic opensandbox-api-key --from-literal=api-key="$OPENGENI_OPENSANDBOX_API_KEY" --dry-run=client -o yaml | kubectl apply -f -`,
         `scripts/operator/ensure-opensandbox-secure-access-secret.sh ${opensandboxNamespace} opensandbox-secure-access`,
         `kubectl -n ${opensandboxNamespace} create configmap opensandbox-secure-access-runtime-config --from-file=materialize-secure-access-config.py=scripts/operator/opensandbox-materialize-secure-access-config.py --dry-run=client -o yaml | kubectl apply -f -`,
@@ -2485,6 +2543,16 @@ function platformDependencyPlans(contract: DeploymentContract): PlatformDependen
         `kubectl -n ${opensandboxNamespace} get svc opensandbox-controller-metrics -o jsonpath='{.spec.type}' | grep -qx ClusterIP`,
         `kubectl -n ${opensandboxNamespace} get secret opensandbox-api-key -o jsonpath='{.data.api-key}' | grep -q .`,
         `kubectl get crd batchsandboxes.sandbox.opensandbox.io pools.sandbox.opensandbox.io sandboxsnapshots.sandbox.opensandbox.io`,
+        ...(metadataEgressPolicy
+          ? [
+              `kubectl -n ${dataplaneNamespace} get networkpolicy ${OPENSANDBOX_SANDBOX_EGRESS_POLICY_NAME}`,
+            ]
+          : []),
+        ...(sandboxIngressPolicy
+          ? [
+              `kubectl -n ${dataplaneNamespace} get networkpolicy ${OPENSANDBOX_SANDBOX_INGRESS_POLICY_NAME}`,
+            ]
+          : []),
       ],
       destroyCommands: [
         `kubectl -n ${dataplaneNamespace} delete batchsandboxes.sandbox.opensandbox.io,pools.sandbox.opensandbox.io --all --ignore-not-found --wait=true --timeout=15m`,
@@ -2500,6 +2568,12 @@ function platformDependencyPlans(contract: DeploymentContract): PlatformDependen
           ? "The Azure BatchSandbox template requires the optional Terraform sandbox node pool label and taint contract."
           : "The generic BatchSandbox template has no cloud-specific node selector and works on ordinary Kubernetes or k3s nodes.",
         "Native OpenSandbox snapshots remain disabled; Opengeni portable workspace archives in object storage are authoritative in v1.",
+        metadataEgressPolicy
+          ? `deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml denies every Pod in the ${dataplaneNamespace} namespace egress to the cloud instance metadata endpoints and allows everything else. It protects nothing unless the cluster enforces Kubernetes NetworkPolicy, and the object existing does not prove that: run the probe in docs/deployment.md ("Sandbox egress and the cloud metadata endpoints") against the live cluster.`
+          : `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled: this plan removes the default sandbox egress policy, so Pods in the ${dataplaneNamespace} namespace can reach the cloud instance metadata endpoints unless your own policy or the cloud's own controls block them.`,
+        sandboxIngressPolicy
+          ? `deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml lets Pods in the ${dataplaneNamespace} namespace accept connections only from the OpenSandbox server, ingress gateway and controller, so code in one sandbox cannot reach another sandbox's execd by Pod IP. Like the egress policy it needs a cluster that enforces Kubernetes NetworkPolicy; run the probe in docs/deployment.md ("Sandbox ingress isolation") against the live cluster.`
+          : `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled: this plan removes the default sandbox ingress policy, so code in one sandbox can reach another sandbox's execd, which runs commands without authentication, unless your own policy blocks it.`,
       ],
     });
   }
@@ -2515,7 +2589,27 @@ function usesOfficialPlatformChart(
   );
 }
 
-function planNotes(contract: DeploymentContract): string[] {
+/** What the operator has to know about NetworkPolicy enforcement on the
+ * cluster this plan targets: which shipped Terraform root leaves it without a
+ * policy engine, or that the plan cannot tell for a cluster it does not
+ * create. */
+function sandboxEgressPolicyEngineNote(contract: DeploymentContract): string {
+  switch (terraformRootFor(contract)) {
+    case "deploy/terraform/azure":
+      return "The Azure Terraform root installs no network policy engine unless aks.network_policy is set, and AKS without one ignores NetworkPolicy. Set it when creating the cluster; on an existing cluster AKS reimages every node pool at once to install it, so plan that as maintenance.";
+    case "deploy/terraform/aws":
+      return "The AWS Terraform root does not turn on network policy in the Amazon VPC CNI, and EKS without it ignores NetworkPolicy. Enable it on the vpc-cni add-on in strict mode (NETWORK_POLICY_ENFORCING_MODE=strict, after adding policies for everything else the cluster runs, CoreDNS included), or install another policy engine that enforces from Pod startup: in the default standard mode a new sandbox Pod allows all traffic until its rules are programmed. See https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html.";
+    case "deploy/terraform/gcp":
+      return "The Google Cloud Terraform root creates the GKE cluster without network policy enforcement or Dataplane V2, and GKE without either ignores NetworkPolicy. Enable one of them.";
+    default:
+      return "This plan does not create the cluster, so confirm its network plugin enforces NetworkPolicy.";
+  }
+}
+
+function planNotes(
+  contract: DeploymentContract,
+  env: Record<string, string | undefined> = {},
+): string[] {
   const notes = [
     "Keep provider resource names, generated credentials, kubeconfigs, Terraform state, and filled tfvars in private operator-controlled storage outside the repository.",
     "Use the generated destroy commands as the baseline cleanup path for environments created from this plan.",
@@ -2539,6 +2633,44 @@ function planNotes(contract: DeploymentContract): string[] {
     notes.push(
       "OpenSandbox is optional and planned only because this deployment explicitly selects sandbox.backend=opensandbox; the default Modal and other backend plans are unchanged.",
     );
+    if (contract.runtime.platform === "kubernetes") {
+      const metadataEgress = opensandboxMetadataEgressPolicyEnabled(env);
+      const sandboxIngress = opensandboxSandboxIngressPolicyEnabled(env);
+      const enforced = (subject: string, probes: string) =>
+        `${subject}, which only a cluster with a policy engine enforces. ${sandboxEgressPolicyEngineNote(contract)} Prove it on the live cluster with ${probes} in docs/deployment.md.`;
+      if (metadataEgress && sandboxIngress) {
+        notes.push(
+          enforced(
+            "Sandbox Pods are denied the cloud instance metadata endpoints, and connections from other sandboxes, by NetworkPolicies",
+            'the probes in "Sandbox egress and the cloud metadata endpoints" and "Sandbox ingress isolation"',
+          ),
+        );
+      } else if (metadataEgress) {
+        notes.push(
+          enforced(
+            "Sandbox Pods are denied the cloud instance metadata endpoints by a NetworkPolicy",
+            'the probe in "Sandbox egress and the cloud metadata endpoints"',
+          ),
+        );
+      } else if (sandboxIngress) {
+        notes.push(
+          enforced(
+            "Sandbox Pods are denied connections from other sandboxes by a NetworkPolicy",
+            'the probe in "Sandbox ingress isolation"',
+          ),
+        );
+      }
+      if (!metadataEgress) {
+        notes.push(
+          "OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled removes the default sandbox egress policy: sandbox Pods can reach the cloud instance metadata endpoints unless your own policy or the cloud's own controls block them.",
+        );
+      }
+      if (!sandboxIngress) {
+        notes.push(
+          "OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled removes the default sandbox ingress policy: code in one sandbox can reach another sandbox's execd, which runs commands without authentication, unless your own policy blocks it.",
+        );
+      }
+    }
   }
   if (contract.profile === "single-node-kubernetes") {
     notes.push(
