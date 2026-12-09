@@ -592,9 +592,11 @@ for Phase B.
 
 Spent to 14:30 UTC: ≈ $7.25 (5.0 hours). Since the environment was created
 (≈ 09:30 UTC on 12-08), to 23:36 UTC: 14.1 hours, ≈ $20.30; to 08:30 UTC on
-12-09: 23.0 hours, ≈ $33.10; to the stop at ≈ 15:10 UTC on 12-09: **29.7
-hours, ≈ $42.70** (running rate $1.44/hour ≈ $34.50/day). Real-model spend:
-$0. Image builds ran on the shared dev VM, which is not counted here.
+12-09: 23.0 hours, ≈ $33.10; to the stop on 12-09 (AKS stopped 15:12:40,
+Postgres stopped 15:14:56, both verified by ARM: `powerState Stopped`, state
+`Stopped`): **29.7 hours, ≈ $42.80** (running rate $1.44/hour ≈
+$34.50/day). Real-model spend: $0. Image builds ran on the shared dev VM,
+which is not counted here.
 
 **While stopped** (AKS and Postgres stopped, nothing deleted), the group
 still costs about **$0.08/hour ≈ $2.00/day**:
