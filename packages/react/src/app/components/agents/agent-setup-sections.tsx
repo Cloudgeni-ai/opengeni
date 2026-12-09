@@ -478,10 +478,15 @@ export function AgentWhenItWorks({
             }}
             onCreated={(task, options) => {
               setAdding(null);
-              // Whether it's on is unknown: show what the server has, not a guess.
+              // Whether it's on is unknown: show what the server has for this one
+              // trigger, merged in so changes made meanwhile to others are kept.
               if (options?.unconfirmed) {
-                void client.listScheduledTasks(workspaceId, { agentId: agent.id, limit: 200 }).then(
-                  (list) => setTasks(() => agentTriggers(list, agent.id)),
+                void client.getScheduledTask(workspaceId, task.id).then(
+                  (confirmed) =>
+                    setTasks((list) => [
+                      ...(list ?? []).filter((row) => row.id !== confirmed.id),
+                      confirmed,
+                    ]),
                   () => undefined,
                 );
                 return;
