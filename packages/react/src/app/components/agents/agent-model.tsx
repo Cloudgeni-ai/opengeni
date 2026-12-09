@@ -106,6 +106,14 @@ export function AgentModel({
           if (agent.model !== null || agent.reasoningEffort !== null)
             save({ model: null, reasoningEffort: null });
         },
+        // The level alone back to the default's, keeping the model.
+        effort: {
+          label: "Default",
+          selected: agent.reasoningEffort === null,
+          onSelect: () => {
+            if (agent.reasoningEffort !== null) save({ reasoningEffort: null });
+          },
+        },
       }}
       className={cn(
         buttonVariants({ variant: "outline", size: "sm" }),

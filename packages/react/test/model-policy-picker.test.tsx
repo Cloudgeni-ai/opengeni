@@ -1738,4 +1738,68 @@ describe("Models settings presentation", () => {
     await act(async () => inherit.click());
     expect(calls.at(-1)).toBe("inherit");
   });
+
+  test("with no model to choose, a pinned setting can still go back to inheriting", async () => {
+    const calls: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[]}
+        model="codex/gone"
+        effort="medium"
+        latencyMode="standard"
+        connectModelsHref="/settings"
+        inheritOption={{
+          label: "Workspace default",
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+        }}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const inherit = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-picker-choice-inherit"]',
+    );
+    expect(inherit).not.toBeNull();
+    await act(async () => inherit!.click());
+    expect(calls).toEqual(["inherit"]);
+  });
+
+  test("a Default thinking choice follows the inherited level without changing the model", async () => {
+    const calls: string[] = [];
+    const render = (effortInherited: boolean) => (
+      <ModelPolicyPickerMenu
+        models={MODELS}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        inheritOption={{
+          label: "Workspace default",
+          model: MODELS[0]!.id,
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+          effort: {
+            label: "Default",
+            selected: effortInherited,
+            onSelect: () => calls.push("effort:default"),
+          },
+        }}
+        onModelChange={(model) => calls.push(`model:${model}`)}
+        onEffortChange={(effort) => calls.push(`effort:${effort}`)}
+        onLatencyModeChange={() => {}}
+      />
+    );
+    const container = await mount(render(false));
+    const radios = Array.from(container.querySelectorAll<HTMLButtonElement>("[role='radio']"));
+    const fallback = radios.find((radio) => radio.getAttribute("aria-label") === "Default");
+    // First among the levels, unchecked while the setting pins its own level.
+    expect(radios[0]).toBe(fallback);
+    expect(fallback?.getAttribute("aria-checked")).toBe("false");
+    await act(async () => fallback!.click());
+    expect(calls).toEqual(["effort:default"]);
+    await act(async () => mounted!.root.render(render(true)));
+    expect(fallback?.getAttribute("aria-checked")).toBe("true");
+    expect(container.querySelectorAll("[role='radio'][aria-checked='true']")).toHaveLength(1);
+  });
 });

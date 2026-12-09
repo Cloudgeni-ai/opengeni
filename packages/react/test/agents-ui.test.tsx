@@ -586,6 +586,35 @@ test("Model: choosing the default's own model makes it the agent's, and its leve
   ]);
 });
 
+test("Model: Default thinking clears only the level and keeps the agent's model", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  expect(picker.level("Default").getAttribute("aria-checked")).toBe("false");
+  await act(async () => picker.level("Default").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: null },
+  ]);
+});
+
 test("Model: a reasoning level the model doesn't offer says what is used", async () => {
   const agent = makeAgent({ model: "codex/sol", reasoningEffort: "max" });
   const container = await render(

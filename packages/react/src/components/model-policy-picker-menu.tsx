@@ -90,6 +90,35 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
       />
     );
   };
+  // The inheriting choice comes first, set apart like a group.
+  const inheritSection = inherit ? (
+    <section
+      aria-label={inherit.label}
+      className="[&+section]:mt-1.5 [&+section]:border-t [&+section]:border-og-border [&+section]:pt-1.5"
+    >
+      <PickerNavRow
+        icon={
+          inheritedRow && props.collapseScopes !== false ? (
+            <ModelMark model={inheritedRow.catalog} className="size-4 text-og-fg-muted" />
+          ) : undefined
+        }
+        label={inherit.label}
+        hint={inheritedRow?.label}
+        disabled={props.disabled}
+        active={inheriting}
+        showChevron={false}
+        trailing={
+          inheriting ? (
+            <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
+          ) : null
+        }
+        testId="model-picker-choice-inherit"
+        onClick={() => {
+          if (!props.disabled) inherit.onSelect();
+        }}
+      />
+    </section>
+  ) : null;
   return (
     <div
       data-testid="model-picker-menu"
@@ -165,35 +194,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
           </div>
         ) : rows.some((row) => row.selectable) ? (
           <>
-            {inherit && !view.searching ? (
-              // The inheriting choice comes first, set apart like a group.
-              <section
-                aria-label={inherit.label}
-                className="[&+section]:mt-1.5 [&+section]:border-t [&+section]:border-og-border [&+section]:pt-1.5"
-              >
-                <PickerNavRow
-                  icon={
-                    inheritedRow && props.collapseScopes !== false ? (
-                      <ModelMark model={inheritedRow.catalog} className="size-4 text-og-fg-muted" />
-                    ) : undefined
-                  }
-                  label={inherit.label}
-                  hint={inheritedRow?.label}
-                  disabled={props.disabled}
-                  active={inheriting}
-                  showChevron={false}
-                  trailing={
-                    inheriting ? (
-                      <CheckIcon className={MENU_CHECK_CLASS} aria-label={messages.selected} />
-                    ) : null
-                  }
-                  testId="model-picker-choice-inherit"
-                  onClick={() => {
-                    if (!props.disabled) inherit.onSelect();
-                  }}
-                />
-              </section>
-            ) : null}
+            {view.searching ? null : inheritSection}
             {groups.map((group) => (
               <section
                 key={group.billingClass}
@@ -222,14 +223,21 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
               </p>
             ) : null}
           </>
-        ) : props.connectModelsHref || rows.length > 0 ? (
-          <ConnectModelsPanel
-            href={props.connectModelsHref}
-            claude={props.claudeSubscriptionAvailable === true}
-            messages={messages}
-          />
         ) : (
-          <p className={MENU_NOTE_CLASS}>{messages.noModels}</p>
+          // With no model to choose, a pinned setting can still go back to
+          // inheriting; the reason there's nothing to choose follows.
+          <>
+            {inheritSection}
+            {props.connectModelsHref || rows.length > 0 ? (
+              <ConnectModelsPanel
+                href={props.connectModelsHref}
+                claude={props.claudeSubscriptionAvailable === true}
+                messages={messages}
+              />
+            ) : (
+              <p className={MENU_NOTE_CLASS}>{messages.noModels}</p>
+            )}
+          </>
         )}
       </div>
       {view.anySelectable &&
@@ -361,6 +369,9 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
   const showFast = thinking.showFast;
   const speeds = thinking.speeds;
   const selectedSpeed = speeds?.find((speed) => speed.id === props.latencyMode) ?? speeds?.[0];
+  // "Default" follows the inherited level; the rest pin one.
+  const effortInherit = props.inheritOption?.effort;
+  const EFFORT_INHERIT = "inherit";
   return (
     <div className="space-y-2 text-og-control" data-testid="model-picker-reasoning">
       {showThinking || showFast ? (
@@ -388,12 +399,26 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
       {showThinking ? (
         <RadioGroup.Root
           aria-label={messages.thinkingEffort}
-          value={thinking.value}
+          value={effortInherit?.selected ? EFFORT_INHERIT : thinking.value}
           disabled={props.disabled || thinking.disabled}
-          onValueChange={(value) => props.onEffortChange(value as ReasoningEffort)}
+          onValueChange={(value) => {
+            if (value === EFFORT_INHERIT) effortInherit?.onSelect();
+            else props.onEffortChange(value as ReasoningEffort);
+          }}
           orientation="horizontal"
           className="flex flex-wrap gap-0.5 rounded-og-md bg-og-surface-2 p-0.5"
         >
+          {effortInherit ? (
+            <RadioGroup.Item
+              value={EFFORT_INHERIT}
+              aria-label={effortInherit.label}
+              title={effortInherit.label}
+              data-testid="model-picker-effort-inherit"
+              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {effortInherit.label}
+            </RadioGroup.Item>
+          ) : null}
           {efforts.map((effort) => (
             <RadioGroup.Item
               key={effort}

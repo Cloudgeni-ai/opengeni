@@ -145,6 +145,18 @@ export type ModelPolicyPickerInheritOption = {
   model?: string | null | undefined;
   selected: boolean;
   onSelect: () => void;
+  /**
+   * A first Thinking choice that follows the inherited level ("Default"), for
+   * settings that store the level apart from the model. Choosing it leaves
+   * the model as it is.
+   */
+  effort?:
+    | {
+        label: string;
+        selected: boolean;
+        onSelect: () => void;
+      }
+    | undefined;
 };
 
 const SLIDE_EASE = [0.22, 1, 0.36, 1] as const;

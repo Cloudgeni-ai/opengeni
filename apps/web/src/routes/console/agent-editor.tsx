@@ -530,6 +530,12 @@ function AgentModelField({
           model: catalog.defaultSelection?.model ?? null,
           selected: model === null,
           onSelect: () => onChange(null, null),
+          // The level alone back to the default's, keeping the model.
+          effort: {
+            label: "Default",
+            selected: effort === null,
+            onSelect: () => onChange(model, null),
+          },
         }}
         className={cn(
           buttonVariants({ variant: "outline", size: "sm" }),
