@@ -237,10 +237,23 @@ type WorkspaceScan = {
   closed?: Map<string, string>;
 };
 
-/** Each sweep beat pages through moving workspaces for at most this long. */
+/**
+ * Each sweep beat pages through Postgres-owned sessions (rollback) and
+ * moving workspaces for at most this long in all.
+ */
 const WORKSPACE_SCAN_BUDGET_MS = 10_000;
-/** Temporal describe() calls in flight at once while scanning a workspace. */
+/** Sessions handled at once while paging (database and Temporal calls in flight). */
 const WORKSPACE_SCAN_CONCURRENCY = 8;
+
+/** Run `visit` over `items`, at most WORKSPACE_SCAN_CONCURRENCY at a time. */
+async function visitBounded<T>(items: readonly T[], visit: (item: T) => Promise<void>) {
+  const queue = [...items];
+  await Promise.all(
+    Array.from({ length: Math.min(WORKSPACE_SCAN_CONCURRENCY, queue.length) }, async () => {
+      for (let next = queue.shift(); next !== undefined; next = queue.shift()) await visit(next);
+    }),
+  );
+}
 
 /**
  * A pass that settles a move to Postgres starts this long after the move took
@@ -308,48 +321,12 @@ export async function runOrchestratorMigrationSweep(input: {
     report.temporalStarts += 1;
   }
   const onPostgres = input.workspaces?.postgresWorkspaces() ?? [];
-  const rows = await listPostgresOwnedOrchestratorSessions(db, {
-    taskQueue: input.taskQueue,
-    limit: input.limit,
-    ...(cursor.afterSessionId ? { afterSessionId: cursor.afterSessionId } : {}),
-    excludeWorkspaceIds: onPostgres,
-  });
-  const last = rows.length === input.limit ? rows.at(-1)?.sessionId : undefined;
-  if (last) cursor.afterSessionId = last;
-  else delete cursor.afterSessionId;
-  for (const row of rows) {
-    const target = identityOf(row);
-    if (!target) continue;
-    // A recorded post-turn hold still running is busy too: the Temporal run
-    // would not know it, so the flip waits until the hold ended.
-    const busy =
-      row.leaseLive ||
-      (row.holdUntilMs !== null && row.holdUntilMs > row.nowMs) ||
-      row.pendingQuiescenceProofs.length > 0 ||
-      (await orchestratorSessionHasUnprocessedDispatch(db, row.sessionId));
-    if (busy) {
-      if (
-        !row.handoverRequested &&
-        (await requestOrchestratorSessionHandover(db, { ...target, backend: "postgres" }))
-      ) {
-        report.handoversRequested += 1;
-      }
-      continue;
-    }
-    if (await flipOrchestratorSessionToTemporal(db, { sessionId: row.sessionId })) {
-      report.flipped += 1;
-      // Always start Temporal: a signal may have made the row due just
-      // before the flip, and the Temporal run re-reads all durable work.
-      await port.signalWithStart(target, { kind: "queueChanged" });
-      await settleOrchestratorTemporalStart(db, { sessionId: row.sessionId });
-      report.temporalStarts += 1;
-    }
-  }
+  const budgetEndsAt = performance.now() + WORKSPACE_SCAN_BUDGET_MS;
+  await handOverPostgresLoops(input, cursor, onPostgres, report, budgetEndsAt);
   const workspaces = input.workspaces;
   if (!workspaces) return report;
   const scans = (cursor.workspaceScans ??= new Map());
   const moving = new Set<string>();
-  const budgetEndsAt = performance.now() + WORKSPACE_SCAN_BUDGET_MS;
   for (const row of workspaces.rows()) {
     if (row.engine !== "postgres" || row.state !== "moving") continue;
     if (!onPostgres.includes(row.workspaceId)) continue;
@@ -364,6 +341,68 @@ export async function runOrchestratorMigrationSweep(input: {
   if (moving.size > 0) await flipClosedTemporalHandovers(input, report);
   report.workspacesSettled = await settleWorkspaceMoves(input, workspaces, scans, report);
   return report;
+}
+
+/**
+ * Rollback: Postgres-owned sessions outside workspaces on Postgres, in id
+ * order, page after page until the end of the pass or the beat's budget
+ * (the cursor carries the place to the next beat). An idle one flips to
+ * Temporal and a Temporal run is started; a busy one is asked to hand over
+ * and flips on a later pass. Every flip is a compare-and-set, so sessions
+ * handled at once cannot conflict.
+ */
+async function handOverPostgresLoops(
+  input: { db: Database; port: TemporalSessionSignalPort; taskQueue: string; limit: number },
+  cursor: OrchestratorMigrationSweepCursor,
+  onPostgres: readonly string[],
+  report: OrchestratorMigrationSweepReport,
+  budgetEndsAt: number,
+): Promise<void> {
+  const { db, port } = input;
+  const visit = async (row: OrchestratorSessionRow) => {
+    const target = identityOf(row);
+    if (!target) return;
+    // A recorded post-turn hold still running is busy too: the Temporal run
+    // would not know it, so the flip waits until the hold ended.
+    const busy =
+      row.leaseLive ||
+      (row.holdUntilMs !== null && row.holdUntilMs > row.nowMs) ||
+      row.pendingQuiescenceProofs.length > 0 ||
+      (await orchestratorSessionHasUnprocessedDispatch(db, row.sessionId));
+    if (busy) {
+      if (
+        !row.handoverRequested &&
+        (await requestOrchestratorSessionHandover(db, { ...target, backend: "postgres" }))
+      ) {
+        report.handoversRequested += 1;
+      }
+      return;
+    }
+    if (await flipOrchestratorSessionToTemporal(db, { sessionId: row.sessionId })) {
+      report.flipped += 1;
+      // Always start Temporal: a signal may have made the row due just
+      // before the flip, and the Temporal run re-reads all durable work.
+      await port.signalWithStart(target, { kind: "queueChanged" });
+      await settleOrchestratorTemporalStart(db, { sessionId: row.sessionId });
+      report.temporalStarts += 1;
+    }
+  };
+  do {
+    const rows = await listPostgresOwnedOrchestratorSessions(db, {
+      taskQueue: input.taskQueue,
+      limit: input.limit,
+      ...(cursor.afterSessionId ? { afterSessionId: cursor.afterSessionId } : {}),
+      excludeWorkspaceIds: onPostgres,
+    });
+    await visitBounded(rows, visit);
+    const last = rows.length === input.limit ? rows.at(-1)?.sessionId : undefined;
+    if (!last) {
+      // End of the pass: the next beat starts over (busy sessions wait for it).
+      delete cursor.afterSessionId;
+      return;
+    }
+    cursor.afterSessionId = last;
+  } while (performance.now() < budgetEndsAt);
 }
 
 /**
@@ -433,12 +472,7 @@ async function handOverWorkspaceLoops(
       limit: input.limit,
       ...(pass.before ? { before: pass.before } : {}),
     });
-    const queue = [...page];
-    await Promise.all(
-      Array.from({ length: Math.min(WORKSPACE_SCAN_CONCURRENCY, queue.length) }, async () => {
-        for (let next = queue.shift(); next; next = queue.shift()) await visit(next);
-      }),
-    );
+    await visitBounded(page, visit);
     const last = page.at(-1);
     if (page.length < input.limit || !last) {
       scan.last = { startedAtMs: pass.startedAtMs, onTemporal: pass.onTemporal };

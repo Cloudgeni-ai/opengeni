@@ -954,4 +954,88 @@ suite("per-workspace engine selection", () => {
       await clearList();
     }
   }, 120_000);
+
+  test("a move of a 1,000-session workspace out of Postgres settles within a few sweep beats", async () => {
+    const db = client!.db;
+    await clearList();
+    const { accountId, workspaceId } = await workspace("Move out 1,000 sessions");
+    // 1,000 idle Postgres-owned session rows (the rollback reads only this table).
+    await shared!.admin.unsafe(
+      `insert into ${SCHEMA}.orchestrator_sessions
+        (session_id, account_id, workspace_id, workflow_id, task_queue, backend)
+        select id, $2, $1, 'session-' || id::text, $3, 'postgres'
+        from (select gen_random_uuid() as id from generate_series(1, 1000)) g`,
+      [workspaceId, accountId, TASK_QUEUE],
+    );
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    await shared!.admin.unsafe(
+      `update ${SCHEMA}.orchestrator_workspace_engines
+        set effective_at = now() - interval '1 minute' where workspace_id = $1`,
+      [workspaceId],
+    );
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "temporal" });
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      refreshMs: 100,
+    });
+    const started: string[] = [];
+    const sweep = startOrchestratorMigrationSweep({
+      db,
+      primary: "temporal",
+      temporal: temporal!,
+      port: {
+        signal: async () => "delivered",
+        signalWithStart: async (target) => void started.push(target.sessionId),
+      },
+      taskQueue: TASK_QUEUE,
+      everyMs: 3_600_000,
+      workspaces: routing,
+    });
+    const settled = async () =>
+      (await listOrchestratorWorkspaceEngines(db)).rows.find(
+        (row) => row.workspaceId === workspaceId,
+      )?.state !== "moving";
+    const beats: { flipped: number; settled: boolean; ms: number }[] = [];
+    try {
+      while (beats.length < 40 && !(await settled())) {
+        const startedAt = performance.now();
+        const report = await sweep.runOnce();
+        expect(report.failures).toBeUndefined();
+        beats.push({
+          flipped: report.flipped,
+          settled: await settled(),
+          ms: Math.round(performance.now() - startedAt),
+        });
+      }
+      console.log(`move out of 1,000 sessions: ${JSON.stringify(beats)}`);
+      // Every session of the workspace flips and gets its Temporal run once,
+      // within the first beat (other tests' leftovers may flip too).
+      const ids = (
+        await shared!.admin.unsafe<{ id: string; backend: string }[]>(
+          `select session_id::text as id, backend from ${SCHEMA}.orchestrator_sessions
+            where workspace_id = $1`,
+          [workspaceId],
+        )
+      ).map((row) => {
+        expect(row.backend).toBe("temporal");
+        return row.id;
+      });
+      expect(ids).toHaveLength(1_000);
+      const mine = started.filter((id) => ids.includes(id));
+      expect(mine).toHaveLength(1_000);
+      expect(new Set(mine).size).toBe(1_000);
+      expect(beats[0]!.flipped).toBeGreaterThanOrEqual(1_000);
+      expect(beats.length).toBeLessThanOrEqual(2);
+      expect(beats.at(-1)).toMatchObject({ settled: true });
+    } finally {
+      await sweep.close();
+      routing.close();
+      await shared!.admin.unsafe(
+        `delete from ${SCHEMA}.orchestrator_sessions where workspace_id = $1`,
+        [workspaceId],
+      );
+      await clearList();
+    }
+  }, 120_000);
 });
