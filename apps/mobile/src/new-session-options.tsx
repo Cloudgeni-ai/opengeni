@@ -8,6 +8,7 @@ import type {
   SessionVisibility,
 } from "@opengeni/sdk";
 import {
+  ComposerMenuTrigger,
   fontStyle,
   Icon,
   useNativeTimelineTheme,
@@ -440,15 +441,10 @@ export function ComposerPlusMenu(props: {
         accessible
         accessibilityRole="button"
         accessibilityLabel="Add photos, videos, files and options"
-        style={{
-          width: 36,
-          height: 36,
-          borderRadius: 18,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
       >
-        <Icon name="plus" size={20} color={theme.colors["fg-muted"]} />
+        <ComposerMenuTrigger>
+          <Icon name="plus" size={20} color={theme.colors["fg-muted"]} />
+        </ComposerMenuTrigger>
       </View>
     </NativeMenu>
   );

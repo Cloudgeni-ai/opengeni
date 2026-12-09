@@ -5,11 +5,13 @@ import { plainTextPage } from "./markdown-limit";
 import { useReleaseFollow } from "./primitives";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
+import { useMessageTextSelectable } from "./message-menu";
 
 /** Only one bounded page is mounted, even after reading the entire message. */
 export function PlainTextMessage({ text, style }: { text: string; style: TextStyle }) {
   const t = useOpenGeniText();
   const theme = useNativeTimelineTheme();
+  const selectable = useMessageTextSelectable();
   const releaseFollow = useReleaseFollow();
   const [requestedPage, setPage] = useState(0);
   const page = plainTextPage(text, requestedPage);
@@ -68,7 +70,7 @@ export function PlainTextMessage({ text, style }: { text: string; style: TextSty
           <Text style={controlStyle}>{t("native.timeline.messages.nextPage")}</Text>
         </Pressable>
       </View>
-      <Text selectable {...PROSE_LINE_BREAK} style={style}>
+      <Text selectable={selectable} {...PROSE_LINE_BREAK} style={style}>
         {page.text}
       </Text>
     </View>

@@ -43,6 +43,7 @@ import {
   type MarkdownSegment,
 } from "./markdown-limit";
 import { PlainTextMessage } from "./plain-text-message";
+import { useMessageTextSelectable } from "./message-menu";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { Icon } from "./icon";
 import { isStandaloneLinkGroup, soleTextGroupOf } from "./markdown-standalone-links";
@@ -507,6 +508,7 @@ function webRules(
   tone: "body" | "muted",
   onCopy?: (text: string) => void,
   media: MarkdownMediaOptions & MarkdownLinkOptions = {},
+  selectable = true,
 ): RenderRules {
   const line = tone === "muted" ? 24 : 28;
   return {
@@ -523,7 +525,7 @@ function webRules(
           {children}
         </View>
       ) : (
-        <Text key={node.key} selectable {...PROSE_LINE_BREAK} style={styles.textgroup}>
+        <Text key={node.key} selectable={selectable} {...PROSE_LINE_BREAK} style={styles.textgroup}>
           {children}
         </Text>
       ),
@@ -1011,7 +1013,11 @@ function TrimmedMarkdown({
     const base = webMarkdownStyles(theme, tone);
     return textStyle ? { ...base, body: { ...base.body, ...textStyle } } : base;
   }, [theme, tone, textStyle]);
-  const rules = useMemo(() => webRules(theme, tone, onCopy, media), [theme, tone, onCopy, media]);
+  const selectable = useMessageTextSelectable();
+  const rules = useMemo(
+    () => webRules(theme, tone, onCopy, media, selectable),
+    [theme, tone, onCopy, media, selectable],
+  );
   const rendering = useMemo<ChunkRendering>(
     () => ({ styles, rules, onLinkPress, interactive: !!media.renderInteractiveBlock }),
     [styles, rules, onLinkPress, media.renderInteractiveBlock],

@@ -18,7 +18,9 @@ import { useState, type ReactNode } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Icon, type NativeIconName } from "./icon";
 import { ModelMark } from "./session-list";
-import { BottomSheet, BottomSheetScrollView } from "./sheet";
+import { BottomSheetScrollView } from "./sheet";
+import { SystemModelPickerSurface } from "./model-picker-surface";
+import { PlatformButton } from "./platform-button";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { LabelText } from "./label-text";
 import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
@@ -30,7 +32,7 @@ import { touchTargetSlop, MIN_TOUCH_TARGET } from "./touch-target";
    shared model picker model; only the chrome is native.
    -------------------------------------------------------------------------- */
 
-export type ModelPickerSheetProps = ModelPickerInput<ReactNode> & {
+export type ModelPickerContentProps = ModelPickerInput<ReactNode> & {
   open: boolean;
   onClose: () => void;
   loading?: boolean | undefined;
@@ -41,6 +43,11 @@ export type ModelPickerSheetProps = ModelPickerInput<ReactNode> & {
   onLatencyModeChange: (mode: LatencyMode) => void;
   /** Called after a choice, for host haptics. */
   onSelectionFeedback?: (() => void) | undefined;
+};
+
+export type ModelPickerSheetProps = ModelPickerContentProps & {
+  /** Replace the whole system picker while using the same catalog and callbacks. */
+  renderPicker?: ((props: ModelPickerContentProps) => ReactNode) | undefined;
 };
 
 const GROUP_ICON: Record<PickerBillingClass, NativeIconName> = {
@@ -72,7 +79,11 @@ function GroupMark(props: {
   return <Icon scaleWithText name={GROUP_ICON[props.billingClass]} size={14} color={props.color} />;
 }
 
-export function ModelPickerSheet(props: ModelPickerSheetProps) {
+export function ModelPickerSheet({ renderPicker, ...props }: ModelPickerSheetProps) {
+  return renderPicker ? <>{renderPicker(props)}</> : <DefaultModelPicker {...props} />;
+}
+
+function DefaultModelPicker(props: ModelPickerContentProps) {
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
   const c = theme.colors;
@@ -99,7 +110,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
   const label = { ...fontStyle(theme), fontSize: 15, color: c.fg };
   const muted = { ...fontStyle(theme), fontSize: 13, color: c["fg-muted"] };
   return (
-    <BottomSheet open={props.open} onClose={close} accessibilityLabel={messages.label}>
+    <SystemModelPickerSurface open={props.open} onClose={close} accessibilityLabel={messages.label}>
       <View
         style={{
           flexDirection: "row",
@@ -116,17 +127,24 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
         >
           {messages.label}
         </Text>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("native.timeline.modelPicker.done")}
+        <PlatformButton
+          appearance="quiet"
+          label={t("native.timeline.modelPicker.done")}
           onPress={close}
-          hitSlop={8}
-          style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 4 }}
-        >
-          <Text style={{ ...fontStyle(theme, 600), fontSize: 16, color: c.accent }}>
-            {t("native.timeline.modelPicker.done")}
-          </Text>
-        </Pressable>
+          fallback={
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("native.timeline.modelPicker.done")}
+              onPress={close}
+              hitSlop={8}
+              style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 4 }}
+            >
+              <Text style={{ ...fontStyle(theme, 600), fontSize: 16, color: c.accent }}>
+                {t("native.timeline.modelPicker.done")}
+              </Text>
+            </Pressable>
+          }
+        />
       </View>
       {view.anySelectable ? (
         <View
@@ -457,7 +475,7 @@ export function ModelPickerSheet(props: ModelPickerSheetProps) {
           ) : null}
         </View>
       ) : null}
-    </BottomSheet>
+    </SystemModelPickerSurface>
   );
 }
 

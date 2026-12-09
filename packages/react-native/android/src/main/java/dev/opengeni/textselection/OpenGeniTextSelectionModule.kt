@@ -51,6 +51,23 @@ class OpenGeniTextSelectionModule : Module() {
     AsyncFunction("quoteAnchors") { sourceKey: String, queries: List<Map<String, String>> ->
       QuoteAnchors.measure(appContext.currentActivity, sourceKey, queries)
     }.runOnQueue(Queues.MAIN)
+
+    AsyncFunction("selectMessageText") { targetId: String, x: Double, y: Double ->
+      val content = appContext.currentActivity?.findViewById<View>(android.R.id.content)
+      val message = content?.findViewWithTag<View>(targetId) ?: return@AsyncFunction false
+      val origin = IntArray(2).also(content::getLocationInWindow)
+      val density = message.resources.displayMetrics.density
+      val pressX = (origin[0] + x * density).toFloat()
+      val pressY = (origin[1] + y * density).toFloat()
+      val paragraphs = mutableListOf<TextView>()
+      QuoteAnchors.collect(message, paragraphs)
+      val paragraph = paragraphs.filter { !it.text.isNullOrBlank() }.minByOrNull { view ->
+        val at = IntArray(2).also(view::getLocationInWindow)
+        kotlin.math.abs(at[1] + view.height / 2f - pressY)
+      } ?: return@AsyncFunction false
+      val at = IntArray(2).also(paragraph::getLocationInWindow)
+      enterMessageSelection(paragraph, pressX - at[0], pressY - at[1])
+    }.runOnQueue(Queues.MAIN)
   }
 
   private fun install() {
@@ -63,6 +80,36 @@ class OpenGeniTextSelectionModule : Module() {
       }
     }
   }
+}
+
+/** Use the system EditText action mode and handles for a paragraph selected from the menu. */
+private fun enterMessageSelection(view: TextView, x: Float, y: Float): Boolean {
+  val restore = !view.isTextSelectable
+  if (restore) {
+    view.setTextIsSelectable(true)
+    val previous = view.customSelectionActionModeCallback
+    view.customSelectionActionModeCallback = object : ActionMode.Callback {
+      override fun onCreateActionMode(mode: ActionMode, menu: Menu) =
+        previous?.onCreateActionMode(mode, menu) ?: true
+      override fun onPrepareActionMode(mode: ActionMode, menu: Menu) =
+        previous?.onPrepareActionMode(mode, menu) ?: false
+      override fun onActionItemClicked(mode: ActionMode, item: MenuItem) =
+        previous?.onActionItemClicked(mode, item) ?: false
+      override fun onDestroyActionMode(mode: ActionMode) {
+        previous?.onDestroyActionMode(mode)
+        view.post {
+          view.customSelectionActionModeCallback = previous
+          view.setTextIsSelectable(false)
+        }
+      }
+    }
+  }
+  val handled = view.performLongClick(x.coerceIn(0f, view.width.toFloat()), y.coerceIn(0f, view.height.toFloat()))
+  if (!handled && restore) {
+    view.customSelectionActionModeCallback = null
+    view.setTextIsSelectable(false)
+  }
+  return handled
 }
 
 internal object TextSelectionState {
@@ -150,7 +197,7 @@ internal object QuoteAnchors {
     )
   }
 
-  private fun collect(view: View, into: MutableList<TextView>) {
+  fun collect(view: View, into: MutableList<TextView>) {
     if (view.visibility != View.VISIBLE) return
     if (view is TextView) {
       into += view

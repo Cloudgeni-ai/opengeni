@@ -15,6 +15,12 @@ public class OpenGeniTextSelectionModule: Module {
     Name("OpenGeniTextSelection")
 
     Events("onAnnotate")
+    Constant("messageMenuVersion") { 1 }
+
+    View(OpenGeniMessageMenuView.self) {
+      Events("onAction")
+      Prop("labels") { (view, labels: [String: String]) in view.labels = labels }
+    }
 
     OnCreate {
       DispatchQueue.main.async { OpenGeniTextSelection.shared.install() }
@@ -99,6 +105,23 @@ final class OpenGeniTextSelection: NSObject {
       return true
     }
     guard press.state == .began else { return true }
+    return select(in: paragraph, point: press.location(in: paragraph), sourceKey: key)
+  }
+
+  func selectMessage(in message: UIView, at location: CGPoint) {
+    let choices = Self.paragraphs(in: message).filter { Self.attributedText(of: $0)?.length ?? 0 > 0 }
+    guard let paragraph = choices.min(by: { a, b in
+      let aFrame = a.convert(a.bounds, to: message)
+      let bFrame = b.convert(b.bounds, to: message)
+      return abs(aFrame.midY - location.y) < abs(bFrame.midY - location.y)
+    }) else { return }
+    let point = paragraph.convert(location, from: message)
+    if select(in: paragraph, point: point, sourceKey: sourceKey(for: paragraph) ?? "") {
+      active?.showMenu()
+    }
+  }
+
+  private func select(in paragraph: UIView, point: CGPoint, sourceKey: String) -> Bool {
     if let current = active, current.paragraph === paragraph { return true }
     active?.dismiss()
     guard
@@ -106,10 +129,10 @@ final class OpenGeniTextSelection: NSObject {
       let frame = Self.textFrame(of: paragraph), frame.width > 0, frame.height > 0
     else { return false }
     let overlay = OpenGeniSelectionTextView(
-      paragraph: paragraph, text: text, frame: frame, sourceKey: key)
+      paragraph: paragraph, text: text, frame: frame, sourceKey: sourceKey)
     paragraph.addSubview(overlay)
     active = overlay
-    overlay.begin(at: press.location(in: overlay))
+    overlay.begin(at: paragraph.convert(point, to: overlay))
     return true
   }
 
@@ -219,6 +242,60 @@ final class OpenGeniTextSelection: NSObject {
     }
     walk(view)
     return found
+  }
+}
+
+/** UIKit owns the long press, preview and dismiss animation. The selected text
+ * still uses the timeline's own paragraph and annotation source. */
+final class OpenGeniMessageMenuView: ExpoView, UIContextMenuInteractionDelegate {
+  var labels: [String: String] = [:]
+  let onAction = EventDispatcher()
+  private var selectionLocation: CGPoint?
+
+  required init(appContext: AppContext? = nil) {
+    super.init(appContext: appContext)
+    addInteraction(UIContextMenuInteraction(delegate: self))
+  }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard !labels.isEmpty else { return nil }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+      guard let self else { return nil }
+      return UIMenu(children: [
+        ("copy", "doc.on.doc"), ("select", "text.cursor"), ("share", "square.and.arrow.up"),
+      ].compactMap { key, icon in
+        guard let title = self.labels[key] else { return nil }
+        return UIAction(title: title, image: UIImage(systemName: icon)) { [weak self] _ in
+          if key == "select" { self?.selectionLocation = location }
+          else if key == "share" { self?.pendingShare = true }
+          else { self?.onAction(["action": key]) }
+        }
+      })
+    }
+  }
+
+  private var pendingShare = false
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    willEndFor configuration: UIContextMenuConfiguration,
+    animator: UIContextMenuInteractionAnimating?
+  ) {
+    let finish = { [weak self] in
+      guard let self, self.window != nil else { return }
+      if let location = self.selectionLocation {
+        self.selectionLocation = nil
+        OpenGeniTextSelection.shared.selectMessage(in: self, at: location)
+      }
+      if self.pendingShare {
+        self.pendingShare = false
+        self.onAction(["action": "share"])
+      }
+    }
+    if let animator { animator.addCompletion(finish) }
+    else { DispatchQueue.main.async(execute: finish) }
   }
 }
 

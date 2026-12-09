@@ -53,7 +53,12 @@ import {
   useNativeComposerAttachments,
   type NativeComposerAttachment,
 } from "../stored-file-image";
-import { composerRestingBottom, SessionComposer, type SessionComposerProps } from "./composer";
+import {
+  composerRestingBottom,
+  SessionComposer,
+  type ComposerFocusHandle,
+  type SessionComposerProps,
+} from "./composer";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
@@ -346,7 +351,9 @@ function SessionScreenBody({
       ? async (approval) => (await loadReview(approval)) ?? (await saved(approval))
       : saved;
   }, [loadReview, client, reviewWorkspaceId, reviewSessionId]);
-  const composerInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const composerInput = useRef<ComposerFocusHandle>(null);
+  const legacyComposerInput = useRef<ComponentRef<typeof TextInput>>(null);
+  const focusComposer = () => (composerInput.current ?? legacyComposerInput.current)?.focus();
   const annotationReveal = useRef<AnnotationReveal | null>(null);
   const draftAnnotations = composer.annotations ?? [];
   const annotationsIncomplete = draftAnnotations.some(
@@ -606,7 +613,7 @@ function SessionScreenBody({
           placeholder: composerSlots?.placeholder,
           bottomInset: bottomInset,
           keyboardBottomOffset: keyboardBottomOffset,
-          inputRef: composerInput,
+          ...(renderComposer ? { inputRef: legacyComposerInput } : { focusRef: composerInput }),
           messages: composerSlots?.messages,
           voice: composerSlots?.voice,
           call: composerSlots?.call,
@@ -672,7 +679,7 @@ function SessionScreenBody({
                 composer={composer}
                 singleSend={composer.singleSend === true}
                 fileSource={composer.fileSource ?? attachments.fileSource}
-                onComposerFocus={() => composerInput.current?.focus()}
+                onComposerFocus={focusComposer}
                 onReviewAnnotations={setQueuedReview}
                 leading={
                   signals.goal || signals.agents || signals.commands ? (
@@ -735,7 +742,7 @@ function SessionScreenBody({
         onReveal={(source, quote) => annotationReveal.current?.(source, quote) ?? false}
         onCommit={() => {
           closeReview();
-          setTimeout(() => composerInput.current?.focus(), 250);
+          setTimeout(focusComposer, 250);
         }}
       />
       <AnnotationsSheet

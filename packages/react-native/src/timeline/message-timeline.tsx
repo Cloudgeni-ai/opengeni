@@ -135,6 +135,8 @@ import {
 } from "./inline-input-focus";
 import { LabelText } from "./label-text";
 import { MessageFooter, nativeClockTime } from "./message-footer";
+import { MessageMenu, useMessageTextSelectable } from "./message-menu";
+import { nativeMessageCopy } from "./message-clipboard";
 import { CollapsibleUserText } from "./collapsible-user-text";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
 import { useKeyboardLifted } from "./keyboard-frame";
@@ -738,7 +740,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     renderMessageActions: props.renderMessageActions,
     renderUserAttachments: props.renderUserAttachments,
     renderAuthNeeded: props.renderAuthNeeded,
-    onCopy: props.onCopy,
+    onCopy: props.onCopy ?? nativeMessageCopy,
     reportLiveFold,
     onRevealAnnotation: revealSource,
   };
@@ -1624,29 +1626,30 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           >
             {item.presentation ? <UserMessageVoiceMarker kind={item.presentation.kind} /> : null}
             {text ? (
-              <CollapsibleUserText>
-                <AnnotationSourceView
-                  sourceKey={sourceKey}
-                  style={{ marginHorizontal: -6, paddingHorizontal: 6 }}
-                >
-                  {context.renderMarkdown ? (
-                    context.renderMarkdown(text, { tone: "body" })
-                  ) : (
-                    <Text
-                      selectable
-                      {...PROSE_LINE_BREAK}
-                      style={{
-                        ...fontStyle(theme),
-                        fontSize: theme.size.md,
-                        lineHeight: 28,
-                        color: theme.colors.fg,
-                      }}
-                    >
-                      {text}
-                    </Text>
-                  )}
-                </AnnotationSourceView>
-              </CollapsibleUserText>
+              <MessageMenu text={text} onCopy={context.onCopy}>
+                <CollapsibleUserText>
+                  <AnnotationSourceView
+                    sourceKey={sourceKey}
+                    style={{ marginHorizontal: -6, paddingHorizontal: 6 }}
+                  >
+                    {context.renderMarkdown ? (
+                      context.renderMarkdown(text, { tone: "body" })
+                    ) : (
+                      <MessageProse
+                        {...PROSE_LINE_BREAK}
+                        style={{
+                          ...fontStyle(theme),
+                          fontSize: theme.size.md,
+                          lineHeight: 28,
+                          color: theme.colors.fg,
+                        }}
+                      >
+                        {text}
+                      </MessageProse>
+                    )}
+                  </AnnotationSourceView>
+                </CollapsibleUserText>
+              </MessageMenu>
             ) : null}
             {annotations.length > 0 ? (
               <View style={text ? { marginTop: 10, marginBottom: 2 } : { paddingVertical: 2 }}>
@@ -1714,29 +1717,37 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
 
 function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: GroupContext }) {
   const theme = useNativeTimelineTheme();
+  const body = (
+    <AnnotationSourceView
+      sourceKey={item.annotationSource?.eventId}
+      style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
+    >
+      {context.renderMarkdown ? (
+        context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
+      ) : (
+        <MessageProse
+          {...PROSE_LINE_BREAK}
+          style={{
+            ...fontStyle(theme),
+            fontSize: theme.size.md,
+            lineHeight: 28,
+            color: theme.colors.fg,
+          }}
+        >
+          {item.text}
+        </MessageProse>
+      )}
+    </AnnotationSourceView>
+  );
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
-      <AnnotationSourceView
-        sourceKey={item.annotationSource?.eventId}
-        style={{ marginHorizontal: -8, paddingHorizontal: 8 }}
-      >
-        {context.renderMarkdown ? (
-          context.renderMarkdown(item.text, { tone: "body", streaming: item.streaming })
-        ) : (
-          <Text
-            selectable
-            {...PROSE_LINE_BREAK}
-            style={{
-              ...fontStyle(theme),
-              fontSize: theme.size.md,
-              lineHeight: 28,
-              color: theme.colors.fg,
-            }}
-          >
-            {item.text}
-          </Text>
-        )}
-      </AnnotationSourceView>
+      {item.streaming ? (
+        body
+      ) : (
+        <MessageMenu text={item.text} onCopy={context.onCopy}>
+          {body}
+        </MessageMenu>
+      )}
       {item.streaming ? null : (
         <MessageFooter
           text={item.text}
@@ -1748,6 +1759,11 @@ function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: G
       )}
     </Animated.View>
   );
+}
+
+function MessageProse(props: React.ComponentProps<typeof Text>) {
+  const selectable = useMessageTextSelectable();
+  return <Text {...props} selectable={selectable} />;
 }
 
 /**

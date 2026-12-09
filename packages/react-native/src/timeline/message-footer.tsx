@@ -53,7 +53,7 @@ export function MessageFooter({
         minHeight: 44,
       }}
     >
-      {onCopy ? (
+      {onCopy && text.trim() ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={m.copyMessage}

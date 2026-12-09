@@ -3,7 +3,7 @@ import {
   type ChatComposerMessages,
 } from "@opengeni/react/composer-messages";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { GlassView } from "expo-glass-effect";
 import {
   useCallback,
   useEffect,
@@ -16,7 +16,6 @@ import {
   type Ref,
 } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Platform,
@@ -59,6 +58,9 @@ import {
   type NativeKeyboardFrame,
 } from "./keyboard-frame";
 import { platformTouchGap, platformTouchTarget, touchTargetSlop } from "./touch-target";
+import { PlatformButton } from "./platform-button";
+import { AndroidComposerField } from "./composer-android-field";
+import { useLiquidGlass } from "./liquid-glass";
 
 /* ----------------------------------------------------------------------------
    The session composer, designed for each platform rather than copied from
@@ -125,6 +127,8 @@ export interface SessionComposerProps {
   below?: ReactNode;
   /** The message field, for hosts that focus it (queue Edit, replies). */
   inputRef?: Ref<ComponentRef<typeof TextInput>> | undefined;
+  /** Focus the editor without depending on the platform's underlying input class. */
+  focusRef?: Ref<ComposerFocusHandle> | undefined;
   /** The shared composer catalog; hosts translate by overriding entries. */
   messages?: Partial<ChatComposerMessages> | undefined;
   /** Called when the trailing action fires (host haptics). */
@@ -152,24 +156,31 @@ export interface ComposerCall {
   disabled?: boolean | undefined;
 }
 
-/** Whether to draw Liquid Glass: iOS 26+, the native module present, transparency allowed. */
-export function useLiquidGlass(): boolean {
-  const [reduceTransparency, setReduceTransparency] = useState(false);
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(setReduceTransparency);
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceTransparencyChanged",
-      setReduceTransparency,
-    );
-    return () => subscription.remove();
-  }, []);
-  if (Platform.OS !== "ios" || reduceTransparency) return false;
-  try {
-    return isLiquidGlassAvailable();
-  } catch {
-    return false;
-  }
+export interface ComposerFocusHandle {
+  focus(): void;
+}
+
+/** System material for custom non-interactive slots, e.g. a host's own + menu trigger. */
+export function ComposerMenuTrigger({ children }: { children: ReactNode }) {
+  const { colors, scheme } = useNativeTimelineTheme();
+  const glass = useLiquidGlass();
+  const size = platformTouchTarget();
+  const style: ViewStyle = {
+    width: size,
+    height: size,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: size / 2,
+  };
+  // The surrounding host menu owns the press. An interactive button nested
+  // inside the menu would swallow its tap, even if it has the same shape.
+  return glass ? (
+    <GlassView key={scheme} glassEffectStyle="regular" colorScheme={scheme} style={style}>
+      {children}
+    </GlassView>
+  ) : (
+    <View style={[style, { backgroundColor: colors["surface-2"] }]}>{children}</View>
+  );
 }
 
 /**
@@ -301,11 +312,16 @@ export function SessionComposer(props: SessionComposerProps) {
   // or a long host prompt): a text field's own placeholder can only wrap or be
   // clipped, so the composer draws it on one line with an ellipsis instead.
   const promptCut = !props.value && Boolean(placeholder) && placeholderLines > 1;
-  const field = (inline: boolean) => (
+  const fallbackField = (inline: boolean) => (
     <View>
       <TextInput
         {...textFieldColors}
-        ref={props.inputRef}
+        ref={(input) => {
+          if (typeof props.focusRef === "function") props.focusRef(input);
+          else if (props.focusRef) props.focusRef.current = input;
+          if (typeof props.inputRef === "function") return props.inputRef(input);
+          if (props.inputRef) props.inputRef.current = input;
+        }}
         testID={pasteInputId}
         accessibilityLabel={messages.inputLabel}
         {...(promptCut ? { accessibilityHint: placeholder } : {})}
@@ -379,6 +395,18 @@ export function SessionComposer(props: SessionComposerProps) {
       ) : null}
     </View>
   );
+  const field = (inline: boolean) => (
+    <AndroidComposerField
+      value={props.value}
+      onChangeText={props.onChangeText}
+      placeholder={placeholder}
+      autoFocus={props.autoFocus}
+      focusRef={props.focusRef}
+      legacyInputRef={Boolean(props.inputRef)}
+      maxLines={Math.max(1, Math.floor((fieldBounds(inline).maxHeight - 16) / line))}
+      fallback={fallbackField(inline)}
+    />
+  );
   return (
     <Dock
       restingBottom={restingBottom}
@@ -406,7 +434,12 @@ export function SessionComposer(props: SessionComposerProps) {
           {props.above}
         </View>
       ) : null}
-      <ComposerSurface radius={compact ? 22 : 24}>
+      <ComposerSurface
+        radius={compact ? 26 : 28}
+        style={
+          Platform.OS === "android" ? { padding: 4, backgroundColor: c["surface-1"] } : undefined
+        }
+      >
         {props.header}
         {props.below}
         {voice?.hasSavedRecording && voice.status === "error" ? (
@@ -756,34 +789,45 @@ export function ToolbarButton({
   // that room. On Android the whole frame is the button's room.
   const reach = (target - circle) / 2;
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+    <PlatformButton
+      label={accessibilityLabel}
+      icon={icon}
+      iconSize={Math.round(20 * scale)}
+      target={target}
+      appearance="tonal"
       onPress={onPress}
-      style={{
-        width: target,
-        height: target,
-        margin: platformTouchGap() > 0 ? 0 : -reach,
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      {({ pressed }) => (
-        <View
-          testID="composer-toolbar-circle"
+      style={{ margin: platformTouchGap() > 0 ? 0 : -reach }}
+      fallback={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          onPress={onPress}
           style={{
-            width: circle,
-            height: circle,
-            borderRadius: circle / 2,
+            width: target,
+            height: target,
+            margin: platformTouchGap() > 0 ? 0 : -reach,
             alignItems: "center",
             justifyContent: "center",
-            backgroundColor: pressed ? theme.colors.hover : "transparent",
           }}
         >
-          <Icon name={icon} size={Math.round(20 * scale)} color={theme.colors["fg-muted"]} />
-        </View>
-      )}
-    </Pressable>
+          {({ pressed }) => (
+            <View
+              testID="composer-toolbar-circle"
+              style={{
+                width: circle,
+                height: circle,
+                borderRadius: circle / 2,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: pressed ? theme.colors.hover : "transparent",
+              }}
+            >
+              <Icon name={icon} size={Math.round(20 * scale)} color={theme.colors["fg-muted"]} />
+            </View>
+          )}
+        </Pressable>
+      }
+    />
   );
 }
 
@@ -1077,47 +1121,60 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
         ? props.messages.resumeThisWorkstream
         : props.messages.sendMessageAriaLabel;
   const fg = lit ? c["accent-fg"] : c["fg-subtle"];
+  const onPress = () => {
+    props.onActionFeedback?.();
+    if (mode === "send") props.onSend();
+    else if (mode === "pause") props.onPause?.();
+    else if (mode === "resume") props.onResume?.();
+  };
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled, busy: Boolean(busy) }}
-      disabled={disabled || busy}
-      onPress={() => {
-        props.onActionFeedback?.();
-        if (mode === "send") props.onSend();
-        else if (mode === "pause") props.onPause?.();
-        else if (mode === "resume") props.onResume?.();
-      }}
+    <PlatformButton
+      label={label}
+      icon={icon}
+      target={platformTouchTarget()}
       style={touchTarget(34)}
-    >
-      {({ pressed }) => (
-        <View
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 17,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
-            opacity: pressed ? 0.8 : 1,
-            transform: [{ scale: pressed ? 0.94 : 1 }],
-          }}
+      appearance={lit ? "primary" : "tonal"}
+      disabled={disabled}
+      busy={busy}
+      onPress={onPress}
+      fallback={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={label}
+          accessibilityState={{ disabled, busy: Boolean(busy) }}
+          disabled={disabled || busy}
+          onPress={onPress}
+          style={touchTarget(34)}
         >
-          {busy ? (
-            <ActivityIndicator size="small" color={fg} />
-          ) : (
-            <Icon
-              name={icon}
-              size={icon === "arrow-up" ? 18 : 14}
-              strokeWidth={icon === "arrow-up" ? 2.5 : 2}
-              color={fg}
-              fill={icon === "arrow-up" ? undefined : fg}
-            />
+          {({ pressed }) => (
+            <View
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
+                opacity: pressed ? 0.8 : 1,
+                transform: [{ scale: pressed ? 0.94 : 1 }],
+              }}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={fg} />
+              ) : (
+                <Icon
+                  name={icon}
+                  size={icon === "arrow-up" ? 18 : 14}
+                  strokeWidth={icon === "arrow-up" ? 2.5 : 2}
+                  color={fg}
+                  fill={icon === "arrow-up" ? undefined : fg}
+                />
+              )}
+            </View>
           )}
-        </View>
-      )}
-    </Pressable>
+        </Pressable>
+      }
+    />
   );
 }
 
@@ -1236,35 +1293,47 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       : c.accent;
   const fg = disabled ? c["fg-subtle"] : active ? "#FFFFFF" : c["accent-fg"];
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={active ? messages.returnToCall : messages.startCall}
-      accessibilityState={{ disabled, busy }}
-      disabled={disabled || busy}
-      onPress={call.onPress}
+    <PlatformButton
+      label={active ? messages.returnToCall : messages.startCall}
+      icon="audio-lines"
+      target={platformTouchTarget()}
       style={touchTarget(34)}
-    >
-      {({ pressed }) => (
-        <View
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 17,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: background,
-            opacity: pressed ? 0.8 : 1,
-            transform: [{ scale: pressed ? 0.94 : 1 }],
-          }}
+      appearance="primary"
+      disabled={disabled}
+      busy={busy}
+      onPress={call.onPress}
+      fallback={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={active ? messages.returnToCall : messages.startCall}
+          accessibilityState={{ disabled, busy }}
+          disabled={disabled || busy}
+          onPress={call.onPress}
+          style={touchTarget(34)}
         >
-          {busy ? (
-            <ActivityIndicator size="small" color={fg} />
-          ) : (
-            <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+          {({ pressed }) => (
+            <View
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: background,
+                opacity: pressed ? 0.8 : 1,
+                transform: [{ scale: pressed ? 0.94 : 1 }],
+              }}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={fg} />
+              ) : (
+                <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+              )}
+            </View>
           )}
-        </View>
-      )}
-    </Pressable>
+        </Pressable>
+      }
+    />
   );
 }
 

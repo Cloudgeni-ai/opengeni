@@ -3,10 +3,27 @@
 Opengeni agents in a React Native or Expo app: the session timeline and composer adapters, voice dictation, and realtime voice calls with your agent. Everything runs on the same `@opengeni/sdk` and `@opengeni/react` controllers as the web, so behavior matches the web app.
 
 ```sh
-npx expo install @opengeni/react-native @opengeni/react @opengeni/sdk
+npx expo install @opengeni/react-native @opengeni/react @opengeni/sdk @expo/ui expo-clipboard
 ```
 
 ## Session surfaces
+
+The default Expo chat uses system action controls, a system model picker sheet,
+and a long-press menu on message text for Copy, Select and Share. Keep an
+accessible Copy button in the message footer; use `onCopy` to override the
+default clipboard behavior. Rebuild the native client after upgrading to pick
+up the text-menu module. Without that native module, the existing directly
+selectable message text still works.
+
+For a custom attachment menu, keep passing `composer.renderLeading` (or
+`SessionComposer.renderLeading`). `ComposerMenuTrigger` is a non-interactive
+surface for the menu’s own trigger. A host may also replace the presentation
+of `ModelPickerSheet` with `renderPicker`: it gets the same catalog, open
+state, selected model, reasoning and speed callbacks, and `onClose`.
+
+For composer focus, prefer `focusRef`: it works with the platform editor and
+has a single `focus()` method. Existing `inputRef` callers still get a React
+Native `TextInput` ref, including on Android.
 
 Wrap the app in `OpenGeniReactNativeProvider` with adapters (ready-made Expo ones come from `@opengeni/react-native/expo`), then drive a session with `useOpenGeniNativeSession` and render it with the components in `@opengeni/react-native/timeline`.
 

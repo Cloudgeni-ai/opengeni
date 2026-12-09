@@ -1176,32 +1176,10 @@ function StackAction({
   onPress: () => void;
   disabled: boolean;
 }) {
-  const theme = useNativeTimelineTheme();
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: 44,
-        justifyContent: "center",
-        paddingHorizontal: 10,
-        borderRadius: theme.radius.md,
-        opacity: disabled ? 0.45 : pressed ? 0.7 : 1,
-      })}
-    >
-      <LabelText
-        style={{
-          ...fontStyle(theme, 500),
-          fontSize: theme.size.sm,
-          color: theme.colors["fg-muted"],
-        }}
-      >
-        {label}
-      </LabelText>
-    </Pressable>
+    <DecisionActions
+      primary={<DecisionButton kind="quiet" label={label} disabled={disabled} onPress={onPress} />}
+    />
   );
 }
 

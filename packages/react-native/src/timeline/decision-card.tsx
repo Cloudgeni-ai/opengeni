@@ -11,6 +11,7 @@ import { Icon, type NativeIconName } from "./icon";
 import { withAlpha } from "./primitives";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { LabelText } from "./label-text";
+import { PlatformButton } from "./platform-button";
 
 /* ----------------------------------------------------------------------------
    One card language for every moment the agent waits on the person, as on
@@ -168,48 +169,62 @@ export function DecisionButton({
         : kind === "quiet"
           ? { bg: "transparent", border: "transparent", fg: c["fg-muted"] }
           : { bg: c["surface-1"], border: c.border, fg: c.fg };
+  const layout: ViewStyle = pair
+    ? wide
+      ? { minWidth: 112 }
+      : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }
+    : { alignSelf: wide ? "auto" : "stretch" };
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel ?? label}
-      accessibilityState={{ disabled: disabled || busy, busy }}
-      disabled={disabled || busy}
+    <PlatformButton
+      label={label}
+      accessibilityLabel={accessibilityLabel}
+      appearance={kind}
+      icon={icon}
+      busy={busy}
+      disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => ({
-        minHeight: 44,
-        ...(pair
-          ? wide
-            ? { minWidth: 112 }
-            : { flex: 1, flexBasis: 0, minWidth: 0 }
-          : { alignSelf: wide ? "auto" : "stretch" }),
-        paddingHorizontal: 16,
-        borderRadius: theme.radius.md,
-        borderWidth: 1,
-        borderColor: palette.border,
-        backgroundColor: palette.bg,
-        flexDirection: "row",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: 6,
-        opacity: disabled && !busy ? 0.55 : pressed ? 0.8 : 1,
-      })}
-    >
-      {busy ? (
-        <ActivityIndicator size="small" color={palette.fg} />
-      ) : icon ? (
-        <Icon scaleWithText name={icon} size={15} color={palette.fg} />
-      ) : null}
-      <LabelText
-        style={{
-          ...fontStyle(theme, 500),
-          fontSize: theme.size.base,
-          lineHeight: 18,
-          color: palette.fg,
-        }}
-      >
-        {label}
-      </LabelText>
-    </Pressable>
+      stretch={pair || !wide}
+      style={layout}
+      fallback={
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel ?? label}
+          accessibilityState={{ disabled: disabled || busy, busy }}
+          disabled={disabled || busy}
+          onPress={onPress}
+          style={({ pressed }) => ({
+            minHeight: 44,
+            ...layout,
+            paddingHorizontal: 16,
+            borderRadius: theme.radius.md,
+            borderWidth: 1,
+            borderColor: palette.border,
+            backgroundColor: palette.bg,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 6,
+            opacity: disabled && !busy ? 0.55 : pressed ? 0.8 : 1,
+          })}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={palette.fg} />
+          ) : icon ? (
+            <Icon scaleWithText name={icon} size={15} color={palette.fg} />
+          ) : null}
+          <LabelText
+            style={{
+              ...fontStyle(theme, 500),
+              fontSize: theme.size.base,
+              lineHeight: 18,
+              color: palette.fg,
+            }}
+          >
+            {label}
+          </LabelText>
+        </Pressable>
+      }
+    />
   );
 }
 

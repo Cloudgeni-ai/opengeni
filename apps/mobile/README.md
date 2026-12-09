@@ -40,7 +40,12 @@ workspaces, settings and notifications.
 
 ## Composer
 
-The new-chat and follow-up composers follow the web composer:
+The new-chat and follow-up composers use the same controller as web. The iOS
+editor is the multiline UIKit text view supplied by React Native, inside a
+Liquid Glass capsule with system glass buttons on iOS 26 and later. Keeping
+that editor preserves image paste, native text entry and the composer’s
+measured keyboard layout. Android uses a Material 3 text field and filled
+icon buttons. The host’s **+** still presents its own platform menu.
 
 - **Dictation.** The mic records with expo-audio and sends the clip to the
   workspace's transcription API (`POST /v1/workspaces/:id/transcriptions`); the

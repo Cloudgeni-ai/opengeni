@@ -4185,6 +4185,8 @@ export const englishMessages = {
     "Couldn't connect. Check your connection; this retries automatically.",
   "native.timeline.messages.copyCode": "Copy code",
   "native.timeline.messages.copyMessage": "Copy message",
+  "native.timeline.messages.selectMessageText": "Select text",
+  "native.timeline.messages.shareMessage": "Share message",
   "native.timeline.messages.copyTable": "Copy table",
   "native.timeline.messages.couldNotPinThisChat": "Couldn't pin this chat.",
   "native.timeline.messages.couldNotUnpinThisChat": "Couldn't unpin this chat.",
