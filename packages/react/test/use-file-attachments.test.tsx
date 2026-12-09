@@ -10,10 +10,12 @@ import {
   OpenGeniSecureContextRequiredError,
   type FileAsset,
 } from "@opengeni/sdk";
-import { act, startTransition, Suspense } from "react";
+import { act, startTransition, Suspense, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
+import { useDraftAttachments } from "../src/app/components/Composer";
+import { OpenGeniProvider } from "../src";
 import { useFileAttachments } from "../src/hooks/use-file-attachments";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
@@ -247,6 +249,104 @@ describe("useFileAttachments", () => {
     await flush();
     expect(nextPerson.result.current.attachments).toEqual([]);
     await nextPerson.unmount();
+  });
+
+  test("a pasted text kept by one signed-in account never reaches another", async () => {
+    const uploads = { first: 0, second: 0 };
+    const firstAccount = fakeClient({
+      uploadFile: () => {
+        uploads.first += 1;
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    const secondAccount = fakeClient({
+      uploadFile: () => {
+        uploads.second += 1;
+        return new Promise<FileAsset>(() => {});
+      },
+    });
+    const open = async (client: typeof firstAccount) =>
+      await renderHook(
+        () => useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey: "chat-a" }),
+        undefined,
+      );
+    const first = await open(firstAccount);
+    await flushing(() =>
+      first.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await first.unmount();
+    // The person switches accounts in the same tab, without signing out, and
+    // the other account opens the same shared chat.
+    const second = await open(secondAccount);
+    await flush();
+    expect(second.result.current.attachments).toEqual([]);
+    expect(uploads.second).toBe(0);
+    await second.unmount();
+    // Kept for the account that pasted it.
+    const back = await open(firstAccount);
+    await flush();
+    expect(back.result.current.attachments).toHaveLength(1);
+    expect(uploads.first).toBe(2);
+    await back.unmount();
+  });
+
+  test("a pasted text uploading when the draft changes in place comes back with its draft", async () => {
+    const client = fakeClient({ uploadFile: () => new Promise<FileAsset>(() => {}) });
+    const hook = await renderHook(
+      ({ draftKey }: { draftKey: string }) =>
+        useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey }),
+      { draftKey: "chat-a" },
+    );
+    await flushing(() =>
+      hook.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await flushing(() => hook.result.current.addFiles([textFile("notes.txt")]));
+    await hook.rerender({ draftKey: "chat-b" });
+    await flush();
+    // The paste goes with its draft; other files are the host's to clear.
+    expect(hook.result.current.attachments.map((attachment) => attachment.name)).toEqual([
+      "notes.txt",
+    ]);
+    await hook.rerender({ draftKey: "chat-a" });
+    await flush();
+    expect(hook.result.current.attachments.map((attachment) => attachment.name)).toEqual([
+      "notes.txt",
+      "Pasted text.txt",
+    ]);
+    expect(hook.result.current.attachments[1]).toMatchObject({
+      status: "uploading",
+      pastedText: { lines: 31 },
+    });
+    await hook.unmount();
+  });
+
+  test("New Chat gets back a paste left uploading when the person opened a chat", async () => {
+    const client = fakeClient({ uploadFile: () => new Promise<FileAsset>(() => {}) });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <OpenGeniProvider client={client} workspaceId={WORKSPACE_ID}>
+        {children}
+      </OpenGeniProvider>
+    );
+    const newChat = async () =>
+      await renderHook(() => useDraftAttachments(WORKSPACE_ID), undefined, { wrapper });
+    const first = await newChat();
+    await flushing(() =>
+      first.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await first.unmount();
+    // An existing chat opens meanwhile; it doesn't get New Chat's paste.
+    const chat = await renderHook(
+      () => useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey: "chat-a" }),
+      undefined,
+    );
+    await flush();
+    expect(chat.result.current.attachments).toEqual([]);
+    await chat.unmount();
+    const again = await newChat();
+    await flush();
+    expect(again.result.current.attachments).toHaveLength(1);
+    expect(again.result.current.attachments[0]).toMatchObject({ pastedText: { lines: 31 } });
+    await again.unmount();
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {

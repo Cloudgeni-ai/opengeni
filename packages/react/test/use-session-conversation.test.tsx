@@ -119,6 +119,43 @@ test("a session change retires ready files and late upload settlements from the 
   }
 });
 
+test("a paste still uploading when the host switches chats comes back with its chat", async () => {
+  const f = fixture();
+  const getConfig = f.client.getClientConfig;
+  f.client.getClientConfig = async () =>
+    ({ ...(await getConfig()), fileUploads: { enabled: true, maxSizeBytes: 100_000 } }) as never;
+  f.client.uploadFile = () => new Promise<never>(() => {});
+  const other = crypto.randomUUID();
+  const hook = await renderHook(
+    ({ sessionId }) =>
+      useSessionConversation(sessionId, { client: f.client, workspaceId: WORKSPACE_ID }),
+    { sessionId: f.sessionId },
+  );
+  try {
+    await flush(30);
+    await actRun(() => {
+      hook.result.current.files.addFiles(
+        [new File(["a\n".repeat(31)], "Pasted text.txt", { type: "text/plain" })],
+        { pastedText: { lines: 31 } },
+      );
+    });
+    expect(hook.result.current.files.attachments).toHaveLength(1);
+    await hook.rerender({ sessionId: other });
+    await flush(30);
+    expect(hook.result.current.files.attachments).toEqual([]);
+    await hook.rerender({ sessionId: f.sessionId });
+    await flush(30);
+    expect(hook.result.current.files.attachments).toHaveLength(1);
+    expect(hook.result.current.files.attachments[0]).toMatchObject({
+      name: "Pasted text.txt",
+      status: "uploading",
+      pastedText: { lines: 31 },
+    });
+  } finally {
+    await hook.unmount();
+  }
+});
+
 function fixture() {
   const sessionId = crypto.randomUUID();
   const sent: SendMessageInput[] = [];

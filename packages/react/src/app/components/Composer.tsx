@@ -24,7 +24,9 @@ export function useDraftAttachments(
   workspaceId: string,
   scope: "workspace" | "personal" = "workspace",
 ): UseFileAttachmentsResult {
-  return useFileAttachments({ workspaceId, scope });
+  // New Chat's own draft: a paste still uploading when the person leaves comes
+  // back when they open New Chat again in this workspace.
+  return useFileAttachments({ workspaceId, scope, draftKey: "new-chat" });
 }
 
 /**

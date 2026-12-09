@@ -1,12 +1,14 @@
-// Pasted texts whose upload had not finished when their composer closed, by
-// workspace and draft. Held in page memory only until that draft opens again,
-// and only for the person signed in when they were kept: a per-tab token in
-// session storage fences them, and signing out removes every Opengeni
-// session-storage entry, the token with it.
+// Pasted texts whose upload had not finished when their draft closed, by
+// client, workspace and draft. Held in page memory only until that draft opens
+// again, and only for the person signed in when they were kept. Two fences:
+// the client that would upload them (the console makes a new one whenever the
+// signed-in account changes, and the old one's pastes go with it), and a
+// per-tab token in session storage that signing out removes along with every
+// other Opengeni session-storage entry.
 type KeptPaste = { file: File; lines: number };
 
 const TOKEN_KEY = "opengeni.pastesLeftUploading";
-const kept = new Map<string, { token: string; pastes: KeptPaste[] }>();
+let kept = new WeakMap<object, Map<string, { token: string; pastes: KeptPaste[] }>>();
 
 function storage(): Storage | null {
   try {
@@ -32,21 +34,31 @@ export function pastesToken(create: boolean): string | null {
 }
 
 /** Keep `pastes` for `key`, unless the person who opened it has signed out since. */
-export function keepPastes(key: string, openedWith: string | null, pastes: KeptPaste[]): void {
+export function keepPastes(
+  client: object,
+  key: string,
+  openedWith: string | null,
+  pastes: KeptPaste[],
+): void {
   const token = pastesToken(false);
   if (!token || token !== openedWith) {
-    kept.clear();
+    kept = new WeakMap();
     return;
   }
-  if (pastes.length > 0) kept.set(key, { token, pastes });
+  if (pastes.length === 0) return;
+  const forClient = kept.get(client) ?? new Map();
+  forClient.set(key, { token, pastes });
+  kept.set(client, forClient);
 }
 
-/** Take the pastes kept for `key` by the person signed in now. */
-export function takePastes(key: string): KeptPaste[] {
+/** Take the pastes kept for `key` by the person signed in now, through `client`. */
+export function takePastes(client: object, key: string): KeptPaste[] {
+  const forClient = kept.get(client);
+  if (!forClient) return [];
   const token = pastesToken(false);
   // Anything kept for someone signed in before goes now.
-  for (const [other, entry] of kept) if (entry.token !== token) kept.delete(other);
-  const entry = kept.get(key);
-  kept.delete(key);
+  for (const [other, entry] of forClient) if (entry.token !== token) forClient.delete(other);
+  const entry = forClient.get(key);
+  forClient.delete(key);
   return entry?.pastes ?? [];
 }

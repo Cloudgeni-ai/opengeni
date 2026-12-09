@@ -793,6 +793,7 @@ describe("ChatComposer attachments", () => {
       addFromPaste: () => {
         pastedThroughHook += 1;
       },
+      pastedTextFile: () => undefined,
     });
     const container = await mount(
       <ChatComposer composer={makeComposer()} attachments={attachments} />,
@@ -825,6 +826,28 @@ describe("ChatComposer attachments", () => {
     expect(await paste("z".repeat(2_001))).toBe(true);
     expect(added.map((entry) => entry.pastedText)).toEqual([{ lines: 31 }, { lines: 1 }]);
     expect(pastedThroughHook).toBe(2);
+  });
+
+  test("an attachment adapter that can't give a paste back keeps the native paste", async () => {
+    const added: File[][] = [];
+    const attachments = makeAttachments({ addFiles: (files) => added.push([...files]) });
+    const container = await mount(
+      <ChatComposer composer={makeComposer()} attachments={attachments} />,
+    );
+    const textarea = container.querySelector("textarea")!;
+    const clipboardData = new DataTransfer();
+    clipboardData.setData(
+      "text/plain",
+      Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n"),
+    );
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+    await act(async () => {
+      textarea.focus();
+      textarea.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(added).toEqual([]);
   });
 
   describe("a Pasted text chip goes back into the box as text", () => {
