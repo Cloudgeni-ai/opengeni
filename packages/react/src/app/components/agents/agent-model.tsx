@@ -131,7 +131,9 @@ export function AgentModel({
           save(agent.reasoningEffort === null ? { model } : { model, reasoningEffort: next });
           return;
         }
-        if (next !== effort) save({ reasoningEffort: next });
+        // Against the saved level, so pinning the level the default uses
+        // (or the shown one when the saved level isn't offered) still saves.
+        if (next !== agent.reasoningEffort) save({ reasoningEffort: next });
       }}
       onLatencyModeChange={() => {}}
     />
