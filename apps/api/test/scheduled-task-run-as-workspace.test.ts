@@ -402,9 +402,11 @@ describe("Runs as: The workspace", () => {
       422,
       "Personal workspace",
     );
-    // Setting allowances takes an organization administrator.
+    // Setting allowances takes an organization and workspace administrator.
     await admin`update organization_memberships set role = 'admin'
       where account_id = ${workspace.accountId} and subject_id = ${workspace.member}`;
+    await admin`update workspace_memberships set role = 'admin'
+      where workspace_id = ${workspace.workspaceId} and subject_id = ${workspace.member}`;
     const policy = {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
