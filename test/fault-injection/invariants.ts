@@ -894,24 +894,34 @@ export class InvariantChecker {
       const jobRuns = runs.filter((run) => run.task_id === job.taskId);
       const from = job.sentAt;
       if (jobRuns.length === 0) {
-        // A run-once time that passed before (or within the scheduler's
-        // start-up of) the save is discarded, as Temporal discards a
-        // nominal time before a schedule's creation; the API accepts any
-        // runAt. Reported as a known finding with its margin.
+        // A run-once time that passed before the create was answered (slow
+        // under faults) is discarded, as Temporal discards a nominal time
+        // before a schedule's creation; the API accepts any runAt. Reported
+        // as a known finding with its margin. The schedule row can be
+        // re-created later by a handover, so only the client's view counts.
         const task = job.taskId ? savedById.get(job.taskId) : undefined;
-        const savedAtMs = task
-          ? Math.max(task.created_at.getTime(), task.schedule_saved_at?.getTime() ?? 0)
-          : 0;
-        const marginMs = task?.run_at ? task.run_at.getTime() - savedAtMs : null;
+        const runAtMs = job.runAt ?? task?.run_at?.getTime() ?? null;
+        const answeredAtMs = job.respondedAt ?? task?.created_at.getTime() ?? null;
+        const marginMs = runAtMs !== null && answeredAtMs !== null ? runAtMs - answeredAtMs : null;
+        const timing = {
+          task,
+          runAt: runAtMs === null ? null : new Date(runAtMs).toISOString(),
+          answeredAt: answeredAtMs === null ? null : new Date(answeredAtMs).toISOString(),
+          taskSavedToRunAtMs: runAtMs !== null && task ? runAtMs - task.created_at.getTime() : null,
+          scheduleSavedToRunAtMs:
+            runAtMs !== null && task?.schedule_saved_at
+              ? runAtMs - task.schedule_saved_at.getTime()
+              : null,
+        };
         if (marginMs !== null && marginMs <= ONCE_SAVE_MARGIN_MS) {
           this.report({
             invariant: "no_lost_turn",
             kind: "once_due_before_saved",
             key: job.key,
             sessionId: job.sessionId ?? undefined,
-            detail: `job ${job.key} (once scheduled task ${job.taskId}) never ran: its runAt was ${marginMs} ms after the task and its schedule were saved (slow create under faults), so the schedule discarded it`,
+            detail: `job ${job.key} (once scheduled task ${job.taskId}) never ran: its runAt was ${marginMs} ms after the API answered the create (slow create under faults), so the schedule discarded it`,
             from,
-            evidence: { task },
+            evidence: timing,
             known: "a run-once time that passed before its schedule was saved is dropped",
           });
           continue;
@@ -921,9 +931,9 @@ export class InvariantChecker {
           kind: "job_never_ran",
           key: job.key,
           sessionId: job.sessionId ?? undefined,
-          detail: `job ${job.key} (${job.schedule} scheduled task ${job.taskId}) was accepted but never ran${marginMs !== null ? ` (runAt ${marginMs} ms after the save)` : ""}`,
+          detail: `job ${job.key} (${job.schedule} scheduled task ${job.taskId}) was accepted but never ran${marginMs !== null ? ` (runAt ${marginMs} ms after the API answered)` : ""}`,
           from,
-          evidence: { task },
+          evidence: timing,
         });
         continue;
       }

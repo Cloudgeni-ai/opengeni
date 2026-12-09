@@ -50,6 +50,10 @@ export type SentMessage = {
   via?: "client" | "job";
   taskId?: string;
   schedule?: "manual" | "once";
+  /** A run-once job's requested time (epoch ms). */
+  runAt?: number;
+  /** When the API's answer to the create arrived (epoch ms). */
+  respondedAt?: number;
 };
 
 export type ControlAction = {
@@ -338,6 +342,8 @@ export class Workload {
     };
     this.messages.push(message);
     const name = `fault-job ${directive.key}`;
+    const runAt = schedule === "manual" ? undefined : Date.now() + rng.int(8_000, 30_000);
+    if (runAt !== undefined) message.runAt = runAt;
     try {
       const created = await this.api.call(
         "POST",
@@ -345,11 +351,11 @@ export class Workload {
         {
           name,
           schedule:
-            schedule === "manual"
+            runAt === undefined
               ? { type: "manual" }
               : {
                   type: "once",
-                  runAt: new Date(Date.now() + rng.int(8_000, 30_000)).toISOString(),
+                  runAt: new Date(runAt).toISOString(),
                 },
           prompt: `${directive.key} ${formatDirective(directive)}`,
           targetSessionId: session.id,
@@ -358,6 +364,7 @@ export class Workload {
         undefined,
         session.workspaceId,
       );
+      message.respondedAt = Date.now();
       message.status = created.status;
       message.api = created.api;
       if (created.status >= 300) {
@@ -409,6 +416,8 @@ export class Workload {
       session: session.id,
       task: message.taskId,
       schedule,
+      runAt,
+      respondedAt: message.respondedAt,
       outcome: message.outcome,
       status: message.status,
       error: message.error,
