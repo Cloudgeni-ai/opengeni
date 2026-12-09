@@ -1,9 +1,9 @@
-// Migration 1931 gives a turn that can still run, but was accepted before v2
+// Migration 1941 gives a turn that can still run, but was accepted before v2
 // subscription authority existed, the empty authority value before the check
-// exists, so 1932 can validate it. It runs as the production migration owner
+// exists, so 1942 can validate it. It runs as the production migration owner
 // (NOSUPERUSER NOBYPASSRLS), for whom FORCE ROW LEVEL SECURITY hides every row
 // outside an owner window, so a backfill outside one would fill nothing and
-// 1932's validation would then refuse the row.
+// 1942's validation would then refuse the row.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
@@ -16,7 +16,7 @@ import {
 import { createDb, createSession, initializeSessionStartAtomically } from "../src/index";
 import { migrate } from "../src/migrate";
 
-const migration = "1931_session_turn_live_subscription_authority.sql";
+const migration = "1941_session_turn_live_subscription_authority.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: ReturnType<typeof createDb> | null = null;
@@ -70,7 +70,7 @@ async function turnWithoutAuthority(label: string, status: string, scheduled = f
 beforeAll(async () => {
   if (!realDatabase) return;
   owned = await acquireOwnerMigratedTestDatabase("live-subscription-authority-backfill");
-  if (!owned) throw new Error("Real PostgreSQL is required for the 1931 backfill");
+  if (!owned) throw new Error("Real PostgreSQL is required for the 1941 backfill");
   prefix = await mkdtemp(join(tmpdir(), "opengeni-before-live-subscription-authority-"));
   const source = join(import.meta.dir, "../drizzle");
   for (const name of await readdir(source)) {
@@ -94,7 +94,7 @@ afterAll(async () => {
   if (prefix) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
-describe.skipIf(!realDatabase)("1931 backfill of live turns without subscription authority", () => {
+describe.skipIf(!realDatabase)("1941 backfill of live turns without subscription authority", () => {
   test("fills exactly the turns that can still run, and the check validates", async () => {
     const rows = await owned!.admin<{ id: string; authority: unknown }[]>`
       select id, subscription_authority as authority from session_turns

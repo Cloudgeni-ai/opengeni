@@ -15,7 +15,7 @@
 -- Another install can still hold one (a turn accepted before the cutover that
 -- never settled), so live NULLs get the empty value here, before the check
 -- exists: a NOT VALID check still refuses any later update of such a row,
--- and 1932's validation would refuse the row itself.
+-- and 1942's validation would refuse the row itself.
 --
 -- Rolling:
 --   * The previous release can still write NULL in two rare cases: a context
@@ -24,7 +24,7 @@
 --     the check runs, so no previous-release write is refused. The current
 --     release never writes NULL, so the trigger does nothing for it and can be
 --     dropped as a contract step once this release is the previous one.
---   * The check is added NOT VALID and validated in 1932, outside this file's
+--   * The check is added NOT VALID and validated in 1942, outside this file's
 --     brief ACCESS EXCLUSIVE lock.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';

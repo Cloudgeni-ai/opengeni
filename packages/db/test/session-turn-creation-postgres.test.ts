@@ -17,7 +17,7 @@ import {
 
 // PEL-6655: every session turn is created by `insertSessionTurn`, and a turn
 // that can still run always carries its accepted v2 subscription authority
-// (migrations 1931/1932). Real PostgreSQL: the rule lives in a check
+// (migrations 1941/1942). Real PostgreSQL: the rule lives in a check
 // constraint and a fill trigger for previous-release writers.
 
 let shared: SharedTestDatabase;

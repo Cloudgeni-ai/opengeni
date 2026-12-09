@@ -8466,7 +8466,7 @@ export const sessionTurns = pgTable(
         'voice', 'site', 'automation', 'mcp', 'system'
       )`,
     ),
-    // A turn that can still run carries its accepted authority (1931/1932);
+    // A turn that can still run carries its accepted authority (1941/1942);
     // only settled turns from before v2 authority keep NULL.
     liveSubscriptionAuthority: check(
       "session_turns_live_subscription_authority_check",
