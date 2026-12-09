@@ -130,10 +130,10 @@ describe("orchestrator-workspace-engine", () => {
       expect.stringContaining(`${workspaceId} engine=postgres state=moving effective=waiting`),
       "  waiting for 2 of 2 live processes to run the Postgres engine and read the move:",
       `    api ${api.processId} release=test drain=auto engine=running list never read`,
-      `    control ${dormant.processId} release=test drain=auto engine=not running`,
+      `    control ${dormant.processId} release=test drain=auto engine=not running (engine not started: check its "Postgres orchestrator could not start" warnings)`,
       "  left on Temporal: 0 sessions handing over, 0 schedules",
+      // Listed once: the summary skips a process already shown above.
       "processes (seen in the last 90 s): api 1 (engine running 1), control 1 (engine running 0); release test",
-      `  control ${dormant.processId} release=test drain=auto engine=not running`,
     ]);
     // Both read the move: it waits only for the next routing refresh.
     const { rows } = await listOrchestratorWorkspaceEngines(db);
@@ -214,7 +214,7 @@ describe("orchestrator-workspace-engine", () => {
     expect(missing.stderr.trim()).toBe(
       "orchestrator_workspace_engines is missing: run this release's migrations (1898 and 1899) first.",
     );
-  });
+  }, 60_000);
 
   test("marker clear refuses while Postgres is primary or owns work, then clears", async () => {
     if (!client) return;

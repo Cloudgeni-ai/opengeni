@@ -27,6 +27,8 @@ our own engine.
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | 1–10000 | 512 |
+| `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` | 1–100 | 10 |
+| `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` | 1–100 | 3 |
 
 `resolveOrchestratorEngines()` (packages/config) decides what one process
 runs. `primary` receives work with no recorded owner and is the migration
@@ -619,7 +621,9 @@ while Postgres owns the session, which risks a double run.
 it running until the list is empty and its Postgres-owned work is gone,
 even while the listed workspaces are idle. Measured on PostgreSQL 17 with
 one idle listed workspace, over 120 s: a control worker ran 5.8 statements
-per second on 5 database connections, a turn worker 1.8 per second on 3.
+per second on its engine pool (at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`,
+10 connections), a turn worker 1.8 per second on its pool
+(`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`, 3).
 Per control worker that is the pg-boss lane fetches (1.5 per second over its
 lanes), the schedule tick (1 per second), the coordinator's due scan (about
 1 per second), the routing refresh (every 5 s), the dispatch purge and stale
@@ -751,9 +755,11 @@ last lease interval; one session's failure is logged and counted only.
 (`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
 the engine's own pool for claims, lease renewals, releases, dispatch insert,
 pickup and completion, sweeps and hint flushes, so they never queue behind
-activities on the shared pool: at most 10 connections in a control worker
-(with 5, the bench's loops queued for it: `wake_to_loop` p50 0.9 s instead of
-9 ms) and 3 in a turn worker (its `dispatch_to_start` is the same as with 10). Its connections open
+activities on the shared pool: at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`
+(10) connections in a control worker (with 5, the bench's loops queued for
+it: `wake_to_loop` p50 0.9 s instead of 9 ms) and
+`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` (3) in a turn worker (its
+`dispatch_to_start` is the same as with 10). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
 pg-boss and activities use the shared pool.
 
