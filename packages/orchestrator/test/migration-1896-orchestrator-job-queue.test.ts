@@ -3,7 +3,12 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { assertRuntimeDatabasePosture, createDb, type DbClient } from "@opengeni/db";
+import {
+  assertRuntimeDatabasePosture,
+  createDb,
+  ORCHESTRATOR_JOBS_SCHEMA_SQL,
+  type DbClient,
+} from "@opengeni/db";
 import { createOrchestratorPgBoss } from "../src/jobs/index";
 import {
   ORCHESTRATOR_JOB_QUEUE_NAMES,
@@ -53,13 +58,36 @@ async function privileges(role: string) {
 }
 
 describe.skipIf(!realDatabase)("1896 orchestrator job queue", () => {
+  const migration = () =>
+    Bun.file(new URL("../../db/drizzle/1896_orchestrator_job_queue.sql", import.meta.url)).text();
+
   test("is a rolling, pinned pg-boss construction plan", async () => {
-    const source = await Bun.file(
-      new URL("../../db/drizzle/1896_orchestrator_job_queue.sql", import.meta.url),
-    ).text();
+    const source = await migration();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).toContain(`schema version ${ORCHESTRATOR_JOBS_SCHEMA_VERSION}`);
     expect(source).toContain("pg-boss 12.41.0");
+    // The schema name has one definition: the migration holds it verbatim.
+    expect(source).toContain(ORCHESTRATOR_JOBS_SCHEMA_SQL);
+  });
+
+  test("refuses, with a clear error, an install whose job queue schema another install already uses", async () => {
+    const source = await migration();
+    // A public install and one in schema opengeni both map to opengeni_jobs.
+    const failure = await shared!.admin
+      .begin(async (tx) => {
+        const [row] = await tx<{ present: boolean }[]>`
+          select to_regclass('opengeni_jobs.version') is not null as present`;
+        if (!row!.present) await tx.unsafe(`set local search_path = public;\n${source}`);
+        await tx.unsafe(`create schema if not exists opengeni;
+          set local search_path = opengeni;\n${source}`);
+      })
+      .then(
+        () => null,
+        (error: unknown) => error as Error,
+      );
+    expect(failure?.message).toBe(
+      "Opengeni job queue schema opengeni_jobs already belongs to another install in this database",
+    );
   });
 
   test("creates schema version 48 and the four exclusive queues, owned by the migration owner", async () => {

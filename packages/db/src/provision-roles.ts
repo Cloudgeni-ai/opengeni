@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { databaseBootConnectOptions } from "./boot-connect";
+import { orchestratorJobsSchema } from "./orchestrator-jobs";
 import type { RlsStrategy } from "./database";
 import {
   DEFERRED_RUNTIME_PRIVATE_ROUTINES,
@@ -3007,31 +3008,26 @@ BEGIN
     -- <schema>_jobs (opengeni_jobs for public). Its tables are not
     -- tenant-scoped; the runtime role gets DML and EXECUTE and owns nothing.
     IF EXISTS (
-      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorJobsSchemaName(schema))}
+      SELECT 1 FROM pg_namespace WHERE nspname = ${literal(orchestratorJobsSchema(schema))}
     ) THEN
-      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)});
-      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)});
+      EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
+      EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', ${literal(orchestratorJobsSchema(schema))}, ${literal(role)});
       EXECUTE format(
         'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
       );
       EXECUTE format(
         'GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
       );
       EXECUTE format(
         'GRANT USAGE ON TYPE %I.job_state TO %I',
-        ${literal(orchestratorJobsSchemaName(schema))}, ${literal(role)}
+        ${literal(orchestratorJobsSchema(schema))}, ${literal(role)}
       );
     END IF;
   END IF;
 END $$;
 `);
-}
-
-/** The pg-boss schema of migration 1896 (orchestratorJobsSchema in packages/orchestrator/src/sql/jobs.ts). */
-function orchestratorJobsSchemaName(schema: string): string {
-  return schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
 }
 
 function commaSeparated(value: string): string[] {

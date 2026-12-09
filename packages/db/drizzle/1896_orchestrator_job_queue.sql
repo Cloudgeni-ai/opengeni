@@ -15,6 +15,9 @@
 -- <data schema>_jobs for an install in another schema, so installs sharing a
 -- database never run each other's jobs (orchestratorJobsSchema in
 -- packages/db/src/orchestrator-jobs.ts computes the same name).
+-- An install in schema opengeni maps to opengeni_jobs too: next to a public
+-- install (or with a name past Postgres's 63-byte limit) this refuses with a
+-- clear error instead of sharing or truncating the schema.
 --
 -- Jobs carry workflow inputs (ids, operation ids), never conversation
 -- content. The tables are not tenant-scoped, so they have no row security:
@@ -36,11 +39,20 @@ SET LOCAL statement_timeout = '1min';
 
 DO $migration$
 DECLARE
-  jobs_schema constant text := pg_catalog.quote_ident(
-    CASE WHEN current_schema() = 'public' THEN 'opengeni_jobs' ELSE current_schema() || '_jobs' END);
+  jobs_schema_name constant text :=
+    CASE WHEN current_schema() = 'public' THEN 'opengeni_jobs' ELSE current_schema() || '_jobs' END;
+  jobs_schema constant text := pg_catalog.quote_ident(jobs_schema_name);
   application_role text;
   jobs_routine regprocedure;
 BEGIN
+  IF pg_catalog.octet_length(jobs_schema_name) > 63 THEN
+    RAISE EXCEPTION 'Opengeni job queue schema name % is longer than 63 bytes', jobs_schema_name
+      USING HINT = 'Install Opengeni in a data schema of at most 58 bytes.';
+  END IF;
+  IF pg_catalog.to_regclass(jobs_schema || '.version') IS NOT NULL THEN
+    RAISE EXCEPTION 'Opengeni job queue schema % already belongs to another install in this database', jobs_schema_name
+      USING HINT = 'Data schemas public and opengeni both use opengeni_jobs; install this one in another data schema.';
+  END IF;
   -- pg-boss 12.41.0 getConstructionPlans('opengeni_jobs', { createSchema: true }), schema version 48.
   EXECUTE pg_catalog.replace($plan$
 CREATE SCHEMA IF NOT EXISTS opengeni_jobs;

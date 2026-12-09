@@ -251,7 +251,11 @@ turn must never run twice and pg-boss has no fencing token (§6).
 
 - **Engine.** pg-boss 12.41.0 in-process, schema `opengeni_jobs`
   (`<schema>_jobs` for a dedicated data schema) created by migration 1896
-  from its construction plan; the runtime starts with `migrate: false` and
+  from its construction plan (`orchestratorJobsSchema` in
+  `packages/db/src/orchestrator-jobs.ts` is the one definition of the name).
+  A public install and one in schema `opengeni` both map to `opengeni_jobs`,
+  so 1896 refuses with a clear error when that schema already holds a queue,
+  and when the name would pass 63 bytes. The runtime starts with `migrate: false` and
   gets DML, never CREATE. pg-boss uses the process's own postgres.js pool, so
   it opens no connections and uses no LISTEN.
 - **Queues.** Four `exclusive` queues (one queued or active job per singleton

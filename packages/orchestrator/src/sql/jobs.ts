@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from "@temporalio/client";
 import { sql } from "drizzle-orm";
 import { fromDrizzle, PgBoss, type ConstructorOptions, type Db as PgBossDb } from "pg-boss";
-import { rawRows, type Database } from "@opengeni/db";
+import { orchestratorJobsSchema, rawRows, type Database } from "@opengeni/db";
 import { sendOrchestratorHint } from "../wake/hints";
 import { ORCHESTRATOR_JOB_CHANNEL } from "./sessions";
 
@@ -35,11 +35,7 @@ export const ORCHESTRATOR_JOB_QUEUE_NAMES = Object.values(ORCHESTRATOR_JOB_QUEUE
 /** pg-boss schema version migration 1896 creates. */
 export const ORCHESTRATOR_JOBS_SCHEMA_VERSION = 48;
 
-/** Same name migration 1896 gives the schema (per data schema). */
-export function orchestratorJobsSchema(dbSchema: string): string {
-  const schema = dbSchema.trim();
-  return schema === "" || schema === "public" ? "opengeni_jobs" : `${schema}_jobs`;
-}
+export { orchestratorJobsSchema };
 
 /** A Temporal activity's options, in the units pg-boss stores. */
 export type OrchestratorStepPolicy = {

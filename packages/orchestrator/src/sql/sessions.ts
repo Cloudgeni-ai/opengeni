@@ -1,5 +1,10 @@
 import { sql, type SQL } from "drizzle-orm";
-import { nestedPostgresSqlState, rawRows, type Database } from "@opengeni/db";
+import {
+  nestedPostgresSqlState,
+  ORCHESTRATOR_JOBS_SCHEMA_SQL,
+  rawRows,
+  type Database,
+} from "@opengeni/db";
 import { sendOrchestratorHint } from "../wake/hints";
 
 /**
@@ -1377,8 +1382,7 @@ export function orchestratorPostgresOwnedTotal(owned: OrchestratorPostgresOwnedW
 
 /**
  * Rows from the pg-boss job table of this connection's data schema (the
- * schema migration 1896 creates: opengeni_jobs for public, otherwise
- * `<schema>_jobs`; orchestratorJobsSchema computes the same). No rows while
+ * schema migration 1896 creates, ORCHESTRATOR_JOBS_SCHEMA_SQL). No rows while
  * the table does not exist.
  */
 export async function orchestratorJobRows<T extends Record<string, unknown>>(
@@ -1388,8 +1392,7 @@ export async function orchestratorJobRows<T extends Record<string, unknown>>(
   const [schema] = await rawRows<{ jobs_schema: string; present: boolean }>(
     db,
     sql`select s.name as jobs_schema, to_regclass(format('%I.job', s.name)) is not null as present
-      from (select case when current_schema() = 'public' then 'opengeni_jobs'
-        else current_schema() || '_jobs' end as name) s`,
+      from (select ${sql.raw(ORCHESTRATOR_JOBS_SCHEMA_SQL)} as name) s`,
   );
   if (!schema?.present) return [];
   const table = sql.raw(`"${schema.jobs_schema.replaceAll('"', '""')}".job`);
