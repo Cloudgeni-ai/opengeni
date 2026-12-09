@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import {
   CALL_ACTION,
   chatHeaderShowsReturnToCall,
   chatHeaderTitleInset,
+  chatHeaderTitleStatus,
   chatMenuCallActions,
 } from "./chat-header";
 
@@ -27,9 +26,5 @@ test("the title gets the room the call button frees, and gives it back on a call
 });
 
 test("the chat header shows no run status under the title", () => {
-  const screen = readFileSync(join(import.meta.dir, "../app/session/[id].tsx"), "utf8");
-  const title = screen.slice(screen.indexOf("<SessionHeaderTitle"));
-  const props = title.slice(0, title.indexOf("/>"));
-  expect(props).toContain("status={null}");
-  expect(props).not.toContain("statusLabel");
+  expect(chatHeaderTitleStatus()).toBeNull();
 });

@@ -5,6 +5,7 @@ import {
   CALL_ACTION,
   chatHeaderShowsReturnToCall,
   chatHeaderTitleInset,
+  chatHeaderTitleStatus,
   chatMenuCallActions,
 } from "@/chat-header";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
@@ -457,9 +458,9 @@ function LiveSession(props: {
       <AppThemeProvider>
         <SessionHeaderTitle
           title={title}
-          // No run status in the header, as on the web: the chat list, the
-          // conversation and the composer already show whether it's working.
-          status={null}
+          // No run status in a chat header: the chat list, the conversation
+          // and the composer already show whether it's working.
+          status={chatHeaderTitleStatus()}
           fullAccess={fullAccessOn}
           avatar={identity.avatar}
           agentName={identity.agentName}

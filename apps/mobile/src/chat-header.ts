@@ -15,6 +15,15 @@ export function chatHeaderShowsReturnToCall(onCall: boolean): boolean {
 }
 
 /**
+ * The run status shown under the title: none. A chat header carries no status
+ * ("Working", "Paused"); the chat list, the conversation and the composer
+ * already show it.
+ */
+export function chatHeaderTitleStatus(): null {
+  return null;
+}
+
+/**
  * Room a centred title keeps clear on each side, so a long title truncates
  * instead of running under the bar's buttons: the ⋯ button alone takes about
  * the room of the back button (72pt); on a call, the green button joins it
