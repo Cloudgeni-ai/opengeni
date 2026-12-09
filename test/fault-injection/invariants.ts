@@ -977,11 +977,14 @@ export class InvariantChecker {
         });
       }
       const run = jobRuns[0]!;
-      // A scheduled turn can wait in its session's queue behind other
-      // messages for minutes; when its turn was cancelled, any later pause or
-      // cancel of the session explains it.
+      // A scheduled turn (or its pending system update) can wait in its
+      // session's queue behind other messages for minutes; when it was
+      // cancelled, any later pause or cancel of the session explains it
+      // (seed 8501, s828.7: pending for 131 s behind six messages, then the
+      // workload cancelled the session).
       const interruptedUntil =
-        run.status === "skipped" && run.error === "scheduled_turn_cancelled"
+        run.status === "skipped" &&
+        (run.error === "scheduled_turn_cancelled" || run.error === "scheduled_update_cancelled")
           ? Date.now()
           : run.created_at.getTime() + 120_000;
       const interrupted = job.sessionId
