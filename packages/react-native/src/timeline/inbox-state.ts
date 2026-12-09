@@ -2,7 +2,7 @@
 // shared (the app's badge and its Inbox screen) and tested on its own.
 import type { ChatClient } from "@opengeni/sdk";
 import type { InboxEntry, ListInboxResponse, OpenGeniClient } from "@opengeni/sdk";
-import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount, inboxHasUpdates } from "@opengeni/sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 
@@ -51,14 +51,24 @@ export function isNeedsYouKind(kind: InboxEntry["kind"]): boolean {
 /**
  * What waits on the person right now: what `inboxBadgeCount` counts over the
  * open items and notices, as the web rail, the desktop Dock and the app's
- * icon badge do. Billing notices, which the app does not show, are left out.
+ * icon badge do. Reading an item never lowers it; unread updates show as a dot
+ * (`nativeInboxHasUpdates`). Billing notices, which the app does not show, are
+ * left out.
  */
 export function nativeInboxAttentionCount(
   data: NativeInboxView | ListInboxResponse | null,
 ): number {
-  if (!data) return 0;
+  return data ? inboxBadgeCount(nativeAttention(data)) : 0;
+}
+
+/** Whether the Inbox shows its dot: unread notes, replies or notices, never counted. */
+export function nativeInboxHasUpdates(data: NativeInboxView | ListInboxResponse | null): boolean {
+  return data ? inboxHasUpdates(nativeAttention(data)) : false;
+}
+
+function nativeAttention(data: NativeInboxView | ListInboxResponse) {
   const notices = "notices" in data ? (data.notices ?? []) : [];
-  return inboxBadgeCount(inboxAttention([...data.items, ...notices]));
+  return inboxAttention([...data.items, ...notices]);
 }
 
 /**

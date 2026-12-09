@@ -1769,9 +1769,13 @@ apps (`workspace.inbox.changed` on the workspace live stream, and again after a
 lost connection), and `GET /v1/inbox` returns `attention: {needsYou, updates}`
 over its items and notices; billing notices are not counted. The web rail, the
 desktop Dock and the phone derive their badges from the same `inboxAttention`
-rule and keep their meaning: the rail shows needs-you plus updates plus the
-active organization's unread billing notices, the phone needs-you plus
-updates, and the Dock needs-you only.
+rule, and every badge number counts only what waits on the person
+(`inboxBadgeCount`: questions, approvals, paused goals and connection cards,
+read or not, so opening the Inbox never lowers it; on the web rail also the
+active organization's billing notices that need them). Unread updates (notes,
+replies, notices, and on the rail other unread billing notices) show as a dot
+on the Inbox, with no number, on the web rail and the phone's tab bar; the
+Dock and the phone's app icon show the number only.
 
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission, while account

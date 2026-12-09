@@ -6,7 +6,7 @@ import type {
   ListInboxResponse,
 } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "../app-context";
-import { InboxStore, inboxAttentionCount, inboxStoreFor, useInbox } from "./inbox";
+import { InboxStore, inboxRailBadge, inboxStoreFor, useInbox } from "./inbox";
 import {
   billingInboxActionPath,
   billingInboxCopy,
@@ -21,6 +21,11 @@ import {
 import { actRun, registerDom, renderComponent } from "../../../test/render-hook";
 
 registerDom();
+/** What the rail shows, as rows: its number plus the unread rows behind its dot. */
+const railRows = (...args: Parameters<typeof inboxRailBadge>) => {
+  const badge = inboxRailBadge(...args);
+  return badge.count + badge.updates;
+};
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const otherAccountId = "33333333-3333-4333-8333-333333333333";
@@ -72,11 +77,11 @@ describe("billing inbox state", () => {
     await store.refresh();
     store.patchItems((items) => [...items]);
     expect(store.snapshot.data).toEqual(response());
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+    expect(railRows(store.snapshot.data)).toBe(1);
     expect(
-      inboxAttentionCount({ ...response(), billingNotifications: [{ ...notice, read: true }] }),
+      railRows({ ...response(), billingNotifications: [{ ...notice, read: true }] }),
     ).toBe(0);
-    expect(inboxAttentionCount({ items: [], unreadCount: 0, needsYouCount: 0 })).toBe(0);
+    expect(railRows({ items: [], unreadCount: 0, needsYouCount: 0 })).toBe(0);
     const reply = {
       id: "chat-reply",
       kind: "reply",
@@ -86,10 +91,10 @@ describe("billing inbox state", () => {
     store.patchItems(() => [reply]);
     expect(store.snapshot.data?.unreadCount).toBe(1);
     expect(store.snapshot.data?.needsYouCount).toBe(0);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(2);
+    expect(railRows(store.snapshot.data)).toBe(2);
     store.patchItems((items) => items.map((item) => ({ ...item, unread: false })));
     expect(store.snapshot.data?.unreadCount).toBe(0);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+    expect(railRows(store.snapshot.data)).toBe(1);
     store.patchItems(() => []);
     expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
   });
@@ -124,7 +129,7 @@ describe("billing inbox state", () => {
     resolvePoll(response());
     await poll;
     expect(store.snapshot.data?.billingNotifications?.[0]?.read).toBe(true);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    expect(railRows(store.snapshot.data)).toBe(0);
   });
 
   test("failed reads remain unread and can retry", async () => {
@@ -135,10 +140,10 @@ describe("billing inbox state", () => {
     });
     await store.refresh();
     await expect(store.markBillingRead(notice)).rejects.toThrow();
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+    expect(railRows(store.snapshot.data)).toBe(1);
     succeeds = true;
     await store.markBillingRead(notice);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    expect(railRows(store.snapshot.data)).toBe(0);
   });
 
   test("dismissing a row of repeats hides it at once, survives an older poll and asks the server once", async () => {
@@ -177,7 +182,7 @@ describe("billing inbox state", () => {
       },
     });
     await store.refresh();
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(2);
+    expect(railRows(store.snapshot.data)).toBe(2);
     const poll = store.refresh();
     const dismissed = store.dismissBilling(
       groupBillingNotices(store.snapshot.data!.billingNotifications!)[0]!.notices,
@@ -190,7 +195,7 @@ describe("billing inbox state", () => {
     resolvePoll(listed());
     await poll;
     expect(store.snapshot.data?.billingNotifications).toEqual([notice]);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+    expect(railRows(store.snapshot.data)).toBe(1);
   });
 
   test("a failed dismissal brings the notices back", async () => {
@@ -303,7 +308,7 @@ describe("billing inbox state", () => {
       const inbox = useInbox({ workspaceId: workspace });
       return (
         <span>
-          {inboxAttentionCount(inbox.data)}:{inbox.data?.unreadCount ?? 0}
+          {railRows(inbox.data)}:{inbox.data?.unreadCount ?? 0}
         </span>
       );
     }
@@ -408,7 +413,7 @@ describe("billing presentation", () => {
       const groups = groupBillingNotices(inbox.data?.billingNotifications ?? []);
       return (
         <span>
-          {groups.map((group) => group.notices.length).join(",")}|{inboxAttentionCount(inbox.data)}
+          {groups.map((group) => group.notices.length).join(",")}|{railRows(inbox.data)}
         </span>
       );
     }
@@ -464,7 +469,7 @@ describe("billing presentation", () => {
     ).toEqual(["exhausted", "topup_failed"]);
     // Three unread repeats are one row of attention; a blocking notice counts until dismissed.
     expect(
-      inboxAttentionCount({
+      railRows({
         items: [],
         unreadCount: 0,
         needsYouCount: 0,
@@ -520,9 +525,9 @@ describe("billing presentation", () => {
       needsYouCount: 0,
       billingNotifications: [at(1, "topup_failed", 2)],
     };
-    expect(inboxAttentionCount(data)).toBe(1);
+    expect(railRows(data)).toBe(1);
     expect(
-      inboxAttentionCount(data, (group) =>
+      railRows(data, (group) =>
         billingGroupNeedsYou(group, { showPurchasePrompts: false, workspaces }),
       ),
     ).toBe(0);

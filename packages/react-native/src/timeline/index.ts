@@ -98,6 +98,7 @@ export {
   NativeInboxList,
   isNeedsYouKind,
   nativeInboxAttentionCount,
+  nativeInboxHasUpdates,
   useNativeInbox,
   type NativeInboxClient,
   type NativeInboxListProps,
