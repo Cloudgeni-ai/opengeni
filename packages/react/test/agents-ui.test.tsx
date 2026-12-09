@@ -55,6 +55,7 @@ const kit = await import("./agents-test-kit");
 const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText } =
   await import("../src/app/components/agents/agents-page");
 const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
+const { agentModelChange } = await import("../src/app/components/agents/agent-model");
 const { ReadyMadeAgentPreview } =
   await import("../src/app/components/agents/ready-made-agent-preview");
 const { AvailableApps, addedReadyMadeApp, availableTemplates } =
@@ -663,6 +664,35 @@ test("Model: switching to a model without levels saves no level", async () => {
   ]);
 });
 
+test("Model: one save rule for agent Settings and the console editor", () => {
+  const rows = [
+    catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+    catalogModel("codex/plain", "Plain"),
+  ].map((catalog) => ({ id: catalog.id, label: catalog.label, catalog })) as unknown as Parameters<
+    typeof agentModelChange
+  >[0];
+  const following = { model: "codex/sol", reasoningEffort: null };
+  const pinned = { model: "codex/sol", reasoningEffort: "high" as const };
+  // The current model's own row: nothing changes.
+  expect(agentModelChange(rows, following, "codex/sol", "medium")).toBeNull();
+  expect(agentModelChange(rows, pinned, "codex/sol", "high")).toBeNull();
+  // Another model keeps a level that follows the default.
+  expect(agentModelChange(rows, following, "codex/plain", "medium")).toEqual({
+    model: "codex/plain",
+  });
+  // A pinned level moves with it, unless the new model has no levels.
+  expect(
+    agentModelChange(rows, { model: null, reasoningEffort: "high" }, "codex/sol", "high"),
+  ).toEqual({ model: "codex/sol", reasoningEffort: "high" });
+  expect(agentModelChange(rows, pinned, "codex/plain", "high")).toEqual({
+    model: "codex/plain",
+    reasoningEffort: null,
+  });
+  // A level alone: saved when it differs from the saved one, even the default's.
+  expect(agentModelChange(rows, following, null, "medium")).toEqual({ reasoningEffort: "medium" });
+  expect(agentModelChange(rows, pinned, null, "high")).toBeNull();
+});
+
 test("Model: pinning the level the default already uses saves it", async () => {
   const agent = makeAgent();
   const client = fakeAgentsClient([agent], {
@@ -994,6 +1024,54 @@ test("Settings: the icon saves when its picker closes, and only if it changed", 
   expect(updates()).toHaveLength(1);
   expect(updates()[0]![3]).toMatchObject({ expectedVersion: 1 });
   expect((updates()[0]![3] as { avatar?: unknown }).avatar).toBeTruthy();
+});
+
+test("Settings: a name Save waits for an icon save, then saves against its version", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  // The icon changes while the name editor is open; its save is on its way.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await flush();
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  expect(button(identity(), "Save").disabled).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(1);
+  expect(button(identity(), "Save").disabled).toBe(false);
+  await act(async () => button(identity(), "Save").click());
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(2);
+  expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, name: "Release desk" });
 });
 
 test("Settings: Slack refusing the name says so at the name and keeps the text", async () => {

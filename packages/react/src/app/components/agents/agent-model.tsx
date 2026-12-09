@@ -28,17 +28,32 @@ export const AGENT_MODEL_UNAVAILABLE =
   "This workspace doesn't offer this model now, so the workspace default is used.";
 export const AGENT_MODEL_INHERIT = "Workspace default";
 
+export type AgentModelChange = { model?: string; reasoningEffort?: ReasoningEffort | null };
+
 /**
- * The level to save with a model: none when that model has no levels to
- * choose, where the picker only shows a placeholder the server would refuse.
+ * What a choice in the agent's model picker saves, or null for no change.
+ * `chosen` is the model row clicked, if any, and `next` the level reported
+ * with it. Shared by agent Settings and the console agent editor.
  */
-export function agentLevelForModel(
+export function agentModelChange(
   rows: Parameters<typeof findPickerRow>[0],
-  model: string,
-  effort: ReasoningEffort,
-): ReasoningEffort | null {
-  const efforts = findPickerRow(rows, model)?.catalog.capabilities?.reasoning.efforts;
-  return efforts && efforts.length > 0 ? effort : null;
+  saved: { model: string | null; reasoningEffort: ReasoningEffort | null },
+  chosen: string | null,
+  next: ReasoningEffort,
+): AgentModelChange | null {
+  if (chosen === null) {
+    // Against the saved level, so pinning the level the default uses
+    // (or the shown one when the saved level isn't offered) still saves.
+    return next === saved.reasoningEffort ? null : { reasoningEffort: next };
+  }
+  // A click on the current model's own row changes nothing.
+  if (chosen === saved.model) return null;
+  // A level that follows the default keeps following it on the new model.
+  if (saved.reasoningEffort === null) return { model: chosen };
+  // A model without levels saves none: the picker only shows a placeholder
+  // there, which the server would refuse.
+  const efforts = findPickerRow(rows, chosen)?.catalog.capabilities?.reasoning.efforts;
+  return { model: chosen, reasoningEffort: efforts && efforts.length > 0 ? next : null };
 }
 
 export function AgentModel({
@@ -136,22 +151,10 @@ export function AgentModel({
         chosenModel.current = next;
       }}
       onEffortChange={(next) => {
-        const model = chosenModel.current;
+        const chosen = chosenModel.current;
         chosenModel.current = null;
-        if (model !== null) {
-          // A click on the current model's own row changes nothing.
-          if (model === agent.model) return;
-          // A level that follows the default keeps following it on the new model.
-          save(
-            agent.reasoningEffort === null
-              ? { model }
-              : { model, reasoningEffort: agentLevelForModel(catalog.rows, model, next) },
-          );
-          return;
-        }
-        // Against the saved level, so pinning the level the default uses
-        // (or the shown one when the saved level isn't offered) still saves.
-        if (next !== agent.reasoningEffort) save({ reasoningEffort: next });
+        const change = agentModelChange(catalog.rows, agent, chosen, next);
+        if (change) save(change);
       }}
       onLatencyModeChange={() => {}}
     />
