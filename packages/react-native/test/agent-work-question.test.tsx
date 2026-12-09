@@ -44,6 +44,7 @@ let promptLayout: ((event: Layout) => void) | undefined;
 const scrollOffsets: number[] = [];
 /** The system text size a test reads with. */
 let fontScale = 1;
+let screenReaderOn = false;
 
 function host(tag: string) {
   return function Host(props: {
@@ -91,6 +92,8 @@ mock.module("react-native", () => {
   function Pressable(props: {
     children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
     onPress?: () => void;
+    onLongPress?: () => void;
+    accessible?: boolean;
     disabled?: boolean;
     accessibilityLabel?: string;
     accessibilityRole?: string;
@@ -102,6 +105,9 @@ mock.module("react-native", () => {
         type: "button",
         disabled: props.disabled,
         onClick: () => props.onPress?.(),
+        // A long press: React Native presses on release unless onLongPress is set.
+        onContextMenu: () => (props.onLongPress ? props.onLongPress() : props.onPress?.()),
+        "data-accessible": props.accessible === false ? "false" : undefined,
         "aria-label": props.accessibilityLabel,
         "data-role": props.accessibilityRole,
         "data-checked": props.accessibilityState?.checked ? "true" : undefined,
@@ -170,6 +176,7 @@ mock.module("react-native", () => {
     Share: { share: async () => ({}) },
     AccessibilityInfo: {
       isReduceMotionEnabled: async () => false,
+      isScreenReaderEnabled: async () => screenReaderOn,
       addEventListener: () => ({ remove: () => {} }),
     },
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
@@ -1009,7 +1016,16 @@ test("on a phone only the latest reply shows copy and time; a tap shows another'
     expect(copies()).toBe(1);
     const tapTarget = (text: string) =>
       [...view.container.querySelectorAll("button")].find((button) => button.textContent === text)!;
-    expect(tapTarget("Latest answer").disabled).toBe(true);
+    // The latest reply's row stays put.
+    await act(async () => tapTarget("Latest answer").click());
+    expect(copies()).toBe(1);
+    // A message body is not one accessibility element, so links inside stay reachable.
+    expect(tapTarget("First answer").getAttribute("data-accessible")).toBe("false");
+    // Selecting text (a long press) doesn't toggle the row.
+    await act(async () => {
+      tapTarget("First answer").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+    });
+    expect(copies()).toBe(1);
     await act(async () => tapTarget("First answer").click());
     expect(copies()).toBe(2);
     await act(async () => tapTarget("First question").click());
@@ -1018,6 +1034,34 @@ test("on a phone only the latest reply shows copy and time; a tap shows another'
     await act(async () => tapTarget("First question").click());
     expect(copies()).toBe(1);
   } finally {
+    await view.unmount();
+  }
+});
+
+test("with VoiceOver on every message shows copy and time, and taps don't hide them", async () => {
+  sequence = 0;
+  screenReaderOn = true;
+  const exchange = (turn: string, question: string, answer: string) => [
+    event("user.message", { text: question }, null),
+    event("turn.started", {}, turn),
+    event("agent.message.completed", { text: answer, messageId: `${turn}-answer` }, turn),
+    event("turn.completed", { output: answer }, turn),
+  ];
+  const events = [
+    ...exchange("turn-1", "First question", "First answer"),
+    ...exchange("turn-2", "Second question", "Latest answer"),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const copies = () => view.container.querySelectorAll('[aria-label="Copy message"]').length;
+    expect(copies()).toBe(4);
+    const tapTarget = (text: string) =>
+      [...view.container.querySelectorAll("button")].find((button) => button.textContent === text)!;
+    await act(async () => tapTarget("First answer").click());
+    expect(copies()).toBe(4);
+  } finally {
+    screenReaderOn = false;
     await view.unmount();
   }
 });

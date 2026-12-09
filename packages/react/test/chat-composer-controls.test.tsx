@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, useState } from "react";
 
 import { ChatComposer } from "../src/components/chat-composer";
-import { composerKeySubmitMode } from "../src/components/composer";
+import { composerKeySubmitMode, isHardwareKeyboardKey } from "../src/components/composer";
 import * as Composer from "../src/composer";
 import type { ComposerState } from "../src/hooks/use-composer";
 import { promptSendDestination } from "../src/session-status-model";
@@ -1056,9 +1056,19 @@ describe("ChatComposer while the agent is idle", () => {
 
 describe("Return on a phone's screen keyboard", () => {
   const realMatchMedia = window.matchMedia;
+  const realViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
   afterEach(() => {
     window.matchMedia = realMatchMedia;
+    if (realViewport) Object.defineProperty(window, "visualViewport", realViewport);
+    else delete (window as { visualViewport?: unknown }).visualViewport;
   });
+  /** The visible page height: a screen keyboard takes about 300px of it. */
+  function viewport(keyboardHeight: number) {
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: { height: window.innerHeight - keyboardHeight, scale: 1 },
+    });
+  }
   // Touch only (a phone): no pointer is fine. A computer, or a tablet with a
   // trackpad, has a fine pointer.
   function pointers(primary: "coarse" | "fine", anyFine: boolean) {
@@ -1076,7 +1086,10 @@ describe("Return on a phone's screen keyboard", () => {
       removeListener: () => {},
     })) as unknown as typeof window.matchMedia;
   }
-  async function enter(init: KeyboardEventInit): Promise<{ sends: string[]; prevented: boolean }> {
+  async function enter(
+    init: KeyboardEventInit,
+    keysBefore: string[] = [],
+  ): Promise<{ sends: string[]; prevented: boolean }> {
     const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
     mounted = await renderComponent(<ChatComposer composer={composer(spy)} />);
     const textarea = mounted.container.querySelector("textarea")!;
@@ -1088,6 +1101,11 @@ describe("Return on a phone's screen keyboard", () => {
     });
     await act(async () => {
       textarea.focus();
+      for (const key of keysBefore) {
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+        );
+      }
       textarea.dispatchEvent(event);
       await Promise.resolve();
     });
@@ -1111,6 +1129,25 @@ describe("Return on a phone's screen keyboard", () => {
     // Shift+Enter is a new line everywhere.
     pointers("fine", true);
     expect(await enter({ shiftKey: true })).toEqual({ sends: [], prevented: false });
+  });
+
+  test("on a touch-only tablet, a hardware keyboard keeps Enter to send", async () => {
+    pointers("coarse", false);
+    // The screen keyboard shows: Return adds a new line.
+    viewport(300);
+    expect(await enter({})).toEqual({ sends: [], prevented: false });
+    // A keyboard case: no screen keyboard, only a shortcut bar at most.
+    viewport(55);
+    expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
+  });
+
+  test("where the screen keyboard can't be measured, a key only hardware sends switches Enter to send", async () => {
+    pointers("coarse", false);
+    delete (window as { visualViewport?: unknown }).visualViewport;
+    expect(await enter({}, ["a"])).toEqual({ sends: [], prevented: false });
+    expect(await enter({}, ["ArrowLeft"])).toEqual({ sends: ["send"], prevented: true });
+    expect(isHardwareKeyboardKey({ key: "Tab" })).toBe(false);
+    expect(isHardwareKeyboardKey({ key: "z", ctrlKey: true })).toBe(true);
   });
 
   test("composerKeySubmitMode", () => {

@@ -63,6 +63,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Linking,
@@ -288,6 +289,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(items), [items]);
   const skillTitles = useMemo(() => knownSkillTitles(items), [items]);
+  const screenReader = useScreenReaderEnabled();
   // The latest reply keeps its actions row (copy, feedback, time) once it has
   // finished; every other message shows it when tapped, so the reading column
   // stays quiet. The web timeline does the same on touch screens.
@@ -752,6 +754,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     reportLiveFold,
     onRevealAnnotation: revealSource,
     latestReplyId,
+    screenReader,
   };
   return (
     <AnnotationSourcesContext.Provider value={annotationSourcesValue}>
@@ -981,6 +984,8 @@ type GroupContext = {
   onRevealAnnotation?: AnnotationReveal | undefined;
   /** The reply whose actions row always shows; other messages reveal theirs on tap. */
   latestReplyId?: string | undefined;
+  /** With VoiceOver or TalkBack on, every actions row shows and taps don't toggle. */
+  screenReader?: boolean | undefined;
 };
 
 /** A wait's one quiet secondary line under its work row. */
@@ -1617,6 +1622,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const text = displayedUserMessageText(t, item);
   // Copy and time appear on a tap; a failed send always says so below.
   const [revealed, setRevealed] = useState(false);
+  const shown = revealed || context.screenReader === true;
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>
@@ -1625,8 +1631,9 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           : null}
         {text || annotations.length > 0 ? (
           <Pressable
-            accessibilityHint={revealed ? undefined : m.showMessageActions}
-            onPress={() => setRevealed((open) => !open)}
+            {...messageTapProps(
+              context.screenReader ? undefined : () => setRevealed((open) => !open),
+            )}
             style={{
               backgroundColor: theme.colors["surface-2"],
               borderWidth: 1,
@@ -1678,7 +1685,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             ) : null}
           </Pressable>
         ) : null}
-        {revealed ? (
+        {shown ? (
           <MessageFooter
             text={text}
             occurredAt={item.occurredAt}
@@ -1731,17 +1738,47 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   );
 }
 
+/** True while VoiceOver or TalkBack is on. */
+function useScreenReaderEnabled(): boolean {
+  const [enabled, setEnabled] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void AccessibilityInfo.isScreenReaderEnabled().then((value) => {
+      if (live) setEnabled(value);
+    });
+    const subscription = AccessibilityInfo.addEventListener("screenReaderChanged", setEnabled);
+    return () => {
+      live = false;
+      subscription.remove();
+    };
+  }, []);
+  return enabled;
+}
+
+/**
+ * A message body that shows its actions row on a tap. It is not one
+ * accessibility element, so a screen reader still reaches the links and
+ * buttons inside it, and a long press (selecting text) doesn't toggle the row.
+ */
+function messageTapProps(onTap: (() => void) | undefined) {
+  return {
+    accessible: false,
+    onPress: onTap,
+    onLongPress: onTap ? () => {} : undefined,
+  } as const;
+}
+
 function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: GroupContext }) {
   const theme = useNativeTimelineTheme();
-  const m = useNativeTimelineMessages();
   const latest = item.id === context.latestReplyId;
   const [revealed, setRevealed] = useState(false);
+  const shown = latest || revealed || context.screenReader === true;
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ minWidth: 0 }}>
       <Pressable
-        disabled={latest}
-        accessibilityHint={latest || revealed ? undefined : m.showMessageActions}
-        onPress={() => setRevealed((open) => !open)}
+        {...messageTapProps(
+          latest || context.screenReader ? undefined : () => setRevealed((open) => !open),
+        )}
       >
         <AnnotationSourceView
           sourceKey={item.annotationSource?.eventId}
@@ -1765,7 +1802,7 @@ function AgentMessageRow({ item, context }: { item: AgentMessageItem; context: G
           )}
         </AnnotationSourceView>
       </Pressable>
-      {item.streaming || !(latest || revealed) ? null : (
+      {item.streaming || !shown ? null : (
         <MessageFooter
           text={item.text}
           occurredAt={item.occurredAt}

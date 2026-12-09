@@ -91,6 +91,7 @@ export function AttachmentChips({
   disabled = false,
   onRemove,
   onRetry,
+  editPastedText,
   onRetainPreview = noRetainedPreview,
   onLoadPreview,
   openFile,
@@ -103,6 +104,8 @@ export function AttachmentChips({
   /** Without it the chips are read-only. */
   onRemove?: ((id: string) => void) | undefined;
   onRetry?: ((id: string) => void) | undefined;
+  /** Puts a pasted-text chip back in the message as text, when its text is still at hand. */
+  editPastedText?: ((id: string) => (() => void) | undefined) | undefined;
   onRetainPreview?: UseFileAttachmentsResult["retainPreview"] | undefined;
   onLoadPreview: UseFileAttachmentsResult["loadPreview"];
   /** How a read-only chip that is not a previewable image opens; nothing leaves it inert. */
@@ -383,7 +386,7 @@ export function AttachmentChips({
           ) : (
             <FileIcon className="size-4 shrink-0 text-og-fg-muted" />
           );
-        const content = (
+        const body = (
           <>
             {leading}
             {compact ? (
@@ -440,6 +443,27 @@ export function AttachmentChips({
                   <span className="block truncate text-og-xs text-og-fg-subtle">{statusText}</span>
                 )}
               </span>
+            )}
+          </>
+        );
+        const editPasted =
+          !readOnly && attachment.pastedText ? editPastedText?.(attachment.id) : undefined;
+        const content = (
+          <>
+            {editPasted ? (
+              <ComposerTip tip={t("composer.editPastedText")}>
+                <button
+                  type="button"
+                  onClick={editPasted}
+                  disabled={disabled}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-og-xs text-left outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:cursor-not-allowed"
+                  aria-label={`${t("composer.editPastedText")}: ${displayName}`}
+                >
+                  {body}
+                </button>
+              </ComposerTip>
+            ) : (
+              body
             )}
             {attachment.status === "uploading" ? (
               <LoaderCircleIcon className="size-3.5 shrink-0 animate-og-spin" />

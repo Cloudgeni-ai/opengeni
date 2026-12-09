@@ -154,6 +154,10 @@ export function CopyHoverFrame({
           if (
             typeof window === "undefined" ||
             !window.matchMedia("(pointer: coarse)").matches ||
+            // React passes taps in a popup (a dialog opened from this row)
+            // up to here, though the popup sits elsewhere on the page.
+            !(event.target instanceof Node) ||
+            !event.currentTarget.contains(event.target) ||
             (event.target as Element).closest(
               "a,button,input,textarea,select,summary,[role=button],[data-og-message-footer]",
             ) ||

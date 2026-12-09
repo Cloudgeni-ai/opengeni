@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { act } from "react";
+import { act, useState } from "react";
+import { createPortal } from "react-dom";
 import { MessageTimeline } from "../src";
 import { flush, registerDom, renderComponent } from "./render-hook";
 
@@ -119,6 +120,70 @@ test("with a mouse a click on a message changes nothing", async () => {
         .click(),
     );
     expect(footerOf(view.container, "First answer").className).toBe(before);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("on touch a link or button inside an older reply does its own thing only", async () => {
+  pointer("coarse");
+  sequence = 100;
+  const events = [
+    ...exchange(
+      "turn-a",
+      "Where are the docs?",
+      "See [the docs](https://example.com/docs) and `npm test`.",
+    ),
+    ...exchange("turn-b", "Thanks", "Latest answer"),
+    event("session.status.changed", { status: "idle" }, null),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} />);
+  try {
+    await flush(50);
+    const footer = () => footerOf(view.container, "See the docs and npm test.");
+    expect(foldedOnTouch(footer())).toBe(true);
+    const link = view.container.querySelector<HTMLAnchorElement>(
+      'a[href="https://example.com/docs"]',
+    )!;
+    link.addEventListener("click", (clickEvent) => clickEvent.preventDefault());
+    await act(async () => link.click());
+    expect(foldedOnTouch(footer())).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
+function RateWithDialog() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button onClick={() => setOpen(true)}>Rate</button>
+      {open && createPortal(<div data-testid="feedback-dialog">Tell us more</div>, document.body)}
+    </>
+  );
+}
+
+test("on touch a tap inside a dialog opened from an older reply's row keeps the row shown", async () => {
+  pointer("coarse");
+  const view = await renderComponent(
+    <MessageTimeline events={EVENTS} renderMessageActions={() => <RateWithDialog />} />,
+  );
+  try {
+    await flush(50);
+    const first = [...view.container.querySelectorAll("p")].find(
+      (node) => node.textContent === "First answer",
+    )!;
+    await act(async () => first.click());
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(false);
+    await act(async () =>
+      [...footerOf(view.container, "First answer").querySelectorAll("button")]
+        .find((button) => button.textContent === "Rate")!
+        .click(),
+    );
+    const dialog = document.querySelector<HTMLElement>('[data-testid="feedback-dialog"]');
+    expect(dialog).not.toBeNull();
+    await act(async () => dialog!.click());
+    expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(false);
   } finally {
     await view.unmount();
   }

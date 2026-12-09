@@ -155,18 +155,56 @@ export function pastedTextAttachmentLines(text: string): number | null {
     : null;
 }
 
+// Keys a screen keyboard doesn't send: pressing one shows a hardware keyboard.
+const HARDWARE_KEYBOARD_KEY =
+  /^(?:Arrow(?:Up|Down|Left|Right)|Escape|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
+// A screen keyboard takes far more of the page than this; a hardware
+// keyboard's shortcut bar (iPad) or rounding takes less.
+const SCREEN_KEYBOARD_MIN_HEIGHT = 120;
+
+/** Whether this key press could only come from a hardware keyboard. */
+export function isHardwareKeyboardKey(event: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+}): boolean {
+  return (
+    Boolean(event.metaKey || event.ctrlKey || event.altKey) || HARDWARE_KEYBOARD_KEY.test(event.key)
+  );
+}
+
+/**
+ * Whether a screen keyboard covers part of the page now, or null where that
+ * can't be measured (no visual viewport, or inside another page's frame).
+ */
+function screenKeyboardShown(): boolean | null {
+  const viewport = window.visualViewport;
+  if (!viewport) return null;
+  try {
+    if (window.top !== window.self) return null;
+  } catch {
+    return null;
+  }
+  return window.innerHeight - viewport.height * viewport.scale > SCREEN_KEYBOARD_MIN_HEIGHT;
+}
+
 /**
  * True while the person types on a phone or tablet's screen keyboard: there
  * Return adds a new line and the send button sends, as in the iOS app. A
- * device with a mouse or trackpad (a computer, a tablet with a keyboard case)
- * keeps Enter to send.
+ * device with a mouse or trackpad keeps Enter to send, and so does a
+ * touch-only tablet typing on a hardware keyboard: no screen keyboard shows,
+ * or (where that can't be measured) it pressed a key only hardware sends.
  */
-export function returnAddsNewLine(): boolean {
+export function returnAddsNewLine(hardwareKeyboardSeen = false): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return (
-    window.matchMedia("(pointer: coarse)").matches &&
-    !window.matchMedia("(any-pointer: fine)").matches
-  );
+  if (
+    !window.matchMedia("(pointer: coarse)").matches ||
+    window.matchMedia("(any-pointer: fine)").matches
+  ) {
+    return false;
+  }
+  return screenKeyboardShown() ?? !hardwareKeyboardSeen;
 }
 
 /**
@@ -808,6 +846,8 @@ export function useChatComposerController({
     }
   }, [messages.queuedPromptAlreadySent, placeCaretAtEnd, queuedRecall, t]);
 
+  // A key only a hardware keyboard sends: Enter sends where a screen keyboard can't be measured.
+  const hardwareKeyboardSeen = useRef(false);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (paletteEnabled && paletteMounted && palette.onKeyDown(event)) return;
@@ -829,7 +869,8 @@ export function useChatComposerController({
         void recallQueued();
         return;
       }
-      const mode = composerKeySubmitMode(event, returnAddsNewLine());
+      if (isHardwareKeyboardKey(event)) hardwareKeyboardSeen.current = true;
+      const mode = composerKeySubmitMode(event, returnAddsNewLine(hardwareKeyboardSeen.current));
       if (!mode) return;
       event.preventDefault();
       void submit(mode);
@@ -870,6 +911,43 @@ export function useChatComposerController({
     },
     [attachments, disabled, onPaste],
   );
+  // A pasted-text chip goes back into the box as text: on request (to edit
+  // it), or on its own when its upload fails, so a paste is never stuck.
+  const editPastedText = useCallback(
+    async (attachmentId: string) => {
+      const file = attachments?.pastedTextFile?.(attachmentId);
+      if (!file) return;
+      const text = await file.text();
+      attachments?.remove(attachmentId);
+      // Where the paste was: the box keeps its caret while a chip has focus.
+      const textarea = textareaRef.current;
+      const current = liveValueRef.current;
+      const caret = textarea !== null && textarea.value === current;
+      const start = caret ? textarea.selectionStart : current.length;
+      const end = caret ? textarea.selectionEnd : current.length;
+      setComposerValue(current.slice(0, start) + text + current.slice(end));
+      if (textarea) {
+        requestAnimationFrame(() => {
+          textarea.focus();
+          textarea.setSelectionRange(start + text.length, start + text.length);
+        });
+      }
+    },
+    [attachments, setComposerValue],
+  );
+  const restoredFailedPastes = useRef(new Set<string>());
+  useEffect(() => {
+    for (const attachment of attachments?.attachments ?? []) {
+      if (
+        attachment.pastedText &&
+        attachment.status === "failed" &&
+        !restoredFailedPastes.current.has(attachment.id)
+      ) {
+        restoredFailedPastes.current.add(attachment.id);
+        void editPastedText(attachment.id);
+      }
+    }
+  }, [attachments?.attachments, editPastedText]);
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       if (!disabled && event.target.files) attachments?.addFiles(event.target.files);
@@ -1051,6 +1129,7 @@ export function useChatComposerController({
     focusInput: () => textareaRef.current?.focus(),
     setValue: setComposerValue,
     value: visibleValue,
+    editPastedText,
   };
 }
 
@@ -1368,6 +1447,11 @@ export function Attachments() {
       disabled={controller.disabled}
       onRemove={controller.attachments.remove}
       onRetry={controller.attachments.retry}
+      editPastedText={(id) =>
+        controller.attachments?.pastedTextFile?.(id)
+          ? () => void controller.editPastedText(id)
+          : undefined
+      }
       onRetainPreview={controller.attachments.retainPreview}
       onLoadPreview={controller.attachments.loadPreview}
       imageNumbers={controller.imageNumbers}

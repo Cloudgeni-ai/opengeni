@@ -482,7 +482,10 @@ export async function prepareGovernanceAndModel(
         )
       : null;
   const lazyToolTransport = lazyToolTransportForTurn(resolvedModel);
-  const modelInputPolicy = modelAttachmentInputPolicyForTurn(resolvedModel);
+  const modelInputPolicy = modelAttachmentInputPolicyForTurn(
+    resolvedModel,
+    resolvedModel?.configured.contextWindowTokens ?? runSettings.contextWindowTokens,
+  );
   // The shared input policy combines model modality with the supported wire
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;

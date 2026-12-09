@@ -1234,7 +1234,9 @@ export const englishMessages = {
     "This view can't be cleared here (no local timeline to reset).",
   "composer.appShotSummary": "{app} · App-shot",
   "composer.pastedText": "Pasted text",
-  "composer.pastedTextLines": "{count} lines",
+  "composer.pastedTextLines_one": "{count} line",
+  "composer.pastedTextLines_other": "{count} lines",
+  "composer.editPastedText": "Edit as text",
   "composer.imageTag": "Image {number}",
   "composer.appShotTextIncluded":
     "The agent also gets the text this window shows, including parts scrolled out of view. Remove the app-shot to send nothing from this window.",
@@ -4185,7 +4187,6 @@ export const englishMessages = {
     "Couldn't connect. Check your connection; this retries automatically.",
   "native.timeline.messages.copyCode": "Copy code",
   "native.timeline.messages.copyMessage": "Copy message",
-  "native.timeline.messages.showMessageActions": "Shows copy, feedback and time",
   "native.timeline.messages.copyTable": "Copy table",
   "native.timeline.messages.couldNotPinThisChat": "Couldn't pin this chat.",
   "native.timeline.messages.couldNotUnpinThisChat": "Couldn't unpin this chat.",

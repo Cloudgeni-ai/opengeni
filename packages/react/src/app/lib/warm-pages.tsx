@@ -2,6 +2,29 @@ import { desktopBridge } from "./desktop";
 
 type WarmablePage = { preload?: (() => unknown) | undefined };
 
+const QUIET_MS = 1_500;
+const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
+
+/**
+ * Safari has no idle callback: run `task` once the person has not touched,
+ * scrolled or typed for a moment, so warming never competes with a scroll.
+ */
+function whenQuiet(task: () => void): void {
+  let timer = 0;
+  const run = () => {
+    for (const type of INPUT_EVENTS) window.removeEventListener(type, reset, { capture: true });
+    task();
+  };
+  function reset() {
+    window.clearTimeout(timer);
+    timer = window.setTimeout(run, QUIET_MS);
+  }
+  for (const type of INPUT_EVENTS) {
+    window.addEventListener(type, reset, { capture: true, passive: true });
+  }
+  reset();
+}
+
 type WarmHost = {
   /** The desktop app always warms: it is one long-lived window. */
   desktop: boolean;
@@ -20,8 +43,7 @@ function browserWarmHost(): WarmHost {
       if (typeof window.requestIdleCallback === "function") {
         window.requestIdleCallback(task, { timeout: 3_000 });
       } else {
-        // Safari has no idle callback.
-        window.setTimeout(task, 1_500);
+        whenQuiet(task);
       }
     },
   };

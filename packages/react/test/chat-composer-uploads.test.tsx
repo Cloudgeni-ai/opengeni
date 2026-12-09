@@ -827,6 +827,75 @@ describe("ChatComposer attachments", () => {
     expect(pastedThroughHook).toBe(2);
   });
 
+  describe("a Pasted text chip goes back into the box as text", () => {
+    const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
+    function pastedChip(status: FileAttachment["status"], lines = 31): FileAttachment {
+      return {
+        id: "pasted-1",
+        name: "Pasted text.txt",
+        contentType: "text/plain",
+        sizeBytes: log.length,
+        status,
+        pastedText: { lines },
+      };
+    }
+    async function setup(status: FileAttachment["status"], heldText = true) {
+      const values: string[] = [];
+      const removed: string[] = [];
+      const container = await mount(
+        <ChatComposer
+          composer={makeComposer({ value: "Why? ", setValue: (next) => values.push(next) })}
+          attachments={makeAttachments({
+            attachments: [pastedChip(status)],
+            remove: (id) => removed.push(id),
+            pastedTextFile: (id) =>
+              heldText && id === "pasted-1"
+                ? new File([log], "Pasted text.txt", { type: "text/plain" })
+                : undefined,
+          })}
+        />,
+      );
+      return { container, values, removed };
+    }
+    const editButton = (container: HTMLElement) =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Edit as text: Pasted text"]');
+
+    test("tapping the chip puts its text where it was pasted, to edit", async () => {
+      const { container, values, removed } = await setup("ready");
+      expect(container.textContent).toMatch(/31\slines/u);
+      await act(async () => {
+        editButton(container)!.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(removed).toEqual(["pasted-1"]);
+      expect(values.at(-1)).toBe(`Why? ${log}`);
+    });
+
+    test("a failed upload puts it back on its own, so the paste is never stuck", async () => {
+      const { values, removed } = await setup("failed");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(removed).toEqual(["pasted-1"]);
+      expect(values.at(-1)).toBe(`Why? ${log}`);
+    });
+
+    test("a chip whose text this page no longer holds (a restored draft) is plain", async () => {
+      const { container } = await setup("ready", false);
+      expect(editButton(container)).toBeNull();
+    });
+
+    test("one long line reads 1 line", async () => {
+      const container = await mount(
+        <ChatComposer
+          composer={makeComposer()}
+          attachments={makeAttachments({ attachments: [pastedChip("ready", 1)] })}
+        />,
+      );
+      expect(container.textContent).toMatch(/1\sline(?!s)/u);
+    });
+  });
+
   test("dropping files onto the composer routes them through addFiles (the all-files picker path)", async () => {
     const added: File[][] = [];
     const attachments = makeAttachments({

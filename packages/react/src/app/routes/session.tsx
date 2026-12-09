@@ -1801,6 +1801,7 @@ export function SessionRoute({
       searchTarget={searchTarget}
       onJumpToSequence={jumpToSequence}
       initialLoading={initialLoading}
+      historyReady={dockHistoryReady}
       historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
       launch={launch}
       realtimeAutostartModel={realtimeAutostartModel}
@@ -2654,6 +2655,12 @@ function SessionChatPane(props: {
   searchTarget: SessionSearchRoute;
   onJumpToSequence: (sequence: number, options?: { signal?: AbortSignal }) => Promise<boolean>;
   initialLoading: boolean;
+  /**
+   * This visit's history read has settled. A chat seen before draws its kept
+   * copy first (`initialLoading` is already false then), so a check against
+   * the loaded window waits for this.
+   */
+  historyReady: boolean;
   historyReloadFailed: boolean;
   launch?: ComposerLaunchSearch | undefined;
   realtimeAutostartModel?: SessionRealtimeModel | undefined;
@@ -2763,15 +2770,21 @@ function SessionChatPane(props: {
   // the loaded tail, load the window around it; the timeline then lands on it.
   const momentSequence = props.searchTarget.find ? undefined : props.searchTarget.at;
   const loadedMoment = useRef<number | null>(null);
-  const { onJumpToSequence, initialLoading: historyLoading } = props;
+  const { onJumpToSequence, initialLoading: historyLoading, historyReady } = props;
   const firstLoadedSequence = props.events[0]?.sequence;
   useEffect(() => {
-    if (!momentSequence || historyLoading || loadedMoment.current === momentSequence) return;
+    if (
+      !momentSequence ||
+      historyLoading ||
+      !historyReady ||
+      loadedMoment.current === momentSequence
+    )
+      return;
     loadedMoment.current = momentSequence;
     if (firstLoadedSequence !== undefined && firstLoadedSequence > momentSequence) {
       void onJumpToSequence(momentSequence);
     }
-  }, [momentSequence, historyLoading, firstLoadedSequence, onJumpToSequence]);
+  }, [momentSequence, historyLoading, historyReady, firstLoadedSequence, onJumpToSequence]);
   const [findOpen, setFindOpen] = useState(!!props.searchTarget.find);
   const [findMounted, setFindMounted] = useState(!!props.searchTarget.find);
   const [findFocusRevision, setFindFocusRevision] = useState(0);

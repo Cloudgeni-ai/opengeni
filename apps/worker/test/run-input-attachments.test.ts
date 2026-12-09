@@ -29,6 +29,7 @@ import {
   ATTACHED_FILES_GUIDANCE,
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
   MAX_INLINE_PASTED_TEXT_BYTES,
+  pastedTextBudgetBytes,
   RetainedAttachmentTransportLimitError,
   RetainedAttachmentUnavailableError,
   createModelHistoryAttachmentProjector,
@@ -1729,27 +1730,81 @@ describe("pasted text", () => {
     }
   });
 
-  test("any paste the message box could send as text inlines, past the old 512 KiB", async () => {
+  test("a paste that fits the model's context inlines in full, past the old 512 KiB", async () => {
     const long = "x".repeat(700 * 1024);
     const longBytes = new TextEncoder().encode(long);
     const big = { ...pasted, sizeBytes: longBytes.length, sha256: sha256(longBytes) };
     const projected = await createModelHistoryAttachmentProjector(
-      { supportsImageInput: true, inputFileMediaTypes: [] },
+      // A 200k-token model shows up to 800,000 bytes of pasted text.
+      modelAttachmentInputPolicyForTurn(
+        { provider: { api: "anthropic-messages" }, configured: {} },
+        200_000,
+      ),
       async () => longBytes,
       async () => [big],
     )([message]);
     expect(texts(projected)[1]).toContain(`${long}\n[End of pasted text]`);
-    expect(MAX_INLINE_PASTED_TEXT_BYTES).toBe(32 * 1024 * 1024);
   });
 
-  test("an ordinary text file, a paste over the API ceiling and bad bytes keep the file receipt", async () => {
+  test("the budget follows the model's context window, never past the API ceiling", () => {
+    expect(pastedTextBudgetBytes(200_000)).toBe(800_000);
+    expect(pastedTextBudgetBytes(1_000_000)).toBe(4_000_000);
+    expect(pastedTextBudgetBytes(100_000_000)).toBe(MAX_INLINE_PASTED_TEXT_BYTES);
+    expect(MAX_INLINE_PASTED_TEXT_BYTES).toBe(32 * 1024 * 1024);
+    expect(pastedTextBudgetBytes(undefined)).toBe(4_000_000);
+  });
+
+  test("a paste too long for the model stays a file the agent can read, without being read", async () => {
+    let reads = 0;
+    const huge = { ...pasted, sizeBytes: 800_001 };
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: 800_000 },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [huge],
+    )([message]);
+    expect(texts(projected)[1]).toBe(
+      `[Pasted text: fileId=${pasted.id}; mountDirectory=.opengeni/files/${pasted.id}. ` +
+        `The person pasted this text into their message; it is too long to show here in full. ` +
+        `Read the file there, or call files__files_get_download_url with this fileId and ` +
+        `download it with the shell.]`,
+    );
+    expect(reads).toBe(0);
+  });
+
+  test("pastes share the budget oldest first, so a new paste never changes an earlier one", async () => {
+    const second: FileAsset = { ...pasted, id: "00000000-0000-4000-8000-000000000403" };
+    const later = {
+      ...user("And this one?"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: second.id }],
+    };
+    const policy = {
+      supportsImageInput: true,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: bytes.length + 10,
+    };
+    const turn = (history: Array<Record<string, unknown>>) =>
+      createModelHistoryAttachmentProjector(
+        policy,
+        async () => bytes,
+        async () => [pasted, second],
+      )(history);
+    const before = await turn([message]);
+    const after = await turn([message, later]);
+    expect(JSON.stringify(after[0])).toBe(JSON.stringify(before[0]));
+    expect(texts(after)[1]).toContain("[End of pasted text]");
+    expect(partTexts(after[1]).at(-1)).toContain("too long to show here in full");
+  });
+
+  test("an ordinary text file and bad bytes keep the file receipt", async () => {
     const { pastedText: _pastedText, ...ordinary } = pasted;
-    const large = { ...pasted, sizeBytes: MAX_INLINE_PASTED_TEXT_BYTES + 1 };
     const tampered = { ...pasted, sha256: sha256(new TextEncoder().encode("other")) };
     const notText = { ...pasted, contentType: "application/octet-stream" };
     const latin1 = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
     const notUtf8 = { ...pasted, sizeBytes: latin1.length, sha256: sha256(latin1) };
-    for (const asset of [ordinary, large, tampered, notText, notUtf8]) {
+    for (const asset of [ordinary, tampered, notText, notUtf8]) {
       const projected = await createModelHistoryAttachmentProjector(
         { supportsImageInput: true, inputFileMediaTypes: [] },
         async () => (asset === notUtf8 ? latin1 : bytes),

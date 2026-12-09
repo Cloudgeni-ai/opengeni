@@ -174,14 +174,24 @@ describe("useFileAttachments", () => {
       status: "ready",
       pastedText: { lines: 31 },
     });
+    // The page holds the pasted text, so the composer can put it back in the box.
+    const pastedId = hook.result.current.attachments[0]!.id;
+    expect(hook.result.current.pastedTextFile?.(pastedId)?.name).toBe("Pasted text.txt");
 
     // A plain file carries no line count.
     await flushing(() => hook.result.current.addFiles([textFile()]));
     expect("pastedText" in (uploads[1] as object)).toBe(false);
+    expect(hook.result.current.pastedTextFile?.(hook.result.current.attachments[1]!.id)).toBe(
+      undefined,
+    );
 
     await flushing(() => hook.result.current.clear());
     await flushing(() => hook.result.current.restoreReadyFiles([stored]));
     expect(hook.result.current.attachments[0]?.pastedText).toEqual({ lines: 31 });
+    // A restored draft's chip has no text at hand.
+    expect(hook.result.current.pastedTextFile?.(hook.result.current.attachments[0]!.id)).toBe(
+      undefined,
+    );
     expect(storedFileAttachment("sent", stored).pastedText).toEqual({ lines: 31 });
     await hook.unmount();
   });

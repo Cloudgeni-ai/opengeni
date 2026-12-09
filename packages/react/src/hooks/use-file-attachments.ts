@@ -110,6 +110,11 @@ export type UseFileAttachmentsResult = {
   /** Remove one attachment; revokes its object-URL after retained users finish. */
   remove: (id: string) => void;
   /**
+   * The text of an attachment made from a long paste, while this page still
+   * holds it, so the composer can put it back in the message as text.
+   */
+  pastedTextFile?: ((id: string) => File | undefined) | undefined;
+  /**
    * Remove only finalized files whose durable ids were accepted by a send.
    * Attachments added while that request was in flight remain queued for the
    * next message.
@@ -187,6 +192,9 @@ export function useFileAttachments(
   const appShots = useRef<Map<string, AppShotCapture>>(new Map());
   // A pasted text's line count, sent with its upload and stored with the file.
   const pastedTexts = useRef<Map<string, { lines: number }>>(new Map());
+  // The person's own pasted text, kept after upload so the composer can put it
+  // back in the box. Never used to upload or retry.
+  const pastedTextFiles = useRef<Map<string, File>>(new Map());
   // Object URLs must be owned synchronously: React may discard an attachment
   // state update when its component unmounts in the same batch that minted the
   // preview. The registry remains available to cleanup even before a render.
@@ -252,6 +260,7 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pastedTextFiles.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [client, revokeAllPreviews, workspaceId]);
@@ -260,10 +269,18 @@ export function useFileAttachments(
     () => () => {
       scopeGeneration.current += 1;
       sources.current.clear();
+      pastedTextFiles.current.clear();
       revokeAllPreviews();
     },
     [revokeAllPreviews],
   );
+  // A sent or removed chip's pasted text goes with it.
+  useEffect(() => {
+    const live = new Set(attachments.map((attachment) => attachment.id));
+    for (const id of pastedTextFiles.current.keys()) {
+      if (!live.has(id)) pastedTextFiles.current.delete(id);
+    }
+  }, [attachments]);
 
   // Run (or re-run) the upload for one already-tracked attachment id. Sets it
   // back to `uploading`, then resolves to `ready` (with the asset) or `failed`
@@ -334,7 +351,10 @@ export function useFileAttachments(
       for (const file of files) {
         const id = createAttachmentId();
         sources.current.set(id, file);
-        if (addOptions?.pastedText) pastedTexts.current.set(id, addOptions.pastedText);
+        if (addOptions?.pastedText) {
+          pastedTexts.current.set(id, addOptions.pastedText);
+          pastedTextFiles.current.set(id, file);
+        }
         const previewUrl = isImage(file) ? URL.createObjectURL(file) : undefined;
         if (previewUrl) previewUrls.current.set(id, previewUrl);
         setAttachments((current) => [
@@ -514,6 +534,7 @@ export function useFileAttachments(
       sources.current.delete(id);
       appShots.current.delete(id);
       pastedTexts.current.delete(id);
+      pastedTextFiles.current.delete(id);
       revokePreview(id);
       setAttachments((current) => current.filter((attachment) => attachment.id !== id));
     },
@@ -538,9 +559,12 @@ export function useFileAttachments(
     sources.current.clear();
     appShots.current.clear();
     pastedTexts.current.clear();
+    pastedTextFiles.current.clear();
     revokeAllPreviews();
     setAttachments([]);
   }, [revokeAllPreviews]);
+
+  const pastedTextFile = useCallback((id: string) => pastedTextFiles.current.get(id), []);
 
   return {
     attachments,
@@ -562,5 +586,6 @@ export function useFileAttachments(
     remove,
     removeReadyFiles,
     clear,
+    pastedTextFile,
   };
 }

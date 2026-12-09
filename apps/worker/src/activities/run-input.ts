@@ -282,11 +282,31 @@ export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /**
  * A text the person pasted into the composer (sent as a "Pasted text" file) is
  * shown to the model in full inside their message, as the same text typed into
- * the box would be. The bound is the longest message the box can send as text
- * (the API's request ceiling), so no paste that would have reached the model
- * as text reaches it as a file instead. Only a larger file stays a file.
+ * the box would be, as long as it can fit in the model's context window: about
+ * four bytes a token, never more than the longest message the box can send as
+ * text (the API's request ceiling). A paste that could not fit stays a file the
+ * agent reads with its tools, where typed text that long would fail the turn.
+ * The pastes of a conversation share this budget, oldest first, so a later
+ * paste never changes how an earlier one renders.
  */
 export const MAX_INLINE_PASTED_TEXT_BYTES = API_MAX_REQUEST_BODY_BYTES;
+const PASTED_TEXT_BYTES_PER_CONTEXT_TOKEN = 4;
+// Used only when neither the model nor the run settings name a context window.
+const FALLBACK_CONTEXT_WINDOW_TOKENS = 1_000_000;
+
+/** How many bytes of pasted text a turn on a model with this context window shows in full. */
+export function pastedTextBudgetBytes(contextWindowTokens: number | undefined): number {
+  const tokens =
+    contextWindowTokens !== undefined &&
+    Number.isFinite(contextWindowTokens) &&
+    contextWindowTokens > 0
+      ? contextWindowTokens
+      : FALLBACK_CONTEXT_WINDOW_TOKENS;
+  return Math.min(
+    MAX_INLINE_PASTED_TEXT_BYTES,
+    Math.floor(tokens * PASTED_TEXT_BYTES_PER_CONTEXT_TOKEN),
+  );
+}
 
 export class RetainedAttachmentTransportLimitError extends Error {
   constructor() {
@@ -338,6 +358,8 @@ export type ModelHistoryMaterializer = (
 export type ModelAttachmentInputPolicy = {
   supportsImageInput: boolean;
   inputFileMediaTypes: readonly string[];
+  /** Bytes of pasted text shown in full this turn; {@link pastedTextBudgetBytes} of the model. */
+  pastedTextBudgetBytes?: number;
 };
 
 const MODEL_IMAGE_CONTENT_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -577,7 +599,6 @@ function inlinesPastedText(file: FileAsset): boolean {
     file.pastedText !== undefined &&
     normalized.startsWith("text/") &&
     file.status === "ready" &&
-    file.sizeBytes <= MAX_INLINE_PASTED_TEXT_BYTES &&
     /^[a-f0-9]{64}$/i.test(file.sha256?.trim() ?? "")
   );
 }
@@ -621,6 +642,15 @@ function pastedTextForModel(ref: FileResourceRef, text: string): string {
     `[Pasted text: fileId=${ref.fileId}; mountDirectory=${resourceMountPath(ref)}. ` +
     `The person pasted this text into their message; it follows in full.]\n` +
     `${text}\n[End of pasted text]`
+  );
+}
+
+function pastedTextTooLongReceiptText(ref: FileResourceRef): string {
+  return (
+    `[Pasted text: fileId=${ref.fileId}; mountDirectory=${resourceMountPath(ref)}. ` +
+    `The person pasted this text into their message; it is too long to show here in full. ` +
+    `Read the file there, or call files__files_get_download_url with this fileId and ` +
+    `download it with the shell.]`
   );
 }
 
@@ -738,6 +768,7 @@ export function createModelHistoryAttachmentProjector(
   const boundedById = new Map<string, BoundedAttachmentImage>();
   // Each pasted text is read once per turn; null keeps its file reference.
   const pastedTextById = new Map<string, string | null>();
+  const pastedBudget = policy.pastedTextBudgetBytes ?? pastedTextBudgetBytes(undefined);
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -780,6 +811,23 @@ export function createModelHistoryAttachmentProjector(
     const isModelImage = (file: FileAsset, item?: Record<string, unknown>): boolean =>
       modelAttachmentDescriptor(file.contentType)?.kind === "image" ||
       (heifFileIds.has(file.id) && (item === undefined || convertsHeifAttachments(item)));
+
+    // Pasted texts share the model's budget, oldest first; one that doesn't
+    // fit stays a file. The split depends only on the ordered history, so an
+    // earlier paste renders the same on every later turn.
+    const pastedTooLong = new Set<string>();
+    const pastedToShow: FileAsset[] = [];
+    let pastedBytes = 0;
+    for (const id of orderedFileIds) {
+      const file = fileById.get(id);
+      if (!file || !inlinesPastedText(file)) continue;
+      if (pastedBytes + file.sizeBytes > pastedBudget) {
+        pastedTooLong.add(file.id);
+        continue;
+      }
+      pastedBytes += file.sizeBytes;
+      pastedToShow.push(file);
+    }
 
     if (readFileBytes) {
       const admitted = new Map(retainedByteSizes);
@@ -849,12 +897,7 @@ export function createModelHistoryAttachmentProjector(
       for (const attachment of content) contentById.set(attachment.fileId, attachment);
       // A pasted text reaches every model as text in its message, like typed
       // text, whatever the model's image or file support.
-      const pasted = orderedFileIds
-        .map((id) => fileById.get(id))
-        .filter(
-          (file): file is FileAsset =>
-            file !== undefined && !pastedTextById.has(file.id) && inlinesPastedText(file),
-        );
+      const pasted = pastedToShow.filter((file) => !pastedTextById.has(file.id));
       const pastedTexts = await Promise.all(
         pasted.map(async (file) => await readPastedText(file, readFileBytes)),
       );
@@ -906,9 +949,15 @@ export function createModelHistoryAttachmentProjector(
         const appShot = currentFile?.appShot
           ? [{ type: "input_text", text: renderAppShotForModel(ref.fileId, currentFile.appShot) }]
           : [];
-        const pastedText = currentFile ? pastedTextById.get(ref.fileId) : undefined;
+        const pastedText =
+          currentFile && !pastedTooLong.has(ref.fileId)
+            ? pastedTextById.get(ref.fileId)
+            : undefined;
         if (typeof pastedText === "string") {
           return [{ type: "input_text", text: pastedTextForModel(ref, pastedText) }, ...appShot];
+        }
+        if (currentFile && pastedTooLong.has(ref.fileId)) {
+          return [{ type: "input_text", text: pastedTextTooLongReceiptText(ref) }, ...appShot];
         }
         if (
           !attachment ||
