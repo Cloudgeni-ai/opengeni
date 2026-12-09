@@ -492,12 +492,17 @@ local user" in `docs/connected-machines.md`.
 
 A new sandbox starts with the disk above. When its agent's heartbeat
 reports less than 2 GiB free on the workspace file system, the API asks
-compute to make that sandbox's disk 8 GiB longer
+compute for a disk 8 GiB longer than that file system
 (`POST /v1/sandboxes/{id}/grow-disk`, compute ADR 49), up to
-`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`. The sandbox's host books and
-lengthens the disk where it runs and the guest grows its file system
-live; nothing is moved or restarted. The ask never delays heartbeat
-ingestion. Each sandbox is asked at most once at a time, then left alone
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`. ext4 reports a few percent less
+than its disk, so the first step adds a little under 8 GiB of disk; the
+API remembers the length compute gave and adds 8 GiB to it after that.
+The sandbox's host books and lengthens the disk where it runs and the
+guest grows its file system live; nothing is moved or restarted. The ask
+never delays heartbeat ingestion. Heartbeats are spread across API
+replicas, and each replica keeps its own waits and remembered lengths
+(asks are idempotent, so replicas asking alike only repeat each other): a
+replica asks for a sandbox at most once at a time, then leaves it alone
 for 1 minute after a growth, 15 seconds after `busy`, 5 minutes after
 `no_capacity` or `unavailable`, 2 minutes while its file system has not
 yet grown to the length compute gave it (`unchanged`), and 30 minutes at

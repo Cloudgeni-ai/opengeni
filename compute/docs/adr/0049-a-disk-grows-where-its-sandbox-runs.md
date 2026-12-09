@@ -55,14 +55,17 @@ resize event.
   is a no-op the second time.
 - **Opengeni asks when its agent says the disk is short.** Its agent's
   heartbeat reports the workspace file system's size and use about every
-  5 s. With under 2 GiB free, Opengeni asks for the disk 8 GiB longer,
-  up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32 GiB by default; 0
-  turns it off). Each sandbox is asked at most once at a time and is
-  left alone for a while after each answer. A file system reports a
-  little less than its disk (ext4 keeps about 3%), so Opengeni remembers
-  the length compute gave: the next step starts from it, and a sandbox
-  at the cap, or whose file system has not grown to it yet, is not asked
-  again. The default disk of a new sandbox does not change.
+  5 s. With under 2 GiB free, Opengeni asks for a disk 8 GiB longer
+  than that file system, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`
+  (32 GiB by default; 0 turns it off). Each API replica asks for a
+  sandbox at most once at a time and leaves it alone for a while after
+  each answer; replicas do not share these waits, and the ask is
+  idempotent, so several replicas asking only repeat it. A file system
+  reports a little less than its disk (ext4 keeps about 3%), so the
+  first step adds a little under 8 GiB of disk, and each replica
+  remembers the length compute gave: the next step starts from it, and
+  a sandbox at the cap, or whose file system has not grown to it yet, is
+  not asked again. The default disk of a new sandbox does not change.
 
 ## Consequences
 

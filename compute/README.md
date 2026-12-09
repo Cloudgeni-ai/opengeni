@@ -372,7 +372,7 @@ and lengthen the disk and tell its VMM, and the guest grows its file
 system as it runs, with nothing handed off. A host that cannot now
 answers `busy` or `no_capacity`, and one from before this `unavailable`;
 the caller asks again later. Opengeni asks for this when its agent
-reports less than 2 GiB free, 8 GiB at a time, up to
+reports less than 2 GiB free, about 8 GiB at a time, up to
 `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32 GiB by default).
 
 A team may also save a sandbox as a template

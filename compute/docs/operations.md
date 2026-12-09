@@ -803,7 +803,7 @@ to hosts that offer them; other pools' teams reach none.
   or caches waits for that within the request; one whose disk cannot
   take the length answers `503 no_capacity`, and a host from
   before this `503 unavailable`; nothing moves, and asking again later is
-  safe. Opengeni asks for 8 GiB more whenever a sandbox's agent reports
+  safe. Opengeni asks for about 8 GiB more whenever a sandbox's agent reports
   under 2 GiB free, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32768
   MiB by default; `0` turns it off). Grown disks show in
   `opengeni_compute_disk_growth_total{outcome}` on the API and
