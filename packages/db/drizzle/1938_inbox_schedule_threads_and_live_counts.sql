@@ -22,11 +22,12 @@
 -- that repeats the title and message of a replaced note the person has not
 -- read alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
--- schedule. A push still waiting to be sent (or retried) for a thread is
--- dropped once a newer push for the same thread and phone exists, so a
--- retried older alert never replaces the newer one on the phone
--- (`claim_native_push_deliveries_v2`, 1107's body plus that check). The
--- replaced notes stay in their chats, and
+-- schedule, and its `threadOrder` (the time it was queued, under the thread
+-- lock). A thread's push still waiting to be sent (or retried) is dropped
+-- once a later one for the same phone exists, and only one of a thread's
+-- pushes to a phone is sent at a time, so an older alert never replaces the
+-- newer one on the phone (`claim_native_push_deliveries_v2`). The replaced
+-- notes stay in their chats, and
 -- `list_inbox_items_v3` lists them on the current note as a `{thread}`
 -- element of its choices (the 1113 pattern: same signature and grants;
 -- older readers keep only `{id, label}` choices).
@@ -695,7 +696,11 @@ BEGIN
             'urgency', NEW.payload ->> 'urgency',
             'sequence', CASE WHEN v_target = v_recipient OR coalesce(v_shared, false)
               THEN NEW.sequence END,
-            'collapseKey', v_thread)),
+            'collapseKey', v_thread,
+            -- Taken under the thread lock, so it follows the order the
+            -- thread's notes opened in (a transaction's start time may not).
+            'threadOrder', CASE WHEN v_thread IS NOT NULL
+              THEN extract(epoch FROM clock_timestamp()) END)),
           v_target,
           -- Another member's private session would not open for them.
           v_target = v_recipient OR coalesce(v_shared, false));
@@ -779,11 +784,19 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
   LIMIT 500
 $list$;
 
--- 1107's claim, except that a thread's push due to be sent is dropped
--- (failed, `superseded`) when a newer push for the same thread and phone was
--- queued after it: the phone shows one notification per thread, and an older
--- one sent late would replace the current one. Pushes queued in the same
--- transaction share `created_at`, so neither drops the other.
+-- 1107's claim, except for a thread's pushes (`collapseKey`): the phone
+-- shows one notification per thread, so an older one sent last would replace
+-- the current one.
+-- - A due push is dropped (failed, `superseded`) when a later push for the
+--   same thread and phone exists (by `threadOrder`), delivered or not.
+-- - It waits while another of the thread's pushes to that phone is being
+--   sent (claimed and unsettled), and is decided again a second later, so
+--   waiting pushes don't take the batch's places.
+-- - One claimer decides a thread's pushes to a phone at a time (a
+--   transaction advisory lock; another claimer leaves them for its next
+--   pass), and decides after taking it, with a fresh snapshot, so it sees
+--   any claim committed before.
+-- Every other push is claimed as in 1107.
 CREATE OR REPLACE FUNCTION opengeni_private.claim_native_push_deliveries_v2(
   p_claim_id uuid, p_limit integer, p_claim_seconds integer
 ) RETURNS TABLE (
@@ -791,40 +804,72 @@ CREATE OR REPLACE FUNCTION opengeni_private.claim_native_push_deliveries_v2(
   payload jsonb, attempts integer
 )
 LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT AS $claim$
+DECLARE
+  v_picked uuid[];
 BEGIN
   IF p_claim_id IS NULL THEN
     RAISE EXCEPTION 'native push claim id is required' USING ERRCODE = '22023';
   END IF;
-  RETURN QUERY
-  WITH picked AS (
-    SELECT delivery.id,
-      delivery.payload->>'collapseKey' IS NOT NULL AND EXISTS (
-        SELECT 1 FROM opengeni_private.native_push_deliveries newer
-        WHERE newer.auth_session_id = delivery.auth_session_id
-          AND newer.payload->>'collapseKey' = delivery.payload->>'collapseKey'
-          AND newer.failed_at IS NULL
-          AND newer.created_at > delivery.created_at
-      ) AS superseded
+  SELECT coalesce(array_agg(picked.id), '{}') INTO v_picked FROM (
+    SELECT delivery.id
     FROM opengeni_private.native_push_deliveries delivery
     WHERE delivery.delivered_at IS NULL AND delivery.failed_at IS NULL
       AND delivery.next_attempt_at <= now()
       AND (delivery.claimed_until IS NULL OR delivery.claimed_until < now())
     ORDER BY delivery.next_attempt_at, delivery.created_at
     LIMIT greatest(1, least(p_limit, 100))
-    FOR UPDATE OF delivery SKIP LOCKED
+    FOR UPDATE SKIP LOCKED
+  ) picked;
+  -- A thread's pushes to a phone that another claimer is deciding wait.
+  SELECT coalesce(array_agg(delivery.id), '{}') INTO v_picked
+  FROM opengeni_private.native_push_deliveries delivery
+  WHERE delivery.id = ANY (v_picked)
+    AND CASE WHEN delivery.payload->>'collapseKey' IS NULL THEN true
+      ELSE pg_try_advisory_xact_lock(hashtextextended(
+        'native-push-thread:' || delivery.auth_session_id || ':'
+          || (delivery.payload->>'collapseKey'), 0)) END;
+  RETURN QUERY
+  WITH picked AS (
+    SELECT delivery.id,
+      CASE WHEN delivery.payload->>'collapseKey' IS NULL THEN 'claim'
+        WHEN EXISTS (
+          SELECT 1 FROM opengeni_private.native_push_deliveries newer
+          WHERE newer.auth_session_id = delivery.auth_session_id
+            AND newer.payload->>'collapseKey' = delivery.payload->>'collapseKey'
+            AND newer.failed_at IS NULL
+            AND coalesce((newer.payload->>'threadOrder')::numeric,
+                extract(epoch FROM newer.created_at))
+              > coalesce((delivery.payload->>'threadOrder')::numeric,
+                extract(epoch FROM delivery.created_at))
+        ) THEN 'drop'
+        WHEN EXISTS (
+          SELECT 1 FROM opengeni_private.native_push_deliveries sending
+          WHERE sending.auth_session_id = delivery.auth_session_id
+            AND sending.payload->>'collapseKey' = delivery.payload->>'collapseKey'
+            AND sending.id <> delivery.id
+            AND sending.delivered_at IS NULL AND sending.failed_at IS NULL
+            AND sending.claimed_until >= now()
+        ) THEN 'wait'
+        ELSE 'claim' END AS decision
+    FROM opengeni_private.native_push_deliveries delivery
+    WHERE delivery.id = ANY (v_picked)
   ), dropped AS (
     UPDATE opengeni_private.native_push_deliveries delivery SET
       failed_at = now(),
       last_error = 'superseded',
       claim_id = NULL,
       claimed_until = NULL
-    FROM picked WHERE delivery.id = picked.id AND picked.superseded
+    FROM picked WHERE delivery.id = picked.id AND picked.decision = 'drop'
+  ), waiting AS (
+    UPDATE opengeni_private.native_push_deliveries delivery SET
+      next_attempt_at = greatest(delivery.next_attempt_at, now() + interval '1 second')
+    FROM picked WHERE delivery.id = picked.id AND picked.decision = 'wait'
   ), claimed AS (
     UPDATE opengeni_private.native_push_deliveries delivery SET
       claim_id = p_claim_id,
       claimed_until = now() + make_interval(secs => greatest(5, least(p_claim_seconds, 600))),
       attempts = delivery.attempts + 1
-    FROM picked WHERE delivery.id = picked.id AND NOT picked.superseded
+    FROM picked WHERE delivery.id = picked.id AND picked.decision = 'claim'
     RETURNING delivery.id, delivery.auth_session_id, delivery.payload, delivery.attempts
   )
   SELECT claimed.id, device.platform, device.app_id, device.environment, device.token,

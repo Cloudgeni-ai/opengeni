@@ -635,6 +635,64 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
   });
 
+  test("a thread's push queued later is newer even when its transaction started first", async () => {
+    if (!client) return;
+    const owner = await person("push-order");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "r", title: "Deploys OK" });
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy failed: api" });
+    // B's transaction began before A's (it waited on a lock), so its row's
+    // `created_at` is the earlier one; the order it was queued in still wins.
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries
+      set created_at = created_at - interval '1 minute'
+      where auth_session_id = ${owner.authSessionId} and payload->>'title' = 'Deploy failed: api'`;
+    expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: api"]);
+  });
+
+  test("a thread's push waits while another is being sent to the same phone", async () => {
+    if (!client) return;
+    const owner = await person("push-in-flight");
+    const task = await schedule(owner, "new_session_per_run");
+    const thread = `schedule:${task.id}`;
+    const due = () => owned!.admin`
+      update opengeni_private.native_push_deliveries set next_attempt_at = now() - interval '1 second'
+      where auth_session_id = ${owner.authSessionId} and delivered_at is null and failed_at is null`;
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "r", title: "Deploys OK" });
+    // One replica claims A and is still sending it.
+    const a = await claimDue(owner);
+    expect(a.mine.map((push) => push.title)).toEqual(["Deploys OK"]);
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "r", title: "Deploy failed: api" });
+    // Another replica leaves B until A's send settles.
+    expect((await claimDue(owner)).mine).toEqual([]);
+    // A fails for now: B goes, and A's retry is then dropped.
+    await settle(a.claimId, a.mine[0]!.id, "retry");
+    await due();
+    expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: api"]);
+    // A claimer deciding this thread's pushes to the phone holds them from others.
+    const third = await run(owner, task.id, "c");
+    await note(owner, third.chat.id, third.turnId, { key: "r", title: "Deploy fixed" });
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries set claimed_until = null, claim_id = null,
+        delivered_at = now()
+      where auth_session_id = ${owner.authSessionId} and payload->>'title' = 'Deploy failed: api'`;
+    const deciding = await owned!.admin.reserve();
+    try {
+      await deciding`begin`;
+      await deciding`select pg_advisory_xact_lock(hashtextextended(${`native-push-thread:${owner.authSessionId}:${thread}`}, 0))`;
+      expect((await claimDue(owner)).mine).toEqual([]);
+      await deciding`rollback`;
+    } finally {
+      deciding.release();
+    }
+    await due();
+    expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy fixed"]);
+  });
+
   test("a person's follow-up in yesterday's run chat leaves today's note alone", async () => {
     if (!client) return;
     const owner = await person("follow-up");
