@@ -605,6 +605,25 @@ opengeni.ai/nats-least-privilege: "true"
 {{- end -}}
 
 {{/*
+"true" when a live client Deployment's pod template annotations prove its pods
+run NATS least privilege with the keys it needs, so it never steps back.
+This chart stamps nats-least-privilege only beside nats-control-keys, once
+those keys exist. Charts before nats-control-keys stamped it without looking
+at the keys, and checked them only for the chart's own NATS, where the render
+failed without them. On NATS a deployment runs itself, such pods may have run
+without the control signing key, and so never signed. Their annotation proves
+nothing until a render of this chart rewrites it.
+Pass (dict "root" $ "annotations" <pod template annotations>).
+*/}}
+{{- define "opengeni.natsLeastPrivilegeAnnotated" -}}
+{{- $annotations := .annotations | default dict -}}
+{{- $values := .root.Values -}}
+{{- if eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- if or (eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true") (and $values.nats.enabled $values.nats.authCallout.enabled) -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 A nats-server publish or subscribe permission from a subject list. An empty
 list denies everything: nats-server reads an empty allow list as no limit.
 */}}
@@ -675,7 +694,7 @@ running beside this one: a fresh install, or an upgrade where every live NATS
 client Deployment carries the component-users and control-keys annotations
 and has finished rolling out, with no pod of an older template left
 (terminating ones included), or a Deployment was already rendered in this
-state (nats-least-privilege), so it never turns back off. Every such API pod
+state (opengeni.natsLeastPrivilegeAnnotated), so it never turns back off. Every such API pod
 opens sealed auth-callout requests, every API and worker pod signs control
 requests, and no pod signs in with the shared login, so turning xkey and
 signature enforcement on and dropping the shared login are safe.
@@ -697,7 +716,7 @@ Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 {{- $updated := int ($status.updatedReplicas | default 0) -}}
 {{- $unavailable := int ($status.unavailableReplicas | default 0) -}}
 {{- $rolledOut := not (or (lt $observed $generation) (ne $updated $pods) (gt $unavailable 0)) -}}
-{{- $on := eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- $on := eq (include "opengeni.natsLeastPrivilegeAnnotated" (dict "root" $ "annotations" $annotations)) "true" -}}
 {{- $users := eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true" -}}
 {{- $keys := eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true" -}}
 {{- if $on -}}
@@ -882,7 +901,7 @@ NOTES.txt names the missing keys.
 {{- if eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true" -}}
 {{- $usersLive = true -}}
 {{- end -}}
-{{- if eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- if eq (include "opengeni.natsLeastPrivilegeAnnotated" (dict "root" $ "annotations" $annotations)) "true" -}}
 {{- $onLive = true -}}
 {{- end -}}
 {{- end -}}

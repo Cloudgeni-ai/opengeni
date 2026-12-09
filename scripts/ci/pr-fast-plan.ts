@@ -255,6 +255,20 @@ export const PR_INVENTORY_TESTS: readonly { test: string; areas: readonly string
     test: "packages/sdk/test/browser-client-surface.test.ts",
     areas: ["packages/sdk/src/", "packages/react/src/", "apps/web/src/"],
   },
+  // Walks the native app's import graph across packages: one root import of
+  // @opengeni/contracts anywhere on it loads every contract schema on device.
+  {
+    test: "packages/react-native/test/contracts-root-boundary.test.ts",
+    areas: [
+      "packages/contracts/src/",
+      "packages/contracts/package.json",
+      "packages/connect/src/",
+      "packages/sdk/src/",
+      "packages/react/src/",
+      "packages/react-native/src/",
+      "apps/mobile/",
+    ],
+  },
   {
     test: "scripts/workflow-execution-graph.test.ts",
     areas: [".github/", "scripts/workflow-execution-graph"],

@@ -82,7 +82,10 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
   }
 
   async function lockRequestSource(tx: Database, accountId: string, connectionId: string) {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(
+    // Shared, as the admission guard takes it: a request orders itself against
+    // disconnect and credential refresh (they hold the key exclusively), not
+    // against the connection's other requests and leases.
+    await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended(
     ${`subscription-refresh:${connectionId}`}, 0))`);
     const [source] = await rawRows<{ status: string; disconnected_at: Date | null }>(
       tx,

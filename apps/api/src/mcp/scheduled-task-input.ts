@@ -10,7 +10,7 @@ import {
   UpdateScheduledTaskRequest,
 } from "@opengeni/contracts";
 import { z } from "zod/v4";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 const SCHEDULE_TIME_ZONE_DESCRIPTION =
   "IANA time zone the schedule's clock times are in, for example Europe/Oslo. Omit it to use the time zone of the message that asked for the schedule (an edited schedule keeps its current zone); UTC when there is none.";

@@ -52,6 +52,7 @@ import {
   personalTargetIsWorkspacePolicy,
   savePersonalInstructionForAgent,
 } from "./personal-instructions-tool";
+import { markToolRefusal } from "./tool-refusal";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -186,9 +187,15 @@ export function registerKnowledgeEntryTools(
             },
           ],
         };
-        return error.code === "personal_instructions_off"
-          ? withLearningRefusalMeta(result, { destination: "instruction", reason: "learning_off" })
-          : result;
+        if (error.code === "personal_instructions_unavailable") return result;
+        return markToolRefusal(
+          error.code === "personal_instructions_off"
+            ? withLearningRefusalMeta(result, {
+                destination: "instruction",
+                reason: "learning_off",
+              })
+            : result,
+        );
       }
       if (
         error instanceof KnowledgeEntryIdTakenError ||
@@ -205,9 +212,11 @@ export function registerKnowledgeEntryTools(
           ],
         };
         // A refused Memory write tells the timeline it was not saved.
-        return error instanceof AgentMemoryReadOnlyError && error.code === "agent_memory_read_only"
-          ? withLearningRefusalMeta(result, { destination: "knowledge", reason: "not_permitted" })
-          : result;
+        return markToolRefusal(
+          error instanceof AgentMemoryReadOnlyError && error.code === "agent_memory_read_only"
+            ? withLearningRefusalMeta(result, { destination: "knowledge", reason: "not_permitted" })
+            : result,
+        );
       }
       const state = nestedPostgresSqlState(error);
       const refusalMessage =
@@ -247,7 +256,12 @@ export function registerKnowledgeEntryTools(
       // A definite authority refusal of a write also carries the content-free
       // refusal fact in `_meta`, which the model never sees, so the timeline
       // tells the person it was not saved.
-      return refusal ? withLearningRefusalMeta(result, refusal) : result;
+      if (refusal) return markToolRefusal(withLearningRefusalMeta(result, refusal));
+      // A reused operation ID or an invalid change is the caller's to fix; a
+      // serialization failure or an outage is not.
+      return state === "23505" || state === "22023" || state === "23514"
+        ? markToolRefusal(result)
+        : result;
     }
   }
   async function agentMemoryState(): Promise<AgentMemoryAccess | null> {

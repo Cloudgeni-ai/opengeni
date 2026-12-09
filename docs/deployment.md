@@ -5397,7 +5397,11 @@ and credential renewal and refuse unsigned requests.
    The chart sees that every client pod runs this release, drops the shared
    login, turns on `xkey` and tells agents
    to enforce signatures; machines pick up the key at their next credential
-   renewal or enrollment. Later upgrades stay in this state.
+   renewal or enrollment. Later upgrades stay in this state. Earlier chart
+   versions marked every release on NATS you run yourself as being in this
+   state without checking for the signing key, so those pods may never have
+   signed. Such a release upgrades even without the key, and once the key
+   exists it goes through steps 2 and 3 again.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
    runtime Secret.
 

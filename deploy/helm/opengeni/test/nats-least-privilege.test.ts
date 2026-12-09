@@ -476,6 +476,116 @@ describe("NATS least privilege rollout", () => {
     });
   });
 
+  // Charts before nats-control-keys marked every client nats-least-privilege
+  // without looking at the keys, and checked them only for the chart's own
+  // NATS. On NATS a deployment runs itself such pods may never have signed.
+  describe("an upgrade from a chart that marked least privilege without checking keys", () => {
+    const markedUnchecked = (rolledOut = true) =>
+      CLIENTS.map((name) => workload(name, { keys: false, enforced: true, rolledOut }));
+    const SIGNING_KEY = "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY";
+    const externalNats = [
+      "--set",
+      "nats.enabled=false",
+      "--set",
+      "config.OPENGENI_NATS_URL=nats://nats.example.com:4222",
+      "--set",
+      "selfhosted.enabled=true",
+      "--set",
+      "selfhosted.natsUrl=wss://nats.example.com",
+      "--set",
+      "selfhosted.controlSignatures=auto",
+      "--set",
+      "artifactOutboxDispatcher.enabled=true",
+      "--is-upgrade",
+    ];
+    const externalState = async (live: Live) => {
+      const { stdout, stderr, exitCode } = await helmTemplate(externalNats, live);
+      if (exitCode !== 0) throw new Error(`helm template failed: ${stderr}`);
+      const manifests = parseManifests<Manifest>(stdout);
+      const annotations = (name: string) =>
+        find(manifests, "Deployment", `t-opengeni-${name}`).spec!.template!.metadata!.annotations!;
+      return {
+        enforced:
+          find(manifests, "ConfigMap", "t-opengeni-config").data!
+            .OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED === "true",
+        keys: CLIENTS.map((name) => annotations(name)["opengeni.ai/nats-control-keys"] === "true"),
+        marked: CLIENTS.map(
+          (name) => annotations(name)["opengeni.ai/nats-least-privilege"] === "true",
+        ),
+      };
+    };
+    const NOT_SIGNING = {
+      enforced: false,
+      keys: [false, false, false, false],
+      marked: [false, false, false, false],
+    };
+    const RUNTIME = ["OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL", "OPENGENI_DATABASE_URL"];
+
+    test("on NATS you run yourself, upgrades without the signing key and keeps not signing", async () => {
+      for (const workloads of [markedUnchecked(), markedUnchecked(false)]) {
+        expect(await externalState({ secretKeys: RUNTIME, workloads })).toEqual(NOT_SIGNING);
+      }
+    });
+
+    test("on NATS you run yourself, enforces only after every pod holds the signing key", async () => {
+      const secretKeys = [...RUNTIME, SIGNING_KEY];
+      // The old pods may not sign: hand agents no verification key yet.
+      expect(await externalState({ secretKeys, workloads: markedUnchecked() })).toEqual({
+        enforced: false,
+        keys: [true, true, true, true],
+        marked: [false, false, false, false],
+      });
+      const signing = CLIENTS.map((name) => workload(name));
+      expect(await externalState({ secretKeys, workloads: signing })).toEqual({
+        enforced: true,
+        keys: [true, true, true, true],
+        marked: [true, true, true, true],
+      });
+    });
+
+    test("a release that enforced with the signing key never steps back", async () => {
+      const enforced = CLIENTS.map((name) => workload(name, { enforced: true, rolledOut: false }));
+      expect(
+        (await externalState({ secretKeys: [...RUNTIME, SIGNING_KEY], workloads: enforced }))
+          .enforced,
+      ).toBe(true);
+      const { exitCode, stderr } = await helmTemplate(externalNats, {
+        secretKeys: RUNTIME,
+        workloads: enforced,
+      });
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain(`has no ${SIGNING_KEY}`);
+      expect(stderr).toContain("already runs with NATS least privilege");
+    });
+
+    test("on the chart's NATS, which checked the keys, the mark still holds", async () => {
+      const existing = ["--set", "generatedSecrets.enabled=false", "--is-upgrade"];
+      const all = [
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY",
+        "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
+        "OPENGENI_NATS_API_PASSWORD",
+        "OPENGENI_NATS_WORKER_PASSWORD",
+        "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+        "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY",
+        SIGNING_KEY,
+      ];
+      // Mid-rollout too: xkey, enforcement and the dropped shared login stay.
+      expect(
+        natsState(await render(existing, { secretKeys: all, workloads: markedUnchecked(false) })),
+      ).toMatchObject(PHASE_TWO);
+      const { exitCode, stderr } = await helmTemplate([...selfHost, ...existing], {
+        secretKeys: all.filter((key) => key !== SIGNING_KEY),
+        workloads: markedUnchecked(),
+      });
+      expect(exitCode).not.toBe(0);
+      expect(stderr).toContain(`has no ${SIGNING_KEY}`);
+      expect(stderr).toContain("already runs with NATS least privilege");
+    });
+  });
+
   test("each pod holds only its own NATS secrets", async () => {
     const masked = (name: string) =>
       env(find(manifests, "Deployment", `t-opengeni-${name}`))

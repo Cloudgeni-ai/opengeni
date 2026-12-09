@@ -1,4 +1,4 @@
-import { resolveWorkspaceRecordingSettings } from "@opengeni/contracts";
+import { resolveWorkspaceRecordingSettings } from "@opengeni/contracts/recordings";
 import { useMeetingView, type MeetingAction } from "@opengeni/react-native/meetings";
 import { IconButton, useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { Stack, router, useLocalSearchParams } from "expo-router";

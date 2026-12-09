@@ -37,11 +37,17 @@ import { isVaultProviderError } from "@opengeni/vaults";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 import { vaultProviderRegistryFor } from "../routes/vault-providers";
+import { isRefusalHttpStatus, isVaultRefusalCode, markToolRefusal } from "./tool-refusal";
 
 type AttemptPrincipal = Extract<SecretPrincipal, { kind: "attempt" }>;
 
-function toolError(code: string, message: string, details?: Record<string, unknown>) {
-  return {
+function toolError(
+  code: string,
+  message: string,
+  details: Record<string, unknown> | undefined,
+  refusal: boolean,
+) {
+  const failure = {
     isError: true,
     content: [
       {
@@ -50,6 +56,7 @@ function toolError(code: string, message: string, details?: Record<string, unkno
       },
     ],
   };
+  return refusal ? markToolRefusal(failure) : failure;
 }
 
 /** Changing a profile level needs that level's settings permission too. */
@@ -105,14 +112,27 @@ export function registerSecretTools(
       return result(await fn(principal, vaults(attempt.initiatingHumanSubjectId)));
     } catch (error) {
       if (isVaultProviderError(error)) {
-        return toolError(vaultErrorCodeForProvider(error.code, "write"), error.message, {
-          ...(error.retryAfterMs
-            ? { retryAt: new Date(Date.now() + error.retryAfterMs).toISOString() }
-            : {}),
-        });
+        const code = vaultErrorCodeForProvider(error.code, "write");
+        return toolError(
+          code,
+          error.message,
+          {
+            ...(error.retryAfterMs
+              ? { retryAt: new Date(Date.now() + error.retryAfterMs).toISOString() }
+              : {}),
+          },
+          isVaultRefusalCode(code),
+        );
       }
       const vaultError = isVaultError(error) ? error : vaultErrorFromDatabase(error);
-      if (vaultError) return toolError(vaultError.code, vaultError.message, vaultError.details);
+      if (vaultError) {
+        return toolError(
+          vaultError.code,
+          vaultError.message,
+          vaultError.details,
+          isVaultRefusalCode(vaultError.code),
+        );
+      }
       throw error;
     }
   }
@@ -195,10 +215,15 @@ export function registerSecretTools(
       return result(await fn(attempt.callerSessionId));
     } catch (error) {
       if (isCredentialProfileError(error)) {
-        return toolError(error.code, error.message, error.details);
+        return toolError(
+          error.code,
+          error.message,
+          error.details,
+          isRefusalHttpStatus(error.status),
+        );
       }
       if (error instanceof ProfilePermissionError) {
-        return toolError("permission_denied", error.message);
+        return toolError("permission_denied", error.message, undefined, false);
       }
       throw error;
     }
