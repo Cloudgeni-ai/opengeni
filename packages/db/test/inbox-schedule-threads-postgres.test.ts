@@ -633,6 +633,23 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
       await note(owner, next.chat.id, next.turnId, { key: "r", title });
     }
     expect((await claimDue(owner)).mine.map((push) => push.title)).toEqual(["Deploy failed: web"]);
+    // A retry waiting while the newer push fails for good stays dropped: the
+    // inbox shows the newer note.
+    const e = await run(owner, task.id, "e");
+    await note(owner, e.chat.id, e.turnId, { key: "r", title: "Deploys OK again" });
+    const retried = await claimDue(owner);
+    expect(retried.mine.map((push) => push.title)).toEqual(["Deploys OK again"]);
+    await settle(retried.claimId, retried.mine[0]!.id, "retry");
+    const f = await run(owner, task.id, "f");
+    await note(owner, f.chat.id, f.turnId, { key: "r", title: "Deploy failed: db" });
+    const failing = await claimDue(owner);
+    expect(failing.mine.map((push) => push.title)).toEqual(["Deploy failed: db"]);
+    await owned!.admin`select opengeni_private.settle_native_push_delivery_v1(
+      ${failing.claimId}::uuid, ${failing.mine[0]!.id}::uuid, 'failed', '400 bad request', 30)`;
+    await owned!.admin`
+      update opengeni_private.native_push_deliveries set next_attempt_at = now() - interval '1 second'
+      where id = ${retried.mine[0]!.id}`;
+    expect((await claimDue(owner)).mine).toEqual([]);
   });
 
   test("a thread's push queued later is newer, whatever its transaction start or the clock says", async () => {

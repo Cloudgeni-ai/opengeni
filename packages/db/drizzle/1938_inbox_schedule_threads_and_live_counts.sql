@@ -793,7 +793,10 @@ $list$;
 -- shows one notification per thread, so an older one sent last would replace
 -- the current one.
 -- - A due push is dropped (failed, `superseded`) when a later push for the
---   same thread and phone exists (by `threadOrder`), delivered or not.
+--   same thread and phone exists (by `threadOrder`), whether it was
+--   delivered, is pending or failed: the inbox shows the later note, so an
+--   older alert must never reach the phone after it. The orders compare as
+--   JSON numbers, so no stored value can make the claim fail.
 -- - It waits while another of the thread's pushes to that phone is being
 --   sent (claimed, its lease not expired; the dispatcher gives up on a send
 --   before its lease ends), and is decided again a second later, when a
@@ -850,9 +853,7 @@ BEGIN
           SELECT 1 FROM opengeni_private.native_push_deliveries newer
           WHERE newer.auth_session_id = delivery.auth_session_id
             AND newer.payload->>'collapseKey' = delivery.payload->>'collapseKey'
-            AND newer.failed_at IS NULL
-            AND (newer.payload->>'threadOrder')::bigint
-              > (delivery.payload->>'threadOrder')::bigint
+            AND newer.payload->'threadOrder' > delivery.payload->'threadOrder'
         ) THEN 'drop'
         WHEN EXISTS (
           SELECT 1 FROM opengeni_private.native_push_deliveries sending
