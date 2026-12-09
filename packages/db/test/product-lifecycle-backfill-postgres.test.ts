@@ -277,7 +277,7 @@ describe("product lifecycle fact backfill (real PostgreSQL)", () => {
     expect(writer?.present).toBe(false);
 
     // A runtime role cannot attach the owner's trigger functions to temporary
-    // tables named like real sources (1946), and with a stray EXECUTE grant
+    // tables named like real sources (1958), and with a stray EXECUTE grant
     // they refuse to run for its table, so either way it captures nothing.
     for (const name of ["capture_product_lifecycle_fact", "observe_credit_grant"]) {
       await expect(

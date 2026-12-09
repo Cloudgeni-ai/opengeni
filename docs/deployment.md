@@ -80,7 +80,7 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1946)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1958)
 
 All five migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
@@ -109,7 +109,7 @@ function there that the migration owner owns and that pins a path. After it,
 every owner routine that pins a path lists `pg_temp` last. It too logs
 `left alone` for a routine it skips.
 
-`1946_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
+`1958_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
 PUBLIC and the application roles on the trigger functions the migration owner
 owns in the data schema and the `opengeni_` schemas. Triggers fire without
 it. Readiness up to @opengeni/db 6.47.0 still requires the grant on some

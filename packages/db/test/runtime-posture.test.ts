@@ -3732,7 +3732,7 @@ describe("runtime database posture evaluator", () => {
   });
 
   test("requires no runtime EXECUTE on a private trigger function or the activity revision seed", () => {
-    // A trigger fires whatever the writing role holds (1946), and only the
+    // A trigger fires whatever the writing role holds (1958), and only the
     // activity revision trigger calls the seed, as the owner.
     const trigger = runtimePosture.RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE[0]!;
     const seed = "ensure_workspace_session_activity_revision(text, uuid, uuid)";

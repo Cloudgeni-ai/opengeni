@@ -19,7 +19,7 @@ import { RUNTIME_EXECUTABLE_OWNER_DEFINERS } from "./fixtures/runtime-executable
 // a trigger to any table it owns, such as its own temporary table. Firing a
 // trigger needs no EXECUTE at all. So a runtime role holding EXECUTE on an
 // owner SECURITY DEFINER trigger function could run it as the owner, over a
-// table, schema and rows it chose (1946_runtime_role_owner_trigger_execute).
+// table, schema and rows it chose (1958_runtime_role_owner_trigger_execute).
 // The guard: the runtime role and PUBLIC execute only the reviewed owner
 // definers in fixtures/runtime-executable-owner-routines.ts, and no owner
 // trigger function but the ones older readiness still requires, and every
@@ -30,13 +30,13 @@ import { RUNTIME_EXECUTABLE_OWNER_DEFINERS } from "./fixtures/runtime-executable
 
 const realTest = test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1");
 const MIGRATION = readFileSync(
-  resolve(import.meta.dir, "../drizzle/1946_runtime_role_owner_trigger_execute.sql"),
+  resolve(import.meta.dir, "../drizzle/1958_runtime_role_owner_trigger_execute.sql"),
   "utf8",
 );
 const sorted = (values: readonly string[]) => [...values].sort();
 const PENDING = RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map((name) => `opengeni_private.${name}`);
 
-test("1946 wraps with exactly the guard role provisioning and this test look for", () => {
+test("1958 wraps with exactly the guard role provisioning and this test look for", () => {
   // The migration's `guard` literal: E'…' plus continuation lines, one per line.
   const literal = MIGRATION.split("guard constant text :=")[1]!.split(";\n")[0]!;
   const decoded = [...literal.matchAll(/'((?:[^']|'')*)'/g)]
@@ -47,7 +47,7 @@ test("1946 wraps with exactly the guard role provisioning and this test look for
   expect(decoded).toBe(GUARD_PREFIX);
 });
 
-test("1946 keeps exactly the pending trigger grants role provisioning keeps", () => {
+test("1958 keeps exactly the pending trigger grants role provisioning keeps", () => {
   const kept = [
     ...MIGRATION.split("kept constant text[] := ARRAY[")[1]!
       .split("];")[0]!
@@ -359,7 +359,7 @@ for (const schema of ["og_data", "public"]) {
       120_000,
     );
 
-    realTest("rerunning 1946 changes nothing", async () => {
+    realTest("rerunning 1958 changes nothing", async () => {
       const state = () => database!.admin`
         select p.oid::int, md5(p.prosrc) as source, p.proacl::text as acl, p.proconfig::text as config
         from pg_proc p
