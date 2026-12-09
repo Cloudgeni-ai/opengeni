@@ -175,8 +175,8 @@ export async function sandboxEnvironmentForRun(
   // OFF-MANIFEST as clone-seed exec env vars so the clone hook writes stable token
   // files. The manifest carries only stable pointers (GIT_ASKPASS,
   // GIT_TERMINAL_PROMPT, OPENGENI_GIT_CREDENTIALS_DIR, and
-  // OPENGENI_GIT_TOKEN_FILE), so token VALUES never ride the manifest and the SDK's
-  // per-turn provided-session env delta stays empty even though tokens rotate.
+  // OPENGENI_GIT_TOKEN_FILE), so token VALUES never ride the manifest and the
+  // manifest environment stays the same even though tokens rotate.
   // Per-repository commit identity rides each binding to the clone hook, which
   // writes it into the repository's local Git config.
   // GitHub keeps the legacy `gitToken`/OPENGENI_GIT_TOKEN_FILE alias. The worker
@@ -207,8 +207,8 @@ export async function sandboxEnvironmentForRun(
   // the box those tokens would auth is never created. So skip the token mint entirely
   // and return the STABLE base env (no gitToken/gitTokens). Env-
   // parity holds: the SAME base object still feeds buildManifest + the SelfhostedSession
-  // manifest, so the SDK's per-turn provided-session env delta stays empty
-  // (validateNoEnvironmentDelta). The API-direct viewer attach path already drops the
+  // manifest, so the agent's manifest describes the machine (the SDK no longer
+  // refuses a run over an environment difference). The API-direct viewer attach path already drops the
   // token under this exact contract — proof a box runs fine without it.
   if (selections.length === 0 || options.skipGitHubToken) {
     return {

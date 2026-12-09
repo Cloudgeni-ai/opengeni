@@ -144,7 +144,7 @@ import { programmaticApproval, programmaticContinuationNote } from "../programma
 import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
-import { ownedTurnSandboxForAgent } from "./turn-sandbox-access";
+import { createProvidedSessionMoveTracker, ownedTurnSandboxForAgent } from "./turn-sandbox-access";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -200,6 +200,8 @@ import {
   PostCompactionContinuationEmptyError,
   shouldRecoverCompactionProviderFailure,
   classifyContextWindowOverflowError,
+  isProvidedSessionManifestRefusal,
+  ProvidedSandboxSessionChangedError,
 } from "./errors";
 import {
   pendingToolCallFromSdkEvent,
@@ -1045,6 +1047,9 @@ export async function runTurnStreamAttempt(
     // again, or every later request would be cut short at once.
     if (checkSteer && steerWatch?.signal().aborted) steerWatch.rearm();
   };
+  const providedSessionMoves = createProvidedSessionMoveTracker(
+    () => ownedTurnSandboxForAgent(sandboxState)?.session,
+  );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
   }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
@@ -1361,6 +1366,7 @@ export async function runTurnStreamAttempt(
         attempt.modelRequestStarted = true;
         // Consecutive snapshots of this run repeat nearly all their content.
         const modelContextContentCache = new ModelContextSnapshotContentCache();
+        providedSessionMoves.runStarting();
         return await runtime.runStream(agent, runInput!, eventing.modelRunSettings, {
           onCompactionHandover: (error) => {
             compactionHandover = error;
@@ -3428,6 +3434,16 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
+        // Only a refusal on a real backend other than the first one this
+        // attempt reached is a move. Any other refusal is the agent's own
+        // conflict with the box and fails the turn as before, so each recovery
+        // needs a new move and a fresh attempt never repeats it.
+        if (
+          isProvidedSessionManifestRefusal(attemptError) &&
+          providedSessionMoves.movedUnderAttempt()
+        ) {
+          throw new ProvidedSandboxSessionChangedError(attemptError);
+        }
         const requestSizeError = findAnthropicRequestSizeError(attemptError);
         const overflow = classifyContextWindowOverflowError(attemptError);
         const compactionNeeded = findCompactionNeededError(attemptError);
