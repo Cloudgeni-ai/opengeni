@@ -8,7 +8,9 @@ import type { InboxEntry } from "@opengeni/sdk";
 
 /**
  * How long ago, or until when a snoozed item stays hidden. `short` is the
- * row's "9m" beside the title, like Mail; screen readers hear "9 min ago".
+ * row's "9m" beside the title, like Mail, and a snoozed row's "08:00" or
+ * "Thu 08:00" (its section already says it's snoozed); screen readers hear
+ * "9 min ago" and "Until 08:00".
  */
 export function inboxRowWhen(
   t: OpenGeniText,
@@ -24,12 +26,12 @@ export function inboxRowWhen(
   }
   const until = new Date(item.snoozedUntil);
   const time = until.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
-  return until.toDateString() === new Date(now).toDateString()
+  const today = until.toDateString() === new Date(now).toDateString();
+  const weekday = until.toLocaleDateString(undefined, { weekday: "short" });
+  if (short) return today ? time : `${weekday} ${time}`;
+  return today
     ? t("native.timeline.inbox.untilTime", { time })
-    : t("native.timeline.inbox.untilLocaledatestringTime", {
-        localeDateString: until.toLocaleDateString(undefined, { weekday: "short" }),
-        time,
-      });
+    : t("native.timeline.inbox.untilLocaledatestringTime", { localeDateString: weekday, time });
 }
 
 /** Who sent it and where it comes from, under the title. Empty when nothing adds to the title. */

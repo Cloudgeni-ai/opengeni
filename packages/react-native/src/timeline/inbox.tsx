@@ -809,6 +809,8 @@ export function NativeInboxList({
                   {item.title}
                 </LabelText>
                 <LabelText
+                  // The time beside the title never crowds it out at large text sizes.
+                  maxFontSizeMultiplier={1.5}
                   style={{
                     ...fontStyle(theme),
                     flexShrink: 0,

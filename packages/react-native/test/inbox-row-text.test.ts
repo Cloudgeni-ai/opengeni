@@ -39,6 +39,18 @@ test("the row's time beside the title is short, like Mail", () => {
   expect(inboxRowWhen(t, item(), { now })).not.toBe("9m");
 });
 
+test("a snoozed row's time stays short beside the title; VoiceOver hears Until", () => {
+  const later = new Date(now + 2 * 3_600_000);
+  const snoozed = item({ snoozedUntil: later.toISOString() });
+  const time = later.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  expect(inboxRowWhen(t, snoozed, { short: true, now })).toBe(time);
+  expect(inboxRowWhen(t, snoozed, { now })).toBe(`Until ${time}`);
+  const nextWeek = new Date(now + 3 * 86_400_000);
+  const away = item({ snoozedUntil: nextWeek.toISOString() });
+  expect(inboxRowWhen(t, away, { short: true, now })).not.toContain("Until");
+  expect(inboxRowWhen(t, away, { now })).toContain("Until");
+});
+
 test("the meta line drops the type words the icon and section already show", () => {
   for (const kind of ["question", "reply", "approval"] as const) {
     const meta = inboxRowMeta(t, item({ kind }));

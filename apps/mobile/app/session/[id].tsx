@@ -461,6 +461,9 @@ function LiveSession(props: {
     () => (
       <AppThemeProvider>
         <SessionHeaderTitle
+          // iOS sizes a custom title view once: a new one when a call starts
+          // or ends takes the new width.
+          key={onCall ? "on-call" : "off-call"}
           title={title}
           status={paused ? "queued" : status}
           statusLabel={paused ? "Paused" : undefined}
