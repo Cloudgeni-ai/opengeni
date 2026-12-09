@@ -98,6 +98,17 @@ describe("the control worker's speaker models cache", () => {
     expect(limited.containers[0].resources.limits["ephemeral-storage"]).toBe("512Mi");
     expect(limited.containers[0].resources.requests["ephemeral-storage"]).toBeUndefined();
 
+    // The single-node profile partitions no resources: the cache adds none either.
+    const single = deployment(
+      await render(["-f", resolve(chart, "values.single-node.example.yaml")]),
+      "fixture-opengeni-worker-control",
+    );
+    expect(single.containers[0].resources).toBeUndefined();
+    expect(single.volumes).toContainEqual({
+      name: "speaker-models-cache",
+      emptyDir: { sizeLimit: "1Gi" },
+    });
+
     const off = deployment(
       await render(["--set", "worker.control.speakerModelsCache.enabled=false"]),
       "fixture-opengeni-worker-control",
