@@ -519,6 +519,10 @@ const LazySessionRouteAuxiliary = lazy(
   () => import("../components/session/session-tenancy-control"),
 );
 
+// The rail reads a chat's newest window ahead through this module, so it
+// loads with the page it warms (see session-open-prefetch).
+export { prefetchLatestSessionWindow } from "../../hooks/use-session-events";
+
 export function SessionRoute({
   workspaceId,
   sessionId,

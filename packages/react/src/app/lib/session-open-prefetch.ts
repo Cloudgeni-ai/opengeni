@@ -5,10 +5,13 @@ import type { EmbeddedSessionClientLike } from "../../client";
 import { prefetchSessionDetail } from "../../lib/session-detail-read";
 import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 
-type SessionEventsModule = typeof import("../../hooks/use-session-events");
+// The window read lives with the chat page's conversation hooks. It loads
+// through the chat page's own module, so reading ahead also warms the page and
+// adds no code split of its own.
+type SessionPageModule = typeof import("../routes/session");
 // Kept once loaded, so a press reads ahead synchronously, before its click
 // opens the chat (an import() resolves only after the click's render).
-let sessionEventsModule: SessionEventsModule | null = null;
+let sessionPageModule: SessionPageModule | null = null;
 
 /**
  * Opening a chat reads its detail and its newest conversation window before
@@ -28,14 +31,13 @@ export function prefetchSessionOpen(
 ): void {
   const options = { signal };
   prefetchSessionDetail(client, workspaceId, sessionId, options);
-  if (sessionEventsModule) {
-    sessionEventsModule.prefetchLatestSessionWindow(t, client, workspaceId, sessionId, options);
+  if (sessionPageModule) {
+    sessionPageModule.prefetchLatestSessionWindow(t, client, workspaceId, sessionId, options);
     return;
   }
-  // The conversation hooks load with the chat page; this also warms them.
-  void import("../../hooks/use-session-events")
+  void import("../routes/session")
     .then((module) => {
-      sessionEventsModule = module;
+      sessionPageModule = module;
       module.prefetchLatestSessionWindow(t, client, workspaceId, sessionId, options);
     })
     .catch(() => {});
