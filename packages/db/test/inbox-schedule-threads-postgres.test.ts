@@ -174,11 +174,14 @@ async function turn(
       insert into session_turns (id, account_id, workspace_id, session_id,
         trigger_event_id, temporal_workflow_id, status, source, position, prompt, model,
         reasoning_effort, latency_mode, sandbox_backend, initiating_human_subject_id,
-        scheduled_task_run_id, finished_at)
+        scheduled_task_run_id, initiator_kind, initiator_subject_id, initiator_context, finished_at)
       values (${turnId}, ${owner.scope.accountId}, ${owner.scope.workspaceId}, ${sessionId},
-        gen_random_uuid(), ${`thread-${turnId}`}, 'completed', ${taskId ? "schedule" : "user"},
+        gen_random_uuid(), ${`thread-${turnId}`}, 'completed', ${taskId ? "scheduled_task" : "user"},
         (select coalesce(max(position), 0) + 1 from session_turns where session_id = ${sessionId}),
-        'go', 'scripted-model', 'medium', 'standard', 'none', ${owner.subjectId}, ${runId}, now())`;
+        'go', 'scripted-model', 'medium', 'standard', 'none', ${owner.subjectId}, ${runId},
+        ${taskId ? "service" : "subject"}, ${taskId ? "scheduler" : owner.subjectId},
+        ${JSON.stringify(taskId ? { scheduledTaskId: taskId, scheduledTaskRunId: runId } : {})}::jsonb,
+        now())`;
   });
   return turnId;
 }
