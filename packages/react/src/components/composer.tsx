@@ -944,11 +944,12 @@ export function useChatComposerController({
       // A wall of pasted text (logs, an email, a document) becomes one chip, so
       // the person's own words stay readable and the box keeps its size. The
       // agent still reads it in full, inside the message. Only where the chip
-      // can be put back as text (`pastedTextFile`); other attachment adapters
-      // keep the native paste.
+      // can be put back as text (`pastedTextFile`) and the host allows it now
+      // (`pasteAsFile`); otherwise the native paste.
       const clipboard = event.clipboardData;
       if (
         attachments?.pastedTextFile &&
+        attachments.pasteAsFile !== false &&
         clipboard &&
         !event.defaultPrevented &&
         !clipboard.files?.length

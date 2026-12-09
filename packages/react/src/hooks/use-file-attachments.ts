@@ -131,6 +131,12 @@ export type UseFileAttachmentsResult = {
    */
   pastedTextFile?: ((id: string) => File | undefined) | undefined;
   /**
+   * `false` keeps a new long paste as text in the box instead of making it a
+   * file (for example while who can see the chat is unknown). Chips already
+   * made can still be put back as text through `pastedTextFile`.
+   */
+  pasteAsFile?: boolean | undefined;
+  /**
    * Remove only finalized files whose durable ids were accepted by a send.
    * Attachments added while that request was in flight remain queued for the
    * next message.
@@ -168,14 +174,15 @@ let fallbackAttachmentId = 0;
 /**
  * `files` for a composer, where a long paste becomes a file only when
  * `pasteChips` is true (who can see the chat is known). Otherwise the paste
- * goes into the box as text, as it always did.
+ * goes into the box as text, as it always did. A chip already made can still
+ * be put back as text either way, so a failed one is never stuck.
  */
 export function usePasteChips(
   files: UseFileAttachmentsResult,
   pasteChips: boolean,
 ): UseFileAttachmentsResult {
   return useMemo(
-    () => (pasteChips ? files : { ...files, pastedTextFile: undefined }),
+    () => (pasteChips ? files : { ...files, pasteAsFile: false }),
     [files, pasteChips],
   );
 }

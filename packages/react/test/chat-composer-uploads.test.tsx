@@ -850,6 +850,55 @@ describe("ChatComposer attachments", () => {
     expect(added).toEqual([]);
   });
 
+  test("while the host keeps pastes as text, a new long paste goes into the box and a kept chip still comes back", async () => {
+    const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
+    const added: File[][] = [];
+    const values: string[] = [];
+    const removed: string[] = [];
+    const container = await mount(
+      <ChatComposer
+        composer={makeComposer({ value: "Why? ", setValue: (next) => values.push(next) })}
+        attachments={makeAttachments({
+          // A paste kept from before, whose restarted upload failed.
+          attachments: [
+            {
+              id: "pasted-1",
+              name: "Pasted text.txt",
+              contentType: "text/plain",
+              sizeBytes: log.length,
+              status: "failed",
+              pastedText: { lines: 31 },
+            },
+          ],
+          addFiles: (files) => added.push([...files]),
+          remove: (id) => removed.push(id),
+          pastedTextFile: (id) =>
+            id === "pasted-1"
+              ? new File([log], "Pasted text.txt", { type: "text/plain" })
+              : undefined,
+          pasteAsFile: false,
+        })}
+      />,
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(removed).toEqual(["pasted-1"]);
+    expect(values.at(-1)).toBe(`Why? ${log}`);
+
+    const textarea = container.querySelector("textarea")!;
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", log);
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+    await act(async () => {
+      textarea.focus();
+      textarea.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(added).toEqual([]);
+  });
+
   describe("a Pasted text chip goes back into the box as text", () => {
     const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
     function pastedChip(status: FileAttachment["status"], lines = 31): FileAttachment {

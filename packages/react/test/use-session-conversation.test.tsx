@@ -170,12 +170,14 @@ test("a long paste stays text until the chat's visibility is known", async () =>
   try {
     await flush(30);
     // No chip yet: a private chat's paste must never become a workspace file.
-    expect(hook.result.current.files.pastedTextFile).toBeUndefined();
+    expect(hook.result.current.files.pasteAsFile).toBe(false);
+    // A chip already made can still go back into the box as text.
+    expect(typeof hook.result.current.files.pastedTextFile).toBe("function");
     await actRun(() =>
       loadDetail({ id: f.sessionId, status: "idle", tenancy: { visibility: "private" } } as never),
     );
     await flush(30);
-    expect(typeof hook.result.current.files.pastedTextFile).toBe("function");
+    expect(hook.result.current.files.pasteAsFile).not.toBe(false);
   } finally {
     await hook.unmount();
   }

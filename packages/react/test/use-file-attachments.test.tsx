@@ -63,8 +63,11 @@ describe("usePasteChips", () => {
       },
       { known: false },
     );
-    expect(hook.result.current.files.pastedTextFile).toBeDefined();
-    expect(hook.result.current.composer.pastedTextFile).toBeUndefined();
+    expect(hook.result.current.composer.pasteAsFile).toBe(false);
+    // A chip already made can always go back into the box as text.
+    expect(hook.result.current.composer.pastedTextFile).toBe(
+      hook.result.current.files.pastedTextFile,
+    );
     expect(hook.result.current.composer.addFiles).toBe(hook.result.current.files.addFiles);
 
     await hook.rerender({ known: true });
