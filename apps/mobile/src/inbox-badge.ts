@@ -17,10 +17,19 @@ export function notificationTapKey(tap: {
 /** What a delivered notification says about where it came from. */
 export type DeliveredNotification = {
   identifier: string;
-  /** When the phone got it (ms since the epoch, the device clock). */
+  /** When the phone got it, in ms since the epoch (see `deliveredAtMs`). */
   date: number;
   data: { sessionId?: string; subjectId?: string; rule?: string; thread?: string } | undefined;
 };
+
+/**
+ * A delivered notification's time in milliseconds. expo-notifications before
+ * 58.1.11 reports it in seconds on iOS and in milliseconds on Android, so a
+ * value too small for milliseconds (before 1973) is seconds.
+ */
+export function deliveredAtMs(date: number): number {
+  return date < 1e11 ? date * 1000 : date;
+}
 
 /**
  * The delivered notifications of the active account whose item is no longer

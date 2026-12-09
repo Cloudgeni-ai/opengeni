@@ -15,7 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
-import { closedNotifications, notificationTapKey } from "@/inbox-badge";
+import { closedNotifications, deliveredAtMs, notificationTapKey } from "@/inbox-badge";
 import type { SettingsSection } from "@/settings-model";
 import {
   useFullScreenRings,
@@ -194,7 +194,7 @@ export async function syncInboxBadge(
   const delivered = async () =>
     (await Notifications.getPresentedNotificationsAsync().catch(() => [])).map((notification) => ({
       identifier: notification.request.identifier,
-      date: notification.date,
+      date: deliveredAtMs(notification.date),
       data: notification.request.content.data as PushData | undefined,
     }));
   const closed = closedNotifications(

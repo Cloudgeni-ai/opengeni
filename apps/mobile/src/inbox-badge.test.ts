@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { InboxEntry } from "@opengeni/sdk";
-import { closedNotifications, notificationTapKey } from "./inbox-badge";
+import { closedNotifications, deliveredAtMs, notificationTapKey } from "./inbox-badge";
 
 const item = (sessionId: string, kind: InboxEntry["kind"]) =>
   ({ id: `${sessionId}:${kind}`, sessionId, kind }) as InboxEntry;
@@ -64,6 +64,19 @@ test("an alert that arrived after the inbox read was sent stays until a later re
   expect(closedNotifications(delivered, [], null, 2_000)).toEqual(["withdrawn"]);
   // A read sent after it arrived and still without its note clears it.
   expect(closedNotifications(delivered, [], null, 3_000)).toEqual(["schedule:t", "withdrawn"]);
+});
+
+test("a delivery time iOS reports in seconds compares as milliseconds", () => {
+  const readStartedAt = Date.parse("2026-12-09T09:00:00.000Z");
+  // Delivered one second after the read was sent, as iOS reports it.
+  const ios = deliveredAtMs(readStartedAt / 1000 + 1);
+  const android = deliveredAtMs(readStartedAt + 1000);
+  expect(ios).toBe(readStartedAt + 1000);
+  expect(android).toBe(readStartedAt + 1000);
+  const delivered = [
+    { identifier: "schedule:t", date: ios, data: { sessionId: "run-b", rule: "agent" } },
+  ];
+  expect(closedNotifications(delivered, [], null, readStartedAt)).toEqual([]);
 });
 
 test("a schedule's alert stays while a silent repeat holds its thread open", () => {
