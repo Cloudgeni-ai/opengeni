@@ -294,6 +294,13 @@ turn must never run twice and pg-boss has no fencing token (§6).
   interval). One idle control worker with its job lanes ran 2.4 statements
   and 65 WAL bytes per second (1.8 and 4 before); the difference is the
   monitor pass, which runs once per interval for the whole deployment.
+  A database outage or failover longer than a step's heartbeat timeout has
+  the same effect: pg-boss judges heartbeats by its own timestamps, so its
+  first monitor pass afterwards retries every heartbeating step whose
+  touches failed, while the first attempt may still run. As with a Temporal
+  heartbeat-timeout retry this is accepted: activities already tolerate a
+  retry next to a silent attempt, and the first attempt's settle is fenced
+  to the attempt it fetched.
 - **Wake dispatcher.** A dispatch request while a run is active queues one
   follow-up run (requests coalesce into a queued run), which may start while
   a stalled run is still active. Temporal overlaps too: a heartbeat-timeout
