@@ -81,6 +81,12 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   process?: OrchestratorProcess;
   /** Workspaces the startup read found listed: the engine starts at once for them. */
   listed?: readonly string[];
+  /**
+   * The startup read found the cutover marker: the engine starts at once,
+   * in place like any other start here, so it never writes the marker and
+   * stops again once the marker is cleared (§3 Rollback).
+   */
+  marker?: boolean;
   /** Where the engine runs, in log lines ("this process", "this API"). */
   where: string;
   observability?: OrchestratorObservability;
@@ -89,7 +95,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   started?(runtime: R): void;
   /** After the start and at each check while the engine runs. */
   whileActive?(): Promise<void>;
-  /** Before the engine stops again (listed workspaces only). */
+  /** Before the engine stops again. */
   beforeStop?(): Promise<void>;
   /** Mode `drain_disabled`: each owned-work check. */
   ownedWork?(owned: OrchestratorPostgresOwnedWork): void;
@@ -101,7 +107,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let closed = false;
   let consecutiveFailures = 0;
   let listed: ReadonlySet<string> = new Set(input.listed ?? []);
-  let markerSeen = false;
+  let markerSeen = input.marker === true;
   let checkedAtMs = performance.now();
   const warn = (message: string) => observability?.warn?.(message, { surface: SURFACE });
   const reportNotRunning = () =>
@@ -233,8 +239,8 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     reportNotRunning();
   };
   if (input.mode === "drain_disabled") await recheck();
-  else if (listed.size > 0) {
-    await activate("workspaces");
+  else if (markerSeen || listed.size > 0) {
+    await activate(markerSeen ? "marker" : "workspaces");
     reportNotRunning();
   }
   // One check at a time: a check slower than the interval (a slow database)

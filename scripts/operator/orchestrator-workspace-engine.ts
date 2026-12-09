@@ -157,7 +157,7 @@ async function clearMarker(db: Database, print: (line: string) => void): Promise
   const result = await clearOrchestratorCutoverMarker(db);
   if (result.cleared) {
     print(
-      "Cutover marker cleared. Processes with OPENGENI_ORCHESTRATOR_DRAIN=auto stop the Postgres engine at their next check (within 30 s) unless workspaces are listed; processes with DRAIN=true keep it until they run with DRAIN=auto.",
+      "Cutover marker cleared. Processes with OPENGENI_ORCHESTRATOR_DRAIN=auto stop the Postgres engine at their next check (within 30 s) unless workspaces are listed; processes with DRAIN=true keep it and write the marker again, so roll them out with DRAIN=auto.",
     );
     return;
   }

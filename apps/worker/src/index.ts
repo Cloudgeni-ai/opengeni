@@ -934,19 +934,22 @@ export async function createOpenGeniWorkerService(
             primaryFor: (workspaceId: string | null) => routingOrchestrator.primaryFor(workspaceId),
           }
         : undefined;
-    const postgresJobs = orchestratorEngines?.postgres
-      ? await (
-          await import("./orchestrator/jobs/worker-jobs")
-        ).openPostgresWorkerJobs({
-          settings,
-          engines: orchestratorEngines,
-          db: options.activityDependencies.db,
-          role: options.role,
-          observability,
-          notifications: orchestrator?.notifications,
-          ...(jobRouting ? { routing: jobRouting } : {}),
-        })
-      : undefined;
+    // A dormant runtime's engine (Temporal primary) opens them with it,
+    // below, also when it starts at once: they stop and start with it.
+    const postgresJobs =
+      orchestratorEngines?.postgres && !orchestrator?.worker.dormant
+        ? await (
+            await import("./orchestrator/jobs/worker-jobs")
+          ).openPostgresWorkerJobs({
+            settings,
+            engines: orchestratorEngines,
+            db: options.activityDependencies.db,
+            role: options.role,
+            observability,
+            notifications: orchestrator?.notifications,
+            ...(jobRouting ? { routing: jobRouting } : {}),
+          })
+        : undefined;
     if (postgresJobs) schedules.push(postgresJobs);
     const jobStarts = postgresJobs?.primary ? postgresJobs.starts : undefined;
     // Temporal primary with the Postgres engine running (now or once it starts

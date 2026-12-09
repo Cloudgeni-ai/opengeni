@@ -237,14 +237,16 @@ type OrchestratorWorkerRuntimeInput = {
 /**
  * The worker process's single entry point into the Postgres orchestrator.
  *
- * - The Postgres engine runs (OPENGENI_ORCHESTRATOR=postgres, DRAIN=true, or
- *   the cutover marker exists): the full runtime.
- * - Temporal primary with DRAIN=auto and no marker yet: a dormant runtime.
- *   Everything runs exactly as Temporal-only; the only extra work is one read
- *   of `orchestrator_cutover_marker` every 30 s. When the marker appears
- *   (another process ran the Postgres engine on this database), the Postgres
- *   engine starts in place: the peek fence, ownership routing of session
- *   signals, and the coordinator or turn runner.
+ * - The settings run the Postgres engine (OPENGENI_ORCHESTRATOR=postgres, or
+ *   DRAIN=true): the full runtime.
+ * - Temporal primary with DRAIN=auto: a dormant runtime. While there is no
+ *   marker and no listed workspace, everything runs exactly as
+ *   Temporal-only; the only extra work is one read every 30 s. When the
+ *   marker exists (another process ran the Postgres engine on this database)
+ *   or a workspace is listed, at startup or later, the Postgres engine starts
+ *   in place: the peek fence, ownership routing of session signals, and the
+ *   coordinator or turn runner. It stops again once neither holds and
+ *   Postgres owns nothing.
  * - Temporal primary with DRAIN=false: Temporal only, plus a check every
  *   30 s that Postgres owns no open work (an error and failing readiness
  *   while it does: that work would stall).
@@ -272,20 +274,15 @@ async function openOrchestratorWorkerRuntime(
     return await createDormantOrchestratorWorkerRuntime(input, engines, "drain_disabled");
   }
   // One statement, as the marker read was: registers, and reads the marker
-  // and the listed workspaces.
+  // and the listed workspaces. Either starts the engine at once, through the
+  // one in-place activation path of a running process: it never writes the
+  // marker and stops once the marker is cleared, no workspace is listed and
+  // Postgres owns nothing (§3 Rollback).
   const activation = await orchestratorEngineActivation(input.db, {
     process: input.process,
     warn: (message) => input.observability?.warn?.(message, { surface: "postgres_orchestrator" }),
   });
-  if (activation.marker) {
-    return await createActiveOrchestratorWorkerRuntime(input, { ...engines, postgres: true });
-  }
-  return await createDormantOrchestratorWorkerRuntime(
-    input,
-    engines,
-    "marker",
-    activation.workspaceIds,
-  );
+  return await createDormantOrchestratorWorkerRuntime(input, engines, "marker", activation);
 }
 
 async function createActiveOrchestratorWorkerRuntime(
@@ -766,7 +763,7 @@ async function createDormantOrchestratorWorkerRuntime(
   input: OrchestratorWorkerRuntimeInput,
   engines: OrchestratorEngines,
   mode: "marker" | "drain_disabled",
-  listed: readonly string[] = [],
+  found: { marker: boolean; workspaceIds: readonly string[] } = { marker: false, workspaceIds: [] },
 ): Promise<OrchestratorWorkerRuntime> {
   const { settings, observability } = input;
   let closed = false;
@@ -805,7 +802,8 @@ async function createDormantOrchestratorWorkerRuntime(
     mode,
     recheckMs: input.markerRecheckMs ?? ORCHESTRATOR_MARKER_RECHECK_MS,
     ...(input.process ? { process: input.process } : {}),
-    listed,
+    listed: found.workspaceIds,
+    marker: found.marker,
     where: "this process",
     ...(observability ? { observability } : {}),
     open: async (by) =>

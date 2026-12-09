@@ -9,7 +9,10 @@ import {
   createSession,
   type DbClient,
 } from "@opengeni/db";
-import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
+import {
+  clearOrchestratorCutoverMarker,
+  requestOrchestratorWorkspaceEngine,
+} from "@opengeni/orchestrator/operator";
 import { ORCHESTRATOR_JOB_QUEUES, OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import {
   advanceScheduledTaskFires,
@@ -342,6 +345,97 @@ suite("per-workspace engine selection", () => {
       target.shutdown();
       await running;
       await runtime!.close();
+    }
+  }, 120_000);
+
+  test("a default worker and API that start while the cutover marker exists run the Postgres engine without writing the marker, and stop it after marker clear", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(
+      `delete from ${SCHEMA}.orchestrator_cutover_marker;
+       delete from ${orchestratorJobsSchema(SCHEMA)}.job;
+       insert into ${SCHEMA}.orchestrator_cutover_marker (singleton) values (true)`,
+    );
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "temporal",
+      orchestratorDrain: "auto",
+      temporalHost: temporalAddress,
+      temporalTaskQueue: TASK_QUEUE,
+    });
+    const lines: string[] = [];
+    const log = {
+      info: (message: string) => void lines.push(`info ${message}`),
+      warn: (message: string) => void lines.push(`warn ${message}`),
+      error: (message: string) => void lines.push(`error ${message}`),
+    };
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "control",
+      settings,
+      db,
+      markerRecheckMs: 100,
+      observability: log,
+    });
+    let starts = 0;
+    let closes = 0;
+    runtime!.onActivated?.(async () => {
+      starts += 1;
+      return { close: async () => void (closes += 1) };
+    });
+    // Both Temporal connections are up: a transitional process records that
+    // the Temporal engine runs, which used to recreate the marker.
+    runtime!.worker.temporalWorkerConnected?.();
+    const target = runtime!.worker.runTarget({ activities: {} });
+    const running = target.run();
+    const noop = async () => undefined;
+    const api = await createOrchestratorApiWorkflowClient({
+      settings,
+      db,
+      temporal: async () =>
+        ({
+          client: {} as never,
+          documentIndexer: {} as never,
+          startScheduledTaskEventRun: noop,
+          startOrgAgentPublishMove: noop,
+          temporalSchedules: {
+            synchronizer: { sync: noop, remove: noop },
+            schedule: {} as never,
+            withDeadline: (_deadline, work) => work(),
+            upsert: noop,
+            remove: noop,
+          },
+          close: noop,
+        }) as ApiWorkflowClientBundle,
+      handoverSweepIntervalMs: 0,
+      recheckMs: 100,
+      logger: log,
+    });
+    try {
+      // Started at once from the startup read.
+      expect(runtime!.engines.postgres).toBe(true);
+      await runtime!.check();
+      expect(await clearOrchestratorCutoverMarker(operator!.db)).toEqual({ cleared: true });
+      // Each stops at its next check, and nothing writes the marker again.
+      await waitFor(() => !runtime!.engines.postgres, {
+        timeoutMs: 15_000,
+        describe: () => lines.join("\n"),
+      });
+      // Its job lanes started and stopped with it.
+      expect([starts, closes]).toEqual([1, 1]);
+      await waitFor(() => lines.some((line) => line.includes("stopping it in this API")), {
+        timeoutMs: 15_000,
+        describe: () => lines.join("\n"),
+      });
+      await Bun.sleep(1_000);
+      expect(await markerRows()).toBe(0);
+      expect(runtime!.engines.postgres).toBe(false);
+      expect(lines.filter((line) => line.startsWith("error"))).toEqual([]);
+    } finally {
+      target.shutdown();
+      await running;
+      await api.close();
+      await runtime!.close();
+      await shared!.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
     }
   }, 120_000);
 

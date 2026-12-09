@@ -49,11 +49,13 @@ target.
   reads, pollers, LISTEN connection, pg-boss or extra Temporal connection. A
   missing table reads as "no". When the marker appears (for example an
   API with `OPENGENI_ORCHESTRATOR=postgres` wrote it), the process starts the
-  Postgres engine in place for good: the Temporal peek fence, ownership
+  Postgres engine in place: the Temporal peek fence, ownership
   routing of signals, the coordinator or turn runner, the pg-boss lanes and
-  the schedule tick. A listed workspace starts the same engine without
-  writing the marker, and the process stops it again once the list is empty
-  and Postgres owns nothing (§3.1). A failed start is retried at the next
+  the schedule tick. A listed workspace starts the same engine. A marker or
+  listed workspace found at startup starts it the same way, at once. An
+  engine started this way never writes the marker, and the process stops it
+  again once the marker is gone, the list is empty and Postgres owns nothing
+  (§3 Rollback, §3.1). A failed start is retried at the next
   check, and a failed check is logged with its cause (one expected SQLSTATE
   42501 right after migration 1895, before role provisioning grants the
   table), and the first check that succeeds again logs one info line. When
@@ -459,10 +461,12 @@ once no Postgres-primary API ran a sweep for two minutes. Then
 `orchestrator-workspace-engine.ts marker clear` removes the marker; it
 refuses while a Postgres-primary process ran in the last two minutes or the
 Postgres-owned drain check is above 0. `DRAIN=auto` processes stop the
-engine at their next check unless workspaces are listed (§3.1); `DRAIN=true`
-processes keep it until rolled out with `DRAIN=auto`. Only processes whose
+engine at their next check (within 30 s) unless workspaces are listed
+(§3.1), including processes that started while the marker existed.
+`DRAIN=true` processes keep it and write the marker again every 30 s: roll
+them out with `DRAIN=auto` before clearing it. Only processes whose
 settings run the engine write the marker, so a cleared marker stays cleared
-until one starts again. Without the marker the missing-drain-phase warning
+while none runs. Without the marker the missing-drain-phase warning
 (above) relies on the database evidence only. In the same transaction
 `marker clear` sets the closed `postgres` ownership rows of workspaces not
 listed on Postgres back to `temporal`, so those sessions are routed and

@@ -118,7 +118,7 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
   mode: "marker" | "drain_disabled",
   recheckMs: number,
   process: OrchestratorProcess,
-  listed: readonly string[],
+  found: { marker: boolean; workspaceIds: readonly string[] },
 ): Promise<B> {
   const temporalBundle = await input.temporal();
   const activation = await startOrchestratorActivation<B>({
@@ -126,7 +126,8 @@ async function createDormantApiWorkflowClient<B extends ApiWorkflowClientBundle>
     mode,
     recheckMs,
     process,
-    listed,
+    listed: found.workspaceIds,
+    marker: found.marker,
     where: "this API",
     ...(input.logger ? { observability: input.logger as OrchestratorObservability } : {}),
     // The Temporal bundle is lent and stays this API's: it keeps serving
@@ -265,16 +266,17 @@ export async function createOrchestratorApiWorkflowClient<
   // Registered while it runs, so moves to Postgres wait for it (§3.1).
   const process = orchestratorProcess(settings, "api");
   let engines = input.engines ?? resolveOrchestratorEngines(settings);
-  let listed: string[] = [];
+  let found = { marker: false, workspaceIds: [] as string[] };
   if (!input.engines && !engines.postgres && engines.postgresDrainNeedsMarker) {
     // One statement, as the marker read was: registers, and reads the marker
-    // and the listed workspaces.
-    const activation = await orchestratorEngineActivation(db, {
+    // and the listed workspaces. Either starts the engine at once in place,
+    // as in a running API, so it stops again after marker clear (§3).
+    found = await orchestratorEngineActivation(db, {
       ...(recheckMs > 0 ? { process } : {}),
       warn: (message) => input.logger?.warn?.(message, { surface: "postgres_orchestrator" }),
     });
-    if (activation.marker) engines = { ...engines, postgres: true };
-    else listed = activation.workspaceIds;
+    // Without re-reads (tests) the marker starts it for good.
+    if (found.marker && recheckMs <= 0) engines = { ...engines, postgres: true };
   }
   if (!engines.postgres) {
     const mode = engines.postgresDrainNeedsMarker
@@ -283,7 +285,7 @@ export async function createOrchestratorApiWorkflowClient<
         ? "drain_disabled"
         : undefined;
     if (recheckMs <= 0 || !mode) return await input.temporal();
-    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, process, listed);
+    return await createDormantApiWorkflowClient(input, engines, mode, recheckMs, process, found);
   }
   const client = await openOrchestratedApiWorkflowClient(
     input,
