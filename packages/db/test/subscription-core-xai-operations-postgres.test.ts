@@ -600,4 +600,68 @@ describe.skipIf(!realDb)("SuperGrok operations on the shared core (X2a)", () => 
       ).kind,
     ).toBe("not_visible");
   });
+
+  test("admissions on one connection do not wait for each other; a disconnect or refresh still holds them back", async () => {
+    const org = await organization();
+    const connection = await sharedConnection(org, "concurrent-admissions");
+    const lease = (label: string) => ({
+      operationId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      operationKind: "transcription" as const,
+      connectionId: connection,
+      holderId: `transcription:${label}`,
+      generation: 1,
+    });
+    const acquire = (db: DbClient["db"], label: string) =>
+      subscriptionCoreOperations(XAI).acquireSubscriptionCoreOperationLease(
+        db,
+        workspaceScope(org),
+        lease(label),
+      );
+    const settlesWithin = async <T>(work: Promise<T>, ms: number) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const outcome = await Promise.race([
+        work.then((value) => ({ settled: true as const, value })),
+        new Promise<{ settled: false }>((resolve) => {
+          timer = setTimeout(() => resolve({ settled: false }), ms);
+        }),
+      ]);
+      clearTimeout(timer);
+      return outcome;
+    };
+
+    // One admission stays open after its lease insert, as a placement or a
+    // request transaction does until it commits.
+    const firstAdmitted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const first = client!.db.transaction(async (tx) => {
+      expect((await acquire(tx as unknown as DbClient["db"], "first")).kind).toBe("acquired");
+      firstAdmitted.resolve();
+      await releaseFirst.promise;
+    });
+    try {
+      await firstAdmitted.promise;
+      // A second admission on the same connection does not queue behind it.
+      const second = await settlesWithin(acquire(client!.db, "second"), 5_000);
+      expect(second.settled).toBe(true);
+      if (second.settled) expect(second.value.kind).toBe("acquired");
+    } finally {
+      releaseFirst.resolve();
+      await first;
+    }
+
+    // Disconnect and credential refresh hold the key exclusively: an
+    // admission waits for them, then sees the connection as they left it.
+    const exclusive = await shared!.admin.reserve();
+    try {
+      await exclusive`select pg_advisory_lock(hashtextextended(${`subscription-refresh:${connection}`}, 0))`;
+      const waiting = acquire(client!.db, "behind-disconnect");
+      expect((await settlesWithin(waiting, 750)).settled).toBe(false);
+      await exclusive`select pg_advisory_unlock(hashtextextended(${`subscription-refresh:${connection}`}, 0))`;
+      expect((await waiting).kind).toBe("acquired");
+    } finally {
+      await exclusive`select pg_advisory_unlock_all()`;
+      exclusive.release();
+    }
+  });
 });
