@@ -25,7 +25,7 @@ items. Only events that already lose the cache start a new epoch:
 
 ## Storage
 
-`session_prompt_epochs` (migration 1931) holds one row per session, live
+`session_prompt_epochs` (migration 1938) holds one row per session, live
 history generation and model:
 
 | Column | Meaning |

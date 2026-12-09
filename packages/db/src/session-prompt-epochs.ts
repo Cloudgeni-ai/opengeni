@@ -3,7 +3,7 @@ import { rawRows, withRlsContext, type Database } from "./database";
 import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
 
 /**
- * Prompt epochs (migration 1931, docs/prompt-epochs.md): the exact system
+ * Prompt epochs (migration 1938, docs/prompt-epochs.md): the exact system
  * instructions and tool list each live history and model of a session sends.
  *
  * An epoch is keyed by the session's live-history generation (the lowest

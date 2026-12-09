@@ -3013,7 +3013,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_mcp_servers",
   "session_pending_tool_calls",
   "session_pins",
-  // 1931_session_prompt_epochs: the prompt each live history of a session sends.
+  // 1938_session_prompt_epochs: the prompt each live history of a session sends.
   "session_prompt_epochs",
   "session_realtime_connections",
   "session_realtime_context_projections",
