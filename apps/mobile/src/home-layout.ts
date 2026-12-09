@@ -17,6 +17,39 @@ export function homeWelcomeVisible(input: { listKnown: boolean; chatCount: numbe
 export const HOME_LIST_COMPOSER_GAP = 12;
 
 /**
+ * Home's chats as one snapshot of the workspace they belong to, with whether
+ * they are known (cached or loaded), so a workspace switch can never show or
+ * save one workspace's chats, or its empty welcome, under another.
+ */
+export type HomeListsSnapshot<Lists> = {
+  workspaceId: string | null;
+  lists: Lists;
+  known: boolean;
+};
+
+/** A workspace's snapshot from its cached lists: unknown until cached. */
+export function homeListsFromCache<Lists>(
+  workspaceId: string | null,
+  cached: Lists | undefined,
+  empty: Lists,
+): HomeListsSnapshot<Lists> {
+  return { workspaceId, lists: cached ?? empty, known: cached !== undefined };
+}
+
+/**
+ * The snapshot Home shows for the workspace in use: its own when it belongs
+ * to that workspace, else that workspace's cache (right after a switch,
+ * before the state catches up).
+ */
+export function homeListsOnScreen<Lists>(
+  snapshot: HomeListsSnapshot<Lists>,
+  workspaceId: string | null,
+  fromCache: () => HomeListsSnapshot<Lists>,
+): HomeListsSnapshot<Lists> {
+  return snapshot.workspaceId === workspaceId ? snapshot : fromCache();
+}
+
+/**
  * The composer's bottom inset on Home: none, since the tab bar under it
  * already clears the home indicator. The lifted column and the composer both
  * use it, so they agree on the composer's resting room.

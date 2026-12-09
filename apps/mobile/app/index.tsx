@@ -24,7 +24,15 @@ import {
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
 import { Stack, router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -68,7 +76,10 @@ import { contentBottomOffset } from "@/app-tabs";
 import {
   HOME_COMPOSER_BOTTOM_INSET,
   homeListBottomPadding,
+  homeListsFromCache,
+  homeListsOnScreen,
   homeWelcomeVisible,
+  type HomeListsSnapshot,
 } from "@/home-layout";
 import { openSessionsDrawer } from "@/sessions-drawer";
 
@@ -166,13 +177,16 @@ function Home() {
     reload,
   } = useAccount();
   const pickAccount = usePickAccount();
-  const [lists, setLists] = useState<SessionLists>(
-    () => cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS,
+  // The chats with the workspace they belong to and whether they are known
+  // (cached or loaded), so the welcome line shows only for a workspace that
+  // truly has none, never flashes in before the list arrives, and a
+  // workspace switch never shows or saves one workspace's chats under another.
+  const [snapshot, setSnapshot] = useState<HomeListsSnapshot<SessionLists>>(() =>
+    homeListsFromCache(workspaceId, cachedLists(workspaceId).home, EMPTY_SESSION_LISTS),
   );
-  // Whether this workspace's chats are known (cached or loaded), so the
-  // welcome line shows only for a workspace that truly has none, and never
-  // flashes in before the list arrives.
-  const [listKnown, setListKnown] = useState(() => cachedLists(workspaceId).home !== undefined);
+  const { lists, known: listKnown } = homeListsOnScreen(snapshot, workspaceId, () =>
+    homeListsFromCache(workspaceId, cachedLists(workspaceId).home, EMPTY_SESSION_LISTS),
+  );
   // Only a pull shows the refresh spinner; focus refreshes are quiet so the
   // composer never jumps when you come back to this screen.
   const [pulling, setPulling] = useState(false);
@@ -183,6 +197,21 @@ function Home() {
   // never lands its list (or an empty welcome) in the next workspace.
   const shownWorkspace = useRef(workspaceId);
   shownWorkspace.current = workspaceId;
+  // Change the chats of the workspace in use. An update for a workspace no
+  // longer on screen (a late pin, a cache notice) is dropped.
+  const setLists = useCallback<Dispatch<SetStateAction<SessionLists>>>(
+    (action) =>
+      setSnapshot((previous) => {
+        if (shownWorkspace.current !== workspaceId) return previous;
+        const base = homeListsOnScreen(previous, workspaceId, () =>
+          homeListsFromCache(workspaceId, cachedLists(workspaceId).home, EMPTY_SESSION_LISTS),
+        );
+        const next = typeof action === "function" ? action(base.lists) : action;
+        if (base === previous && next === previous.lists) return previous;
+        return { ...base, lists: next };
+      }),
+    [workspaceId],
+  );
 
   const load = useCallback(async () => {
     if (!workspaceId) return;
@@ -195,8 +224,7 @@ function Home() {
       const next = { pinned: page.pinned, sessions: page.sessions };
       rememberLists(workspaceId, { home: next });
       if (shownWorkspace.current !== workspaceId) return;
-      setLists(next);
-      setListKnown(true);
+      setSnapshot({ workspaceId, lists: next, known: true });
       setListError(null);
     } catch (caught) {
       if (shownWorkspace.current !== workspaceId) return;
@@ -206,15 +234,18 @@ function Home() {
 
   // A workspace switch shows that workspace's last list at once.
   useEffect(() => {
-    setLists(cachedLists(workspaceId).home ?? EMPTY_SESSION_LISTS);
-    setListKnown(cachedLists(workspaceId).home !== undefined);
+    setSnapshot((previous) =>
+      previous.workspaceId === workspaceId
+        ? previous
+        : homeListsFromCache(workspaceId, cachedLists(workspaceId).home, EMPTY_SESSION_LISTS),
+    );
     if (!workspaceId) return;
     // A chat open above this screen keeps its row here current, so coming back
     // shows the list already in order instead of reordering under a tap.
     return subscribeLists(workspaceId, (next) => {
       if (next.home) setLists(next.home);
     });
-  }, [workspaceId]);
+  }, [workspaceId, setLists]);
 
   useFocusEffect(
     useCallback(() => {
@@ -266,10 +297,16 @@ function Home() {
   // Home opens on the person's chats: the welcome line is for an empty workspace.
   const welcome = homeWelcomeVisible({ listKnown, chatCount });
   useEffect(() => {
-    if (workspaceId && (lists.pinned.length > 0 || lists.sessions.length > 0)) {
-      rememberLists(workspaceId, { home: lists });
+    // Only the snapshot of the workspace in use is saved, under its own workspace.
+    const own = snapshot.workspaceId;
+    if (
+      own &&
+      own === workspaceId &&
+      (snapshot.lists.pinned.length > 0 || snapshot.lists.sessions.length > 0)
+    ) {
+      rememberLists(own, { home: snapshot.lists });
     }
-  }, [lists, workspaceId]);
+  }, [snapshot, workspaceId]);
 
   // The new chat's photos and files upload to the workspace as they are picked.
   const attachments = useNativeFileAttachments({

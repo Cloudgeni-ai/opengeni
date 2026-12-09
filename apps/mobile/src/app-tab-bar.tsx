@@ -8,11 +8,12 @@ import {
 } from "@opengeni/react-native/timeline";
 import * as Haptics from "expo-haptics";
 import { router, useFocusEffect } from "expo-router";
-import { useCallback, useMemo, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
-import Animated, { useAnimatedStyle } from "react-native-reanimated";
+import Animated, { useAnimatedReaction, useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { scheduleOnRN } from "react-native-worklets";
 import {
   EDGE_SWIPE_WIDTH,
   TAB_BAR_HEIGHT,
@@ -106,10 +107,23 @@ export function AppTabBar({ current }: { current: AppTab }) {
   const keyboardFrame = useNativeKeyboardFrame();
   const keyboardShown = useTabBarSteppedAside();
   const barHeight = tabBarHeight(insets.bottom);
+  const stepAsideHeight = tabBarStepAsideHeight(insets.bottom);
   const stepAside = useAnimatedStyle(() => {
     if (!keyboardFrame) return { opacity: keyboardShown ? 0 : 1 };
     return { opacity: tabBarOpacity(keyboardFrame.height.value, barHeight) };
   });
+  // On iOS the bar takes taps exactly while it shows: the same live keyboard
+  // height as its fade decides, so it is never visible but dead as the
+  // keyboard rises or a swipe drags it away.
+  const [faded, setFaded] = useState(false);
+  useAnimatedReaction(
+    () => (keyboardFrame ? keyboardFrame.height.value >= stepAsideHeight : false),
+    (now, before) => {
+      if (now !== before) scheduleOnRN(setFaded, now);
+    },
+    [keyboardFrame, stepAsideHeight],
+  );
+  const ignoresTaps = keyboardFrame ? faded : keyboardShown;
   const recording = isCapturing(useMeetingRecorder());
   const inbox = useAppInbox();
   const refreshInbox = inbox.refresh;
@@ -128,7 +142,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
   if (!tabBarInLayout({ android, keyboardShown })) return null;
   return (
     <Animated.View
-      pointerEvents={keyboardShown ? "none" : "auto"}
+      pointerEvents={ignoresTaps ? "none" : "auto"}
       style={[
         {
           height: barHeight,
