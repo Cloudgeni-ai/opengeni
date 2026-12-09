@@ -1,6 +1,6 @@
 import { compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { NativeMenu, type MenuAction } from "@/native-menu";
+import { NativeMenu, type MenuAction, type MenuComponentRef } from "@/native-menu";
 import {
   CALL_ACTION,
   chatHeaderShowsReturnToCall,
@@ -43,7 +43,16 @@ import * as Haptics from "expo-haptics";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
@@ -473,6 +482,7 @@ function LiveSession(props: {
     ),
     [fullAccessOn, identity, onCall, title],
   );
+  const chatMenu = useRef<MenuComponentRef>(null);
   const headerRight = useCallback(
     () =>
       session ? (
@@ -509,6 +519,7 @@ function LiveSession(props: {
               onActionFeedback={() => void Haptics.selectionAsync()}
               renderMenu={({ actions, trigger }) => (
                 <NativeMenu
+                  ref={chatMenu}
                   actions={[
                     ...chatMenuCallActions(onCall).map((action) => ({
                       ...action,
@@ -633,7 +644,21 @@ function LiveSession(props: {
                     actions.find((action) => action.key === nativeEvent.event)?.onPress();
                   }}
                 >
-                  {trigger}
+                  {Platform.OS === "android" && isValidElement(trigger) ? (
+                    // Android's menu trigger takes touches but not keyboard focus, so
+                    // the button that takes focus also opens the menu.
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("native.timeline.messages.chatActions")}
+                      onPress={() => chatMenu.current?.show()}
+                    >
+                      {cloneElement(trigger as ReactElement<{ accessible?: boolean }>, {
+                        accessible: false,
+                      })}
+                    </Pressable>
+                  ) : (
+                    trigger
+                  )}
                 </NativeMenu>
               )}
             />
@@ -652,6 +677,7 @@ function LiveSession(props: {
       refreshSession,
       repliesMute,
       session,
+      t,
       takesCalls,
       title,
       voiceCommand,
