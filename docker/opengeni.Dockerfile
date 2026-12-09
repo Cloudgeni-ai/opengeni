@@ -328,8 +328,8 @@ ENV NODE_ENV=production
 # apt-get install never upgrades what the debian base image already holds, so
 # libc6 and libc-bin, and libdbus-1-3 (which ffmpeg pulls in), are upgraded
 # here to the current trixie-security builds (2.41-12+deb13u6 and
-# 1.16.6-0+deb13u1 fix CVE-2026-136270 and CVE-2026-143951) until a
-# debian:trixie-slim release ships them.
+# 1.16.6-0+deb13u1 fix CVE-2026-136270 and CVE-2026-143951) until a newer
+# slim base image ships them.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
 # system packages and the speaker models, so a cached build of a new release
 # reuses both layers. A build that re-runs apt (an uncached release build, or
