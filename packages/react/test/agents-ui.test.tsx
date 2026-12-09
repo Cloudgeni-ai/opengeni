@@ -2850,10 +2850,20 @@ test("a schedule trigger asks for no repository: its runs open the agent's", asy
     defaultBranch: "main",
   });
   const { agent, client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [1, 2, 3].map((id) => ({
+        fullName: `acme/r${id}`,
+        githubRepositoryId: id,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      })),
+    },
     githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
   });
   await chooseOutcome(dialog, "On a schedule");
   expect(dialog.querySelector("[data-agent-trigger-schedule-repository]")).toBeNull();
+  // It says where the runs work: the agent's repositories.
+  expect(dialog.textContent).toContain(", on acme/r1 and 2 more.");
   // An outcome shows only what it needs: no note, no chat choice.
   expect(dialog.querySelector("textarea")).toBeNull();
   expect(dialog.textContent).not.toContain("Existing chat");

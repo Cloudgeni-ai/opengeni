@@ -108,6 +108,13 @@ import {
 export { addAgentSuggestedTrigger, agentTriggerSaveError } from "./agent-trigger-model";
 export { agentTriggerRunsAs } from "./agent-trigger-words";
 
+/** The repositories a run opens, in a few words: "acme/api and 2 more". */
+function openedWords(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names[0]} and ${names.length - 1} more`;
+}
+
 export interface AgentTriggerDialogProps {
   agent: Agent;
   workspaceId: string;
@@ -553,7 +560,8 @@ function AgentTriggerDialogBody({
         .replace(/\.$/u, "");
       return agentTriggerConfirmation({
         agentName: agent.name,
-        sentence: words,
+        // Each run opens the agent's repositories, so the sentence names them.
+        sentence: `${words}${agentRepositories.length > 0 ? `, on ${openedWords(agentRepositories.map((repo) => repo.fullName))}` : ""}`,
         outcome: "schedule",
       });
     }
