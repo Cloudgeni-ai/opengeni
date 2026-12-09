@@ -30,6 +30,8 @@ import {
   createOrganizationApiKey,
   getScheduledTaskCreatorPolicy,
   getScheduledTaskRevisionAuthoritySubject,
+  setMemberAllowance,
+  setWorkspaceAllowance,
   type DbClient,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
@@ -84,18 +86,26 @@ async function workspaceFixture() {
     values (${workspace!.id}, ${account!.id})`;
   const person = `user:person-${crypto.randomUUID()}`;
   const member = `user:member-${crypto.randomUUID()}`;
+  const personalWorkspaceIds: string[] = [];
   for (const subject of [person, member]) {
     const [personal] = await admin<{ id: string }[]>`
       insert into workspaces (account_id, name)
       values (${account!.id}, ${`Personal ${subject}`}) returning id`;
     await admin`insert into workspace_inference_controls (workspace_id, account_id)
       values (${personal!.id}, ${account!.id})`;
+    personalWorkspaceIds.push(personal!.id);
     await admin`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
       values (${account!.id}, ${subject}, 'active', ${personal!.id})`;
     await admin`insert into workspace_memberships (account_id, workspace_id, subject_id)
       values (${account!.id}, ${workspace!.id}, ${subject})`;
   }
-  return { accountId: account!.id, workspaceId: workspace!.id, person, member };
+  return {
+    accountId: account!.id,
+    workspaceId: workspace!.id,
+    person,
+    member,
+    personPersonalWorkspaceId: personalWorkspaceIds[0]!,
+  };
 }
 
 type Fixture = Awaited<ReturnType<typeof workspaceFixture>>;
@@ -364,6 +374,64 @@ describe("Runs as: The workspace", () => {
       422,
       "personal knowledge or memory",
     );
+    await expectHttpError(
+      update(renamed, { agentLearning: { scope: "personal", settings: {} } }),
+      422,
+      "personal knowledge or memory",
+    );
+  }, 60_000);
+
+  test("not in a Personal workspace, nor for a member whose own allowance has a ceiling", async () => {
+    if (!available) return;
+    const workspace = await workspaceFixture();
+    await expectHttpError(
+      create(
+        signedIn(
+          { ...workspace, workspaceId: workspace.personPersonalWorkspaceId },
+          workspace.person,
+        ),
+        request(),
+      ),
+      422,
+      "Personal workspace",
+    );
+    const policy = {
+      accountId: workspace.accountId,
+      workspaceId: workspace.workspaceId,
+      actorSubjectId: workspace.member,
+    };
+    await setWorkspaceAllowance(client.db, {
+      ...policy,
+      includedCredits: 100,
+      period: "monthly",
+      expectedVersion: 0,
+    });
+    await setMemberAllowance(client.db, {
+      ...policy,
+      subjectId: workspace.person,
+      rule: { credits: 5 },
+      expectedVersion: 0,
+    });
+    // Runs nobody owns count only against the workspace's allowance.
+    await expectHttpError(
+      create(signedIn(workspace, workspace.person), request()),
+      422,
+      "usage allowance",
+    );
+    // An admin can change their own allowance, so theirs doesn't stop them.
+    const byAdmin = await create(
+      signedIn(
+        workspace,
+        workspace.person,
+        {},
+        { permissions: [...MEMBER_PERMISSIONS, "workspace:admin"] },
+      ),
+      request(),
+    );
+    expect(byAdmin.ownerSubjectId).toBeNull();
+    // A member without a ceiling of their own may.
+    const byMember = await create(signedIn(workspace, workspace.member), request());
+    expect(byMember.ownerSubjectId).toBeNull();
   }, 60_000);
 
   test("an organization key's schedule is ownerless already; the choice changes nothing", async () => {

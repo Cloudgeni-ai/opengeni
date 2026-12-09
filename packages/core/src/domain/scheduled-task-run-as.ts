@@ -19,7 +19,7 @@ import {
   type ResourceRef,
   type ScheduledTaskAgentConfig,
 } from "@opengeni/contracts";
-import { recordAuditEvent, type Database } from "@opengeni/db";
+import { getWorkspaceUsage, recordAuditEvent, requireWorkspace, type Database } from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import {
   hasPermission,
@@ -72,8 +72,8 @@ export function scheduledTaskWorkspaceRunSubjectId(taskId: string): string {
 /**
  * Who may ask for `runAs: "workspace"`: a signed-in person holding
  * `scheduled_tasks:manage`, or a key or service whose schedules are ownerless
- * anyway (the choice then changes nothing). Agents and delegated bearers
- * acting for a person get 403.
+ * anyway (the choice then changes nothing; a delegated bearer's schedules are
+ * ownerless too). Agents and anyone else acting for a person get 403.
  */
 export function requireScheduledTaskWorkspaceRunAuthor(input: {
   authorization: AccessGrantAuthorization | undefined;
@@ -95,6 +95,35 @@ export function requireScheduledTaskWorkspaceRunAuthor(input: {
 }
 
 const WORKSPACE_RUN = "A schedule that runs as the workspace";
+
+/**
+ * Where a person may make one. A Personal workspace's connections are that
+ * person's own, so nothing there can run as "the workspace". Nor can someone
+ * whose own usage allowance an admin limits: runs nobody owns are counted only
+ * against the workspace's allowance, so the schedule would step around theirs.
+ * Workspace admins can change their own allowance, so theirs doesn't stop them.
+ */
+export async function assertWorkspaceRunAllowedHere(
+  db: Database,
+  grant: AccessGrant,
+): Promise<void> {
+  const workspace = await requireWorkspace(db, grant.workspaceId);
+  if (workspace.kind === "personal")
+    throw new HTTPException(422, {
+      message: `${WORKSPACE_RUN} can't be made in a Personal workspace; its connections are yours.`,
+    });
+  if (hasPermission(grant.permissions, "workspace:admin", grant.permissionMode)) return;
+  const usage = await getWorkspaceUsage(db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    limit: 1,
+  });
+  if (usage.members.some((member) => member.subjectId === grant.subjectId && member.limit !== null))
+    throw new HTTPException(422, {
+      message: `Your usage allowance applies to everything you run, so you can't make ${WORKSPACE_RUN.charAt(0).toLowerCase()}${WORKSPACE_RUN.slice(1)}. Ask a workspace admin.`,
+    });
+}
 
 function personalGitHubRepositories(resources: readonly ResourceRef[] | undefined): boolean {
   return (resources ?? []).some(

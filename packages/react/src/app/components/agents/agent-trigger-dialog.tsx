@@ -556,6 +556,16 @@ function AgentTriggerDialogBody({
       : undefined;
 
   // The sentence that confirms it: what starts the agent, who can, and whose access it uses.
+  // A source only you see needs you to own what it starts.
+  const runsAsYouReason = draft.events.triggers.some(
+    (trigger) =>
+      formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
+  )
+    ? "It listens to a source only you can see."
+    : null;
+  useEffect(() => {
+    if (runsAsYouReason) setRunAs("creator");
+  }, [runsAsYouReason]);
   const confirmation = (() => {
     if (!picked || !ready || (suggestion && !outcome)) return null;
     const now = new Date();
@@ -847,6 +857,7 @@ function AgentTriggerDialogBody({
               setRunAs(next);
               setError(null);
             }}
+            disabledReason={runsAsYouReason}
           />
         ) : null}
         {confirmation ? (

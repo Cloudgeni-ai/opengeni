@@ -1093,13 +1093,22 @@ function AgentScheduleForm({
   const workspaceRun = canRunAsWorkspace && draft.runAs === "workspace";
   // An existing schedule nobody owns (made as the workspace or by an API key).
   const ownerlessEdit = Boolean(editing && task && runsAsWorkspace(task));
+  // What only a person can own keeps it running as you.
+  const agentOnlyMe =
+    workspaceAgents.agents?.find((entry) => entry.id === draft.agentId)?.visibility === "private";
+  const runsAsYouReason =
+    privateReason ??
+    (agentOnlyMe
+      ? "Its agent is Only me."
+      : listensPrivately
+        ? "It listens to a source only you can see."
+        : null);
   useEffect(() => {
-    // An Only me chat needs someone to own what posts into it.
-    if (privateReason)
+    if (runsAsYouReason)
       setDraft((current) =>
         current.runAs === "workspace" ? { ...current, runAs: "creator" } : current,
       );
-  }, [privateReason]);
+  }, [runsAsYouReason]);
 
   /* ----- connected accounts for the chosen tools
    * Connectors follow the owner's current accounts at every run. Only a
@@ -1877,7 +1886,7 @@ function AgentScheduleForm({
                   runAs === "workspace" ? { runAs, visibility: "workspace" } : { runAs: "creator" },
                 )
               }
-              disabledReason={privateReason}
+              disabledReason={runsAsYouReason}
             />
           ) : editing && task && offersRunsAs ? (
             <Field label="Runs as">

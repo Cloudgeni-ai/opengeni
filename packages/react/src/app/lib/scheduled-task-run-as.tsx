@@ -48,20 +48,36 @@ export function canChooseRunsAsWorkspace(input: {
 export const RUNS_AS_UNSUPPORTED_MESSAGE =
   "This server can't make an automation run as the workspace yet, so nothing was saved. Try again in a few minutes.";
 
+/** The older server's schedule couldn't be removed again. */
+export function runsAsLeftoverMessage(name: string, paused: boolean): string {
+  return paused
+    ? `This server made "${name}" run as you instead of the workspace and couldn't remove it, so it's paused. Delete it from Automations.`
+    : `This server made "${name}" run as you instead of the workspace and couldn't remove or pause it. Delete it from Automations.`;
+}
+
 /**
  * A rolling deploy can route the create to an older server that ignores
  * `runAs` and makes the person the owner. That schedule is removed again and
- * the person is told, so it never quietly runs as them.
+ * the person is told, so it never quietly runs as them. When it can't be
+ * removed it is paused, and the message names it.
  */
 export async function confirmCreatedRunsAs(
-  client: Pick<OpenGeniClient, "deleteScheduledTask">,
+  client: Pick<OpenGeniClient, "deleteScheduledTask" | "pauseScheduledTask">,
   workspaceId: string,
   created: ScheduledTask,
   runAs: ScheduledTaskRunAs | undefined,
 ): Promise<ScheduledTask> {
   if (runAs !== "workspace" || created.ownerSubjectId == null) return created;
-  await client.deleteScheduledTask(workspaceId, created.id).catch(() => undefined);
-  throw new Error(RUNS_AS_UNSUPPORTED_MESSAGE);
+  const removed = await client.deleteScheduledTask(workspaceId, created.id).then(
+    () => true,
+    () => false,
+  );
+  if (removed) throw new Error(RUNS_AS_UNSUPPORTED_MESSAGE);
+  const paused = await client.pauseScheduledTask(workspaceId, created.id).then(
+    () => true,
+    () => false,
+  );
+  throw new Error(runsAsLeftoverMessage(created.name, paused));
 }
 
 /** The one control, with its line when The workspace is chosen. */

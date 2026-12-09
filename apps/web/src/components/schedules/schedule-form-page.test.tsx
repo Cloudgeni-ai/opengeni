@@ -14,6 +14,7 @@ const workspaceId = "workspace-example";
 let task: ScheduledTask;
 let chats: Session[];
 let privateAllowed = false;
+let otherAgentVisibility: "workspace" | "private" = "workspace";
 let defaultVisibility: "private" | "workspace" = "workspace";
 let machines: unknown[] = [];
 const updateScheduledTask = mock(
@@ -43,7 +44,13 @@ const client = {
   }),
   listAgents: async () => [
     { id: AGENT, name: "Triage", description: "", visibility: "workspace", avatar: null },
-    { id: OTHER_AGENT, name: "Reviewer", description: "", visibility: "workspace", avatar: null },
+    {
+      id: OTHER_AGENT,
+      name: "Reviewer",
+      description: "",
+      visibility: otherAgentVisibility,
+      avatar: null,
+    },
   ],
   // The server filters by agent.
   listAgentChats: async (_workspace: string, agentId: string) => ({
@@ -239,6 +246,7 @@ beforeEach(() => {
     workspaceGrants: [{ workspaceId, permissions: ["connections:read"] }],
   };
   privateAllowed = false;
+  otherAgentVisibility = "workspace";
   defaultVisibility = "workspace";
   machines = [];
   task = {
@@ -575,6 +583,17 @@ test("a new schedule starts with the organization's default audience; an existin
   const edited = await render();
   expect(audienceOption(edited.container, "Workspace")!.getAttribute("aria-checked")).toBe("true");
   await act(async () => edited.root.unmount());
+});
+
+test("an Only me agent keeps a new automation running as you", async () => {
+  runsAsWorkspaceServer();
+  privateAllowed = true;
+  otherAgentVisibility = "private";
+  const { container, root } = await render({ kind: "create", agentId: OTHER_AGENT });
+  const workspace = audienceOption(container, "The workspace")!;
+  expect(workspace.getAttribute("aria-disabled")).toBe("true");
+  expect(audienceOption(container, "You")!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => root.unmount());
 });
 
 function runsAsWorkspaceServer() {

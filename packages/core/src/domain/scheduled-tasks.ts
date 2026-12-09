@@ -167,6 +167,7 @@ import {
 } from "./sessions";
 import {
   assertScheduledTaskFitsWorkspaceRun,
+  assertWorkspaceRunAllowedHere,
   assertWorkspaceRunResourceScope,
   recordScheduledTaskWorkspaceRunCreated,
   requireScheduledTaskWorkspaceRunAuthor,
@@ -467,12 +468,14 @@ export async function createValidatedScheduledTask(input: {
       ownerlessAnyway,
     });
     workspaceRun = !ownerlessAnyway;
-    if (workspaceRun)
+    if (workspaceRun) {
       assertScheduledTaskFitsWorkspaceRun({
         agentConfig: input.payload.agentConfig,
         learningScope: learning?.scope,
         creatorLocked: "creatorLocked" in input.payload && input.payload.creatorLocked === true,
       });
+      await assertWorkspaceRunAllowedHere(input.db, input.grant);
+    }
   }
   const validatedAgentConfig: ScheduledTaskAgentConfig = await validateScheduledTaskAgentConfig({
     ...input,
@@ -2561,7 +2564,15 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
           ? { memoryScope: "user" as const }
           : {}),
       },
+      learningScope: input.payload.agentLearning?.scope,
     });
+    if (nextTargetSessionId && nextTargetSessionId !== input.existing.targetSessionId) {
+      const target = await getSession(input.db, input.grant.workspaceId, nextTargetSessionId);
+      assertScheduledTaskFitsWorkspaceRun({
+        agentConfig: target?.memoryScope === "user" ? { memoryScope: "user" } : {},
+        privateChat: target?.tenancy?.visibility === "private",
+      });
+    }
     if (input.payload.rigId && input.payload.rigId !== input.existing.rigId) {
       const rig = await getRig(
         input.db,

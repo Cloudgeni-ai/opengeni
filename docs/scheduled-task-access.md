@@ -173,13 +173,19 @@ after they leave the workspace. On create, `runAs: "workspace"` (default
 `"creator"`) is accepted from the same signed-in people who may refresh
 access (`isSignedInSchedulePerson`: the canonical managed cookie session, a
 verified external owning user, or the built-in local human) when they hold
-`scheduled_tasks:manage`. Agents, delegated bearers and other callers get 403;
-the field is not in the agents' `scheduled_tasks_create` tool. For a key or
-service, whose schedules are ownerless already, it changes nothing. Clients
+`scheduled_tasks:manage`. Agents and other callers acting for a person get
+403; the field is not in the agents' `scheduled_tasks_create` tool. For a key,
+service or delegated bearer, whose schedules are ownerless already, it changes
+nothing. It is refused (422) in a Personal workspace, whose connections are
+the person's own, and for someone whose member usage allowance has a ceiling
+(runs nobody owns count only against the workspace allowance), unless they
+are a workspace admin, who can change their own allowance. Clients
 offer the choice only when the server's client config has
 `scheduledTaskRunAsWorkspace: true`, and the web app checks that the created
 schedule really has no owner (an older server ignores the field), removing it
-again if not. The choice is made once, at creation.
+again if not (or pausing it and saying so when it can't be removed). The
+choice is made once, at creation. `scheduled-task:` is a reserved
+service-initiator prefix.
 
 Such a schedule is ownerless like a key's (`ownerSubjectId` null, service
 authority, workspace connections and secrets only, nobody notified, editable
@@ -194,10 +200,12 @@ they lack some of the defaults, the held ones are frozen as the task's creator
 policy (`firstPartyMcpPermissions`).
 
 Options that need a person's own authority are refused with 422, at creation
-and when a later edit would add them: Only me, a post into an Only me chat,
-`creatorLocked`, Your GitHub repositories, personal memory or Agent learning,
-a personal Connected Machine or Sandbox Environment, personal connector pins
-(no person's accounts are resolved for it) and private event sources.
+and when a later edit would add them: Only me, a post into an Only me or
+personal-memory chat, `creatorLocked`, Your GitHub repositories, personal
+memory or Agent learning, a personal Connected Machine or Sandbox Environment,
+personal connector pins (no person's accounts are resolved for it) and private
+event sources. Anything personal a run still meets (a chat on someone's own
+machine, say) is refused at run admission, which needs a person for it.
 Converting an existing schedule between You and The workspace is not
 supported.
 

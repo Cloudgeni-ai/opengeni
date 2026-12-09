@@ -5,6 +5,7 @@ import {
   canChooseRunsAsWorkspace,
   confirmCreatedRunsAs,
   RUNS_AS_UNSUPPORTED_MESSAGE,
+  runsAsLeftoverMessage,
 } from "../src/app/lib/scheduled-task-run-as";
 
 const WORKSPACE = "00000000-0000-4000-8000-0000000000aa";
@@ -63,6 +64,9 @@ test("a schedule an older server made owned is removed again, never left running
     deleteScheduledTask: async (_workspaceId: string, taskId: string) => {
       deleted.push(taskId);
     },
+    pauseScheduledTask: async () => {
+      throw new Error("not expected");
+    },
   };
   const owned = { id: "task-1", ownerSubjectId: "user:me" } as ScheduledTask;
   const ownerless = { id: "task-2", ownerSubjectId: null } as unknown as ScheduledTask;
@@ -74,4 +78,33 @@ test("a schedule an older server made owned is removed again, never left running
     RUNS_AS_UNSUPPORTED_MESSAGE,
   );
   expect(deleted).toEqual(["task-1"]);
+});
+
+test("one that can't be removed again is paused, and the message names it", async () => {
+  const paused: string[] = [];
+  const owned = { id: "task-1", name: "AWS Dev Watch", ownerSubjectId: "user:me" } as ScheduledTask;
+  const client = {
+    deleteScheduledTask: async () => {
+      throw new Error("network");
+    },
+    pauseScheduledTask: async (_workspaceId: string, taskId: string) => {
+      paused.push(taskId);
+      return owned;
+    },
+  };
+  await expect(confirmCreatedRunsAs(client, WORKSPACE, owned, "workspace")).rejects.toThrow(
+    runsAsLeftoverMessage("AWS Dev Watch", true),
+  );
+  expect(paused).toEqual(["task-1"]);
+  const stuck = {
+    deleteScheduledTask: async () => {
+      throw new Error("network");
+    },
+    pauseScheduledTask: async () => {
+      throw new Error("network");
+    },
+  };
+  await expect(confirmCreatedRunsAs(stuck, WORKSPACE, owned, "workspace")).rejects.toThrow(
+    "couldn't remove or pause it",
+  );
 });
