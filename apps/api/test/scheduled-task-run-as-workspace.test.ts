@@ -375,7 +375,14 @@ describe("Runs as: The workspace", () => {
       "personal knowledge or memory",
     );
     await expectHttpError(
-      update(renamed, { agentLearning: { scope: "personal", settings: {} } }),
+      update(renamed, {
+        agentLearning: {
+          scope: "personal",
+          settings: {},
+          operationId: crypto.randomUUID(),
+          expectedVersion: 0,
+        },
+      }),
       422,
       "personal knowledge or memory",
     );
@@ -395,6 +402,9 @@ describe("Runs as: The workspace", () => {
       422,
       "Personal workspace",
     );
+    // Setting allowances takes an organization administrator.
+    await admin`update organization_memberships set role = 'admin'
+      where account_id = ${workspace.accountId} and subject_id = ${workspace.member}`;
     const policy = {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
